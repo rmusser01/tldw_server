@@ -13,6 +13,7 @@ from loguru import logger
 from ..contracts.execution import CrawlOutcome
 from ..crawl.discovery import resolve_reference, url_bytes
 from ..crawl.models import CrawlLimits
+from ..robots import RobotsCache
 from ..runtime.controls import (
     COUNTERS,
     BudgetSnapshot,
@@ -35,6 +36,7 @@ class CrawlContext:
     """One execution owner; cumulative usage, stop, start, and publish share a lock."""
 
     def __init__(self, limits: CrawlLimits, *, clock: Callable[[], float]) -> None:
+        self.robots_cache = RobotsCache()
         self._limits = limits
         self._clock = clock
         self._deadline = clock() + limits.execution_seconds

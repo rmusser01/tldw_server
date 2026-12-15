@@ -7,7 +7,7 @@ from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 from ..compatibility import _run_sync_compat
-from ..context import PreflightExecutionContext
+from ..context import PreflightExecutionContext, robots_response
 from ..facade import run_legacy_analyzer
 from ..probes import ProbeHttpRequest
 from ._shared import _safe_analyzer_call
@@ -34,13 +34,14 @@ async def _check_robots_txt_impl(
 ) -> dict[str, Any]:
     parsed = urlsplit(url)
     robots_url = urlunsplit((parsed.scheme, parsed.netloc, "/robots.txt", "", ""))
-    response = await context.http.get(
+    response = await robots_response(
+        context.http,
         ProbeHttpRequest(
             url=robots_url,
             headers={"User-Agent": _ROBOTS_USER_AGENT},
             timeout_s=10,
             allow_redirects=True,
-        )
+        ),
     )
 
     if response.status == 200:
