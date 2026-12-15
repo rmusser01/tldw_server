@@ -50,6 +50,11 @@ def _local_audio_dependencies(monkeypatch: pytest.MonkeyPatch) -> None:
         _fake_tf.Qwen2AudioForConditionalGeneration = _StubModel
         monkeypatch.setitem(sys.modules, "transformers", _fake_tf)
 
+    # Fallback tests must stay offline even when another suite already imported torch.
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import VAD_Lib
+
+    monkeypatch.setattr(VAD_Lib, "_lazy_import_silero_vad", lambda: (None, None))
+
 
 class _DummyWebSocket:
     def __init__(self, frames):
