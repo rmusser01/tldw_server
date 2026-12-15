@@ -4683,6 +4683,7 @@ async def create_chat_session(
             raise document_chat_unavailable()
         from tldw_Server_API.app.core.Chat.assistant_startup import AssistantStartup
         from tldw_Server_API.app.core.Workspaces.assistant_defaults import (
+            WorkspaceNotFound,
             create_workspace_persona_conversation,
             require_workspace_for_chat_creation,
         )
@@ -4917,11 +4918,17 @@ async def create_chat_session(
                 )
             created_with_factory = True
         elif scope.scope_type == "workspace":
-            created_id = create_workspace_persona_conversation(
-                db, user_id=str(current_user.id), request=session_data,
-                conversation_data=conv_data, title_timestamp=timestamp,
-                create_request_fingerprint=create_fingerprint,
-            )
+            try:
+                created_id = create_workspace_persona_conversation(
+                    db, user_id=str(current_user.id), request=session_data,
+                    conversation_data=conv_data, title_timestamp=timestamp,
+                    create_request_fingerprint=create_fingerprint,
+                )
+            except WorkspaceNotFound as exc:
+                # The initial scope check succeeded before the locked creation read.
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT, detail="Workspace no longer available"
+                ) from exc
         else:
             # Add to database
             created_id = db.add_conversation(conv_data, create_request_fingerprint=create_fingerprint)
@@ -5014,6 +5021,8 @@ async def create_chat_session(
     except HTTPException:
         raise
     except ConflictError as e:
+        if getattr(e, "entity", None) == "workspaces":
+            raise map_db_error_to_http(e) from e
         if (
             create_fingerprint is None
             or getattr(e, "entity", None) != "conversations"
@@ -5035,8 +5044,6 @@ async def create_chat_session(
         )
     except InputError as e:
         logger.warning("Invalid chat-session creation input: {}", e)
-        raise map_db_error_to_http(e) from e
-    except ConflictError as e:
         raise map_db_error_to_http(e) from e
     except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS as e:
         logger.error(f"Error creating chat session: {e}", exc_info=True)
