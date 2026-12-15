@@ -29,8 +29,10 @@ from tldw_Server_API.app.core.Slides.slides_assets import (
     MAX_RESOLVED_SLIDE_ASSET_BYTES,
     SlidesAssetError,
     resolve_slide_asset,
+    resolve_slide_asset_source,
 )
 from tldw_Server_API.app.core.Slides.slides_db import SlidesDatabase
+from tldw_Server_API.app.core.Slides.slides_images import SlidesImageError, decode_slide_image
 from tldw_Server_API.app.core.Slides.visual_style_generation import slide_body_with_visuals, visual_blocks
 
 _SUPPORTED_RENDER_FORMATS = {"mp4", "webm"}
@@ -428,7 +430,7 @@ def _materialize_slide_image(
     asset_ref = image.get("asset_ref")
     if isinstance(asset_ref, str) and asset_ref.strip():
         try:
-            resolved = resolve_slide_asset(
+            source, resolved = resolve_slide_asset_source(
                 asset_ref,
                 collections_db=collections_db,
                 user_id=user_id,
@@ -436,22 +438,33 @@ def _materialize_slide_image(
             )
         except SlidesAssetError as exc:
             raise PresentationRenderError("presentation_render_asset_unavailable") from exc
-        raw_bytes = _decode_data_b64(
-            str(resolved.get("data_b64") or ""), error_code="presentation_render_asset_invalid"
-        )
         suffix = _guess_suffix(
             mime=str(resolved.get("mime") or ""),
             filename=str(resolved.get("filename") or ""),
             fallback=".bin",
         )
         image_path = temp_dir / f"slide-{slide_index:03d}-image{suffix}"
-        image_path.write_bytes(raw_bytes)
+        remaining = MAX_RESOLVED_SLIDE_ASSET_BYTES
+        with source.open("rb") as reader, image_path.open("xb") as target:
+            try:
+                while chunk := reader.read(min(64 * 1024, remaining + 1)):
+                    if len(chunk) > remaining:
+                        raise PresentationRenderError("presentation_render_asset_unavailable")
+                    target.write(chunk)
+                    remaining -= len(chunk)
+            except BaseException:
+                target.close()
+                image_path.unlink(missing_ok=True)
+                raise
         return image_path
 
     data_b64 = image.get("data_b64")
-    if not isinstance(data_b64, str) or not data_b64.strip():
+    if not isinstance(data_b64, str) or not data_b64 or data_b64.isspace():
         return None
-    raw_bytes = _decode_data_b64(data_b64, error_code="presentation_render_asset_invalid")
+    try:
+        raw_bytes = decode_slide_image(data_b64, max_bytes=MAX_RESOLVED_SLIDE_ASSET_BYTES)
+    except SlidesImageError as exc:
+        raise PresentationRenderError("presentation_render_asset_invalid") from exc
     suffix = _guess_suffix(mime=str(image.get("mime") or ""), filename=None, fallback=".bin")
     image_path = temp_dir / f"slide-{slide_index:03d}-image{suffix}"
     image_path.write_bytes(raw_bytes)
