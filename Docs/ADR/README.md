@@ -151,7 +151,7 @@ The proposed persona robustness recipe contract covers admission, trace identity
 | [ADR-118](118-file-artifact-job-handoffs.md) | Proposed | Recover pending File Artifacts with a shared generation across Jobs, Collections publication and generated-file accounting. |
 | [ADR-119](119-audio-pack-local-asset-verification.md) | Proposed | Resolve audio pack assets under operator-approved roots and bind their digest map into new v1 manifests. |
 | [ADR-120](120-backend-aware-evaluations-persistence.md) | Accepted | Keep Evaluations persistence backend-aware with SQLite TEXT, PostgreSQL JSONB, and DB-owned JSON conversion for primary CRUD. |
-| [ADR-121](121-workspace-tool-profile-admission.md) | Proposed | Resolve the current owned Workspace tool profile at dispatch as a narrowing constraint independent of saved Persona identity. |
+| [ADR-121](121-workspace-tool-profile-admission.md) | Accepted | Resolve the current owned Workspace tool profile at dispatch as a narrowing constraint independent of saved Persona identity. |
 | [ADR-122](122-local-hugging-face-model-publication.md) | Proposed | Publish complete local Hugging Face installations atomically, bind managed cache reuse to the full source, and preserve pre-existing operator files. |
 | [ADR-123](123-media-embedding-publication.md) | Proposed | Publish complete per-media vector generations with ordered admissions and recoverable native Chroma replacements. |
 | [ADR-124](124-research-run-output-retirement.md) | Proposed | Fence Research artifact writers and retain owner-scoped deletion receipts through physical output cleanup. |
