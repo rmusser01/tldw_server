@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from threading import Lock
 from typing import Any
 
 from loguru import logger
@@ -24,7 +25,9 @@ _USER_PROFILE_QUOTA_KEYS = {
     "limits.prompt_studio_max_queued_jobs": "JOBS_QUOTA_MAX_QUEUED_PROMPT_STUDIO_USER_{user_id}",
     "limits.prompt_studio_submits_per_min": "JOBS_QUOTA_SUBMITS_PER_MIN_PROMPT_STUDIO_USER_{user_id}",
 }
-_APPLIED_USER_QUOTAS: dict[str, set[str]] = {}
+# Each domain/user key maps to its previous setting and the last value we wrote.
+_APPLIED_USER_QUOTAS: dict[str, tuple[str | None, str]] = {}
+_QUOTA_LOCK = Lock()
 
 
 def _parse_quota(value: str) -> int | None:
@@ -83,7 +86,11 @@ async def _load_effective_config(user_id: int) -> dict[str, Any]:
 
 
 async def apply_prompt_studio_quota_policy(user_id: str) -> dict[str, int]:
-    """Apply per-user Prompt Studio quotas from AuthNZ policy/DB overrides."""
+    """Overlay effective profile limits on per-user Jobs settings.
+
+    Keep the last successful policy on lookup failure. A successful refresh
+    restores removed settings, including the distinction between absent and empty.
+    """
     if not user_id:
         return {}
     if is_test_mode():
@@ -100,7 +107,6 @@ async def apply_prompt_studio_quota_policy(user_id: str) -> dict[str, int]:
         return {}
 
     applied: dict[str, int] = {}
-    active_keys: set[str] = set()
     for profile_key, env_fmt in _USER_PROFILE_QUOTA_KEYS.items():
         raw = effective.get(profile_key)
         if raw is None:
@@ -109,15 +115,30 @@ async def apply_prompt_studio_quota_policy(user_id: str) -> dict[str, int]:
         if parsed is None:
             logger.debug("Prompt Studio quota policy invalid for {}: {}", profile_key, raw)
             continue
-        env_key = env_fmt.format(user_id=user_id_int)
-        os.environ[env_key] = str(parsed)
-        applied[env_key] = parsed
-        active_keys.add(env_key)
+        applied[env_fmt.format(user_id=user_id_int)] = parsed
 
-    user_key = str(user_id_int)
-    previous = _APPLIED_USER_QUOTAS.get(user_key, set())
-    for stale_key in previous - active_keys:
-        if stale_key in os.environ:
-            del os.environ[stale_key]
-    _APPLIED_USER_QUOTAS[user_key] = active_keys
+    # API and worker loops may refresh the same user from different threads.
+    # Keep the lookup and logging outside the short read-modify-write section.
+    with _QUOTA_LOCK:
+        for env_fmt in _USER_PROFILE_QUOTA_KEYS.values():
+            key = env_fmt.format(user_id=user_id_int)
+            current = os.getenv(key)
+            previous = _APPLIED_USER_QUOTAS.get(key)
+            if previous and current != previous[1]:
+                # Another writer replaced or removed our last override.
+                previous = None
+
+            if key in applied:
+                baseline = previous[0] if previous else current
+                override = str(applied[key])
+                os.environ[key] = override
+                _APPLIED_USER_QUOTAS[key] = (baseline, override)
+            else:
+                _APPLIED_USER_QUOTAS.pop(key, None)
+                if previous is None:
+                    continue
+                if previous[0] is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = previous[0]
     return applied
