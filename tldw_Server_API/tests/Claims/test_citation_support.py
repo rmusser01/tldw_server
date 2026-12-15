@@ -1125,6 +1125,8 @@ async def test_compound_checks_preserve_exact_receipt_and_expose_failed_part():
 @pytest.mark.parametrize("claim", [
     "The U.S. Department recommends changes [P1]",
     "Dr. Smith recommends changes [P1]",
+    "The chapter cites *Seila Law LLC v. CFPB* in discussing the decision [P1]",
+    "The report contrasts Smith vs. Jones in its analysis [P1]",
     "The chapter recommends $2.50 per item. Attributed to: Joan Doe. [P1]",
     "Only if approved, courts may proceed; otherwise they must wait [P1]",
     "The chapter states that “Trade matters. Congress decides.” [P1]",
@@ -1173,6 +1175,13 @@ def test_named_office_does_not_hide_next_independent_action():
     assert _independent_claims(text) == [
         "The Office of Management and Budget should review requests", "Congress must vote [P1]",
     ]
+
+
+def test_case_name_keeps_the_next_real_sentence_separate():
+    from tldw_Server_API.app.core.Claims_Extraction.citation_support import _independent_claims
+
+    text = "The brief cites Smith v. Jones. Congress passed the bill [P1]"
+    assert _independent_claims(text) == ["The brief cites Smith v. Jones.", "Congress passed the bill [P1]"]
 
 
 @pytest.mark.asyncio

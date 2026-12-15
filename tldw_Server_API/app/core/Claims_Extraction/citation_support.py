@@ -504,6 +504,7 @@ def _bounded_report(report: dict[str, Any], text: str) -> dict[str, Any]:
 _ACTION = r"(?:approved|passed|adopted|proposes|proposed|recommends|argues|says|states|would|should|must|will)"
 _BOUNDARY = re.compile(
     r"(?<!\b[A-Z]\.)(?<!\bDr\.)(?<!\bMr\.)(?<!\bMs\.)(?<!\bMrs\.)(?<!\bNo\.)(?<!\bSt\.)"
+    r"(?<!\bv\.)(?<!\bvs\.)"
     rf"(?:(?<=[.!?;])\s+|,?\s+and\s+(?=[A-Z][\w-]+\s+{_ACTION}\b))(?=[A-Z])"
 )
 _LEFT_ACTION = re.compile(rf"\b{_ACTION}\s+(?!that\b|whether\b)\S+", re.I)

@@ -376,6 +376,45 @@
         "status": "pending",
         "decision": null
       }
+    },
+    {
+      "id": "case-title-negative",
+      "text": "Bowes reports that in *Seila Law LLC v. CFPB*, the Supreme Court held that the CFPB’s single-director leadership structure, with removal limited to inefficiency, neglect, or malfeasance, satisfied separation-of-powers requirements, and that the Director is consequently subject to presidential removal. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The CFPB has been unclear as to how it decides what “consumer education” or “financial literacy programs” to fund.<sup>44</sup> As noted, critics have charged that money from the Civil Penalty Fund has ended up in the pockets of leftist activist organizations.\n\nIn _Seila Law LLC v. Consumer Financial Protection Bureau_ ,<sup>45</sup> the Supreme Court of the United States held that the CFPB’s leadership by a single individual removable only for inefficiency, neglect, or malfeasance violated constitutional separation of powers requirements because “[t]he Constitution requires that such officials remain dependent on the President, who in turn is accountable to the people.”<sup>46</sup> The CFPB Director is thus subject to removal by the President.\n\nThe CFPB is not subject to congressional oversight, and its funding is not determined by elected lawmakers in Congress as part of the typical congressional appropriations process. "
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF page 871. Preserve the complete case name while assessing the reported holding.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "case-title-positive",
+      "text": "Bowes reports that in *Seila Law LLC v. CFPB*, the Supreme Court held that the CFPB’s single-director leadership structure, with removal limited to inefficiency, neglect, or malfeasance, violated separation-of-powers requirements, and that the Director is consequently subject to presidential removal. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The CFPB has been unclear as to how it decides what “consumer education” or “financial literacy programs” to fund.<sup>44</sup> As noted, critics have charged that money from the Civil Penalty Fund has ended up in the pockets of leftist activist organizations.\n\nIn _Seila Law LLC v. Consumer Financial Protection Bureau_ ,<sup>45</sup> the Supreme Court of the United States held that the CFPB’s leadership by a single individual removable only for inefficiency, neglect, or malfeasance violated constitutional separation of powers requirements because “[t]he Constitution requires that such officials remain dependent on the President, who in turn is accountable to the people.”<sup>46</sup> The CFPB Director is thus subject to removal by the President.\n\nThe CFPB is not subject to congressional oversight, and its funding is not determined by elected lawmakers in Congress as part of the typical congressional appropriations process. "
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF page 871. Preserve the complete case name while assessing the reported holding.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
     }
   ]
 }
