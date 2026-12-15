@@ -6,11 +6,13 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from tldw_Server_API.app.core.Text2SQL.explicit_sql import SQL_INPUT_DESCRIPTION
+
 
 class Text2SQLRequest(BaseModel):
     """Request payload for text2sql query execution."""
 
-    query: str = Field(..., min_length=1, description="Natural-language query or SQL text")
+    query: str = Field(..., min_length=1, description=SQL_INPUT_DESCRIPTION)
     target_id: str = Field(..., min_length=1, description="Approved SQL target identifier")
     max_rows: int = Field(default=100, ge=1, le=1000)
     timeout_ms: int = Field(default=5000, ge=100, le=30000)
