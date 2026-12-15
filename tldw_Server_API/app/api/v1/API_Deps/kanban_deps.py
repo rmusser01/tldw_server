@@ -59,7 +59,7 @@ _kanban_db_instances: LRUCache = LRUCache(maxsize=MAX_CACHED_KANBAN_DB_INSTANCES
 _kanban_db_health_checks: dict[str, float] = {}
 _kanban_db_lock = threading.Lock()
 _kanban_db_pending: dict[str, Future[KanbanDB]] = {}
-_kanban_db_generation = 0
+_kanban_db_generation = [0]
 
 # --- Health Tracking ---
 _KANBAN_HEALTH_LOCK = threading.Lock()
@@ -216,7 +216,7 @@ async def _get_or_init_db_instance(user_id: int) -> KanbanDB:
             # The process-wide cache can be used from multiple event loops.
             # Publish a concurrent future before starting any asynchronous work.
             pending = asyncio.run_coroutine_threadsafe(
-                _refresh_kanban_db(user_id, key, instance, _kanban_db_generation),
+                _refresh_kanban_db(user_id, key, instance, _kanban_db_generation[0]),
                 asyncio.get_running_loop(),
             )
             _kanban_db_pending[key] = pending
@@ -249,12 +249,12 @@ async def _refresh_kanban_db(user_id: int, cache_key: str, instance: KanbanDB | 
     """Refresh one owner, ignoring an outdated probe or a result from before shutdown."""
     # Shutdown can clear a queued refresh before its coroutine starts.
     with _kanban_db_lock:
-        if generation != _kanban_db_generation:
+        if generation != _kanban_db_generation[0]:
             raise HTTPException(status_code=503, detail="Kanban database cache closed")
     if instance is not None:
         healthy = await _is_instance_healthy(instance)
         with _kanban_db_lock:
-            if generation != _kanban_db_generation:
+            if generation != _kanban_db_generation[0]:
                 raise HTTPException(status_code=503, detail="Kanban database cache closed")
             current = _kanban_db_instances.get(cache_key)
             if current is not None and current is not instance:
@@ -304,7 +304,7 @@ async def _refresh_kanban_db(user_id: int, cache_key: str, instance: KanbanDB | 
 
     with _kanban_db_lock:
         current = _kanban_db_instances.get(cache_key)
-        if generation == _kanban_db_generation and current is None:
+        if generation == _kanban_db_generation[0] and current is None:
             if len(_kanban_db_instances) >= _kanban_db_instances.maxsize:
                 retired_key, _ = _kanban_db_instances.popitem()
                 _kanban_db_health_checks.pop(retired_key, None)
@@ -351,9 +351,8 @@ def close_all_kanban_db_instances() -> None:
 
     Should be called during application shutdown.
     """
-    global _kanban_db_generation
     with _kanban_db_lock:
-        _kanban_db_generation += 1
+        _kanban_db_generation[0] += 1
         _kanban_db_pending.clear()
         cached_items = list(_kanban_db_instances.items())
         logger.info(f"Closing all cached KanbanDB instances ({len(cached_items)})...")
