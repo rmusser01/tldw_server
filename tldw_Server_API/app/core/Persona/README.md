@@ -92,6 +92,17 @@ The live `SessionManager` is a latency optimization, not the authority for
 durable state. Persisted session rows and memory entries remain the recovery
 source for API reads.
 
+REST, Persona Live and WebSocket handlers use `session_materialization.py`
+for default profiles, scope snapshots and persisted preference normalization.
+When a snapshot lacks a top-level ID, readers use the ID in its audit record.
+Recognized stored preferences override runtime values during synchronization.
+The current runtime activity surface takes precedence over the stored surface.
+
+The WebSocket adapter keeps its setting reader and quietly returns the merged
+values if the runtime preference update fails. Core activation returns those
+same values and logs the failure at debug level. The HTTP catalog still
+filters private fields before returning session preferences.
+
 ## Persistence Model
 
 Persona persistence is handled by `CharactersRAGDB` in

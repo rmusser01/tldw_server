@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any
@@ -209,7 +210,10 @@ def build_scope_snapshot(rules: list[dict[str, Any]]) -> tuple[dict[str, Any], d
     return snapshot, audit
 
 
-def normalize_persisted_persona_session_preferences(preferences: Any) -> dict[str, Any]:
+def normalize_persisted_persona_session_preferences(
+    preferences: Any, *, get_memory_top_k: Callable[[], int] | None = None
+) -> dict[str, Any]:
+    """Keep only persisted session options. Consult the caller's setting only for an invalid top-k."""
     if not isinstance(preferences, dict):
         return {}
     normalized: dict[str, Any] = {}
@@ -226,17 +230,21 @@ def normalize_persisted_persona_session_preferences(preferences: Any) -> dict[st
         try:
             normalized_top_k = int(preferences.get("memory_top_k"))
         except (TypeError, ValueError):
-            normalized_top_k = _get_persona_memory_top_k()
+            normalized_top_k = (get_memory_top_k or _get_persona_memory_top_k)()
         normalized["memory_top_k"] = max(1, normalized_top_k)
     if "session_policy_rules" in preferences:
         normalized["session_policy_rules"] = normalize_policy_rules(preferences.get("session_policy_rules"))
     return normalized
 
 
-def merge_persisted_persona_session_preferences(*payloads: Any) -> dict[str, Any]:
+def merge_persisted_persona_session_preferences(
+    *payloads: Any, normalize: Callable[[Any], dict[str, Any]] | None = None
+) -> dict[str, Any]:
+    """Apply recognized fields in order, with later payloads winning."""
+    normalize = normalize or normalize_persisted_persona_session_preferences
     merged: dict[str, Any] = {}
     for payload in payloads:
-        merged.update(normalize_persisted_persona_session_preferences(payload))
+        merged.update(normalize(payload))
     return merged
 
 
@@ -244,7 +252,9 @@ def default_persisted_persona_session_preferences(
     profile: dict[str, Any] | None,
     *,
     activity_surface: str | None = None,
+    get_memory_top_k: Callable[[], int] | None = None,
 ) -> dict[str, Any]:
+    """Build defaults without storing the separately tracked activity surface."""
     payload: dict[str, Any] = {
         "use_memory_context": True,
         "use_companion_context": True,
@@ -252,7 +262,7 @@ def default_persisted_persona_session_preferences(
             (profile or {}).get("use_persona_state_context_default"),
             default=True,
         ),
-        "memory_top_k": _get_persona_memory_top_k(),
+        "memory_top_k": (get_memory_top_k or _get_persona_memory_top_k)(),
     }
     return merge_persisted_persona_session_preferences(payload)
 
@@ -264,7 +274,11 @@ def get_session_preferences_with_activity_surface(
     user_id: str,
     persisted_preferences: Any = None,
     persisted_activity_surface: Any = None,
+    normalize: Callable[[Any], dict[str, Any]] | None = None,
+    log_sync_failure: bool = True,
 ) -> tuple[dict[str, Any], str]:
+    """Overlay persisted options while retaining the runtime's current activity surface."""
+    normalize = normalize or normalize_persisted_persona_session_preferences
     runtime_preferences = dict(
         session_manager.get_preferences(
             session_id=session_id,
@@ -272,7 +286,7 @@ def get_session_preferences_with_activity_surface(
         )
     )
     merged_preferences = dict(runtime_preferences)
-    merged_preferences.update(normalize_persisted_persona_session_preferences(persisted_preferences))
+    merged_preferences.update(normalize(persisted_preferences))
     activity_surface = normalize_persona_activity_surface(
         runtime_preferences.get("companion_activity_surface", persisted_activity_surface)
     )
@@ -288,11 +302,12 @@ def get_session_preferences_with_activity_surface(
             preferences=merged_preferences,
         )
     except Exception as exc:
-        logger.debug(
-            "Persona session preference sync skipped for session {}: {}",
-            session_id,
-            exc,
-        )
+        if log_sync_failure:
+            logger.debug(
+                "Persona session preference sync skipped for session {}: {}",
+                session_id,
+                exc,
+            )
     return dict(updated_preferences), activity_surface
 
 
