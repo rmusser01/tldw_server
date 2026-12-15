@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from tldw_Server_API.app.core.DB_Management.VNAssetPacks_DB import VNAssetPacksRepository
 from tldw_Server_API.app.core.exceptions import VNAssetGenerationError
-from tldw_Server_API.app.core.VN_Assets.prompts import build_prompt_preview
+from tldw_Server_API.app.core.VN_Assets.prompts import PromptBudgets, PromptPreview, build_prompt_preview
 
 RECIPE_VERSION = 1
 
@@ -141,6 +142,49 @@ def slot_recipe(recipe: Mapping[str, Any], slot_id: int) -> dict[str, Any]:
     raise ValueError("vn_asset_recipe_slot_mismatch")
 
 
+@dataclass(frozen=True)
+class PackPromptContext:
+    """Pack inputs shared by every slot in one preview or generation request."""
+
+    pack: Mapping[str, Any]
+    character: Mapping[str, Any]
+    world_book_entries: Sequence[Any]
+    style_lock: Mapping[str, Any]
+
+    @classmethod
+    def load(cls, repo: VNAssetPacksRepository, pack: Mapping[str, Any]) -> PackPromptContext:
+        """Read the current character and all enabled linked entries or fail the request."""
+        character = repo.get_character(int(pack["primary_character_id"]))
+        if character is None:
+            raise ValueError("primary_character_not_found")
+        return cls(
+            pack=pack,
+            character=character,
+            world_book_entries=_world_book_entries(repo, pack),
+            style_lock=_json_object(pack.get("style_lock_json")),
+        )
+
+    def preview(
+        self,
+        slot: Mapping[str, Any],
+        *,
+        labels: Mapping[str, Any],
+        budgets: PromptBudgets | None = None,
+    ) -> PromptPreview:
+        """Render a slot with generation defaults unless the preview supplies budgets."""
+        return build_prompt_preview(
+            character=self.character,
+            pack_style=self.pack.get("style_prompt"),
+            pack_scenario=self.pack.get("scenario_notes"),
+            negative_prompt=_join(self.pack.get("negative_prompt"), slot.get("negative_prompt_template")),
+            style_lock=self.style_lock,
+            slot_template=slot.get("prompt_template"),
+            labels=labels,
+            world_book_entries=self.world_book_entries,
+            budgets=budgets,
+        )
+
+
 def build_authored_recipe(
     repo: VNAssetPacksRepository,
     pack: Mapping[str, Any],
@@ -165,25 +209,12 @@ def build_authored_recipe(
         ValueError: The character or a configured world book is unavailable.
         VNAssetGenerationError: Configured context could not be read safely.
     """
-    character = repo.get_character(int(pack["primary_character_id"]))
-    if character is None:
-        raise ValueError("primary_character_not_found")
-    world_book_entries = _world_book_entries(repo, pack)
+    context = PackPromptContext.load(repo, pack)
     dimensions = _json_object(pack.get("default_dimensions_json"))
     recipes: list[dict[str, Any]] = []
     for slot in slots:
         labels = _json_object(slot.get("labels_json"))
-        negative_prompt = _join(pack.get("negative_prompt"), slot.get("negative_prompt_template"))
-        preview = build_prompt_preview(
-            character=character,
-            pack_style=pack.get("style_prompt"),
-            pack_scenario=pack.get("scenario_notes"),
-            negative_prompt=negative_prompt,
-            style_lock=_json_object(pack.get("style_lock_json")),
-            slot_template=slot.get("prompt_template"),
-            labels=labels,
-            world_book_entries=world_book_entries,
-        )
+        preview = context.preview(slot, labels=labels)
         count = int(variant_count or slot["variant_count"])
         seed_policy = _json_object(slot.get("seed_policy_json"))
         seed = _positive_int(seed_policy.get("seed")) or _positive_int(seed_policy.get("base_seed"))
