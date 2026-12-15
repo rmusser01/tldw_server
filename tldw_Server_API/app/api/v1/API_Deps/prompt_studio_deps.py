@@ -249,6 +249,10 @@ def _finish_db_lease(db_instance: PromptStudioDatabase, thread: threading.Thread
         if depths[thread]:
             return
         del depths[thread]
+        # A different thread may be ending a lease after the entry worker has
+        # started a read for another request. Let the last lease drain it.
+        if depths and thread is not threading.current_thread():
+            return
         retired = key in _pending_db_close and not depths
         if not depths:
             del _active_db_leases[key]
