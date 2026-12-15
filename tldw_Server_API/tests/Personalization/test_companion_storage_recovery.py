@@ -201,3 +201,26 @@ def test_numeric_account_keeps_its_directory_even_when_shared_with_a_legacy_text
     assert numeric.memory_counts(SHA32) == 0  # nosec B101
     assert numeric.get_or_create_profile(SHA32)["enabled"] == 0  # nosec B101
     assert get_personalization_db_for_user(USER).memory_counts(OWNER) == 1  # nosec B101
+
+
+@pytest.mark.parametrize("legacy_id", [HMAC32, SHA32])
+def test_purge_blocks_recovery_from_offline_store_after_opt_in(legacy_id: str, tmp_path: Path) -> None:
+    """A late legacy file must not undo a purge or replace fresh memories."""
+    current = PersonalizationDB.for_user(resolve_companion_storage_user_id(OWNER))
+    current.update_profile(OWNER, enabled=1)
+    legacy = PersonalizationDB.for_user(legacy_id)
+    legacy.update_profile(OWNER, enabled=1)
+    legacy.add_semantic_memory(SemanticMemory(user_id=OWNER, content="before purge"))
+    folder = tmp_path / legacy_id
+    offline = folder.rename(tmp_path / "offline")
+
+    get_personalization_db_for_user(USER).purge_user(OWNER)
+    reopened = get_personalization_db_for_user(USER)
+    reopened.update_profile(OWNER, enabled=1)
+    fresh_id = reopened.add_semantic_memory(SemanticMemory(user_id=OWNER, content="after opt-in"))
+    offline.rename(folder)
+
+    recovered = get_personalization_db_for_user(USER)
+    assert recovered.get_memory(fresh_id, OWNER) is not None  # nosec B101
+    assert recovered.memory_counts(OWNER) == 1  # nosec B101
+    assert recovered.get_or_create_profile(OWNER)["enabled"] == 1  # nosec B101

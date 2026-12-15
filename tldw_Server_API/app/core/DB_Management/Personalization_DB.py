@@ -462,6 +462,11 @@ class PersonalizationDB:
                 for statement in split_sql_statements(_SCHEMA_SQL):
                     conn.execute(statement)
                 self._migrate_schema(conn)
+                # Preserve a pre-upgrade purge even after opt-in clears profiles.purged_at.
+                conn.execute(
+                    "INSERT INTO personalization_legacy_imports (user_id, storage_id) "
+                    "SELECT user_id, '*' FROM profiles WHERE purged_at IS NOT NULL ON CONFLICT DO NOTHING"
+                )
                 conn.execute("CREATE TABLE IF NOT EXISTS personalization_schema_migrations (revision INTEGER PRIMARY KEY)")
                 conn.execute("INSERT INTO personalization_schema_migrations (revision) VALUES (?)", (_SCHEMA_REVISION,))
                 conn.commit()
@@ -610,7 +615,7 @@ class PersonalizationDB:
         # A migrated owner can be read without taking SQLite's writer lock.
         with closing(self._connect()) as conn:
             if conn.execute(
-                "SELECT 1 FROM personalization_legacy_imports WHERE user_id = ? AND storage_id = ?",
+                "SELECT 1 FROM personalization_legacy_imports WHERE user_id = ? AND storage_id IN (?, '*')",
                 (user_id, storage_id),
             ).fetchone():
                 return
@@ -626,7 +631,11 @@ class PersonalizationDB:
             # Keep this receipt across purges and re-enablement. Otherwise a later
             # open would resurrect deleted rows from the read-only source.
             profile = conn.execute("SELECT purged_at FROM profiles WHERE user_id = ?", (user_id,)).fetchone()
-            if profile and profile["purged_at"]:
+            # A concurrent purge can commit after the read-only check above.
+            if (profile and profile["purged_at"]) or conn.execute(
+                "SELECT 1 FROM personalization_legacy_imports WHERE user_id = ? AND storage_id = '*'",
+                (user_id,),
+            ).fetchone():
                 return
             conn.execute("ATTACH DATABASE ? AS historical", (source.as_uri() + "?mode=ro",))
             if not conn.execute("SELECT 1 FROM historical.profiles WHERE user_id = ?", (user_id,)).fetchone():
@@ -1774,6 +1783,12 @@ class PersonalizationDB:
                 delete_table_sql = delete_table_sql_template.format_map(locals())  # nosec B608
                 cur = conn.execute(delete_table_sql, (str(user_id),))
                 counts[table] = cur.rowcount or 0
+            # Storage IDs are decimal. Reserve '*' for all historical stores,
+            # including ones that were unavailable when the owner purged.
+            conn.execute(
+                "INSERT INTO personalization_legacy_imports (user_id, storage_id) VALUES (?, '*') ON CONFLICT DO NOTHING",
+                (str(user_id),),
+            )
             # Reset profile to disabled and stamp purged_at
             now = _utcnow_iso()
             conn.execute(
