@@ -132,6 +132,19 @@ def test_warm_schema_repairs_missing_columns_and_recreated_files(db: CharactersR
             fresh.close_connection()
 
 
+@pytest.mark.parametrize("column", ["storage_token", "storage_progress_json"])
+def test_warm_schema_restores_each_missing_storage_column(db: CharactersRAGDB, column: str) -> None:
+    """A pre-receipt file restored in place must still support the next storage transaction."""
+    VNAssetPacksRepository.initialized(db)
+    with db.transaction() as conn:
+        if column == "storage_token":
+            conn.execute("ALTER TABLE vn_asset_idempotency_records DROP COLUMN storage_token")
+        else:
+            conn.execute("ALTER TABLE vn_asset_idempotency_records DROP COLUMN storage_progress_json")
+    VNAssetPacksRepository.initialized(db)
+    db.execute_query("SELECT storage_token, storage_progress_json FROM vn_asset_idempotency_records")
+
+
 def test_latest_provenance_transfers_only_winning_journals(db: CharactersRAGDB) -> None:
     """An older full journal must never cross the SQLite row-factory boundary."""
     repo = VNAssetPacksRepository.initialized(db)

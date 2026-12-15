@@ -383,6 +383,7 @@ class VNAssetPacksRepository:
             SELECT b.planned_count, b.enqueued_count, b.enqueue_error, b.recipe_version, b.recipe_json,
                    b.legacy_plan_json, b.legacy_dispatch_queue, b.legacy_reserved_count,
                    b.execution_recipe_json, b.source_batch_id, i.status, i.batch_id,
+                   i.storage_token, i.storage_progress_json,
                    s.last_failed_batch_id, s.latest_generation_batch_id,
                    r.outcome_status, r.item_id, r.deleted_item_json, r.claim_lease_id, r.claim_token
             FROM vn_asset_batches AS b, vn_asset_idempotency_records AS i, vn_asset_slots AS s,
