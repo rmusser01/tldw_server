@@ -1515,7 +1515,7 @@ export const CharacterSelect: React.FC<Props> = ({
       items.push({
         key: "mood-portraits-heading",
         label: (
-          <div className="w-full text-left text-[11px] font-semibold uppercase tracking-wide text-text-subtle">
+          <div className="w-full text-left text-label font-semibold uppercase tracking-wide text-text-subtle">
             {t("sidepanel:characterSelect.moodPortraits", {
               defaultValue: "Mood portraits"
             })}
