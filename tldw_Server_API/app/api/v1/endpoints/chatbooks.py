@@ -930,21 +930,26 @@ async def import_chatbook(
         # Import chatbook
         rid = ensure_request_id(request)
         ensure_traceparent(request)
-        success, message, result = await service.import_chatbook(
-            file_path=str(temp_file),
-            source_filename=safe_filename,
-            content_selections=import_request.content_selections,
-            conflict_resolution=import_request.conflict_resolution,
-            prefix_imported=import_request.prefix_imported,
-            import_media=import_request.import_media,
-            import_embeddings=import_request.import_embeddings,
-            async_mode=import_request.async_mode,
-            request_id=rid,
-            source_format=import_request.source_format.value,
-            selected_openwebui_user_id=import_request.selected_openwebui_user_id,
-        )
+        try:
+            success, message, result = await service.import_chatbook(
+                file_path=str(temp_file),
+                source_filename=safe_filename,
+                content_selections=import_request.content_selections,
+                conflict_resolution=import_request.conflict_resolution,
+                prefix_imported=import_request.prefix_imported,
+                import_media=import_request.import_media,
+                import_embeddings=import_request.import_embeddings,
+                async_mode=import_request.async_mode,
+                request_id=rid,
+                source_format=import_request.source_format.value,
+                selected_openwebui_user_id=import_request.selected_openwebui_user_id,
+            )
+            preserve_upload = bool(success and import_request.async_mode and result)
+        except DispatchUnconfirmed as exc:
+            # Jobs may already own the upload. Use the ordinary async failure response.
+            preserve_upload = True
+            success, message, result = False, str(exc), exc.job_id
 
-        preserve_upload = bool(success and import_request.async_mode and result)
         if success:
             if import_request.async_mode:
                 # Async mode - return job ID
@@ -1028,15 +1033,6 @@ async def import_chatbook(
 
     except HTTPException:
         raise
-    except DispatchUnconfirmed as exc:
-        # Jobs may already have committed the import despite a lost acknowledgment.
-        preserve_upload = True
-        return ImportChatbookResponse(
-            success=False,
-            message=str(exc),
-            source_format=import_request.source_format,
-            job_id=exc.job_id,
-        )
     except QuotaExceededError as exc:
         raise HTTPException(status_code=429, detail=str(exc)) from None
     except _CHATBOOKS_NONCRITICAL_EXCEPTIONS:

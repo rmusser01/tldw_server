@@ -163,7 +163,7 @@ _CHATBOOK_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
     json.JSONDecodeError,
     zipfile.BadZipFile,
 )
-_ADMISSION_ERRORS = (
+_ADMISSION_ERRORS: tuple[type[BaseException], ...] = (
     *_CHATBOOK_NONCRITICAL_EXCEPTIONS,
     *_PG_ERRORS,
     sqlite3.Error,
