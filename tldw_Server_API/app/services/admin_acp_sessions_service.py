@@ -11,7 +11,6 @@ from __future__ import annotations
 import asyncio
 import copy
 import fnmatch
-import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -198,7 +197,8 @@ def _policy_scope_id(value: str | int | None) -> int | None:
     if value is None:
         return None
     text = str(value).strip()
-    if not re.fullmatch(r"[+-]?[0-9]+", text):
+    digits = text[1:] if text.startswith(("+", "-")) else text
+    if not digits.isascii() or not digits.isdecimal():
         raise ValueError("Invalid numeric ACP permission scope")
     return int(text)
 
