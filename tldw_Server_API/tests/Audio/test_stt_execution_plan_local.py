@@ -11,72 +11,65 @@ from typing import Any
 import numpy as np
 import pytest
 
-# Keep optional native runtimes out of ordinary unit tests.
-if "torch" not in sys.modules:
-    fake_torch = types.ModuleType("torch")
-    fake_torch.__spec__ = importlib.machinery.ModuleSpec("torch", loader=None)
-    fake_torch.Tensor = object
-    fake_torch.float16 = "float16"
-    fake_torch.float32 = "float32"
-    fake_torch.bfloat16 = "bfloat16"
-    fake_torch.nn = types.SimpleNamespace(Module=object)
-    fake_torch.cuda = types.SimpleNamespace(is_available=lambda: False)
-    fake_torch.no_grad = lambda: types.SimpleNamespace(
-        __enter__=lambda self: None,
-        __exit__=lambda self, *_args: None,
-    )
-    sys.modules["torch"] = fake_torch
-
-test_torch = sys.modules["torch"]
-for dtype_name in ("float16", "float32", "bfloat16"):
-    if not hasattr(test_torch, dtype_name):
-        setattr(test_torch, dtype_name, dtype_name)
-if not hasattr(test_torch, "no_grad"):
-    test_torch.no_grad = lambda: types.SimpleNamespace(
-        __enter__=lambda self: None,
-        __exit__=lambda self, *_args: None,
-    )
-
-if "faster_whisper" not in sys.modules:
-    fake_fw = types.ModuleType("faster_whisper")
-    fake_fw.__spec__ = importlib.machinery.ModuleSpec(
-        "faster_whisper",
-        loader=None,
-    )
-    fake_fw.WhisperModel = object
-    fake_fw.BatchedInferencePipeline = object
-    sys.modules["faster_whisper"] = fake_fw
-
-if "transformers" not in sys.modules:
-    fake_transformers = types.ModuleType("transformers")
-    fake_transformers.__spec__ = importlib.machinery.ModuleSpec(
-        "transformers",
-        loader=None,
-    )
-    fake_transformers.AutoProcessor = object
-    fake_transformers.Qwen2AudioForConditionalGeneration = object
-    sys.modules["transformers"] = fake_transformers
-
-from tldw_Server_API.app.core.exceptions import (  # noqa: E402
+from tldw_Server_API.app.core.exceptions import (
     STTExecutionPlanError,
     STTExecutionUnsupportedError,
     STTTranscriptionError,
 )
-from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import (  # noqa: E402
+from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import (
     Audio_Transcription_Lib as atlib,
 )
-from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import (  # noqa: E402
+from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import (
     Audio_Transcription_Nemo as nemo,
 )
-from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import (  # noqa: E402
+from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import (
     Audio_Transcription_Parakeet_MLX as parakeet_mlx,
 )
-from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import (  # noqa: E402
+from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import (
     Audio_Transcription_Parakeet_ONNX as parakeet_onnx,
 )
-from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import (  # noqa: E402
+from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import (
     stt_provider_adapter as spa,
 )
+
+
+@pytest.fixture(autouse=True)
+def _local_audio_dependencies(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep optional model substitutes local to each test, including during joint collection."""
+    if "torch" not in sys.modules:
+        fake_torch = types.ModuleType("torch")
+        fake_torch.__spec__ = importlib.machinery.ModuleSpec("torch", loader=None)
+        fake_torch.Tensor = object
+        fake_torch.float16 = "float16"
+        fake_torch.float32 = "float32"
+        fake_torch.bfloat16 = "bfloat16"
+        fake_torch.nn = types.SimpleNamespace(Module=object)
+        fake_torch.cuda = types.SimpleNamespace(is_available=lambda: False)
+        fake_torch.no_grad = lambda: types.SimpleNamespace(
+            __enter__=lambda self: None,
+            __exit__=lambda self, *_args: None,
+        )
+        monkeypatch.setitem(sys.modules, "torch", fake_torch)
+
+    if "faster_whisper" not in sys.modules:
+        fake_fw = types.ModuleType("faster_whisper")
+        fake_fw.__spec__ = importlib.machinery.ModuleSpec(
+            "faster_whisper",
+            loader=None,
+        )
+        fake_fw.WhisperModel = object
+        fake_fw.BatchedInferencePipeline = object
+        monkeypatch.setitem(sys.modules, "faster_whisper", fake_fw)
+
+    if "transformers" not in sys.modules:
+        fake_transformers = types.ModuleType("transformers")
+        fake_transformers.__spec__ = importlib.machinery.ModuleSpec(
+            "transformers",
+            loader=None,
+        )
+        fake_transformers.AutoProcessor = object
+        fake_transformers.Qwen2AudioForConditionalGeneration = object
+        monkeypatch.setitem(sys.modules, "transformers", fake_transformers)
 
 
 def _route(
