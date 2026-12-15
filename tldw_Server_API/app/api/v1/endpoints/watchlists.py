@@ -68,7 +68,13 @@ from tldw_Server_API.app.core.AuthNZ.websocket_principal import (
 )
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
-from tldw_Server_API.app.core.DB_Management.Watchlists_DB import JobRow, ScrapedItemRow, WatchlistJobChangedError, WatchlistsDatabase
+from tldw_Server_API.app.core.DB_Management.Watchlists_DB import (
+    JobRow,
+    ScrapedItemRow,
+    WatchlistJobChangedError,
+    WatchlistJobIdentityConflictError,
+    WatchlistsDatabase,
+)
 from tldw_Server_API.app.core.Collections.output_files import OutputFileWriteError, reserved_output_file
 from tldw_Server_API.app.core.exceptions import (
     APIValidationError,
@@ -3022,10 +3028,13 @@ async def delete_source(
         existing_source = _source_response_from_row(db, db.get_source(source_id))
     except KeyError:
         existing_source = None
-    ok, restore_expires_at = db.delete_source_reversible(
-        source_id,
-        undo_window_seconds=WATCHLISTS_DELETE_RESTORE_WINDOW_SECONDS,
-    )
+    try:
+        ok, restore_expires_at = db.delete_source_reversible(
+            source_id,
+            undo_window_seconds=WATCHLISTS_DELETE_RESTORE_WINDOW_SECONDS,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if not ok or not restore_expires_at:
         raise HTTPException(status_code=404, detail="source_not_found")
     if existing_source is not None:
@@ -4307,8 +4316,12 @@ async def delete_job(
             expected_job=r,
             retire_schedule=retire_schedule,
         )
+    except WatchlistJobIdentityConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except WatchlistJobChangedError:
         raise HTTPException(status_code=409, detail="job_schedule_changed") from None
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if not ok or not restore_expires_at:
         raise HTTPException(status_code=404, detail="job_not_found")
     retry_watchlist_schedule_retirements(db, r)
@@ -4328,6 +4341,8 @@ async def restore_job(
 ):
     try:
         row = db.restore_job(job_id)
+    except WatchlistJobIdentityConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc) or "job_restore_conflict") from exc
     except WatchlistJobChangedError:
         raise HTTPException(status_code=409, detail="job_restore_conflict") from None
     except KeyError as exc:
@@ -4335,6 +4350,8 @@ async def restore_job(
         if code == "job_restore_expired":
             raise HTTPException(status_code=410, detail=code) from None
         raise HTTPException(status_code=404, detail=code) from None
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc) or "job_restore_conflict") from exc
 
     # Recompute next_run_at and re-register scheduler linkage for restored jobs.
     try:
