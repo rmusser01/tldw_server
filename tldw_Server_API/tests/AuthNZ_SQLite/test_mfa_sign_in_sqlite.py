@@ -8,6 +8,7 @@ import pyotp
 import pytest
 from jose import jwt as jose_jwt
 
+from tldw_Server_API.app.core.AuthNZ import identity_write_limits
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.jwt_service import get_jwt_service
 from tldw_Server_API.app.core.AuthNZ.repos.mfa_repo import AuthnzMfaRepo, MFAAlreadySetError
@@ -32,7 +33,8 @@ async def test_a_failed_mfa_lookup_on_password_sign_in_fails_closed(two_user_cli
     assert after == before
 
 
-async def test_wrong_mfa_codes_count_across_the_link_and_mfa_login(two_user_client):
+async def test_wrong_mfa_codes_count_across_the_link_and_mfa_login(two_user_client, monkeypatch):
+    monkeypatch.delenv("RG_ENABLED", raising=False)
     ctx = two_user_client
     secret = turn_mfa_on(ctx)
     challenge = ctx.client.post("/api/v1/auth/login", data={"username": "alice", "password": ctx.password})
@@ -56,6 +58,11 @@ async def test_wrong_mfa_codes_count_across_the_link_and_mfa_login(two_user_clie
     assert last.status_code == 429 and int(last.headers["Retry-After"]) >= 1
     jti = jose_jwt.get_unverified_claims(link)["jti"]
     pool = await get_db_pool()
+    # The counter's own 429, not the Resource Governor's, whose text is the same.
+    async with pool.acquire() as conn:
+        assert await identity_write_limits.seconds_until_allowed(
+            conn, ctx.alice_id, identity_write_limits.WRONG_MFA_CODE
+        )
     assert await pool.fetchval("SELECT count(*) FROM token_blacklist WHERE jti = ?", jti) == 0
 
 
@@ -113,6 +120,39 @@ async def test_admin_required_mfa_enrols_at_password_sign_in(two_user_client):
         data={"password": ctx.password},
     )
     assert disable.status_code == 403 and disable.json()["detail"]["code"] == "mfa_required_by_admin"
+    repo_ = AuthnzMfaRepo(await get_db_pool())
+    # Without the guard the write replaces the stored secret.
+    await repo_.set_mfa_config(
+        user_id=ctx.alice_id,
+        encrypted_secret="replaced-secret",
+        backup_codes_json="[]",
+        updated_at=datetime.now(timezone.utc),
+        only_if_unset=False,
+    )
+    assert await repo_.get_encrypted_totp_secret(ctx.alice_id) == "replaced-secret"
+
+
+async def test_a_second_enrolment_cannot_replace_a_stored_secret_even_past_the_status_check(
+    two_user_client, monkeypatch
+):
+    ctx = two_user_client
+    await _require_mfa(ctx, ctx.alice_id)
+    first, second = _sign_in(ctx), _sign_in(ctx)
+    secret1 = first.json()["enrollment"]["secret"]
+    secret2 = second.json()["enrollment"]["secret"]
+    assert _complete(ctx, first.json()["session_token"], pyotp.TOTP(secret1).now()).status_code == 200
+
+    async def _reports_mfa_off(self, user_id):
+        return {"two_factor_enabled": False, "has_secret": False, "has_backup_codes": False}
+
+    # A second completion that read the status before the first one wrote: only the conditional write refuses it.
+    with monkeypatch.context() as stale:
+        stale.setattr(AuthnzMfaRepo, "get_mfa_status_row", _reports_mfa_off)
+        late = _complete(ctx, second.json()["session_token"], pyotp.TOTP(secret2).now())
+    assert (late.status_code, late.json()) == (400, {"detail": "MFA session expired or invalid"})
+    third = _sign_in(ctx)
+    assert third.status_code == 202, third.text
+    assert _complete(ctx, third.json()["session_token"], pyotp.TOTP(secret1).now()).status_code == 200
 
 
 async def test_an_enrolment_challenge_dies_with_a_password_reset(two_user_client):

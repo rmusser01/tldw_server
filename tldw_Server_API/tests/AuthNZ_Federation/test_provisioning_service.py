@@ -232,6 +232,7 @@ async def test_grant_conflict_reaches_transaction_boundary(context):
         ({"email_verified": 1}, {}, False),
         ({}, {}, False),
         ({}, {"assume_email_verified": True}, True),
+        ({}, {"assume_email_verified": "false"}, False),
     ),
 )
 def test_email_claim_trusted_needs_a_verified_email_or_the_providers_assurance(
@@ -240,5 +241,26 @@ def test_email_claim_trusted_needs_a_verified_email_or_the_providers_assurance(
     expected: bool,
 ) -> None:
     mapped = preview_claim_mapping({}, {"sub": "s", "email": "a@example.com", **claims_extra})
+
+    assert email_claim_trusted({"provisioning_policy": policy}, mapped) is expected
+
+
+@pytest.mark.parametrize(
+    ("mapping", "policy", "expected"),
+    (
+        ({"email": "upn"}, {}, False),
+        ({"email": "upn"}, {"assume_email_verified": True}, True),
+        ({"email": "upn", "email_verified": "upn_verified"}, {}, False),
+        ({"email": "email"}, {}, True),
+    ),
+)
+def test_a_remapped_email_is_not_vouched_for_by_the_default_email_verified_claim(
+    mapping: dict,
+    policy: dict,
+    expected: bool,
+) -> None:
+    claims = {"sub": "s", "email": "a@example.com", "upn": "a@example.com", "email_verified": True}
+
+    mapped = preview_claim_mapping(mapping, claims)
 
     assert email_claim_trusted({"provisioning_policy": policy}, mapped) is expected
