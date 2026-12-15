@@ -20,7 +20,11 @@ This document describes vector store administration endpoints and advanced query
 
 - POST `/api/v1/vector_stores/admin/hnsw_ef_search`
   - Body: `{ "ef_search": 128 }`
-  - Sets session-level HNSW `ef_search` for PG. No-op for Chroma.
+  - Accepts an integer from 1 through 1000. The admin, system configuration and vector administration permission checks still apply.
+  - With pgvector, a successful request saves the value for the authenticated owner across that owner's stores and embedding dimensions. Each subsequent Vector Stores API search sets `hnsw.ef_search` on its PostgreSQL connection. Index info reports the value chosen for a fresh adapter. This setting affects HNSW scans only and does not rebuild an index.
+  - The override lives in the owner's `vector_store_meta.db`. Workers must share that metadata directory. The target includes the configured database endpoint, database, role, namespace, distance metric and configured default. Changing credentials alone keeps the override. Changing targets or defaults selects an independent scope.
+  - To clear the override, post the configured `[RAG] pgvector_hnsw_ef_search` value (64 by default). A failed metadata write returns HTTP 503. Saving the preference does not check server reachability.
+  - Chroma manages its own index. This POST now returns HTTP 400 on Chroma instead of acknowledging a no-op. Chroma index info omits `ef_search`.
 
 - POST `/api/v1/vector_stores/{store_id}/admin/rebuild_index`
   - Body: `{ "index_type": "hnsw"|"ivfflat"|"drop", "metric": "cosine"|"euclidean"|"ip", "m": 16, "ef_construction": 200, "lists": 100 }`
