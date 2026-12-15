@@ -355,10 +355,14 @@ async def test_memory_eviction_batch_scales_with_a_flood(monkeypatch):
     gov, _ = _gov("memory", {"fast": {"requests": {"rpm": 600, "burst": 1.0}, "scopes": ["user"]}}, clock)
     for user in range(100):
         await _admits(gov, _req(f"user:{user}", "fast"), 1)
-        gov._leases[("fast", "streams", "user", str(user))] = {}
+        ttl = 60 if user < 10 else 700
+        request = _req(f"user:{user}", "fast", streams={"units": 1, "max_concurrent": 1, "ttl_sec": ttl})
+        assert (await gov.reserve(request))[0].allowed
     clock.advance(601)
-    gov._maybe_evict_idle(clock())
-    assert (len(gov._buckets), len(gov._leases)) == (90, 90)
+    await gov.commit("unknown")
+    # The bucket sweep rotates a tenth. Lease expiry follows its own deadlines.
+    assert len(gov._buckets) == 90
+    assert {key[-1] for key in gov._leases} == {str(user) for user in range(10, 100)}
 
 
 def _redis_maps(gov: Any) -> dict[str, dict]:
