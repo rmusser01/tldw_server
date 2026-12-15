@@ -128,7 +128,7 @@ class SupervisedPolicyEngine:
         self._db = guardian_db
         self._lock = threading.RLock()
         # Cache: "<dependent_user_id>:<chat_type>" -> list of (policy, compiled_regex, governance_policy)
-        self._compiled_cache: dict[str, list[_CompiledPolicy]] = {}
+        self._compiled_cache: dict[str, list[tuple[SupervisedPolicy, re.Pattern, GovernancePolicy | None]]] = {}
         self._cache_timestamps: dict[str, float] = {}
         self._cache_ttl_seconds = 60.0  # refresh every minute
 
@@ -148,7 +148,7 @@ class SupervisedPolicyEngine:
         self,
         dependent_user_id: str,
         chat_type: str | None = None,
-    ) -> list[_CompiledPolicy]:
+    ) -> list[tuple[SupervisedPolicy, re.Pattern, GovernancePolicy | None]]:
         uid = str(dependent_user_id)
         cache_key = f"{uid}:{chat_type or ''}"
         now = datetime.now(timezone.utc).timestamp()
@@ -159,7 +159,7 @@ class SupervisedPolicyEngine:
 
         # Fetch and compile outside the lock
         policies = self._db.list_active_policies_for_dependent(uid)
-        compiled: list[_CompiledPolicy] = []
+        compiled: list[tuple[SupervisedPolicy, re.Pattern, GovernancePolicy | None]] = []
         for pol in policies:
             if not pol.pattern:
                 continue
