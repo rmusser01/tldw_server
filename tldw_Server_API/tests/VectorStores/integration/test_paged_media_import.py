@@ -86,9 +86,14 @@ def importer(monkeypatch):
     for name in ("init_db", "create_batch", "update_batch"):
         monkeypatch.setattr(routes._vector_store_batches_db, name, lambda *a, **kw: None)
 
+    async def create(*args, **kwargs):
+        return SimpleNamespace(id="vs-test")
+
+    monkeypatch.setattr(routes, "create_vector_store", create)
+
     async def run(db, **fields):
         recorded.clear()
-        req = routes.CreateFromMediaRequest(store_name="Book", update_existing_store_id="vs-test", **fields)
+        req = routes.CreateFromMediaRequest(store_name="Book", **fields)
         result = await routes.create_store_from_media(req, User(id=1, username="writer"), db)
         assert result["upserted"] == len(recorded)
         return list(recorded)
