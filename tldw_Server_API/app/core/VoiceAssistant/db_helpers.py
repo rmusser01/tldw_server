@@ -211,6 +211,11 @@ def delete_voice_command(
     return True
 
 
+def _stored_action_result(session: VoiceSessionContext) -> str | None:
+    """Serialize the server's last action for voice session storage."""
+    return json.dumps(session.last_action_result) if session.last_action_result else None
+
+
 def save_voice_session(
     db,
     session: VoiceSessionContext,
@@ -248,7 +253,7 @@ def save_voice_session(
                 json.dumps(session.metadata),
                 json.dumps(session.conversation_history),
                 json.dumps(session.pending_intent.model_dump()) if session.pending_intent else None,
-                json.dumps(session.last_action_result) if session.last_action_result else None,
+                _stored_action_result(session),
                 utc_iso_sort_key(session.created_at),
                 utc_iso_sort_key(session.last_activity),
             ),
