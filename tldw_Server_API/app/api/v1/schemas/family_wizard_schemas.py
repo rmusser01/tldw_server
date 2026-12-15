@@ -244,14 +244,14 @@ class HouseholdInvitePreviewResponse(BaseModel):
 
 
 class HouseholdInviteAcceptRegisterRequest(BaseModel):
-    token: str = Field(..., min_length=8)
+    token: str
     username: str = Field(..., min_length=3, max_length=50, pattern="^[a-zA-Z0-9_-]+$")
     email: EmailStr
     password: str = Field(..., min_length=10)
 
 
 class HouseholdInviteAcceptClaimRequest(BaseModel):
-    token: str = Field(..., min_length=8)
+    token: str
 
 
 class HouseholdInviteAcceptResponse(BaseModel):

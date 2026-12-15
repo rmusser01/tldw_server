@@ -20,6 +20,7 @@ from tldw_Server_API.app.api.v1.schemas.family_wizard_schemas import (
     ResendPendingInvitesRequest,
 )
 from tldw_Server_API.app.core.AuthNZ.exceptions import DuplicateUserError
+from tldw_Server_API.app.core.config import settings as app_settings
 from tldw_Server_API.app.core.DB_Management import Guardian_DB as guardian
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.Guardian_DB import GuardianDB
@@ -28,11 +29,13 @@ from tldw_Server_API.app.core.DB_Management.Guardian_DB import GuardianDB
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     """Prepare a pending plan and separate database handles on a fixed clock."""
-    path = str(tmp_path / "73.db")
+    base = tmp_path / "user_databases"
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(base))
+    monkeypatch.setitem(app_settings, "USER_DB_BASE_DIR", str(base))
+    path = str(DatabasePaths.get_guardian_db_path(73))
     db = GuardianDB(path)
     clock = ["2026-01-01T00:00:00+00:00"]
     monkeypatch.setattr(guardian, "_utcnow_iso", lambda: clock[0])
-    monkeypatch.setattr(DatabasePaths, "get_guardian_db_path", lambda user_id: tmp_path / f"{user_id}.db")
     draft = db.create_household_draft("73", mode="family", name="Home")
     owner = db.add_household_member_draft(draft, "guardian", "Parent", user_id="73")
     member = db.add_household_member_draft(draft, "dependent", "Alex", account_mode="invite_new")

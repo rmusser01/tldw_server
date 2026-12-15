@@ -3,8 +3,14 @@ Guardian DB resolution helpers shared by core and API layers.
 """
 from __future__ import annotations
 
+import re
+import sqlite3
+from contextlib import closing
+from typing import Any
+
 from tldw_Server_API.app.core.DB_Management.Guardian_DB import GuardianDB
-from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths, resolve_trusted_database_path
+from tldw_Server_API.app.core.exceptions import StoragePathValidationError
 
 
 def coerce_guardian_storage_user_id(raw_user_id: object) -> int:
@@ -58,3 +64,40 @@ def resolve_existing_guardian_db_for_user_id(user_id: object) -> GuardianDB:
         raise FileNotFoundError("Guardian DB does not exist")
     # lgtm[py/path-injection] storage_user_id is coerced to int before path resolution.
     return GuardianDB(str(db_path))
+
+
+def resolve_household_invite(token: str) -> tuple[GuardianDB, dict[str, Any]] | None:
+    """Verify an issued owner.id.nonce link before opening a writable GuardianDB."""
+    match = re.fullmatch(r"([0-9]{1,19})[.]([0-9a-f]{16})[.][0-9a-f]{16}", token)
+    if not match:
+        return None
+    owner, invite_id = match.groups()
+    storage_id = coerce_guardian_storage_user_id(owner)
+    if storage_id < 1:
+        return None
+
+    try:
+        path = resolve_trusted_database_path(
+            DatabasePaths.resolve_guardian_db_path(storage_id), label="guardian database"
+        )
+        if not path.is_file():
+            return None
+        # GuardianDB initializes and migrates on construction. Probe by primary key
+        # first, keeping the original owner spelling for previously issued links.
+        with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=1)) as conn:
+            found = conn.execute(
+                """SELECT 1 FROM guardian_household_member_invites AS i
+                   JOIN guardian_household_drafts AS h ON h.id = i.household_draft_id
+                   WHERE i.id = ? AND i.invite_token = ? AND h.owner_user_id = ?""",
+                (invite_id, token, owner),
+            ).fetchone()
+        if not found:
+            return None
+        db = GuardianDB(str(path))
+        invite = db.get_household_member_invite(invite_id)
+    except (OSError, sqlite3.Error, StoragePathValidationError, ValueError):
+        return None
+    # Confirm the writable read still refers to the same link as the probe.
+    if not invite or invite["invite_token"] != token:
+        return None
+    return db, invite
