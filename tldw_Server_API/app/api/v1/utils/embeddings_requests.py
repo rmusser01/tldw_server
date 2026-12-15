@@ -7,7 +7,7 @@ import json
 import os
 import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
 from contextlib import suppress
 from typing import Any
 
@@ -786,6 +786,37 @@ def _is_multi_user_runtime() -> bool:
         return True
 
 
+def orchestrator_priority_enabled() -> bool:
+    """Resolve priority reporting for both sampling and snapshot construction."""
+    return os.getenv("EMBEDDINGS_PRIORITY_ENABLED", "false").lower() in ("1", "true", "yes")
+
+
+async def _worker_metrics(client: aioredis.Redis) -> AsyncIterator[str | bytes | None]:
+    """Bound both total keys and MGET size, even if SCAN exceeds its count hint."""
+    remaining = ORCH_SCAN_MAX_KEYS
+    batch_size = 100
+    cursor = 0
+    mget = getattr(client, "mget", None)
+    # MATCH may return empty pages across a large, unrelated keyspace.
+    for _ in range(ORCH_SCAN_MAX_KEYS):
+        cursor, keys = await client.scan(cursor, match="worker:metrics:*", count=batch_size)
+        count = min(remaining, len(keys))
+        for start in range(0, count, batch_size):
+            batch = keys[start:min(start + batch_size, count)]
+            if mget is None:
+                # The in-memory Redis adapter only implements single-key GET.
+                for key in batch:
+                    yield await client.get(key)
+            else:
+                for value in await mget(batch):
+                    yield value
+        remaining -= count
+        if cursor == 0 or remaining == 0:
+            return
+    if cursor:
+        logger.warning("Orchestrator worker scan reached its page limit, reporting partial stage counters")
+
+
 async def _build_orchestrator_snapshot(client: aioredis.Redis, now_ts: float | None = None) -> dict[str, Any]:
     """Compute a single orchestrator snapshot.
 
@@ -801,7 +832,7 @@ async def _build_orchestrator_snapshot(client: aioredis.Redis, now_ts: float | N
     dlq_depths: dict[str, int] = {}
     ages: dict[str, float] = {}
     # Optional per-priority depths when priority routing is enabled
-    priority_enabled = str(os.getenv("EMBEDDINGS_PRIORITY_ENABLED", "false")).lower() in ("1", "true", "yes")
+    priority_enabled = orchestrator_priority_enabled()
     priority_depths: dict[str, dict[str, int]] = {"chunking": {}, "embedding": {}, "storage": {}, "content": {}}
     for stage, q in queues.streams.items():
         try:
@@ -844,31 +875,18 @@ async def _build_orchestrator_snapshot(client: aioredis.Redis, now_ts: float | N
         "storage": {"processed": 0, "failed": 0},
         "content": {"processed": 0, "failed": 0},
     }
-    try:
-        cursor = 0
-        processed = 0
-        while True:
-            cursor, keys = await client.scan(cursor, match="worker:metrics:*", count=100)
-            for k in keys:
-                if processed >= ORCH_SCAN_MAX_KEYS:
-                    cursor = 0
-                    break
-                data = await client.get(k)
-                processed += 1
-                if not data:
-                    continue
-                try:
-                    m = json.loads(data)
-                    st = str(m.get("worker_type", "")).lower()
-                    if st in stages:
-                        stages[st]["processed"] += int(m.get("jobs_processed", 0) or 0)
-                        stages[st]["failed"] += int(m.get("jobs_failed", 0) or 0)
-                except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-                    continue
-            if cursor == 0:
-                break
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-        pass
+    with suppress(_EMBEDDINGS_NONCRITICAL_EXCEPTIONS):
+        async for data in _worker_metrics(client):
+            if not data:
+                continue
+            try:
+                m = json.loads(data)
+                st = str(m.get("worker_type", "")).lower()
+                if st in stages:
+                    stages[st]["processed"] += int(m.get("jobs_processed", 0) or 0)
+                    stages[st]["failed"] += int(m.get("jobs_failed", 0) or 0)
+            except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
+                continue
 
     # stage flags
     flags: dict[str, dict[str, bool]] = {}
