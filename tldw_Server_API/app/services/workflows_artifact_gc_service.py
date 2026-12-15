@@ -5,19 +5,25 @@ import contextlib
 import os
 import re
 import stat
+from collections.abc import Callable
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from sqlite3 import Error as SQLiteError
 from typing import Any
 
 from loguru import logger
 
-from tldw_Server_API.app.core.DB_Management.DB_Manager import create_workflows_database, get_content_backend_instance
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
 from tldw_Server_API.app.core.Workflows.adapters._common import artifacts_base_dir, sanitize_path_component
 from tldw_Server_API.app.core.Workflows.adapters.media.ingest import workflow_ingest_root
+from tldw_Server_API.app.services import workflows_db_maintenance as maintenance
+
+_PAGE_SIZE = 100
 
 _GC_NONCRITICAL_EXCEPTIONS = (
+    BackendDatabaseError,
     AttributeError,
     OSError,
     RuntimeError,
@@ -130,9 +136,53 @@ def _record_artifact_gc_event(
     try:
         db.append_event(tenant_id, run_id, "artifact_gc", payload)
     except _GC_NONCRITICAL_EXCEPTIONS as exc:
-        logger.bind(error_type=type(exc).__name__).warning(
-            "Artifact GC: failed to append workflow evidence"
-        )
+        logger.bind(error_type=type(exc).__name__).warning("Artifact GC: failed to append workflow evidence")
+
+
+def _collect_expired(
+    db: WorkflowsDatabase,
+    stopping: Callable[[], bool],
+    *,
+    retention_days: int,
+) -> None:
+    """Keep one cutoff per sweep and revisit failed removals on the next sweep."""
+    cutoff_iso = WorkflowsDatabase.artifact_retention_cutoff(retention_days, _now_utc())
+    after_id = None
+    deleted = 0
+    while not stopping():
+        rows = db.list_artifacts_older_than(cutoff_iso, after_id=after_id, limit=_PAGE_SIZE)
+        for r in rows:
+            if stopping():
+                return
+            try:
+                artifact_id = str(r.get("artifact_id") or "")
+                run_id = str(r.get("run_id") or "")
+                artifact_type = r.get("type")
+                try:
+                    outcome = _retire_artifact(db, r, cutoff_iso)
+                except OSError as exc:
+                    logger.bind(error_type=type(exc).__name__).warning("Artifact GC: failed to delete artifact file")
+                    continue
+                if outcome is None:
+                    continue
+                _record_artifact_gc_event(
+                    db,
+                    tenant_id=str(r.get("tenant_id") or "default"),
+                    run_id=run_id,
+                    artifact_id=artifact_id,
+                    file_outcome=outcome,
+                    artifact_type=str(artifact_type) if artifact_type is not None else None,
+                    file_deleted=outcome == "deleted",
+                    retention_days=retention_days,
+                )
+                deleted += 1
+            except _GC_NONCRITICAL_EXCEPTIONS as e:
+                logger.bind(error_type=type(e).__name__).warning("Artifact GC: error deleting artifact")
+        if len(rows) < _PAGE_SIZE:
+            break
+        after_id = rows[-1]["artifact_id"]
+    if deleted:
+        logger.info(f"Artifact GC: deleted {deleted} artifacts older than {retention_days} days")
 
 
 async def run_workflows_artifact_gc_worker(stop_event: asyncio.Event) -> None:
@@ -146,49 +196,16 @@ async def run_workflows_artifact_gc_worker(stop_event: asyncio.Event) -> None:
       - Preserve retryable local failures. Retire unverified references without deleting files.
       - Runs are not checked; age is by artifact.created_at timestamp.
     """
-    backend = get_content_backend_instance()
-    db: WorkflowsDatabase = create_workflows_database(backend=backend)
-
     interval = int(os.getenv("WORKFLOWS_ARTIFACT_GC_INTERVAL_SEC", "3600"))
     retention_days = int(os.getenv("WORKFLOWS_ARTIFACT_RETENTION_DAYS", "30"))
     logger.info(f"Starting Workflows artifact GC worker (interval={interval}s, retention_days={retention_days})")
 
     while not stop_event.is_set():
         try:
-            cutoff_iso = WorkflowsDatabase.artifact_retention_cutoff(retention_days, _now_utc())
-            rows = db.list_artifacts_older_than(cutoff_iso)
-            deleted = 0
-            for r in rows:
-                try:
-                    artifact_id = str(r.get("artifact_id") or "")
-                    run_id = str(r.get("run_id") or "")
-                    artifact_type = r.get("type")
-                    try:
-                        outcome = _retire_artifact(db, r, cutoff_iso)
-                    except OSError as exc:
-                        logger.bind(error_type=type(exc).__name__).warning(
-                            "Artifact GC: failed to delete artifact file"
-                        )
-                        continue
-                    if outcome is None:
-                        continue
-                    _record_artifact_gc_event(
-                        db,
-                        tenant_id=str(r.get("tenant_id") or "default"),
-                        run_id=run_id,
-                        artifact_id=artifact_id,
-                        file_outcome=outcome,
-                        artifact_type=str(artifact_type) if artifact_type is not None else None,
-                        file_deleted=outcome == "deleted",
-                        retention_days=retention_days,
-                    )
-                    deleted += 1
-                except _GC_NONCRITICAL_EXCEPTIONS as e:
-                    logger.bind(error_type=type(e).__name__).warning(
-                        "Artifact GC: error deleting artifact"
-                    )
-            if deleted:
-                logger.info(f"Artifact GC: deleted {deleted} artifacts older than {retention_days} days")
+            await maintenance.run_housekeeping_cycle(
+                stop_event,
+                partial(_collect_expired, retention_days=retention_days),
+            )
         except _GC_NONCRITICAL_EXCEPTIONS as e:
             logger.bind(error_type=type(e).__name__).warning("Artifact GC loop error")
 

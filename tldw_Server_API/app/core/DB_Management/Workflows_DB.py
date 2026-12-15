@@ -4081,8 +4081,13 @@ class WorkflowsDatabase:
                 return True, False
             return True, deleted is not False
 
-    def list_artifacts_older_than(self, cutoff_iso: str) -> list[dict[str, Any]]:
-        """Load cleanup authority from the persisted step, never from artifact metadata."""
+    def list_artifacts_older_than(
+        self, cutoff_iso: str, *, after_id: str | None = None, limit: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """Load cleanup authority from the persisted step, never from artifact metadata.
+
+        Page by immutable ID so retained rows and deletions cannot shift the next page.
+        """
         sql = """
             SELECT a.*, s.step_run_id AS gc_step, s.workdir AS gc_workdir, s.type AS gc_step_type
             FROM workflow_artifacts a
@@ -4091,17 +4096,24 @@ class WorkflowsDatabase:
                 AND s.run_id = r.run_id AND s.tenant_id = r.tenant_id
             WHERE a.created_at < ?
         """
+        params: tuple[Any, ...] = (cutoff_iso,)
+        if after_id is not None:
+            sql += " AND a.artifact_id > ?"
+            params += (after_id,)
+        if limit is not None:
+            if limit < 1:
+                raise ValueError("Artifact page size must be positive")
+            sql += " ORDER BY a.artifact_id LIMIT ?"
+            params += (limit,)
         rows: list[Any]
         if self._using_backend():
             with self._postgres_backend.transaction() as conn:
-                result = self._execute_backend(sql, (cutoff_iso,), connection=conn)
+                result = self._execute_backend(sql, params, connection=conn)
             rows = self._rows_from_result(result)
         else:
-            rows = self._sqlite_connection.cursor().execute(sql, (cutoff_iso,)).fetchall()
-        out: list[dict[str, Any]] = []
-        for r in rows:
-            out.append(self._row_to_dict(r))
-        return out
+            with self._sqlite_conn_guard(self._sqlite_connection):
+                rows = self._sqlite_connection.execute(sql, params).fetchall()
+        return [self._row_to_dict(row) for row in rows]
 
     # ---------- Human-in-the-loop decisions ----------
     def approve_step_decision(
