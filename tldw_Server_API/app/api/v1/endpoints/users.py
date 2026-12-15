@@ -87,13 +87,12 @@ from tldw_Server_API.app.core.UserProfiles.query_service import ProfileQueryServ
 from tldw_Server_API.app.core.UserProfiles.response_mappers import (
     LegacyProfileCommandResult,
 )
-from tldw_Server_API.app.core.UserProfiles.service import UserProfileService
+from tldw_Server_API.app.core.UserProfiles.service import DEFAULT_SECTIONS, UserProfileService
 from tldw_Server_API.app.core.UserProfiles.update_service import normalize_profile_email
 from tldw_Server_API.app.core.UserProfiles.user_profile_catalog import load_user_profile_catalog
 from tldw_Server_API.app.services.storage_quota_service import (
     StorageQuotaService,
     quota_view,
-    with_resolved_storage_quota,
 )
 import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
 import tldw_Server_API.app.core.AuthNZ.api_key_manager as _api_key_manager
@@ -294,7 +293,8 @@ async def _resolve_user_context(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
     user_dict = dict(user)
     user_dict.pop("password_hash", None)
-    return await with_resolved_storage_quota({**fallback, **user_dict})
+    # Storage consumers resolve their own live quota and retained usage.
+    return {**fallback, **user_dict}
 
 
 async def _require_principal_active_verified(
@@ -502,12 +502,13 @@ async def get_current_user_profile_view(
     _require_active_verified_user(user_context)
     user_dict: dict[str, Any] = dict(user_context)
     requested = service.parse_sections(sections)
-    api_mgr = await _api_key_manager.get_api_key_manager()
-    security = await service.build_security(
-        user_id=int(user_context["id"]),
-        session_manager=session_manager,
-        api_key_manager=api_mgr,
-    )
+    security = None
+    if "security" in (requested or DEFAULT_SECTIONS):
+        security = await service.build_security(
+            user_id=int(user_context["id"]),
+            session_manager=session_manager,
+            api_key_manager=await _api_key_manager.get_api_key_manager(),
+        )
     profile = await query_service.build(
         ProfileReadRequest(
             actor_user_id=int(user_context["id"]),

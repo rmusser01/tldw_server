@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import TYPE_CHECKING
 
 from loguru import logger
@@ -16,6 +19,21 @@ if TYPE_CHECKING:
 _CACHE_TTL_SECONDS = 60.0
 _CACHE_MAX_USERS = 4096
 _cache: dict[int, tuple[float, dict[str, int | float]]] = {}
+
+
+_profile_limits: ContextVar[tuple[int, dict[str, int | float]] | None] = ContextVar(
+    "profile_limits", default=None
+)
+
+
+@contextmanager
+def profile_quota_summary(user_id: int, limits: dict[str, int | float]) -> Iterator[None]:
+    """Supply cold summary reads from this profile without populating the enforcement cache."""
+    token = _profile_limits.set((user_id, limits))
+    try:
+        yield
+    finally:
+        _profile_limits.reset(token)
 
 
 async def _load_limits(user_id: int, *, db_pool: DatabasePool | None = None) -> dict[str, int | float]:
@@ -77,6 +95,9 @@ async def user_quota(
     hit = _cache.get(user_id)
     if hit is not None and hit[0] > now:
         return hit[1].get(key)
+    summary = _profile_limits.get()
+    if db_pool is None and summary is not None and summary[0] == user_id:
+        return summary[1].get(key)
     try:
         if db_pool is None:
             limits = await _load_limits(user_id)

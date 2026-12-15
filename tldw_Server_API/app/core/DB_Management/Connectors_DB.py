@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from typing import Any
 
 
@@ -87,6 +88,23 @@ async def _mark_sources_needing_rescan(db, *, is_postgres: bool) -> None:
         )
         """
     )
+
+
+async def fetch_org_policies(db: Any, org_ids: list[int], *, is_postgres: bool) -> list[dict[str, Any]]:
+    """Fetch policy rows in one bound collection without provisioning PostgreSQL tables."""
+    if not org_ids:
+        return []
+    if is_postgres:
+        if not await db.fetchval("SELECT to_regclass('public.org_connector_policy') IS NOT NULL"):
+            return []
+        rows = await db.fetch("SELECT * FROM public.org_connector_policy WHERE org_id = ANY($1)", org_ids)
+        return [dict(row) for row in rows]
+    cursor = await db.execute(
+        "SELECT * FROM org_connector_policy WHERE org_id IN (SELECT CAST(value AS INTEGER) FROM json_each(?))",
+        (json.dumps(org_ids),),
+    )
+    columns = [column[0] for column in cursor.description]
+    return [dict(zip(columns, row, strict=True)) for row in await cursor.fetchall()]
 
 
 async def fetch_owner_source_health(db: Any, user_id: int, *, is_postgres: bool) -> list[dict[str, Any]]:

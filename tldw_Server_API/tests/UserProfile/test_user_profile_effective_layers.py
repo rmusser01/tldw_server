@@ -368,6 +368,12 @@ def test_inactive_memberships_do_not_contribute_inherited_overrides(
                     user_id,
                     mask_secrets=False,
                 )
+                combined = await service.build_profile(
+                    user={"id": user_id}, sections={"memberships", "preferences"}, include_raw=True
+                )
+                assert combined["raw_overrides"] == raw
+                assert combined["preferences"]["preferences.ui.density"] == "active-team"
+                assert inactive_team_id in {row["team_id"] for row in combined["memberships"]["teams"]}
                 version = await ProfileVersionGateway(pool).read(user_id)
                 return {
                     "active_org_id": active_org_id,
