@@ -1496,11 +1496,14 @@ class OrchestrationDB:
             )
         return self._row_to_run(updated)
 
-    def fail_run(self, run_id: int, error: str = "") -> AgentRun:
+    def fail_run(
+        self, run_id: int, error: str = "", *, token_usage: dict[str, Any] | None = None,
+    ) -> AgentRun:
+        """Retain reported usage when a settled turn fails validation."""
         self._ensure_schema()
         conn = self._get_conn()
         with conn:
-            updated = self._settle_run(conn, run_id, RunStatus.FAILED, error=error)
+            updated = self._settle_run(conn, run_id, RunStatus.FAILED, error=error, token_usage=token_usage)
         return self._row_to_run(updated)
 
     def finish_dispatch(
@@ -1528,7 +1531,7 @@ class OrchestrationDB:
                         (run_id, RunStatus.RUNNING.value, self._user_id),
                     ).fetchone()
                 if run is None:
-                    run = self._settle_run(conn, run_id, RunStatus.FAILED, error=error)
+                    run = self._settle_run(conn, run_id, RunStatus.FAILED, error=error, token_usage=token_usage)
                 next_status = TaskStatus.TRIAGE
             task = self._owned_task_row(conn, run["task_id"])
             updated = self._update_task_status(conn, task, next_status)
@@ -1554,10 +1557,10 @@ class OrchestrationDB:
             ).fetchone()
         else:
             updated = conn.execute(
-                "UPDATE runs SET status = ?, completed_at = ?, error = ? "
+                "UPDATE runs SET status = ?, completed_at = ?, error = ?, token_usage = COALESCE(?, token_usage) "
                 "WHERE id = ? AND status = ? "
                 "AND EXISTS (SELECT 1 FROM tasks t WHERE t.id = runs.task_id AND t.user_id = ?) RETURNING *",
-                (target.value, _now_iso(), error, *identity),
+                (target.value, _now_iso(), error, json.dumps(token_usage) if token_usage is not None else None, *identity),
             ).fetchone()
         if updated is None:
             operation = "completion" if target == RunStatus.COMPLETED else "failure"
