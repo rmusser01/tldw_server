@@ -230,36 +230,18 @@ def _resolve_base(repo_root: Path, explicit: str | None) -> str | None:
 def _changed_python(repo_root: Path, base: str | None) -> list[str]:
     """Return changed Python files relative to ``repo_root``."""
     files: set[str] = set()
+    diff = ["git", "diff", "--name-only", "-z", "--diff-filter=ACMRTUXB"]
+    commands = [
+        diff,
+        [*diff, "--cached"],
+        ["git", "ls-files", "--others", "--exclude-standard", "-z"],
+    ]
     if base:
-        rc, out = _capture(
-            ["git", "diff", "--name-only", "--diff-filter=ACMRTUXB", f"{base}...HEAD"],
-            repo_root,
-        )
+        commands.append([*diff, f"{base}...HEAD"])
+    for command in commands:
+        rc, out = _capture(command, repo_root)
         if rc == 0:
-            files.update(
-                path
-                for path in (line.strip() for line in out.splitlines())
-                if path.endswith(".py")
-            )
-    # Always include working-tree + untracked changes so local edits count.
-    rc, out = _capture(
-        ["git", "diff", "--name-only", "--diff-filter=ACMRTUXB"], repo_root
-    )
-    if rc == 0:
-        files.update(
-            path
-            for path in (line.strip() for line in out.splitlines())
-            if path.endswith(".py")
-        )
-    rc, out = _capture(
-        ["git", "ls-files", "--others", "--exclude-standard"], repo_root
-    )
-    if rc == 0:
-        files.update(
-            path
-            for path in (line.strip() for line in out.splitlines())
-            if path.endswith(".py")
-        )
+            files.update(path for path in out.split("\0") if path.endswith(".py"))
     # Keep only files that still exist (skip deletions).
     return sorted(f for f in files if (repo_root / f).exists())
 
@@ -356,9 +338,6 @@ def phase_bandit(ctx: Context) -> PhaseResult:
     ]
     if not targets:
         return PhaseResult("bandit (changed)", True, time.time() - start, skipped=True, note="no changed non-test .py files")
-    rc_ver, _ = _capture(_py("-m", "bandit", "--version"), ctx.repo_root)
-    if rc_ver != 0:
-        return PhaseResult("bandit (changed)", True, time.time() - start, skipped=True, note="bandit not installed (pip install bandit)")
     rc = _run(_py("-m", "bandit", "-q", *targets), ctx.repo_root)
     return PhaseResult("bandit (changed)", rc == 0, time.time() - start)
 
