@@ -251,7 +251,11 @@ export const useSourceSavedViews = (
 ) => {
   const authorityRetireRef = React.useRef<(() => void) | null>(null);
   const authorityRetryRef = React.useRef<(() => Promise<void>) | null>(null);
-  const authorityRef = React.useRef<ServicePromptSnapshot | null>(null);
+  // A new render can commit before the old scope's passive cleanup runs.
+  const authorityRef = React.useRef<{
+    generation: number;
+    snapshot: ServicePromptSnapshot;
+  } | null>(null);
   const identityRef = React.useRef({ workspaceId, workspaceExists, operationScope });
   const generationRef = React.useRef(0);
   const mountedRef = React.useRef(false);
@@ -276,8 +280,8 @@ export const useSourceSavedViews = (
     (generation: number) =>
       mountedRef.current &&
       generationRef.current === generation &&
-      authorityRef.current !== null &&
-      !authorityRef.current.scopeSignal.aborted,
+      authorityRef.current?.generation === generation &&
+      !authorityRef.current.snapshot.scopeSignal.aborted,
     [],
   );
 
@@ -292,7 +296,7 @@ export const useSourceSavedViews = (
 
   const beginOperation = React.useCallback(
     (generation: number): OperationToken | null => {
-      const authority = authorityRef.current;
+      const authority = authorityRef.current?.snapshot;
       if (!authority || !isGenerationCurrent(generation)) return null;
       operationEpochRef.current += 1;
       versionRetryRef.current = null;
@@ -493,7 +497,7 @@ export const useSourceSavedViews = (
       unlistenScope?.();
       unlistenScope = null;
       pending?.abort();
-      authorityRef.current?.release();
+      authorityRef.current?.snapshot.release();
       authorityRef.current = null;
     };
     const retire = () => {
@@ -526,7 +530,7 @@ export const useSourceSavedViews = (
           snapshot.release();
           return;
         }
-        authorityRef.current = snapshot;
+        authorityRef.current = { generation, snapshot };
         snapshot.scopeInvalidatedSignal.addEventListener("abort", retire, {
           once: true,
         });
@@ -1155,11 +1159,12 @@ export const useSourceSavedViews = (
     if (
       !workspaceExists ||
       !retryOperation ||
+      retryOperation.generation !== renderGeneration ||
       !isOperationCurrent(retryOperation)
     )
       return;
     await retryOperation.run();
-  }, [isOperationCurrent, workspaceExists]);
+  }, [isOperationCurrent, renderGeneration, workspaceExists]);
 
   const retryVersionConflict = React.useCallback(async () => {
     const retryOperation = versionRetryRef.current;
@@ -1168,6 +1173,7 @@ export const useSourceSavedViews = (
     if (
       !workspaceExists ||
       !retryOperation ||
+      retryOperation.generation !== renderGeneration ||
       !isOperationCurrent(retryOperation) ||
       conflict === null
     ) {
@@ -1176,6 +1182,7 @@ export const useSourceSavedViews = (
     await retryOperation.run(conflict.currentVersion);
   }, [
     isOperationCurrent,
+    renderGeneration,
     state.generation,
     state.versionConflict,
     workspaceExists,
@@ -1190,8 +1197,8 @@ export const useSourceSavedViews = (
     available:
       workspaceId !== null &&
       workspaceExists && !identityPending &&
-      authorityRef.current !== null &&
-      !authorityRef.current.scopeSignal.aborted,
+      authorityRef.current?.generation === renderGeneration &&
+      !authorityRef.current.snapshot.scopeSignal.aborted,
     generation: renderGeneration,
     views: exposed.views,
     loading: exposed.loading,

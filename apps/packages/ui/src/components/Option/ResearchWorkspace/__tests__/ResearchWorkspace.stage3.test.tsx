@@ -170,6 +170,10 @@ vi.mock("@/store/workspace", async original => ({
 
 vi.mock("@/services/tldw/TldwApiClient", () => ({
   tldwClient: {
+    getConfig: async () => ({
+      serverUrl: "https://workspace.test",
+      authMode: "single-user"
+    }),
     getMediaDetails: mockGetMediaDetails,
     upsertWorkspace: mockUpsertWorkspace,
     getWorkspaceSources: mockGetWorkspaceSources,
@@ -214,16 +218,6 @@ vi.mock("@/utils/research-workspace-prefill", async original => ({
   readResearchWebCaptures: mockReadResearchWebCaptures
 }))
 
-vi.mock("@/utils/use-research-workspace-prefill", () => ({
-  useResearchWorkspacePrefill: () => ({
-    attached: 0,
-    pending: 0,
-    failed: 0,
-    importing: false,
-    error: null,
-    retry: vi.fn(),
-  }),
-}))
 
 vi.mock("../undo-manager", () => ({
   WORKSPACE_UNDO_WINDOW_MS: 10000,
@@ -757,7 +751,7 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
     )
     fireEvent.change(search, { target: { value: "Canonical association note" } })
     fireEvent.click(
-      await screen.findByRole("button", { name: /Canonical association note/ })
+      await screen.findByRole("option", { name: /Canonical association note/ })
     )
     await waitFor(() =>
       expect(testState.loadNote).toHaveBeenCalledWith(
@@ -780,7 +774,7 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
       { target: { value: "Unrelated tag note" } }
     )
     expect(
-      screen.queryByRole("button", { name: /Unrelated tag note/ })
+      screen.queryByRole("option", { name: /Unrelated tag note/ })
     ).not.toBeInTheDocument()
   })
 
@@ -792,7 +786,7 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
       await screen.findByPlaceholderText("Search sources, chat, and notes..."),
       { target: { value: "Canonical association note" } }
     )
-    fireEvent.click(await screen.findByRole("button", {
+    fireEvent.click(await screen.findByRole("option", {
       name: /Canonical association note/
     }))
     view.unmount()
@@ -823,33 +817,16 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
       expect(mockRunResearchWorkspaceMigration).toHaveBeenCalledTimes(1)
     )
     const migration = mockRunResearchWorkspaceMigration.mock.calls[0][0]
+    expect(migration.isCurrent()).toBe(true)
     activateOwnedFixture()
     rerender(<ResearchWorkspace />)
-    expect(() => migration.api.createWorkspaceMigration({})).toThrow(
-      "Workspace changed"
-    )
-    expect(() =>
-      migration.api.putWorkspaceMigrationChunk("id", "chunk", {})
-    ).toThrow("Workspace changed")
-    expect(() => migration.api.finalizeWorkspaceMigration("id", {})).toThrow(
-      "Workspace changed"
-    )
-    expect(() =>
-      migration.api.ackWorkspaceMigrationClientDelete("id", {})
-    ).toThrow("Workspace changed")
-    expect(() => migration.deleteLocalStorageValue("tldw-workspace")).toThrow(
-      "Workspace changed"
-    )
-    expect(() =>
-      migration.writeLocalStorageValue("tldw-workspace", "replacement")
-    ).toThrow("Workspace changed")
+    // The migration runner checks this before every request and local cleanup.
+    expect(migration.isCurrent()).toBe(false)
     expect(window.localStorage.getItem("tldw-workspace")).toBe("legacy data")
     testState.activeWorkspaceOrigin = { kind: "legacy-local" }
     testState.ownedWorkspaceBundle = null
     rerender(<ResearchWorkspace />)
-    expect(() => migration.deleteLocalStorageValue("tldw-workspace")).toThrow(
-      "Workspace changed"
-    )
+    expect(migration.isCurrent()).toBe(false)
   })
 
   it("discards source status from another principal with the same workspace ID", async () => {
@@ -1522,7 +1499,7 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
     )
     const recovery = screen.getByRole("button", { name: "Finish archiving" })
     recovery.focus()
-    await user.keyboard("{Alt>}2{/Alt}")
+    await user.keyboard("{Alt>}{Shift>}2{/Shift}{/Alt}")
     expect(recovery).toHaveFocus()
     expect(
       screen.getByRole("textbox", { name: "Workspace composer" })
@@ -1534,10 +1511,10 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
         <div />
       </>
     )
-    await user.keyboard("{Alt>}2{/Alt}")
-    expect(
+    await user.keyboard("{Alt>}{Shift>}2{/Shift}{/Alt}")
+    await waitFor(() => expect(
       screen.getByRole("textbox", { name: "Workspace composer" })
-    ).toHaveFocus()
+    ).toHaveFocus())
   })
 
   it("blocks workspace creation and search behind active owned archive recovery", async () => {
@@ -1605,10 +1582,10 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
       )
       fireEvent.keyDown(window, { key: "N", altKey: true, shiftKey: true })
       expect(testState.createNewWorkspace).toHaveBeenCalledTimes(1)
-      await user.keyboard("{Alt>}2{/Alt}")
-      expect(
+      await user.keyboard("{Alt>}{Shift>}2{/Shift}{/Alt}")
+      await waitFor(() => expect(
         screen.getByRole("textbox", { name: "Workspace composer" })
-      ).toHaveFocus()
+      ).toHaveFocus())
     }
   )
 

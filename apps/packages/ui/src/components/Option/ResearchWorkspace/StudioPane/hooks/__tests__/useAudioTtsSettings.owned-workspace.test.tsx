@@ -271,13 +271,13 @@ describe.each([false, true])(
           model: "selected-model",
           voice: "selected-voice"
         })
-        expect(result.current.audioSettings).toEqual({
+        await waitFor(() => expect(result.current.loadingVoices).toBe(false))
+        await waitFor(() => expect(result.current.audioSettings).toEqual({
           ...initialSettings,
           backend: "gateway:test",
           model: "selected-model",
           voice: kind === "server-owned" ? "selected-voice" : "catalog-voice"
-        })
-        await waitFor(() => expect(result.current.loadingVoices).toBe(false))
+        }))
         if (kind === "server-owned") expect(writes).toHaveBeenCalledTimes(1)
       }
     )

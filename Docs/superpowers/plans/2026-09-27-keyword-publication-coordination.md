@@ -2119,7 +2119,15 @@ No release, route activation or merge into dev is authorized here.
   admission fence persists after a failed cascade; all other rows roll back.
 - The current shard guard flags 16 files, none added by this integration;
   the workflow and guard match dev. Publication remains blocked pending the
-  remaining Task 9 groups, wider workspace API and UI reruns on the final tree.
+  remaining Task 9 groups and wider workspace API reruns on the final tree.
+- `keyfull01`: 28 passed, two SQLite-only skips on PostgreSQL. Raw cascade
+  errors after each message, conversation, quiz and deck write: eight passed
+  per backend (`delraw01`, `delrawpg01`). Backend checkpoint `7c1c47038d2`.
+- `changed03`: all 1,500 tests in the 38 changed UI files passed. Saved-view
+  authority and retry handlers must belong to the render generation. Tests
+  wait for the original request before switching account or availability,
+  and exercise the actual prefill hook. Scoped ESLint passed. TypeScript
+  output was identical to `int03` (33 errors outside the changed files).
 
 ## Dependencies And Parallelism
 

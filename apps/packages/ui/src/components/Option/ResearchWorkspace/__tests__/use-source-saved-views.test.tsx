@@ -554,6 +554,7 @@ describe("useSourceSavedViews", () => {
       const oldList = deferred<{ items: ReturnType<typeof validView>[] }>();
       api.listWorkspaceSourceViews.mockReturnValueOnce(oldList.promise);
       const { result, rerender } = setupScoped();
+      await waitFor(() => expect(api.listWorkspaceSourceViews).toHaveBeenCalledTimes(1));
       rerender(next);
       await act(async () =>
         oldList.resolve({ items: [validView({ name: "Old private view" })] }),
@@ -650,7 +651,9 @@ describe("useSourceSavedViews", () => {
     const { result, rerender } = setupScoped();
     await act(async () => {});
     const previous = result.current;
+    api.listWorkspaceSourceViews.mockResolvedValue({ items: [validView({ version: 5 })] });
     rerender(transitions[0]);
+    await waitFor(() => expect(result.current.available).toBe(true));
     await act(async () => result.current.replaceView(validView()));
     expect(result.current.canRetryVersion).toBe(true);
     await act(async () => previous.retryVersionConflict());
@@ -671,6 +674,7 @@ describe("useSourceSavedViews", () => {
       const pending = deferred<{ items: ReturnType<typeof validView>[] }>();
       api.listWorkspaceSourceViews.mockReturnValueOnce(pending.promise);
       const { result, rerender } = setupScoped();
+      await waitFor(() => expect(api.listWorkspaceSourceViews).toHaveBeenCalledTimes(1));
       const previous = result.current;
       rerender(kind === "scope" ? transitions[0] : transitions[3]);
       api.listWorkspaceSourceViews.mockResolvedValue({
@@ -735,7 +739,9 @@ describe("useSourceSavedViews", () => {
         new Error("Initial failure"),
       );
       const view = render(<Harness changed={false} />);
+      await waitFor(() => expect(latest.available).toBe(true));
       await act(async () => latest.createView("Prepare retry"));
+      expect(latest.canRetryMutation).toBe(true);
       previous = latest;
       api.createWorkspaceSourceView.mockClear();
       view.rerender(<Harness changed />);
@@ -793,6 +799,7 @@ describe("useSourceSavedViews", () => {
         workspaceId: "ws-a",
         operationScope: transitions[0].operationScope,
       });
+      await waitFor(() => expect(result.current.available).toBe(true));
       await act(async () => {
         await result.current.createView("Scoped create");
         await result.current.replaceView(validView());
@@ -801,15 +808,18 @@ describe("useSourceSavedViews", () => {
       expect(api.createWorkspaceSourceView).toHaveBeenCalledWith(
         "ws-a",
         expect.any(Object),
+        scopedOptions,
       );
       expect(api.updateWorkspaceSourceView).toHaveBeenCalledWith(
         "ws-a",
         "view-1",
         expect.any(Object),
+        scopedOptions,
       );
       expect(api.deleteWorkspaceSourceView).toHaveBeenCalledWith(
         "ws-a",
         "view-1",
+        scopedOptions,
       );
       expect(result.current.generation).toBe(1);
       rerender({
@@ -817,7 +827,7 @@ describe("useSourceSavedViews", () => {
         operationScope: transitions[0].operationScope,
       });
       await waitFor(() =>
-        expect(api.listWorkspaceSourceViews).toHaveBeenLastCalledWith("ws-b"),
+        expect(api.listWorkspaceSourceViews).toHaveBeenLastCalledWith("ws-b", scopedOptions),
       );
       expect(result.current.generation).toBe(2);
     },
