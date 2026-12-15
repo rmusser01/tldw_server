@@ -273,7 +273,9 @@ if snapshot["protocol"] == "studio_ablation_v1":
 
 ## Stage 4. Make the experiment usable in Chatbook
 
-**Status:** Not Started
+**Chatbook ADR assessment.** No additional ADR required. Server ADR-332 governs the protocol. Chatbook `backlog/decisions/040-profile-owned-state-and-shared-asset-paths.md` governs pending state in active-user data, using existing private-file helpers. ADR-150 and ADR-161 govern the existing shared modal tier. Keep the preview and create policy gates.
+
+**Status:** Complete
 **Goal:** Let a reviewer preview, launch, inspect and choose from the Library.
 **Success criteria:** Losing a launch response never creates a different request on retry. Reopening a report preserves case and version identity.
 **Tests:** Tasks 6 and 7. Start in the Chatbook repository.
@@ -287,11 +289,11 @@ export UI=tldw_chatbook/Widgets/Library
 
 ### Task 6. Deliver a typed, policy-checked client
 
-**Files.** Modify CB `tldw_api/prompt_studio_schemas.py`, `tldw_api/__init__.py`, `tldw_api/client.py`, `Prompt_Studio_Interop/server_prompt_studio_service.py` and `Prompt_Studio_Interop/prompt_studio_scope_service.py`. Extend `Tests/tldw_api/test_prompt_studio_client.py`, `Tests/Prompt_Studio/test_server_prompt_studio_service.py` and `Tests/Prompt_Studio/test_prompt_studio_scope_service.py`.
+**Files.** Modify CB `tldw_api/prompt_studio_client.py`, `tldw_api/prompt_studio_schemas.py`, `tldw_api/__init__.py`, `tldw_api/client.py`, `Prompt_Studio_Interop/server_prompt_studio_service.py` and `Prompt_Studio_Interop/prompt_studio_scope_service.py`. Extend `Tests/tldw_api/test_prompt_studio_client.py`, `Tests/Prompt_Studio/test_server_prompt_studio_service.py` and `Tests/Prompt_Studio/test_prompt_studio_scope_service.py`.
 
 **Interfaces.** Mirror the strict request and add `PromptStudioAblationPreview`, `PromptStudioAblationReport`, named cells, variant counts and availability. Add `preview_prompt_studio_ablation` and `create_prompt_studio_ablation` to the API client and its protocol. Both services expose `preview_ablation(request_data)` and `create_ablation(request_data, *, idempotency_key: str)` with their established optional mode argument on the scope service. Preserve normalized envelopes and `model_config` wire spelling.
 
-- [ ] Test the two new paths with the stage 2 request and a mock HTTP transport. Inspect captured requests. Include policy refusal before transport, a 404 on preview, 409 stale digest, malformed report, and a paired report. Assert that old servers receive no fallback launch.
+- [x] Test the two new paths with the stage 2 request and a mock HTTP transport. Inspect captured requests. Include policy refusal before transport, a 404 on preview, 409 stale digest, malformed report, and a paired report. Assert that old servers receive no fallback launch.
 
 ```python
 assert preview_request.url.path == "/api/v1/prompt-studio/optimizations/ablation/preview"
@@ -300,8 +302,8 @@ assert launch_request.headers["Idempotency-Key"] == "retry-1"
 assert json.loads(launch_request.content)["preview_digest"] == "a" * 64
 ```
 
-- [ ] Run `python -m pytest -q Tests/tldw_api/test_prompt_studio_client.py Tests/Prompt_Studio/test_server_prompt_studio_service.py Tests/Prompt_Studio/test_prompt_studio_scope_service.py`. Confirm the new client methods are absent.
-- [ ] Serialize with aliases and enforce the existing preview/create policy actions at both adapter layers. Keep protocol-specific reports distinct. Explain unsupported or incomplete payloads and preserve missing scores as null.
+- [x] Run `python -m pytest -q Tests/tldw_api/test_prompt_studio_client.py Tests/Prompt_Studio/test_server_prompt_studio_service.py Tests/Prompt_Studio/test_prompt_studio_scope_service.py`. Confirm the new client methods are absent.
+- [x] Serialize with aliases and enforce the existing preview/create policy actions at both adapter layers. Keep protocol-specific reports distinct. Explain unsupported or incomplete payloads and preserve missing scores as null.
 
 ```python
 body = request_data.model_dump(exclude_none=True, by_alias=True, mode="json")
@@ -312,15 +314,15 @@ response = await self._request(
 return PromptStudioStandardResponse.model_validate(response)
 ```
 
-- [ ] Run all three suites plus `Tests/RuntimePolicy/test_runtime_policy_core.py`. Verify `prompt_studio.optimizations.preview.server` and `prompt_studio.optimizations.create.server` remain enforced without expanding local/offline permissions. Commit `Carry reviewed four-way requests through Studio adapters (TASK-16162)`.
+- [x] Run all three suites plus `Tests/RuntimePolicy/test_runtime_policy_core.py`. Verify `prompt_studio.optimizations.preview.server` and `prompt_studio.optimizations.create.server` remain enforced without expanding local/offline permissions. Commit `Carry reviewed four-way requests through Studio adapters (TASK-16162)`.
 
 ### Task 7. Add preview, report inspection and explicit version choice
 
-**Files.** Modify UI `studio_compare_modal.py`, `studio_scoring_modal.py` and CB `css/features/_library_prompt_studio.tcss`. Create UI `studio_ablation.py` for four-way formatting and selection logic and `Tests/UI/test_studio_ablation.py`. Reuse the existing `StudioScoringDialog` with an optional rewrite ID, the `StudioDialog` account guard, and `run_text` from UI `studio_case_views.py`. Retain the shared dialog CSS tier and existing modal inventory.
+**Files.** Modify UI `studio_compare_modal.py`, `studio_scoring_modal.py` and CB `css/features/_library_prompt_studio.tcss`. Create UI `studio_ablation.py` for four-way formatting, `studio_launch.py` for approval and submission, `studio_pending.py` for recovery and `studio_inspection.py` for answers and choice. Add `Tests/UI/test_studio_ablation.py` and `Tests/UI/test_studio_inspection.py`. Reuse the existing `StudioScoringDialog` with an optional rewrite ID, the `StudioDialog` account guard, and `run_text` from UI `studio_case_views.py`. Retain the shared dialog CSS tier and existing modal inventory.
 
 **Interfaces.** `StudioScoringDialog(service, account, project_id, prompt_id, *, provider, model, rewrite_prompt_id: int | None = None)` uses the existing prompt ID as O and the optional ID as R. `ablation_report_text(record: dict) -> tuple[str, list[tuple[str, int]]]` returns safe summary text and selectable case IDs. Dismiss with the explicitly chosen saved prompt ID or None. Reload authorized lineage and select by ID after returning to Compare.
 
-- [ ] Use the mounted `StudioApp`, `studio_service` and `choose_versions` helpers in `Tests/UI/test_studio_version_compare.py`. Seed six reviewed rows, a deterministic preview and four known run IDs per case. Exercise using Pilot at both specified sizes. Confirm the original and rewrite IDs in the sent payload, the call estimate, and that preview has no launch side effect.
+- [x] Use the mounted `StudioApp`, `studio_service` and `choose_versions` helpers in `Tests/UI/test_studio_version_compare.py`. Seed six reviewed rows, a deterministic preview and four known run IDs per case. Exercise using Pilot at both specified sizes. Confirm the original and rewrite IDs in the sent payload, the call estimate, and that preview has no launch side effect.
 
 ```python
 await choose_versions(app, pilot)
@@ -331,8 +333,8 @@ assert app.screen.rewrite_prompt_id == 35
 service.create_ablation.assert_not_called()
 ```
 
-- [ ] Run `python -m pytest -q Tests/UI/test_studio_ablation.py`. Confirm the action is missing. Add tests for lost responses, array/string error bodies, late detail responses, rapid case changes, account switch, dismissal, and unavailable outputs. A changed setting clears the digest. An unchanged retry must preserve the entire payload and key.
-- [ ] Add the action only when two saved versions are selected. Preserve `#score` as the independent paired path. On preview, launch and reopening check the expected protocol explicitly. A valid digest must belong to the current generation and normalized request. Build requests with O/R roles fixed by the parent dialog.
+- [x] Run `python -m pytest -q Tests/UI/test_studio_ablation.py`. Confirm the action is missing. Add tests for lost responses, array/string error bodies, late detail responses, rapid case changes, account switch, dismissal, and unavailable outputs. A changed setting clears the digest. An unchanged retry must preserve the entire payload and key.
+- [x] Add the action only when two saved versions are selected. Preserve `#score` as the independent paired path. On preview, launch and reopening check the expected protocol explicitly. A valid digest must belong to the current generation and normalized request. Build requests with O/R roles fixed by the parent dialog.
 
 ```python
 if self.rewrite_prompt_id is not None:
@@ -342,9 +344,9 @@ if self.rewrite_prompt_id is not None:
                 model_config={"provider": provider, "model": model})
 ```
 
-- [ ] In UI `studio_ablation.py` implement confirmation of all displayed pairs and a private profile-backed pending receipt scoped to account, server and project. Persist only IDs, digests, request settings and key before sending. Add `approved_examples_digest` from the confirmed current preview. Restore retry across dismissal, restart, offline and `dispatch_pending` even after a form edit. Block duplicate submissions and storage failures, clear on definitive result or warned discard. Exercise server/account switching and never silently retry on mount.
-- [ ] Reject mismatched run binding at inspection. Show complete, truncated prefix with full-score explanation, and unavailable states. Label experimental children in both pickers using stored role and optimization ID. Test explicit choice and deletion without modifying the ordinary family head.
-- [ ] Show exact coverage and size labels at 0, 1, 2, 4, 5, 19 and 20 complete cases. Add average input tokens, latency and recorded cost with units and observed counts, distinguishing missing, estimates and true zeros. Translate both example deltas and interaction per spec §4. Test positive, negative, equal, reversed and zero-coverage cases and provisional wording. Confirm unchanged recommendation with different usage.
+- [x] In the Studio launch and recovery controllers implement confirmation of all displayed pairs and a private profile-backed pending receipt scoped to account, server and project. Persist only IDs, digests, request settings and key before sending. Add `approved_examples_digest` from the confirmed current preview. Restore retry across dismissal, restart, offline and `dispatch_pending` even after a form edit. Block duplicate submissions and storage failures, clear on definitive result or warned discard. Exercise server/account switching and never silently retry on mount.
+- [x] Reject mismatched run binding at inspection. Show complete, truncated prefix with full-score explanation, and unavailable states. Label experimental children in both pickers using stored role and optimization ID. Test explicit choice and deletion without modifying the ordinary family head.
+- [x] Show exact coverage and size labels at 0, 1, 2, 4, 5, 19 and 20 complete cases. Add average input tokens, latency and recorded cost with units and observed counts, distinguishing missing, estimates and true zeros. Translate both example deltas and interaction per spec §4. Test positive, negative, equal, reversed and zero-coverage cases and provisional wording. Confirm unchanged recommendation with different usage.
 
 ```python
 assert evidence_label(4) == "Very limited evidence"
@@ -353,11 +355,11 @@ assert evidence_label(20) == "Larger evaluation sample"
 assert "10 points smaller" in interaction_text(0.20, 0.10)
 ```
 
-- [ ] Route reports by protocol on reopen, regardless of which launch mode was used. Use `cancel_optimization` to request a stop, disable duplicate requests while pending, then refresh from the authoritative status. Keep the existing API adapters for `get_optimization`, `get_test_run` and `cancel_optimization`. Use one selected case ID and four labelled outcomes with output access by run ID. Clear answers immediately on selection changes. Check account, generation, optimization ID, case, role and run ID again after each await. Treat nil run IDs and denied/deleted runs as unavailable. Use non-markup widgets for untrusted strings. Keep the selected version ID separate from the recommendation.
-- [ ] Test all four choices, a stale source, a removed child, keyboard traversal at 60×20, readable columns at 170×48 and a return to paired scoring. If styles changed, run `python -m tldw_chatbook.css.build_css` and include the generated Library sheet. Ensure answers remain inspectable with long literal markup and multiline text. Run these checks before committing `Inspect four Studio variants and choose a saved version (TASK-16162)`.
+- [x] Route reports by protocol on reopen, regardless of which launch mode was used. Use `cancel_optimization` to request a stop, disable duplicate requests while pending, then refresh from the authoritative status. Keep the existing API adapters for `get_optimization`, `get_test_run` and `cancel_optimization`. Use one selected case ID and four labelled outcomes with output access by run ID. Clear answers immediately on selection changes. Check account, generation, optimization ID, case, role and run ID again after each await. Treat nil run IDs and denied/deleted runs as unavailable. Use non-markup widgets for untrusted strings. Keep the selected version ID separate from the recommendation.
+- [x] Test all four choices, a stale source, a removed child, keyboard traversal at 60×20, readable columns at 170×48 and a return to paired scoring. If styles changed, run `python -m tldw_chatbook.css.build_css` and include the generated Library sheet. Ensure answers remain inspectable with long literal markup and multiline text. Run these checks before committing `Inspect four Studio variants and choose a saved version (TASK-16162)`.
 
 ```bash
-python -m pytest -q Tests/UI/test_studio_ablation.py Tests/UI/test_studio_version_compare.py \
+python -m pytest -q Tests/UI/test_studio_ablation.py Tests/UI/test_studio_inspection.py Tests/UI/test_studio_version_compare.py \
   Tests/UI/test_modal_wide_tier.py Tests/Performance/test_boot_css_byte_budget.py \
   Tests/UI/test_library_entry_compose_once.py::test_automatic_entry_worker_composes_screen_once_and_routes_in_place
 python -m tldw_chatbook.css.check_bundle_sync
@@ -412,13 +414,17 @@ git diff --check origin/dev...HEAD
 
 ## Implementation checkpoint
 
-Stages 2 and 3 are complete locally on `codex/studio-ablation-16162`. New submissions remain disabled by default. Stage 4 covers the Chatbook client. Stage 5 still gates rollout on cross-client verification and the large-selection tests.
+Stages 1 through 4 are complete locally on `codex/studio-ablation-16162` in the two repositories. New submissions remain disabled by default. Stage 5 still gates rollout on cross-client verification and the large-selection tests.
 
 - Stage 2 commit `7d4a6d016af` adds preview and creation. The receipt survives lost responses and disabling new admissions. The schema comparison added just the two ablation paths. The admission and contract run passed 72 tests.
 - Stage 3 keeps execution and publication together in one commit so that a worker cannot execute this protocol before the completion checks are present. The worker uses the existing historical-version API and database facade. Both children are committed together. A six-case experiment made eight calls, including after a simulated interruption following the first durable cell. A real Jobs lease test verified completed replay without new inference, redaction and rejection of altered grades.
 - Local review covered receipt privacy, liveness, signature and configuration drift, run ownership, cancellation before and after Studio completion, partial scores, stale claims, and the ordinary history response. A separate evidence query reads bindings and grades without fetching full prompts or outputs. The authorized prompt picker includes experiment identity while examples remain on detail.
 - The Prompt Studio directory plus the backlog format check passed 1,866 tests with 17 skips and 32,556 warnings. Fourteen backend-specific cases skipped on the other backend, two cases required a local case limit and one used the unfinished test-case importer. No ablation test skipped. The separate authenticated run history and tenant isolation suites passed 24 tests. The final focused run passed 81 tests, including the added rollback, stale write and post-cancellation version checks. These suites overlap.
 - Tests used deterministic provider doubles. The local Ruff and Bandit comparisons found no new diagnostics. The Stage 3 scope retains 54 existing Ruff diagnostics and seven existing Bandit B311 findings in unrelated sampling code. Test scans exclude pytest assertions. ADR-332 remains proposed.
+
+- Stage 4 uses Chatbook commits `c2aef32579`, `1fd2eafa5b` and `7e23421d65`. The existing Studio mixin owns the two new requests. Review found gaps in receipt binding, validation of missing cases and inconsistent winners, stale form approval, concurrent receipt changes and report selection after list failure. Regression tests now cover each. The pending request uses a profile-scoped private file and a nonblocking writer lock. Reopening never submits automatically.
+- The final focused run passed 373 tests covering API, policy, architecture, approval, retry and inspection. The overlapping UI, layout, entry, CSS budget and token run passed 241 tests with two invalid-escape warnings during modal inventory. CSS bundle sync and diff checks passed. No new Ruff or Bandit findings. The API client retains six baseline B904 diagnostics. Bandit excluded test assertions. No full client suite or Windows run.
+- A synthetic SQLite server experiment at `9a4050b112a` passed through both adapters. The final renderer verified all eight answer bindings for two complete cases. Stage 5 still requires the authenticated end-to-end replay and large-selection measurements on both database backends.
 
 ## Review coverage and rollout gates
 
