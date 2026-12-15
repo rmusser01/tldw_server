@@ -45,6 +45,43 @@ async def connectors_db(tmp_path):
         await db.close()
 
 
+@pytest.fixture
+def queued_jobs(connectors_client, monkeypatch, tmp_path):
+    """Exercise durable receipt writes while isolating only Jobs in the router tests."""
+    from tldw_Server_API.app.api.v1.endpoints import connectors as ep
+
+    client, _ = connectors_client
+    submissions = []
+
+    async def connection():
+        async with aiosqlite.connect(tmp_path / "receipts.sqlite3") as db:
+            db.row_factory = aiosqlite.Row
+            await svc._ensure_tables(db)
+            yield db
+
+    async def create(user_id, source_id, *, request_id, job_type):
+        submissions.append(
+            {
+                "user_id": user_id,
+                "source_id": source_id,
+                "request_id": request_id,
+                "job_type": job_type,
+            }
+        )
+        return {"id": str(len(submissions))}
+
+    def lookup(user_id, source_id, key):
+        for number, job in enumerate(submissions, start=1):
+            if (job["user_id"], job["source_id"], job["request_id"]) == (user_id, source_id, key):
+                return {"id": str(number), "status": "queued"}
+        return None
+
+    monkeypatch.setitem(client.app.dependency_overrides, ep.get_login_db_connection, connection)
+    monkeypatch.setattr(svc, "create_import_job", create)
+    monkeypatch.setattr(svc, "_webhook_job", lookup)
+    return submissions
+
+
 @pytest.mark.asyncio
 @pytest.mark.unit
 async def test_record_webhook_receipt_dedupes_by_provider_and_key(connectors_db):
@@ -86,13 +123,8 @@ def test_onedrive_webhook_validation_echoes_token(connectors_client):
 
 
 @pytest.mark.integration
-def test_onedrive_webhook_enqueues_incremental_sync_and_dedupes(connectors_client, monkeypatch):
+def test_onedrive_webhook_enqueues_incremental_sync_and_dedupes(connectors_client, queued_jobs, monkeypatch):
     client, headers = connectors_client
-
-    import tldw_Server_API.app.api.v1.endpoints.connectors as ep
-
-    seen_receipts: set[str] = set()
-    queued_jobs: list[dict[str, object]] = []
 
     async def _fake_get_source_by_webhook_subscription(db, *, provider, subscription_id):
         assert provider == "onedrive"
@@ -105,34 +137,8 @@ def test_onedrive_webhook_enqueues_incremental_sync_and_dedupes(connectors_clien
             "webhook_metadata": {"clientState": "state-123"},
         }
 
-    async def _fake_record_webhook_receipt(db, *, provider, receipt_key, source_id=None, payload_hash=None):
-        assert provider == "onedrive"
-        if receipt_key in seen_receipts:
-            return False
-        seen_receipts.add(receipt_key)
-        return True
+    monkeypatch.setattr(svc, "get_source_by_webhook_subscription", _fake_get_source_by_webhook_subscription)
 
-    async def _fake_create_import_job(user_id, source_id, *, request_id=None, job_type="import"):
-        queued_jobs.append(
-            {
-                "user_id": user_id,
-                "source_id": source_id,
-                "request_id": request_id,
-                "job_type": job_type,
-            }
-        )
-        return {
-            "id": "job-1",
-            "source_id": source_id,
-            "type": job_type,
-            "status": "queued",
-            "progress_pct": 0,
-            "counts": {"processed": 0, "skipped": 0, "failed": 0},
-        }
-
-    monkeypatch.setattr("tldw_Server_API.app.core.External_Sources.connectors_service.get_source_by_webhook_subscription", _fake_get_source_by_webhook_subscription)
-    monkeypatch.setattr("tldw_Server_API.app.core.External_Sources.connectors_service.record_webhook_receipt", _fake_record_webhook_receipt)
-    monkeypatch.setattr("tldw_Server_API.app.core.External_Sources.connectors_service.create_import_job", _fake_create_import_job)
 
     payload = {"value": [{"subscriptionId": "sub-1", "changeType": "updated", "clientState": "state-123"}]}
 
@@ -185,7 +191,7 @@ def test_onedrive_webhook_ignores_invalid_client_state(connectors_client, monkey
         raise AssertionError("invalid webhook notifications must not enqueue sync jobs")
 
     monkeypatch.setattr("tldw_Server_API.app.core.External_Sources.connectors_service.get_source_by_webhook_subscription", _fake_get_source_by_webhook_subscription)
-    monkeypatch.setattr("tldw_Server_API.app.core.External_Sources.connectors_service.record_webhook_receipt", _unexpected_record_webhook_receipt)
+    monkeypatch.setattr(svc, "submit_webhook_receipts", _unexpected_record_webhook_receipt)
     monkeypatch.setattr("tldw_Server_API.app.core.External_Sources.connectors_service.create_import_job", _unexpected_create_import_job)
 
     response = client.post(
@@ -201,13 +207,8 @@ def test_onedrive_webhook_ignores_invalid_client_state(connectors_client, monkey
 
 
 @pytest.mark.integration
-def test_drive_webhook_enqueues_incremental_sync_and_dedupes(connectors_client, monkeypatch):
+def test_drive_webhook_enqueues_incremental_sync_and_dedupes(connectors_client, queued_jobs, monkeypatch):
     client, headers = connectors_client
-
-    import tldw_Server_API.app.api.v1.endpoints.connectors as ep
-
-    seen_receipts: set[str] = set()
-    queued_jobs: list[dict[str, object]] = []
 
     async def _fake_get_source_by_webhook_subscription(db, *, provider, subscription_id):
         assert provider == "drive"
@@ -220,34 +221,8 @@ def test_drive_webhook_enqueues_incremental_sync_and_dedupes(connectors_client, 
             "webhook_metadata": {"clientState": "drive-state-123"},
         }
 
-    async def _fake_record_webhook_receipt(db, *, provider, receipt_key, source_id=None, payload_hash=None):
-        assert provider == "drive"
-        if receipt_key in seen_receipts:
-            return False
-        seen_receipts.add(receipt_key)
-        return True
+    monkeypatch.setattr(svc, "get_source_by_webhook_subscription", _fake_get_source_by_webhook_subscription)
 
-    async def _fake_create_import_job(user_id, source_id, *, request_id=None, job_type="import"):
-        queued_jobs.append(
-            {
-                "user_id": user_id,
-                "source_id": source_id,
-                "request_id": request_id,
-                "job_type": job_type,
-            }
-        )
-        return {
-            "id": "job-drive-1",
-            "source_id": source_id,
-            "type": job_type,
-            "status": "queued",
-            "progress_pct": 0,
-            "counts": {"processed": 0, "skipped": 0, "failed": 0},
-        }
-
-    monkeypatch.setattr("tldw_Server_API.app.core.External_Sources.connectors_service.get_source_by_webhook_subscription", _fake_get_source_by_webhook_subscription)
-    monkeypatch.setattr("tldw_Server_API.app.core.External_Sources.connectors_service.record_webhook_receipt", _fake_record_webhook_receipt)
-    monkeypatch.setattr("tldw_Server_API.app.core.External_Sources.connectors_service.create_import_job", _fake_create_import_job)
 
     request_headers = dict(headers)
     request_headers.update(
@@ -301,7 +276,7 @@ def test_drive_webhook_ignores_invalid_channel_token(connectors_client, monkeypa
         raise AssertionError("invalid drive notifications must not enqueue sync jobs")
 
     monkeypatch.setattr("tldw_Server_API.app.core.External_Sources.connectors_service.get_source_by_webhook_subscription", _fake_get_source_by_webhook_subscription)
-    monkeypatch.setattr("tldw_Server_API.app.core.External_Sources.connectors_service.record_webhook_receipt", _unexpected_record_webhook_receipt)
+    monkeypatch.setattr(svc, "submit_webhook_receipts", _unexpected_record_webhook_receipt)
     monkeypatch.setattr("tldw_Server_API.app.core.External_Sources.connectors_service.create_import_job", _unexpected_create_import_job)
 
     request_headers = dict(headers)
