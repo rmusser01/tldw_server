@@ -7,6 +7,18 @@ import { wantsVisualStream } from "@/services/visual-state-permission"
 import { useStoreMessageOption } from "@/store/option"
 import type { HistoryTurnRecovery } from "@/db/dexie/types"
 import type { HistorySelectionController } from "./useHistorySelection"
+import { captureChatDraftSource } from "./chat-draft-transition"
+
+export function captureRoleplayDraft(
+  commandSessionIsCurrent: () => boolean,
+  renderedDraftRevision: number
+) {
+  return captureChatDraftSource(
+    () =>
+      commandSessionIsCurrent() &&
+      useStoreMessageOption.getState().chatDraftRevision === renderedDraftRevision
+  )
+}
 
 /** A saved character routes to its protected contract before live setup preparation. */
 export const isSavedRoleplayConversation = (

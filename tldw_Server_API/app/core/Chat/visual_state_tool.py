@@ -254,9 +254,11 @@ class VisualCalls:
                     siblings.append(entry)
                     continue
                 key = entry.get("id")
-                valid = (self.turn and self.turn.scope and isinstance(key, str)
-                         and _CALL_ID.fullmatch(key) and entry.get("type") == "function")
-                self.calls[index] = _Call(key) if valid else None
+                if (self.turn and self.turn.scope and isinstance(key, str)
+                        and _CALL_ID.fullmatch(key) and entry.get("type") == "function"):
+                    self.calls[index] = _Call(key)
+                else:
+                    self.calls[index] = None
             call = self.calls[index]
             if call and (not assistant or not call.append(entry)):
                 self.calls[index] = None

@@ -108,6 +108,13 @@ def test_invalid_arguments_never_escape_or_play(arguments):
     assert calls.events() == []
 
 
+@pytest.mark.parametrize("call_id", [None, 1, "", "bad id"])
+def test_invalid_call_id_is_stripped_without_authorizing_a_visual(call_id):
+    calls = visual.VisualCalls(_negotiate())
+    _consume(calls, _delta(0, call_id, '{"state":"curious"}'))
+    assert calls.events() == []
+
+
 def test_spoofed_calls_are_inert_without_an_offer_and_siblings_are_preserved():
     calls = visual.VisualCalls(None)
     sibling = {"index": 1, "id": "lookup", "function": {"name": "lookup", "arguments": "{}"}}
@@ -130,22 +137,22 @@ def test_stale_actor_owner_or_scope_cannot_settle(change):
 
 @pytest.mark.asyncio
 async def test_reserved_call_never_consumes_sibling_execution_budget():
+    from unittest.mock import create_autospec
+
     from tldw_Server_API.app.core.Chat.tool_auto_exec import execute_assistant_tool_calls
+    from tldw_Server_API.app.core.Tools.tool_executor import ToolExecutor
 
-    executed = []
-
-    class Executor:
-        async def execute(self, **kwargs):
-            executed.append(kwargs["tool_name"])
-            return {"ok": True}
+    executor = create_autospec(ToolExecutor, instance=True)
+    executor.execute.return_value = {"ok": True}
 
     batch = await execute_assistant_tool_calls(
         tool_calls=[_delta(0, "visual", '{"state":"curious"}'),
                     {"id": "other", "function": {"name": "lookup", "arguments": "{}"}}],
         user_id="1", client_id="1", max_tool_calls=1, timeout_ms=500, allow_catalog=["*"],
-        attach_idempotency=False, tool_executor=Executor(),
+        attach_idempotency=False, tool_executor=executor,
     )
-    assert executed == ["lookup"]
+    executor.execute.assert_awaited_once()
+    assert executor.execute.await_args.kwargs["tool_name"] == "lookup"
     assert len(batch.tool_messages()) == 1
 
 
