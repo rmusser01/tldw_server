@@ -63,7 +63,6 @@ from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_
 
 # Character chat helpers
 from tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade import (
-    find_messages_in_conversation,
     map_sender_to_role,
     replace_placeholders,
     retrieve_message_details,
@@ -71,6 +70,7 @@ from tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade import (
 
 # Rate limiting
 from tldw_Server_API.app.core.Character_Chat.character_rate_limiter import get_character_rate_limiter
+from tldw_Server_API.app.core.Character_Chat.modules.character_chat import search_messages_in_conversation_or_raise
 from tldw_Server_API.app.core.Character_Chat.modules.character_prompt_presets import (
     build_character_system_prompt,
 )
@@ -1712,7 +1712,7 @@ async def search_messages(
         character_name = character.get('name', 'Assistant') if character else 'Assistant'
         user_name = conversation.get('user_name', 'User')
         # Search messages with placeholder replacement
-        results = find_messages_in_conversation(
+        results = search_messages_in_conversation_or_raise(
             db,
             chat_id,
             query,
@@ -1722,8 +1722,6 @@ async def search_messages(
             offset=offset,
         )
 
-        if not results:
-            results = []
         has_more = len(results) > limit
         page_results = results[:limit]
 
@@ -1743,6 +1741,8 @@ async def search_messages(
 
     except HTTPException:
         raise
+    except CharactersRAGDBError as exc:
+        raise map_db_error_to_http(exc, default_detail="Failed to search messages") from exc
     except _CHARACTER_MESSAGES_NONCRITICAL_EXCEPTIONS as e:
         logger.error(f"Error searching messages in chat {chat_id}: {e}", exc_info=True)
         raise HTTPException(

@@ -1651,6 +1651,33 @@ def remove_message_from_conversation(
         return False
 
 
+def search_messages_in_conversation_or_raise(
+    db: CharactersRAGDB,
+    conversation_id: str,
+    search_query: str,
+    character_name_for_placeholders: str,
+    user_name_for_placeholders: Optional[str],
+    limit: int = 10,
+    offset: int = 0,
+) -> list[dict[str, Any]]:
+    """Render search results while preserving storage exceptions for the caller."""
+    messages = db.search_messages_by_content(
+        content_query=search_query,
+        conversation_id=conversation_id,
+        limit=limit,
+        offset=offset,
+    )
+    for message in messages:
+        content = message.get("content")
+        if isinstance(content, str):
+            message["content"] = replace_placeholders(
+                content,
+                character_name_for_placeholders,
+                user_name_for_placeholders,
+            )
+    return messages
+
+
 def find_messages_in_conversation(
     db: CharactersRAGDB,
     conversation_id: str,
@@ -1660,26 +1687,17 @@ def find_messages_in_conversation(
     limit: int = 10,
     offset: int = 0,
 ) -> list[dict[str, Any]]:
-    """Search for messages within a specific conversation by content."""
-
+    """Keep the legacy empty-list fallback for callers of the character chat facade."""
     try:
-        found_messages = db.search_messages_by_content(
-            content_query=search_query,
-            conversation_id=conversation_id,
+        return search_messages_in_conversation_or_raise(
+            db,
+            conversation_id,
+            search_query,
+            character_name_for_placeholders,
+            user_name_for_placeholders,
             limit=limit,
             offset=offset,
         )
-
-        processed_results = []
-        for msg_data in found_messages:
-            if "content" in msg_data and isinstance(msg_data["content"], str):
-                msg_data["content"] = replace_placeholders(
-                    msg_data["content"],
-                    character_name_for_placeholders,
-                    user_name_for_placeholders,
-                )
-            processed_results.append(msg_data)
-        return processed_results
     except CharactersRAGDBError as exc:
         logger.error(
             "Failed to search messages in conversation ID {} for '{}': {}",
