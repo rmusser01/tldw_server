@@ -233,9 +233,12 @@ Notes
 - Scrape via `GET /api/v1/metrics/text`.
 
 ### Idempotency
-- Create endpoints (projects, prompts, optimizations) accept `Idempotency-Key` header.
-- The idempotency map enforces uniqueness per user: `(entity_type, idempotency_key, user_id)`.
-- Duplicate submits with the same key and user return the canonical entity without enqueuing new work.
+
+Send `Idempotency-Key` to `POST /api/v1/prompt-studio/projects/`, `POST /api/v1/prompt-studio/prompts/create` or `POST /api/v1/prompt-studio/optimizations/create`. The compatibility routes without these suffixes do not accept the header.
+
+Each user has separate keys for each operation. Prompt and optimization keys also belong to the project. The first valid request to commit wins. A retry with the same key returns that resource even if the new request names it differently. Use a fresh key for a different operation in the same scope. Reusing a key after deleting its target returns HTTP 409. Bootstrap launches still require matching inputs. Switching between bootstrap and another strategy under the same key returns `409 idempotency_conflict`.
+
+The resource and key commit together. If storage fails before commit, retry with the same key. Jobs submission happens after commit. On `503 dispatch_pending`, retry with the same key to recover the job using the saved optimization inputs. Older optimization mappings without a durable Jobs receipt still replay with `job_id: null` to avoid repeating work.
 
 ## Quick Examples
 

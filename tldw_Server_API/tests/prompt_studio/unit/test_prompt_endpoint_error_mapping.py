@@ -1,3 +1,5 @@
+from contextlib import nullcontext
+
 import pytest
 from fastapi import HTTPException
 
@@ -18,12 +20,12 @@ from tldw_Server_API.app.api.v1.schemas.prompt_studio_project import (
     PromptUpdate,
     StructuredPromptPreviewRequest,
 )
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import (
     ConflictError,
     DatabaseError,
     InputError,
 )
-
 
 pytestmark = pytest.mark.unit
 
@@ -95,27 +97,15 @@ class _BrokenCreatePromptDb:
 
 
 class _CheckpointFailureCreatePromptDb:
+    backend_type = BackendType.SQLITE
+    _write_lock = nullcontext()
+    transaction = nullcontext
+
     def lookup_idempotency(self, *_args, **_kwargs):
         raise _database_failure()
 
-    def create_prompt(self, **_kwargs):
-        return {
-            "id": 42,
-            "project_id": 7,
-            "name": "Prompt Name",
-            "system_prompt": "system",
-            "user_prompt": "{task}",
-            "prompt_format": "legacy",
-            "prompt_schema_version": None,
-            "prompt_definition": None,
-            "signature_id": None,
-            "version_number": 1,
-            "parent_version_id": None,
-            "change_description": "initial version",
-        }
-
-    def record_idempotency(self, *_args, **_kwargs):
-        return None
+    def create_prompt(self, **kwargs):
+        pytest.fail("Cannot create after an unreadable receipt")
 
 
 class _BrokenListPromptsDb:
@@ -321,30 +311,24 @@ async def test_create_prompt_idempotency_lookup_failure_log_is_sanitized(monkeyp
         raising=True,
     )
 
-    response = await create_prompt(
-        prompt_data=PromptCreate(
-            project_id=7,
-            name="Prompt Name",
-            system_prompt="system",
-            user_prompt="{task}",
-            change_description="initial version",
-        ),
-        db=_CheckpointFailureCreatePromptDb(),
-        security_config=object(),
-        user_context={"user_id": "tester", "client_id": "client-1"},
-        idempotency_key="idempotency-key",
-    )
+    with pytest.raises(HTTPException) as exc_info:
+        await create_prompt(
+            prompt_data=PromptCreate(
+                project_id=7,
+                name="Prompt Name",
+                system_prompt="system",
+                user_prompt="{task}",
+                change_description="initial version",
+            ),
+            db=_CheckpointFailureCreatePromptDb(),
+            security_config=object(),
+            user_context={"user_id": "tester", "client_id": "client-1"},
+            idempotency_key="idem-sensitive-key",
+        )
 
-    assert response.success is True
-    assert response.data.id == 42
-    assert logger_stub.debug_calls
-    assert (
-        ("Prompt Studio checkpoint sync failed after prompt create",),
-        {},
-    ) in logger_stub.debug_calls
-    rendered_calls = repr(logger_stub.debug_calls)
-    for marker in _SENSITIVE_MARKERS:
-        assert marker not in rendered_calls
+    assert exc_info.value.status_code == 500
+    _assert_sanitized_error_log(logger_stub, "Prompt studio storage error creating prompt")
+    assert "idem-sensitive-key" not in repr(logger_stub.error_calls)
 
 
 @pytest.mark.asyncio
@@ -401,9 +385,7 @@ async def test_create_prompt_maps_input_error_safe_message(monkeypatch):
                 user_prompt="{task}",
                 change_description="initial version",
             ),
-            db=_BrokenCreatePromptDb(
-                InputError("raw create failure", safe_message="sanitized create failure")
-            ),
+            db=_BrokenCreatePromptDb(InputError("raw create failure", safe_message="sanitized create failure")),
             security_config=object(),
             user_context={"user_id": "tester", "client_id": "client-1"},
             idempotency_key=None,
@@ -467,9 +449,7 @@ async def test_create_prompt_maps_conflict_error(monkeypatch):
                 user_prompt="{task}",
                 change_description="initial version",
             ),
-            db=_BrokenCreatePromptDb(
-                ConflictError("raw prompt-name conflict")
-            ),
+            db=_BrokenCreatePromptDb(ConflictError("raw prompt-name conflict")),
             security_config=object(),
             user_context={"user_id": "tester", "client_id": "client-1"},
             idempotency_key=None,
@@ -510,9 +490,7 @@ async def test_list_prompts_maps_input_error_safe_message():
             per_page=20,
             include_deleted=False,
             _=True,
-            db=_BrokenListPromptsDb(
-                InputError("raw list failure", safe_message="sanitized list failure")
-            ),
+            db=_BrokenListPromptsDb(InputError("raw list failure", safe_message="sanitized list failure")),
         )
 
     assert exc_info.value.status_code == 400
@@ -543,9 +521,7 @@ async def test_get_prompt_maps_input_error_safe_message():
     with pytest.raises(HTTPException) as exc_info:
         await get_prompt(
             prompt_id=42,
-            db=_BrokenGetPromptDb(
-                InputError("raw get failure", safe_message="sanitized get failure")
-            ),
+            db=_BrokenGetPromptDb(InputError("raw get failure", safe_message="sanitized get failure")),
             user_context={"user_id": "tester", "is_admin": False},
         )
 
@@ -650,9 +626,7 @@ async def test_update_prompt_maps_input_error_safe_message(monkeypatch):
         await update_prompt(
             prompt_id=42,
             updates=PromptUpdate(system_prompt="updated system", change_description="revise"),
-            db=_BrokenUpdatePromptDb(
-                InputError("raw update failure", safe_message="sanitized update failure")
-            ),
+            db=_BrokenUpdatePromptDb(InputError("raw update failure", safe_message="sanitized update failure")),
             security_config=object(),
             user_context={"user_id": "tester", "is_admin": False, "client_id": "client-1"},
         )
@@ -728,9 +702,7 @@ async def test_revert_prompt_maps_input_error_safe_message(monkeypatch):
         await revert_prompt(
             prompt_id=42,
             version=1,
-            db=_BrokenRevertPromptDb(
-                InputError("raw revert failure", safe_message="sanitized revert failure")
-            ),
+            db=_BrokenRevertPromptDb(InputError("raw revert failure", safe_message="sanitized revert failure")),
             user_context={"user_id": "tester", "client_id": "client-1"},
         )
 
@@ -780,9 +752,7 @@ async def test_get_prompt_history_maps_input_error_safe_message(monkeypatch):
     with pytest.raises(HTTPException) as exc_info:
         await get_prompt_history(
             prompt_id=42,
-            db=_BrokenPromptHistoryDb(
-                InputError("raw history failure", safe_message="sanitized history failure")
-            ),
+            db=_BrokenPromptHistoryDb(InputError("raw history failure", safe_message="sanitized history failure")),
             user_context={"user_id": "tester", "is_admin": False},
         )
 

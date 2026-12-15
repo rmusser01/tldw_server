@@ -287,11 +287,15 @@ class PromptStudioJobsAdapter:
         }
         if idempotency_key is not None:
             arguments["idempotency_key"] = idempotency_key
-        if normalized_job_type != "optimization" or not idempotency_key or not idempotency_key.startswith("studio-bootstrap:"):
+        if (
+            normalized_job_type != "optimization"
+            or not idempotency_key
+            or not idempotency_key.startswith(("studio-bootstrap:", "studio-optimization:"))
+        ):
             return self._jm.create_job(**arguments)
 
-        if idempotency_key != "studio-bootstrap:" + payload_dict["optimization_uuid"]:
-            raise ValueError("Bootstrap dispatch identity conflict")
+        if idempotency_key.partition(":")[2] != payload_dict["optimization_uuid"]:
+            raise ValueError("Optimization dispatch identity conflict")
 
         def validate(row: dict[str, Any]) -> dict[str, Any]:
             stored = _normalize_payload(row.get("payload"))
@@ -302,7 +306,7 @@ class PromptStudioJobsAdapter:
                 or stored.get("optimization_id") != entity_id
                 or stored.get("optimization_uuid") != payload_dict["optimization_uuid"]
             ):
-                raise ValueError("Bootstrap dispatch identity conflict")
+                raise ValueError("Optimization dispatch identity conflict")
             return row
 
         def recover() -> dict[str, Any] | None:

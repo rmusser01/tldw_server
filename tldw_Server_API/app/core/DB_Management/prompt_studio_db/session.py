@@ -7,7 +7,7 @@ base class both implementations inherit rather than being written twice.
 from __future__ import annotations
 
 import json
-from typing import Any, Optional
+from typing import Any
 
 from loguru import logger
 
@@ -22,12 +22,14 @@ _SESSION_ERRORS = (*DB_ERRORS, DatabaseError)
 class PromptStudioSessionOps:
     """Needs ``transaction()``, ``_cursor_exec``, ``_execute``, ``backend_type`` and ``client_id``."""
 
-    _sync_log_available: Optional[bool] = None
+    _sync_log_available: bool | None = None
 
     def _sync_log_exists(self, conn: Any) -> bool:
         if self.backend_type == BackendType.POSTGRESQL:
             return bool(self.backend.table_exists("sync_log", connection=conn.raw_connection))
-        row = self._cursor_exec(conn, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sync_log'").fetchone()
+        row = self._cursor_exec(
+            conn, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sync_log'"
+        ).fetchone()
         return row is not None
 
     def _log_sync_event(self, entity: str, entity_uuid: str, operation: str, payload: dict[str, Any]) -> None:
@@ -57,9 +59,11 @@ class PromptStudioSessionOps:
                     ),
                 )
         except Exception as exc:  # noqa: BLE001 - logged, never raised
-            logger.warning("Failed to log Prompt Studio sync event for {}/{}: {}", entity, entity_uuid, type(exc).__name__)
+            logger.warning(
+                "Failed to log Prompt Studio sync event for {}/{}: {}", entity, entity_uuid, type(exc).__name__
+            )
 
-    def _idem_lookup(self, entity_type: str, key: str, user_id: Optional[str]) -> Optional[int]:
+    def _idem_lookup(self, entity_type: str, key: str, user_id: str | None) -> int | None:
         user_clause = "user_id IS NULL" if user_id is None else "user_id = ?"
         params = (entity_type, key) if user_id is None else (entity_type, key, user_id)
         try:
@@ -69,19 +73,19 @@ class PromptStudioSessionOps:
                 params,
             ).fetchone()
         except _SESSION_ERRORS as exc:
-            logger.warning("Prompt Studio idempotency lookup failed: {}", type(exc).__name__)
-            return None
+            raise DatabaseError("Prompt Studio idempotency lookup failed") from exc
         return int(row[0]) if row else None
 
-    def _idem_record(self, entity_type: str, key: str, entity_id: int, user_id: Optional[str]) -> None:
+    def _idem_record(self, entity_type: str, key: str, entity_id: int, user_id: str | None) -> None:
         try:
             with self.transaction() as conn:
-                # Translated to ON CONFLICT DO NOTHING on PostgreSQL.
-                self._cursor_exec(
+                row = self._cursor_exec(
                     conn,
-                    "INSERT OR IGNORE INTO prompt_studio_idempotency (entity_type, idempotency_key, entity_id, user_id)"
-                    " VALUES (?, ?, ?, ?)",
+                    "INSERT INTO prompt_studio_idempotency (entity_type, idempotency_key, entity_id, user_id)"
+                    " VALUES (?, ?, ?, ?) ON CONFLICT (entity_type, idempotency_key, user_id) DO NOTHING RETURNING id",
                     (entity_type, key, entity_id, user_id),
-                )
+                ).fetchone()
+                if not row and self._idem_lookup(entity_type, key, user_id) != entity_id:
+                    raise DatabaseError("Prompt Studio idempotency mapping already assigned")
         except _SESSION_ERRORS as exc:
-            logger.warning("Prompt Studio idempotency record failed: {}", type(exc).__name__)
+            raise DatabaseError("Prompt Studio idempotency record failed") from exc

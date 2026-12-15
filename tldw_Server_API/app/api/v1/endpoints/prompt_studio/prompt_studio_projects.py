@@ -22,14 +22,14 @@ See also
 - Prompt Studio Evaluations API: /api/v1/prompt-studio/evaluations
 """
 
-import os
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query, Request, status
 from fastapi.encoders import jsonable_encoder
 from loguru import logger
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import require_expected_user_if_present
 
+import tldw_Server_API.app.core.Logging.log_context as _log_context
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import require_expected_user_if_present
 from tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps import (
     PromptStudioDatabase,
     SecurityConfig,
@@ -40,11 +40,6 @@ from tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps import (
     require_project_access,
     require_project_write_access,
 )
-from tldw_Server_API.app.api.v1.utils.pagination import (
-    build_page_pagination_meta,
-    resolve_page_pagination_metadata,
-)
-from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
 
 # Local imports
 from tldw_Server_API.app.api.v1.schemas.prompt_studio_base import ListResponse, StandardResponse
@@ -54,9 +49,17 @@ from tldw_Server_API.app.api.v1.schemas.prompt_studio_project import (
     ProjectResponse,
     ProjectUpdate,
 )
+from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
+from tldw_Server_API.app.api.v1.utils.pagination import (
+    build_page_pagination_meta,
+    resolve_page_pagination_metadata,
+)
+from tldw_Server_API.app.core.DB_Management.prompt_studio_db.repositories.idempotency import (
+    IdempotencyConflict,
+    create_once,
+)
 from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import ConflictError, DatabaseError, InputError
 from tldw_Server_API.app.core.Utils.pydantic_compat import model_dump_compat
-import tldw_Server_API.app.core.Logging.log_context as _log_context
 
 ########################################################################################################################
 # Router Setup
@@ -179,32 +182,30 @@ async def create_project(
     try:
         if not isinstance(idempotency_key, str):
             idempotency_key = None
-        # Idempotency: return existing project when the same key is reused
         user_id_str = str(user_context.get("user_id", "anonymous"))
-        if idempotency_key:
-            try:
-                existing_id = db.lookup_idempotency("project", idempotency_key, user_id_str)
-                if existing_id:
-                    existing = db.get_project(existing_id)
-                    if existing and str(existing.get("user_id", "")) == user_id_str:
-                        return StandardResponse(success=True, data=ProjectResponse(**existing))
-                    if existing:
-                        logger.warning(
-                            "Ignoring idempotency hit with mismatched owner for key {} (user {})",
-                            idempotency_key,
-                            user_id_str,
-                        )
-            except DatabaseError:
-                logger.warning("Idempotency lookup failed")
 
-        # Create project
-        project = db.create_project(
-            name=project_data.name,
-            description=project_data.description,
-            status=project_data.status.value,
-            metadata=project_data.metadata,
-            user_id=user_id_str
-        )
+        def insert() -> dict[str, Any]:
+            try:
+                return db.create_project(
+                    name=project_data.name,
+                    description=project_data.description,
+                    status=project_data.status.value,
+                    metadata=project_data.metadata,
+                    user_id=user_id_str,
+                )
+            except ConflictError:
+                # Keep the legacy same-name result, and bind it to the key
+                # before releasing the transaction that selected it.
+                if idempotency_key:
+                    existing = db.get_project_by_name(project_data.name, user_id_str)
+                    if existing:
+                        return existing
+                raise
+
+        admission = create_once(db, "project", key=idempotency_key, actor=user_id_str, create=insert)
+        project = admission.record
+        if admission.replay:
+            return StandardResponse(success=True, data=ProjectResponse(**project))
 
         rid = _log_context.ensure_request_id(request)
         tp = _log_context.ensure_traceparent(request)
@@ -212,16 +213,16 @@ async def create_project(
             "User {} created project: {}", user_context.get('user_id'), project.get('name')
         )
 
-        # Record idempotency mapping
-        if idempotency_key and project.get("id"):
-            db.record_idempotency("project", idempotency_key, int(project["id"]), user_id_str)
-
         return StandardResponse(
             success=True,
             data=ProjectResponse(**project)
         )
 
+    except IdempotencyConflict as exc:
+        raise HTTPException(status_code=409, detail={"code": "idempotency_conflict"}) from exc
     except ConflictError as e:
+        if idempotency_key:
+            raise map_db_error_to_http(e) from e
         # For compatibility with tests, return existing project as if created
         try:
             existing = db.get_project_by_name(project_data.name, str(user_context.get("user_id", "anonymous")))
