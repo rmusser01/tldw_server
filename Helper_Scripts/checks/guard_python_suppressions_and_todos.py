@@ -17,7 +17,9 @@ literals never false-positive) under ``tldw_Server_API/`` and
 from __future__ import annotations
 
 import argparse
+import codecs
 import io
+import os
 import re
 import shutil
 import subprocess  # nosec: B404
@@ -136,6 +138,10 @@ def _parse_added_lines_by_file(diff_text: str, scope_prefixes: Sequence[str]) ->
     for line in diff_text.splitlines():
         if line.startswith("+++ "):
             raw_target = line[4:].strip()
+            if raw_target.startswith('"') and raw_target.endswith('"'):
+                # Git quotes special paths with C escapes, including octal UTF-8 bytes.
+                name, _ = codecs.escape_decode(raw_target[1:-1].encode("utf-8"))
+                raw_target = os.fsdecode(name)
             if raw_target == "/dev/null":
                 current_file = None
                 continue

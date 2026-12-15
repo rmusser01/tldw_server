@@ -142,3 +142,17 @@ def test_staged_mode_checks_index_and_ignores_unstaged_worktree(tmp_path: Path) 
 def test_unreachable_base_fails_closed(tmp_path: Path) -> None:
     repo, _ = _init_repo(tmp_path)
     assert guard.run_guard(repo, base_ref="deadbeefdeadbeefdeadbeefdeadbeefdeadbeef") != 0
+
+
+def test_git_quoted_paths_check_index_and_worktree(tmp_path: Path) -> None:
+    """An accented filename still receives the same added-line checks as ASCII paths."""
+    repo, base_sha = _init_repo(tmp_path)
+    _git(repo, "config", "core.quotePath", "true")
+    target = repo / "tldw_Server_API" / "app" / "résumé.py"
+    target.write_text("import os  # noqa\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    assert guard.run_guard(repo, staged=True) == 1
+    assert guard.run_guard(repo, base_ref=base_sha) == 1
+    target.write_text("import os  # noqa: F401 -- public export\n", encoding="utf-8")
+    assert guard.run_guard(repo, base_ref=base_sha) == 0
+    assert guard.run_guard(repo, staged=True) == 1
