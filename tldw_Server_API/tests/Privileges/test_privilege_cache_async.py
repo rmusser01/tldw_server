@@ -111,3 +111,24 @@ async def test_simultaneous_summary_reads_share_a_due_poll(summary):
     commands = summary._summary_cache._redis.commands
     assert [name for name, _ in commands].count("generation") == 1
     assert all(ticked for _, ticked in commands)
+
+
+@pytest.mark.asyncio
+async def test_slow_generation_poll_coalesces_concurrent_reads(summary, monkeypatch):
+    from tldw_Server_API.app.core.PrivilegeMaps import cache as cache_mod
+
+    cache = summary._summary_cache
+    redis = cache._redis
+    clock = [100.0]
+    monkeypatch.setattr(cache_mod.time, "time", lambda: clock[0])
+    cache._last_generation_sync = 0.0
+    orig_get = redis.get
+
+    def slow_get(key):
+        if key == cache._generation_key():
+            clock[0] += cache._generation_poll_interval + 1.0
+        return orig_get(key)
+
+    monkeypatch.setattr(redis, "get", slow_get)
+    await asyncio.gather(*(_load(summary, "org") for _ in range(4)))
+    assert [name for name, _ in redis.commands].count("generation") == 1

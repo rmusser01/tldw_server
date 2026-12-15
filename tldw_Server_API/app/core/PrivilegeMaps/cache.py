@@ -239,7 +239,7 @@ class DistributedPrivilegeCache:
         except _PRIVILEGE_CACHE_NONCRITICAL_EXCEPTIONS as exc:
             logger.debug("Privilege cache generation sync failed: {}", exc)
         finally:
-            self._last_generation_sync = now
+            self._last_generation_sync = time.time()
             self._set_generation_gauge()
 
     def _start_pubsub_listener(self) -> None:
