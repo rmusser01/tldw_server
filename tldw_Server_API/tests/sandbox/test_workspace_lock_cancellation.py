@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import os
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -109,6 +110,15 @@ async def test_active_upload_cancellation_and_idle_lock_reclamation(
     monkeypatch.setattr(service, "_SANDBOX_SERVICE_HAS_FCNTL", False)
     monkeypatch.setattr(service, "_SANDBOX_SERVICE_HAS_MSVCRT", False)
     entered = asyncio.Event()
+    prepared: list[tuple[int, str]] = []
+    orig_prepare = sandbox._prepare_temp_target_sync
+
+    def record_prepare(target: str) -> tuple[int, str, int]:
+        fd, temp_path, existing_size = orig_prepare(target)
+        prepared.append((fd, temp_path))
+        return fd, temp_path, existing_size
+
+    monkeypatch.setattr(sandbox, "_prepare_temp_target_sync", record_prepare)
     upload = UploadFile(io.BytesIO(b"active"), filename="active.txt")
 
     async def blocked_read(size: int = -1) -> bytes:
@@ -122,6 +132,11 @@ async def test_active_upload_cancellation_and_idle_lock_reclamation(
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
+    assert len(prepared) == 1
+    fd, temp_path = prepared[0]
+    with pytest.raises(OSError):
+        os.fstat(fd)
+    assert not Path(temp_path).exists()
     assert await asyncio.wait_for(_probe(svc, "upload"), 2) == str(tmp_path)
     for index in range(10):
         with svc._workspace_operation_lock(str(index)) as root:

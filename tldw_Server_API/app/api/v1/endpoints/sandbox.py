@@ -1048,8 +1048,8 @@ async def upload_files(
                         file_bytes += len(chunk)
                     await asyncio.to_thread(_finalize_temp_target_sync, fd, temp_path, target)
                     return file_bytes, workspace_used - existing_size + file_bytes
-                except Exception:
-                    await asyncio.to_thread(_cleanup_temp_target_sync, fd, temp_path)
+                except BaseException:
+                    _cleanup_temp_target_sync(fd, temp_path)
                     raise
 
             workspace_used = await asyncio.to_thread(_workspace_usage_bytes_sync, ws_root)
