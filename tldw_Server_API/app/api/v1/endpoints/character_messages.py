@@ -21,6 +21,7 @@ import tldw_Server_API.app.api.v1.utils.chat_message_images as _chat_message_ima
 import tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade as _Character_Chat_Lib_facade
 import tldw_Server_API.app.core.Character_Chat.character_conversation_factory as _character_conversation_factory
 import tldw_Server_API.app.core.Character_Chat.chat_settings_validation as _chat_settings_validation
+import tldw_Server_API.app.core.Character_Chat.modules.character_chat as _character_chat
 import tldw_Server_API.app.core.DB_Management.chacha.message_store as _message_store
 import tldw_Server_API.app.core.Sync.v2.server_origin as _server_origin
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
@@ -70,7 +71,6 @@ from tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade import (
 
 # Rate limiting
 from tldw_Server_API.app.core.Character_Chat.character_rate_limiter import get_character_rate_limiter
-from tldw_Server_API.app.core.Character_Chat.modules.character_chat import search_messages_in_conversation_or_raise
 from tldw_Server_API.app.core.Character_Chat.modules.character_prompt_presets import (
     build_character_system_prompt,
 )
@@ -1712,7 +1712,7 @@ async def search_messages(
         character_name = character.get('name', 'Assistant') if character else 'Assistant'
         user_name = conversation.get('user_name', 'User')
         # Search messages with placeholder replacement
-        results = search_messages_in_conversation_or_raise(
+        results = _character_chat.search_messages_in_conversation_or_raise(
             db,
             chat_id,
             query,
