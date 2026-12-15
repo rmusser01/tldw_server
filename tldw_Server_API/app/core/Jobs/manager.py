@@ -9903,21 +9903,14 @@ class JobManager:
         self,
         conn: Any,
         *,
-        where_clause: str,
-        params: tuple[Any, ...],
+        candidate_ids: list[int],
         cursor: Any | None = None,
     ) -> dict[int, str]:
-        """Return strictly validated terminal canonical rows in a prune set."""
+        """Validate terminal canonical rows from the locked prune page."""
 
-        placeholder = "%s" if self.backend == "postgres" else "?"
-        query = (
-            f"SELECT * FROM jobs{where_clause} "
-            f"AND domain={placeholder} AND queue={placeholder} "
-            f"AND job_type={placeholder} AND status IN "
-            "('completed','failed','cancelled','quarantined') ORDER BY id"
-        )
-        query_params = (
-            *params,
+        if not candidate_ids:
+            return {}
+        identity = (
             ADMIN_WEBHOOK_DELIVERY_DOMAIN,
             ADMIN_WEBHOOK_DELIVERY_QUEUE,
             ADMIN_WEBHOOK_DELIVERY_JOB_TYPE,
@@ -9925,10 +9918,19 @@ class JobManager:
         if self.backend == "postgres":
             if cursor is None:
                 raise RuntimeError("PostgreSQL canonical pruning requires a cursor")
-            cursor.execute(query, query_params)
+            cursor.execute(
+                "SELECT * FROM jobs WHERE id = ANY(%s) AND domain=%s AND queue=%s AND job_type=%s "
+                "AND status IN ('completed','failed','cancelled','quarantined') ORDER BY id",
+                (candidate_ids, *identity),
+            )
             rows = list(cursor.fetchall() or [])
         else:
-            rows = list(conn.execute(query, query_params).fetchall() or [])
+            rows = conn.execute(
+                "SELECT * FROM jobs WHERE id IN (SELECT value FROM json_each(?)) "
+                "AND domain=? AND queue=? AND job_type=? "
+                "AND status IN ('completed','failed','cancelled','quarantined') ORDER BY id",
+                (json.dumps(candidate_ids), *identity),
+            ).fetchall()
 
         candidates: dict[int, str] = {}
         for raw_row in rows:
@@ -10121,8 +10123,7 @@ class JobManager:
         }
         canonical_candidates = self._canonical_admin_webhook_prune_candidates(
             None,
-            where_clause=candidate_where_clause,
-            params=candidate_params,
+            candidate_ids=candidate_ids,
             cursor=cur,
         )
         archive_candidate_ids = (
@@ -10616,12 +10617,8 @@ class JobManager:
                         int(row["id"] if isinstance(row, dict) else row[0])
                         for row in notes_graph_candidates
                     }
-                    canonical_candidates = (
-                        self._canonical_admin_webhook_prune_candidates(
-                            conn,
-                            where_clause=where_clause,
-                            params=tuple(params),
-                        )
+                    canonical_candidates = self._canonical_admin_webhook_prune_candidates(
+                        conn, candidate_ids=list(mutation.rows)
                     )
                     conn.execute(
                         (
