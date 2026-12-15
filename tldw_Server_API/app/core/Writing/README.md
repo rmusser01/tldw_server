@@ -18,6 +18,19 @@ A missing item or an absent destination part (including a deleted part) returns
 A rejected batch preserves the previous structure.
 Reading or restoring a missing manual snapshot also returns 404.
 
+## Reading manual snapshot history
+
+Use `GET /api/v1/writing/manuscripts/{entity_type}/{entity_id}/versions/metadata`
+for a history picker. Use `manuscript`, `chapter` or `scene` for `entity_type`.
+The newest version comes first. The default page has 20 entries. Set `limit`
+from 1 to 100 and use a zero-based `offset`. The response includes `versions`,
+`total`, `limit`, `offset` and the standard `pagination` object. Follow
+`pagination.next_offset` while `pagination.has_more` is true.
+
+Each entry omits the snapshot body. Read the selected version at
+`GET /api/v1/writing/manuscripts/{entity_type}/{entity_id}/versions/{version_number}`.
+The existing `/versions` list still returns all snapshots with their payloads.
+
 ## Start Here
 
 - Core helpers: `manuscript_analysis.py` and `note_title.py`.

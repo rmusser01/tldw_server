@@ -1893,6 +1893,42 @@ class ManuscriptDBHelper:
         ).fetchall()
         return [self._version_row_to_dict(row) for row in rows]
 
+    def list_version_metadata(
+        self, entity_type: str, entity_id: str, *, limit: int, offset: int
+    ) -> tuple[list[dict[str, Any]], int]:
+        """Page manual snapshots without reading their bodies, including on empty pages."""
+        normalized_type = self._normalize_entity_type(entity_type)
+        self._validate_version_entity_type(normalized_type)
+        if not 1 <= limit <= 100 or not 0 <= offset < 2**63:
+            raise InputError("Invalid version history page")
+        # Like list_projects, count and page in one snapshot even beyond the last row.
+        entity = (normalized_type, entity_id)
+        rows = self.db.execute_query(
+            """
+            WITH totals AS (
+                SELECT COUNT(*) AS version_count FROM manuscript_versions
+                 WHERE entity_type = ? AND entity_id = ?
+            ), page AS (
+                SELECT id, entity_type, entity_id, project_id, version_number, label, created_at, client_id
+                  FROM manuscript_versions
+                 WHERE entity_type = ? AND entity_id = ?
+                 ORDER BY version_number DESC LIMIT ? OFFSET ?
+            )
+            SELECT page.*, totals.version_count
+              FROM totals LEFT JOIN page ON TRUE
+             ORDER BY page.version_number DESC
+            """,
+            (*entity, *entity, limit, offset),
+            read_only=True,
+        ).fetchall()
+        versions = []
+        for row in rows:
+            if row["id"] is not None:
+                version = dict(row)
+                del version["version_count"]
+                versions.append(version)
+        return versions, int(rows[0]["version_count"])
+
     def get_version(self, entity_type: str, entity_id: str, version_number: int) -> dict[str, Any]:
         """Fetch a single manual snapshot."""
         normalized_type = self._normalize_entity_type(entity_type)

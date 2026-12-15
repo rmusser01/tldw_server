@@ -921,16 +921,27 @@ class ManuscriptVersionCreateRequest(BaseModel):
     label: str | None = Field(None, max_length=255, description="Optional human label for this manual snapshot")
 
 
-class ManuscriptVersionResponse(BaseModel):
+class ManuscriptVersionMetadata(BaseModel):
     id: str
     entity_type: Literal["manuscript", "chapter", "scene"]
     entity_id: str
     project_id: str
     version_number: int
     label: str | None = None
-    payload: dict[str, Any]
     created_at: datetime
     client_id: str
+
+
+class ManuscriptVersionResponse(ManuscriptVersionMetadata):
+    payload: dict[str, Any]
+
+
+class ManuscriptVersionMetadataPage(BaseModel):
+    versions: list[ManuscriptVersionMetadata]
+    total: int
+    limit: int = Field(..., ge=1, le=100)
+    offset: int = Field(..., ge=0)
+    pagination: OffsetPaginationMeta
 
 
 class ManuscriptVersionListResponse(BaseModel):
