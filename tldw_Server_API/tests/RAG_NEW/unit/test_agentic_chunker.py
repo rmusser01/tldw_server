@@ -1,21 +1,19 @@
-import asyncio
-import time
 
 import pytest
 
 import tldw_Server_API.app.core.RAG.rag_service.agentic_execution as agentic_execution
+from tldw_Server_API.app.core.RAG.rag_service.agentic_chunker import (
+    AgenticConfig,
+    _assemble_ephemeral_chunk,
+    agentic_rag_pipeline,
+)
 from tldw_Server_API.app.core.RAG.rag_service.evidence_models import DerivedEvidence
 from tldw_Server_API.app.core.RAG.rag_service.request_resolution import ResolvedRAGRequest
 from tldw_Server_API.app.core.RAG.rag_service.retrieval_plan import (
     RetrievalPlan,
     build_retrieval_plan,
 )
-from tldw_Server_API.app.core.RAG.rag_service.types import Document, DataSource
-from tldw_Server_API.app.core.RAG.rag_service.agentic_chunker import (
-    _assemble_ephemeral_chunk,
-    AgenticConfig,
-    agentic_rag_pipeline,
-)
+from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
 
 
 def make_doc(doc_id: str, content: str, title: str = "Doc") -> Document:
@@ -80,10 +78,20 @@ async def test_agentic_pipeline_cache_hit(monkeypatch):
     import tldw_Server_API.app.core.RAG.rag_service.agentic_chunker as ac
     monkeypatch.setattr(ac, "MultiDatabaseRetriever", FakeRetriever)
 
+    request = ResolvedRAGRequest(
+        query=query,
+        strategy="agentic",
+        payload={"query": query, "sources": ["media_db"], "search_mode": "fts"},
+        index_namespace=None,
+        rag_profile=None,
+        user_id="42",
+        feedback_user_id="42",
+    )
+
     # First call (miss -> assemble -> cache)
     res1 = await agentic_rag_pipeline(
         query=query,
-        user_id="42",
+        resolved_request=request,
         sources=["media_db"],
         media_db_path=None,
         notes_db_path=None,
@@ -100,7 +108,7 @@ async def test_agentic_pipeline_cache_hit(monkeypatch):
     # Second call with same query/docs (hit)
     res2 = await agentic_rag_pipeline(
         query=query,
-        user_id="42",
+        resolved_request=request,
         sources=["media_db"],
         media_db_path=None,
         notes_db_path=None,
