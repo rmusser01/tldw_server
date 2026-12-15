@@ -1,14 +1,17 @@
 from __future__ import annotations
 
+import secrets
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_registration_service_dep
 from tldw_Server_API.app.api.v1.API_Deps.guardian_deps import get_guardian_db_for_user
-from tldw_Server_API.app.api.v1.endpoints import family_wizard as family_wizard_module
 from tldw_Server_API.app.api.v1.endpoints.family_wizard import router as family_wizard_router
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
+from tldw_Server_API.app.core.config import settings as app_settings
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.Guardian_DB import GuardianDB
 
 
@@ -16,13 +19,15 @@ from tldw_Server_API.app.core.DB_Management.Guardian_DB import GuardianDB
 def client(tmp_path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     app = FastAPI()
     app.include_router(family_wizard_router, prefix="/api/v1/guardian")
-    db = GuardianDB(str(tmp_path / "family_wizard_endpoints.db"))
+    base = tmp_path / "user_databases"
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(base))
+    monkeypatch.setitem(app_settings, "USER_DB_BASE_DIR", str(base))
+    db = GuardianDB(str(DatabasePaths.get_guardian_db_path(42)))
     app.state.guardian_db = db
-    monkeypatch.setattr(family_wizard_module, "_guardian_db_for_invite_token", lambda _token: db)
 
     async def override_user() -> User:
         return User(
-            id="guardian-1",
+            id="42",
             username="guardian",
             email="guardian@example.com",
             is_active=True,
@@ -81,7 +86,7 @@ def test_member_relationship_and_plan_endpoints(client: TestClient) -> None:
 
     guardian_member = client.post(
         f"/api/v1/guardian/wizard/drafts/{draft_id}/members",
-        json={"role": "guardian", "display_name": "Parent", "user_id": "guardian-1"},
+        json={"role": "guardian", "display_name": "Parent", "user_id": "42"},
     )
     dependent_member = client.post(
         f"/api/v1/guardian/wizard/drafts/{draft_id}/members",
@@ -128,7 +133,7 @@ def test_resend_pending_invites_endpoint(client: TestClient) -> None:
 
     guardian_member = client.post(
         f"/api/v1/guardian/wizard/drafts/{draft_id}/members",
-        json={"role": "guardian", "display_name": "Parent", "user_id": "guardian-1"},
+        json={"role": "guardian", "display_name": "Parent", "user_id": "42"},
     )
     dependent_member = client.post(
         f"/api/v1/guardian/wizard/drafts/{draft_id}/members",
@@ -211,7 +216,7 @@ def test_relationship_mapping_allows_invite_first_dependent_without_runtime_rela
 
     guardian_member = client.post(
         f"/api/v1/guardian/wizard/drafts/{draft_id}/members",
-        json={"role": "guardian", "display_name": "Parent", "user_id": "guardian-1"},
+        json={"role": "guardian", "display_name": "Parent", "user_id": "42"},
     )
     dependent_member = client.post(
         f"/api/v1/guardian/wizard/drafts/{draft_id}/members",
@@ -254,7 +259,7 @@ def test_save_guardrail_plan_allows_invite_first_dependent_without_resolved_user
 
     guardian_member = client.post(
         f"/api/v1/guardian/wizard/drafts/{draft_id}/members",
-        json={"role": "guardian", "display_name": "Parent", "user_id": "guardian-1"},
+        json={"role": "guardian", "display_name": "Parent", "user_id": "42"},
     )
     dependent_member = client.post(
         f"/api/v1/guardian/wizard/drafts/{draft_id}/members",
@@ -310,7 +315,7 @@ def test_tracker_endpoint_returns_row_level_blockers_and_actions_for_expired_inv
 
     guardian_member = client.post(
         f"/api/v1/guardian/wizard/drafts/{draft_id}/members",
-        json={"role": "guardian", "display_name": "Parent", "user_id": "guardian-1"},
+        json={"role": "guardian", "display_name": "Parent", "user_id": "42"},
     )
     dependent_member = client.post(
         f"/api/v1/guardian/wizard/drafts/{draft_id}/members",
@@ -425,6 +430,81 @@ def test_reissue_invite_endpoint_rotates_token_and_revokes_old_invite(
     assert payload["invite_token"] != original_invite["invite_token"]
 
 
+def _registration_body(token: str) -> dict[str, str]:
+    return {
+        "token": token,
+        "username": "alexchild",
+        "email": "alex@example.com",
+        "password": secrets.token_urlsafe(16),
+    }
+
+
+@pytest.mark.parametrize("action", ["preview", "accept/register", "accept/claim"])
+def test_unavailable_invites_do_not_initialize_owner_storage(
+    client: TestClient,
+    action: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db = client.app.state.guardian_db
+    draft_id = db.create_household_draft("42", "family", "Home")
+    member_id = db.add_household_member_draft(draft_id, "dependent", "Alex")
+    invite_id = db.create_household_member_invite(draft_id, member_id, "email")
+    invite = db.get_household_member_invite(invite_id)
+    token = invite["invite_token"]
+    unknown = token[:-1] + ("0" if token[-1] != "0" else "1")
+    missing = DatabasePaths.resolve_guardian_db_path(43)
+    unavailable = DatabasePaths.get_guardian_db_path(44)
+    unavailable.write_bytes(b"unavailable")
+    uninitialized = DatabasePaths.get_guardian_db_path(45)
+    uninitialized.touch()
+
+    def unexpected_init(*args, **kwargs):
+        raise AssertionError("Missing invites must not initialize or migrate owner storage")
+
+    monkeypatch.setattr(GuardianDB, "__init__", unexpected_init)
+    client.app.dependency_overrides[get_registration_service_dep] = lambda: object()
+    suffix = token.partition(".")[2]
+    for candidate in (
+        unknown,
+        "bad",
+        f"broken.{suffix}",
+        f"0.{suffix}",
+        f"{'9' * 100}.{suffix}",
+        f"43.{suffix}",
+        f"44.{suffix}",
+        f"45.{suffix}",
+    ):
+        path = f"/api/v1/guardian/wizard/invites/{action}"
+        if action == "preview":
+            response = client.get(path, params={"token": candidate})
+        elif action == "accept/register":
+            response = client.post(path, json=_registration_body(candidate))
+        else:
+            response = client.post(path, json={"token": candidate})
+        assert response.status_code == 404, response.text
+        assert response.json() == {"detail": "Invite not found"}
+    assert not missing.parent.exists()
+    assert unavailable.read_bytes() == b"unavailable"
+    assert uninitialized.read_bytes() == b""
+    assert db.get_household_member_invite(invite_id) == invite
+
+
+def test_preview_preserves_previously_issued_numeric_owner_link(client: TestClient) -> None:
+    db = client.app.state.guardian_db
+    draft_id = db.create_household_draft("00042", "family", "Existing Home")
+    member_id = db.add_household_member_draft(draft_id, "dependent", "Alex")
+    invite_id = db.create_household_member_invite(draft_id, member_id, "email")
+    token = db.get_household_member_invite(invite_id)["invite_token"]
+    assert token.startswith(f"00042.{invite_id}.")
+    preview = client.get("/api/v1/guardian/wizard/invites/preview", params={"token": token})
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["household_name"] == "Existing Home"
+    db.reissue_household_member_invite(invite_id)
+    claim = client.post("/api/v1/guardian/wizard/invites/accept/claim", json={"token": token})
+    assert claim.status_code == 410
+    assert db.get_household_draft(draft_id)["owner_user_id"] == "00042"
+
+
 def test_preview_household_invite_endpoint_returns_invite_context(client: TestClient) -> None:
     draft_res = client.post(
         "/api/v1/guardian/wizard/drafts",
@@ -475,7 +555,7 @@ def test_accept_household_invite_registers_new_user_and_materializes_plan(
 
     guardian_member = client.post(
         f"/api/v1/guardian/wizard/drafts/{draft_id}/members",
-        json={"role": "guardian", "display_name": "Parent", "user_id": "guardian-1"},
+        json={"role": "guardian", "display_name": "Parent", "user_id": "42"},
     )
     dependent_member = client.post(
         f"/api/v1/guardian/wizard/drafts/{draft_id}/members",
@@ -543,12 +623,7 @@ def test_accept_household_invite_registers_new_user_and_materializes_plan(
     try:
         accept_res = client.post(
             "/api/v1/guardian/wizard/invites/accept/register",
-            json={
-                "token": invite_token,
-                "username": "alexchild",
-                "email": "alex@example.com",
-                "password": "StrongPass123!",
-            },
+            json=_registration_body(invite_token),
         )
     finally:
         client.app.dependency_overrides.pop(get_registration_service_dep, None)
@@ -582,7 +657,7 @@ def test_accept_household_invite_claims_existing_user_and_materializes_plan(
 
     guardian_member = client.post(
         f"/api/v1/guardian/wizard/drafts/{draft_id}/members",
-        json={"role": "guardian", "display_name": "Parent", "user_id": "guardian-1"},
+        json={"role": "guardian", "display_name": "Parent", "user_id": "42"},
     )
     dependent_member = client.post(
         f"/api/v1/guardian/wizard/drafts/{draft_id}/members",
@@ -695,7 +770,7 @@ def test_get_household_snapshot_endpoint_returns_members_relationships_and_plans
 
     guardian_member = client.post(
         f"/api/v1/guardian/wizard/drafts/{draft_id}/members",
-        json={"role": "guardian", "display_name": "Primary Guardian", "user_id": "guardian-1"},
+        json={"role": "guardian", "display_name": "Primary Guardian", "user_id": "42"},
     )
     dependent_member = client.post(
         f"/api/v1/guardian/wizard/drafts/{draft_id}/members",
@@ -784,7 +859,7 @@ def test_save_guardrail_plan_rejects_dependent_user_id_mismatch(
 
     guardian_member = client.post(
         f"/api/v1/guardian/wizard/drafts/{draft_id}/members",
-        json={"role": "guardian", "display_name": "Guardian", "user_id": "guardian-1"},
+        json={"role": "guardian", "display_name": "Guardian", "user_id": "42"},
     )
     dependent_member = client.post(
         f"/api/v1/guardian/wizard/drafts/{draft_id}/members",
@@ -831,7 +906,7 @@ def test_activation_summary_uses_bulk_relationship_lookup(
 
     guardian_member = client.post(
         f"/api/v1/guardian/wizard/drafts/{draft_id}/members",
-        json={"role": "guardian", "display_name": "Guardian", "user_id": "guardian-1"},
+        json={"role": "guardian", "display_name": "Guardian", "user_id": "42"},
     )
     dependent_member = client.post(
         f"/api/v1/guardian/wizard/drafts/{draft_id}/members",
