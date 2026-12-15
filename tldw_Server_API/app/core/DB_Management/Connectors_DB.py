@@ -207,6 +207,10 @@ async def _connector_write(db: Any, *, is_postgres: bool) -> AsyncIterator[None]
 
 async def ensure_connectors_tables(db: Any, *, is_postgres: bool) -> None:
     """Apply each connector upgrade once, recording its version in the same transaction."""
+    if hasattr(db, "acquire"):
+        async with db.acquire() as connection:
+            await ensure_connectors_tables(connection, is_postgres=is_postgres)
+        return
     if await _connector_version(db, is_postgres=is_postgres) >= _CONNECTOR_VERSION:
         return
     async with _connector_write(db, is_postgres=is_postgres):

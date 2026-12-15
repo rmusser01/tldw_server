@@ -207,3 +207,27 @@ async def test_file_item_write_waits_for_implicit_worker_transaction(tmp_path):
         await db.rollback()
         assert await svc.list_external_items_for_source(db, source_id=1) == []
         assert await svc.get_source_sync_state(db, source_id=1) is None
+
+
+async def test_ensure_connectors_tables_unwraps_pool_acquire(tmp_path):
+    from contextlib import asynccontextmanager
+
+    from tldw_Server_API.app.core.DB_Management.Connectors_DB import ensure_connectors_tables
+
+    acquired = 0
+
+    class _Pool:
+        @asynccontextmanager
+        async def acquire(self):
+            nonlocal acquired
+            acquired += 1
+            async with aiosqlite.connect(tmp_path / "pool.db") as conn:
+                conn.row_factory = aiosqlite.Row
+                yield conn
+
+    pool = _Pool()
+    await ensure_connectors_tables(pool, is_postgres=False)
+    assert acquired == 1
+    async with aiosqlite.connect(tmp_path / "pool.db") as conn:
+        cur = await conn.execute("SELECT version FROM external_connector_migrations")
+        assert await cur.fetchall() == [(1,)]
