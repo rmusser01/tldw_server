@@ -143,13 +143,13 @@ class BackfillFakeDB:
             None,
         )
 
-    def add_workspace_resource_membership(
+    def add_workspace_resource_membership_with_transition(
         self,
         workspace_id: str,
         data: dict[str, object],
         *,
         user_id: str | None = None,
-    ) -> dict[str, object]:
+    ) -> tuple[dict[str, object], str | None]:
         key = (workspace_id, str(data["resource_type"]), str(data["resource_id"]))
         existing = self.memberships.get(key)
         if existing is not None:
@@ -167,7 +167,8 @@ class BackfillFakeDB:
                         "deleted": False,
                     }
                 )
-            return dict(existing)
+                return dict(existing), "restored"
+            return dict(existing), None
         now = self._timestamp()
         row = {
             "workspace_id": workspace_id,
@@ -186,7 +187,7 @@ class BackfillFakeDB:
             "updated_by_user_id": user_id,
         }
         self.memberships[key] = row
-        return dict(row)
+        return dict(row), "created"
 
     def get_workspace_resource_membership(
         self,

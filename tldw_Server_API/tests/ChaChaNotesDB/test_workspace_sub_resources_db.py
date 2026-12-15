@@ -729,14 +729,19 @@ def test_source_non_duplicate_constraint_failure_remains_conflict(db):
     assert db.workspace_store.list_workspace_sources("ws-1") == []
 
 
-def test_source_batch_selection_clears_and_preserves_version_counts(db):
+def test_source_batch_selection_changes_mode_without_rewriting_matching_sources(db):
     a = db.workspace_store.add_workspace_source("ws-1", {"id": "a", "media_id": 1, "title": "A", "source_type": "web"})
     b = db.workspace_store.add_workspace_source(
         "ws-1", {"id": "b", "media_id": 2, "title": "B", "source_type": "web", "selected": False}
     )
-    db.workspace_store.update_workspace_source_selection("ws-1", selected_ids=["a"])
-    rows = {row["id"]: row for row in db.workspace_store.list_workspace_sources("ws-1")}
-    assert rows["a"]["version"] == a["version"] + 2
-    assert rows["b"]["version"] == b["version"] + 1
-    db.workspace_store.update_workspace_source_selection("ws-1", selected_ids=[])
-    assert all(not row["selected"] for row in db.workspace_store.list_workspace_sources("ws-1"))
+    store = db.workspace_store
+    store.update_workspace_source_selection("ws-1", selected_ids=["a"])
+    assert store.get_workspace("ws-1")["source_selection_explicit"]
+    assert store.get_workspace_source("ws-1", "a") == a
+    assert store.get_workspace_source("ws-1", "b") == b
+
+    store.update_workspace_source_selection("ws-1", selected_ids=[])
+    rows = {row["id"]: row for row in store.list_workspace_sources("ws-1")}
+    assert all(not row["selected"] for row in rows.values())
+    assert rows["a"]["version"] == a["version"] + 1
+    assert rows["b"] == b
