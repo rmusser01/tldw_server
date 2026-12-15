@@ -256,6 +256,7 @@ TASK6_BACKGROUND_SPEC_NAMES = {
     "admin_maintenance_rotation_jobs_task",
     "recipe_run_jobs_task",
     "jobs_notifications_bridge_task",
+    "evaluation_run_recovery_task",
     "evals_abtest_jobs_task",
     "ephemeral_cleanup_task",
     "chatbooks_cleanup",

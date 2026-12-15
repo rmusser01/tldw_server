@@ -1,0 +1,217 @@
+"""Durability boundaries of core evaluation dispatch, including actual reopens."""
+
+import asyncio
+from unittest.mock import AsyncMock, patch
+
+import pytest
+
+from tldw_Server_API.app.core.Evaluations import unified_evaluation_service as services
+from tldw_Server_API.app.core.Evaluations.webhook_manager import WebhookEvent
+
+pytestmark = pytest.mark.asyncio
+SAMPLES = [{"input": {"output": value}, "expected": value} for value in ["one", "two", "three"]]
+
+
+@pytest.fixture
+def reopen(tmp_path, monkeypatch):
+    monkeypatch.delenv("EVALUATIONS_TEST_DB_PATH", raising=False)
+    monkeypatch.setattr(services, "log_run_started_async", AsyncMock())
+    hooks = AsyncMock()
+
+    def create():
+        service = services.UnifiedEvaluationService(str(tmp_path / "evaluations.db"), enable_webhooks=False)
+        service.enable_webhooks = True
+        service.webhook_manager = hooks
+        return service
+
+    return create
+
+
+async def accept(service):
+    evaluation = service.db.create_evaluation("test", "exact_match", {"metrics": ["exact_match"]}, created_by="17")
+    return await service.create_run(
+        evaluation,
+        "target",
+        config={"batch_size": 1},
+        dataset_override={"samples": SAMPLES},
+        created_by="17",
+        webhook_url="https://example.org/test",
+        webhook_user_id="17",
+    )
+
+
+async def test_crash_after_commit_leaves_recoverable_work(reopen, monkeypatch):
+    first = reopen()
+    with patch.object(asyncio, "create_task", side_effect=lambda coro: coro.close()):
+        run = await accept(first)
+    restarted = reopen()
+    direct = AsyncMock()
+    monkeypatch.setattr(restarted.runner, "_send_webhook", direct)
+    assert await restarted.recover_pending_runs() == 1
+    assert await reopen().recover_pending_runs() == 0
+    result = restarted.db.get_run(run["id"], created_by="17")
+    assert result["status"] == "completed"
+    assert result["target_model"] == "target"
+    assert result["config"] == {"batch_size": 1}
+    assert [r["input"] for r in result["results"]["sample_results"]] == [s["input"] for s in SAMPLES]
+    assert restarted.db.get_run(run["id"], created_by="18") is None
+    assert services.log_run_started_async.await_count == 1
+    assert [call.kwargs["event"] for call in restarted.webhook_manager.send_webhook.await_args_list] == [
+        WebhookEvent.EVALUATION_STARTED,
+        WebhookEvent.EVALUATION_COMPLETED,
+    ]
+    direct.assert_awaited_once()
+
+
+async def test_interrupted_runner_resumes_only_unfinished_samples(reopen, monkeypatch):
+    first = reopen()
+    restarted = reopen()
+    seen = []
+    second_started = asyncio.Event()
+    original = first.runner._eval_exact_match
+
+    async def evaluate(**kwargs):
+        value = kwargs["sample"]["expected"]
+        if value == "two" and not second_started.is_set():
+            second_started.set()
+            await asyncio.Future()
+        seen.append(value)
+        return await original(**kwargs)
+
+    for service in (first, restarted):
+        monkeypatch.setattr(service.runner, "_eval_exact_match", evaluate)
+        monkeypatch.setattr(service.runner, "_send_webhook", AsyncMock())
+    run = await accept(first)
+    await asyncio.wait_for(second_started.wait(), 4)
+    await first.runner.shutdown()
+    assert first.db.get_run(run["id"])["status"] == "running"
+    assert await restarted.recover_pending_runs() == 1
+    assert seen == ["one", "two", "three"]
+    assert restarted.db.get_run(run["id"])["progress"]["completed_samples"] == 3
+    assert restarted.webhook_manager.send_webhook.await_count == 2
+
+
+@pytest.mark.parametrize("postgres", [False, True])
+async def test_restart_after_claim_fences_stale_writer(reopen, monkeypatch, request, postgres, tmp_path):
+    from tldw_Server_API.app.core.DB_Management import evaluation_dispatch as dispatch
+    from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+    from tldw_Server_API.app.core.DB_Management.Evaluations_DB import EvaluationsDatabase
+
+    first, successor = reopen(), reopen()
+    if postgres:
+        backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
+        request.addfinalizer(backend.get_pool().close_all)
+        for service in (first, successor):
+            service.db = service.runner.db = EvaluationsDatabase(str(tmp_path / "pg"), backend=backend)
+    with patch.object(asyncio, "create_task", side_effect=lambda coro: coro.close()):
+        run = await accept(first)
+    run_id = run["id"]
+    queue = dispatch.RunDispatch(first.db)
+    claim = queue.claim(run_id)
+    assert claim["owner"] == "17"
+    assert await successor.recover_pending_runs() == 0
+    assert first.db.update_run_status(run_id, "running")
+    with queue.transaction() as conn:
+        conn.execute("UPDATE evaluation_run_dispatch SET available_at = 0 WHERE run_id = ?", (run_id,))
+    second = dispatch.RunDispatch(successor.db)
+    fresh = second.claim(run_id)
+    assert fresh["token"] != claim["token"]
+    context = dispatch.active_claim.set((run_id, claim["token"]))
+    try:
+        assert not first.db.store_run_results(run_id, {"stale": True})
+        assert not first.db.update_run_status(run_id, "failed")
+        assert not first.db.update_run_progress(run_id, {"stale": True})
+    finally:
+        dispatch.active_claim.reset(context)
+    second.release(run_id, fresh["token"], finished=False)
+    monkeypatch.setattr(successor.runner, "_send_webhook", AsyncMock())
+    assert await successor.recover_pending_runs() == 1
+    assert first.db.get_run(run_id)["status"] == "completed"
+    assert queue.due() == []
+
+
+async def test_real_worker_finds_committed_sqlite_store_without_user_request(tmp_path, monkeypatch):
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+    from tldw_Server_API.app.core.Evaluations.run_recovery import run_recovery_worker
+
+    monkeypatch.delenv("EVALUATIONS_TEST_DB_PATH", raising=False)
+    monkeypatch.setattr(DatabasePaths, "resolve_user_db_base_dir", staticmethod(lambda **kwargs: tmp_path))
+    monkeypatch.setattr(services, "log_run_started_async", AsyncMock())
+    (tmp_path / "17" / DatabasePaths.EVALUATIONS_SUBDIR).mkdir(parents=True)
+    service = services.UnifiedEvaluationService(str(DatabasePaths.resolve_evaluations_db_path("17")))
+    evaluation = service.db.create_evaluation("resume", "exact_match", {}, created_by="17")
+    with patch.object(asyncio, "create_task", side_effect=lambda coro: coro.close()):
+        run = await service.create_run(evaluation, "test", dataset_override={"samples": SAMPLES}, created_by="17")
+    from tldw_Server_API.app.core.Evaluations import run_recovery
+
+    files = list(run_recovery.pending_sqlite_files())
+    assert len(files) == 1
+    broken = tmp_path / "broken.db"
+    broken.write_bytes(b"invalid")
+    monkeypatch.setattr(run_recovery, "pending_sqlite_files", lambda: iter([broken, *files]))
+    shutdown = services.UnifiedEvaluationService.shutdown
+    closed = []
+
+    async def close(instance):
+        await shutdown(instance)
+        closed.append(instance)
+
+    monkeypatch.setattr(services.UnifiedEvaluationService, "shutdown", close)
+    stop = asyncio.Event()
+    worker = asyncio.create_task(run_recovery_worker(stop))
+    try:
+        async with asyncio.timeout(6):
+            while service.db.get_run(run["id"])["status"] != "completed":
+                await asyncio.sleep(0.02)
+    finally:
+        stop.set()
+        await worker
+    assert len(closed) == 1
+    assert not closed[0]._initialized
+
+
+async def test_recovery_never_substitutes_server_key_for_unavailable_owner_key(reopen, monkeypatch):
+    from tldw_Server_API.app.api.v1.API_Deps import usage_quota_deps
+    from tldw_Server_API.app.core.DB_Management.evaluation_dispatch import RunDispatch
+
+    service = reopen()
+    evaluation = service.db.create_evaluation("test", "model_graded", {"provider": "openai"}, created_by="17")
+    with patch.object(asyncio, "create_task", side_effect=lambda coro: coro.close()):
+        run = await service.create_run(
+            evaluation,
+            "model",
+            config={"model": "other"},
+            dataset_override={"samples": SAMPLES},
+            created_by="17",
+            provider_credentials=object(),
+        )
+    queue = RunDispatch(service.db)
+    assert queue.due() == []
+    claimed = queue.claim(run["id"], initial=True)
+    assert claimed["request"]["own_key"] is True
+    queue.release(run["id"], claimed["token"], finished=False)
+    lookup = AsyncMock(return_value=None)
+    monkeypatch.setattr(usage_quota_deps, "users_own_key_credentials", lookup)
+    restarted = reopen()
+    never = AsyncMock()
+    monkeypatch.setattr(restarted.runner, "run_evaluation", never)
+    assert await restarted.recover_pending_runs() == 1
+    assert restarted.db.get_run(run["id"])["status"] == "failed"
+    assert lookup.await_args.args == ("17", "openai")
+    never.assert_not_awaited()
+
+
+async def test_scanner_allows_original_handoff_with_request_only_key(reopen):
+    from tldw_Server_API.app.core.Evaluations.run_recovery import dispatch_run
+
+    service = reopen()
+    evaluation = service.db.create_evaluation("test", "exact_match", {}, created_by="17")
+    config = {"api_key": "request-only"}
+    with patch.object(asyncio, "create_task", side_effect=lambda coro: coro.close()):
+        run = await service.create_run(
+            evaluation, "model", config=config, dataset_override={"samples": SAMPLES}, created_by="17"
+        )
+    assert "api_key" not in run["config"]
+    assert await reopen().recover_pending_runs() == 0
+    assert await dispatch_run(service, run["id"], request_config=config)
+    assert service.db.get_run(run["id"])["status"] == "completed"

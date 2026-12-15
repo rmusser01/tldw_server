@@ -378,6 +378,10 @@ class EvaluationRunner:
                 "dataset_content_hash": build_dataset_content_hash(samples),
             }
 
+            dispatch = eval_config.get("_dispatch")
+            if dispatch and not dispatch.pin_inputs(run_id, provenance):
+                raise asyncio.CancelledError("Evaluation attempt expired")
+
             # Initialize progress
             progress = {
                 "total_samples": total_samples,
@@ -385,7 +389,8 @@ class EvaluationRunner:
                 "failed_samples": 0,
                 "current_batch": 0
             }
-            self._update_active_progress(run_id, progress)
+            if not eval_config.get("_progress"):
+                self._update_active_progress(run_id, progress)
 
             # Special-case: rag_pipeline orchestrates across configs and samples
             sub_type = None
@@ -395,14 +400,6 @@ class EvaluationRunner:
                 sub_type = None
 
             if eval_type == "model_graded" and sub_type == "rag_pipeline":
-                progress = {
-                    "total_samples": total_samples,
-                    "completed_samples": 0,
-                    "failed_samples": 0,
-                    "current_batch": 0
-                }
-                self._update_active_progress(run_id, progress)
-
                 # Execute rag_pipeline evaluation end-to-end
                 # This branch bypasses per-example processing; retain its former service deadline.
                 try:
@@ -488,6 +485,10 @@ class EvaluationRunner:
 
                     sample_results.append(result)
 
+                # Never rewind a persisted checkpoint while reconstructing earlier batches.
+                previous = eval_config.get("_progress") or {}
+                if progress["current_batch"] < previous.get("current_batch", 0):
+                    continue
                 # A later cancellation must preserve completed batches and their inputs.
                 metrics = self._normalize_metrics(eval_spec.get("metrics"), default=[])
                 self._update_active_progress(
@@ -572,7 +573,7 @@ class EvaluationRunner:
             raise
         finally:
             # Clean up running task
-            if run_id in self.running_tasks:
+            if self.running_tasks.get(run_id) is asyncio.current_task():
                 del self.running_tasks[run_id]
 
     # ============= RAG Pipeline Orchestration =============
@@ -730,7 +731,9 @@ class EvaluationRunner:
         base_namespace = rp.get("index_namespace")
 
         # Initialize progress for total work units
-        with suppress(_EVAL_RUNNER_NONCRITICAL_EXCEPTIONS):
+        dispatch = eval_config.get("_dispatch")
+        saved: dict[int, dict[str, Any]] = eval_config.get("_items", {})
+        if not eval_config.get("_progress"):
             self._update_active_progress(
                 run_id,
                 {
@@ -826,20 +829,37 @@ class EvaluationRunner:
                     })
 
                 # Ephemeral indexing: build collection if dataset provides corpus and index_namespace is set
-                collection_name, chunk_index_stats = await self._prepare_ephemeral_collection(
-                    base_namespace=base_namespace,
-                    rp=rp,
-                    cfg_id=cfg_id,
-                    run_id=run_id,
-                    samples=samples,
-                    chunking_cfg=ck,
-                    resolved_user_id=resolved_user_id,
-                    upr_args_common=upr_args_common,
-                    built_collections=built_collections,
-                )
+                offset = idx * len(samples)
+                if all(offset + i in saved for i in range(len(samples))) and samples:
+                    chunk_index_stats = None
+                else:
+                    collection_name, chunk_index_stats = await self._prepare_ephemeral_collection(
+                        base_namespace=base_namespace,
+                        rp=rp,
+                        cfg_id=cfg_id,
+                        run_id=run_id,
+                        samples=samples,
+                        chunking_cfg=ck,
+                        resolved_user_id=resolved_user_id,
+                        upr_args_common=upr_args_common,
+                        built_collections=built_collections,
+                    )
 
                 # Evaluate each sample
                 for s_idx, sample in enumerate(samples):
+                    position = offset + s_idx
+                    if position in saved:
+                        item = saved[position]
+                        record = item["record"]
+                        per_sample.append(record)
+                        if record.get("overall") is not None:
+                            agg_scores.append(record["overall"])
+                        if record.get("latency_ms"):
+                            agg_latency.append(record["latency_ms"])
+                        completed += 1
+                        scored_samples += int(item["scored"])
+                        failed += int(not item["scored"])
+                        continue
                     # Extract query and ground truth
                     inp = sample.get("input") or {}
                     exp = sample.get("expected") or {}
@@ -855,6 +875,10 @@ class EvaluationRunner:
                     except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS as e:
                         logger.error(f"unified_rag_pipeline failed for {cfg_id} sample {s_idx}: {e}")
                         per_sample.append({"sample_index": s_idx, "error": str(e)})
+                        if dispatch and not dispatch.save_item(
+                            run_id, position, {"record": per_sample[-1], "scored": False}
+                        ):
+                            raise asyncio.CancelledError("Evaluation attempt expired") from e
                         completed += 1
                         failed += 1
                         self._update_active_progress(
@@ -1020,6 +1044,10 @@ class EvaluationRunner:
                             "chunk_separation": (chunk_index_stats or {}).get("separation_mean"),
                         }
                         has_weighted_score = any(weights.get(name) and value is not None for name, value in evidence.items())
+                    if dispatch and not dispatch.save_item(
+                        run_id, position, {"record": rec, "scored": has_weighted_score}
+                    ):
+                        raise asyncio.CancelledError("Evaluation attempt expired")
                     if has_weighted_score:
                         scored_samples += 1
                     else:
@@ -1038,6 +1066,11 @@ class EvaluationRunner:
                         },
                     )
 
+                if dispatch and saved:
+                    self._update_active_progress(
+                        run_id,
+                        {"completed_samples": completed, "total_samples": total_work, "failed_samples": failed},
+                    )
                 # Aggregate per-config
                 mean_overall = statistics.mean(agg_scores) if agg_scores else None
                 mean_latency = statistics.mean(agg_latency) if agg_latency else 0.0
@@ -1078,7 +1111,7 @@ class EvaluationRunner:
                 if not scored_samples:
                     config_score = None
 
-                config_summary = {
+                config_summary: dict[str, Any] = {
                     "config_id": cfg_id,
                     "config": cfg,
                     "aggregate": {
@@ -1567,44 +1600,42 @@ class EvaluationRunner:
                     logger.error(f"Evaluation failed for {sample_id}: {e}")
                     return {"sample_id": sample_id, "error": str(e)}
 
-        # Create tasks with proper error handling
-        tasks = []
-        sample_ids: list[str] = []
-        for i, sample in enumerate(batch):
-            global_index = start_index + i
-            dataset_sample_id = sample.get("id") or sample.get("sample_id")
-            sample_id = f"sample_{global_index:06d}"
-            if dataset_sample_id:
-                sample_id = f"{sample_id}_{dataset_sample_id}"
-            sample_ids.append(sample_id)
-            task = eval_with_timeout_and_semaphore(sample, sample_id)
-            tasks.append(task)
+        saved: dict[int, dict[str, Any]] = eval_config.get("_items", {})
+        dispatch = eval_config.get("_dispatch")
 
-        # Process all tasks concurrently (semaphore will limit actual concurrency)
-        results = await asyncio.gather(*tasks, return_exceptions=True)
-
-        # Handle any unexpected exceptions from gather
-        processed_results = []
-        for i, result in enumerate(results):
-            provider_error = result.code if isinstance(result, SummaryProviderError) else None
-            if isinstance(result, Exception):
-                result = {
-                    "sample_id": sample_ids[i] if i < len(sample_ids) else f"sample_{start_index + i:06d}",
-                    "error": str(result)
-                }
-                if provider_error:
-                    result["provider_error"] = provider_error
+        async def evaluate_once(i: int) -> dict[str, Any]:
+            position = start_index + i
+            if position in saved:
+                return saved[position]
+            sample = sample_snapshots[i]
+            ds_id = sample.get("id") or sample.get("sample_id")
+            sample_id = f"sample_{position:06d}"
+            if ds_id:
+                sample_id = f"{sample_id}_{ds_id}"
+            try:
+                result: dict[str, Any] = await eval_with_timeout_and_semaphore(batch[i], sample_id)
+            except Exception as exc:  # noqa: BLE001 - preserve per-sample gather failures
+                result = {"sample_id": sample_id, "error": str(exc)}
+                if isinstance(exc, SummaryProviderError) and exc.code:
+                    result["provider_error"] = exc.code
+            # Retain what was evaluated even if the evaluator mutates its sample.
             if isinstance(result, dict):
-                sample = sample_snapshots[i]
-                # Retain what was evaluated even if the evaluator mutates its sample.
                 result["input"] = sample.get("input")
                 result["expected"] = sample.get("expected")
-                ds_id = sample.get("id") or sample.get("sample_id")
                 if ds_id and "dataset_sample_id" not in result:
                     result["dataset_sample_id"] = ds_id
-            processed_results.append(result)
+                if dispatch and not dispatch.save_item(eval_config["_run_id"], position, result):
+                    raise asyncio.CancelledError("Evaluation attempt expired")
+            return result
 
-        return processed_results
+        tasks = [asyncio.create_task(evaluate_once(i)) for i in range(len(batch))]
+        try:
+            return list(await asyncio.gather(*tasks))
+        finally:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     # ============= Evaluation Functions =============
 

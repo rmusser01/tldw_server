@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from .backends.base import BackendType
+from .evaluation_dispatch import enqueue
 
 if TYPE_CHECKING:
     from .Evaluations_DB import EvaluationsDatabase
@@ -63,6 +64,7 @@ class EvaluationCreateRepository:
         self.entity = entity
         self.scope = (owner, entity, key)
         self.payload = payload
+        self.dispatch_request: dict[str, Any] | None = None
         self.digest = _digest(payload)
 
     @contextmanager
@@ -192,6 +194,8 @@ class EvaluationCreateRepository:
                 self.db.insert_run(
                     cursor, entity_id, data["eval_id"], data["target_model"], data["config"], data["webhook_url"]
                 )
+                if self.dispatch_request is not None:
+                    enqueue(cursor, entity_id, self.owner, self.dispatch_request)
             conn.execute(
                 """
                 INSERT INTO evaluation_create_receipts (user_id, entity_type, idempotency_key, request_digest, dispatch_pending)
@@ -219,4 +223,7 @@ class EvaluationCreateRepository:
                 (*self.scope, self.digest, *self.scope, run_id),
             ).fetchone()
             if claimed:
+                # A retained, undispatched receipt can predate the recovery table.
+                if self.dispatch_request is not None:
+                    enqueue(conn.cursor(), run_id, self.owner, self.dispatch_request)
                 schedule()
