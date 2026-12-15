@@ -1,5 +1,4 @@
 import json
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -440,12 +439,15 @@ async def test_chat_workflow_round_endpoint_serializes_dialogue_progress(tmp_pat
         assert run_resp.json()["current_prompt"] == "State your thesis."
 
         run_id = run_resp.json()["run_id"]
+        request = {"user_message": "My thesis is sound.", "idempotency_key": "round-1"}
+        claim = db.begin_dialogue_round(run_id=run_id, step_index=0, round_index=0, **request)
+        pending = client.post(f"/api/v1/chat-workflows/runs/{run_id}/rounds/0/respond", json=request)
+        assert pending.status_code == 409, pending.text
+        assert "in progress" in pending.json()["detail"]
+        db.fail_dialogue_round(run_id=run_id, step_index=0, round_index=0, claim_token=claim["claim_token"])
         round_resp = client.post(
             f"/api/v1/chat-workflows/runs/{run_id}/rounds/0/respond",
-            json={
-                "user_message": "My thesis is sound.",
-                "idempotency_key": "round-1",
-            },
+            json=request,
         )
         assert round_resp.status_code == 200, round_resp.text
         body = round_resp.json()

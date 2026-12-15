@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Callable, Coroutine
 from datetime import datetime, timezone
 from typing import Any
 
@@ -11,6 +12,7 @@ from tldw_Server_API.app.core.Chat_Workflows.question_renderer import (
     ChatWorkflowQuestionRenderer,
 )
 from tldw_Server_API.app.core.DB_Management.ChatWorkflows_DB import (
+    DIALOGUE_LEASE_SECONDS,
     ChatWorkflowsDatabase,
 )
 
@@ -334,7 +336,7 @@ class ChatWorkflowService:
                     round_index=round_index,
                     user_message=normalized_user_message,
                 )
-                if str(existing_by_key.get("status") or "").strip().lower() != "failed":
+                if existing_by_key["status"] == "completed":
                     return await self._build_run_result(run_id)
 
         if run.get("status") != "active":
@@ -351,20 +353,31 @@ class ChatWorkflowService:
             raise ValueError("current step does not accept dialogue rounds")
         if round_index != int(run.get("active_round_index", 0)):
             raise ValueError(
-                f"invalid round submission: expected round submission for index "
-                f"{int(run.get('active_round_index', 0))}"
+                f"invalid round submission: expected round submission for index {int(run.get('active_round_index', 0))}"
             )
         if self.dialogue_orchestrator is None:
             raise ValueError("dialogue orchestration is not configured")
 
-        round_claim = await self._db_call_async(
-            "begin_dialogue_round",
-            run_id=run_id,
-            step_index=current_step_index,
-            round_index=round_index,
-            user_message=normalized_user_message,
-            idempotency_key=idempotency_key,
+        position = {"run_id": run_id, "step_index": current_step_index, "round_index": round_index}
+        # A thread already writing a claim can outlive the awaiting request.
+        # Observe its outcome before attempting cancellation cleanup.
+        claiming = asyncio.create_task(
+            self._db_call_async(
+                "begin_dialogue_round",
+                **position,
+                user_message=normalized_user_message,
+                idempotency_key=idempotency_key,
+            )
         )
+        try:
+            round_claim = await asyncio.shield(claiming)
+        except asyncio.CancelledError:
+            round_claim = await claiming
+            if round_claim["outcome"] == "claimed":
+                await self._db_call_async("fail_dialogue_round", **position, claim_token=round_claim["claim_token"])
+            raise
+        if round_claim["outcome"] == "in_progress":
+            raise ChatWorkflowConflictError("dialogue round is already in progress")
         if round_claim["outcome"] == "replayed":
             return await self._build_run_result(run_id)
         if round_claim["outcome"] == "stale":
@@ -379,14 +392,19 @@ class ChatWorkflowService:
                 else "round already contains a different response"
             )
 
-        rounds = await self._db_call_async("list_rounds", run_id, current_step_index)
-        prior_rounds = [
-            row for row in rounds if int(row.get("round_index", -1)) < round_index and row.get("status") == "completed"
-        ]
-        current_prompt = self._get_dialogue_prompt(step=step, run=run)
-
+        claim = {**position, "claim_token": round_claim["claim_token"]}
         try:
-            round_result = await self.dialogue_orchestrator.run_round(
+            rounds = await self._db_call_async("list_rounds", run_id, current_step_index)
+            prior_rounds = [
+                row
+                for row in rounds
+                if int(row.get("round_index", -1)) < round_index and row.get("status") == "completed"
+            ]
+            current_prompt = self._get_dialogue_prompt(step=step, run=run)
+
+            round_result = await self._run_with_renewal(
+                claim,
+                self.dialogue_orchestrator.run_round,
                 run_id=run_id,
                 step_index=current_step_index,
                 round_index=round_index,
@@ -406,58 +424,45 @@ class ChatWorkflowService:
                 question_renderer_model=run.get("question_renderer_model"),
             )
             normalized_round_result = self._normalize_dialogue_round_result(round_result)
-        except Exception:
-            await self._db_call_async(
-                "fail_dialogue_round",
-                run_id=run_id,
-                step_index=current_step_index,
+
+            should_finish = self._dialogue_round_should_finish(
+                step=step,
                 round_index=round_index,
+                moderator_decision=normalized_round_result["moderator_decision"],
             )
+            if should_finish:
+                next_step_index = current_step_index + 1
+                next_round_index = 0
+                next_status = "completed" if next_step_index >= len(steps) else "active"
+                step_runtime_state: dict[str, Any] = {}
+                completed_at = _utcnow_iso() if next_status == "completed" else None
+            else:
+                next_step_index = current_step_index
+                next_round_index = round_index + 1
+                next_status = "active"
+                step_runtime_state = {
+                    "current_prompt": normalized_round_result["next_user_prompt"] or current_prompt,
+                }
+                completed_at = None
+
+            finalize_result = await self._db_call_async(
+                "complete_dialogue_round",
+                **claim,
+                debate_llm_message=normalized_round_result["debate_llm_message"],
+                moderator_decision="finish" if should_finish else normalized_round_result["moderator_decision"],
+                moderator_summary=normalized_round_result["moderator_summary"],
+                next_user_prompt=(None if should_finish else step_runtime_state.get("current_prompt")),
+                next_step_index=next_step_index,
+                next_round_index=next_round_index,
+                next_status=next_status,
+                step_runtime_state_json=step_runtime_state,
+                completed_at=completed_at,
+            )
+            if finalize_result["outcome"] == "stale":
+                raise ChatWorkflowConflictError("workflow state changed during round execution")
+        except (asyncio.CancelledError, Exception):
+            await self._db_call_async("fail_dialogue_round", **claim)
             raise
-
-        should_finish = self._dialogue_round_should_finish(
-            step=step,
-            round_index=round_index,
-            moderator_decision=normalized_round_result["moderator_decision"],
-        )
-        if should_finish:
-            next_step_index = current_step_index + 1
-            next_round_index = 0
-            next_status = "completed" if next_step_index >= len(steps) else "active"
-            step_runtime_state: dict[str, Any] = {}
-            completed_at = _utcnow_iso() if next_status == "completed" else None
-        else:
-            next_step_index = current_step_index
-            next_round_index = round_index + 1
-            next_status = "active"
-            step_runtime_state = {
-                "current_prompt": normalized_round_result["next_user_prompt"] or current_prompt,
-            }
-            completed_at = None
-
-        finalize_result = await self._db_call_async(
-            "complete_dialogue_round",
-            run_id=run_id,
-            step_index=current_step_index,
-            round_index=round_index,
-            debate_llm_message=normalized_round_result["debate_llm_message"],
-            moderator_decision="finish" if should_finish else normalized_round_result["moderator_decision"],
-            moderator_summary=normalized_round_result["moderator_summary"],
-            next_user_prompt=(None if should_finish else step_runtime_state.get("current_prompt")),
-            next_step_index=next_step_index,
-            next_round_index=next_round_index,
-            next_status=next_status,
-            step_runtime_state_json=step_runtime_state,
-            completed_at=completed_at,
-        )
-        if finalize_result["outcome"] == "stale":
-            await self._db_call_async(
-                "fail_dialogue_round",
-                run_id=run_id,
-                step_index=current_step_index,
-                round_index=round_index,
-            )
-            raise ValueError("workflow state changed during round execution")
 
         event_type = "run_completed" if next_status == "completed" else "dialogue_round_completed"
         await self._db_call_async(
@@ -473,6 +478,26 @@ class ChatWorkflowService:
             },
         )
         return await self._build_run_result(run_id)
+
+    async def _run_with_renewal(
+        self,
+        claim: dict[str, Any],
+        run_round: Callable[..., Coroutine[Any, Any, dict[str, Any]]],
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        """Keep the claim live during slow model calls and stop work if ownership is lost."""
+        provider = asyncio.create_task(run_round(**kwargs))
+        try:
+            while True:
+                done, _ = await asyncio.wait({provider}, timeout=DIALOGUE_LEASE_SECONDS / 3)
+                if done:
+                    return provider.result()
+                if not await self._db_call_async("renew_dialogue_round", **claim):
+                    raise ChatWorkflowConflictError("dialogue round claim expired")
+        finally:
+            if not provider.done():
+                provider.cancel()
+                await asyncio.gather(provider, return_exceptions=True)
 
     def _normalize_template(self, template: dict[str, Any]) -> dict[str, Any]:
         normalized_steps: list[dict[str, Any]] = []
