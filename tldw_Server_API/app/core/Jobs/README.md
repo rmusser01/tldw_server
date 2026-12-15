@@ -69,6 +69,7 @@ quotas, metrics, events, audit hooks, and worker SDK utilities.
 
 - Postgres paths preserve RLS and domain allowlist behavior through endpoint context and manager calls. Do not fabricate owner or principal context to make an admin route easier.
 - Destructive admin operations such as prune, batch cancel, and quarantine requeue require scoped filters and confirmation behavior outside test mode.
+- Pruning fixes the age cutoff and highest job ID at the start. Each page of up to 100 candidates commits independently, including any required archive copy, dependency updates, counters and source deletion. After an interruption, rerun the same filters. Already committed jobs are absent from the live table. A dry run counts the full matching set without deleting jobs.
 - Leases are the concurrency boundary. Workers must complete, fail, or renew with the expected worker and lease identifiers rather than updating rows directly.
 
 ### Extension Checklist
