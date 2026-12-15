@@ -1036,9 +1036,10 @@ def pg_bootstrap_harness(monkeypatch):
 
         def status(
             _ctx, connection, *, repair_fts=False, repair_flashcard_sessions=False, repair_receipts=False,
+            repair_chat_metadata=False,
         ):
             repairing = connection is migration_connection
-            assert (repair_fts, repair_flashcard_sessions, repair_receipts) == (repairing,) * 3
+            assert (repair_fts, repair_flashcard_sessions, repair_receipts, repair_chat_metadata) == (repairing,) * 4
             checks.append((connection, version))
             return version == target_version
 

@@ -1529,16 +1529,33 @@ def test_pr_context_and_base_diff_logic_are_workflow_run_safe() -> None:
         'HEAD_SHA="${{ github.event.pull_request.head.sha || github.sha }}"'
     ) in backend_text
     assert "< <(git diff" not in backend_text
+    backend_steps = yaml.safe_load((REPO_ROOT / ".github/workflows/backend-required.yml").read_text(encoding="utf-8"))["jobs"]["backend-required"]["steps"]
+    backend_ruff_script = next(
+        step["run"]
+        for step in backend_steps
+        if step.get("name") == "Lint changed backend modules (ruff ratchet)"
+    )
+    assert 'git cat-file -e "${BASE_SHA}^{commit}"' in backend_ruff_script
+    assert 'git cat-file -e "${HEAD_SHA}^{commit}"' in backend_ruff_script
+    assert 'git fetch --no-tags --depth=1 origin "$BASE_SHA"' in backend_ruff_script
+    assert 'git fetch --no-tags --depth=1 origin "$HEAD_SHA"' in backend_ruff_script
+    assert (
+        'python Helper_Scripts/ci/check_python_static_ratchet.py --tool ruff --base "$BASE_SHA" --head "$HEAD_SHA"'
+        in backend_ruff_script
+    )
     backend_mypy_script = next(
         step["run"]
-        for step in yaml.safe_load((REPO_ROOT / ".github/workflows/backend-required.yml").read_text(encoding="utf-8"))["jobs"]["backend-required"]["steps"]
+        for step in backend_steps
         if step.get("name") == "Type check changed backend modules"
     )
     assert 'git cat-file -e "${BASE_SHA}^{commit}"' in backend_mypy_script
     assert 'git cat-file -e "${HEAD_SHA}^{commit}"' in backend_mypy_script
     assert 'git fetch --no-tags --depth=1 origin "$BASE_SHA"' in backend_mypy_script
     assert 'git fetch --no-tags --depth=1 origin "$HEAD_SHA"' in backend_mypy_script
-    assert 'git diff --name-only --diff-filter=d "$BASE_SHA" "$HEAD_SHA"' in backend_mypy_script
+    assert (
+        'python Helper_Scripts/ci/check_python_static_ratchet.py --tool mypy --base "$BASE_SHA" --head "$HEAD_SHA"'
+        in backend_mypy_script
+    )
 
     frontend_unit_job = yaml.safe_load((REPO_ROOT / ".github/workflows/frontend-required.yml").read_text(encoding="utf-8"))["jobs"]["frontend-unit-tests"]
     frontend_checkout = next(

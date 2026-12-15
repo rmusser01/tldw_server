@@ -767,7 +767,7 @@ class WatchlistsDatabase:
         parser = load_comprehensive_config()
         if load_content_db_settings(parser).backend_type != BackendType.POSTGRESQL:
             return None
-        backend = get_content_backend(parser)
+        backend: DatabaseBackend | None = get_content_backend(parser)
         if backend is None or backend.backend_type != BackendType.POSTGRESQL:
             raise _DatabaseError("Watchlists retirement content backend unavailable")
         return backend
@@ -3299,7 +3299,7 @@ class WatchlistsDatabase:
         tags_map = self._fetch_tags_for_source_ids([int(r.get("id")) for r in rows])
         for r in rows:
             sid = int(r.get("id"))
-            out.append(SourceRow(tags=tags_map.get(sid, []), **r))  # type: ignore[arg-type]
+            out.append(SourceRow(tags=tags_map.get(sid, []), **r))
         return out
 
     # ------------------------

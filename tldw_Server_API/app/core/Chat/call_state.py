@@ -10,6 +10,7 @@ Stdlib only. An unset slot raises ``UnboundLocalError``, as the local it replace
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 from collections.abc import Mapping
 from typing import Any
@@ -197,6 +198,8 @@ STREAM_LOCALS: tuple[str, ...] = (
 class StreamCall:
     """The state of one streaming chat call: one slot per name, no defaults."""
 
+    stream_usage_done: asyncio.Future[None] | None
+
     PARAMS = STREAM_PARAMS
     LOCALS = STREAM_LOCALS
     __slots__ = (*STREAM_PARAMS, *STREAM_LOCALS, "__weakref__")
@@ -356,6 +359,12 @@ class ChatCompletionCall:
     The handler reads and writes them as ``state.<name>``. ``ChatCompletionCall()`` starts empty; the handler's
     prologue builds it with ``from_call_locals(locals())``, which copies only parameters read by the pipeline.
     """
+
+    selected_durable: bool
+    selected_request_digest: str | None
+    allow_provider_fallback_for_request: bool
+    raw_api_provider_input: str | None
+    rg_finalized: bool
 
     PARAMS = CHAT_COMPLETION_PARAMS
     LOCALS = CHAT_COMPLETION_LOCALS

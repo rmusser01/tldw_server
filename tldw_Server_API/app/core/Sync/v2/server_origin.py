@@ -456,7 +456,7 @@ def _require_capture_applied(
             _require_active_notes_dataset(guarded, envelope.dataset_id, owner)
             stored = guarded.get_envelope_by_server_cursor(envelope.server_cursor)
             if (
-                stored is None or stored.dataset_id != envelope.dataset_id
+                stored is None or stored.object_id is None or stored.dataset_id != envelope.dataset_id
                 or stored.domain != envelope.domain or stored.object_id != envelope.object_id
                 or stored.client_envelope_id != envelope.client_envelope_id
                 or stored.device_id != SERVER_ORIGIN_DEVICE_ID

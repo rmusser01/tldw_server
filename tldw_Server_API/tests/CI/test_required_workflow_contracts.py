@@ -228,11 +228,14 @@ def test_backend_required_type_checks_only_changed_python_files() -> None:
     workflow = _load(".github/workflows/backend-required.yml")
     steps = workflow["jobs"]["backend-required"]["steps"]
     type_step = _get_step(steps, "Type check changed backend modules")
-    assert type_step.get("continue-on-error") is True
+    assert "continue-on-error" not in type_step
+    assert type_step["if"] == "inputs.backend_changed == 'true'"
     run_script = type_step["run"]
-    assert "git diff --name-only" in run_script
-    assert "No backend Python files changed; skipping mypy." in run_script
-    assert "mypy --follow-imports=silent --ignore-missing-imports" in run_script
+    command = "python Helper_Scripts/ci/check_python_static_ratchet.py --tool mypy"
+    assert [line.strip() for line in run_script.splitlines() if command in line] == [
+        f'{command} --base "$BASE_SHA" --head "$HEAD_SHA"',
+        command,
+    ]
     assert "mypy tldw_Server_API/" not in run_script
 
 

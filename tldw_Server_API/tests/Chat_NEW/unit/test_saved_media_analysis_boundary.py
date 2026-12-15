@@ -9,6 +9,7 @@ import pytest
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.utils import media_analysis
 from tldw_Server_API.app.core.Chat import chat_service, completion_execution, rate_limiter, request_queue
+from tldw_Server_API.app.core.LLM_Calls import gateway
 from tldw_Server_API.app.core.LLM_Calls.routing import auto_select
 from tldw_Server_API.app.core.Provider_Credentials import llm_provider_overrides
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResolutionError
@@ -30,8 +31,10 @@ def _message_text(message: dict) -> str:
 
 
 @pytest.mark.parametrize("window, stream, source_length, prompt, completion_cap, expected_status, error_code", [
-    (1_000_000, False, 1_405_967, "", None, 200, None),
-    (1_000_000, True, 1_405_967, "", None, 200, None),
+    (1_000_000, False, 1_000_000, "", None, 200, None),
+    (1_000_000, True, 1_000_000, "", None, 200, None),
+    (1_000_000, False, 1_405_967, "", None, 503, "moderation_unavailable"),
+    (1_000_000, True, 1_405_967, "", None, 503, "moderation_unavailable"),
     (16_384, True, 1_405_967, "", None, 413, "media_analysis_context_too_large"),
     (1_000_000, True, 0, "", None, 422, "media_analysis_no_content"),
     (1_000_000, False, 100, "/time", None, 200, None),
@@ -75,7 +78,7 @@ def test_saved_media_analysis_dispatches_the_whole_book_only_when_it_fits(
         media_analysis, "read_saved_media_text", lambda _db, media_id, **_kwargs: text if media_id == 42 else ""
     )
     monkeypatch.setattr(chat_service, "resolve_model_context_window", lambda *_args: window)
-    monkeypatch.setattr(chat_service, "perform_chat_api_call", call_provider)
+    monkeypatch.setattr(gateway, "perform_chat_api_call", call_provider)
 
     response = test_client.post(
         "/api/v1/chat/completions/media/42",
@@ -95,7 +98,8 @@ def test_saved_media_analysis_dispatches_the_whole_book_only_when_it_fits(
         )
         assert metadata["tldw_media_source_sha256"] == media_analysis.media_source_sha256(text)
     else:
-        assert response.json()["detail"]["code"] == error_code
+        error_field = "error_code" if expected_status == 503 else "code"
+        assert response.json()["detail"][error_field] == error_code
         assert dispatched == []
 
 
@@ -128,7 +132,7 @@ def test_saved_media_analysis_resolves_the_default_model_once(
     monkeypatch.setattr(media_analysis, "read_saved_media_text", lambda *_args, **_kwargs: "saved text")
     monkeypatch.setattr(llm_provider_overrides, "get_override_default_model", default_model)
     monkeypatch.setattr(chat_service, "resolve_model_context_window", context_window)
-    monkeypatch.setattr(chat_service, "perform_chat_api_call", call_provider)
+    monkeypatch.setattr(gateway, "perform_chat_api_call", call_provider)
 
     response = test_client.post(
         "/api/v1/chat/completions/media/42",
@@ -178,7 +182,7 @@ def saved_media_boundary(monkeypatch, credentialed_test_client):
     monkeypatch.setitem(credentialed_test_client.app.dependency_overrides, get_media_db_for_user, media_db)
     monkeypatch.setattr(media_analysis, "read_saved_media_text", read_source)
     monkeypatch.setattr(chat_service, "resolve_model_context_window", context_window)
-    monkeypatch.setattr(chat_service, "perform_chat_api_call", call_provider)
+    monkeypatch.setattr(gateway, "perform_chat_api_call", call_provider)
     return text, lookups, dispatched, checked
 
 

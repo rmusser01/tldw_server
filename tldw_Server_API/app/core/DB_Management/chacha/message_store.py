@@ -1410,7 +1410,7 @@ class MessageStore:
             raise HistorySelectionError("no_protected_binding")
         if authority.get("settled") is not True:
             raise HistorySelectionError("live_state_mismatch")
-        admission = HistoryAdmissionV1.model_validate(authority["admission"]).model_dump(mode="json")
+        admission: dict[str, Any] = HistoryAdmissionV1.model_validate(authority["admission"]).model_dump(mode="json")
         selection = HistorySelectionV1.model_validate(authority["selection"]).model_dump(mode="json")
         if (
             admission["input_message_id"] != message_id
@@ -1856,7 +1856,7 @@ class MessageStore:
             def is_user_message(message_id: str, sender: str) -> bool:
                 metadata = self.get_message_metadata(message_id, conn=conn) or {}
                 extra = metadata.get("extra")
-                role = extra.get("sender_role") if isinstance(extra, dict) else None
+                role: str | None = extra.get("sender_role") if isinstance(extra, dict) else None
                 if role not in {"user", "assistant", "system", "tool"}:
                     return (sender or "").strip().lower() in USER_SENDER_ALIASES
                 return role == "user"

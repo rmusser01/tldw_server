@@ -21,9 +21,9 @@ from pydantic import (
 from pydantic_core import InitErrorDetails, PydanticCustomError
 
 from tldw_Server_API.app.core.Chat.history_selection_schemas import (
-    DurableHistoryV1,
     HISTORY_BRANCH_FIELD_DESCRIPTION,
     HISTORY_EDIT_FIELD_DESCRIPTION,
+    DurableHistoryV1,
     HistoryEditTargetV1,
     HistoryResultPayloadV1,
     HistorySelectionV1,
@@ -123,9 +123,8 @@ def _is_server_managed_chat_request_field(field_name: str) -> bool:
         return True
     return normalized in _SERVER_MANAGED_CHAT_REQUEST_FIELDS
 
-from tldw_Server_API.app.core.LLM_Calls.provider_readiness import normalize_catalog_provider_for_chat
 from tldw_Server_API.app.core.config_llm_providers import ALL_SUPPORTED_PROVIDER_NAMES_LIST
-
+from tldw_Server_API.app.core.LLM_Calls.provider_readiness import normalize_catalog_provider_for_chat
 
 # Runtime validation below enforces provider ids; keep this Python 3.10-safe.
 SUPPORTED_API_ENDPOINTS = str
@@ -1198,9 +1197,12 @@ class ChatCompletionRequest(BaseModel):
             if not isinstance(content, str) or any(not isinstance(message.content, str) for message in self.messages):
                 raise ValueError("selected durable mode requires original string user and text systems")
         if isinstance(content, list):
-            if any(part.type != "text" for part in content):
-                raise ValueError("tldw_turn supports text-only user content")
-            content = "\n".join(part.text for part in content)
+            text_parts: list[str] = []
+            for part in content:
+                if part.type != "text":
+                    raise ValueError("tldw_turn supports text-only user content")
+                text_parts.append(part.text)
+            content = "\n".join(text_parts)
         if not isinstance(content, str) or not content.strip() or len(content) > MAX_MESSAGE_CONTENT_LENGTH:
             raise ValueError("tldw_turn requires nonempty text within the message content limit")
         users[0].content = content

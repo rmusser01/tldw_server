@@ -119,7 +119,7 @@ class PersonalizationConsolidationService:
             if not task.done() and not self._shutdown.is_set():
                 return task
             if not task.done():
-                pending = task
+                pending: asyncio.Future[None] = task
             elif work is not None:
                 pending = asyncio.wrap_future(work)
             else:
@@ -449,6 +449,7 @@ async def _run_tracked_work(
             completion.set_result(None)
 
     try:
-        return await run_in_threadpool(run)
+        result: _T | None = await run_in_threadpool(run)
+        return result
     finally:
         completion.cancel()

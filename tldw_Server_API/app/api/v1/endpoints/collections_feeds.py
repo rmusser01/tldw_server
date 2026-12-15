@@ -510,6 +510,7 @@ async def update_feed_subscription(
     if payload.active is not None:
         patch["active"] = payload.active
     schedule_edit = any(value is not None for value in (payload.schedule_expr, payload.timezone, payload.active))
+    job: JobRow | None
     if job_id is not None and schedule_edit:
         try:
             job = db.get_job(job_id)

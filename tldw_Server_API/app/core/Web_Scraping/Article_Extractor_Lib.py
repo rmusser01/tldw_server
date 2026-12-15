@@ -82,10 +82,17 @@ from tldw_Server_API.app.core.Web_Scraping.extraction import (
 )
 from tldw_Server_API.app.core.Web_Scraping.extraction_async import run_extraction_in_thread
 from tldw_Server_API.app.core.Web_Scraping.filters import (
-    ContentTypeFilter,
-    FilterChain,
-    URLPatternFilter,
-    is_content_page,
+    ContentTypeFilter as ContentTypeFilter,
+)
+from tldw_Server_API.app.core.Web_Scraping.filters import (
+    FilterChain as FilterChain,
+)
+from tldw_Server_API.app.core.Web_Scraping.filters import (
+    URLPatternFilter as URLPatternFilter,
+)
+from tldw_Server_API.app.core.Web_Scraping.filters import is_content_page
+from tldw_Server_API.app.core.Web_Scraping.filters import (
+    should_scrape_url as should_scrape_url,
 )
 from tldw_Server_API.app.core.Web_Scraping.orchestration.article_browser import (
     GuardedArticleBrowser,
@@ -1386,40 +1393,6 @@ async def scrape_article_async(
     except _ARTICLE_EXTRACTOR_NONCRITICAL_EXCEPTIONS as e:
         logging.error(f"Error scraping article {url}: {str(e)}")
         return {"url": url, "extraction_successful": False, "error": str(e)}
-
-
-def should_scrape_url(url: str) -> bool:
-    """Deprecated: use FilterChain externally where possible.
-
-    Kept for backward compatibility and implemented via FilterChain
-    using include/exclude substring patterns and content type check.
-    """
-    exclude_patterns = [
-        "/tag/",
-        "/category/",
-        "/author/",
-        "/search/",
-        "/page/",
-        "wp-content",
-        "wp-includes",
-        "wp-json",
-        "wp-admin",
-        "login",
-        "register",
-        "cart",
-        "checkout",
-        "account",
-        ".jpg",
-        ".png",
-        ".gif",
-        ".pdf",
-        ".zip",
-    ]
-    include_patterns = ["/article/", "/post/", "/blog/"]
-    chain = FilterChain(
-        [ContentTypeFilter(), URLPatternFilter(include_patterns=include_patterns, exclude_patterns=exclude_patterns)]
-    )
-    return chain.apply(url)
 
 
 async def scrape_with_retry(url: str, max_retries: int = 3, retry_delay: float = 5.0):

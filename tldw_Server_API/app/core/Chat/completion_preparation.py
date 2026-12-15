@@ -523,7 +523,7 @@ async def _settle_selected_durable_result(
             "sender_role": "assistant", "history_result_v1": result_metadata},
         "parent_message_id": reference["input_message_id"]}
     try:
-        mid = await asyncio.to_thread(
+        mid: str = await asyncio.to_thread(
             lambda: db.message_store.settle_history_admission(
                 cid, reference, prepared, owner_client_id=owner_client_id, owner_key=owner_key,
             ),
@@ -677,6 +677,8 @@ async def _build_chat_history_context(
             if payload.get("role") == "system":
                 return None
             if state.selected_durable:
+                if reference is None:
+                    raise HTTPException(409, detail={"code": "unverified_history_result"})
                 result_metadata = state.request_data.tldw_turn.result_v1.model_dump(mode="json", exclude_none=True)
                 result_metadata["request_context_digest"] = state.selected_request_digest
                 return await _settle_selected_durable_result(

@@ -373,7 +373,9 @@ def require_history_skill_absence(base_path: Path, *, registry_may_be_visible: b
 
 
 async def _require_existing_turn_conversation(chat_db: Any, cid: str, request_data: Any) -> dict[str, Any]:
-    conversation = await asyncio.to_thread(chat_db.conversation_store.get_conversation_by_id, cid)
+    conversation: dict[str, Any] | None = await asyncio.to_thread(
+        chat_db.conversation_store.get_conversation_by_id, cid,
+    )
     if not conversation or str(conversation.get("client_id")) != str(chat_db.client_id):
         raise _fastapi.HTTPException(status_code=404, detail="Conversation not found.")
     for key in ("scope_type", "workspace_id"):
@@ -482,6 +484,8 @@ async def _prepare_versioned_history(
                 return _admit_selected_durable_history(
                     chat_db, final_conversation_id, request_data, turn_spec, history_runtime, state, conn,
                 )
+            if selection is None:
+                raise HistorySelectionError("unsupported_projection")
             snap, content = chat_db.validate_history_selection(
                 final_conversation_id,
                 selection,
@@ -715,9 +719,13 @@ async def build_context_and_messages(
     Returns (character_card, character_db_id, final_conversation_id, conversation_created, llm_payload_messages, should_persist)
     """
     turn_spec = getattr(request_data, "tldw_turn", None)
-    authorized_conversation = await _require_existing_turn_conversation(
-        chat_db, final_conversation_id, request_data,
-    ) if turn_spec is not None else None
+    authorized_conversation = None
+    if turn_spec is not None:
+        if not final_conversation_id:
+            raise _fastapi.HTTPException(status_code=404, detail="Conversation not found.")
+        authorized_conversation = await _require_existing_turn_conversation(
+            chat_db, final_conversation_id, request_data,
+        )
     request_metadata = getattr(request_data, "metadata", None)
     explicit_failed_retry = isinstance(request_metadata, dict) and request_metadata.get("tldw_retry_failed_turn") is True
     regenerate_reply_id = request_metadata.get("tldw_regenerate_from_message_id") if isinstance(request_metadata, dict) else None
@@ -755,12 +763,12 @@ async def build_context_and_messages(
         raise _fastapi.HTTPException(409, detail={"status": "unsupported_history_capability", "code": "unsupported_history_legacy_retry"})
     versioned = history_selection is not None or selected_durable
     history_runtime = runtime_state or {}
-    if versioned and (not final_conversation_id or not history_runtime.get("history_owner_key")):
-        raise _fastapi.HTTPException(409, detail={"code": "missing_authenticated_history_binding"})
-    selected_content = ()
+    selected_content: tuple[dict[str, Any], ...] = ()
     history_snapshot = None
     admission = None
     if versioned:
+        if not final_conversation_id or not history_runtime.get("history_owner_key"):
+            raise _fastapi.HTTPException(409, detail={"code": "missing_authenticated_history_binding"})
         history_snapshot, selected_content, admission, existing_conversation, context, continue_prefix = (
             await _prepare_versioned_history(
                 chat_db=chat_db, request_data=request_data, final_conversation_id=final_conversation_id,

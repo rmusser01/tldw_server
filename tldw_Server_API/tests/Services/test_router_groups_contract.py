@@ -1736,6 +1736,11 @@ def test_iter_core_router_specs_populates_expected_specs(monkeypatch: pytest.Mon
     )
     _install_fake_router_module(
         monkeypatch,
+        "tldw_Server_API.app.api.v1.endpoints.sync_chat_h4",
+        path="/sync/v2/chat/consent",
+    )
+    _install_fake_router_module(
+        monkeypatch,
         "tldw_Server_API.app.api.v1.endpoints.tools",
         path="/tools",
     )
@@ -1856,8 +1861,13 @@ def test_iter_core_router_specs_populates_expected_specs(monkeypatch: pytest.Mon
     assert by_key["consent"].tags == ("consent",)
     assert by_key["setup"].prefix == "/api/v1"
     assert by_key["setup"].tags == ("setup",)
-    assert by_key["sync"].prefix == "/api/v1/sync"
-    assert by_key["sync"].tags == ("sync",)
+    # Both routers share the sync toggle and mount at different prefixes.
+    assert by_first_path["/send"].prefix == "/api/v1/sync"
+    assert by_first_path["/send"].tags == ("sync",)
+    assert by_first_path["/send"].route_key == "sync"
+    assert by_first_path["/sync/v2/chat/consent"].prefix == "/api/v1"
+    assert by_first_path["/sync/v2/chat/consent"].tags == ("sync-v2-chat-h4",)
+    assert by_first_path["/sync/v2/chat/consent"].route_key == "sync"
     assert by_key["tools"].prefix == "/api/v1"
     assert by_key["tools"].tags == ("tools",)
     assert by_key["tools"].default_stable is False

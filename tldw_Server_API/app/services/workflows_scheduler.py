@@ -22,7 +22,7 @@ import threading
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 from functools import partial
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypedDict
 from uuid import uuid4
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -959,7 +959,7 @@ class _WFRecurringScheduler:
                         or job.schedule_expr != s.cron
                         or _normalize_tz(job.schedule_timezone) != (s.timezone or "UTC")
                     ):
-                        return
+                        return None
                     payload["watchlist_schedule_id"] = s.id
                     payload["watchlist_schedule_cron"] = s.cron
                     payload["watchlist_job_revision"] = job.updated_at
@@ -967,7 +967,7 @@ class _WFRecurringScheduler:
                     # Rotation can mark or delete a legacy row after the first read.
                     latest = db.get_schedule(s.id)
                     if latest is None or latest.managed_watchlist_job_id is not None:
-                        return
+                        return None
             await ensure_schedule_queue_worker(self._core_scheduler, queue_name)
             if expected_cron is not None and not await self._may_submit_cron():
                 return False
@@ -1225,6 +1225,26 @@ def _retire_watchlist_schedule(
         logger.warning("Watchlist schedule retirement remains pending for job {}", job_id)
 
 
+class _WatchlistSchedule(TypedDict):
+    """Arguments shared by live registration and the durable fallback."""
+
+    tenant_id: str
+    user_id: str
+    workflow_id: int | None
+    managed_watchlist_job_id: int
+    name: str | None
+    cron: str
+    timezone: str
+    inputs: dict[str, Any]
+    run_mode: str
+    validation_mode: str
+    enabled: bool
+    concurrency_mode: str
+    misfire_grace_sec: int
+    coalesce: bool
+    require_online: bool
+
+
 def register_watchlist_schedule(
     db: WatchlistsDatabase, job: JobRow, *, timezone: str,
     tenant_id: str | None = None, force: bool = True,
@@ -1247,7 +1267,7 @@ def register_watchlist_schedule(
             ):
                 return
     sid = uuid4().hex
-    definition = dict(
+    definition = _WatchlistSchedule(
         tenant_id=previous.tenant_id if previous else tenant_id or "default",
         user_id=str(owner), workflow_id=None, managed_watchlist_job_id=job.id,
         name=previous.name if previous else f"watchlist:{job.id}:{job.name}",

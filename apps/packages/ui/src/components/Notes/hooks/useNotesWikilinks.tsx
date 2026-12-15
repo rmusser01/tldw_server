@@ -117,24 +117,30 @@ export function useNotesWikilinks(deps: UseNotesWikilinksDeps) {
   const { config, loading, authorityLoading } = useCanonicalConnectionConfig()
   const capturedConfig = config ? { ...config } : null
   const configReady = !(authorityLoading ?? loading) && capturedConfig !== null
-  const [, setAuthorityRevision] = React.useState(0)
-  const authorityEpochRef = React.useRef(0)
-  const authorityRef = React.useRef({ authorityScope, config: capturedConfig, configReady, isOnline })
-  const previousAuthority = authorityRef.current
+  const [authority, setAuthority] = React.useState({
+    authorityScope, config: capturedConfig, configReady, isOnline, epoch: 0
+  })
   if (
-    previousAuthority.authorityScope !== authorityScope ||
-    !connectionAuthoritiesMatch(capturedConfig, previousAuthority.config) ||
-    previousAuthority.configReady !== configReady || previousAuthority.isOnline !== isOnline
-  ) authorityEpochRef.current += 1
-  authorityRef.current = { authorityScope, config: capturedConfig, configReady, isOnline }
-  const authorityEpoch = authorityEpochRef.current
+    authority.authorityScope !== authorityScope ||
+    !connectionAuthoritiesMatch(capturedConfig, authority.config) ||
+    authority.configReady !== configReady || authority.isOnline !== isOnline
+  ) {
+    setAuthority({ authorityScope, config: capturedConfig, configReady, isOnline, epoch: authority.epoch + 1 })
+  }
+  const authorityEpoch = authority.epoch
+  // Publish only committed renders. An abandoned render cannot invalidate the active owner.
+  const authorityEpochRef = React.useRef<number | null>(null)
+  React.useLayoutEffect(() => {
+    authorityEpochRef.current = authorityEpoch
+    return () => { authorityEpochRef.current = null }
+  }, [authorityEpoch])
   const connectionAuthority = deriveConnectionAuthorityId(capturedConfig)
 
   // Invalidate immediately, including an A-B-A change between React renders.
   React.useEffect(() => {
     const invalidate = () => {
-      authorityEpochRef.current += 1
-      setAuthorityRevision(revision => revision + 1)
+      authorityEpochRef.current = null
+      setAuthority(previous => ({ ...previous, epoch: previous.epoch + 1 }))
     }
     const configChanged = (event: Event) => {
       const detail = (event as CustomEvent<{ authorityChanged?: boolean; refreshSessionInvalidated?: boolean }>).detail
@@ -143,7 +149,6 @@ export function useNotesWikilinks(deps: UseNotesWikilinksDeps) {
     window.addEventListener('tldw:config-updated', configChanged)
     window.addEventListener('tldw:auth-principal-changed', invalidate)
     return () => {
-      authorityEpochRef.current += 1
       window.removeEventListener('tldw:config-updated', configChanged)
       window.removeEventListener('tldw:auth-principal-changed', invalidate)
     }

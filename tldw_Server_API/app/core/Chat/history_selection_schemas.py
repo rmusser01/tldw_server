@@ -462,29 +462,29 @@ class SourceLocationV1(HistoryWireModel):
 class SourceMetadataV1(HistoryWireModel):
     """Allowlisted display metadata; optional means absent, never explicit null."""
 
-    source: str = Field(default=None)
-    title: str = Field(default=None)
-    chunk_id: str = Field(default=None)
-    retrieval_strategy: str = Field(default=None)
-    source_type: str = Field(default=None)
-    selection_reason: str = Field(default=None)
-    score: StrictInt | StrictFloat = Field(default=None, allow_inf_nan=False)
-    page: SafeInt = Field(default=None)
-    media_id: str = Field(default=None)
-    author: str = Field(default=None)
-    chunk_index: SafeInt = Field(default=None)
-    total_chunks: StrictInt = Field(default=None, ge=1, le=9007199254740991)
-    start_char: SafeInt = Field(default=None)
-    end_char: SafeInt = Field(default=None)
-    chunk_start: SafeInt = Field(default=None)
-    chunk_end: SafeInt = Field(default=None)
-    loc: SourceLocationV1 = Field(default=None)
+    source: Annotated[str, Field(default=None)]
+    title: Annotated[str, Field(default=None)]
+    chunk_id: Annotated[str, Field(default=None)]
+    retrieval_strategy: Annotated[str, Field(default=None)]
+    source_type: Annotated[str, Field(default=None)]
+    selection_reason: Annotated[str, Field(default=None)]
+    score: Annotated[StrictInt | StrictFloat, Field(default=None, allow_inf_nan=False)]
+    page: Annotated[SafeInt, Field(default=None)]
+    media_id: Annotated[str, Field(default=None)]
+    author: Annotated[str, Field(default=None)]
+    chunk_index: Annotated[SafeInt, Field(default=None)]
+    total_chunks: Annotated[StrictInt, Field(default=None, ge=1, le=9007199254740991)]
+    start_char: Annotated[SafeInt, Field(default=None)]
+    end_char: Annotated[SafeInt, Field(default=None)]
+    chunk_start: Annotated[SafeInt, Field(default=None)]
+    chunk_end: Annotated[SafeInt, Field(default=None)]
+    loc: Annotated[SourceLocationV1, Field(default=None)]
 
     @field_validator("score", mode="before")
     @classmethod
     def validate_json_number(cls, value: object) -> object:
         """Reject nonfinite or nonnumeric scores and normalize unsafe integers."""
-        if type(value) not in (int, float):
+        if type(value) is not int and type(value) is not float:
             raise ValueError("source score must be a finite JSON number")
         try:
             number = float(value)

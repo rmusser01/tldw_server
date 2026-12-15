@@ -28,14 +28,27 @@ def test_queue_estimate_sanitizes_base64_payload():
         ("tldw_turn", {"result_v1": {"sources": [{"excerpt": "not inference" * 200}]}}),
     ],
 )
-def test_inference_estimate_keeps_saved_question_but_omits_history_proofs(field, proof):
+@pytest.mark.asyncio
+async def test_inference_estimate_keeps_saved_question_but_omits_history_proofs(monkeypatch, field, proof):
+    from unittest.mock import AsyncMock, Mock
+
+    from tldw_Server_API.app.core.Chat import completion_admission
+
     ordinary = {
         "messages": [{"role": "user", "content": "Canonical saved question"}],
         "tldw_history_selection_v1": None,
     }
-
-    assert json.loads(chat_endpoint._inference_request_json({**ordinary, field: None})) == {**ordinary, field: None}
-    assert json.loads(chat_endpoint._inference_request_json({**ordinary, field: proof})) == ordinary
+    monkeypatch.setattr(completion_admission, "validate_request_payload", AsyncMock(return_value=(True, "")))
+    state = SimpleNamespace(
+        metrics=Mock(), enforce_image_size=False, max_image_bytes=1024, validation_request_data=Mock()
+    )
+    for value, expected in ((None, {**ordinary, field: None}), (proof, ordinary)):
+        payload = {**ordinary, field: value}
+        state.validation_request_data.model_dump.return_value = payload
+        await completion_admission._revalidate_injected_request(state)
+        state.metrics.metrics.request_size_bytes.record.assert_called_with(len(json.dumps(payload).encode()))
+        assert json.loads(state.request_json) == expected
+        assert state._estimated_request_tokens == chat_endpoint.estimate_tokens_from_json(json.dumps(expected))
 
 
 def test_build_test_mode_chat_response_returns_mermaid_for_mind_map_prompt():

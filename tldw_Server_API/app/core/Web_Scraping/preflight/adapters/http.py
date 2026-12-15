@@ -494,8 +494,9 @@ class HttpxProbeTransport:
     async def send(self, request: ProbeHttpRequest) -> Any:
         proxies = _mutable_proxies(request.proxies)
         public_capture = public_url_policy_active()
-        client = http_client.create_async_client(
-            proxies=proxies, **({"trust_env": False} if public_capture else {})
+        client = (
+            http_client.create_async_client(proxies=proxies, trust_env=False)
+            if public_capture else http_client.create_async_client(proxies=proxies)
         )
         try:
             response = await http_client.afetch(

@@ -742,7 +742,7 @@ class EvaluationManager:
         if question:
             choices = visible.get("choices")
             if choices:
-                instruction = (
+                choice_instruction = (
                     "Choose the answer letter and briefly explain your reasoning."
                     if visible.get("require_reasoning") is True
                     else "Answer the question directly."
@@ -750,7 +750,7 @@ class EvaluationManager:
                 return (
                     f"Question:\n{question}\n\n"
                     f"Choices:\n{choices}\n\n"
-                    f"{instruction}"
+                    f"{choice_instruction}"
                 )
             return str(question)
 

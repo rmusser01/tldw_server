@@ -258,6 +258,7 @@ def project_notes_provenance(
         if (
             isinstance(exc, ConflictError)
             and member.domain == "notes.note"
+            and member.object_id is not None
             and member.device_id == "server-origin"
             and member.routing_metadata.get("source") == NOTES_WIKILINK_REWRITE_SOURCE
         ):

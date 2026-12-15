@@ -51,6 +51,7 @@ from tldw_Server_API.app.api.v1.schemas.chat_session_schemas import (
     RoleplayResumeUserAppendResponse,
 )
 from tldw_Server_API.app.api.v1.schemas.document_chat_schemas import validate_document_chat_citations
+from tldw_Server_API.app.api.v1.schemas.history_selection_schemas import HistoryAdmissionV1
 from tldw_Server_API.app.api.v1.utils.chat_message_images import (
     _detect_image_mime_type,
     expand_message_images,
@@ -766,7 +767,7 @@ async def send_message(
             created_id = await run_in_threadpool(save_originals)
         else:
             # Add to database via Character_Chat guardrails
-            created_id = _Character_Chat_Lib_facade.post_message_to_conversation(
+            posted_id = _Character_Chat_Lib_facade.post_message_to_conversation(
                 db=db,
                 conversation_id=chat_id,
                 character_name=character_name,
@@ -780,11 +781,12 @@ async def send_message(
                 **({"metadata_extra": message_data.metadata_extra} if message_data.metadata_extra is not None else {}),
             )
 
-            if not created_id:
+            if not posted_id:
                 raise HTTPException(
                     status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                     detail="Failed to create message"
                 )
+            created_id = posted_id
 
         if extra_decoded_images and created_id and file_manifest is None:
             existing_imgs = db.get_message_images(created_id)
@@ -798,7 +800,9 @@ async def send_message(
         logger.info(f"Created message {created_id} in chat {chat_id} by user {current_user.id}")
 
         response = _convert_db_message_to_response(created_msg)
-        response.tldw_history_admission_v1 = history_admission
+        response.tldw_history_admission_v1 = (
+            HistoryAdmissionV1.model_validate(history_admission) if history_admission is not None else None
+        )
         return response
 
     except HTTPException:
@@ -876,7 +880,7 @@ def _format_chat_completion_page(
 
         base_message: dict[str, Any] = {
             "role": role,
-            "content": format_message_content(content, attachment_urls.get(msg_id, []), msg.get("image_details")),
+            "content": format_message_content(content, attachment_urls.get(msg_id, []) if msg_id else [], msg.get("image_details")),
         }
         if include_message_ids and msg_id:
             base_message["message_id"] = msg_id
@@ -884,7 +888,7 @@ def _format_chat_completion_page(
         # If assistant message has tool_calls in metadata, include tool role messages (OpenAI-compatible)
         md = None
         try:
-            md = db.get_message_metadata(msg_id)
+            md = db.get_message_metadata(msg_id) if msg_id else None
         except _CHARACTER_MESSAGES_NONCRITICAL_EXCEPTIONS:
             md = None
 

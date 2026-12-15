@@ -29,14 +29,15 @@ def canonical_history_json(value: Any) -> str:
         if type(item) is int and abs(item) > 9007199254740991:
             # Node emits some finite Numbers as integer tokens beyond RFC 8785's int domain.
             try:
-                scalar = rfc8785.dumps(float(item))
+                scalar: bytes = rfc8785.dumps(float(item))
             except OverflowError as exc:
                 raise ValueError("history wire integer exceeds finite Number domain") from exc
             if scalar != str(item).encode("ascii"):
                 raise ValueError("history wire integer is not an ECMAScript integer-shaped Number token")
             return scalar
         if item is None or type(item) in (str, bool, int, float):
-            return rfc8785.dumps(item)
+            encoded: bytes = rfc8785.dumps(item)
+            return encoded
         if type(item) is list:
             return b"[" + b",".join(encode(member) for member in item) + b"]"
         if type(item) is dict:

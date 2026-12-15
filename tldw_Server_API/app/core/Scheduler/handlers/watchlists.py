@@ -19,7 +19,7 @@ real scraping is implemented, this stub can be replaced with the actual pipeline
 
 from __future__ import annotations
 
-from contextlib import nullcontext
+from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime, timezone
 from typing import Any
 
@@ -87,7 +87,11 @@ async def watchlist_run(payload: dict[str, Any]) -> dict[str, Any]:
     # Execute the real pipeline (handles run row creation, stats, and job history). Its LLM
     # extraction calls run for this user, whatever request started the Scheduler (TASK-13864).
     scope = get_scope()
-    owner_scope = nullcontext() if scope is not None and scope.user_id == uid_int else scoped_context(user_id=uid_int)
+    owner_scope: AbstractContextManager[Any]
+    if scope is not None and scope.user_id == uid_int:
+        owner_scope = nullcontext()
+    else:
+        owner_scope = scoped_context(user_id=uid_int)
     with llm_call_root(uid_int), owner_scope:
         result = await run_watchlist_job(uid_int, int(job_id), tenant_id=tenant_id, **options)
     status = str(result.get("status") or "succeeded")

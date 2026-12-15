@@ -1,6 +1,8 @@
 """Compatible API exports of core-owned history selection schemas."""
 
 from tldw_Server_API.app.core.Chat.history_selection_schemas import (
+    HISTORY_BRANCH_FIELD_DESCRIPTION,
+    HISTORY_EDIT_FIELD_DESCRIPTION,
     AcceptedLegacyInterpretationV1,
     AfterMessageCursorV1,
     BeforeMessageCursorV1,
@@ -14,8 +16,6 @@ from tldw_Server_API.app.core.Chat.history_selection_schemas import (
     ForkInputV1,
     ForkRequestV1,
     GlobalHistoryScopeV1,
-    HISTORY_BRANCH_FIELD_DESCRIPTION,
-    HISTORY_EDIT_FIELD_DESCRIPTION,
     Hex64,
     HistoryAdmissionReferenceV1,
     HistoryAdmissionV1,

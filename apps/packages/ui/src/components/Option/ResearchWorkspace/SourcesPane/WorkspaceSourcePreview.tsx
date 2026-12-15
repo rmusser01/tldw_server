@@ -319,7 +319,7 @@ export const WorkspaceSourcePreview = ({
               : previewStatus === "error"
                 ? t("playground:sources.statusErrorShort", "Error")
                 : t("playground:sources.statusReady", readyStateLabel)
-          const previewData = loadMatchesTarget ? loadState?.data : null
+          const previewData = loadMatchesTarget ? loadState?.data ?? null : null
           const previewLoading =
             !loadMatchesTarget || Boolean(loadState?.loading)
           const previewError = loadMatchesTarget ? loadState?.error : null

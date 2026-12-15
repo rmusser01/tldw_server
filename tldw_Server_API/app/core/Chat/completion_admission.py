@@ -299,7 +299,10 @@ async def verify_selected_durable_wire(request: Request, request_data: ChatCompl
         digest = selected_durable_request_digest(body)
     except (ValueError, TypeError, AttributeError) as exc:
         raise HTTPException(422, detail={"code": "invalid_selected_durable_wire"}) from exc
-    history = request_data.tldw_turn.history_v1
+    turn = request_data.tldw_turn
+    if turn is None or turn.history_v1 is None:
+        raise HTTPException(422, detail={"code": "invalid_selected_durable_wire"})
+    history = turn.history_v1
     expected = history.selection.request_context_digest if history.kind == "selection" else history.request_context_digest
     if digest != expected:
         raise HTTPException(409, detail={"code": "request_context_digest_mismatch"})

@@ -761,7 +761,7 @@ async def _out_transform_scoped(cst: "StreamCall", s: str) -> str:
     return _streaming_pipeline._emit_with_holdback(cst, combined)
 
 
-def _schedule_final_stream_output_audit(cst: "StreamCall", action: str, sample: str | None) -> None:
+def _schedule_final_stream_output_audit(cst: StreamCall, action: str, sample: str | None) -> None:
     result = "failure" if action == "block" else "success"
     metadata = {"phase": "output", "streaming": True, "action": action, "pattern": sample}
     if cst.native_persistence == "selected_durable_text":

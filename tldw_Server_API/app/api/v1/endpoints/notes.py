@@ -1243,6 +1243,8 @@ def _capture_notes_organization_plan(
                     None,
                 )
                 if parent is not None:
+                    if parent.object_id is None:
+                        raise SyncStoreError("notes_provenance_projection_incomplete")
                     # Omission retains the child or its absence at this group's ACK boundary.
                     child = coordinator.service.store.get_envelope_for_entity_at_or_before(
                         parent.dataset_id,

@@ -1746,7 +1746,7 @@ async def run_watchlist_job(
         }
         try:
             if filter_stats["filters_matched"]:
-                stats["filters_matched"] = int(filter_stats["filters_matched"])  # type: ignore[assignment]
+                stats["filters_matched"] = int(filter_stats["filters_matched"])
                 stats["filters_actions"] = filter_stats["filters_actions"]
                 stats["filter_tallies"] = filter_stats["filter_tallies"]
         except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:

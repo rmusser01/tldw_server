@@ -38,18 +38,15 @@ export const parseHistorySelectionHandoff = (
     "conversation_id",
     "owner_kind"
   ]
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+    throw new Error("invalid_history_reference")
+  const fields = parsed as Record<string, unknown>
   if (
-    !parsed ||
-    typeof parsed !== "object" ||
-    Array.isArray(parsed) ||
-    Object.keys(parsed).some(
+    Object.keys(fields).some(
       (key) => !keys.includes(key) && key !== "pending_confirmation_reference"
     ) ||
-    keys.some(
-      (key) =>
-        typeof (parsed as any)[key] !== "string" || !(parsed as any)[key].length
-    ) ||
-    !["local", "native"].includes((parsed as any).owner_kind)
+    keys.some((key) => typeof fields[key] !== "string" || !fields[key]) ||
+    (fields.owner_kind !== "local" && fields.owner_kind !== "native")
   )
     throw new Error("invalid_history_reference")
   const pointer = (parsed as HistorySelectionReference)

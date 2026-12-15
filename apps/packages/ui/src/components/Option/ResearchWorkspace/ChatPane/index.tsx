@@ -843,7 +843,9 @@ const SimpleChatInput = React.forwardRef<WorkspaceComposer, {
   const [slashMenuIndex, setSlashMenuIndex] = React.useState(0)
   const inputRef = React.useRef<InputRef>(null)
   const valueRef = React.useRef("")
-  valueRef.current = value
+  React.useLayoutEffect(() => {
+    valueRef.current = value
+  })
   const updateValue = React.useCallback(
     (nextValue: string, origin: "edit" | "submit" = "edit") => {
       valueRef.current = nextValue

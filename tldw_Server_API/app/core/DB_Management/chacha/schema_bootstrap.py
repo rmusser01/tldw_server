@@ -12,7 +12,12 @@ from loguru import logger
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseBackend
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from tldw_Server_API.app.core.DB_Management.backends.postgres_fts import postgres_fts_catalog_is_current
-from tldw_Server_API.app.core.DB_Management.chacha import message_order_schema, postgres_schema, schema_sql, sqlite_schema
+from tldw_Server_API.app.core.DB_Management.chacha import (
+    message_order_schema,
+    postgres_schema,
+    schema_sql,
+    sqlite_schema,
+)
 from tldw_Server_API.app.core.DB_Management.chacha.migrations import postgres_steps, sqlite_steps, study_pack_jobs
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ExternalConnection, chacha_operation
 from tldw_Server_API.app.core.DB_Management.chacha.postgres_note_schema_contracts import (

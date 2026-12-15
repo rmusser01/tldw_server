@@ -1875,7 +1875,7 @@ class StreamingResponseHandler:
 
     def _build_done_payload(self) -> dict[str, Any]:
         """Build the owner acknowledgement after local settlement."""
-        finish_reason = "stop"
+        finish_reason: str | None = "stop"
         if self.valid_finish_received:
             # Selected receipts strip provider finish reasons without an owner save acknowledgement.
             finish_reason = self.finish_reason if self.selected_text_event_is_supported is not None else None
@@ -2489,7 +2489,7 @@ class StreamingResponseHandler:
                     flush_fn = getattr(self.text_transform, "flush", None)
                     if callable(flush_fn):
                         try:
-                            flush_text = await _flush_text_transform(self.text_transform)
+                            flush_text: str | None = await _flush_text_transform(self.text_transform)
                         except ModerationExecutionError:
                             yield self._moderation_error_frame()
                             flush_text = None

@@ -1098,8 +1098,13 @@ class TestParameterValidation:
 
 @pytest.mark.integration
 @pytest.mark.parametrize("window, stream, source_length, prompt, completion_cap, expected_status, error_code", [
-    (1_000_000, False, 1_405_967, "", None, 200, None),
-    (1_000_000, True, 1_405_967, "", None, 200, None),
+    # A model's context may be larger than the moderation worker's input ceiling.
+    (1_000_000, False, 1_000_000, "", None, 200, None),
+    (1_000_000, True, 1_000_000, "", None, 200, None),
+    (1_000_000, False, 1_000_001, "", None, 503, "moderation_unavailable"),
+    (1_000_000, True, 1_000_001, "", None, 503, "moderation_unavailable"),
+    (1_000_000, False, 1_405_967, "", None, 503, "moderation_unavailable"),
+    (1_000_000, True, 1_405_967, "", None, 503, "moderation_unavailable"),
     (16_384, True, 1_405_967, "", None, 413, "media_analysis_context_too_large"),
     (1_000_000, True, 0, "", None, 422, "media_analysis_no_content"),
     (1_000_000, False, 100, "/time", None, 200, None),
@@ -1153,7 +1158,8 @@ def test_saved_media_analysis_dispatches_the_whole_book_only_when_it_fits(
         )
         assert metadata["tldw_media_source_sha256"] == chat_endpoint.media_source_sha256(text)
     else:
-        assert response.json()["detail"]["code"] == error_code
+        error_field = "error_code" if expected_status == 503 else "code"
+        assert response.json()["detail"][error_field] == error_code
         assert dispatched == []
 
 

@@ -81,7 +81,21 @@ async def test_lifespan_warms_openapi_off_loop_before_serving_and_reuses_cache(
 async def test_lifespan_openapi_failure_propagates_and_cleans_up(
     isolated_openapi_lifespan, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from unittest.mock import AsyncMock
+
+    from tldw_Server_API.app.services import lifespan_startup_sequence
+    from tldw_Server_API.app.services.startup_rollback import on_startup_failure
+
     lifespan, app, shutdown = isolated_openapi_lifespan
+    release_resource = AsyncMock()
+    start = lifespan_startup_sequence.run_lifespan_startup_sequence
+
+    async def acquire_resource(**kwargs):
+        handles = await start(**kwargs)
+        assert on_startup_failure(release_resource)
+        return handles
+
+    monkeypatch.setattr(lifespan_startup_sequence, "run_lifespan_startup_sequence", acquire_resource)
 
     def broken_openapi():
         raise RuntimeError("finite schema generation failure")
@@ -91,7 +105,9 @@ async def test_lifespan_openapi_failure_propagates_and_cleans_up(
         async with lifespan(app):
             pytest.fail("An app with a failed schema must not finish startup")
 
-    shutdown.assert_awaited_once()
+    # Failed startup unwinds acquired resources before normal shutdown takes ownership.
+    release_resource.assert_awaited_once_with()
+    shutdown.assert_not_awaited()
 
 
 @pytest.mark.asyncio

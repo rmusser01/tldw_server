@@ -274,7 +274,7 @@ def _stream_usage_recorder(
 
 
 async def _publish_stream_usage(
-    cst: "StreamCall", stream_usage: _usage_accounting._StreamUsage | None, full_reply: str = "", *, wait: bool
+    cst: StreamCall, stream_usage: _usage_accounting._StreamUsage | None, full_reply: str = "", *, wait: bool
 ) -> None:
     record = _stream_usage_recorder(cst, stream_usage, full_reply)
     if record is not None and cst.native_persistence == "selected_durable_text":

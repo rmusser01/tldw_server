@@ -40,6 +40,15 @@ def db(request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.Monke
         repository = CharactersRAGDB(str(tmp_path / "study.db"), client_id="1", backend=backend)
     for workspace_id in ("ws-1", "ws-2"):
         repository.workspace_store.upsert_workspace(workspace_id, workspace_id)
+        if catalog == "legacy":
+            # Today's writer reads source_selection_explicit, added after this catalog.
+            with repository.transaction() as conn:
+                conn.execute(
+                    "INSERT INTO workspace_sources (id, workspace_id, media_id, title, source_type) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    ("source-1", workspace_id, 12, "Source", "pdf"),
+                )
+            continue
         repository.workspace_store.add_workspace_source(
             workspace_id,
             {"id": "source-1", "media_id": 12, "title": "Source", "source_type": "pdf"},
@@ -78,13 +87,18 @@ def test_upgrade_installs_both_tables_from_the_previous_version(db: CharactersRA
         upgraded.execute_query("SELECT 1 FROM document_chat_links").fetchall()
         upgraded.execute_query("SELECT 1 FROM research_study_outputs").fetchall()
         assert upgraded.workspace_store.get_workspace("ws-1") is not None
+        source = upgraded.execute_query(
+            "SELECT media_id, title FROM workspace_sources WHERE workspace_id = ? AND id = ?",
+            ("ws-1", "source-1"),
+        ).fetchone()
+        assert (source["media_id"], source["title"]) == (12, "Source")
         assert upgraded.execute_query(version_query, (db._SCHEMA_NAME,)).fetchone()["version"] == version
     finally:
         upgraded.close_connection()
 
 
 @pytest.mark.parametrize("engine", ["sqlite", "postgres"])
-@pytest.mark.parametrize("study_preview", [False, True], ids=["document-workspace", "study-preview"])
+@pytest.mark.parametrize("study_preview", [False, True], ids=["chat-order", "study-preview"])
 def test_upgrade_installs_both_tables_from_native_predecessor(engine, study_preview, request, tmp_path) -> None:
     from tldw_Server_API.app.core.DB_Management.chacha.research_study_schema import RESEARCH_STUDY_SCHEMA
 
@@ -102,7 +116,8 @@ def test_upgrade_installs_both_tables_from_native_predecessor(engine, study_prev
         prior.workspace_store.upsert_workspace("ws-1", "Research")
         if study_preview:
             with prior.transaction() as conn:
-                conn.execute("DROP TABLE document_chat_links")
+                # The native Chat predecessor predates both workspace tables.
+                assert not prior.backend.table_exists("document_chat_links", connection=conn)
                 for statement in RESEARCH_STUDY_SCHEMA:
                     conn.execute(statement)
     finally:

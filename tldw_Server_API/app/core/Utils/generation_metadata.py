@@ -96,7 +96,7 @@ def _clean_status(value: Any) -> str | None:
     return value if isinstance(value, str) and value in GENERATION_STATUSES else None
 
 
-def _clean_token_count(value: Any) -> int | None:
+def _clean_token_count(value: object) -> int | None:
     if isinstance(value, bool) or not isinstance(value, int):
         return None
     if value < 0 or value > _MAX_TOKEN_COUNT:
