@@ -147,6 +147,39 @@ def test_cross_thread_teardown_preserves_other_active_lease(pool: CountingPool) 
                 db = worker.submit(other.enter_context, deps.managed_prompt_studio_db(context)).result(timeout=5)
                 second = worker.submit(db.get_connection).result(timeout=5)
                 deps._get_or_create_prompt_studio_db("2", "web")
-            assert pool.returned == [second.raw_connection]
+            # A different thread cannot certify that the entry worker is idle.
+            assert not pool.returned
             assert active.get_connection() is first
-    assert pool.returned == [second.raw_connection, first.raw_connection]
+    assert len(pool.returned) == 2
+    assert set(pool.returned) == {first.raw_connection, second.raw_connection}
+    for raw in pool.returned:
+        raw.rollback.assert_called_once_with()
+
+
+def test_reused_worker_keeps_offloaded_read_during_cross_thread_teardown(pool: CountingPool) -> None:
+    """Ending an earlier lease on another thread cannot release a worker's new read."""
+    context = {"user_id": "1", "client_id": "web"}
+    started, resume = Event(), Event()
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        with deps.managed_prompt_studio_db(context) as active, ExitStack() as finishing:
+            previous = worker.submit(finishing.enter_context, deps.managed_prompt_studio_db(context)).result(timeout=5)
+            assert active is previous
+
+            def use_reader() -> PromptStudioBackendConnectionWrapper:
+                reader = active.get_connection()
+                started.set()
+                assert resume.wait(timeout=5)
+                assert active.get_connection() is reader
+                return reader
+
+            running = worker.submit(use_reader)
+            try:
+                assert started.wait(timeout=5)
+                deps._get_or_create_prompt_studio_db("2", "web")
+                finishing.close()
+                assert not pool.returned
+            finally:
+                resume.set()
+            reader = running.result(timeout=5)
+        assert pool.returned == [reader.raw_connection]
+        reader.raw_connection.rollback.assert_called_once_with()
