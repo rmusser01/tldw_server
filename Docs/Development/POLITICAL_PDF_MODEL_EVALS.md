@@ -123,6 +123,10 @@ Planning reports potential endpoint-request counts, not billable provider-call c
 
 ## Summaries and existing jobs
 
+For a fresh comparison, wait for the upload and background indexing to finish. Read navigation again before selecting sections. A background change to the Media version can make an earlier selection stale. Use a new workspace and output job, preserve first attempts and record any recovery separately.
+
+The chapter writer receives the original passages behind the selected claims. If the source material is too large for one request, the first draft chooses topics and subsequent calls edit groups of cited sentences against their own sources. These calls can increase runtime. A split proposal keeps its qualifying passages together. A group that cannot fit even by itself produces a visible synthesis error. A completed chapter is retained on retry.
+
 For `--stages summary`, set `workspace_id` and explicit `summary.sections`. Each section requires the workspace `source_id`, navigation `node_id` and `navigation_version` from the owned source. Do not infer these identities from titles. The sample leaves the workspace and selected sections empty so it cannot guess a summary scope.
 
 `summary.artifact_type` defaults to `summary`. Configure the instruction and generation settings before the run; model-level generation settings override matching summary defaults. The public Jobs interface cannot represent explicit `reasoning_effort`, so a summary stage rejects a model entry containing it before submission. Use a separate default-reasoning summary config if QA needs an explicit effort.
@@ -316,6 +320,12 @@ python -m pytest \
 ```
 
 Use these tests as the default CI check. A live CI run is an explicit separate job with a reachable loopback application, pre-existing owned source/workspace, provider configuration and application authentication supplied through CI secrets. Preserve the run directory as access-controlled evidence: it contains source passages and generated text even though authentication headers and known secrets are excluded or redacted. Keep prior runs and human labels when comparing another model or revision.
+
+### Check summary fidelity
+
+Use the [generation fidelity fixture](../../Helper_Scripts/Evals/configs/political_pdf_generation_fidelity.v1.json) with `source,verification_regressions` and SHA-256 `7e2438188684d06284649f67fc211c95d906df64477b6beeee70c1dc824893e8`. Seven pairs cover an existing extension, the location of communications, contract providers, the purpose of an injunction, conditional compliance savings, the scope of costs and the size of a commission.
+
+Each pair tests the verifier on the same passage. To evaluate the writer, also run fresh summaries. Check whether the main points survived, inspect their qualifiers against the exact cited passages, and compare support counts alongside output length and coverage. Report unverified findings separately. The paired labels are provisional until human review.
 
 ### Check priorities, agency powers and concise readings
 

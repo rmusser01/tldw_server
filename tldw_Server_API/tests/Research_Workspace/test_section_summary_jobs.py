@@ -2297,6 +2297,92 @@ async def test_oversized_overview_author_notes_fail_actionably_and_keep_complete
 
 
 @pytest.mark.asyncio
+async def test_chapter_writer_sees_exact_qualifier_without_authorizing_source_text(monkeypatch):
+    """A lossy extraction cannot hide the legal condition from the chapter writer."""
+    from unittest.mock import AsyncMock
+
+    from tldw_Server_API.app.core.Research_Workspace import section_summaries as mod
+
+    source = "Only contract providers receiving grant funds are covered. See E1.1.99."
+    monkeypatch.setattr(mod, "load_navigation_sections", AsyncMock(return_value={
+        "content": source, "navigation_version": "v1", "nodes": [], "page_map": [],
+    }))
+    responses = [
+        json.dumps({"summary": "All providers.", "evidence": [
+            {"claim": "The rule covers providers.", "source_span_ids": ["P1"]},
+        ]}),
+        "Only contract providers receiving grant funds are covered [E1.1.1].",
+        "Coverage is limited to contract providers receiving grant funds [E1.1.1].",
+    ]
+    chat = AsyncMock(side_effect=[{"choices": [{"message": {"content": r}}]} for r in responses])
+    monkeypatch.setattr(mod, "perform_chat_api_call_async", chat)
+    await mod.process_section_summary(**args(request().settings.model_copy(update={"sections": []})))
+    chapter = chat.await_args_list[1].kwargs["messages_payload"][0]["content"]
+    assert source in chapter
+    assert chapter.split("ALLOWED EVIDENCE IDS: ")[-1].startswith('["E1.1.1"]')
+    assert chat.await_count == 3
+
+
+@pytest.mark.asyncio
+async def test_chapter_edit_recovers_qualifying_passage_after_compression(monkeypatch):
+    """A long chapter draft can lose the second ID of a conditional proposal."""
+    from tldw_Server_API.app.core.Research_Workspace import section_summaries as mod
+
+    monkeypatch.setattr(mod, "BATCH_CHARS", 330)
+    evidence = {"E4.1.1": {"text": "Issue loans " * 8},
+                "E4.1.2": {"text": "only if repeal fails and both conditions hold."},
+                "E4.1.3": {"text": "Other recommendation. " * 12}}
+    section = {"status": "generating", "title": "Finance", "batches": [{"evidence": [
+        {"id": key, "claim": "Loans" if key != "E4.1.3" else "Other"} for key in evidence
+    ]}]}
+    calls = []
+
+    async def complete(prompt, **kwargs):
+        calls.append((prompt, kwargs["supplied_parts"]))
+        return ("Issue loans [E4.1.1]." if len(calls) == 1 else
+                "Issue loans only if repeal fails and both conditions hold [E4.1.1] [E4.1.2].")
+
+    result = await mod._synthesize_sections(
+        ["Loans [E4.1.1] [E4.1.2]. Other [E4.1.3]."], "Summarize", complete=complete,
+        report_progress=lambda *args: None, section_number=4, chapter_section=section,
+        attribution_evidence=evidence,
+    )
+    assert "only if repeal fails" in result
+    assert len(calls) == 2
+    assert set(calls[1][1]) == {"E4.1.1", "E4.1.2"}
+    assert evidence["E4.1.2"]["text"] in calls[1][0]
+    assert evidence["E4.1.3"]["text"] not in calls[1][0]
+    assert section["status"] == "generating"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chapter", [True, False])
+async def test_writer_never_discards_a_qualifying_sibling_to_fit_budget(monkeypatch, chapter):
+    """Keep the extracted evidence intact even if only the first citation fits."""
+    from tldw_Server_API.app.core.Research_Workspace import section_summaries as mod
+
+    monkeypatch.setattr(mod, "BATCH_CHARS", 210)
+    part = "The chapter proposes aid [E1.1.1]."
+    evidence = {"E1.1.1": {"text": "The department should provide aid " * 4},
+                "E1.1.2": {"text": "only to participating providers with a signed contract." * 2}}
+    section = {"status": "completed", "title": "Aid", "content": part,
+               "batches": [{"evidence": [{"id": key, "claim": "Aid"} for key in evidence]}]}
+    calls = []
+
+    async def complete(prompt, **kwargs):
+        calls.append(prompt)
+        return part
+
+    options = ({"chapter_section": section, "attribution_evidence": evidence} if chapter else
+               {"overview_sections": [section], "overview_evidence": evidence})
+    with pytest.raises(mod.SectionGenerationError, match="exceeds the synthesis input limit"):
+        await mod._synthesize_sections([part], "Summarize", complete=complete,
+                                       report_progress=lambda *args: None, **options)
+    assert len(calls) == 1
+    assert "EXACT SOURCE PASSAGES" not in calls[0]
+
+
+@pytest.mark.asyncio
 async def test_overview_reads_complete_registered_passages_but_source_text_cannot_authorize_ids():
     """A multi-passage recommendation may finish outside the chapter's retained ID."""
     from tldw_Server_API.app.core.Research_Workspace import section_summaries as mod
