@@ -338,6 +338,19 @@ updates remain separate postcommit effects, outside note/outbox settlement.
 The exit scan found no unclassified Task 6 writer or new unadmitted fallback.
 Task 5's subsequent Workspace capture follow-up is recorded above.
 
+### Integration follow-up: linked Quick Notes
+
+`core/DB_Management/chacha/research_quick_notes.py::update` is a composed
+local caller of `update_note(conn=...)`. For a body edit, acquire publication
+before the Workspace fence, check both versions, and finalize association
+tags and the returned projection before commit. Read-only lookups cannot
+leave an implicit PostgreSQL transaction for the next edit. Keep the
+active Sync path on its existing guarded product mutation.
+`test_linked_quick_note_edit_rolls_back_body_and_tags_together` injects a
+failure after projection, retries the original version and tests admission
+closure on both backends. See also `test_research_quick_note_editor.py` for
+browser conflicts and checkpoint replay.
+
 ## Task 7 Local Workspace Tagging
 
 2026-12-14. Supersedes the historical enrichment inventory and first-consumer

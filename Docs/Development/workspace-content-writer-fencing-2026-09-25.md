@@ -40,6 +40,13 @@ can make the whole publication rollback-only even when caught.
   migrating memberships and affected card mirrors. This is not a historical
   mirror backfill.
 
+For a linked Quick Note, a local title or content edit owns publication
+before locking the Workspace and checking both the link and canonical Note
+versions. Body and association edits settle together. A tags-only change
+keeps the ordinary membership transaction. Active Sync body edits retain
+the guarded projection and receipt protocol. A closed Workspace refuses
+new local edits even while its links are still visible before cascade.
+
 Local Workspace tagging releases owned preflight reads before computing,
 then checks parent availability before conversation identity, history,
 manual override and version under publication. Topic metadata, watermark

@@ -3982,10 +3982,11 @@ class WorkspaceStore:
         """Fence child writes against deletion while permitting staged clone targets."""
         postgres = self._ctx.backend_type == BackendType.POSTGRESQL
         lock = (" FOR UPDATE" if exclusive else " FOR SHARE") if postgres else ""
+        owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id, table="workspaces")
         row = conn.execute(
-            "SELECT id FROM workspaces WHERE id = ? AND client_id = ? "
-            "AND deleted = FALSE AND native_chat_admission_closed = FALSE" + lock,  # nosec B608 - fixed lock suffix
-            (workspace_id, self._ctx.client_id),
+            "SELECT id FROM workspaces WHERE id = ? "  # nosec B608 - fixed backend owner predicate and lock suffix
+            "AND deleted = FALSE AND native_chat_admission_closed = FALSE" + owner_clause + lock,
+            (workspace_id, *owner_params),
         ).fetchone()
         if row is None:
             raise ConflictError("Workspace not found or deleted.", entity="workspaces", entity_id=workspace_id)
@@ -6217,6 +6218,7 @@ class WorkspaceStore:
         cursor = self._ctx.execute_query(
             research_quick_notes.project_sql(self._ctx) + " AND w.id=?" + deleted_clause,
             (self._ctx.owner_user_id, workspace_id, note_id),
+            read_only=True,
         )
         return research_quick_notes.projection(cursor.fetchone())
 
@@ -6236,6 +6238,7 @@ class WorkspaceStore:
         cursor = self._ctx.execute_query(
             research_quick_notes.project_sql(self._ctx) + " AND NOT w.deleted ORDER BY last_modified DESC",
             (self._ctx.owner_user_id, workspace_id),
+            read_only=True,
         )
         return [research_quick_notes.projection(row) for row in cursor.fetchall()]
 

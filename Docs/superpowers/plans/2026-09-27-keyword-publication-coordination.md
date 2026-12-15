@@ -2129,6 +2129,35 @@ No release, route activation or merge into dev is authorized here.
   and exercise the actual prefill hook. Scoped ESLint passed. TypeScript
   output was identical to `int03` (33 errors outside the changed files).
 
+#### Integration acceptance after `efe5cd390b0`
+
+- `pubmat01`: 527 publication controls passed. `postmat01`: 169 passed
+  across WebClipper, MCP flashcards and chat history. Separate pytest
+  invocations used Python 3.12 with native PostgreSQL required.
+- `clonemat01` failed the restricted test reader's note projection (SQLSTATE
+  42501). Grant the disposable role SELECT on both joined tables, keeping
+  RLS enabled. Assert the owner's positive read and the other tenant's
+  denial. No production role changes.
+- `clonemat02` added the Quick Note link suite and found an unadmitted
+  canonical edit. `ql01` reproduced it on both backends. After moving local
+  body edits under publication, `clonemat03` passed all 177 cases with
+  `RUN_JOBS=1`. `qn01` passed 20 editor and restricted PostgreSQL cases.
+  `qcombo02` passed 16 focused checks including late edits, rollback,
+  retry and the SQLite second-device regression. These runs overlap.
+- `racesD01`: nine passed, including both orderings of deletion and tagging
+  on commit and rollback. Use the existing owner filter: PostgreSQL checks
+  the tenant; SQLite attribution may change between devices in one file.
+- ADR assessment: no new decision. Follow ADR-080, ADR-319 and ADR-320.
+  The local write joins the existing authority model. Active Sync keeps
+  the guarded canonical mutation and receipt replay.
+- `surfmat01`: 257 passed, one failure (second SQLite device). After the
+  owner-filter correction, `surfaceTag02` passed all 33 workspace-tag
+  cases, including that failure, and `taglite01` passed all 46 selected
+  SQLite/global enrichment cases. Do not count the reruns twice.
+- Still pending: full native tagging and publication controls, writer
+  groups, remaining Notes, database and workspace API regressions, and
+  final integrated verification before any push.
+
 ## Dependencies And Parallelism
 
 Execution is sequential across the shared production boundary: Task 1 -> Task 2

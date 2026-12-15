@@ -68,6 +68,44 @@ def deletion_db(request, tmp_path):
             backend.get_pool().close_all()
 
 
+def test_linked_quick_note_edit_rolls_back_body_and_tags_together(deletion_db, monkeypatch):
+    """A failed projection must not leave a canonical edit or association changes."""
+    from tldw_Server_API.app.core.DB_Management.chacha import research_quick_notes
+
+    db = deletion_db
+    store = db.workspace_store
+    store.upsert_workspace("research", "Research")
+    note_id = db.add_note("Original", "Before")
+    linked = store.link_canonical_quick_note("research", note_id, owner_id=db.owner_user_id)
+    patch = {"content": "After", "keywords_json": '["revised"]'}
+    project = research_quick_notes.projection
+
+    def fail_after_edit(row):
+        projected = project(row)
+        if projected and projected["content"] == "After":
+            assert json.loads(projected["keywords_json"]) == ["revised"]
+            raise RuntimeError("projection failed after edit")
+        return projected
+
+    with monkeypatch.context() as fault:
+        fault.setattr(research_quick_notes, "projection", fail_after_edit)
+        with pytest.raises(RuntimeError, match="projection failed after edit"):
+            store.update_workspace_note("research", linked["id"], patch, expected_version=linked["version"])
+
+    assert store.get_workspace_note("research", linked["id"]) == linked
+    assert db.get_note_by_id(note_id)["content"] == "Before"
+    saved = store.update_workspace_note("research", linked["id"], patch, expected_version=linked["version"])
+    assert saved["canonical_version"] == linked["canonical_version"] + 1
+    assert json.loads(saved["keywords_json"]) == ["revised"]
+    assert db.get_note_by_id(note_id)["content"] == "After"
+
+    # In the gap between admission closure and cascade, the link still exists.
+    assert store._begin_native_workspace_delete("research", expected_version=1, hard=False)
+    with pytest.raises(ConflictError, match="Workspace not found or deleted"):
+        store.update_workspace_note("research", linked["id"], {"content": "Late"}, expected_version=saved["version"])
+    assert db.get_note_by_id(note_id)["content"] == "After"
+
+
 def _seed_deletion_graph(db, message_count=2):
     db.workspace_store.upsert_workspace("ws-delete", "Private workspace")
     character = db.get_character_card_by_name("Deletion Char")
@@ -2353,7 +2391,11 @@ def test_content_fence_preserves_sqlite_device_client_semantics(db):
         _seed_workspace_content(db)
     finally:
         db.client_id = original_client
-    assert db.workspace_store.get_workspace("ws-delete") == before
+    after = db.workspace_store.get_workspace("ws-delete")
+    for token in ("source_revision", "quick_note_revision"):
+        assert after[token] and after[token] != before[token]
+        before[token] = after[token]
+    assert after == before
 
 
 @pytest.mark.parametrize("state", ["missing", "deleted"])
