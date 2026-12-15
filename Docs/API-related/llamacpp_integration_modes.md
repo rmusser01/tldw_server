@@ -47,7 +47,9 @@ The `/admin/llamacpp` WebUI is an admin/operator surface for the managed plane. 
 2. **Inventory**: Shows GGUF models discovered from the configured models directory and registered local paths. The UI starts models by stable `model_id` through `POST /api/v1/llamacpp/start-by-model` instead of sending arbitrary absolute paths from the browser.
 3. **Launch**: Preserves structured llama.cpp server options, preset import/export, and advanced flags. Hardware data from `GET /api/v1/llamacpp/hardware` is advisory; missing GPU/RAM probes produce warnings and should not disable launch by themselves.
 
-After a managed server is running, the page shows **Use this in Chat**. This is intentionally explicit: it calls `POST /api/v1/llamacpp/use-in-chat` and updates the provider-plane `llama_api` endpoint only after the admin chooses it. Starting a managed server alone does not mutate chat provider settings.
+After a managed server is running, **Use this in Chat** updates `[Local-API] llama_api_IP`. `POST /api/v1/llamacpp/use-in-chat` uses the supervisor’s default runtime when a supervisor is installed and the legacy handler otherwise. `POST /api/v1/llamacpp/profiles/{profile_id}/use-in-chat` uses only the selected profile. A stopped runtime returns HTTP 409 without changing chat settings. Starting a managed server alone leaves those settings unchanged.
+
+Configuration reads, model registration and inventory scans run in worker threads. Both chat actions and `PUT /api/v1/llamacpp/config` wait for the shared configuration lock in a worker, then write and refresh the cache under that lock. The request waits for completion while the event loop remains available. A lock failure returns HTTP 500. Check `effective` and `warnings` in the chat response for endpoint overrides.
 
 ## Managed Runtime Profiles
 
