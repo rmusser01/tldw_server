@@ -49,20 +49,19 @@ def _trace(db: CharactersRAGDB) -> Iterator[list[str]]:
         conn.set_trace_callback(None)
 
 
-@pytest.mark.asyncio
-async def test_warm_pack_play_and_cleanup_skip_ddl(db: CharactersRAGDB) -> None:
+def test_warm_pack_play_and_cleanup_skip_ddl(db: CharactersRAGDB) -> None:
     """Rebuild endpoint dependencies on each read, write and blocker lookup."""
     owner = User(id=42, username="owner")
     card = db.add_character_card({"name": "Primary"})
-    assert not await vn_assets.list_packs(vn_assets._service(db, owner, None))
+    assert not vn_assets.list_packs(service=vn_assets._service(db, owner, None))
     assert not vn_play.list_sessions(vn_play._service(db, owner))
     VNAssetCleanupBlockerProvider(db)
     with _trace(db) as queries:
-        pack = await vn_assets.create_pack(
+        pack = vn_assets.create_pack(
             VNAssetPackCreate(primary_character_id=card, title="New"),
-            vn_assets._service(db, owner, None),
+            service=vn_assets._service(db, owner, None),
         )
-        assert (await vn_assets.list_packs(vn_assets._service(db, owner, None)))[0].id == pack.id
+        assert vn_assets.list_packs(service=vn_assets._service(db, owner, None))[0].id == pack.id
         assert not vn_play.list_sessions(vn_play._service(db, owner))
         assert not VNAssetCleanupBlockerProvider(db).find_blockers(pack_id=pack.id, owner_user_id=42, candidates=[])
     ddl = [sql.split("(")[0] for sql in queries if sql.startswith(("CREATE", "ALTER", "DROP")) and "VN_" in sql]
@@ -271,12 +270,14 @@ async def test_bulk_approval_batches_preflight_and_keeps_preferred(
     monkeypatch.setattr(vn_assets, "inspect_runtime_assets", inspect)
     requested = [*ids, ids[0]]
     request = VNAssetBulkReviewRequest(item_ids=requested, review_status="approved")
-    with _trace(db) as trace:
+    # SQLite traces are connection-local. Use the caller transaction so both
+    # approval phases run on the traced connection instead of separate workers.
+    with db.transaction(), _trace(db) as trace:
         approved = await vn_assets.bulk_review_items(pack, request, service)
     assert inspected == ids
     assert [item.id for item in approved] == requested
     assert approved[0].preferred
-    assert sum(sql.startswith("SELECT") for sql in trace) <= 10
+    assert 0 < sum(sql.startswith("SELECT") for sql in trace) <= 10
 
 
 def test_late_database_failure_rolls_back_first_batch_in_outer_transaction(db: CharactersRAGDB) -> None:
