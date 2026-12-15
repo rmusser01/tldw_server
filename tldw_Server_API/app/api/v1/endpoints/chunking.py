@@ -79,6 +79,7 @@ from tldw_Server_API.app.api.v1.utils import chunking_provider
 from tldw_Server_API.app.api.v1.utils.chunking_provider import (
     _CHUNKING_SYNC_CAPACITY_MESSAGE,
     _chunk_output_budget,
+    _chunking_credential_http_exception as _chunking_credential_http_exception,
     _execute_saved_template,
     _prepare_saved_template,
     _raise_detached_http_exception,

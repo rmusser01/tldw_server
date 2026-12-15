@@ -509,3 +509,107 @@ def test_proposition_windows_stop_at_final_claim(engine: str, count: int) -> Non
     assert [row.metadata.options["engine"] for row in rows] == [engine] * max(1, count - 3)
     assert [row.metadata.overlap_with_next for row in rows] == ([3] if count == 5 else []) + [0]
     assert rows[-1].text.endswith(sentences[-1])
+
+
+def test_propositions_via_spacy_preserves_exact_source_offsets(monkeypatch):
+    import sys
+    import types
+
+    from tldw_Server_API.app.core.Chunking.strategies.propositions import PropositionChunkingStrategy
+
+    class _FakeToken:
+        def __init__(self, text: str, dep: str, start: int):
+            self.text = text
+            self.dep_ = dep
+            self.start_char = start
+
+    class _FakeSpan:
+        def __init__(self, full: str, tokens: list[_FakeToken], start_char: int, end_char: int):
+            self._full = full
+            self._tokens = tokens
+            self.start_char = start_char
+            self.end_char = end_char
+            self.text = full[start_char:end_char]
+
+        def __iter__(self):
+            return iter(self._tokens)
+
+        def __getitem__(self, item):
+            sliced = self._tokens[item]
+            if not sliced:
+                return _FakeSpan(self._full, [], self.start_char, self.start_char)
+            lo = sliced[0].start_char
+            hi = sliced[-1].start_char + len(sliced[-1].text)
+            return _FakeSpan(self._full, sliced, lo, hi)
+
+    # 1) Parser branch: subordinate marker + repeated spaces + short trailing clause merged
+    text_parser = "Alice   reads  books  because  she  learns  so  well."
+    words = [
+        ("Alice", "nsubj"),
+        ("reads", "ROOT"),
+        ("books", "dobj"),
+        ("because", "mark"),
+        ("she", "nsubj"),
+        ("learns", "advcl"),
+        ("so", "mark"),
+        ("well.", "advmod"),
+    ]
+    pos = 0
+    toks = []
+    for word, dep in words:
+        idx = text_parser.index(word, pos)
+        toks.append(_FakeToken(word, dep, idx))
+        pos = idx + len(word)
+    sent_parser = _FakeSpan(text_parser, toks, 0, len(text_parser))
+
+    class _ParserNLP:
+        def has_pipe(self, name: str) -> bool:
+            return name == "parser"
+
+        def __call__(self, _text: str):
+            return types.SimpleNamespace(sents=[sent_parser])
+
+    fake_spacy = types.ModuleType("spacy")
+    fake_spacy.load = lambda _name: _ParserNLP()
+    monkeypatch.setitem(sys.modules, "spacy", fake_spacy)
+
+    strategy = PropositionChunkingStrategy()
+    spans = strategy._propositions_via_spacy(text_parser, aggressiveness=1, min_prop_len=12)
+    assert len(spans) == 2
+    assert [text_parser[lo:hi] for lo, hi in spans] == [
+        "Alice   reads  books",
+        "because  she  learns  so  well.",
+    ]
+
+    # 2) Sentencizer-only fallback branch: shifts sentence-local offsets by sent.start_char
+    text_sent = "   First fact is clear.   Second fact is also clear."
+    s1_start = text_sent.index("First")
+    s1_end = text_sent.index("clear.") + len("clear.")
+    s2_start = text_sent.index("Second")
+    s2_end = len(text_sent)
+
+    class _BlankNLP:
+        def has_pipe(self, name: str) -> bool:
+            return name == "sentencizer"
+
+        def add_pipe(self, _name: str) -> None:
+            return None
+
+        def __call__(self, _text: str):
+            return types.SimpleNamespace(
+                sents=[
+                    _FakeSpan(text_sent, [_FakeToken("First", "", s1_start)], s1_start, s1_end),
+                    _FakeSpan(text_sent, [_FakeToken("Second", "", s2_start)], s2_start, s2_end),
+                ]
+            )
+
+    def _missing_model(_name: str):
+        raise OSError("model not installed")
+
+    fake_spacy.load = _missing_model
+    fake_spacy.blank = lambda _lang: _BlankNLP()
+    fallback_spans = strategy._propositions_via_spacy(text_sent, aggressiveness=1, min_prop_len=5)
+    assert [text_sent[lo:hi] for lo, hi in fallback_spans] == [
+        "First fact is clear.",
+        "Second fact is also clear.",
+    ]
