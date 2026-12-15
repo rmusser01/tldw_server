@@ -92,8 +92,6 @@ class AuthnzMfaRepo:
         With ``only_if_unset`` the write needs ``totp_secret IS NULL``; when it wrote nothing, ``MFAAlreadySetError``
         is raised (two completions of an enrolment at sign-in cannot both win).
         """
-        unset = " AND totp_secret IS NULL" if only_if_unset else ""
-
         async def _write(target: Any) -> UserWriteResult:
             gateway = VersionedUserWriteGateway(
                 "postgres" if self._is_postgres_backend() else "sqlite"
@@ -111,8 +109,8 @@ class AuthnzMfaRepo:
                         two_factor_enabled = TRUE,
                         backup_codes = $2,
                         updated_at = $3
-                    WHERE id = $4""" + unset,
-                    parameters=(encrypted_secret, backup_codes_json, ts, user_id),
+                    WHERE id = $4 AND NOT ($5::boolean AND totp_secret IS NOT NULL)""",
+                    parameters=(encrypted_secret, backup_codes_json, ts, user_id, only_if_unset),
                 )
             else:
                 return await gateway.execute_update(
@@ -126,12 +124,13 @@ class AuthnzMfaRepo:
                         two_factor_enabled = 1,
                         backup_codes = ?,
                         updated_at = ?
-                    WHERE id = ?""" + unset,
+                    WHERE id = ? AND NOT (? = 1 AND totp_secret IS NOT NULL)""",
                     parameters=(
                         encrypted_secret,
                         backup_codes_json,
                         updated_at.isoformat(),
                         user_id,
+                        int(only_if_unset),
                     ),
                 )
 
