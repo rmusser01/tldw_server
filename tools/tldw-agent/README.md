@@ -27,6 +27,25 @@ Browser Extension  ←→  Native Messaging  ←→  tldw-agent  ←→  Local F
                tldw_server (local/remote)
 ```
 
+## Wire limits
+
+The browser host accepts a four-byte little-endian length followed by up to
+1 MiB of JSON. An invalid length ends the connection before the body is read.
+If an encoded tool result exceeds that budget, the caller receives a
+`response_too_large` error with the request ID. The host can then process the
+next request. A transport write error ends the connection.
+
+ACP uses newline-delimited JSON-RPC with a 1 MiB encoded payload limit. JSON
+whitespace counts, and the LF or CRLF terminator is excluded. Oversized
+responses become JSON-RPC errors with code `-32603`. In either protocol,
+keep IDs small enough to fit an error envelope. If the ID itself prevents
+the fallback from fitting, the host uses an empty browser ID or a null
+JSON-RPC ID.
+
+Guest control messages use the same 1 MiB line limit. An oversized input
+line ends the affected stream immediately. Guest execution replies reserve
+additional space for output under the [helper protocol](../macos-vz-helper/PROTOCOL.md#transport).
+
 ## Installation
 
 ### Prerequisites

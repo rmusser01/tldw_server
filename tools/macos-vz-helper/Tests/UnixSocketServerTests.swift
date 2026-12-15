@@ -635,6 +635,15 @@ func unixSocketServerClassifiesRejectedGuestExecResponses(guestResponse: String,
 
     try waitForSocket(at: socketPath)
 
+    // Do not terminate this frame. The server must reject it immediately,
+    // then accept a normal operation on the next connection.
+    let oversized = try sendSocketRequest(
+        socketPath: socketPath,
+        payload: String(repeating: " ", count: FrameBudget.control + 1)
+    )
+    let failure = try JSONSerialization.jsonObject(with: oversized) as? [String: Any]
+    #expect(failure?["error_code"] as? String == "request_too_large")
+
     let responseData = try sendSocketRequest(
         socketPath: socketPath,
         payload: """
@@ -1082,13 +1091,17 @@ private func sendSocketRequest(
         guard let baseAddress = rawBuffer.baseAddress else {
             return
         }
-        if Darwin.write(clientFD, baseAddress, rawBuffer.count) < 0 {
-            throw TestFailure.socketWriteFailed
+        var sent = 0
+        while sent < rawBuffer.count {
+            let count = Darwin.write(clientFD, baseAddress.advanced(by: sent), rawBuffer.count - sent)
+            guard count > 0 else { throw TestFailure.socketWriteFailed }
+            sent += count
         }
     }
 
     try beforeRead()
-    setSocketReceiveTimeoutForTest(clientFD)
+    var timeout = timeval(tv_sec: 5, tv_usec: 0)
+    _ = setsockopt(clientFD, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
     var buffer = [UInt8](repeating: 0, count: 4096)
     let readCount = recv(clientFD, &buffer, buffer.count, 0)
     guard readCount > 0 else {

@@ -79,7 +79,10 @@ final class VSockSessionManager: GuestTransporting {
 }
 
 private final class ClosedVSockChannel: VSockChanneling {
-    func startReading(_ handler: @escaping (Result<Data, Error>) -> Void) {
+    func startReading(
+        limit: @escaping () -> Int,
+        _ handler: @escaping (Result<Data, Error>) -> Void
+    ) {
         handler(.failure(VSockSessionError.closed))
     }
 

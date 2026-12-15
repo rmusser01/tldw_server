@@ -113,8 +113,19 @@ final class UnixSocketServer {
     }
 
     func handleRequestData(_ data: Data) throws -> Data {
-        let decoder = JSONDecoder()
-        let request = try decoder.decode(HelperRequest.self, from: data)
+        guard data.count <= FrameBudget.control else { throw FrameError.requestTooLarge }
+        let request = try JSONDecoder().decode(HelperRequest.self, from: data)
+        let reply = try dispatch(request)
+        var limit = FrameBudget.control
+        if request.operation == "exec_guest" {
+            let cap = try? optionalIntField(request.request, key: "max_output_bytes")
+            limit = FrameBudget.execReply(cap)
+        }
+        guard reply.count <= limit else { return encodeErrorResponse(for: FrameError.responseTooLarge) }
+        return reply
+    }
+
+    private func dispatch(_ request: HelperRequest) throws -> Data {
         let encoder = JSONEncoder()
 
         switch request.operation {
@@ -516,20 +527,22 @@ final class UnixSocketServer {
                 throw UnixSocketServerError.writeFailed(errno)
             }
         }
-        guard let requestData = try readRequest(clientFD: clientFD, io: io) else { return }
-        let responseData: Data
+        var responseData: Data
         do {
+            guard let requestData = try readRequest(clientFD: clientFD, io: io) else { return }
             responseData = try handleRequestData(requestData)
+        } catch UnixSocketServerError.readFailed(let code) {
+            throw UnixSocketServerError.readFailed(code)
         } catch {
             responseData = encodeErrorResponse(for: error)
         }
-        try writeResponse(clientFD: clientFD, responseData: responseData + Data([0x0A]), io: io)
+        responseData.append(0x0A)
+        try writeResponse(clientFD: clientFD, responseData: responseData, io: io)
     }
 
     private func readRequest(clientFD: Int32, io: SocketIO) throws -> Data? {
-        var data = Data()
+        var frame = FrameReader()
         var buffer = [UInt8](repeating: 0, count: 4096)
-
         while true {
             let readCount = buffer.withUnsafeMutableBytes { io.read(clientFD, $0) }
             if readCount < 0 {
@@ -537,16 +550,14 @@ final class UnixSocketServer {
                 throw UnixSocketServerError.readFailed(errno)
             }
             if readCount == 0 {
-                if data.isEmpty { return nil }
-                break
+                let tail = try frame.finish(limit: FrameBudget.control)
+                return tail.isEmpty ? nil : tail
             }
-            data.append(buffer, count: readCount)
-            if buffer.prefix(readCount).contains(0x0A) {
-                break
+            var bytes = buffer.prefix(readCount)
+            if let request = try frame.take(&bytes, limit: FrameBudget.control) {
+                return request
             }
         }
-
-        return data.trimmingTrailingNewlines()
     }
 
     private func writeResponse(clientFD: Int32, responseData: Data, io: SocketIO) throws {
@@ -572,7 +583,10 @@ final class UnixSocketServer {
             errorCode: errorCode(for: error),
             message: errorMessage(for: error)
         )
-        return (try? encoder.encode(response)) ?? Data("{\"protocol_version\":\"1\",\"helper_version\":\"0.1.0\",\"error_code\":\"helper_internal_error\",\"message\":\"encoding failure\"}".utf8)
+        if let data = try? encoder.encode(response), data.count <= FrameBudget.control {
+            return data
+        }
+        return Data("{\"protocol_version\":\"1\",\"helper_version\":\"0.1.0\",\"error_code\":\"helper_internal_error\",\"message\":\"encoding failure\"}".utf8)
     }
 
     private func optionalStringField(
@@ -676,6 +690,10 @@ final class UnixSocketServer {
 
     private func errorCode(for error: Error) -> String {
         switch error {
+        case FrameError.requestTooLarge:
+            return "request_too_large"
+        case FrameError.responseTooLarge:
+            return "response_too_large"
         case UnixSocketServerError.invalidRequest, is DecodingError:
             return "invalid_request"
         case UnixSocketServerError.missingSocketPath:
@@ -735,6 +753,10 @@ final class UnixSocketServer {
              UnixSocketServerError.socketCreateFailed(let code),
              UnixSocketServerError.writeFailed(let code):
             return "system_error_\(code)"
+        case FrameError.requestTooLarge:
+            return "request_too_large"
+        case FrameError.responseTooLarge:
+            return "response_too_large"
         case UnixSocketServerError.invalidRequest, is DecodingError:
             return "invalid_request"
         case HelperServiceError.unsupportedRuntime(let runtime):
@@ -753,15 +775,5 @@ final class UnixSocketServer {
         default:
             return String(describing: error)
         }
-    }
-}
-
-private extension Data {
-    func trimmingTrailingNewlines() -> Data {
-        var trimmed = self
-        while let last = trimmed.last, last == 0x0A || last == 0x0D {
-            trimmed.removeLast()
-        }
-        return trimmed
     }
 }

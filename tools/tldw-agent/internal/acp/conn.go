@@ -279,6 +279,14 @@ func (c *Conn) SendMessage(msg *RPCMessage) error {
 
 func (c *Conn) send(msg interface{}) error {
 	data, err := json.Marshal(msg)
+	if resp, ok := msg.(*RPCResponse); ok && (err != nil || len(data) > MaxMessageSize) {
+		fallback := NewErrorResponse(resp.ID, ErrInternal, "response exceeds ACP frame or cannot be encoded")
+		data, err = json.Marshal(fallback)
+		if err != nil || len(data) > MaxMessageSize {
+			fallback.ID = json.RawMessage("null")
+			data, err = json.Marshal(fallback)
+		}
+	}
 	if err != nil {
 		return fmt.Errorf("marshal message: %w", err)
 	}

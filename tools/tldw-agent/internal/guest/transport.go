@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+
+	"github.com/tldw/tldw-agent/internal/framing"
 )
 
 type requestEnvelope struct {
@@ -17,7 +19,7 @@ type requestEnvelope struct {
 func (s *Server) ServeStream(reader io.Reader, writer io.Writer) error {
 	bufferedReader := bufio.NewReader(reader)
 	for {
-		line, err := bufferedReader.ReadBytes('\n')
+		line, err := framing.ReadLine(bufferedReader)
 		if err != nil && !errors.Is(err, io.EOF) {
 			return err
 		}
@@ -34,7 +36,7 @@ func (s *Server) ServeStream(reader io.Reader, writer io.Writer) error {
 		if handleErr != nil {
 			return handleErr
 		}
-		if _, writeErr := writer.Write(append(response, '\n')); writeErr != nil {
+		if writeErr := framing.WriteLine(writer, response, maxGuestFrameBytes); writeErr != nil {
 			return writeErr
 		}
 
@@ -45,6 +47,23 @@ func (s *Server) ServeStream(reader io.Reader, writer io.Writer) error {
 }
 
 func (s *Server) handleMessage(payload []byte) ([]byte, error) {
+	response, err := s.dispatchMessage(payload)
+	if !errors.Is(err, framing.ErrTooLarge) {
+		return response, err
+	}
+	var envelope requestEnvelope
+	if err := json.Unmarshal(payload, &envelope); err != nil {
+		return nil, err
+	}
+	failure := &ErrorResponse{ProtocolVersion: ProtocolVersion, RequestID: envelope.RequestID, ErrorCode: "response_too_large", Message: "guest response exceeds maximum frame size"}
+	if response, err := encodeMessage(failure); err == nil {
+		return response, nil
+	}
+	failure.RequestID = ""
+	return encodeMessage(failure)
+}
+
+func (s *Server) dispatchMessage(payload []byte) ([]byte, error) {
 	var envelope requestEnvelope
 	if err := json.Unmarshal(payload, &envelope); err != nil {
 		return encodeMessage(&ErrorResponse{
@@ -132,6 +151,17 @@ func (s *Server) handleMessage(payload []byte) ([]byte, error) {
 	}
 }
 
+// JSON may use six bytes for one raw control byte. Keep room for metadata.
+const maxGuestFrameBytes = framing.ControlBytes + 6*maxGuestOutputBytes
+
 func encodeMessage(value any) ([]byte, error) {
-	return json.Marshal(value)
+	payload, err := json.Marshal(value)
+	limit := framing.ControlBytes
+	if _, ok := value.(*ExecResponse); ok {
+		limit = maxGuestFrameBytes
+	}
+	if err != nil || len(payload) > limit {
+		return nil, framing.ErrTooLarge
+	}
+	return payload, nil
 }

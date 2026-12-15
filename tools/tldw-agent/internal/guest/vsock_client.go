@@ -12,6 +12,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/tldw/tldw-agent/internal/framing"
 )
 
 const defaultGuestVersion = "dev"
@@ -313,7 +315,7 @@ func newRequestID() string {
 }
 
 func decodeLine(reader *bufio.Reader, target any) error {
-	line, err := reader.ReadBytes('\n')
+	line, err := framing.ReadLine(reader)
 	if err != nil {
 		return err
 	}
@@ -325,7 +327,5 @@ func writeJSONLine(writer io.Writer, value any) error {
 	if err != nil {
 		return err
 	}
-	payload = append(payload, '\n')
-	_, err = writer.Write(payload)
-	return err
+	return framing.WriteLine(writer, payload, framing.ControlBytes)
 }
