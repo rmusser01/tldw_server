@@ -32,6 +32,15 @@ from tldw_Server_API.app.core.LLM_Calls.provider_results import raise_if_content
 from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import analyze
 from tldw_Server_API.app.core.Utils.Utils import logging
 from tldw_Server_API.app.core.Web_Scraping.orchestration import scrape_article
+from tldw_Server_API.app.core.Web_Scraping.search.llm_helpers import (
+    build_messages as _build_messages,
+)
+from tldw_Server_API.app.core.Web_Scraping.search.llm_helpers import (
+    make_summarizer,
+)
+from tldw_Server_API.app.core.Web_Scraping.search_providers.searx import (
+    parse_html_search_results_generic as parse_html_search_results_generic,
+)
 from tldw_Server_API.app.core.Web_Scraping.ua_profiles import (
     build_browser_headers,
     pick_ua_profile,
@@ -141,48 +150,7 @@ def _websearch_browser_headers(
     return headers
 
 
-def summarize(
-        input_data: str,
-        custom_prompt_arg: Optional[str] = None,
-        api_name: Optional[str] = None,
-        api_key: Optional[str] = None,
-        temp: float = 0.7,
-        system_message: Optional[str] = None,
-        streaming: bool = False,
-        **extra_kwargs: Any,
-) -> str:
-    """
-    Backwards-compatible summarization helper to keep legacy monkeypatch-based tests working.
-
-    The newer implementation relies on :func:`analyze`, but exposing this wrapper allows unit
-    tests (and any downstream code) to replace the summarizer without reaching into internal
-    modules. All parameters map directly onto :func:`analyze`.
-    """
-    extra_kwargs.pop("llm_surface", None)  # R10: no caller-supplied mapping names its surface
-    return analyze(
-        input_data=input_data,
-        custom_prompt_arg=custom_prompt_arg,
-        api_name=api_name,
-        api_key=api_key,
-        temp=temp,
-        system_message=system_message,
-        streaming=streaming,
-        **extra_kwargs,
-        llm_surface="web.search",
-    )
-
-
-def _build_messages(
-        *,
-        system_prompt: Optional[str],
-        user_prompt: Optional[str],
-) -> list[dict[str, str]]:
-    messages: list[dict[str, str]] = []
-    if system_prompt:
-        messages.append({"role": "system", "content": system_prompt})
-    if user_prompt:
-        messages.append({"role": "user", "content": user_prompt})
-    return messages
+summarize = make_summarizer(lambda: analyze)
 
 
 def _call_adapter_text(
@@ -1277,24 +1245,6 @@ def process_web_search_results(search_results: dict, search_engine: str) -> dict
             _set_processing_error(web_search_results_dict, "Error processing search results")
 
     return web_search_results_dict
-
-
-def parse_html_search_results_generic(soup):
-    results = []
-    for result in soup.find_all('div', class_='result'):
-        title = result.find('h3').text if result.find('h3') else ''
-        url = result.find('a', class_='url')['href'] if result.find('a', class_='url') else ''
-        content = result.find('p', class_='content').text if result.find('p', class_='content') else ''
-        published_date = result.find('span', class_='published_date').text if result.find('span',
-                                                                                          class_='published_date') else ''
-
-        results.append({
-            'title': title,
-            'url': url,
-            'content': content,
-            'publishedDate': published_date
-        })
-    return results
 
 
 ######################### Baidu Search #########################
