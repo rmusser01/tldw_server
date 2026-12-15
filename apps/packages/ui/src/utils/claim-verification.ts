@@ -22,20 +22,22 @@ export const claimTextHash = (text: string) => bytesToHex(sha256(utf8ToBytes(tex
 
 /** A saved assessment is bound to its exact draft, never authority to access its sources. */
 export function readClaimVerification(value: unknown, text?: string): ClaimVerification | null {
-  if (!record(value) || value.version !== 1 || typeof value.text_sha256 !== "string" || !/^[a-f0-9]{64}$/.test(value.text_sha256) ||
+  if (!record(value)) return null
+  const { coverage, evidence } = value
+  if (value.version !== 1 || typeof value.text_sha256 !== "string" || !/^[a-f0-9]{64}$/.test(value.text_sha256) ||
     (text !== undefined && value.text_sha256 !== claimTextHash(text)) ||
     !["supported", "needs_revision", "unverified"].includes(String(value.verdict)) ||
     (value.provider !== null && typeof value.provider !== "string") || (value.model !== null && typeof value.model !== "string") ||
-    !record(value.coverage) || !["total", "evaluated", "supported", "uncovered"].every(key => count(value.coverage[key])) ||
-    typeof value.coverage.complete !== "boolean" || !record(value.evidence) || !record(value.limits) || !record(value.context) ||
-    Object.values(value.evidence).some(item => !record(item)) ||
+    !record(coverage) || !["total", "evaluated", "supported", "uncovered"].every(key => count(coverage[key])) ||
+    typeof coverage.complete !== "boolean" || !record(evidence) || !record(value.limits) || !record(value.context) ||
+    Object.values(evidence).some(item => !record(item)) ||
     !Array.isArray(value.findings) || value.findings.some(item => !record(item) ||
       typeof item.id !== "string" || typeof item.text !== "string" || !count(item.start) || !count(item.end) || item.end < item.start ||
       !Array.isArray(item.evidence_ids) || item.evidence_ids.some(id => typeof id !== "string") ||
       !statuses.has(String(item.status)) || typeof item.reason !== "string")) return null
   if (value.findings.some(item => ["supported", "unsupported", "contradicted"].includes(item.status) &&
     (!item.evidence_ids.length || item.evidence_ids.some((id: string) => {
-      const receipt = value.evidence[id]
+      const receipt = evidence[id]
       return !record(receipt) || typeof receipt.text_sha256 !== "string" || !/^[a-f0-9]{64}$/.test(receipt.text_sha256)
     })))) return null
   if (text !== undefined) {
@@ -74,8 +76,8 @@ export function readClaimVerification(value: unknown, text?: string): ClaimVerif
   const complete = total > 0 && evaluated === total
   const verdict = value.findings.some(item => ["unsupported", "contradicted", "uncited"].includes(item.status))
     ? "needs_revision" : complete && supported === total ? "supported" : "unverified"
-  if (value.coverage.total !== total || value.coverage.evaluated !== evaluated || value.coverage.supported !== supported ||
-    value.coverage.uncovered !== total - evaluated || value.coverage.complete !== complete || value.verdict !== verdict) return null
+  if (coverage.total !== total || coverage.evaluated !== evaluated || coverage.supported !== supported ||
+    coverage.uncovered !== total - evaluated || coverage.complete !== complete || value.verdict !== verdict) return null
   try { JSON.stringify(value) } catch { return null }
   return value as ClaimVerification
 }

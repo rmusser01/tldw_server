@@ -57,6 +57,10 @@ from tldw_Server_API.app.core.Research_Workspace.section_verification import (
 BATCH_CHARS = 24_000
 _OVERVIEW_WRITER_CHARS = 24_000
 _CHAPTER_NOTE_ALLOWANCE = 8_000
+_CHAPTER_REFERENCE_INSTRUCTION = (
+    "Omit inventories of sources and bibliography entries, preserving substantive endnote commentary. "
+    "Do not group citations to unrelated points in a single sentence. "
+)
 _FAILURE_DIAGNOSTIC_LIMIT = 5
 _FAILURE_PREVIEW_CHARS = 2048
 _FAILURE_UNKNOWN_IDS = 8
@@ -724,8 +728,7 @@ async def _grounded_synthesis(
     if groups is None:
         retry_prompt = (
             prompt + "\nRewrite as separate cited points. Do not pool unrelated references in one citation "
-            "group. Keep all passages needed for each condition together. Omit inventories of sources "
-            "and bibliography entries, preserving substantive endnote commentary."
+            "group. Keep all passages needed for each condition together."
         )
         revised = await complete(retry_prompt, supplied_parts=parts, call_context=call_context)
         groups = plan_edits(revised) if passages(revised) else None
@@ -1179,7 +1182,7 @@ async def process_section_summary(
                     f"Summarize all portions of {section['title']}. Preserve named authors, disagreements, qualifications and evidence IDs. "
                     "Write a concise chapter brief organized by major policy topic, normally 8–16 key points for a long chapter. "
                     "Keep the main point of each substantive portion. Omit boilerplate about the summarization process. "
-                    + _FAITHFULNESS_INSTRUCTION,
+                    + _CHAPTER_REFERENCE_INSTRUCTION + _FAITHFULNESS_INSTRUCTION,
                     section_number=section_index + 1,
                     chapter_section=section,
                     attribution_contexts=section["attribution_contexts"],

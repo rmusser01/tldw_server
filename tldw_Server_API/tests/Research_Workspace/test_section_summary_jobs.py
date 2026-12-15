@@ -2319,6 +2319,8 @@ async def test_chapter_writer_sees_exact_qualifier_without_authorizing_source_te
     await mod.process_section_summary(**args(request().settings.model_copy(update={"sections": []})))
     chapter = chat.await_args_list[1].kwargs["messages_payload"][0]["content"]
     assert source in chapter
+    assert "Omit inventories of sources" in chapter
+    assert "preserving substantive endnote commentary" in chapter
     assert chapter.split("ALLOWED EVIDENCE IDS: ")[-1].startswith('["E1.1.1"]')
     assert chat.await_count == 3
 

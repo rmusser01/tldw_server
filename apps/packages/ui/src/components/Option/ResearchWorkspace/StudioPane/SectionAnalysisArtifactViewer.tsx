@@ -158,7 +158,7 @@ export const SectionAnalysisArtifactViewer: React.FC<{
           {evidenceOpen ? t("studio.sectionReader.hideEvidence", "Hide evidence") : t("studio.sectionReader.showEvidence", "Show evidence")} ({evidence.length})
         </button>
         {evidenceOpen && <div className="mt-3 space-y-5">
-          {Array.isArray(section.batches) && section.batches.filter(record).map((batch, index) => batch.claim_verification && <details key={index}>
+          {Array.isArray(section.batches) && section.batches.filter(record).map((batch, index) => Boolean(batch.claim_verification) && <details key={index}>
             <summary className="min-h-10 cursor-pointer py-2 font-medium">{t("claims.extraction", "Saved evidence checks")} {index + 1}</summary>
             <ClaimVerificationPanel text={text(batch.verification_text)} report={batch.claim_verification} imported={getArtifactRunIdentity(artifact).imported} />
           </details>)}

@@ -3,7 +3,7 @@ import type { ChatHistory, Message } from "@/store/option"
 
 /** Refresh history on greeting changes and keep explicit refreshes available to chat actions. */
 export function useGreetingHistorySync(
-  messagesRef: React.RefObject<Message[]>,
+  messagesRef: { readonly current: Message[] },
   greetingEnabled: boolean,
   project: (messages: Message[]) => ChatHistory,
   setHistory: (history: ChatHistory) => void
