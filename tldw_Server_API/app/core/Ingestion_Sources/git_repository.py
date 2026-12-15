@@ -5,6 +5,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import subprocess  # nosec B404
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -31,11 +32,16 @@ _GITHUB_API_READ_CHUNK_BYTES = 64 * 1024
 _GITHUB_API_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _GITHUB_API_MAX_REDIRECTS = 10  # urllib's limit, which this sync used before
 _MAX_GITHUB_BLOB_BYTES = 5 * 1024 * 1024
+# Bump when the mapping from Git bytes to extracted text changes.
+_GITHUB_EXTRACTION_POLICY = "utf8-latin1-v1"
 _GITHUB_BLOB_RESPONSE_OVERHEAD_BYTES = 64 * 1024
 _LOCAL_FILE_MAX_BYTES_ENV = "INGESTION_SOURCES_LOCAL_FILE_MAX_BYTES"
 _GIT_LS_FILES_TIMEOUT_SECONDS_ENV = "INGESTION_SOURCES_GIT_LS_FILES_TIMEOUT_SECONDS"
 _DEFAULT_LOCAL_FILE_MAX_BYTES = 50 * 1024 * 1024
 _DEFAULT_GIT_LS_FILES_TIMEOUT_SECONDS = 30
+
+# The verified Git identity and the SHA-256 of its decoded text, keyed by source path.
+AppliedGitBlobs = dict[str, tuple[dict[str, Any], str]]
 
 
 class GitHubAPIError(ValueError):
@@ -456,6 +462,7 @@ def _github_fetch_blob_text(
     access_token: str | None,
     blob_size: int | None,
     relative_path: str,
+    expected_sha: str | None = None,
 ) -> str:
     if blob_size is not None and blob_size > _MAX_GITHUB_BLOB_BYTES:
         raise ValueError(
@@ -468,22 +475,24 @@ def _github_fetch_blob_text(
     )
     content = str(payload.get("content") or "")
     encoding = str(payload.get("encoding") or "").strip().lower()
+    decoded = content.encode("utf-8")
     if encoding == "base64":
-        decoded = base64.b64decode(content.encode("utf-8"), validate=False)
-        if len(decoded) > _MAX_GITHUB_BLOB_BYTES:
-            raise ValueError(
-                f"Git repository blob '{relative_path}' is too large ({len(decoded)} bytes > {_MAX_GITHUB_BLOB_BYTES} bytes)"
-            )
-        try:
-            return decoded.decode("utf-8")
-        except UnicodeDecodeError:
-            return decoded.decode("latin-1")
-    content_bytes = len(content.encode("utf-8"))
-    if content_bytes > _MAX_GITHUB_BLOB_BYTES:
+        decoded = base64.b64decode(decoded, validate=False)
+    if len(decoded) > _MAX_GITHUB_BLOB_BYTES:
         raise ValueError(
-            f"Git repository blob '{relative_path}' is too large ({content_bytes} bytes > {_MAX_GITHUB_BLOB_BYTES} bytes)"
+            f"Git repository blob '{relative_path}' is too large ({len(decoded)} bytes > {_MAX_GITHUB_BLOB_BYTES} bytes)"
         )
-    return content
+    if expected_sha:
+        # Git hashes the object header and original bytes, before text decoding.
+        digest = hashlib.sha1(usedforsecurity=False) if len(expected_sha) == 40 else hashlib.sha256()
+        digest.update(f"blob {len(decoded)}\0".encode())
+        digest.update(decoded)
+        if len(decoded) != blob_size or digest.hexdigest() != expected_sha:
+            raise ValueError(f"Git repository blob '{relative_path}' does not match its tree entry")
+    try:
+        return decoded.decode("utf-8")
+    except UnicodeDecodeError:
+        return decoded.decode("latin-1")
 
 
 def _relative_path_with_root_subpath(
@@ -508,7 +517,9 @@ def build_git_repository_snapshot_with_failures(
     *,
     sink_type: str,
     access_token: str | None = None,
+    applied_blobs: AppliedGitBlobs | None = None,
 ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    """Build a full path inventory. Verified Git hits need only their applied text hash for diffing."""
     normalized_config = validate_git_repository_source(config)
     supported_suffixes = _supported_suffixes_for_sink(sink_type)
     if not supported_suffixes:
@@ -616,6 +627,8 @@ def build_git_repository_snapshot_with_failures(
         raise ValueError(
             f"GitHub repository tree response for {owner}/{repo_name}@{resolved_ref} was truncated"
         )
+    # None records a failed attempt only for this scan. Empty text is a valid blob.
+    downloaded: dict[tuple[str, int], str | None] = {}
     for entry in list(tree_payload.get("tree") or []):
         if str(entry.get("type") or "").strip().lower() != "blob":
             continue
@@ -635,18 +648,43 @@ def build_git_repository_snapshot_with_failures(
             exclude_globs=exclude_globs,
         ):
             continue
+        sha = str(entry.get("sha") or "").lower()
+        size = entry.get("size")
+        identity = None
+        if (
+            type(size) is int
+            and 0 <= size <= _MAX_GITHUB_BLOB_BYTES
+            and len(sha) in (40, 64)
+            and re.fullmatch(r"[0-9a-f]+", sha)
+        ):
+            identity = {"sha": sha, "size": size, "policy": _GITHUB_EXTRACTION_POLICY}
+            prior = applied_blobs.get(relative_path) if applied_blobs else None
+            if prior and prior[0] == identity:
+                snapshot_items[relative_path] = {"relative_path": relative_path, "content_hash": prior[1]}
+                continue
         try:
-            text = _github_fetch_blob_text(
-                str(entry.get("url") or ""),
-                access_token=access_token,
-                blob_size=int(entry.get("size") or 0) or None,
-                relative_path=relative_path,
-            )
+            if identity and (sha, size) in downloaded:
+                cached_text = downloaded[sha, size]
+                if cached_text is None:
+                    raise ValueError(f"Git repository blob '{relative_path}' failed on another path")
+                text = cached_text
+            else:
+                if identity:
+                    downloaded[sha, size] = None
+                text = _github_fetch_blob_text(
+                    str(entry.get("url") or ""),
+                    access_token=access_token,
+                    blob_size=int(size) if size is not None else None,
+                    relative_path=relative_path,
+                    expected_sha=sha if identity else None,
+                )
+                if identity:
+                    downloaded[sha, size] = text
         except (AttributeError, LookupError, OSError, RuntimeError, TimeoutError, TypeError, ValueError) as exc:
             failed_items[relative_path] = {
                 "relative_path": relative_path,
                 "source_format": suffix.lstrip(".") or "unknown",
-                "size": int(entry.get("size") or 0),
+                "size": size if type(size) is int else 0,
                 "modified_at": _utc_now_text(),
                 "error": str(exc),
             }
@@ -664,4 +702,6 @@ def build_git_repository_snapshot_with_failures(
             },
             size=int(entry.get("size") or len(text.encode("utf-8"))),
         )
+        if identity:
+            snapshot_items[relative_path]["git_blob"] = identity
     return snapshot_items, failed_items
