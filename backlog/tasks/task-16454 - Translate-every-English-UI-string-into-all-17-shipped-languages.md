@@ -1,5 +1,5 @@
 ---
-id: TASK-16017
+id: TASK-16454
 title: Translate every English UI string into all 17 shipped languages
 status: To Do
 labels:
@@ -43,6 +43,7 @@ That is about 6,000 strings per language. Sources live in apps/packages/ui/src/a
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+PR #4328 previously used TASK-16017, which now identifies the Horizon 3 verification task on dev. The duplicate ID check failed on the two files together. Tracking only. Translation scope and all open acceptance criteria are unchanged.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
