@@ -535,6 +535,35 @@ async def test_streaming_tool_autoexec_allows_multi_choice_tool_choice_without_t
 
 @pytest.mark.asyncio
 @pytest.mark.unit
+async def test_streaming_capped_batch_reports_and_saves_skipped_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", AsyncMock())
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(chat_service, "should_auto_execute_tools", lambda: True)
+    monkeypatch.setattr(chat_service, "get_chat_tool_allow_catalog", lambda: ["run", "notes.*"])
+    execute = AsyncMock(return_value={"result": "done"})
+    monkeypatch.setattr(_tool_auto_exec, "ToolExecutor", lambda: SimpleNamespace(execute=execute))
+    saved = []
+
+    async def save_message_fn(_db, _conv_id, payload, use_transaction=True):
+        saved.append(payload)
+        return f"m-{len(saved)}"
+
+    response = await _run_execute_streaming_call(
+        llm_call_func=_run_then_notes_stream,
+        save_message_fn=save_message_fn,
+        cleaned_args_overrides={"_chat_max_tool_calls": 1},
+    )
+    frames = _json_payload_chunks(await _collect_sse_chunks(response))
+    results = next(data["tool_results"] for _, data in frames if "tool_results" in data)
+    assert execute.await_count == 1
+    assert [call["id"] for call in saved[0]["tool_calls"]] == ["c1", "c2"]
+    assert [m["tool_call_id"] for m in saved[1:]] == ["c1", "c2"]
+    assert json.loads(saved[2]["content"])["skipped"]
+    assert [(r["tool_call_id"], r["skipped"]) for r in results] == [("c1", False), ("c2", True)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
 async def test_streaming_autoexec_enabled_persists_tool_messages_and_emits_tool_results_event(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

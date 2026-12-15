@@ -243,7 +243,10 @@ async def test_execute_assistant_tool_calls_cap_and_allow_catalog() -> None:
     assert batch.requested_calls == 3
     assert batch.processed_calls == 2
     assert batch.truncated is True
-    assert len(batch.results) == 2
+    assert [record.tool_call_id for record in batch.results] == ["c1", "c2", "c3"]
+    assert batch.results[2].skipped and not batch.results[2].ok
+    assert "max_tool_calls" in (batch.results[2].error or "")
+    assert len(stub.calls) == 1
     assert batch.execution_attempts == 1
     assert batch.executed_calls == 1
     assert batch.results[1].ok is False
@@ -252,22 +255,31 @@ async def test_execute_assistant_tool_calls_cap_and_allow_catalog() -> None:
 
 
 @pytest.mark.unit
-def test_build_tool_idempotency_key_is_stable() -> None:
-    arguments = {"a": 1, "b": {"c": 2}}
-    k1 = build_tool_idempotency_key(
-        seed="conv 123",
-        tool_call_id="call_1",
-        tool_name="notes.search",
-        arguments=arguments,
-    )
-    k2 = build_tool_idempotency_key(
-        seed="conv 123",
-        tool_call_id="call_1",
-        tool_name="notes.search",
-        arguments=arguments,
-    )
-    assert k1 == k2
-    assert k1.startswith("chat:")
+def test_build_tool_idempotency_key_sorts_nested_objects_but_preserves_array_order() -> None:
+    scope = {"seed": "conv 123", "tool_call_id": "call_1", "tool_name": "notes.search"}
+    key = build_tool_idempotency_key(**scope, arguments={"a": 1, "b": [{"c": 2, "d": 3}, 4]})
+    reordered = build_tool_idempotency_key(**scope, arguments={"b": [{"d": 3, "c": 2}, 4], "a": 1})
+    reversed_array = build_tool_idempotency_key(**scope, arguments={"a": 1, "b": [4, {"c": 2, "d": 3}]})
+
+    assert key.startswith("chat:")
+    assert key == reordered
+    assert key != reversed_array
+
+
+@pytest.mark.unit
+def test_build_tool_idempotency_key_preserves_full_identity_with_long_prefixes() -> None:
+    prefix = "a" * 250
+    scope = {"seed": prefix, "tool_call_id": prefix, "tool_name": prefix}
+    keys = {
+        build_tool_idempotency_key(**scope, arguments={"q": "hello"}),
+        build_tool_idempotency_key(**scope, arguments={"q": "other"}),
+    }
+    for field in scope:
+        changed = {**scope, field: prefix + "b"}
+        keys.add(build_tool_idempotency_key(**changed, arguments={"q": "hello"}))
+
+    assert all(len(key) <= 200 for key in keys)
+    assert len(keys) == 5
 
 
 # ---------------------------------------------------------------------------

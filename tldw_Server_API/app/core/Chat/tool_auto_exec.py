@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -32,8 +31,6 @@ _TOOL_AUTOEXEC_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
     ValueError,
     json.JSONDecodeError,
 )
-
-_SAFE_IDEMPOTENCY_SEED_RE = re.compile(r"[^A-Za-z0-9._:-]+")
 
 
 @dataclass
@@ -84,7 +81,7 @@ class ToolExecutionRecord:
 
 @dataclass
 class ToolExecutionBatchResult:
-    """Aggregate result for a batch of assistant tool calls."""
+    """Report every requested call, counting only calls within the cap as processed."""
 
     requested_calls: int
     processed_calls: int
@@ -150,16 +147,15 @@ def _matches_allow_catalog(tool_name: str, allow_catalog: list[str] | None) -> b
     return False
 
 
-def _normalize_tool_call(entry: Any, index: int) -> tuple[str, str | None, dict[str, Any] | None, str | None]:
-    """Normalize one assistant tool_call entry.
-
-    Returns: (tool_call_id, tool_name, arguments, error)
-    """
+def _normalize_tool_call(
+    entry: Any, index: int, *, max_tool_calls: int
+) -> tuple[str, str | None, dict[str, Any] | None, str | None]:
+    """Return ID, name, arguments and skip reason without parsing over-limit arguments."""
     tool_call_id = f"tool_call_{index + 1}"
     if isinstance(entry, dict):
         raw_id = entry.get("id")
         if isinstance(raw_id, str) and raw_id.strip():
-            tool_call_id = raw_id.strip()
+            tool_call_id = raw_id
     else:
         return tool_call_id, None, None, "Malformed tool_call entry: expected object"
 
@@ -171,6 +167,9 @@ def _normalize_tool_call(entry: Any, index: int) -> tuple[str, str | None, dict[
     tool_name = raw_name.strip() if isinstance(raw_name, str) else ""
     if not tool_name:
         return tool_call_id, None, None, "Tool call missing function.name"
+
+    if index >= max_tool_calls:
+        return tool_call_id, tool_name, None, f"Skipped due to max_tool_calls limit ({max_tool_calls})"
 
     raw_args = function_block.get("arguments", {})
     if raw_args is None:
@@ -200,10 +199,8 @@ def build_tool_idempotency_key(
     arguments: dict[str, Any],
 ) -> str:
     """Build a stable idempotency key for chat-side tool execution."""
-    safe_seed = _SAFE_IDEMPOTENCY_SEED_RE.sub("_", (seed or "").strip()) or "chat"
-    args_fingerprint = hashlib.sha256(_safe_json_dumps(arguments).encode("utf-8")).hexdigest()[:16]
-    key = f"chat:{safe_seed}:{tool_call_id}:{tool_name}:{args_fingerprint}"
-    return key[:200]
+    identity = json.dumps([seed, tool_call_id, tool_name, arguments], sort_keys=True, separators=(",", ":"))
+    return "chat:" + hashlib.sha256(identity.encode("utf-8")).hexdigest()
 
 
 async def execute_assistant_tool_calls(
@@ -222,7 +219,6 @@ async def execute_assistant_tool_calls(
     raw_calls = tool_calls if isinstance(tool_calls, list) else []
     requested = len(raw_calls)
     cap = max(1, int(max_tool_calls))
-    selected = raw_calls[:cap]
     timeout_s = max(0.001, float(timeout_ms) / 1000.0)
     results: list[ToolExecutionRecord] = []
     attempts = 0
@@ -230,21 +226,22 @@ async def execute_assistant_tool_calls(
     executor = tool_executor or ToolExecutor()
     seed = idempotency_seed or f"{user_id or 'anon'}:{client_id or 'api_client'}"
 
-    for idx, entry in enumerate(selected):
-        tool_call_id, tool_name, arguments, parse_error = _normalize_tool_call(entry, idx)
+    # Continuations and replay need one correlated result per announced call.
+    for idx, entry in enumerate(raw_calls):
+        tool_call_id, tool_name, arguments, skip_reason = _normalize_tool_call(entry, idx, max_tool_calls=cap)
 
-        if parse_error:
+        if skip_reason:
             results.append(
                 ToolExecutionRecord(
                     tool_call_id=tool_call_id,
                     tool_name=tool_name,
                     ok=False,
-                    error=parse_error,
+                    error=skip_reason,
                     skipped=True,
                     content=_make_result_content(
                         ok=False,
                         tool_name=tool_name,
-                        error=parse_error,
+                        error=skip_reason,
                         skipped=True,
                     ),
                 )
@@ -371,7 +368,7 @@ async def execute_assistant_tool_calls(
 
     return ToolExecutionBatchResult(
         requested_calls=requested,
-        processed_calls=len(selected),
+        processed_calls=min(requested, cap),
         execution_attempts=attempts,
         executed_calls=successes,
         truncated=requested > cap,
