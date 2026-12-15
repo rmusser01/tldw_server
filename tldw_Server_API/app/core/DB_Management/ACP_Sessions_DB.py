@@ -357,9 +357,19 @@ class ACPSessionsDB:
         return conn
 
     @contextmanager
-    def _transaction(self) -> Iterator[sqlite3.Connection]:
+    def _transaction(self, *, immediate: bool = False) -> Iterator[sqlite3.Connection]:
         """Commit this operation on its own, or nest it in the caller's transaction."""
         conn = self._get_conn()
+        if immediate and not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield conn
+                conn.commit()
+            except BaseException:
+                if conn.in_transaction:
+                    conn.rollback()
+                raise
+            return
         conn.execute("SAVEPOINT acp_session_operation")
         try:
             yield conn
@@ -930,7 +940,7 @@ class ACPSessionsDB:
         self, session_id: str, owner_user_id: int, created_at: str, action: str, actor_user_id: int
     ) -> dict[str, Any]:
         """Commit the runner receipt separately so a failed final write is resumable."""
-        with self._transaction() as conn:
+        with self._transaction(immediate=True) as conn:
             # This additive side table is needed only on a close. Existing stores
             # and read-only session opens require no schema version change.
             conn.execute("""
