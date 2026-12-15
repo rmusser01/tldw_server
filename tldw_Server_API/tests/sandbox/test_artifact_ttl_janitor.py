@@ -5,7 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from tldw_Server_API.app.core.config import clear_config_cache, settings as app_settings
+from tldw_Server_API.app.core.config import clear_config_cache
+from tldw_Server_API.app.core.config import settings as app_settings
 from tldw_Server_API.app.core.Sandbox.models import RunPhase, RunStatus
 from tldw_Server_API.app.core.Sandbox.orchestrator import SandboxOrchestrator
 
@@ -19,6 +20,7 @@ def _configure_sqlite_store(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> 
     monkeypatch.setenv("SANDBOX_STORE_BACKEND", "sqlite")
     monkeypatch.setenv("SANDBOX_STORE_DB_PATH", db_path)
     monkeypatch.setenv("SANDBOX_ROOT_DIR", root_dir)
+    monkeypatch.setenv("SANDBOX_SHARED_ARTIFACTS_DIR", root_dir)
     monkeypatch.setenv("SANDBOX_SNAPSHOT_PATH", snapshot_dir)
     if hasattr(app_settings, "SANDBOX_STORE_BACKEND"):
         monkeypatch.setattr(app_settings, "SANDBOX_STORE_BACKEND", "sqlite")
