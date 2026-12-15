@@ -13,8 +13,13 @@ from typing import Any, Optional
 # 3rd-Party Libraries
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from loguru import logger
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
+from tldw_Server_API.app.api.v1.utils.paper_search_diagnostics import (
+    adapter_search_error,
+    log_paper_search,
+    paper_search_error,
+)
 
 #
 # Local Imports
@@ -120,13 +125,12 @@ router = APIRouter()
     response_model=ArxivSearchResponse,
     summary="DEPRECATED: Use /api/v1/paper-search/arxiv",
     tags=["Research Tools - arXiv"],
+    dependencies=[Depends(get_request_user)],
     deprecated=True,
 )
 async def arxiv_search_endpoint(
-        # user: User = Depends(get_request_user), # Optional: if endpoint requires auth
         search_params: ArxivSearchRequestForm = Depends(),
         Token: Optional[str] = Query(None, alias="X-Token"),
-        db: Any = Depends(get_media_db_for_user),
 ):
     """
     Searches the arXiv repository based on query, author, and year.
@@ -135,8 +139,7 @@ async def arxiv_search_endpoint(
     logger.warning("Deprecated endpoint /api/v1/research/arxiv-search called. Prefer /api/v1/paper-search/arxiv")
     start_index = (search_params.page - 1) * search_params.results_per_page
 
-    logger.info(
-        f"arXiv search requested with params: query='{search_params.query}', author='{search_params.author}', year='{search_params.year}', page={search_params.page}, size={search_params.results_per_page}")
+    log_paper_search("research/arxiv-search", search_params.page, search_params.results_per_page)
 
     # Use run_in_executor if search_arxiv_custom_api uses synchronous requests
     loop = asyncio.get_running_loop()
@@ -151,27 +154,26 @@ async def arxiv_search_endpoint(
             start_index,
             search_params.results_per_page
         )
-
-        if error_message:
-            # Log the error from the library and raise an HTTPException
-            logger.error(f"arXiv search failed: {error_message}")
-            if "timed out" in error_message.lower():
-                raise HTTPException(status_code=504, detail=f"arXiv API request timed out: {error_message}")
-            else:
-                raise HTTPException(status_code=502, detail=f"arXiv API error: {error_message}")
-
-        if papers_list is None:  # Should be caught by error_message but as a safeguard
-            logger.error("arXiv search returned None for papers_list without an error message.")
-            raise HTTPException(status_code=500, detail="arXiv search failed to return paper data.")
-
-    except HTTPException:  # Re-raise if it's already an HTTPException
-        raise
+    except StarletteHTTPException as exc:
+        raise paper_search_error("research/arxiv-search", exc.status_code) from None
     except Exception as e:
-        logger.error("Unexpected error during arXiv search execution")
+        logger.error(
+            "Unexpected error during arXiv search execution",
+            operation="research/arxiv-search",
+            status=500,
+            category="unexpected",
+        )
         raise HTTPException(
             status_code=500,
             detail="An unexpected error occurred while searching arXiv",
         ) from e
+
+    if error_message:
+        raise adapter_search_error("research/arxiv-search", error_message)
+
+    if papers_list is None:  # Should be caught by error_message but as a safeguard
+        logger.error("arXiv search returned None for papers_list without an error message.")
+        raise HTTPException(status_code=500, detail="arXiv search failed to return paper data.")
 
     total_pages_calculated = math.ceil(
         total_results_from_api / search_params.results_per_page) if search_params.results_per_page > 0 else 0
@@ -255,8 +257,7 @@ async def semantic_scholar_search_endpoint(
     logger.warning("Deprecated endpoint /api/v1/research/semantic-scholar-search called. Prefer /api/v1/paper-search/semantic-scholar")
     offset = (search_params.page - 1) * search_params.results_per_page
 
-    logger.info(
-        f"Semantic Scholar search: query='{search_params.query}', page={search_params.page}, limit={search_params.results_per_page}")
+    log_paper_search("research/semantic-scholar-search", search_params.page, search_params.results_per_page)
 
     loop = asyncio.get_running_loop()
     try:
@@ -274,31 +275,26 @@ async def semantic_scholar_search_endpoint(
             search_params.min_citations,
             False  # open_access_only - client side filtering for now based on presence of openAccessPdf field
         )
-
-        if error_message:
-            logger.error(f"Semantic Scholar search failed: {error_message}")
-            if "timed out" in error_message.lower():
-                raise HTTPException(status_code=504, detail=f"Semantic Scholar API request timed out: {error_message}")
-            elif "HTTP Error" in error_message:  # Check for HTTP errors
-                # Attempt to parse status code if present
-                status_code_match = [int(s) for s in error_message.split() if s.isdigit() and 400 <= int(s) < 600]
-                api_status_code = status_code_match[0] if status_code_match else 502
-                raise HTTPException(status_code=api_status_code, detail=f"Semantic Scholar API error: {error_message}")
-            else:
-                raise HTTPException(status_code=502, detail=f"Semantic Scholar API error: {error_message}")
-
-        if api_response_data is None or "data" not in api_response_data:
-            logger.error("Semantic Scholar search returned invalid data structure or None without error message.")
-            raise HTTPException(status_code=500, detail="Semantic Scholar search returned invalid data.")
-
-    except HTTPException:  # Re-raise if it's already an HTTPException from above
-        raise
+    except StarletteHTTPException as exc:
+        raise paper_search_error("research/semantic-scholar-search", exc.status_code) from None
     except Exception as e:
-        logger.error("Unexpected error during Semantic Scholar search execution")
+        logger.error(
+            "Unexpected error during Semantic Scholar search execution",
+            operation="research/semantic-scholar-search",
+            status=500,
+            category="unexpected",
+        )
         raise HTTPException(
             status_code=500,
             detail="An unexpected error occurred while searching Semantic Scholar",
         ) from e
+
+    if error_message:
+        raise adapter_search_error("research/semantic-scholar-search", error_message, forward_http=True)
+
+    if api_response_data is None or "data" not in api_response_data:
+        logger.error("Semantic Scholar search returned invalid data structure or None without error message.")
+        raise HTTPException(status_code=500, detail="Semantic Scholar search returned invalid data.")
 
     total_results_api = api_response_data.get("total", 0)
     actual_offset_api = api_response_data.get("offset", 0)  # S2 returns the actual offset used
@@ -372,7 +368,6 @@ async def websearch_endpoint(
     payload: WebSearchRequest,
     request: Request,
     current_user: User = Depends(get_request_user),
-    db: Any = Depends(get_media_db_for_user),
 ):
     """
     Runs the websearch pipeline: optional subqueries + provider search. If aggregate=True,
