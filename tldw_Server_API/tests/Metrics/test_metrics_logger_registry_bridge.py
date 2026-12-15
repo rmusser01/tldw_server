@@ -266,7 +266,7 @@ def test_metrics_registry_reset_preserves_custom_metric_definitions_and_records(
 
 
 @pytest.mark.unit
-def test_metrics_registry_reset_does_not_duplicate_histogram_views():
+def test_metrics_registry_reset_retains_histogram_boundaries():
     registry = get_metrics_registry()
     registry.reset()
 
@@ -279,14 +279,12 @@ def test_metrics_registry_reset_does_not_duplicate_histogram_views():
         )
     )
 
-    pending_before = len(getattr(registry.telemetry, "_pending_views", []))
-    registry.reset()
-    pending_after_first_reset = len(getattr(registry.telemetry, "_pending_views", []))
-    registry.reset()
-    pending_after_second_reset = len(getattr(registry.telemetry, "_pending_views", []))
-
-    assert pending_after_first_reset >= pending_before
-    assert pending_after_second_reset == pending_after_first_reset
+    for _ in range(2):
+        registry.reset()
+        registry.observe("view_reset_histogram_seconds", 0.5)
+        exported = registry.export_prometheus_format()
+        assert exported.count('view_reset_histogram_seconds_bucket{le="1.0"} 1') == 1
+        assert exported.count('view_reset_histogram_seconds_bucket{le="0.1"} 0') == 1
 
 
 @pytest.mark.unit
