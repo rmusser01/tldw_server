@@ -972,7 +972,7 @@ def test_speech_to_text_parakeet_failure_falls_back_to_valid_whisper_model(monke
 
     captured: dict[str, str] = {}
 
-    def fake_get_whisper_model(model_name, device, check_download_status=False):
+    def fake_get_whisper_model(model_name, device, check_download_status=False, *, _lease=None):
         captured["model_name"] = model_name
         return _Model()
 
@@ -1017,7 +1017,7 @@ def test_speech_to_text_does_not_return_model_downloading_sentinel(monkeypatch, 
 
     calls = []
 
-    def fake_get_whisper_model(model_name, device, check_download_status=False):
+    def fake_get_whisper_model(model_name, device, check_download_status=False, *, _lease=None):
 
         calls.append(check_download_status)
         return _Model()
