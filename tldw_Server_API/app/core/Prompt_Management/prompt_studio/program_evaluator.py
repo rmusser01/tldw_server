@@ -24,6 +24,7 @@ import subprocess  # nosec B404
 import sys
 import tempfile
 import textwrap
+import time
 from dataclasses import dataclass
 from typing import Any, Optional
 
@@ -73,6 +74,11 @@ class ProgramEvaluator:
     WALL_TIME_SEC = 8
     MEMORY_MB = 256
     MAX_OUTPUT_CHARS = 4000
+    # Include one overflow byte even when every displayed character uses four UTF-8 bytes.
+    _DISPLAY_BYTES = MAX_OUTPUT_CHARS * 4 + 1
+    # Keep a separate stdout tail for a late printed score and the wrapper's ASCII metadata.
+    _METADATA_BYTES = 32768
+    _STDOUT_TAIL_BYTES = _METADATA_BYTES + _DISPLAY_BYTES
     _TRUE_VALUES = {"1", "true", "yes", "on"}
 
     @staticmethod
@@ -180,6 +186,11 @@ class ProgramEvaluator:
           - objective: "minimize" | "maximize"
           - metric_var: variable name in code globals to inspect (float)
           - constraints: list of simple expressions using names from code globals
+
+        The wrapper returns up to 32 KiB of requested scalar globals, metric first.
+        Names are limited to 256 characters, strings to 512, and integers to 1024 bits.
+        Missing or oversized values are unavailable for scoring. For verbose programs,
+        printed-number fallback considers the retained stdout prefix and tail.
         """
         timeout_sec = self._resolve_timeout_seconds()
         memory_mb = self._resolve_memory_mb()
@@ -233,6 +244,7 @@ class ProgramEvaluator:
             timeout_sec=timeout_sec,
             memory_mb=memory_mb,
             import_whitelist=import_whitelist,
+            requested_names=self._requested_names(spec or {}),
         )
         out = self._truncate_text(exec_out)
         err = self._truncate_text(exec_err)
@@ -360,6 +372,68 @@ class ProgramEvaluator:
             return text
         return text[: self.MAX_OUTPUT_CHARS] + "...(truncated)"
 
+    @staticmethod
+    def _requested_names(spec: dict[str, Any]) -> list[str]:
+        """Request the explicit metric first, then names used by constraints."""
+        names: dict[str, None] = {}
+        metric = spec.get("metric_var")
+        if isinstance(metric, str) and metric:
+            names[metric] = None
+        for expr in spec.get("constraints") or []:
+            try:
+                tree = ast.parse(str(expr), mode="eval")
+            except (SyntaxError, ValueError, RecursionError):
+                continue  # Invalid constraints will fail during scoring.
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Name):
+                    names[node.id] = None
+        return [name for name in names if not name.startswith("__") and len(name) <= 256]
+
+    def _collect_output(self, proc: subprocess.Popen[bytes], timeout_sec: float) -> tuple[int, str, str]:
+        """Drain both pipes under one deadline, retaining bounded prefixes and a stdout tail."""
+        deadline = time.monotonic() + timeout_sec
+        if proc.stdout is None or proc.stderr is None:
+            raise ValueError("Expected both evaluator pipes")
+        stdout, stderr = bytearray(), bytearray()
+        pipes = {proc.stdout.fileno(): stdout, proc.stderr.fileno(): stderr}
+        try:
+            for fd in pipes:
+                os.set_blocking(fd, False)
+            while pipes:
+                if time.monotonic() >= deadline:
+                    raise subprocess.TimeoutExpired(proc.args, timeout_sec)
+                progressed = False
+                for fd, buffer in list(pipes.items()):
+                    try:
+                        chunk = os.read(fd, 16384)
+                    except BlockingIOError:
+                        continue
+                    progressed = True
+                    if not chunk:
+                        del pipes[fd]
+                    elif buffer is stderr:
+                        stderr.extend(chunk[: self._DISPLAY_BYTES - len(stderr)])
+                    else:
+                        stdout.extend(chunk)
+                        if len(stdout) > self._DISPLAY_BYTES + self._STDOUT_TAIL_BYTES:
+                            # Separate disjoint pieces so numeric tokens cannot be joined.
+                            stdout[self._DISPLAY_BYTES : -self._STDOUT_TAIL_BYTES] = b"\n"
+                if not progressed:
+                    time.sleep(0.002)
+            return_code = proc.wait(timeout=max(0.0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            return_code = 124
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+        def decode(data: bytearray) -> str:
+            """Match text mode newlines, tolerating partial multibyte writes."""
+            return data.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+
+        return return_code, decode(stdout), decode(stderr)
+
     def _execute_in_sandbox(
         self,
         code: str,
@@ -367,6 +441,7 @@ class ProgramEvaluator:
         timeout_sec: float,
         memory_mb: int,
         import_whitelist: set[str],
+        requested_names: list[str],
     ) -> tuple[bool, int, str, str, dict[str, Any]]:
         """Execute code in a restricted subprocess using isolated mode.
 
@@ -424,23 +499,25 @@ class ProgramEvaluator:
             "    print(f\"__EXEC_ERROR__: {e}\", file=sys.stderr)",
             "    sys.exit(7)",
             "",
-            "# Serialize selected globals back to parent via stdout trailer",
-            "def _jsonable(v):",
-            "    import math",
-            "    if isinstance(v, (int, float, str, bool)) or v is None:",
-            "        return True",
-            "    if isinstance(v, (list, tuple)):",
-            "        return all(_jsonable(x) for x in v[:50])",
-            "    if isinstance(v, dict):",
-            "        return all(isinstance(k, str) and _jsonable(v[k]) for k in list(v.keys())[:50])",
-            "    return False",
-            "_dump = {}",
-            "for k, v in list(__code_globals.items()):",
-            "    if k.startswith('__'):",
+            "# Keep the metric first and never traverse arbitrary program globals.",
+            f"_remaining = {self._METADATA_BYTES} - 2",
+            "_fields = []",
+            f"for k in {requested_names!r}:",
+            "    if k not in __code_globals:",
             "        continue",
-            "    if _jsonable(v):",
-            "        _dump[k] = v",
-            "print('\\n__GLOBALS_JSON__\\n' + json.dumps(_dump, separators=(',',':')))",
+            "    v = __code_globals[k]",
+            "    if type(v) not in (int, float, str, bool, type(None)):",
+            "        continue",
+            "    if type(v) is str and len(v) > 512:",
+            "        continue",
+            "    if type(v) is int and v.bit_length() > 1024:",
+            "        continue",
+            "    field = json.dumps(k) + ':' + json.dumps(v)",
+            "    if len(field) + 1 > _remaining:",
+            "        break",
+            "    _fields.append(field)",
+            "    _remaining -= len(field) + 1",
+            "print('\\n__GLOBALS_JSON__\\n{' + ','.join(_fields) + '}')",
         ]
         wrapper = "\n".join(wrapper_lines)
         # Create temp dir and files
@@ -450,22 +527,21 @@ class ProgramEvaluator:
                 f.write(wrapper)
             # Run isolated Python: -I ignores env vars/user site; -B no pyc; no cwd files
             env = {"PYTHONHASHSEED": "0"}
-            try:
-                # This unsafe opt-in is still not an OS sandbox; production-like deployments
-                # require an additional acknowledgement gate before reaching this path.
-                proc = subprocess.run(  # nosec B603
-                    [sys.executable, "-I", "-B", script_path],
-                    cwd=td,
-                    env=env,
-                    capture_output=True,
-                    text=True,
-                    timeout=timeout_sec,
-                )
-            except subprocess.TimeoutExpired as te:
-                return False, 124, te.stdout or "", te.stderr or "timeout", {}
-            out, err = proc.stdout or "", proc.stderr or ""
-            if proc.returncode != 0:
-                return False, int(proc.returncode), out, err, {}
+            # This unsafe opt-in is still not an OS sandbox. Production-like deployments
+            # require an additional acknowledgement gate before reaching this path.
+            with subprocess.Popen(  # nosec B603
+                [sys.executable, "-I", "-B", "-X", "utf8", script_path],
+                cwd=td,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                bufsize=0,
+            ) as proc:
+                return_code, out, err = self._collect_output(proc, timeout_sec)
+            if return_code != 0:
+                if return_code == 124 and not err:
+                    err = "timeout"
+                return False, return_code, out, err, {}
             # The wrapper appends its own newline before the final metadata record.
             stdout, separator, trailer = out.rpartition("\n__GLOBALS_JSON__\n")
             if not separator:

@@ -103,7 +103,9 @@ def test_code_eval_allows_production_when_explicitly_acknowledged(monkeypatch):
     monkeypatch.setenv("PROMPT_STUDIO_ALLOW_UNSAFE_CODE_EVAL_IN_PRODUCTION", "true")
     monkeypatch.setenv("APP_ENV", "prod")
 
-    def _fake_execute(code: str, *, timeout_sec: float, memory_mb: int, import_whitelist: set[str]):
+    def _fake_execute(
+        code: str, *, timeout_sec: float, memory_mb: int, import_whitelist: set[str], requested_names: list[str]
+    ):
         return True, 0, "ok", "", {"val": 2.0}
 
     monkeypatch.setattr(pe, "_execute_in_sandbox", _fake_execute, raising=True)
@@ -235,7 +237,9 @@ def test_program_evaluator_memory_limit_env_is_applied(monkeypatch):
 
     seen = {}
 
-    def _fake_execute(code: str, *, timeout_sec: float, memory_mb: int, import_whitelist: set[str]):
+    def _fake_execute(
+        code: str, *, timeout_sec: float, memory_mb: int, import_whitelist: set[str], requested_names: list[str]
+    ):
         seen["memory_mb"] = int(memory_mb)
         return True, 0, "ok", "", {"val": 1.0}
 
