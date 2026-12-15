@@ -56,12 +56,47 @@ class PolicyLoader:
         self._reload_task: asyncio.Task | None = None
         self._on_change: list[Callable[[PolicySnapshot], None]] = []
         self._store: PolicyStoreProtocol | None = store
+        self.fallback_on_startup = False
+
+    @property
+    def uses_database(self) -> bool:
+        """Return the source currently used for polling and enforcement."""
+        return self._store is not None
 
     def add_on_change(self, func: Callable[[PolicySnapshot], None]) -> None:
         self._on_change.append(func)
 
-    async def load_once(self) -> PolicySnapshot:
-        """Load the policy file once and update the in‑memory snapshot."""
+    async def load_once(self, *, source: PolicyLoader | None = None) -> PolicySnapshot:
+        """Publish only complete reads, keeping the same subscribers and reload task."""
+        async with self._lock:
+            try:
+                return await self._load_locked(source or self)
+            except (OSError, RuntimeError, TypeError, ValueError):
+                if self._snapshot is not None or not self.uses_database or not self.fallback_on_startup:
+                    raise
+                logger.warning("ResourceGovernor database unavailable at startup, using file policy")
+                return await self._load_locked(default_policy_loader())
+
+    async def _load_locked(self, source: PolicyLoader) -> PolicySnapshot:
+        """Serialize manual changes and polling so an old read cannot win a race."""
+        snap = await source._read_snapshot()
+        self._path, self._store = source._path, source._store
+        self._snapshot = snap
+        logger.info(
+            "ResourceGovernor policy loaded: version={}, policies={}, path={}",
+            snap.version,
+            len(snap.policies),
+            str(self._path),
+        )
+        for cb in self._on_change:
+            try:
+                cb(snap)
+            except Exception as e:  # noqa: BLE001
+                logger.warning("Policy on_change callback error: {}", e)
+        return snap
+
+    async def _read_snapshot(self) -> PolicySnapshot:
+        """Read a candidate without modifying the currently enforced snapshot."""
         if self._store is not None:
             # DB-backed: fetch latest policy snapshot
             res = await self._store.get_latest_policy()
@@ -72,13 +107,13 @@ class PolicyLoader:
             #  - (version, policies, tenant, updated_at)
             #  - (version, policies, tenant, route_map, updated_at)
             if len(res) == 5:
-                db_route_map = dict(res[3] or {})
+                db_route_map: dict[str, Any] = dict(res[3] or {})
                 updated_at = float(res[4])
             else:
                 db_route_map = {}
                 updated_at = float(res[3]) if len(res) >= 4 else self._time_source()
             mtime = float(updated_at)
-            # Merge route_map from file and DB consistently (DB overrides file)
+            # Preserve an optional file route map alongside DB policies.
             file_route_map: dict[str, Any] = {}
             try:
                 if self._path.exists():
@@ -125,7 +160,7 @@ class PolicyLoader:
             tenant = dict(data.get("tenant") or {})
             route_map = dict(data.get("route_map") or {})
 
-        snap = PolicySnapshot(
+        return PolicySnapshot(
             version=version,
             policies=policies,
             tenant=tenant,
@@ -134,20 +169,6 @@ class PolicyLoader:
             loaded_at_monotonic=self._time_source(),
             mtime=mtime,
         )
-
-        self._snapshot = snap
-        logger.info(
-            "ResourceGovernor policy loaded: version={}, policies={}, path={}",
-            version,
-            len(policies),
-            str(self._path),
-        )
-        for cb in self._on_change:
-            try:
-                cb(snap)
-            except Exception as e:  # noqa: BLE001
-                logger.warning("Policy on_change callback error: {}", e)
-        return snap
 
     def get_snapshot(self) -> PolicySnapshot:
         snap = self._snapshot
@@ -214,7 +235,7 @@ class PolicyLoader:
                 cur_mtime = self._path.stat().st_mtime if self._path.exists() else 0
             version_changed = cur_version is not None and snap is not None and cur_version != snap.version
             if snap is None or version_changed or cur_mtime > snap.mtime:
-                await self.load_once()
+                await self._load_locked(self)
 
     async def shutdown(self) -> None:
         task = self._reload_task
@@ -266,10 +287,11 @@ def default_policy_loader() -> PolicyLoader:
 
 @runtime_checkable
 class PolicyStoreProtocol(Protocol):
-    async def get_latest_policy(self) -> tuple[int, dict[str, Any], dict[str, Any], float]:
-        """
-        Returns a tuple: (version, policies, tenant, updated_at_epoch_seconds)
-        """
+    async def get_latest_policy(self) -> (
+        tuple[int, dict[str, Any], dict[str, Any], float]
+        | tuple[int, dict[str, Any], dict[str, Any], dict[str, Any], float]
+    ):
+        """Return version, policies, tenant, optional route map and update timestamp."""
         ...
 
 
@@ -278,3 +300,60 @@ def db_policy_loader(store: PolicyStoreProtocol, reload: PolicyReloadConfig | No
     from tldw_Server_API.app.core.config import rg_policy_path
 
     return PolicyLoader(rg_policy_path(), reload or PolicyReloadConfig(), store=store)
+
+
+def desired_policy_store(app: Any) -> str:
+    """Keep retrying the configured store even while a fallback remains live."""
+    from tldw_Server_API.app.core.config_sections.server import resource_governor_policy_store_env
+
+    store = (
+        resource_governor_policy_store_env()
+        or getattr(app.state, "rg_policy_retry_store", None)
+        or getattr(app.state, "rg_policy_store", None)
+        or "file"
+    )
+    return "db" if store.strip().lower() == "db" else "file"
+
+
+async def publish_policy(app: Any, store: str, *, force: bool = False) -> PolicyLoader:
+    """Serialize source selection and publish through the loader owned by the lifespan."""
+    state = app.state
+    lock = getattr(state, "rg_publication_lock", None)
+    if lock is None:
+        state.rg_publication_lock = lock = asyncio.Lock()
+    async with lock:
+        loader: PolicyLoader | None = getattr(state, "rg_policy_loader", None)
+        active = getattr(state, "rg_policy_store", None) or "file"
+        switch = active != store
+        if loader is not None and not switch and os.getenv("RG_POLICY_PATH"):
+            from tldw_Server_API.app.core.config import rg_policy_path
+
+            current = getattr(loader.get_snapshot(), "source_path", None)
+            switch = bool(current and Path(current) != Path(rg_policy_path()))
+        if loader is not None and not (switch or force or getattr(state, "rg_policy_retry_store", None)):
+            return loader
+
+        state.rg_policy_retry_store = store
+        if loader is None or switch:
+            if store == "db":
+                from .authnz_policy_store import AuthNZPolicyStore
+
+                candidate = db_policy_loader(AuthNZPolicyStore())
+            else:
+                candidate = default_policy_loader()
+            if loader is None:
+                snapshot = await candidate.load_once()
+                # A lazy file bootstrap may have completed during the DB read.
+                loader = getattr(state, "rg_policy_loader", None)
+                if loader is None:
+                    state.rg_policy_loader = loader = candidate
+            if loader is not candidate:
+                snapshot = await loader.load_once(source=candidate)
+        else:
+            snapshot = await loader.load_once()
+        state.rg_policy_store = store
+        state.rg_policy_retry_store = None
+        if snapshot is not None:
+            state.rg_policy_version = snapshot.version
+            state.rg_policy_count = len(snapshot.policies)
+        return loader

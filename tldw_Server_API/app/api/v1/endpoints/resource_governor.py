@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import inspect
-import os
 from typing import Any, Literal
 
 from fastapi import APIRouter, Body, Depends, Path, Query
@@ -10,7 +9,11 @@ from loguru import logger
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import RequireRole, get_auth_principal, get_db_read_transaction
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
-from tldw_Server_API.app.core.config_sections.server import resource_governor_policy_store_env
+from tldw_Server_API.app.core.Resource_Governance.policy_loader import (
+    PolicyLoader,
+    desired_policy_store,
+    publish_policy,
+)
 
 router = APIRouter()
 
@@ -86,106 +89,41 @@ async def get_resource_governor_policy(
     """
     try:
         app = _get_app()
-        loader = getattr(app.state, "rg_policy_loader", None)
-        # Prefer process env for store selection when app.state is unset
+        store = desired_policy_store(app)
+        loader: PolicyLoader | None
         try:
-            store_env = resource_governor_policy_store_env()
-        except _RG_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-            store_env = None
-        env_store = (store_env or "").strip().lower() or None
-        store = getattr(app.state, "rg_policy_store", None) or (env_store or "file")
-        if env_store:
-            store = env_store
-        # If loader missing or points to a different path than RG_POLICY_PATH, (re)initialize
-        try:
-            env_path = os.getenv("RG_POLICY_PATH")
-        except _RG_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-            env_path = None
-        snap = None
-        try:
-            snap = loader.get_snapshot() if loader else None
-        except _RG_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-            snap = None
-        needs_reload = False
-        if loader is None or env_path and snap and str(getattr(snap, "source_path", "")) != str(env_path):
-            needs_reload = True
-        elif env_store:
-            current_store = (getattr(app.state, "rg_policy_store", None) or "file")
-            if current_store != env_store:
-                needs_reload = True
-                store = env_store
-        if needs_reload:
-            # Initialize a loader based on current store selection
-            try:
-                from tldw_Server_API.app.core.Resource_Governance.policy_loader import (
-                    PolicyLoader,
-                    PolicyReloadConfig,
-                )
-                from tldw_Server_API.app.core.Resource_Governance.policy_loader import (
-                    db_policy_loader as _rg_db_loader,
-                )
-                from tldw_Server_API.app.core.Resource_Governance.policy_loader import (
-                    default_policy_loader as _rg_default_loader,
-                )
-                # Decide store mode: 'db' → AuthNZ-backed; otherwise file-based
-                if str(store).lower() == "db":
-                    # DB-backed snapshot loader
+            loader = await publish_policy(app, store)
+        except Exception:  # noqa: BLE001 - retain the enforced snapshot on read errors
+            loader = getattr(app.state, "rg_policy_loader", None)
+            if loader is None:
+                if store == "db":
+                    logger.warning("RG policy loader DB init failed; falling back to file store")
                     try:
-                        from tldw_Server_API.app.core.Resource_Governance.authnz_policy_store import (
-                            AuthNZPolicyStore as _RGDBStore,
-                        )
-                        _store = _RGDBStore()
-                        interval = int(os.getenv("RG_POLICY_RELOAD_INTERVAL_SEC", "10") or "10")
-                        reload_enabled = (os.getenv("RG_POLICY_RELOAD_ENABLED", "true").lower() in {"1", "true", "yes"})
-                        loader = _rg_db_loader(_store, PolicyReloadConfig(enabled=reload_enabled, interval_sec=interval))
-                        await loader.load_once()
-                        app.state.rg_policy_loader = loader
-                        app.state.rg_policy_store = "db"
-                    except _RG_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-                        # Fall back to file loader if DB path can't init
-                        logger.warning("RG policy loader DB init failed; falling back to file store")
-                        if env_path:
-                            reload_enabled = (os.getenv("RG_POLICY_RELOAD_ENABLED", "true").lower() in {"1", "true", "yes"})
-                            interval = int(os.getenv("RG_POLICY_RELOAD_INTERVAL_SEC", "10") or "10")
-                            loader = PolicyLoader(env_path, PolicyReloadConfig(enabled=reload_enabled, interval_sec=interval))
-                        else:
-                            loader = _rg_default_loader()
-                        await loader.load_once()
-                        app.state.rg_policy_loader = loader
-                        app.state.rg_policy_store = "file"
-                        store = "file"
+                        loader = await publish_policy(app, "file")
+                    except Exception:  # noqa: BLE001
+                        logger.exception("Resource governor policy loader init failed")
+                    finally:
+                        app.state.rg_policy_retry_store = "db"
                 else:
-                    # File-based loader
-                    if env_path:
-                        reload_enabled = (os.getenv("RG_POLICY_RELOAD_ENABLED", "true").lower() in {"1", "true", "yes"})
-                        interval = int(os.getenv("RG_POLICY_RELOAD_INTERVAL_SEC", "10") or "10")
-                        loader = PolicyLoader(env_path, PolicyReloadConfig(enabled=reload_enabled, interval_sec=interval))
-                    else:
-                        loader = _rg_default_loader()
-                    await loader.load_once()
-                    app.state.rg_policy_loader = loader
-                    app.state.rg_policy_store = "file"
-                    store = "file"
-                # Update snapshot metadata for health/routes that read app.state
-                try:
-                    snap_meta = loader.get_snapshot()
-                    app.state.rg_policy_version = int(getattr(snap_meta, "version", 0) or 0)
-                    app.state.rg_policy_count = len(getattr(snap_meta, "policies", {}) or {})
-                except _RG_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-                    # Log with context and stack trace but do not interrupt flow
-                    logger.exception("Failed updating app.state RG metadata")
-            except _RG_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-                logger.exception("Resource governor policy loader init failed")
-                return JSONResponse({"status": "unavailable", "reason": "policy_loader_not_initialized"}, status_code=503)
-        # Ensure response reflects the effective store mode after init/fallback.
-        store = getattr(app.state, "rg_policy_store", None) or store
-        snap = loader.get_snapshot()
+                    logger.exception("Resource governor policy loader init failed")
+                if loader is None:
+                    return JSONResponse({"status": "unavailable", "reason": "policy_loader_not_initialized"}, status_code=503)
+        store = getattr(app.state, "rg_policy_store", None) or "file"
+        try:
+            snap = loader.get_snapshot()
+            app.state.rg_policy_version = snap.version
+            app.state.rg_policy_count = len(snap.policies)
+        except _RG_ENDPOINT_NONCRITICAL_EXCEPTIONS:
+            logger.exception("Failed updating app.state RG metadata")
+            snap = loader.get_snapshot()
         body: dict[str, Any] = {
             "status": "ok",
             "version": int(getattr(snap, "version", 0) or 0),
             "store": store,
             "policies_count": len(getattr(snap, "policies", {}) or {}),
         }
+        if getattr(app.state, "rg_policy_retry_store", None):
+            body["refresh"] = "pending"
         if include == "ids":
             body["policy_ids"] = sorted((snap.policies or {}).keys())
         elif include == "full":
@@ -234,6 +172,27 @@ class PolicyUpsertRequest(BaseModel):
     version: int | None = Field(None, description="Optional explicit version (auto-increments if omitted)")
 
 
+async def _refresh_after_write(action: str) -> str:
+    """Report publication separately from a successful database write."""
+    initializing = False
+    try:
+        app = _get_app()
+        if desired_policy_store(app) != "db":
+            return "inactive"
+        initializing = (
+            getattr(app.state, "rg_policy_loader", None) is None
+            or getattr(app.state, "rg_policy_store", None) != "db"
+        )
+        await publish_policy(app, "db", force=True)
+        return "active"
+    except Exception:  # noqa: BLE001 - persistence already succeeded
+        if initializing:
+            logger.debug(f"Policy {action} DB loader init skipped")
+        else:
+            logger.debug(f"Policy {action} refresh skipped")
+        return "pending"
+
+
 @router.put(
     "/resource-governor/policy/{policy_id}",
     dependencies=[Depends(RequireRole("admin"))],
@@ -247,52 +206,16 @@ async def upsert_policy(
         if body.mode is None:
             await admin.upsert_policy(policy_id, body.payload, version=body.version)
         else:
-            store = resource_governor_policy_store_env() or getattr(_get_app().state, "rg_policy_store", "file")
+            store = desired_policy_store(_get_app())
             if str(store).strip().lower() != "db":
                 return JSONResponse({"detail": "The active policy file is read-only."}, status_code=409)
             if body.mode == "create":
                 expected_version = 0
             elif body.version is None or body.version < 1:
                 return JSONResponse({"detail": "Updating a policy requires its current version."}, status_code=422)
-            else:
-                expected_version = body.version
-            await admin.write_policy_if_current(policy_id, body.payload, expected_version)
-        # Best-effort loader refresh when using DB store
-        try:
-            app = _get_app()
-            _env_store = (resource_governor_policy_store_env() or "").strip().lower()
-            _store_mode = getattr(app.state, "rg_policy_store", None) or (_env_store or "file")
-            if _env_store and _store_mode != _env_store:
-                _store_mode = _env_store
-            if _store_mode == "db":
-                loader = getattr(app.state, "rg_policy_loader", None)
-                if getattr(app.state, "rg_policy_store", None) != "db":
-                    loader = None
-                if loader is None:
-                    try:
-                        from tldw_Server_API.app.core.Resource_Governance.authnz_policy_store import (
-                            AuthNZPolicyStore as _RGDBStore,
-                        )
-                        from tldw_Server_API.app.core.Resource_Governance.policy_loader import (
-                            PolicyReloadConfig as _RGReloadCfg,
-                        )
-                        from tldw_Server_API.app.core.Resource_Governance.policy_loader import (
-                            db_policy_loader as _rg_db_loader,
-                        )
-
-                        interval = int(os.getenv("RG_POLICY_RELOAD_INTERVAL_SEC", "10") or "10")
-                        reload_enabled = (os.getenv("RG_POLICY_RELOAD_ENABLED", "true").lower() in {"1", "true", "yes"})
-                        loader = _rg_db_loader(_RGDBStore(), _RGReloadCfg(enabled=reload_enabled, interval_sec=interval))
-                        await loader.load_once()
-                        app.state.rg_policy_loader = loader
-                        app.state.rg_policy_store = "db"
-                    except _RG_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-                        logger.debug("Policy upsert DB loader init skipped")
-                elif loader is not None:
-                    await loader.load_once()
-        except _RG_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-            logger.debug("Policy upsert refresh skipped")
-        return JSONResponse({"status": "ok", "policy_id": policy_id})
+            await admin.write_policy_if_current(policy_id, body.payload, 0 if body.mode == "create" else int(body.version))
+        refresh = await _refresh_after_write("upsert")
+        return JSONResponse({"status": "ok", "policy_id": policy_id, "refresh": refresh})
     except PolicyVersionConflictError:
         logger.debug("upsert_policy version conflict")
         return JSONResponse(
@@ -320,42 +243,8 @@ async def delete_policy(
     try:
         admin = _policy_admin.AuthNZPolicyAdmin()
         deleted = await admin.delete_policy(policy_id, version=version)
-        # Best-effort loader refresh when using DB store
-        try:
-            app = _get_app()
-            _env_store = (resource_governor_policy_store_env() or "").strip().lower()
-            _store_mode = getattr(app.state, "rg_policy_store", None) or (_env_store or "file")
-            if _env_store and _store_mode != _env_store:
-                _store_mode = _env_store
-            if _store_mode == "db":
-                loader = getattr(app.state, "rg_policy_loader", None)
-                if getattr(app.state, "rg_policy_store", None) != "db":
-                    loader = None
-                if loader is None:
-                    try:
-                        from tldw_Server_API.app.core.Resource_Governance.authnz_policy_store import (
-                            AuthNZPolicyStore as _RGDBStore,
-                        )
-                        from tldw_Server_API.app.core.Resource_Governance.policy_loader import (
-                            PolicyReloadConfig as _RGReloadCfg,
-                        )
-                        from tldw_Server_API.app.core.Resource_Governance.policy_loader import (
-                            db_policy_loader as _rg_db_loader,
-                        )
-
-                        interval = int(os.getenv("RG_POLICY_RELOAD_INTERVAL_SEC", "10") or "10")
-                        reload_enabled = (os.getenv("RG_POLICY_RELOAD_ENABLED", "true").lower() in {"1", "true", "yes"})
-                        loader = _rg_db_loader(_RGDBStore(), _RGReloadCfg(enabled=reload_enabled, interval_sec=interval))
-                        await loader.load_once()
-                        app.state.rg_policy_loader = loader
-                        app.state.rg_policy_store = "db"
-                    except _RG_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-                        logger.debug("Policy delete DB loader init skipped")
-                elif loader is not None:
-                    await loader.load_once()
-        except _RG_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-            logger.debug("Policy delete refresh skipped")
-        return JSONResponse({"status": "ok", "deleted": int(deleted)})
+        refresh = await _refresh_after_write("delete")
+        return JSONResponse({"status": "ok", "deleted": int(deleted), "refresh": refresh})
     except PolicyVersionConflictError:
         logger.debug("delete_policy version conflict")
         return JSONResponse(
