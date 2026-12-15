@@ -160,8 +160,6 @@ private final class UnimplementedGuestTransport: GuestTransporting {
 
 final class VSockBridge: GuestBridging {
     private let transport: GuestTransporting
-    private let encoder = JSONEncoder()
-    private let decoder = JSONDecoder()
 
     init(transport: GuestTransporting = UnimplementedGuestTransport()) {
         self.transport = transport
@@ -187,7 +185,7 @@ final class VSockBridge: GuestBridging {
             throw GuestBridgeError.guestProtocolError("invalid_max_output_bytes")
         }
         let requestID = UUID().uuidString
-        let requestData = try encoder.encode(
+        let requestData = try JSONEncoder().encode(
             GuestExecRequest(
                 protocolVersion: guestProtocolVersion,
                 requestID: requestID,
@@ -204,6 +202,7 @@ final class VSockBridge: GuestBridging {
             requestData: requestData,
             timeoutSeconds: timeoutSeconds
         )
+        let decoder = JSONDecoder()
         if let error = try? decoder.decode(GuestErrorResponse.self, from: responseData) {
             throw GuestBridgeError.guestOperationFailed(code: error.errorCode, message: error.message)
         }

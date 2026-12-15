@@ -616,6 +616,156 @@ func unixSocketServerClassifiesRejectedGuestExecResponses(guestResponse: String,
     #expect(json?["error_code"] as? String == "invalid_request")
 }
 
+private final class BlockingGuest: GuestBridging {
+    let entered = DispatchSemaphore(value: 0)
+    let release = DispatchSemaphore(value: 0)
+
+    private func block(_ vmID: String) throws {
+        if vmID == "A" {
+            entered.signal()
+            guard release.wait(timeout: .now() + 8) == .success else {
+                throw TestFailure.socketReadFailed
+            }
+        }
+    }
+
+    func waitUntilReady(vmID: String, timeoutSeconds: TimeInterval) throws {
+        try block(vmID)
+    }
+
+    func guestInfo(vmID: String) -> GuestAgentInfo? { nil }
+
+    func exec(
+        vmID: String, argv: [String], cwd: String, env: [String: String],
+        timeoutSeconds: TimeInterval, maxOutputBytes: Int?
+    ) throws -> GuestExecResult {
+        try block(vmID)
+        let output = vmID == "large" ? String(repeating: "x", count: 4 * 1024 * 1024) : vmID
+        return GuestExecResult(exitCode: 0, stdout: output, stderr: "", details: [:])
+    }
+}
+
+private func runForTest(_ server: UnixSocketServer) throws -> () -> Void {
+    try server.start()
+    let stopped = DispatchSemaphore(value: 0)
+    DispatchQueue.global().async {
+        defer { stopped.signal() }
+        do {
+            try server.run()
+        } catch {
+            Issue.record(error)
+        }
+    }
+    return {
+        server.stop()
+        #expect(stopped.wait(timeout: .now() + 2) == .success)
+    }
+}
+
+private func callHelper(_ path: String, _ operation: String, _ request: String = "{}") throws -> [String: Any] {
+    let data = try sendSocketRequest(
+        socketPath: path,
+        payload: """
+            {"operation":"\(operation)","protocol_version":"1","request":\(request)}
+            """ + "\n"
+    )
+    return try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+}
+
+@Test(arguments: ["create_vm", "exec_guest"])
+func unixSocketServerIsolatesBusyVM(operation: String) throws {
+    let directory = try makePrivateTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let path = directory.appendingPathComponent("helper.sock").path
+    let registry = VMRegistry()
+    let guest = BlockingGuest()
+    let manager = VZLinuxVMManager(registry: registry, bootDriver: RecordingBootDriver(), guestBridge: guest)
+    let service = HelperService(registry: registry, vmManager: manager)
+    let server = UnixSocketServer(socketPath: path, service: service)
+    let create = #"{"vm_name":"A","template":"/tmp/template.img","workspace_path":"/workspace"}"#
+    let exec = #"{"vm_id":"A","argv":["echo"]}"#
+    if operation == "exec_guest" {
+        registry.upsert(vmID: "A", state: "running", healthy: true)
+    }
+    registry.upsert(vmID: "B", state: "running", healthy: true)
+    let stop = try runForTest(server)
+    defer { stop() }
+    let done = DispatchGroup()
+    done.enter()
+    DispatchQueue.global().async {
+        defer { done.leave() }
+        do {
+            let response = try callHelper(path, operation, operation == "create_vm" ? create : exec)
+            #expect(response["error_code"] == nil)
+        } catch { Issue.record(error) }
+    }
+    var pingFD: Int32?
+    defer {
+        guest.release.signal()
+        #expect(done.wait(timeout: .now() + 2) == .success)
+        if let pingFD { close(pingFD) }
+    }
+    try #require(guest.entered.wait(timeout: .now() + 2) == .success)
+    let pending = try connectForTest(path)
+    pingFD = pending
+    try writeForTest(pending, #"{"operation":"ping","protocol_version":"1","request":{}}"# + "\n")
+    var readable = pollfd(fd: pending, events: Int16(POLLIN), revents: 0)
+    try #require(Darwin.poll(&readable, 1, 750) == 1, "Ping must return before releasing guest A")
+    let pingData = try readForTest(pending)
+    let ping = try #require(JSONSerialization.jsonObject(with: pingData) as? [String: Any])
+    #expect(ping["status"] as? String == "ok")
+    let listing = try callHelper(path, "list_vms")
+    #expect((listing["vms"] as? [[String: Any]])?.count == 2)
+    let status = try callHelper(path, "get_vm_status", #"{"vm_id":"A"}"#)
+    #expect(status["state"] as? String == (operation == "create_vm" ? "booting" : "running"))
+    let other = try callHelper(path, "exec_guest", #"{"vm_id":"B","argv":["echo"]}"#)
+    #expect(other["stdout"] as? String == "B")
+    let terminated = try callHelper(path, "terminate_vm", #"{"vm_id":"B"}"#)
+    #expect(terminated["terminated"] as? Bool == true)
+    for (op, request) in [("create_vm", create), ("exec_guest", exec), ("terminate_vm", #"{"vm_id":"A"}"#)] {
+        let conflict = try callHelper(path, op, request)
+        #expect(conflict["error_code"] as? String == "guest_request_in_flight")
+    }
+    guest.release.signal()
+    try #require(done.wait(timeout: .now() + 2) == .success)
+    let retry = try callHelper(path, "terminate_vm", #"{"vm_id":"A"}"#)
+    #expect(retry["terminated"] as? Bool == true)
+}
+
+@Test func unixSocketServerReleasesIdleAndBlockedClients() throws {
+    let directory = try makePrivateTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let path = directory.appendingPathComponent("helper.sock").path
+    let registry = VMRegistry()
+    registry.upsert(vmID: "large", state: "running", healthy: true)
+    let manager = VZLinuxVMManager(registry: registry, guestBridge: BlockingGuest())
+    let server = UnixSocketServer(
+        socketPath: path, service: HelperService(registry: registry, vmManager: manager),
+        maxConnections: 1, frameTimeout: 0.4
+    )
+    let stop = try runForTest(server)
+    defer { stop() }
+
+    let idle = try connectForTest(path)
+    defer { close(idle) }
+    let waiting = try connectForTest(path)
+    defer { close(waiting) }
+    try writeForTest(waiting, #"{"operation":"ping","protocol_version":"1","request":{}}"# + "\n")
+    var readable = pollfd(fd: waiting, events: Int16(POLLIN), revents: 0)
+    #expect(Darwin.poll(&readable, 1, 50) == 0)
+    var byte: UInt8 = 0
+    #expect(recv(idle, &byte, 1, 0) == 0)
+    #expect(recv(waiting, &byte, 1, 0) == 1)
+
+    let stalled = try connectForTest(path)
+    defer { close(stalled) }
+    let request = #"{"operation":"exec_guest","protocol_version":"1","request":{"vm_id":"large","argv":["echo"]}}"#
+    try writeForTest(stalled, request + "\n")
+    #expect(recv(stalled, &byte, 1, MSG_PEEK) == 1)
+    let ping = try callHelper(path, "ping")
+    #expect(ping["status"] as? String == "ok")
+}
+
 @Test func unixSocketServerServesPingOverRealSocket() throws {
     let socketDirectory = try makePrivateTemporaryDirectory()
     defer { try? FileManager.default.removeItem(at: socketDirectory) }
@@ -670,13 +820,13 @@ func unixSocketServerClassifiesRejectedGuestExecResponses(guestResponse: String,
     let ping = #"{"operation":"ping","protocol_version":"1","request":{}}"# + "\n"
     let data = try sendSocketRequest(socketPath: path, payload: ping) {
         var io = UnixSocketServer.SocketIO()
-        io.accept = { fd in
+        io.ready = { fd in
             var listener = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
             if Darwin.poll(&listener, 1, 0) == 0 {
                 server.stop()
-                return -1
+                return 0
             }
-            return Darwin.accept(fd, nil, nil)
+            return 1
         }
         try server.run(io: io)
     }
@@ -691,7 +841,8 @@ func unixSocketServerClassifiesRejectedGuestExecResponses(guestResponse: String,
     registry.upsert(vmID: "existing", state: "running", healthy: true)
     let server = UnixSocketServer(
         socketPath: directory.appendingPathComponent("helper.sock").path,
-        service: HelperService(registry: registry, helperInstanceID: "persistent")
+        service: HelperService(registry: registry, helperInstanceID: "persistent"),
+        maxConnections: 1
     )
     defer { server.stop() }
 
@@ -726,6 +877,7 @@ func unixSocketServerClassifiesRejectedGuestExecResponses(guestResponse: String,
     }
 
     var io = UnixSocketServer.SocketIO()
+    io.ready = { _ in 1 }
     var interruptions: [Int32] = [EINTR, ECONNABORTED]
     var current = Client.probe
     io.accept = { _ in
@@ -1056,17 +1208,13 @@ private func bindSocketForTest(fd: Int32, path: String) throws {
     }
 }
 
-private func sendSocketRequest(
-    socketPath: String, payload: String, beforeRead: () throws -> Void = {}
-) throws -> Data {
+private func connectForTest(_ socketPath: String) throws -> Int32 {
     let clientFD = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
     guard clientFD >= 0 else {
         throw TestFailure.clientSocketUnavailable
     }
-    defer {
-        close(clientFD)
-    }
-
+    var connected = false
+    defer { if !connected { close(clientFD) } }
     let address = try unixSocketAddress(path: socketPath)
     let connectResult = withUnsafePointer(to: address.value) { pointer in
         pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockaddrPointer in
@@ -1077,24 +1225,45 @@ private func sendSocketRequest(
         throw TestFailure.socketConnectFailed
     }
 
+    var timeout = timeval(tv_sec: 2, tv_usec: 0)
+    guard setsockopt(clientFD, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0 else {
+        throw TestFailure.socketReadFailed
+    }
+    connected = true
+    return clientFD
+}
+
+private func writeForTest(_ clientFD: Int32, _ payload: String) throws {
     let payloadData = Data(payload.utf8)
     try payloadData.withUnsafeBytes { rawBuffer in
         guard let baseAddress = rawBuffer.baseAddress else {
             return
         }
-        if Darwin.write(clientFD, baseAddress, rawBuffer.count) < 0 {
+        if Darwin.write(clientFD, baseAddress, rawBuffer.count) != rawBuffer.count {
             throw TestFailure.socketWriteFailed
         }
     }
+}
 
+private func sendSocketRequest(socketPath: String, payload: String, beforeRead: () throws -> Void = {}) throws -> Data {
+    let clientFD = try connectForTest(socketPath)
+    defer { close(clientFD) }
+    try writeForTest(clientFD, payload)
     try beforeRead()
-    setSocketReceiveTimeoutForTest(clientFD)
+    return try readForTest(clientFD)
+}
+
+private func readForTest(_ clientFD: Int32) throws -> Data {
+    var data = Data()
     var buffer = [UInt8](repeating: 0, count: 4096)
-    let readCount = recv(clientFD, &buffer, buffer.count, 0)
-    guard readCount > 0 else {
-        throw TestFailure.socketReadFailed
+    while data.last != 0x0A {
+        let readCount = recv(clientFD, &buffer, buffer.count, 0)
+        guard readCount > 0 else {
+            throw TestFailure.socketReadFailed
+        }
+        data.append(buffer, count: readCount)
     }
-    return Data(buffer.prefix(readCount)).trimmingTrailingNewlines()
+    return data.trimmingTrailingNewlines()
 }
 
 private func unixSocketAddress(path: String) throws -> (value: sockaddr_un, length: socklen_t) {

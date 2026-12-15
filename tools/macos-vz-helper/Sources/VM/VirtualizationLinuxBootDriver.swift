@@ -93,6 +93,7 @@ final class VirtualizationLinuxBootDriver: VZBootDriving {
     private let machineProvider: VirtualMachineProviding
     private let sessionManager: VSockSessionManager
     private let connectionTokenFactory: () -> String
+    private let machinesLock = NSLock()
     private var machines: [String: VirtualMachineControlling] = [:]
     private let defaultWorkspaceRoot = "/workspace"
 
@@ -138,7 +139,7 @@ final class VirtualizationLinuxBootDriver: VZBootDriving {
         do {
             try machine.installSocketListener(listener.listener, port: spec.vsockPort)
             try machine.start(timeoutSeconds: startupTimeoutSeconds)
-            machines[vmID] = machine
+            machinesLock.withLock { machines[vmID] = machine }
             return resourceSnapshot
         } catch {
             try? machine.stop()
@@ -148,7 +149,7 @@ final class VirtualizationLinuxBootDriver: VZBootDriving {
     }
 
     func stop(vmID: String) throws {
-        guard let machine = machines.removeValue(forKey: vmID) else {
+        guard let machine = machinesLock.withLock({ machines.removeValue(forKey: vmID) }) else {
             sessionManager.removeSession(vmID: vmID)
             return
         }
