@@ -17,8 +17,12 @@ Security:
 from __future__ import annotations
 
 import os
+import stat
 from collections.abc import Callable, Mapping
+from copy import deepcopy
 from dataclasses import dataclass, field
+from functools import lru_cache
+from threading import Lock
 from typing import Any
 from urllib.parse import urlparse
 
@@ -567,7 +571,62 @@ class ScraperRouter:
         return plan
 
 
+# lru_cache permits duplicate concurrent misses. Only lookup and construction
+# need serialization. URL matching and user-agent rotation stay outside the lock.
+_RULES_LOCK = Lock()
+
+
+@dataclass(frozen=True)
+class _RuleRevision:
+    """Identify the file and the loader that normalizes its contents."""
+
+    router_type: type[ScraperRouter]
+    path: str
+    stamp: tuple[int, ...]
+
+
+@lru_cache(maxsize=16)
+def _routers_for_revision(revision: _RuleRevision) -> Callable[[str, bool], ScraperRouter]:
+    """Validate one file revision once across compatible router settings."""
+    rules = revision.router_type.load_rules_from_yaml(revision.path)
+
+    @lru_cache(maxsize=8)
+    def get_router(ua_mode: str, respect_robots: bool) -> ScraperRouter:
+        return revision.router_type(rules, ua_mode=ua_mode, default_respect_robots=respect_robots)
+
+    return get_router
+
+
+def resolve_yaml_plan(
+    router_type: type[ScraperRouter],
+    url: str,
+    path: str | os.PathLike[str],
+    *,
+    ua_mode: str,
+    default_respect_robots: bool,
+) -> ScrapePlan:
+    """Resolve a fresh plan, sharing only routers for unchanged regular files."""
+    path = os.fspath(path)
+    try:
+        info = os.stat(path)
+    except (OSError, ValueError):
+        info = None
+    if info is None or not stat.S_ISREG(info.st_mode):
+        # Keep the loader's original missing-file and error behavior.
+        rules = router_type.load_rules_from_yaml(path)
+        return router_type(rules, ua_mode=ua_mode, default_respect_robots=default_respect_robots).resolve(url)
+
+    stamp = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+    with _RULES_LOCK:
+        get_router = _routers_for_revision(_RuleRevision(router_type, path, stamp))
+        router = get_router(ua_mode, default_respect_robots)
+    # Schema and strategy settings can contain nested mutable YAML nodes.
+    # Copy only the matched plan, never the entire domain catalogue.
+    return deepcopy(router.resolve(url))
+
+
 __all__ = [
+    "resolve_yaml_plan",
     "ScraperRouter",
     "ScrapePlan",
 ]

@@ -37,6 +37,18 @@ copied onto a later article success or final no-content result but never make
 default extraction successful by themselves. An explicit strategy order keeps
 ordered first-success behavior, including terminal regex success.
 
+## Routing configuration
+
+Canonical article and enhanced crawl requests share validated rules for up to
+16 recent YAML file revisions per process. Each revision keeps up to eight
+routers keyed by user-agent mode and the robots default. Each URL gets a fresh
+plan, including the current backend override and any rotating user agent.
+
+The router checks path, device, inode, size and nanosecond modification and
+change times before reuse. Replace the file atomically when updating rules.
+Missing files use default routing and parse errors follow the existing caller
+error handling. Neither case serves a previously cached revision.
+
 ## HTTP Integration
 
 - `POST /api/v1/research/websearch` runs provider search with optional subquery,
