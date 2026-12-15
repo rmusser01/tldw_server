@@ -44,6 +44,7 @@ from tldw_Server_API.app.api.v1.schemas.prompt_studio_base import (
     StandardResponse,
 )
 from tldw_Server_API.app.api.v1.schemas.prompt_studio_project import (
+    FewShotExample,
     LineageResponse,
     PromptCreate,
     PromptResponse,
@@ -1148,7 +1149,22 @@ async def update_prompt(
         # Create new version
         few_shot_payload = None
         if updates.few_shot_examples is not None:
-            few_shot_payload = [model_dump_compat(ex) for ex in updates.few_shot_examples]
+            # Public examples omit server-owned training digests and variant identity.
+            # Recover them only from this saved parent for unchanged examples.
+            measured = {
+                item["source_case_id"]: item
+                for item in current_prompt.get("few_shot_examples") or []
+                if isinstance(item, dict)
+                and type(item.get("source_case_id")) is int
+                and ("source_task_digest" in item or "source_task_digests" in item)
+            }
+            few_shot_payload = []
+            for example in updates.few_shot_examples:
+                saved = measured.get(example.source_case_id) if example.source_case_id is not None else None
+                if saved and FewShotExample(**saved) == example:
+                    few_shot_payload.append(saved)
+                else:
+                    few_shot_payload.append(model_dump_compat(example))
 
         modules_payload = None
         if updates.modules_config is not None:

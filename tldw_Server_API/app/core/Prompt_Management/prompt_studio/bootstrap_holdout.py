@@ -90,6 +90,13 @@ def _grading_contract(case: dict, program_enabled: bool) -> tuple[str | None, st
     return mode or "response_overlap", None
 
 
+def has_training_provenance(example: dict) -> bool:
+    """A manual API example has a null source ID. Even a partial digest requires verification."""
+    return (
+        example.get("source_case_id") is not None or "source_task_digest" in example or "source_task_digests" in example
+    )
+
+
 class IncompleteTrainingProvenance(ValueError):
     """A measured example lacks enough evidence for a safe new partition."""
 
@@ -188,8 +195,7 @@ def freeze_bootstrap(
         "messages": {},
     }
     examples = snapshot["prompt"].get("few_shot_examples") or []
-    provenance = {"source_case_id", "source_task_digest", "source_task_digests"}
-    prior_examples = [e for e in examples if isinstance(e, dict) and provenance.intersection(e)]
+    prior_examples = [e for e in examples if isinstance(e, dict) and has_training_provenance(e)]
     prior_examples.extend(prompt.get("inherited_examples") or [])
     task_prompt = snapshot["prompt"]
     if prior_examples:

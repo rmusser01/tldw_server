@@ -83,3 +83,23 @@ def test_legacy_compact_root_uuid_matches_backfilled_family(prompt_studio_dual_b
         )
     assert db.inherited_training(db.get_prompt(source["id"])) == []
     assert db.inherited_training(child) == []
+
+
+def test_manual_examples_with_null_source_are_not_training_history(prompt_studio_dual_backend_db):
+    """The public API includes a null source on ordinary hand-written examples."""
+    from tldw_Server_API.app.api.v1.schemas.prompt_studio_project import FewShotExample
+
+    _, db = prompt_studio_dual_backend_db
+    project = db.create_project(name="Manual", user_id="7")["id"]
+    manual = FewShotExample(inputs={"q": "manual"}, outputs={"response": "Sam"}).model_dump()
+    assert manual["source_case_id"] is None
+    parent = db.create_prompt(project, "Owner", user_prompt="Who owns {{q}}?", few_shot_examples=[manual])
+    child = db.create_prompt_version(parent["id"], change_description="Remove examples", few_shot_examples=[])
+    assert db.inherited_training(child) == []
+    cases = [
+        db.create_test_case(project, str(i), inputs={"q": str(i)}, expected_outputs={"response": "Sam"})
+        for i in range(4)
+    ]
+    frozen = freeze_bootstrap(prompt=parent, signature=None, cases=cases, actor="7", config={}, program_enabled=False)
+    assert frozen["preview"]["ready"]
+    assert frozen["prompt"]["few_shot_examples"] == [manual]

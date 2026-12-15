@@ -119,6 +119,11 @@ async def test_approved_revisions_and_scoped_replay(prompt_studio_dual_backend_d
     assert "secret answer" not in str(receipt).lower()
     oid = receipt["optimization"]["id"]
     assert receipt["job_id"] == "one-job"
+    assert receipt["optimization"]["approval"] == {
+        "rewrite_prompt_id": data["rewrite_prompt_id"],
+        "preview_digest": fresh["digest"],
+        "approved_examples_digest": fresh["examples_digest"],
+    }
     db.update_test_case(example, {"inputs": {"q": "unreviewed edit"}})
     state = db.get_bootstrap_state(oid)
     assert state["snapshot"]["cases"][str(example)]["inputs"]["q"] != "unreviewed edit"

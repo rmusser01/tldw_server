@@ -190,3 +190,31 @@ async def test_renderer_drift_marks_only_affected_cell(isolated_db, monkeypatch)
     assert row["initial_metrics"]["score"] is row["final_metrics"]["score"] is row["improvement_percentage"] is None
     assert len(calls) == 7 and report["decision_reason"] == "incomplete_evidence"
     assert report["rows"][0]["cells"]["original_examples"]["reason"] == "renderer_changed"
+
+
+@pytest.mark.asyncio
+async def test_editing_child_preserves_private_provenance(prompt_studio_dual_backend_db, monkeypatch):
+    """An ordinary GET/edit round trip must not strip the server's evidence."""
+    from tldw_Server_API.app.api.v1.endpoints.prompt_studio import prompt_studio_prompts as prompts
+
+    _, db = prompt_studio_dual_backend_db
+    payload, oid, _, _ = await experiment(db, monkeypatch)
+    await process(db, payload, oid)
+    pid = db.get_bootstrap_state(oid)["variant_ids"]["original_examples"]
+    saved = db.get_prompt(pid)
+    examples = prompts.PromptResponse(**saved).model_dump()["few_shot_examples"]
+    assert "variant" not in examples[0]
+    examples[0]["optimization_uuid"] = "untrusted"
+    edited = await prompts.update_prompt(
+        prompt_id=pid,
+        updates=prompts.PromptUpdate(change_description="Edit", user_prompt="Edit {{q}}", few_shot_examples=examples),
+        db=db,
+        security_config=prompts.get_security_config(),
+        user_context=ACTOR,
+    )
+    updated = db.get_prompt(edited.data.id)
+    assert updated["few_shot_examples"] == saved["few_shot_examples"]
+    listing = db.list_prompts(saved["project_id"])["prompts"]
+    entry = next(row for row in listing if row["id"] == edited.data.id)
+    assert entry["few_shot_examples"] is None
+    assert entry["experiment_uuid"] == saved["few_shot_examples"][0]["optimization_uuid"]

@@ -830,11 +830,21 @@ async def _ablation_submission(
     # A cancellation or another dispatch can commit while a replay leaves selection.
     # Keep Jobs I/O outside the Studio transaction to preserve worker lock order.
     current = repo.receipt(data.project_id, actor, key, digest)
-    if not current or current[0]["uuid"] != record["uuid"]:
+    if not current or current[0]["uuid"] != record["uuid"] or not isinstance(data, AblationCreateRequest):
         raise HTTPException(409, {"code": "receipt_unavailable"})
     record, job_id = current
     result = _dispatch_bootstrap(repo, record, job_id, actor, owner, request)
-    result["optimization"] = {**record, "final_metrics": summary_metrics(record.get("final_metrics") or {})}
+    # Receipt lookup matched the stored launch identity, including both approvals.
+    # Return only the binding needed to retire the client's pending request.
+    result["optimization"] = {
+        **record,
+        "approval": {
+            "rewrite_prompt_id": data.rewrite_prompt_id,
+            "preview_digest": data.preview_digest,
+            "approved_examples_digest": data.approved_examples_digest,
+        },
+        "final_metrics": summary_metrics(record.get("final_metrics") or {}),
+    }
     return StandardResponse(success=True, data=result)
 
 
@@ -1721,6 +1731,10 @@ async def get_optimization_history(
             for entry in timeline_records
         ]
 
+        metrics = optimization.get("final_metrics") or {}
+        report = metrics.get("held_out") if isinstance(metrics, dict) else None
+        if isinstance(report, dict) and report.get("protocol") == "studio_ablation_v1":
+            optimization = {**optimization, "final_metrics": summary_metrics(metrics)}
         return StandardResponse(
             success=True,
             data={

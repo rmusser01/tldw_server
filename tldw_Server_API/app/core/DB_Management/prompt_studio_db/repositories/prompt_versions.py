@@ -60,6 +60,8 @@ class PromptVersionsRepository:
             check_root(source.get("uuid"))
             return []
         db = self.session
+        from tldw_Server_API.app.core.Prompt_Management.prompt_studio.bootstrap_holdout import has_training_provenance
+
         fields = {"source_case_id", "source_task_digest", "source_task_digests"}
         # Follow parent links across renames. UNION deduplicates a corrupt cycle before we validate it.
         query = """
@@ -89,7 +91,7 @@ class PromptVersionsRepository:
             if not ancestor or current == source["id"]:
                 raise InputError("Incomplete training provenance")
             for item in ancestor.get("few_shot_examples") or []:
-                if isinstance(item, dict) and fields.intersection(item):
+                if isinstance(item, dict) and has_training_provenance(item):
                     evidence.append({key: item[key] for key in fields if key in item})
             current = ancestor["parent_version_id"]
             if current is None:

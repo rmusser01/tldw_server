@@ -79,12 +79,24 @@ def replay(client, db, monkeypatch, owner, headers):
     receipt = unpack(client.post(url, json=approved, headers=submit))
     oid = receipt["optimization"]["id"]
     assert "examples" not in receipt["optimization"]["final_metrics"]["held_out"]
+    monkeypatch.setattr(PromptStudioJobsAdapter, "get_latest_job_for_entity", lambda *args, **kwargs: None)
+    monkeypatch.setattr(PromptStudioJobsAdapter, "list_jobs_for_entity", lambda *args, **kwargs: [])
+
+    def check_history(status):
+        history = unpack(client.get(f"{OPT}/history/{oid}", headers=headers))
+        assert history["progress"]["status"] == status
+        summary = history["optimization"]["final_metrics"]["held_out"]
+        assert summary["protocol"] == "studio_ablation_v1"
+        assert {"examples", "rows", "digest", "example_ids", "examples_digest"}.isdisjoint(summary)
+
+    check_history("pending")
     monkeypatch.delenv("TLDW_PS_ABLATION_ENABLED")
     retry = unpack(client.post(url, json=approved, headers=submit))
     assert retry["optimization"]["id"] == oid and retry["job_id"] == receipt["job_id"]
     assert len(payloads) == 1
     client.portal.call(process, db, payloads[0], oid)
     assert len(calls) == 8
+    check_history("completed")
     detail = f"{OPT}/get/{oid}"
     record = unpack(client.get(detail, headers=headers))
     held = record["final_metrics"]["held_out"]
