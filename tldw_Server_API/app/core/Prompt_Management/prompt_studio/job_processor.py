@@ -21,6 +21,7 @@ from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime i
 from ..optimization_model_config import (
     normalize_durable_optimization_config,
     reconcile_optimization_strategy,
+    reject_unsupported_budget,
     strip_sensitive_optimization_config,
 )
 from .job_types import JobType
@@ -799,6 +800,8 @@ class JobProcessor:
             if not isinstance(row_cfg, dict):
                 row_cfg = {}
 
+            # A legacy Jobs snapshot must never overwrite an unenforceable persisted cap.
+            reject_unsupported_budget(row_cfg)
             payload_config = payload.get("optimization_config")
             if isinstance(payload_config, str):
                 try:
@@ -807,6 +810,7 @@ class JobProcessor:
                     payload_config = None
             normalized_payload_config: dict[str, Any] | None = None
             if isinstance(payload_config, dict) and payload_config:
+                reject_unsupported_budget(payload_config)
                 try:
                     normalized_payload_config = (
                         normalize_durable_optimization_config(
