@@ -1983,6 +1983,7 @@ jobs:
               tldw_Server_API/tests/Services/test_shutdown_*.py
               tldw_Server_API/tests/Services/test_lifespan_*.py
               tldw_Server_API/tests/Services/test_worker_lifecycle_ownership_matrix.py
+              tldw_Server_API/tests/Services/test_governor_reload_lifespan.py
               tldw_Server_API/tests/Services/test_companion_consolidation_lifespan.py
           - name: platform-services-core
             paths: >-
@@ -3845,6 +3846,7 @@ jobs:
               tldw_Server_API/tests/Services/test_shutdown_*.py
               tldw_Server_API/tests/Services/test_lifespan_*.py
               tldw_Server_API/tests/Services/test_worker_lifecycle_ownership_matrix.py
+              tldw_Server_API/tests/Services/test_governor_reload_lifespan.py
               tldw_Server_API/tests/Services/test_companion_consolidation_lifespan.py
           - name: platform-services-core
             paths: >-
@@ -5507,6 +5509,7 @@ jobs:
               tldw_Server_API/tests/Services/test_shutdown_*.py
               tldw_Server_API/tests/Services/test_lifespan_*.py
               tldw_Server_API/tests/Services/test_worker_lifecycle_ownership_matrix.py
+              tldw_Server_API/tests/Services/test_governor_reload_lifespan.py
               tldw_Server_API/tests/Services/test_companion_consolidation_lifespan.py
           - name: platform-services-core
             paths: >-
