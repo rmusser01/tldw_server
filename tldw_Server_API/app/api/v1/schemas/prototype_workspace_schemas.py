@@ -3,8 +3,9 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from tldw_Server_API.app.core.Prototype_Workspaces.models import PrototypeCreationSource
 
 PrototypeErrorCategory = Literal[
     "invalid_or_unavailable_link",
@@ -74,13 +75,23 @@ def prototype_error_detail(
 
 class PrototypeWorkspaceCreateRequest(BaseModel):
     title: str = Field(..., min_length=1, max_length=255)
-    creation_source: str = Field(..., min_length=1, max_length=64)
+    creation_source: PrototypeCreationSource
     description: str | None = Field(None, max_length=2000)
     prompt: str | None = None
     preview_policy: dict[str, Any] = Field(default_factory=dict)
     share_policy: dict[str, Any] = Field(default_factory=dict)
     runtime_policy: dict[str, Any] = Field(default_factory=dict)
     designated_promoter_ids: list[int] = Field(default_factory=list)
+
+    @field_validator("creation_source", mode="before")
+    @classmethod
+    def normalize_source(cls, value: Any) -> Any:
+        """Keep the existing raw length limit before matching normalized sources."""
+        if isinstance(value, str):
+            if len(value) > 64:
+                raise ValueError("creation_source must not exceed 64 characters")
+            return value.strip().lower()
+        return value
 
 
 class PrototypeWorkspaceResponse(BaseModel):
@@ -151,6 +162,7 @@ class PrototypePromotionRequestSummaryResponse(BaseModel):
     candidate_snapshot_id: str
     requested_by_user_id: int | None = None
     requested_by_shared_actor_id: str | None = None
+    request_reason: str | None = None
     status: str
     reviewed_by_user_id: int | None = None
     review_notes: str | None = None
@@ -201,6 +213,7 @@ class PrototypePromotionRequestResponse(BaseModel):
     candidate_snapshot_id: str
     requested_by_user_id: int | None = None
     requested_by_shared_actor_id: str | None = None
+    request_reason: str | None = None
     status: str
     reviewed_by_user_id: int | None = None
     review_notes: str | None = None

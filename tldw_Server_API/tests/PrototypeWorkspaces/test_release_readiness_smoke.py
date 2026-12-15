@@ -22,6 +22,7 @@ from tldw_Server_API.app.core.AuthNZ.migrations import (
     migration_077_create_sharing_tables,
     migration_086_create_prototype_workspace_tables,
     migration_087_expand_share_tokens_resource_type_for_prototypes,
+    migration_114_prototype_promotion_request_reason,
 )
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 
@@ -173,6 +174,7 @@ def _build_release_smoke_app(
     migration_077_create_sharing_tables(conn)
     migration_087_expand_share_tokens_resource_type_for_prototypes(conn)
     migration_086_create_prototype_workspace_tables(conn)
+    migration_114_prototype_promotion_request_reason(conn)
     conn.execute(
         "INSERT INTO users (id, username, email, password_hash) VALUES (1, 'owner', 'owner@test.com', 'hash')"
     )
@@ -309,6 +311,7 @@ def test_owner_collaborator_promotion_smoke_covers_failure_and_success(
         },
     )
     assert promotion.status_code == 201
+    assert promotion.json()["request_reason"] == "Ready for Gate 8 review"
     promotion_request_id = promotion.json()["id"]
 
     failed_review = client.post(
@@ -351,6 +354,12 @@ def test_owner_collaborator_promotion_smoke_covers_failure_and_success(
     assert successful_review.json()["canonical_snapshot_id"] == promoted_candidate["snapshot_id"]
     assert successful_review.json()["preview_handle"]
 
+    detail = client.get(f"/api/v1/prototype-workspaces/{workspace_id}").json()
+    requests = {item["id"]: item for item in detail["promotion_requests"]}
+    promoted = requests[second_promotion.json()["id"]]
+    assert promoted["request_reason"] == "Ready for successful Gate 8 review"
+    assert promoted["review_notes"] == "Exercise passing validator"
+    assert requests[promotion_request_id]["request_reason"] == "Ready for Gate 8 review"
     after_success = _run(harness.repo.get_workspace(workspace_id))
     assert after_success["canonical_snapshot_id"] == promoted_candidate["snapshot_id"]
     assert after_success["last_known_good_snapshot_id"] == promoted_candidate["snapshot_id"]

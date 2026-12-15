@@ -193,9 +193,11 @@ def test_services(monkeypatch, repo, tmp_path):
         repo,
         signing_secret="session-test-secret",
     )
+    service_factory = prototype_endpoints._get_service
     service = PrototypeWorkspaceService(
         repo=repo,
         preview_broker=preview_broker,
+        publish_validator=lambda **kwargs: True,
     )
     jobs_service = PrototypeWorkspaceJobs(
         repo=repo,
@@ -209,6 +211,7 @@ def test_services(monkeypatch, repo, tmp_path):
     monkeypatch.setattr(prototype_endpoints, "_get_preview_broker", lambda: preview_broker)
 
     return SimpleNamespace(
+        service_factory=service_factory,
         repo=repo,
         service=service,
         access_service=access_service,
@@ -368,10 +371,54 @@ class TestPrototypeWorkspaceEndpoints:
                 "status": "pending",
                 "reviewed_by_user_id": None,
                 "review_notes": None,
+                "request_reason": None,
                 "created_at": promotion_request["created_at"],
                 "updated_at": promotion_request["updated_at"],
             }
         ]
+
+    @pytest.mark.parametrize("source", ["unknown", "   ", " " * 65 + "prompt"])
+    def test_invalid_source_is_rejected_before_writes(self, client, prototype_db, source):
+        response = client.post("/api/v1/prototype-workspaces", json={"title": "Example", "creation_source": source})
+        assert response.status_code == 422
+        assert prototype_db.execute("SELECT COUNT(*) FROM prototype_workspaces").fetchone()[0] == 0
+        assert prototype_db.execute("SELECT COUNT(*) FROM prototype_snapshots").fetchone()[0] == 0
+
+    @pytest.mark.parametrize("source", ["prompt", "template", "existing_workspace"])
+    def test_creation_source_matches_openapi_after_normalization(self, client, test_app, source):
+        response = client.post(
+            "/api/v1/prototype-workspaces", json={"title": "Example", "creation_source": f" {source.upper()} "}
+        )
+        assert response.status_code == 201
+        assert response.json()["creation_source"] == source
+        schema = test_app.openapi()["components"]["schemas"]["PrototypeWorkspaceCreateRequest"]
+        assert set(schema["properties"]["creation_source"]["enum"]) == {"prompt", "template", "existing_workspace"}
+
+    def test_approval_without_validator_keeps_request_pending(self, client, test_services, monkeypatch):
+        """Exercise the production service factory with only the store and preview broker supplied."""
+        from tldw_Server_API.app.api.v1.endpoints import prototype_workspaces as endpoints
+
+        workspace, _, _, request = _seed_pending_promotion_request(
+            test_services, title="No validator", share_link_id=91, snapshot_id="candidate-no-validator"
+        )
+        monkeypatch.setattr(endpoints, "_get_service", test_services.service_factory)
+        review = client.post(
+            f"/api/v1/prototype-promotions/{request['id']}/review", json={"decision": "approve"}
+        )
+        assert review.status_code == 200
+        result = review.json()
+        assert result["status"] == "failed"
+        assert result["failure_code"] == "publish_validation_unavailable"
+        assert result["preview_handle"] is None
+        detail = client.get(f"/api/v1/prototype-workspaces/{workspace['id']}").json()
+        for key in (
+            "canonical_snapshot_id",
+            "last_known_good_snapshot_id",
+            "canonical_preview_status",
+            "publish_validation_status",
+        ):
+            assert detail[key] == workspace[key]
+        assert detail["promotion_requests"][0]["status"] == "pending"
 
     def test_owner_can_create_workspace_and_request_branch_session(self, client: TestClient) -> None:
         created = client.post(
@@ -504,7 +551,17 @@ class TestPrototypeWorkspaceEndpoints:
         self,
         client: TestClient,
         test_services: SimpleNamespace,
+        prototype_db,
+        tmp_path,
+        monkeypatch,
     ) -> None:
+        import sqlite3
+        from contextlib import closing
+
+        from tldw_Server_API.app.api.v1.endpoints import prototype_workspaces as endpoints
+        from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
+        from tldw_Server_API.app.core.AuthNZ.repos.prototype_workspaces_repo import PrototypeWorkspacesRepo
+
         workspace, _ = _seed_workspace(test_services, title="Promotion request prototype")
         access_context = _seed_external_access(
             test_services,
@@ -551,6 +608,30 @@ class TestPrototypeWorkspaceEndpoints:
         assert body["candidate_snapshot_id"] == candidate_snapshot["snapshot_id"]
         assert body["status"] == "pending"
         assert body["requested_by_shared_actor_id"] == access_context.shared_actor_id
+        assert body["request_reason"] == "Ready for owner review"
+        detail_url = f"/api/v1/prototype-workspaces/{workspace['id']}"
+        pending = client.get(detail_url).json()["promotion_requests"][0]
+        assert pending["request_reason"] == body["request_reason"]
+        assert pending["review_notes"] is None
+        rejected = client.post(
+            f"/api/v1/prototype-promotions/{body['id']}/review",
+            json={"decision": "reject", "review_notes": "Revise before publication"},
+        )
+        assert rejected.status_code == 200
+        # Reopen the committed result with a fresh repository and SQLite connection.
+        path = tmp_path / "prototype.db"
+        with closing(sqlite3.connect(path)) as copy:
+            prototype_db.backup(copy)
+        pool = DatabasePool()
+        pool.db_path = str(path)
+        pool._initialized = True
+        monkeypatch.setattr(endpoints, "_get_repo", lambda: PrototypeWorkspacesRepo(db_pool=pool))
+        try:
+            reviewed = client.get(detail_url).json()["promotion_requests"][0]
+        finally:
+            _run(pool.close())
+        assert reviewed["request_reason"] == body["request_reason"]
+        assert reviewed["review_notes"] == "Revise before publication"
 
     def test_collaborator_cannot_submit_promotion_request_for_another_branch(
         self,

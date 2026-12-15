@@ -326,8 +326,17 @@ class PrototypeWorkspaceService:
             review_baseline_snapshot_id=resolved_review_baseline_snapshot_id or None,
             promotion_request=promotion_request,
         )
-        validation_ok = bool(validation.get("ok"))
-        if not validation_ok:
+        if validation is None:
+            # No verdict was issued. Leave the pending request available for a later review.
+            return PrototypePromotionResult(
+                status="failed",
+                failure_code="publish_validation_unavailable",
+                prototype_workspace_id=prototype_workspace_id,
+                candidate_snapshot_id=candidate_snapshot_id,
+                canonical_snapshot_id=canonical_snapshot_id or None,
+                details={"reason": "Publish validation is unavailable"},
+            ).to_dict()
+        if validation.get("ok") is not True:
             failure_reason = str(
                 validation.get("reason")
                 or validation.get("failure_code")
@@ -489,10 +498,10 @@ class PrototypeWorkspaceService:
             return parent_snapshot_id != review_baseline_snapshot_id
         return False
 
-    async def _run_publish_validator(self, **kwargs: Any) -> dict[str, Any]:
+    async def _run_publish_validator(self, **kwargs: Any) -> dict[str, Any] | None:
         validator = self._publish_validator
         if validator is None:
-            return {"ok": True}
+            return None
 
         candidate = None
         if hasattr(validator, "validate_publish_candidate"):
@@ -502,16 +511,16 @@ class PrototypeWorkspaceService:
         elif callable(validator):
             candidate = validator(**kwargs)
         else:
-            return {"ok": False, "reason": "publish validator is not callable"}
+            return None
 
         if inspect.isawaitable(candidate):
             candidate = await candidate
 
         if isinstance(candidate, bool):
-            return {"ok": bool(candidate)}
+            return {"ok": candidate}
         if isinstance(candidate, dict):
             return dict(candidate)
-        return {"ok": bool(candidate)}
+        return {"ok": False, "reason": "Invalid publish validator result"}
 
     @staticmethod
     def _is_promoter(workspace: dict[str, Any], reviewer_user_id: int) -> bool:
