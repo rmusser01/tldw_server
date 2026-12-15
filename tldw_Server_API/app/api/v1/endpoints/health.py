@@ -9,8 +9,8 @@ from loguru import logger
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import RequirePermission, get_auth_principal
 from tldw_Server_API.app.api.v1.schemas.health_schemas import ReadinessResponse
+from tldw_Server_API.app.core.AuthNZ import principal_model
 from tldw_Server_API.app.core.AuthNZ.permissions import SYSTEM_LOGS
-from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.DB_Management.DB_Manager import create_workflows_database
 from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
 from tldw_Server_API.app.core.Metrics.system_resources import sample_system_resources
@@ -319,7 +319,7 @@ def _calculate_security_status(summary: dict[str, Any]) -> dict[str, Any]:
 
 
 @router.get("/health/security", tags=["health"], summary="Security posture overview")
-async def api_security_health(principal: AuthPrincipal = Depends(get_auth_principal)) -> JSONResponse:
+async def api_security_health(principal: principal_model.AuthPrincipal = Depends(get_auth_principal)) -> JSONResponse:
     """Summarize recent security audit activity and map to a risk posture."""
     response: dict[str, Any] = {
         "timestamp": _utcnow_iso(),

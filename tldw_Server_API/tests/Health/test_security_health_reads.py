@@ -34,7 +34,6 @@ def _client(user_id: int | None) -> httpx.AsyncClient:
 async def test_polling_uses_scoped_read_only_snapshots(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mode: str
 ) -> None:
-    monkeypatch.chdir(tmp_path)
     path = tmp_path / "events #1.db"
     monkeypatch.setitem(settings, "AUDIT_STORAGE_MODE", mode)
     monkeypatch.setitem(settings, "AUDIT_STORAGE_ROLLBACK", False)
@@ -93,7 +92,6 @@ async def test_polling_uses_scoped_read_only_snapshots(
 async def test_no_scope_or_missing_audit_file_is_unknown(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, uid: int | None
 ) -> None:
-    monkeypatch.chdir(tmp_path)
     path = tmp_path / "missing.db"
     monkeypatch.setitem(settings, "AUDIT_STORAGE_MODE", "shared")
     monkeypatch.setitem(settings, "AUDIT_STORAGE_ROLLBACK", False)
