@@ -1233,7 +1233,7 @@ def post_character_turn(
     try:
         # Take the quota lock before the database write lock, as standalone user posts do.
         # The user writer below re-enters the same lock.
-        with get_message_publication_lock(conversation_id), db.transaction() as conn:
+        with get_message_publication_lock(conversation_id), db._keyword_publication() as conn:
             if is_cancelled():
                 raise asyncio.CancelledError
             if not db.conversation_store.lock_owned_global_conversation(conversation_id, owner_id, conn=conn):
