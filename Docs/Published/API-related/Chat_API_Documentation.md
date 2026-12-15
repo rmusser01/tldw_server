@@ -93,6 +93,7 @@ Key fields:
   - Requirements:
     - `conversation_id` is required when `tldw_continuation` is present.
     - `conversation_id` must reference an existing conversation.
+    - The history limit controls how many turns enter the prompt. Chat checks the full chain of active parents, including parents outside that window. A cycle or a parent from another conversation returns `409`. A missing or deleted parent ends the chain. A missing or deleted anchor returns `404`.
   - Persistence behavior:
     - When `save_to_db=true`, the generated assistant message is saved with `parent_message_id=<from_message_id>`.
     - `assistant_prefill` is context-only and is not saved as a separate message turn.
