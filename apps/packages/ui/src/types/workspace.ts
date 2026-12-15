@@ -646,17 +646,19 @@ export const DEFAULT_AUDIO_SETTINGS: AudioGenerationSettings = {
 // ─────────────────────────────────────────────────────────────────────────────
 
 export interface WorkspaceNote extends KnowledgeNoteHead {
-  workspaceTagBase?: { workspaceId: string; authority?: string; tags: string[]; version: number };
-  pendingNoteWriteKey?: string;
-  pendingKnowledgeProvenance?: KnowledgeNoteProvenance;
-  pendingMessageRefs?: { workspaceId: string; ids: string[] };
-  id?: string | number; // Canonical Notes UUID or legacy workspace note ID
-  title: string;
-  content: string;
-  keywords: string[];
-  version?: number; // For optimistic locking on updates
-  isDirty: boolean; // Has unsaved changes
-  createUncertain?: boolean; // A create may have committed despite a missing response.
+  workspaceTagBase?: { workspaceId: string; authority?: string; tags: string[]; version: number }
+  pendingMessageRefs?: { workspaceId: string; ids: string[] }
+  serverWorkspaceId?: string
+  serverScopeKey?: string
+  pendingNoteWriteKey?: string
+  pendingKnowledgeProvenance?: KnowledgeNoteProvenance
+  id?: string | number // Canonical Notes UUID or legacy workspace note ID
+  title: string
+  content: string
+  keywords: string[]
+  version?: number // For optimistic locking on updates
+  isDirty: boolean // Has unsaved changes
+  createUncertain?: boolean // A create may have committed despite a missing response.
 }
 
 export const DEFAULT_WORKSPACE_NOTE: WorkspaceNote = {

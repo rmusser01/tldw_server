@@ -482,7 +482,7 @@ def test_pg_owner_start_fault_rolls_back_native_started_work(publication_db, mon
 
     def fault(cursor, query, *args, **kwargs):
         result = execute(cursor, query, *args, **kwargs)
-        if query == "BEGIN":
+        if query == "BEGIN ISOLATION LEVEL READ COMMITTED":
             raise RuntimeError("after native start")
         return result
 
@@ -948,7 +948,7 @@ def test_pg_entry_error_survives_fault_after_native_cleanup(publication_db, monk
 
     def failed_start(cursor, query, *args, **kwargs):
         result = execute(cursor, query, *args, **kwargs)
-        if cursor.connection is raw and query == "BEGIN":
+        if cursor.connection is raw and query == "BEGIN ISOLATION LEVEL READ COMMITTED":
             raise primary
         return result
 

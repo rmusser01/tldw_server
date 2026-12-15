@@ -17,7 +17,7 @@ export type UseFileUploadOptions = {
   notification: {
     error: (opts: { message: string; description: string }) => void;
   };
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- i18next overloaded TFunction compatibility
   t: (...args: any[]) => unknown;
   uploadedFiles: UploadedFile[];
   setUploadedFiles: (files: UploadedFile[]) => void;

@@ -1675,8 +1675,9 @@ describe("owned workspace store integration", () => {
       }
     })
     try {
-      const hydration = useWorkspaceStore.persist.rehydrate()
       open()
+      const hydration = useWorkspaceStore.persist.rehydrate()
+      expect(() => state().beginOwnedWorkspace(scope, "other")).toThrow(/hydration/)
       state().updateNoteContent("Live owned content")
       const observed: string[] = []
       const unsubscribe = useWorkspaceStore.subscribe((value) =>

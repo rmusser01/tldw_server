@@ -1097,7 +1097,7 @@ def test_message_send_locks_conversation_before_reply(deletion_db, monkeypatch, 
     attempting = threading.Event()
     order = []
     resume = db.conversation_resume_store.get_roleplay_resume_state
-    lock = db.lock_message_for_edit
+    lock = db.message_store.lock_message_for_edit
 
     def observe_conversation(*args, **kwargs):
         if kwargs.get("lock_for_update"):
@@ -1120,7 +1120,7 @@ def test_message_send_locks_conversation_before_reply(deletion_db, monkeypatch, 
             db._lock_workspace_for_content_write(conn, "ws-delete")
             resume(conversation_id, conn=conn, lock_for_update=True)
             monkeypatch.setattr(db.conversation_resume_store, "get_roleplay_resume_state", observe_conversation)
-            monkeypatch.setattr(db, "lock_message_for_edit", observe_message)
+            monkeypatch.setattr(db.message_store, "lock_message_for_edit", observe_message)
             future = executor.submit(send)
             assert attempting.wait(10)
             with pytest.raises(FutureTimeout):

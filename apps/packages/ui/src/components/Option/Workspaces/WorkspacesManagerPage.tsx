@@ -4,12 +4,12 @@ import { useNavigate } from "react-router-dom"
 import { Button } from "@/components/Common/Button"
 import { Alert } from "@/components/ui/primitives"
 import { useTldwApiClient } from "@/hooks/useTldwApiClient"
-import { buildResearchWorkspaceReturnPath } from "@/routes/route-paths"
+import { buildResearchWorkspacePath, buildResearchWorkspaceReturnPath } from "@/routes/route-paths"
 import {
   createOwnedWorkspaceDirectoryContext,
   createOwnedWorkspaceLifecycleContext
 } from "@/services/owned-workspace-opening"
-import { COOKIE_SESSION_CONFIG_KEY } from "@/services/tldw/browser-networking"
+import { watchChatAccountChanges } from "@/services/chat-account-boundary"
 import {
   MANUAL_SESSION_KEY,
   REFRESH_ROTATION_KEY
@@ -76,8 +76,6 @@ export const WorkspacesManagerPage = () => {
   const api = useTldwApiClient()
   const navigate = useNavigate()
   const [workspaces, setWorkspaces] = React.useState<WorkspaceApiResponse[]>([])
-
-
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
   const [searchQuery, setSearchQuery] = React.useState("")
@@ -95,13 +93,18 @@ export const WorkspacesManagerPage = () => {
   const viewScope = React.useRef<OwnedWorkspaceScope | null>(null)
   const requestRef = React.useRef<AbortController | null>(null)
   const mutationPending = React.useRef(false)
-  const lifecyclePending = React.useRef<OwnedWorkspaceScope | null>(null)
+  const lifecyclePending = React.useRef<{
+    scope: OwnedWorkspaceScope
+    controller: AbortController
+  } | null>(null)
   const reviewRequired = React.useRef<OwnedWorkspaceScope | null>(null)
   const [needsReview, setNeedsReview] = React.useState(false)
 
   const stopRequests = React.useCallback(() => {
-    if (lifecyclePending.current)
-      reviewRequired.current = lifecyclePending.current
+    if (lifecyclePending.current) {
+      reviewRequired.current = lifecyclePending.current.scope
+      lifecyclePending.current.controller.abort()
+    }
     lifecyclePending.current = null
     requestRef.current?.abort()
     requestRef.current = null
@@ -109,6 +112,9 @@ export const WorkspacesManagerPage = () => {
   }, [])
 
   const discardDirectory = React.useCallback(() => {
+    lifecyclePending.current?.controller.abort()
+    lifecyclePending.current = null
+    mutationPending.current = false
     viewScope.current = null
     setDirectory(null)
     setWorkspaces([])
@@ -133,7 +139,9 @@ export const WorkspacesManagerPage = () => {
 
   const loadWorkspaces = React.useCallback(
     async (explicitReview = true) => {
-      suspendDirectory()
+      // Manual refresh retires reads, but a verified archive can still settle.
+      if (explicitReview && lifecyclePending.current) requestRef.current?.abort()
+      else suspendDirectory()
       const request = new AbortController()
       requestRef.current = request
       const current = () =>
@@ -181,31 +189,21 @@ export const WorkspacesManagerPage = () => {
   React.useEffect(() => {
     const start = () => void loadWorkspaces(false)
     const suspend = suspendDirectory
-    const auth = (event: Event) => {
-      if ((event as CustomEvent<{ kind?: string }>).detail?.kind === "logout") {
+    const unsubscribe = watchChatAccountChanges((changed, _config, event) => {
+      if (!changed && !event) return
+      if ((event as CustomEvent<{ kind?: string }> | undefined)?.detail?.kind === "logout") {
         clearDirectory()
         setError("Workspace access ended.")
         setLoading(false)
       } else start()
-    }
+    })
     const visibility = () => {
       if (document.visibilityState === "hidden") suspend()
       else start()
     }
     const storage = (event: StorageEvent) => {
-      if (
-        event.key === null ||
-        [
-          "tldwConfig",
-          MANUAL_SESSION_KEY,
-          REFRESH_ROTATION_KEY,
-          COOKIE_SESSION_CONFIG_KEY
-        ].includes(event.key)
-      )
-        start()
+      if (event.key === MANUAL_SESSION_KEY || event.key === REFRESH_ROTATION_KEY) start()
     }
-    window.addEventListener("tldw:config-updated", start)
-    window.addEventListener("tldw:auth-principal-changed", auth)
     window.addEventListener("focus", start)
     window.addEventListener("pageshow", start)
     window.addEventListener("pagehide", suspend)
@@ -214,8 +212,7 @@ export const WorkspacesManagerPage = () => {
     start()
     return () => {
       stopRequests()
-      window.removeEventListener("tldw:config-updated", start)
-      window.removeEventListener("tldw:auth-principal-changed", auth)
+      unsubscribe()
       window.removeEventListener("focus", start)
       window.removeEventListener("pageshow", start)
       window.removeEventListener("pagehide", suspend)
@@ -308,12 +305,12 @@ export const WorkspacesManagerPage = () => {
 
   const acceptWorkspace = (workspace: WorkspaceApiResponse) => {
     if (!isCurrentDirectory()) return
+    setSelectedItemId(workspace.id)
     setWorkspaces(current => current.some(row => row.id === workspace.id)
       ? current.map(row => row.id === workspace.id
         ? { description: row.description, ...workspace }
         : row)
       : [workspace, ...current])
-    setSelectedItemId(workspace.id)
   }
 
   const openCreateDialog = (profile: WorkspaceProfile) => {
@@ -386,19 +383,26 @@ export const WorkspacesManagerPage = () => {
     archived: boolean
   ): Promise<void> => {
     if (!directory || !beginMutation()) return
+    const controller = new AbortController()
+    lifecyclePending.current = { scope: directory.scope, controller }
     try {
       const context = await createOwnedWorkspaceLifecycleContext(
         item.id,
         directory.scope,
-        directory.request.signal
+        controller.signal
       )
       if (!isCurrentDirectory()) return
-      lifecyclePending.current = directory.scope
       const workspace = await context.setArchived(archived, item.version)
-      if (!isCurrentDirectory()) return
+      if (controller.signal.aborted) return
+      if (!isCurrentDirectory()) {
+        // The refreshed list may predate this commit. Read it again, never replay the write.
+        lifecyclePending.current = null
+        void loadWorkspaces(false)
+        return
+      }
       acceptWorkspace(workspace)
     } catch (caught) {
-      if (!isCurrentDirectory()) return
+      if (controller.signal.aborted) return
       if (isAccountError(caught)) {
         clearDirectory()
         setError("Workspace access changed.")
@@ -406,10 +410,18 @@ export const WorkspacesManagerPage = () => {
       }
       // A failed write may have committed. Never replay its version or intent.
       reviewRequired.current = directory.scope
+      if (!isCurrentDirectory()) {
+        void loadWorkspaces(false)
+        return
+      }
       setNeedsReview(true)
       setMutationError(LIFECYCLE_REVIEW_MESSAGE)
     } finally {
-      finishMutation()
+      if (lifecyclePending.current?.controller === controller) {
+        lifecyclePending.current = null
+        mutationPending.current = false
+        setMutating(false)
+      }
     }
   }
 
@@ -595,7 +607,7 @@ export const WorkspacesManagerPage = () => {
                   onSelect={(item) => setSelectedItemId(item.id)}
                   onOpen={(item) =>
                     navigate(
-                      buildResearchWorkspaceReturnPath({
+                      item.profile === "research" ? buildResearchWorkspacePath(item.id) : buildResearchWorkspaceReturnPath({
                         sourceWorkspaceId: item.id
                       })
                     )

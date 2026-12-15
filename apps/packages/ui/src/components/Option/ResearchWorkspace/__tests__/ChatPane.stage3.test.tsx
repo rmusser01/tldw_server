@@ -384,6 +384,7 @@ function renderChatPane(onRequestChat?: () => void) {
 describe("ChatPane Stage 3 adaptive mode controls and settings", () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mockSaveWorkspaceChatSession.mockReset()
     chatOwner.generation++
     realSourcesStore = null
     Object.defineProperty(globalThis, "crypto", {
@@ -510,6 +511,7 @@ describe("ChatPane Stage 3 adaptive mode controls and settings", () => {
   })
 
   it("shows a persistence failure while keeping the acknowledged answer and avoiding another Send", async () => {
+    const view = renderChatPane()
     messageOptionState.messages = [
       {
         id: "saved",
@@ -520,10 +522,13 @@ describe("ChatPane Stage 3 adaptive mode controls and settings", () => {
       }
     ]
     messageOptionState.serverChatId = "saved-chat"
-    mockSaveWorkspaceChatSession.mockImplementationOnce(() => {
+    mockSaveWorkspaceChatSession.mockImplementation(() => {
       throw new Error("Quota exceeded")
     })
-    renderChatPane()
+    view.rerender(<MemoryRouter><ChatPane /></MemoryRouter>)
+    expect(mockSaveWorkspaceChatSession).toHaveBeenCalledWith(
+      expect.any(String), expect.objectContaining({ serverChatId: "saved-chat" }), expect.any(Object)
+    )
     expect(
       await screen.findByText(/saved chat could not be remembered for reload/)
     ).toBeVisible()
@@ -692,6 +697,7 @@ describe("ChatPane Stage 3 adaptive mode controls and settings", () => {
         ({
           ...workspaceStoreState,
           ...createSourcesSlice(set, get),
+          activeWorkspaceOrigin: { kind: "legacy-local" },
           sources: [source, original],
           selectedSourceIds: [source.id]
         }) as unknown as WorkspaceState

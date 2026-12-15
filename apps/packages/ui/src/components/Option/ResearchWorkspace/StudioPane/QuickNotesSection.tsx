@@ -17,6 +17,7 @@ import {
   knowledgeNoteHead,
   knowledgeNoteWriteFields,
   knowledgeNoteProvenanceMatches,
+  reconcileCapturedNoteProvenance,
   resolveKnowledgeNoteProvenance,
   type KnowledgeNoteHead,
   retainKnowledgeNoteProvenance,
@@ -51,6 +52,7 @@ import { bgRequest } from "@/services/background-proxy"
 import type { BgRequestInit } from "@/services/background-proxy"
 import {
   loadServicePromptSnapshot,
+  resolveServicePromptScope,
   type ServicePromptSnapshot
 } from "@/services/service-prompts"
 import {
@@ -95,6 +97,8 @@ interface NoteListItem extends KnowledgeNoteHead, ResearchQuickNoteLinkFields {
   created_at?: string
   last_modified?: string
   workspace_tag?: string
+  workspace_id?: string
+  keywords_json?: string
 }
 
 interface NotesSearchResponse {
@@ -137,6 +141,12 @@ const normalizeKeywords = (keywords: string[]): string[] => {
 
 export const extractNoteKeywords = (note?: NoteListItem | null): string[] => {
   if (!note) return []
+  if (typeof note.keywords_json === "string") {
+    try {
+      const keywords: unknown = JSON.parse(note.keywords_json)
+      if (Array.isArray(keywords)) return normalizeKeywords(keywords.filter((item): item is string => typeof item === "string"))
+    } catch { /* Malformed legacy metadata must not break the editor. */ }
+  }
   const raw = Array.isArray(note.metadata?.keywords)
     ? note.metadata?.keywords
     : Array.isArray(note.keywords)
@@ -354,6 +364,8 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
   const currentNote = useWorkspaceStore((s) => s.currentNote)
   const workspaceTag = useWorkspaceStore((s) => s.workspaceTag)
   const activeWorkspaceId = useWorkspaceStore((s) => s.workspaceId)
+  const serverWorkspace = useWorkspaceStore((s) => s.serverWorkspace)
+  const notesReadOnly = Boolean(serverWorkspace || currentNote.serverWorkspaceId)
   const noteFocusTarget = useWorkspaceStore((s) => s.noteFocusTarget)
 
   // Store actions
@@ -437,6 +449,8 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
       const binding = draftBindingRef.current;
       if (!binding?.active) return;
       if (
+        state.serverWorkspace ||
+        state.currentNote.serverWorkspaceId ||
         state.workspaceId !== binding.workspaceId ||
         state.workspaceTag !== binding.workspaceTag ||
         state.currentNote.id !== binding.noteId ||
@@ -473,11 +487,13 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
     const expected = useWorkspaceStore.getState();
     const key = expected.currentNote.pendingNoteWriteKey;
     const prefix = `surface:quick-notes:${JSON.stringify([expected.workspaceId, expected.workspaceTag])}:`;
-    if (!key?.startsWith(prefix) || draftBindingRef.current?.active) return;
+    if (owned.enabled || notesReadOnly || !key?.startsWith(prefix) || draftBindingRef.current?.active) return;
     const controller = new AbortController();
     const unchanged = () => {
       const state = useWorkspaceStore.getState();
       return (
+        !state.serverWorkspace &&
+        !state.currentNote.serverWorkspaceId &&
         state.workspaceId === expected.workspaceId &&
         state.workspaceTag === expected.workspaceTag &&
         state.currentNote.id === expected.currentNote.id &&
@@ -561,7 +577,7 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
       stopDraft();
       stopOwner();
     };
-  }, [flushBoundDraft]);
+  }, [flushBoundDraft, notesReadOnly, owned.enabled]);
 
   const blankDraft =
     !currentNote.id && !currentNote.title && !currentNote.content;
@@ -573,6 +589,8 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
       : null;
   useEffect(() => {
     if (
+      owned.enabled ||
+      notesReadOnly ||
       (!blankDraft && !canonicalRecoveryNoteId) ||
       !activeWorkspaceId ||
       !hasResearchWorkspaceMigrationTombstone(activeWorkspaceId)
@@ -582,6 +600,8 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
     const expectedNote = useWorkspaceStore.getState().currentNote;
     const stopDraft = useWorkspaceStore.subscribe((state) => {
       if (
+        state.serverWorkspace ||
+        state.currentNote.serverWorkspaceId ||
         state.currentNote !== expectedNote ||
         state.workspaceId !== activeWorkspaceId ||
         state.workspaceTag !== workspaceTag
@@ -648,6 +668,8 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
     workspaceTag,
     blankDraft,
     canonicalRecoveryNoteId,
+    notesReadOnly,
+    owned.enabled,
     recoveryRevision,
   ]);
 
@@ -663,6 +685,7 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
   const [keywordsInput, setKeywordsInput] = useState("")
   const [legacyKeywordCatalog, setKeywordCatalog] = useState<string[]>([])
   const [keywordSuggestions, setKeywordSuggestions] = useState<string[]>([])
+  const searchDebounceRef = useRef<NodeJS.Timeout | null>(null)
   const titleInputRef = useRef<InputRef | null>(null)
   const contentInputRef = useRef<TextAreaRef | null>(null)
   const canonicalNotes = useMemo(() => (owned.bundle?.notes || []).map(ownedNoteForEditor), [owned.bundle])
@@ -673,6 +696,75 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
   const keywordCatalog = useMemo(() => owned.enabled
     ? normalizeKeywords(canonicalNotes.flatMap((note) => note.keywords))
     : legacyKeywordCatalog, [owned.enabled, canonicalNotes, legacyKeywordCatalog])
+  const latestFrame = useRef({ workspaceId: activeWorkspaceId, workspaceTag, serverWorkspace })
+  const settlement = useRef({ mounted: true, generation: 0, request: 0, save: 0 })
+  const listings = useRef({ search: 0, pinned: 0 })
+  const [verifiedNotesScope, setVerifiedNotesScope] = useState<string | null>(null)
+  const canonicalNotesReady = Boolean(serverWorkspace && verifiedNotesScope === serverWorkspace.scopeKey)
+  const noteOwnerReady = !notesReadOnly || (canonicalNotesReady &&
+    (!currentNote.serverWorkspaceId || (currentNote.serverWorkspaceId === activeWorkspaceId &&
+      currentNote.serverScopeKey === verifiedNotesScope)))
+  const retireFetchedNotes = useCallback(() => {
+    if (searchDebounceRef.current) {
+      clearTimeout(searchDebounceRef.current)
+      searchDebounceRef.current = null
+    }
+    setNotesList([])
+    setWorkspaceNotes([])
+    setKeywordCatalog([])
+    setKeywordSuggestions([])
+    setSearchQuery("")
+    setIsSearching(false)
+    setIsLoadingWorkspaceNotes(false)
+    setIsLoadModalOpen(false)
+  }, [])
+  React.useLayoutEffect(() => { latestFrame.current = { workspaceId: activeWorkspaceId, workspaceTag, serverWorkspace } })
+  React.useLayoutEffect(() => {
+    const lifecycle = settlement.current
+    lifecycle.mounted = true
+    const stopStore = useWorkspaceStore.subscribe?.((state, previous) => {
+      if (state.workspaceId !== previous.workspaceId || state.workspaceTag !== previous.workspaceTag ||
+          state.serverWorkspace?.scopeKey !== previous.serverWorkspace?.scopeKey) {
+        settlement.current.generation++
+        retireFetchedNotes()
+      }
+    })
+    const stopAccount = watchChatAccountChanges(invalidated => {
+      if (!invalidated) return
+      settlement.current.generation++
+      setVerifiedNotesScope(null)
+      retireFetchedNotes()
+    })
+    return () => {
+      lifecycle.mounted = false
+      lifecycle.generation++
+      stopStore?.()
+      stopAccount()
+    }
+  }, [retireFetchedNotes])
+  const captureWorkspaceSettlement = useCallback(() => {
+    const frame = useWorkspaceStore.getState?.() || latestFrame.current
+    const { generation } = settlement.current
+    return () => {
+      const latest = useWorkspaceStore.getState?.() || latestFrame.current
+      return settlement.current.mounted && settlement.current.generation === generation &&
+        latest.workspaceId === frame.workspaceId && latest.workspaceTag === frame.workspaceTag &&
+        latest.serverWorkspace?.scopeKey === frame.serverWorkspace?.scopeKey
+    }
+  }, [])
+  const noteOwnerCurrent = captureWorkspaceSettlement()
+  useEffect(() => {
+    setVerifiedNotesScope(null)
+    if (!serverWorkspace) return
+    const generation = settlement.current.generation
+    const controller = new AbortController()
+    void resolveServicePromptScope({ signal: controller.signal }).then(scope => {
+      if (!controller.signal.aborted && generation === settlement.current.generation && scope.scopeKey === serverWorkspace.scopeKey) {
+        setVerifiedNotesScope(scope.scopeKey)
+      }
+    }).catch(() => {})
+    return () => { controller.abort() }
+  }, [activeWorkspaceId, serverWorkspace])
 
   const clearSavedIndicatorTimer = useCallback(() => {
     if (savedIndicatorTimerRef.current) {
@@ -733,6 +825,7 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
 
   // Handle keywords input change
   const handleKeywordsChange = (value: string) => {
+    if (notesReadOnly) return
     hideSavedIndicator()
     setKeywordsInput(value)
     updateNoteKeywords(parseKeywords(value))
@@ -740,6 +833,7 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
   }
 
   const handleKeywordSelect = (selectedKeyword: string) => {
+    if (notesReadOnly) return
     hideSavedIndicator()
     const segments = keywordsInput.split(",")
     if (segments.length === 0) {
@@ -797,9 +891,6 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
     }
   }, [clearNoteFocusTarget, editorMode, noteFocusTarget])
 
-  // Debounce timer ref for search
-  const searchDebounceRef = useRef<NodeJS.Timeout | null>(null)
-
   const serializeNoteForEditor = useCallback(
     (note: NoteListItem) => {
       const workspaceTagBase = researchQuickNoteTagBase(activeWorkspaceId, note, note.readAuthority)
@@ -808,7 +899,9 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
         title: note.title || "",
         content: retainKnowledgeNoteProvenance(note.content || "", note),
         ...knowledgeNoteHead(note),
-        keywords: workspaceTagBase?.tags ?? stripWorkspaceTagFromKeywords(extractNoteKeywords(note), workspaceTag, activeWorkspaceId),
+        keywords: note.workspace_id
+          ? extractNoteKeywords(note)
+          : workspaceTagBase?.tags ?? stripWorkspaceTagFromKeywords(extractNoteKeywords(note), workspaceTag, activeWorkspaceId),
         workspaceTagBase,
         version: note.version
       }
@@ -819,11 +912,22 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
   // Search/list notes
   const searchNotes = useCallback(async (query?: string) => {
     if (owned.enabled || !isEditorCurrent()) return
+    const request = ++listings.current.search
+    const currentWorkspace = captureWorkspaceSettlement()
+    const canCommit = () => isEditorCurrent() && currentWorkspace() && listings.current.search === request
+    if (serverWorkspace) {
+      setIsSearching(false)
+      const queryText = query?.trim().toLowerCase() || ""
+      setNotesList(canonicalNotesReady ? serverWorkspace.notes.filter(note =>
+        !queryText || `${note.title}\n${note.content}`.toLowerCase().includes(queryText)) : [])
+      return
+    }
     setIsSearching(true)
     let scope: ServicePromptSnapshot | undefined
     try {
       const linked = serverWorkspaceId && serverWorkspaceId === activeWorkspaceId
       if (linked) scope = await loadServicePromptSnapshot([])
+      if (!canCommit() || scope?.scopeInvalidatedSignal.aborted) return
       const request = scope ? { ...requestScopeFields(scope.requestScope), abortSignal: scope.scopeSignal } : {}
       const normalizedQuery = query?.trim() || ""
       const fallbackPath = normalizedQuery
@@ -835,7 +939,7 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
         path: fallbackPath,
         method: "GET"
       })
-      if (!isEditorCurrent()) return
+      if (!canCommit() || scope?.scopeInvalidatedSignal.aborted) return
       const fallbackNotes = pickNotesArray(fallbackResponse)
 
       let mergedNotes = fallbackNotes
@@ -860,22 +964,21 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
         }
       }
 
-      if (!isEditorCurrent()) return
-      if (scope?.scopeInvalidatedSignal.aborted || useWorkspaceStore.getState().workspaceId !== activeWorkspaceId) return
+      if (!canCommit() || scope?.scopeInvalidatedSignal.aborted || useWorkspaceStore.getState().workspaceId !== activeWorkspaceId) return
       const readAuthority = scope && servicePromptAuthorityKey(scope.requestScope)
       const prioritized = prioritizeWorkspaceNotes(mergedNotes.map(note => ({ ...note, readAuthority })), workspaceTag)
       setNotesList(normalizeNotesForDisplay(prioritized, workspaceTag, activeWorkspaceId))
-    } catch (error) {
-      if (!isEditorCurrent()) return
+    } catch {
+      if (!canCommit()) return
       messageApi.error(
         t("playground:studio.loadNotesError", "Failed to load notes")
       )
       setNotesList([])
     } finally {
       scope?.release()
-      setIsSearching(false)
+      if (canCommit()) setIsSearching(false)
     }
-  }, [messageApi, t, workspaceTag, activeWorkspaceId, serverWorkspaceId, owned.enabled, isEditorCurrent])
+  }, [owned.enabled, isEditorCurrent, activeWorkspaceId, canonicalNotesReady, captureWorkspaceSettlement, messageApi, serverWorkspace, serverWorkspaceId, t, workspaceTag])
 
   const loadWorkspaceNotes = useCallback(
     async (operation?: {
@@ -885,9 +988,18 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
       >
       isCurrent: () => boolean
     }) => {
-      if (owned.enabled) return
-      const isCurrent = () => isEditorCurrent() && (operation?.isCurrent() ?? true)
-      if (!isCurrent()) return
+      if (owned.enabled || !isEditorCurrent() || (operation && !operation.isCurrent())) return
+      const currentWorkspace = captureWorkspaceSettlement()
+      const request = ++listings.current.pinned
+      const canCommit = () =>
+        isEditorCurrent() && currentWorkspace() && listings.current.pinned === request &&
+        (operation?.isCurrent() ?? true)
+      if (!canCommit()) return
+      if (serverWorkspace) {
+        setWorkspaceNotes(canonicalNotesReady ? serverWorkspace.notes : [])
+        setIsLoadingWorkspaceNotes(false)
+        return
+      }
       if (!workspaceTag.trim()) {
         setWorkspaceNotes([])
         return
@@ -898,8 +1010,9 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
       try {
         const linked = serverWorkspaceId && serverWorkspaceId === activeWorkspaceId
         if (linked) scope = await loadServicePromptSnapshot([])
-        const current = () => isCurrent() && !scope?.scopeInvalidatedSignal.aborted &&
+        const current = () => canCommit() && !scope?.scopeInvalidatedSignal.aborted &&
           useWorkspaceStore.getState().workspaceId === activeWorkspaceId
+        if (!current()) return
         const response = await bgRequest<NotesSearchResponse | NoteListItem[]>({
           ...(scope ? { ...requestScopeFields(scope.requestScope), abortSignal: scope.scopeSignal } : {}),
           ...operation?.request,
@@ -915,13 +1028,13 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
         const prioritized = prioritizeWorkspaceNotes(notes, workspaceTag)
         setWorkspaceNotes(normalizeNotesForDisplay(prioritized, workspaceTag, activeWorkspaceId))
       } catch {
-        if (isCurrent()) setWorkspaceNotes([])
+        if (canCommit()) setWorkspaceNotes([])
       } finally {
         scope?.release()
-        setIsLoadingWorkspaceNotes(false)
+        if (canCommit()) setIsLoadingWorkspaceNotes(false)
       }
     },
-    [workspaceTag, activeWorkspaceId, serverWorkspaceId, owned.enabled, isEditorCurrent]
+    [owned.enabled, isEditorCurrent, activeWorkspaceId, canonicalNotesReady, captureWorkspaceSettlement, serverWorkspace, serverWorkspaceId, workspaceTag]
   )
 
   // Debounced search for typing
@@ -950,17 +1063,22 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
   useEffect(() => {
     if (owned.enabled) return
     let isMounted = true
+    const currentWorkspace = captureWorkspaceSettlement()
+    if (serverWorkspace) {
+      setKeywordCatalog([])
+      return
+    }
 
     const loadKeywordCatalog = async () => {
       try {
         const keywords = await getNoteKeywords(200)
-        if (!isMounted) return
+        if (!isMounted || !currentWorkspace()) return
         const filtered = workspaceTag.trim()
           ? keywords.filter((keyword) => !isKeywordMatch(keyword, workspaceTag))
           : keywords
         setKeywordCatalog(normalizeKeywords(filtered))
       } catch {
-        if (isMounted) {
+        if (isMounted && currentWorkspace()) {
           setKeywordCatalog([])
         }
       }
@@ -971,7 +1089,7 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
     return () => {
       isMounted = false
     }
-  }, [workspaceTag, owned.enabled])
+  }, [owned.enabled, captureWorkspaceSettlement, serverWorkspace, workspaceTag])
 
   // Open load modal and fetch notes
   const handleOpenLoadModal = () => {
@@ -985,9 +1103,12 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
       readControllerRef.current?.abort();
       const controller = new AbortController();
       readControllerRef.current = controller;
+      const currentWorkspace = captureWorkspaceSettlement();
       const unchanged = () => {
         const state = useWorkspaceStore.getState();
         return (
+          currentWorkspace() &&
+          state.serverWorkspace === expected.serverWorkspace &&
           state.currentNote === expected.currentNote &&
           state.workspaceId === expected.workspaceId &&
           state.workspaceTag === expected.workspaceTag
@@ -1009,7 +1130,7 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
       );
       return { controller, unchanged };
     },
-    [],
+    [captureWorkspaceSettlement],
   );
 
   const readCurrentNoteDetails = useCallback(
@@ -1018,10 +1139,11 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
       expected: ReturnType<typeof useWorkspaceStore.getState>,
       apply: (note: NoteListItem) => void,
       intent = beginCurrentNoteRead(expected),
+      expectedScopeKey?: string,
       readAuthority?: string,
     ) => {
       const { controller, unchanged } = intent;
-      if (controller.signal.aborted || !unchanged()) {
+      if (controller.signal.aborted || !unchanged() || expected.serverWorkspace || expected.currentNote.serverWorkspaceId) {
         controller.abort();
         return;
       }
@@ -1030,7 +1152,8 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
         scope = await loadServicePromptSnapshot([], {
           signal: controller.signal,
         });
-        if (controller.signal.aborted || scope.scopeInvalidatedSignal.aborted)
+        if (controller.signal.aborted || scope.scopeSignal.aborted ||
+            scope.scopeInvalidatedSignal.aborted || (expectedScopeKey != null && scope.scopeKey !== expectedScopeKey))
           return;
         if (readAuthority && readAuthority !== servicePromptAuthorityKey(scope.requestScope)) return;
         const note = await bgRequest<NoteListItem>({
@@ -1046,9 +1169,11 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
           scope.scopeInvalidatedSignal.aborted
         )
           return;
+        if (String(note?.id) !== String(id)) throw new Error("The selected note identity could not be confirmed.");
         apply(note);
       } catch (error) {
-        if (!controller.signal.aborted) throw error;
+        if (unchanged() && !controller.signal.aborted && !scope?.scopeSignal.aborted &&
+            !scope?.scopeInvalidatedSignal.aborted) throw error;
       } finally {
         controller.abort();
         scope?.release();
@@ -1074,8 +1199,21 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
         return
       }
       const expected = useWorkspaceStore.getState();
+      const canonical = expected.serverWorkspace;
+      if (canonical) {
+        if (!canonicalNotesReady || canonical !== serverWorkspace || note.workspace_id !== expected.workspaceId) return;
+      } else if (expected.currentNote.serverWorkspaceId) return;
       const intent = beginCurrentNoteRead(expected);
       const select = async () => {
+        if (canonical) {
+          if (intent.controller.signal.aborted || !intent.unchanged()) return;
+          intent.controller.abort();
+          hideSavedIndicator();
+          setCurrentNote({ ...serializeNoteForEditor(note), isDirty: false,
+            serverWorkspaceId: expected.workspaceId, serverScopeKey: canonical.scopeKey });
+          setIsLoadModalOpen(false);
+          return;
+        }
         try {
           await readCurrentNoteDetails(
             note.id,
@@ -1089,6 +1227,7 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
               );
             },
             intent,
+            undefined,
             note.readAuthority,
           );
         } catch {
@@ -1108,6 +1247,7 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
     },
     [
       beginCurrentNoteRead,
+      canonicalNotesReady,
       hideSavedIndicator,
       loadNote,
       owned,
@@ -1115,20 +1255,22 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
       messageApi,
       readCurrentNoteDetails,
       serializeNoteForEditor,
+      serverWorkspace,
+      setCurrentNote,
       t,
     ],
   );
 
-  const handleReloadLatestAfterConflict = useCallback(async (isCurrent: () => boolean, release: () => void) => {
+  const handleReloadLatestAfterConflict = useCallback(async (scopeKey: string, isCurrent: () => boolean, release: () => void) => {
     if (!isCurrent()) return
     const expected = useWorkspaceStore.getState();
+    if (!expected.currentNote.id || expected.serverWorkspace || expected.currentNote.serverWorkspaceId) return;
     const intent = beginCurrentNoteRead(expected);
     release()
     messageApi.destroy("workspace-note-version-conflict")
-    if (!expected.currentNote.id) return;
     const localDraft = {
       title: expected.currentNote.title.trim(),
-      content: expected.currentNote.content.trim(),
+      content: stripKnowledgeNoteProvenance(expected.currentNote.content).trim(),
       keywords: [...expected.currentNote.keywords],
     };
 
@@ -1138,6 +1280,8 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
         expected,
         (latest) => {
           const latestForEditor = serializeNoteForEditor(latest);
+          const pendingKnowledgeProvenance = reconcileCapturedNoteProvenance(expected.currentNote, latestForEditor);
+          const remoteContent = stripKnowledgeNoteProvenance(latestForEditor.content);
           const latestKeywords = normalizeKeywords(
             latestForEditor.keywords || [],
           );
@@ -1151,7 +1295,7 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
             localDraft.title !== latestForEditor.title.trim();
           const contentChanged =
             localDraft.content.length > 0 &&
-            localDraft.content !== latestForEditor.content.trim();
+            localDraft.content !== remoteContent.trim();
           const keywordsChanged = localDraft.keywords.some(
             (keyword) =>
               !latestKeywords.some((existing) =>
@@ -1161,20 +1305,21 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
 
           const draftBlock = `## Local Draft (Unsaved)\n\n${localDraft.content}`;
           const mergedContent = contentChanged
-            ? latestForEditor.content.trim()
-              ? `${latestForEditor.content.trim()}\n\n---\n\n${draftBlock}`
+            ? remoteContent.trim()
+              ? `${remoteContent.trim()}\n\n---\n\n${draftBlock}`
               : draftBlock
             : latestForEditor.content;
 
           hideSavedIndicator();
           setCurrentNote({
             ...knowledgeNoteHead(latestForEditor),
+            pendingKnowledgeProvenance,
             id: latestForEditor.id,
             title: titleChanged ? localDraft.title : latestForEditor.title,
-            content: mergedContent,
+            content: retainKnowledgeNoteProvenance(mergedContent, latestForEditor),
             keywords: mergedKeywords,
             version: latestForEditor.version,
-            isDirty: titleChanged || contentChanged || keywordsChanged,
+            isDirty: titleChanged || contentChanged || keywordsChanged || !!pendingKnowledgeProvenance,
           });
           setKeywordsInput(mergedKeywords.join(", "));
           messageApi.success(
@@ -1185,9 +1330,10 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
           );
         },
         intent,
+        scopeKey,
       );
-    } catch (error) {
-      if (!isEditorCurrent()) return
+    } catch {
+      if (!isEditorCurrent() || !intent.unchanged()) return
       messageApi.error(
         t(
           "playground:studio.reloadLatestFailed",
@@ -1197,6 +1343,7 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
     }
   }, [
     hideSavedIndicator,
+    isEditorCurrent,
     messageApi,
     readCurrentNoteDetails,
     beginCurrentNoteRead,
@@ -1276,8 +1423,11 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
     const {
       currentNote: draft,
       workspaceId,
-      workspaceTag: draftWorkspaceTag
+      workspaceTag: draftWorkspaceTag,
+      serverWorkspace: capturedServerWorkspace
     } = useWorkspaceStore.getState()
+    // Canonical mutations need an approved captured-owner transport; never fall back to /notes IDs.
+    if (capturedServerWorkspace || draft.serverWorkspaceId) return
     if (
       recovery &&
       (recovery.workspaceId !== workspaceId ||
@@ -1304,11 +1454,15 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
       return
     }
 
+    readControllerRef.current?.abort()
     conflictCleanupRef.current?.()
     conflictCleanupRef.current = null
     let retainForConflict = false
     const controller = new AbortController()
     saveControllerRef.current = controller
+    const currentWorkspace = captureWorkspaceSettlement()
+    const requestId = ++settlement.current.request
+    const save = ++settlement.current.save
     let acknowledged = false;
     let rejectedOperationCleared = false;
     let attemptedOperation: typeof pendingSaveRef.current = null;
@@ -1324,6 +1478,8 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
         isEditorCurrent() &&
         latest.workspaceId === workspaceId &&
         latest.workspaceTag === draftWorkspaceTag &&
+        !latest.serverWorkspace &&
+        !latest.currentNote.serverWorkspaceId &&
         (!!recovery || latest.currentNote.id === noteId) &&
         (!!recovery ||
           !operationKey ||
@@ -1331,6 +1487,9 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
       );
     }
     const isCurrent = () =>
+      currentWorkspace() &&
+      settlement.current.request === requestId &&
+      settlement.current.save === save &&
       !controller.signal.aborted &&
       !scope?.scopeSignal.aborted &&
       !scope?.scopeInvalidatedSignal.aborted &&
@@ -1581,13 +1740,18 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
         if (draft.id && expectedVersion == null) {
           const remote = await bgRequest<NoteListItem>({ ...request, path, method: "GET" })
           if (!isCurrent()) return
+          if (String(remote?.id) !== String(draft.id)) throw new Error("The saved note identity could not be confirmed.")
           expectedVersion = remote.version
+          // Source-bearing replacements must reconcile against the server head; metadata-only edits have no source list to rebase.
+          const hasSources = draft.pendingKnowledgeProvenance?.sources?.length ||
+            resolveKnowledgeNoteProvenance(draft).provenance?.sources?.length ||
+            resolveKnowledgeNoteProvenance(remote).provenance?.sources?.length
           delete payload.knowledge_provenance
           delete payload.expected_provenance_version
           Object.assign(
             payload,
             knowledgeNoteWriteFields(draft.content, remote, {
-              replacement: draft.pendingKnowledgeProvenance
+              replacement: hasSources ? reconcileCapturedNoteProvenance(draft, remote) : draft.pendingKnowledgeProvenance
             })
           )
           payload.content = retainKnowledgeNoteProvenance(
@@ -1799,6 +1963,12 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
           isDirty: false,
         });
       } else {
+        const acknowledgedHeadIsCurrent =
+          (saved.knowledge_provenance_version || 0) >= (latest.knowledge_provenance_version || 0)
+        const captureHistoryWasRebased = !knowledgeNoteProvenanceMatches(
+          pending.draft.pendingKnowledgeProvenance,
+          pending.body.knowledge_provenance
+        )
         setCurrentNote({
           ...latest,
           pendingMessageRefs: remaining?.length && latest.pendingMessageRefs
@@ -1811,15 +1981,16 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
             pending.body.knowledge_provenance,
           )
             ? { pendingKnowledgeProvenance: undefined }
-            : {}),
+            : acknowledgedHeadIsCurrent && captureHistoryWasRebased
+              ? { pendingKnowledgeProvenance: reconcileCapturedNoteProvenance(latest, saved) }
+              : {}),
           id: saved.id,
-          version: saved.version,
-          workspaceTagBase: serializeNoteForEditor({ ...saved, readAuthority: authorityId }).workspaceTagBase,
-          ...((saved.knowledge_provenance_version || 0) >=
-          (latest.knowledge_provenance_version || 0)
-            ? knowledgeNoteHead(saved)
-            : {}),
-          isDirty: true,
+          version: Math.max(latest.version || 0, saved.version || 0),
+          workspaceTagBase: (saved.version || 0) >= (latest.version || 0)
+            ? serializeNoteForEditor({ ...saved, readAuthority: authorityId }).workspaceTagBase
+            : latest.workspaceTagBase,
+          ...(acknowledgedHeadIsCurrent ? knowledgeNoteHead(saved) : {}),
+          isDirty: true
         });
       }
       acknowledged = true;
@@ -1930,6 +2101,25 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
         messageApi.error(t("playground:studio.sourceHistoryUnavailable", NOTES_PROVENANCE_UNAVAILABLE_MESSAGE))
       } else if (isDefinitiveWriteRejection(error) && (error?.message?.includes("version") || error?.status === 409)) {
         pendingSaveRef.current = null
+        // Capture retries rebase pending source additions; an ordinary 409 never advances the content base.
+        if (draft.id && scope && attemptedOperation?.body.knowledge_provenance &&
+            attemptedOperation.draft.pendingKnowledgeProvenance) {
+          try {
+            const remote = await bgRequest<NoteListItem>({
+              ...requestScopeFields(scope.requestScope), abortSignal: scope.scopeSignal,
+              path: attemptedOperation.path, method: "GET"
+            })
+            if (!isCurrent()) return
+            const latest = useWorkspaceStore.getState().currentNote
+            if (String(remote?.id) === String(draft.id) && latest.pendingKnowledgeProvenance &&
+                typeof remote.version === "number" && remote.version > (latest.version ?? 0) &&
+                (remote.knowledge_provenance_version ?? 0) >= (latest.knowledge_provenance_version ?? 0)) {
+              const pendingKnowledgeProvenance = reconcileCapturedNoteProvenance(latest, remote)
+              setCurrentNote({ ...latest, ...knowledgeNoteHead(remote), pendingKnowledgeProvenance, version: remote.version, isDirty: true })
+            }
+          } catch { /* Keep the original draft if the owned refresh fails. */ }
+        }
+        if (!isCurrent()) return
         retainForConflict = true
         conflictCleanupRef.current = cleanup
         messageApi.open({
@@ -1947,12 +2137,12 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
                   "Note was modified elsewhere. Reload the latest version to merge your draft."
                 )}
               </span>
-              {currentNote.id ? (
+              {draft.id && scope ? (
                 <Button
                   size="small"
                   type="link"
                   onClick={() => {
-                    void handleReloadLatestAfterConflict(isCurrent, cleanup)
+                    void handleReloadLatestAfterConflict(scope!.scopeKey, isCurrent, cleanup)
                   }}
                 >
                   {t("common:reload", "Reload latest")}
@@ -1972,13 +2162,14 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
       if (!retainForConflict) cleanup()
       if (saveControllerRef.current === controller) {
         saveControllerRef.current = null
-        setIsSaving(false)
+        if (settlement.current.mounted && settlement.current.save === save) setIsSaving(false)
       }
     }
   }
 
   const handleResumeLocalDraft = (key: string) => {
     const expected = useWorkspaceStore.getState();
+    if (expected.serverWorkspace || expected.currentNote.serverWorkspaceId) return;
     const { controller, unchanged } = beginCurrentNoteRead(expected);
     const resume = async () => {
       if (controller.signal.aborted || !unchanged()) {
@@ -2157,6 +2348,7 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
   }
 
   const handleClear = () => {
+    if (notesReadOnly) return
     if (currentNote.isDirty) {
       Modal.confirm({
         title: t("playground:studio.unsavedChanges", "Unsaved Changes"),
@@ -2176,7 +2368,8 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
   const removeWorkspaceNote = (note: NoteListItem) => {
     if (!serverWorkspaceId || note.workspace_note_id == null || note.membership_version == null || !note.readAuthority) return
     const expectedId = serverWorkspaceId
-    const current = () => useWorkspaceStore.getState().workspaceId === expectedId
+    const current = () => !owned.enabled && !notesReadOnly && isEditorCurrent() &&
+      noteOwnerCurrent() && useWorkspaceStore.getState().workspaceId === expectedId
     Modal.confirm({
       title: "Remove this note from the workspace?",
       content: "The note stays in your Notes library and in its other workspaces. Unsaved edits in this editor will stay as a separate draft.",
@@ -2215,6 +2408,7 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
   }
 
   const handleExportNote = () => {
+    if (!noteOwnerReady || !noteOwnerCurrent()) return
     const title = currentNote.title.trim() || t("playground:studio.untitledNote", "Untitled")
     if (!title && !currentNote.content.trim()) {
       messageApi.warning(
@@ -2248,11 +2442,12 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
       <div className="mb-3 flex shrink-0 items-center justify-between">
         <h3 className="text-xs font-semibold uppercase text-text-muted">
           {t("playground:studio.quickNotes", "Quick Notes")}
-          {currentNote.id && (
+          {noteOwnerReady && currentNote.id && (
             <span className="ml-2 font-normal normal-case text-primary">
               (ID: {currentNote.id})
             </span>
           )}
+          {notesReadOnly && <span className="ml-2 font-normal normal-case">View only</span>}
         </h3>
         <div className="flex items-center gap-1">
           <Button
@@ -2260,6 +2455,7 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
             size="small"
             icon={<FolderOpen className="h-3.5 w-3.5" />}
             onClick={handleOpenLoadModal}
+            disabled={!noteOwnerReady}
             aria-label={t("playground:studio.loadNote", "Load note")}
             title={t("playground:studio.loadNote", "Load note")}
           />
@@ -2270,7 +2466,7 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
             onClick={handleExportNote}
             aria-label={t("playground:studio.exportNote", "Download .md")}
             title={t("playground:studio.exportNote", "Download .md")}
-            disabled={!currentNote.content.trim() && !currentNote.title.trim()}
+            disabled={!noteOwnerReady || (!currentNote.content.trim() && !currentNote.title.trim())}
           />
           <Button
             type="text"
@@ -2285,7 +2481,7 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
               "playground:studio.clearCurrentNote",
               "Clear current note"
             )}
-            disabled={!currentNote.content && !currentNote.title && !currentNote.id}
+            disabled={notesReadOnly || (!currentNote.content && !currentNote.title && !currentNote.id)}
           />
           {onCollapse && (
             <Button
@@ -2300,6 +2496,7 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
         </div>
       </div>
 
+      {noteOwnerReady ? <>
       {(owned.enabled || workspaceTag) && (
         <div className="mb-3 shrink-0 rounded-md border border-border/80 bg-surface2/40 p-2">
           <div className="mb-2 flex items-center justify-between">
@@ -2356,7 +2553,7 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
             </div>
           ) : (
             <p className="text-xs text-text-muted">
-              {t(
+              {notesReadOnly ? t("playground:studio.noNotesYet", "No notes yet") : t(
                 "playground:studio.noWorkspaceNotesYet",
                 "No workspace notes yet. Save your first note to pin it here."
               )}
@@ -2379,7 +2576,9 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
           <Input
         ref={titleInputRef}
         value={currentNote.title}
+        readOnly={notesReadOnly}
         onChange={(e) => {
+          if (notesReadOnly) return
           hideSavedIndicator()
           updateNoteTitle(e.target.value)
         }}
@@ -2392,6 +2591,7 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
       {/* Keywords input */}
       <AutoComplete
         value={keywordsInput}
+        disabled={notesReadOnly}
         onChange={handleKeywordsChange}
         onSelect={handleKeywordSelect}
         options={keywordSuggestions.map((keyword) => ({
@@ -2402,6 +2602,7 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
         className="mb-2 shrink-0"
       >
         <Input
+          readOnly={notesReadOnly}
           aria-label={t("playground:studio.noteKeywordsLabel", "Note keywords")}
           placeholder={t(
             "playground:studio.noteKeywordsPlaceholder",
@@ -2422,8 +2623,9 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
           {currentNote.keywords.map((kw, idx) => (
             <Tag
               key={`${kw}-${idx}`}
-              closable
+              closable={!notesReadOnly}
               onClose={() => {
+                if (notesReadOnly) return
                 hideSavedIndicator()
                 const newKeywords = currentNote.keywords.filter((_, i) => i !== idx)
                 updateNoteKeywords(newKeywords)
@@ -2443,6 +2645,7 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
           type={editorMode === "edit" ? "primary" : "text"}
           icon={<PencilLine className="h-3.5 w-3.5" />}
           onClick={() => setEditorMode("edit")}
+          disabled={notesReadOnly}
           aria-pressed={editorMode === "edit"}
         >
           {t("playground:studio.notesEditMode", "Edit")}
@@ -2464,7 +2667,9 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
           <TextArea
             ref={contentInputRef}
             value={stripKnowledgeNoteProvenance(currentNote.content)}
+            readOnly={notesReadOnly}
             onChange={(e) => {
+              if (notesReadOnly) return
               hideSavedIndicator()
               if (owned.enabled) {
                 updateNoteContent(e.target.value)
@@ -2499,7 +2704,7 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
               <p className="text-xs text-text-muted">
                 {t(
                   "playground:studio.notesPreviewEmpty",
-                  "Nothing to preview yet. Start writing in Edit mode."
+                  notesReadOnly ? "Nothing to preview yet." : "Nothing to preview yet. Start writing in Edit mode."
                 )}
               </p>
             )}
@@ -2507,7 +2712,7 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
         )}
       </div>
 
-      {recoverableDrafts
+      {!notesReadOnly && recoverableDrafts
         .filter(
           (entry) =>
             entry.key.startsWith(
@@ -2559,6 +2764,8 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
             icon={<Save className="h-3.5 w-3.5" />}
             onClick={() => void handleSave()}
             loading={owned.enabled ? owned.saving : isSaving}
+            disabled={notesReadOnly}
+            title={notesReadOnly ? "Server notes are view-only" : undefined}
           >
             {currentNote.id
               ? t("playground:studio.updateNote", "Update")
@@ -2568,7 +2775,7 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
       )}
 
       {/* Load Note Modal */}
-      <Modal
+      {isLoadModalOpen && <Modal
         title={
           <span className="flex items-center gap-2">
             <FolderOpen className="h-4 w-4" />
@@ -2670,7 +2877,8 @@ const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, server
             </div>
           )}
         </div>
-      </Modal>
+      </Modal>}
+      </> : <div role="status" className="text-sm text-text-muted">This note isn't available.</div>}
     </div>
   )
 }
