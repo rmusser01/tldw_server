@@ -24,26 +24,6 @@ from typing import Any, Literal, NotRequired, Optional, TypedDict
 
 from loguru import logger
 
-from tldw_Server_API.app.core.DB_Management.embeddings_abtest_execution import (
-    DELETE_SCORE_INPUTS,
-    DELETE_SCORE_RUNS,
-    SCORE_TABLES,
-    ensure_score_tables,
-    update_score_run,
-)
-from tldw_Server_API.app.core.DB_Management.embeddings_abtest_schemas import (
-    ABTestDefinitionConflict,
-    EmbeddingsABTestConfig,
-)
-from tldw_Server_API.app.core.DB_Management.evaluation_creation import CREATE_RECEIPTS_DDL, RECEIPT_RLS_DDL
-from tldw_Server_API.app.core.Evaluations.evaluation_recipe_schemas import (
-    EMBEDDING_APPLY_AUDIT_KEY,
-    ConfidenceSummary,
-    RecommendationSlot,
-    RecipeRunRecord,
-    ReviewState,
-)
-from tldw_Server_API.app.core.Evaluations.run_state import RunStatus
 from tldw_Server_API.app.core.config import load_comprehensive_config
 
 # Backend abstraction (optional) for PostgreSQL support
@@ -64,8 +44,32 @@ from tldw_Server_API.app.core.DB_Management.content_backend import (
     backend_target_key,
     get_content_backend,
 )
-from tldw_Server_API.app.core.DB_Management.evaluation_recipe_evidence import compact_recipe_metadata, expand_recipe_metadata
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.embeddings_abtest_execution import (
+    DELETE_SCORE_INPUTS,
+    DELETE_SCORE_RUNS,
+    SCORE_TABLES,
+    ensure_score_tables,
+    update_score_run,
+)
+from tldw_Server_API.app.core.DB_Management.embeddings_abtest_schemas import (
+    ABTestDefinitionConflict,
+    EmbeddingsABTestConfig,
+)
+from tldw_Server_API.app.core.DB_Management.evaluation_creation import CREATE_RECEIPTS_DDL, RECEIPT_RLS_DDL
+from tldw_Server_API.app.core.DB_Management.evaluation_recipe_evidence import (
+    compact_recipe_metadata,
+    expand_recipe_metadata,
+)
+from tldw_Server_API.app.core.DB_Management.schema_once import ensure_once
+from tldw_Server_API.app.core.Evaluations.evaluation_recipe_schemas import (
+    EMBEDDING_APPLY_AUDIT_KEY,
+    ConfidenceSummary,
+    RecipeRunRecord,
+    RecommendationSlot,
+    ReviewState,
+)
+from tldw_Server_API.app.core.Evaluations.run_state import RunStatus
 
 _EVAL_DB_NONCRITICAL_EXCEPTIONS = (
     ImportError,
@@ -309,6 +313,37 @@ class ABTestCleanupResult(TypedDict):
     receipt: NotRequired[Literal["replay", "conflict"]]
 
 
+class _IncompleteServingMigration(RuntimeError):
+    """Leave a best-effort bootstrap eligible for retry on the next request."""
+
+
+def _sqlite_schema_current(conn: sqlite3.Connection) -> bool:
+    """Verify the v5 marker and later upgrades even after an in-place restore."""
+    from tldw_Server_API.app.core.DB_Management.migrations_v5_unified_evaluations import has_verified_v5
+
+    if not has_verified_v5(conn):
+        return False
+
+    # Recipes and synthetic workflow migrations have no version rows. Resolve
+    # their columns without reading any data. Missing columns or tables make
+    # ensure_once retry the bootstrap, even on an unchanged path and inode.
+    conn.execute("""
+        SELECT r.dataset_snapshot_ref, r.dataset_content_hash, r.confidence_summary_json,
+               r.recommendation_slots_json, r.metadata_json, r.review_state, r.updated_at,
+               d.sample_metadata_json, d.source_kind, d.created_by, d.review_summary_json, d.updated_at,
+               a.reviewer_id, a.notes, a.action_payload_json, a.resulting_review_state, a.created_at,
+               p.dataset_id, p.dataset_snapshot_ref, p.promoted_by, p.promotion_reason,
+               p.promotion_metadata_json, p.created_at,
+               q.created_at, b.ranked_distances, b.ranked_metadatas, b.ranked_documents, b.rerank_scores
+        FROM evaluation_recipe_runs r, evaluation_recipe_run_children,
+             synthetic_eval_draft_samples d, synthetic_eval_review_actions a, synthetic_eval_promotions p,
+             embedding_abtest_queries q, embedding_abtest_results b,
+             embedding_abtest_score_runs, evaluation_create_receipts
+        LIMIT 0
+    """)
+    return True
+
+
 class EvaluationsDatabase:
     """Database manager for evaluations system (SQLite or PostgreSQL)."""
 
@@ -445,8 +480,21 @@ class EvaluationsDatabase:
     @classmethod
     def initialize_sqlite_schema(cls, db_path: str, *, require_migrations: bool = True) -> None:
         """Bootstrap one SQLite file independently of the configured serving backend."""
-        cls._initialize_database(db_path)
-        cls._apply_migrations(db_path, required=require_migrations)
+        if require_migrations:
+            # Explicit CLI initialization must always reconcile historical rows.
+            cls._initialize_database(db_path)
+            cls._apply_migrations(db_path, required=True)
+            return
+
+        def bootstrap() -> None:
+            cls._initialize_database(db_path)
+            if not cls._apply_migrations(db_path, required=False):
+                raise _IncompleteServingMigration
+
+        # Open first so a brand-new file already has an identity for the
+        # per-file lock. Only suppress optional failures outside ensure_once.
+        with _sqlite_connection(db_path) as conn, suppress(_IncompleteServingMigration):
+            ensure_once("evaluations", db_path, bootstrap, verify=lambda: _sqlite_schema_current(conn))
 
     @staticmethod
     def _initialize_database(db_path: str) -> None:
@@ -1149,7 +1197,7 @@ class EvaluationsDatabase:
         backend.create_tables(schema, connection=connection)
 
     @staticmethod
-    def _apply_migrations(db_path: str, *, required: bool) -> None:
+    def _apply_migrations(db_path: str, *, required: bool) -> bool:
         """Apply database migrations including the unified schema."""
         try:
             from tldw_Server_API.app.core.DB_Management.migrations_v5_unified_evaluations import (
@@ -1162,6 +1210,7 @@ class EvaluationsDatabase:
                 migrate_to_synthetic_eval_workflow,
             )
 
+            complete = True
             for name, migrate in (
                 ("unified evaluations", partial(migrate_to_unified_evaluations, verify_existing=required)),
                 ("evaluation recipes", migrate_to_evaluation_recipes),
@@ -1172,11 +1221,14 @@ class EvaluationsDatabase:
                 elif required:
                     raise RuntimeError(f"Failed to apply {name} migration")
                 else:
+                    complete = False
                     logger.warning("Could not apply {} migration", name)
+            return complete
         except _EVAL_DB_NONCRITICAL_EXCEPTIONS as exc:
             if required:
                 raise
             logger.error("Error applying evaluation migrations: {}", exc)
+            return False
 
     def _use_unified_table(self) -> bool:
         """Check if the unified table exists and should be used."""

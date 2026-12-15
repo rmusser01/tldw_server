@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import contextlib
 import sqlite3
+from contextlib import closing
 
 from loguru import logger
 
@@ -12,7 +12,7 @@ def migrate_to_evaluation_recipes(db_path: str) -> bool:
     """Create the recipe-run tables used by the recipe framework."""
 
     try:
-        with sqlite3.connect(db_path) as conn:
+        with closing(sqlite3.connect(db_path)) as conn, conn:
             cursor = conn.cursor()
 
             cursor.execute(
@@ -68,13 +68,10 @@ def migrate_to_evaluation_recipes(db_path: str) -> bool:
                 ("updated_at", "ALTER TABLE evaluation_recipe_runs ADD COLUMN updated_at TEXT"),
             ]:
                 if column_name not in columns:
-                    with contextlib.suppress(sqlite3.Error):
-                        cursor.execute(column_sql)
+                    cursor.execute(column_sql)
 
-            with contextlib.suppress(sqlite3.Error):
-                cursor.execute(
-                    "UPDATE evaluation_recipe_runs SET updated_at = COALESCE(updated_at, CURRENT_TIMESTAMP)"
-                )
+            # Report any failed upgrade to the caller so it cannot cache a partial schema.
+            cursor.execute("UPDATE evaluation_recipe_runs SET updated_at = CURRENT_TIMESTAMP WHERE updated_at IS NULL")
 
             conn.commit()
             logger.info("Applied evaluation recipe schema migration")
