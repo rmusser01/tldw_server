@@ -1356,7 +1356,8 @@ async def test_dns_resolution_error_not_retried():
     try:
         policy = RetryPolicy(attempts=3)
         with pytest.raises(NetworkError):
-            await afetch(method="GET", url="http://does-not-resolve.invalid/", client=client, retry=policy)
+            # The mock raises the DNS error. Keep the preliminary URL check offline.
+            await afetch(method="GET", url="http://93.184.216.34/dns", client=client, retry=policy)
         # Handler should be called exactly once; no retries on DNS failures
         assert calls["n"] == 1
     finally:
