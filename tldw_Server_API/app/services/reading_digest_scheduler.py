@@ -256,10 +256,13 @@ class _ReadingDigestScheduler:
         if next_runs:
             await asyncio.to_thread(self._record_next_fires, db, next_runs)
 
-    def _add_job(self, schedule: ReadingDigestScheduleRow, user_id: int) -> None:
+    def _add_job(self, schedule: ReadingDigestScheduleRow, user_id: int) -> bool:
+        """Install a timer and report whether its persisted state may have changed."""
         next_run = self._install_timer(schedule, user_id)
-        if next_run is not None:
-            self._record_next_fires(self._get_db(user_id), [(schedule, next_run)])
+        if next_run is None:
+            return False
+        self._record_next_fires(self._get_db(user_id), [(schedule, next_run)])
+        return True
 
     @staticmethod
     def _record_next_fires(db: CollectionsDatabase, timers: list[tuple[ReadingDigestScheduleRow, str]]) -> None:
@@ -450,24 +453,36 @@ class _ReadingDigestScheduler:
         schedule = self.get(schedule_id, user_id=user_id)
         if not schedule:
             return False
+        self.update_existing(schedule, patch)
+        return True
+
+    def update_existing(
+        self, schedule: ReadingDigestScheduleRow, patch: dict[str, Any]
+    ) -> ReadingDigestScheduleRow:
+        """Use the row returned by the owner-scoped write to update the timer."""
+        schedule_id = schedule.id
         db = self._get_db(int(schedule.user_id))
-        db.update_reading_digest_schedule(schedule_id, patch)
+        schedule = db.update_reading_digest_schedule(schedule_id, patch)
         self._changed(int(schedule.user_id), schedule_id)
-        schedule = db.get_reading_digest_schedule(schedule_id)
         if schedule.enabled:
-            self._add_job(schedule, int(schedule.user_id))
+            if self._add_job(schedule, int(schedule.user_id)):
+                # Saving the next fire also changes updated_at and can lose a revision race.
+                return db.get_reading_digest_schedule(schedule_id)
         else:
             try:
                 if self._aps:
                     self._aps.remove_job(self._timer_id(int(schedule.user_id), schedule_id))
             except _READING_DIGEST_NONCRITICAL_EXCEPTIONS:
                 pass
-        return True
+        return schedule
 
     def delete(self, schedule_id: str, *, user_id: int | None = None) -> bool:
         schedule = self.get(schedule_id, user_id=user_id)
-        if not schedule:
-            return False
+        return schedule is not None and self.delete_existing(schedule)
+
+    def delete_existing(self, schedule: ReadingDigestScheduleRow) -> bool:
+        """Delete the authorized digest without a second owner lookup."""
+        schedule_id = schedule.id
         owner = int(schedule.user_id)
         removed = self._get_db(owner).delete_reading_digest_schedule(schedule_id)
         if removed:

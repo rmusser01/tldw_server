@@ -510,8 +510,11 @@ def test_get_tolerates_default_and_user_db_lookup_errors(monkeypatch, tmp_path):
         def get_schedule(self, schedule_id: str):
             return target if schedule_id == "wf-1" else None
 
-    (tmp_path / "101").mkdir()
-    (tmp_path / "202").mkdir()
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    for uid in (101, 202):
+        path = workflows_scheduler_mod.DatabasePaths.resolve_workflows_scheduler_db_path(uid)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
     (tmp_path / "not-a-user").mkdir()
 
     monkeypatch.setattr(svc, "_db", _BrokenDefaultDB())

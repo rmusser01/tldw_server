@@ -607,3 +607,37 @@ async def test_changed_reminder_retries_failed_due_time_without_replacing_timer(
         assert db.get_reminder_task(task_id).next_run_at == (STAMP if advanced else due)
     finally:
         await scheduler.stop()
+
+
+@pytest.mark.asyncio
+async def test_digest_owner_read_count_does_not_grow_with_user_count(stores, monkeypatch):
+    """Only the actor store is consulted, once each for auth and any saved result."""
+    scheduler, dbs, directory = stores
+    for owner in range(100, 140):
+        (directory / str(owner)).mkdir()
+    seed(dbs[22], [("owned", "research", False)])
+    seed(dbs[33], [("foreign", "research", False)])
+    app = mounted(scheduler, dbs, [22, "research"], monkeypatch)
+    reads = []
+    original = CollectionsDatabase.get_reading_digest_schedule
+
+    def measured(db, sid):
+        reads.append((db, sid))
+        return original(db, sid)
+
+    monkeypatch.setattr(CollectionsDatabase, "get_reading_digest_schedule", measured)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        for method, sid, status, count in (
+            ("GET", "owned", 200, 1),
+            ("GET", "foreign", 404, 1),
+            ("PATCH", "missing", 404, 1),
+            ("PATCH", "owned", 200, 2),
+            ("DELETE", "foreign", 404, 1),
+            ("DELETE", "owned", 200, 1),
+        ):
+            reads.clear()
+            response = await client.request(method, f"{URL}/{sid}", json={"name": "Changed"})
+            assert response.status_code == status, response.text
+            if method == "PATCH" and status == 200:
+                assert response.json()["name"] == "Changed"
+            assert reads == [(dbs[22], sid)] * count
