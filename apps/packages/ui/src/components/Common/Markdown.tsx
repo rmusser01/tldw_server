@@ -30,6 +30,7 @@ import {
 } from "@/types/chat-settings"
 import { normalizeLanguage, resolveTheme, safeLanguage } from "@/utils/code-theme"
 import {
+  createChatHeadingOutline,
   normalizeChatRichTextMode,
   renderStCompatMarkdownToHtml
 } from "@/utils/chat-rich-text"
@@ -55,7 +56,29 @@ const MANAGED_ASSET_MARKER = "flashcard-asset://"
 // re-parses the message on every render, whatever these identities are. The
 // `Markdown` export is wrapped in React.memo so unchanged messages skip that.
 const REMARK_PLUGINS = [remarkGfm, remarkMath]
+type MarkdownParent = Pick<NonNullable<ExtraProps["node"]>, "children">
+
+// Compute the outline in document order before React renders any headings.
+const rehypeChatHeadings = () => (tree: MarkdownParent) => {
+  const nextHeading = createChatHeadingOutline()
+  const visit = (parent: MarkdownParent) => {
+    for (const child of parent.children) {
+      if (child.type !== "element") continue
+      if (/^h[1-6]$/.test(child.tagName)) {
+        const original = child.tagName
+        child.tagName = nextHeading(original)
+        if (original !== child.tagName) {
+          child.properties["data-chat-markdown-heading"] = original
+        }
+      }
+      visit(child)
+    }
+  }
+  visit(tree)
+}
+
 const REHYPE_PLUGINS = [rehypeKatex]
+const CHAT_REHYPE_PLUGINS = [rehypeChatHeadings, rehypeKatex]
 const SAFE_URL_PROTOCOL = /^(https?:|mailto:|tel:|blob:)/i
 const DATA_IMAGE_URL_PROTOCOL = /^data:image\//i
 const FENCE_START = /^(\s*)(`{3,}|~{3,})([^\n]*)$/
@@ -182,6 +205,7 @@ function MarkdownContent({
   allowExternalImages,
   richTextModeOverride,
   headingAnchorIds,
+  nestHeadings = false,
   enableCodeArtifactActions = true,
   enableMermaidDiagrams = false,
   enableMermaidArtifactActions = false,
@@ -195,6 +219,7 @@ function MarkdownContent({
   allowExternalImages?: boolean
   richTextModeOverride?: ChatRichTextMode
   headingAnchorIds?: string[]
+  nestHeadings?: boolean
   enableCodeArtifactActions?: boolean
   enableMermaidDiagrams?: boolean
   enableMermaidArtifactActions?: boolean
@@ -315,9 +340,10 @@ function MarkdownContent({
     if (richTextMode !== "st_compat") return ""
     return renderStCompatMarkdownToHtml(
       processedMessage,
-      resolvedAllowExternalImages
+      resolvedAllowExternalImages,
+      nestHeadings
     )
-  }, [processedMessage, resolvedAllowExternalImages, richTextMode])
+  }, [nestHeadings, processedMessage, resolvedAllowExternalImages, richTextMode])
   const hasManagedAssetImages = React.useMemo(
     () => processedMessage.includes(MANAGED_ASSET_MARKER),
     [processedMessage]
@@ -390,7 +416,7 @@ function MarkdownContent({
       <MarkdownRenderContext.Provider value={renderContext}>
         <ReactMarkdown
           remarkPlugins={REMARK_PLUGINS}
-          rehypePlugins={REHYPE_PLUGINS}
+          rehypePlugins={nestHeadings ? CHAT_REHYPE_PLUGINS : REHYPE_PLUGINS}
           urlTransform={transformMarkdownUrl}
           components={MARKDOWN_COMPONENTS}
         >
@@ -488,6 +514,7 @@ const renderHighlightedChildren = (
 
 const createHeading = (Tag: "h1" | "h2" | "h3" | "h4" | "h5" | "h6") =>
   function MarkdownHeading({
+    node: _node,
     children,
     ...props
   }: React.ComponentProps<"h1"> & ExtraProps) {
@@ -498,7 +525,11 @@ const createHeading = (Tag: "h1" | "h2" | "h3" | "h4" | "h5" | "h6") =>
     const anchorProps = anchorId
       ? { "data-section-anchor": anchorId, id: anchorId }
       : {}
-    return <Tag {...props} {...anchorProps}>{renderHighlightedChildren(children, searchQuery)}</Tag>
+    return (
+      <Tag {...props} {...anchorProps}>
+        {renderHighlightedChildren(children, searchQuery)}
+      </Tag>
+    )
   }
 
 // Tag components live at module level so their identity never changes.
