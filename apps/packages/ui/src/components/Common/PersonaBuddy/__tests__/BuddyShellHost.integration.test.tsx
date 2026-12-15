@@ -12,7 +12,7 @@ import type { PersonaVisualPack } from "@/types/persona-visuals"
 import { beginCharacterVisualTurn, retireCharacterVisualTurn, shareableCharacterStates } from "@/services/character-visual-state"
 import { getBuddyPreferences } from "@/services/persona-buddy"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
-import { wantsVisualStream } from "@/services/visual-state-permission"
+import { canShareVisualStates, wantsVisualStream } from "@/services/visual-state-permission"
 import { chatDraftOwnerKey } from "@/utils/chat-draft-owner"
 import CharacterReactionSettings from "../CharacterReactionSettings"
 import { useStoreMessageOption } from "@/store/option"
@@ -814,12 +814,24 @@ describe("BuddyShellHost real companion integration", () => {
         await act(async () => { vi.advanceTimersByTime(30_000) })
         expect(screen.getByTestId("persona-buddy-dock")).toHaveAttribute("data-companion-phase", "action")
         expect(screen.getByRole("checkbox")).toBeChecked()
-        const during = beginCharacterVisualTurn({ ...address, attemptId: "attempt", signal: new AbortController().signal })
+        const startTurn = () => beginCharacterVisualTurn({
+          ...address,
+          attemptId: "246ea67c-161a-4e10-a5b7-23eff9ce724b",
+          signal: new AbortController().signal,
+          allowSharing: (names) => canShareVisualStates(
+            address.ownerKey, "conversation", "42", names, "gpt-4o-mini"
+          )
+        })
+        const during = startTurn()
+        expect(during.offer).toBeUndefined()
         during.event({ state: "joy", at_char: 0 }, 0)
         await act(async () => { vi.advanceTimersByTime(3000) })
         expect(screen.getByTestId("persona-buddy-dock")).toHaveAttribute("data-companion-phase", "idle")
         await settle(during)
         expect(cue()).toBeNull()
+        const after = startTurn()
+        expect(after.offer).toBeDefined()
+        after.cancel()
         act(() => view.setContext({ ...context, live_voice_is_listening: true }))
         expect(screen.getByRole("checkbox")).toBeChecked()
         expect(wantsVisualStream(address.ownerKey, "conversation", "42", "gpt-4o-mini")).toBe(true)

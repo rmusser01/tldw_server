@@ -87,7 +87,6 @@ function snapshotArtwork(bindings: VisualHost[]) {
       if (typeof state !== "string" || isPersonaVisualBuiltinStateId(state) ||
           !isPersonaVisualCustomStateIdText(state) || !tryArtwork(() => host.accepts(state))) continue
       labels.add(state)
-      if (host.presentationBlocked) continue
       if (!artwork.has(host)) artwork.set(host, new Set())
       artwork.get(host)!.add(state)
     }
@@ -116,10 +115,11 @@ export function beginCharacterVisualTurn({
   clearDraftState?: () => void
 }) {
   retireCharacterVisualTurn()
+  // The permission preview includes busy hosts, but a turn can only offer
+  // names that a host is available to present when the turn begins.
   const bindings = matchingHosts(ownerKey, conversationId, characterId)
-  const candidates = new Map<VisualHost, string | null>(
-    bindings.filter(host => !host.presentationBlocked).map(host => [host, null])
-  )
+    .filter(host => !host.presentationBlocked)
+  const candidates = new Map<VisualHost, string | null>(bindings.map(host => [host, null]))
   const { artwork, states } = snapshotArtwork(allowSharing && !signal.aborted ? bindings : [])
   const permitted = () => tryArtwork(() => allowSharing?.(states)) === true
   // A UUID plus at most 16 ASCII IDs of at most 96 bytes fits the 2048-byte cap.
