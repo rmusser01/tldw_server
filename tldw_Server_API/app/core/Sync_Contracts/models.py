@@ -2016,6 +2016,31 @@ class SyncDatasetStorageNamespace:
             raise ValueError("storage namespace ID must be 32 lowercase hexadecimal characters")
 
 
+SYNC_BLOB_MAX_CHUNKS = 65_536
+
+
+def blob_upload_layout_error(size_bytes: int, chunk_size: int, chunk_count: int) -> str | None:
+    """Check the M2 layout before allocating status arrays, including for older rows."""
+    if chunk_count > SYNC_BLOB_MAX_CHUNKS:
+        return "Sync blob chunk count exceeds the server limit"
+    if size_bytes < 0 or chunk_size <= 0 or chunk_count != max(1, (size_bytes + chunk_size - 1) // chunk_size):
+        return "Sync blob chunk shape is invalid"
+    return None
+
+
+@dataclass(frozen=True, slots=True)
+class SyncBlobUploadAdmission:
+    """Fields needed to admit a chunk without loading metadata or the upload bitmap."""
+
+    owner_user_id: str
+    device_id: str | None
+    status: SyncBlobUploadStatus
+    expires_at: str | None
+    size_bytes: int
+    chunk_size: int
+    chunk_count: int
+
+
 @dataclass(frozen=True, slots=True)
 class SyncBlobUploadSession:
     """Core metadata for a resumable Sync v2 M2 blob upload session."""
@@ -2270,6 +2295,9 @@ __all__ = [
     "SyncBlobObject",
     "SyncBlobObjectCreate",
     "SyncBlobQuotaUsage",
+    "SYNC_BLOB_MAX_CHUNKS",
+    "blob_upload_layout_error",
+    "SyncBlobUploadAdmission",
     "SyncBlobUploadSession",
     "SyncBlobUploadSessionCreate",
     "SyncBlobUploadStatus",
