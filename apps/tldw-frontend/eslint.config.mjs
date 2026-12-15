@@ -112,8 +112,8 @@ const uiFolderRules = (folder, boundaries) => ({
 export const frozenUiFiles = {
   "components/Option/Playground/PlaygroundForm.tsx": [7383, 7079], // bump: #5065 wired the recipe request and attachment menu before this baseline landed.
   "components/Sidepanel/Chat/form.tsx": [4803, 4617],
-  "hooks/chat/useChatActions.ts": [5784, 5309],
-  "hooks/useMessage.tsx": [4005, 3848],
+  "hooks/chat/useChatActions.ts": [5766, 5309],
+  "hooks/useMessage.tsx": [4004, 3848],
   "routes/sidepanel-chat.tsx": [3227, 2782]
 }
 export const frozenUiFilePaths = Object.keys(frozenUiFiles).map((file) => `${ui}/${file}`)
