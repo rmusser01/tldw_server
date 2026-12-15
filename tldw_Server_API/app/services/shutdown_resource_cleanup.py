@@ -50,6 +50,9 @@ async def shutdown_resource_cleanup(
     await _shutdown_prompts_resources(
         guard_exceptions=startup_guard_exceptions,
     )
+    await _shutdown_prompt_studio_resources(
+        guard_exceptions=startup_guard_exceptions,
+    )
     await _shutdown_chat_workflows_resources(
         app=app,
         guard_exceptions=startup_guard_exceptions,
@@ -193,6 +196,21 @@ async def _shutdown_prompts_resources(
         logger.info("App Shutdown: Prompts DB resources cleaned up")
     except guard_exceptions as exc:
         logger.exception(f"App Shutdown: Error shutting down Prompts DB resources: {exc}")
+
+
+async def _shutdown_prompt_studio_resources(
+    *,
+    guard_exceptions: tuple[type[BaseException], ...],
+) -> None:
+    """Retire cached Prompt Studio facades without closing their shared pool."""
+    try:
+        from tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps import (
+            shutdown_prompt_studio_deps,
+        )
+
+        shutdown_prompt_studio_deps()
+    except guard_exceptions as exc:
+        logger.warning("Prompt Studio cleanup failed; error_type={}", type(exc).__name__)
 
 
 async def _shutdown_chat_workflows_resources(
