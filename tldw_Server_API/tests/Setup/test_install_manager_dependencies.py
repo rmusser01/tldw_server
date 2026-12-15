@@ -130,6 +130,7 @@ def test_dependencies_trigger_pip_install(monkeypatch):
             assert command == [sys.executable, "-m", "pip", "--version"]
             return types.SimpleNamespace(returncode=0)
 
+        monkeypatch.setattr(install_manager, "_cuda_available", lambda: False)
         monkeypatch.setattr(install_manager.subprocess, "run", pip_probe)
         monkeypatch.setattr(install_manager, '_run_subprocess', fake_subprocess)
 
