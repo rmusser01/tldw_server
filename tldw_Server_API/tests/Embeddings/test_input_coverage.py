@@ -91,8 +91,8 @@ def test_raw_hf_embedding_rejects_over_limit_before_inference(monkeypatch):
 async def test_media_callers_store_refined_exact_chunks_and_rebudget_fallback(monkeypatch, tmp_path, path, fallback):
     import json
 
-    from tldw_Server_API.app.core.Embeddings import provider_runtime as api
     from tldw_Server_API.app.core.Embeddings import media_embeddings as media
+    from tldw_Server_API.app.core.Embeddings import provider_runtime as api
     from tldw_Server_API.app.core.Embeddings.services import jobs_worker as worker
 
     source = "https://example.org/" + "abc%20" * 30 + "😀界"
@@ -206,6 +206,22 @@ async def test_storage_refuses_unverified_legacy_hf_embedding_checkpoint(monkeyp
             embedding_provider="huggingface",
             root_uuid=None,
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("provider", "config"), [
+    ("huggingface", {"api_url": "https://example.invalid/embed"}),
+    ("openai", {}),
+    ("onnx", {}),
+])
+async def test_engine_preflight_skips_the_local_tokenizer_for_other_routes(monkeypatch, provider, config):
+    from tldw_Server_API.app.core.Embeddings import engine_execution
+
+    def unexpected_tokenizer(*args, **kwargs):
+        pytest.fail("A non-local-HF route tried to load a Hugging Face tokenizer")
+
+    monkeypatch.setattr(embedding, "_load_hf_input_tokenizer", unexpected_tokenizer)
+    await engine_execution.validate_engine_inputs(["example"], provider, "unit/model", config)
 
 
 @pytest.mark.asyncio

@@ -6,6 +6,7 @@ The engine adapters in ``core.LLM_Calls`` receive ``run_engine_embeddings`` thro
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Mapping
 from typing import Any
@@ -72,6 +73,20 @@ except (ImportError, *_EMBEDDINGS_NONCRITICAL_EXCEPTIONS) as e:
 
     def resolve_model_storage_base_dir(*_args, **_kwargs):
         return "./models/embedding_models_data/"
+
+
+async def validate_engine_inputs(
+    texts: list[str], provider: str, model_id: str, config: dict[str, Any]
+) -> None:
+    """Reject local tokenizer overflow before dispatch or breaker accounting."""
+    if provider != "huggingface" or config.get("api_url"):
+        return
+    from tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create import validate_hf_embedding_inputs
+
+    await asyncio.to_thread(
+        validate_hf_embedding_inputs, texts, f"{provider}:{model_id}",
+        local_hf_model_config(config, model_id), resolve_model_storage_base_dir(),
+    )
 
 
 def local_hf_model_config(config: dict[str, Any], model_id: str) -> HFModelCfg:

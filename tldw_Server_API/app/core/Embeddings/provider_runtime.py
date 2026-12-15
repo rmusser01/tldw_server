@@ -903,10 +903,7 @@ async def create_embeddings_with_circuit_breaker(
     dimensions: int | None = None,
 ) -> list[list[float]]:
     """Create embeddings with circuit breaker protection"""
-    if provider == "huggingface" and not config.get("api_url"):
-        from tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create import validate_hf_embedding_inputs
-        await asyncio.to_thread(validate_hf_embedding_inputs, texts, f"{provider}:{model_id}",
-            _engine_execution.local_hf_model_config(config, model_id), _engine_execution.resolve_model_storage_base_dir())
+    await _engine_execution.validate_engine_inputs(texts, provider, model_id, config)
     private_runtime_credentials = config.get("_runtime_credentials_private") is True
     breaker = None if private_runtime_credentials else get_or_create_circuit_breaker(provider)
 
