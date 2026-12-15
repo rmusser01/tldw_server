@@ -44,7 +44,6 @@ from tldw_Server_API.app.api.v1.schemas.prompt_studio_base import (
     StandardResponse,
 )
 from tldw_Server_API.app.api.v1.schemas.prompt_studio_project import (
-    FewShotExample,
     LineageResponse,
     PromptCreate,
     PromptResponse,
@@ -1161,7 +1160,10 @@ async def update_prompt(
             few_shot_payload = []
             for example in updates.few_shot_examples:
                 saved = measured.get(example.source_case_id) if example.source_case_id is not None else None
-                if saved and FewShotExample(**saved) == example:
+                if saved and saved.get("inputs") == example.inputs and saved.get("outputs") == example.outputs:
+                    # Explanations are editable notes and do not enter the rendered request.
+                    if saved.get("explanation") != example.explanation:
+                        saved = {**saved, "explanation": example.explanation}
                     few_shot_payload.append(saved)
                 else:
                     few_shot_payload.append(model_dump_compat(example))
