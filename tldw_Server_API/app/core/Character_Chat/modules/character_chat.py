@@ -1351,7 +1351,7 @@ def post_message_to_conversation(
         if metadata_extra is not None and not db.set_message_metadata_extra(
             created_id, metadata_extra, conn=conn, _advance_history=False,
         ):
-            raise CharactersRAGDBError("Message publication failed to preserve references")
+            raise InputError("Failed to retain message references")
         conversation = db.get_conversation_by_id(conversation_id)
         if not conversation or not isinstance(conversation.get("version"), int):
             raise CharactersRAGDBError("Message publication lost its conversation version")

@@ -1090,14 +1090,23 @@ def test_message_send_concurrent_cap_is_serialized(deletion_db, monkeypatch, mes
 
 
 @pytest.mark.parametrize("deletion_db", ["postgresql"], indirect=True)
-def test_message_send_reply_lock_precedes_conversation_lock(deletion_db, monkeypatch, message_send_limiter):
+def test_message_send_locks_conversation_before_reply(deletion_db, monkeypatch, message_send_limiter):
+    """A reply blocked on the conversation must leave the parent message free for its editor."""
     db = deletion_db
     conversation_id, message_ids, *_ = _seed_deletion_graph(db)
     attempting = threading.Event()
+    order = []
+    resume = db.conversation_resume_store.get_roleplay_resume_state
     lock = db.lock_message_for_edit
 
-    def observe(*args, **kwargs):
-        attempting.set()
+    def observe_conversation(*args, **kwargs):
+        if kwargs.get("lock_for_update"):
+            order.append("conversation")
+            attempting.set()
+        return resume(*args, **kwargs)
+
+    def observe_message(*args, **kwargs):
+        order.append("message")
         return lock(*args, **kwargs)
 
     def send():
@@ -1109,15 +1118,18 @@ def test_message_send_reply_lock_precedes_conversation_lock(deletion_db, monkeyp
     with ThreadPoolExecutor(max_workers=1) as executor:
         with db.transaction() as conn:
             db._lock_workspace_for_content_write(conn, "ws-delete")
-            lock(message_ids[0], conn=conn)
-            monkeypatch.setattr(db, "lock_message_for_edit", observe)
+            resume(conversation_id, conn=conn, lock_for_update=True)
+            monkeypatch.setattr(db.conversation_resume_store, "get_roleplay_resume_state", observe_conversation)
+            monkeypatch.setattr(db, "lock_message_for_edit", observe_message)
             future = executor.submit(send)
             assert attempting.wait(10)
             with pytest.raises(FutureTimeout):
                 future.result(timeout=0.2)
-            db.conversation_resume_store.get_roleplay_resume_state(conversation_id, conn=conn, lock_for_update=True)
+            assert order == ["conversation"]
+            lock(message_ids[0], conn=conn)
             assert db.update_message(message_ids[0], {"content": "Edited parent"}, 1, conn=conn)
         assert future.result(timeout=10).parent_message_id == message_ids[0]
+        assert order[:2] == ["conversation", "message"]
 
 
 def test_message_send_response_sql_failure_rolls_back(deletion_db, monkeypatch, message_send_limiter):

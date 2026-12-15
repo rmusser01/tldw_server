@@ -580,7 +580,10 @@ additional defect was identified. All verification processes have finished.
 ## Message Edit And Pin Admission
 
 The September 26 follow-up fences the primary `edit_message` endpoint. Workspace
-parent admission precedes message, optional metadata and conversation locks.
+parent admission precedes the conversation lock. Edits lock the message and
+then its optional metadata after validating the locked conversation. This
+matches the history store and keeps a waiting editor from holding a message
+needed by the current conversation writer.
 The locked message must still belong to the preflight conversation; the locked
 conversation must retain the requested owner/scope. Scope changes, including a
 global chat moved into a workspace, are rejected without taking a late parent
@@ -649,7 +652,9 @@ from raw BEGIN, so both reject at entry; the endpoint's own later preflight
 reads are not classified as borrowed.
 
 Publication takes the process limit lock before its database transaction, then
-the workspace parent, an optional existing reply message, and the conversation.
+the workspace parent, the conversation and an optional existing reply message.
+A reply waiting for the conversation leaves the parent message available to
+the writer that already holds the conversation lock.
 Owner/scope and reply identity are checked under locks. The configured cap is
 rechecked for every accepted role under the conversation lock, without awaiting
 inside the critical section. Independent test locks model separate workers and

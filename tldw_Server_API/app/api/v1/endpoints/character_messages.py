@@ -756,12 +756,7 @@ async def send_message(
             with get_message_publication_lock(chat_id):
                 with db._keyword_publication() as conn:
                     db._lock_workspace_for_content_write(conn, scope.workspace_id)
-                    # Existing-message locks precede conversation locks, matching edit.
-                    if message_data.parent_message_id:
-                        db.lock_message_for_edit(message_data.parent_message_id, conn=conn)
-                        parent = db.get_message_by_id(message_data.parent_message_id, include_deleted=True, strict_images=True)
-                        if not parent or parent.get("deleted") or parent.get("conversation_id") != chat_id:
-                            raise HTTPException(status_code=404, detail="Parent message no longer belongs to this conversation")
+                    # Match the history writer order so a blocked reply never holds the editor's message.
                     resume = db.conversation_resume_store.get_roleplay_resume_state(
                         chat_id, conn=conn, lock_for_update=True, owner_client_id=str(current_user.id),
                     )
@@ -774,6 +769,11 @@ async def send_message(
                         or locked.get("workspace_id") != scope.workspace_id
                     ):
                         raise HTTPException(status_code=404, detail=f"Chat session {chat_id} not found")
+                    if message_data.parent_message_id:
+                        db.lock_message_for_edit(message_data.parent_message_id, conn=conn)
+                        parent = db.get_message_by_id(message_data.parent_message_id, include_deleted=True, strict_images=True)
+                        if not parent or parent.get("deleted") or parent.get("conversation_id") != chat_id:
+                            raise HTTPException(status_code=404, detail="Parent message no longer belongs to this conversation")
                     get_character_rate_limiter().validate_message_limit(chat_id, resume["message_count"] + 1)
                     conversation = db.get_conversation_by_id(chat_id)
                     if not conversation:
@@ -1410,15 +1410,6 @@ async def edit_message(
             # Admit the parent before taking any child locks to match deletion ordering.
             if scope.scope_type == "workspace":
                 db._lock_workspace_for_content_write(conn, scope.workspace_id)
-            db.lock_message_for_edit(message_id, conn=conn)
-            locked_message = db.get_message_by_id(message_id, include_deleted=True, strict_images=True)
-            if not locked_message or locked_message["conversation_id"] != message["conversation_id"]:
-                raise HTTPException(status_code=404, detail=f"Message {message_id} not found")
-            if locked_message.get("deleted"):
-                raise ConflictError("Cannot edit a deleted message.", entity="messages", entity_id=message_id)
-            message = locked_message
-            if metadata_updated:
-                db.lock_message_metadata_for_edit(message_id, conn=conn)
             resume_state = db.conversation_resume_store.get_roleplay_resume_state(
                 message["conversation_id"],
                 conn=conn,
@@ -1437,6 +1428,15 @@ async def edit_message(
                 )
             ):
                 raise HTTPException(status_code=404, detail=f"Chat session {message['conversation_id']} not found")
+            db.lock_message_for_edit(message_id, conn=conn)
+            locked_message = db.get_message_by_id(message_id, include_deleted=True, strict_images=True)
+            if not locked_message or locked_message["conversation_id"] != message["conversation_id"]:
+                raise HTTPException(status_code=404, detail=f"Message {message_id} not found")
+            if locked_message.get("deleted"):
+                raise ConflictError("Cannot edit a deleted message.", entity="messages", entity_id=message_id)
+            message = locked_message
+            if metadata_updated:
+                db.lock_message_metadata_for_edit(message_id, conn=conn)
             update_payload = {
                 "content": (
                     update_data.content
