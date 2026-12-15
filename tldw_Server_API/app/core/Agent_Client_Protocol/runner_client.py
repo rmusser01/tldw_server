@@ -32,6 +32,7 @@ from tldw_Server_API.app.core.Agent_Client_Protocol.stdio_client import (
     ACPResponseError,
     ACPStdioClient,
 )
+from tldw_Server_API.app.core.AuthNZ.database import await_cancellation_safe_cleanup
 from tldw_Server_API.app.services.acp_runtime_policy_service import (
     ACPRuntimePolicyService,
     ACPRuntimePolicySnapshot,
@@ -1852,7 +1853,9 @@ async def get_runner_client() -> ACPRunnerClient:
             try:
                 await candidate.start()
             except BaseException:
-                await candidate.shutdown()
+                # Cancellation while joining callbacks must not release the
+                # singleton lock before the failed process has been reaped.
+                await await_cancellation_safe_cleanup(candidate.shutdown())
                 raise
             _runner_client = candidate
         return _runner_client
