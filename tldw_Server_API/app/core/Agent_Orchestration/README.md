@@ -48,7 +48,7 @@ Agent_Orchestration coordinates ACP-backed workspaces, projects, tasks, runs, re
 - `models.py` is the state-machine source of truth. The service and DB layer should reject transitions that do not match the `todo -> inprogress -> review/triage/complete` rules.
 - Task start checks dependency readiness before creating an ACP run. A dependent task is ready only when its dependency is complete or the dependency has been removed.
 - ACP completion markers are parsed in `completion_signals.py`; reviewer markers are parsed separately so completion and review decisions cannot be conflated.
-- Artifact promotion is a post-review step. `artifact_promotion.py` only promotes accepted ACP work products into ChaChaNotes workspace artifacts, preserving run, review, and source lineage.
+- Artifact promotion is a post-review step. `artifact_promotion.py` only promotes accepted ACP work products into ChaChaNotes workspace artifacts, preserving run, review, and source lineage. A later run of the same task can revise its own artifact in the linked workspace. An ID already used by an unrelated producer or a manual artifact yields `artifact_id_collision` and leaves that artifact intact. A competing write to the same task artifact yields `version_conflict`. Other candidates continue in order.
 
 ### State And Data
 
