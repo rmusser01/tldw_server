@@ -159,7 +159,10 @@ def decoder(monkeypatch, tmp_path):
     path.write_bytes(b"audio-fixture")
     converted = []
 
-    def decode(source, *_args):
+    def decode(source: str, *, offset: int, overwrite: bool) -> str:
+        """Verify that conversion starts at the beginning without overwriting the input."""
+        assert offset == 0
+        assert overwrite is False
         converted.append(source)
         return source
 
