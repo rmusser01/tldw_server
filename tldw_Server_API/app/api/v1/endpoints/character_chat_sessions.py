@@ -135,6 +135,11 @@ from tldw_Server_API.app.core.Character_Chat.character_conversation_factory impo
 )
 
 # Rate limiting
+from tldw_Server_API.app.core.Character_Chat.character_limits import (
+    admit_chat_creation,
+    admit_message_write,
+    check_chat_limit,
+)
 from tldw_Server_API.app.core.Character_Chat.character_rate_limiter import (
     CharacterRateLimiter,
     get_character_rate_limiter,
@@ -4518,7 +4523,7 @@ router.add_api_route(
     }, 409: {"description": "Startup or replay rejected by current version, binding, admission or lifetime capacity"},
     410: {"description": "The accepted conversation is deleted; the key remains consumed"},
     413: {"description": "Raw startup body exceeds 65536 bytes"},
-    429: {"description": "Creation rate limit or Workspace live-chat quota exceeded"}},
+    429: {"description": "Creation rate limit or owner live-chat quota exceeded"}},
 )
 
 
@@ -4714,27 +4719,7 @@ async def create_chat_session(
                 return await _replay_client_chat(
                     db, sync_service, existing, owner_id, response, include_document_record=document is not None,
                 )
-        # Enforce per-user chat count limit (approximate by scanning conversations per character)
-        try:
-            # Use DB-layer count for efficiency/accuracy. The helper expects
-            # the current count (before this create) and rejects when
-            # current_chat_count >= max_chats_per_user.
-            user_chat_count = db.count_conversations_for_user(
-                str(current_user.id),
-                scope_type=scope.scope_type,
-                workspace_id=scope.workspace_id,
-            )
-            await rate_limiter.check_chat_limit(current_user.id, user_chat_count)
-        except HTTPException:
-            # Propagate enforcement failures
-            raise
-        except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS as e:
-            # Fail closed: quota enforcement must work to prevent resource exhaustion
-            logger.error("Chat limit enforcement failed, denying request: {}", e)
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Quota enforcement unavailable. Please try again later."
-            ) from e
+        limits = getattr(rate_limiter, "_limits", None)
 
         character: dict[str, Any] | None = None
         persona_profile: dict[str, Any] | None = None
@@ -4843,7 +4828,8 @@ async def create_chat_session(
             # fingerprint. The Sync materializer cannot do either, so the row is
             # written here, inside the Sync fence, and published as an applied envelope.
             def _create_client_chat() -> str:
-                native_id = db.add_conversation(conv_data, create_request_fingerprint=create_fingerprint)
+                with admit_chat_creation(db, current_user.id, limits, client_chat_id=client_chat_id):
+                    native_id = db.add_conversation(conv_data, create_request_fingerprint=create_fingerprint)
                 if not native_id:
                     raise HTTPException(
                         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -4869,72 +4855,76 @@ async def create_chat_session(
                     payload=_conversation_sync_payload(conv_data),
                     source="server_api",
                     stable_key=stable_key,
+                    chat_admission=lambda product: admit_chat_creation(product, current_user.id, limits),
                 )
+            except HTTPException:
+                raise
             except Exception as sync_exc:
                 raise _chat_sync_http_error(sync_exc) from sync_exc
             created_id = chat_id
-        elif character is not None:
-            created_id = create_character_conversation(
-                db,
-                conversation_data=conv_data,
-                participant_character_ids=session_data.participant_character_ids,
-                prompt_preset_id=session_data.prompt_preset_id,
-                memory_by_character_id=session_data.memory_by_character_id,
-                provider=session_data.provider,
-                model=session_data.model,
-                sampling={
-                    field: getattr(session_data, field)
-                    for field in (
-                        "temperature",
-                        "top_p",
-                        "repetition_penalty",
-                        "stop",
-                    )
-                    if field in session_data.model_fields_set
-                }
-                or None,
-                seed_first_message=seed_first_message,
-                greeting_strategy=greeting_strategy,
-                greeting_alternate_index=alternate_index,
-                assistant_startup=(
-                    AssistantStartup(source="fork" if validated_parent_id else "explicit")
-                    if scope.scope_type == "workspace" else None
-                ),
-                create_request_fingerprint=create_fingerprint,
-            )
-            if seed_first_message:
-                created_state = db.conversation_resume_store.get_roleplay_resume_state(created_id)
-                snapshot_payload = (
-                    (created_state.get("behavior_snapshot") or {}).get("payload")
-                    or {}
-                )
-                snapshot_participants = snapshot_payload.get("participants") or []
-                accepted_greeting = (
-                    snapshot_participants[0].get("greeting")
-                    if snapshot_participants
-                    else {}
-                )
-                seed_status = (
-                    "ok"
-                    if str((accepted_greeting or {}).get("content") or "").strip()
-                    else "no_greeting"
-                )
-            created_with_factory = True
-        elif scope.scope_type == "workspace":
-            created_id = create_workspace_persona_conversation(
-                db, user_id=str(current_user.id), request=session_data,
-                conversation_data=conv_data, title_timestamp=timestamp,
-                create_request_fingerprint=create_fingerprint,
-            )
         else:
-            # Add to database
-            new_id = db.add_conversation(conv_data, create_request_fingerprint=create_fingerprint)
-            if not new_id:
-                raise HTTPException(
-                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                    detail="Failed to create chat session"
-                )
-            created_id = new_id
+            with admit_chat_creation(db, current_user.id, limits, client_chat_id=client_chat_id):
+                if character is not None:
+                    created_id = create_character_conversation(
+                        db,
+                        conversation_data=conv_data,
+                        participant_character_ids=session_data.participant_character_ids,
+                        prompt_preset_id=session_data.prompt_preset_id,
+                        memory_by_character_id=session_data.memory_by_character_id,
+                        provider=session_data.provider,
+                        model=session_data.model,
+                        sampling={
+                            field: getattr(session_data, field)
+                            for field in (
+                                "temperature",
+                                "top_p",
+                                "repetition_penalty",
+                                "stop",
+                            )
+                            if field in session_data.model_fields_set
+                        }
+                        or None,
+                        seed_first_message=seed_first_message,
+                        greeting_strategy=greeting_strategy,
+                        greeting_alternate_index=alternate_index,
+                        assistant_startup=(
+                            AssistantStartup(source="fork" if validated_parent_id else "explicit")
+                            if scope.scope_type == "workspace" else None
+                        ),
+                        create_request_fingerprint=create_fingerprint,
+                    )
+                    if seed_first_message:
+                        created_state = db.conversation_resume_store.get_roleplay_resume_state(created_id)
+                        snapshot_payload = (
+                            (created_state.get("behavior_snapshot") or {}).get("payload")
+                            or {}
+                        )
+                        snapshot_participants = snapshot_payload.get("participants") or []
+                        accepted_greeting = (
+                            snapshot_participants[0].get("greeting")
+                            if snapshot_participants
+                            else {}
+                        )
+                        seed_status = (
+                            "ok"
+                            if str((accepted_greeting or {}).get("content") or "").strip()
+                            else "no_greeting"
+                        )
+                    created_with_factory = True
+                elif scope.scope_type == "workspace":
+                    created_id = create_workspace_persona_conversation(
+                        db, user_id=str(current_user.id), request=session_data,
+                        conversation_data=conv_data, title_timestamp=timestamp,
+                        create_request_fingerprint=create_fingerprint,
+                    )
+                else:
+                    # Add to database
+                    created_id = db.add_conversation(conv_data, create_request_fingerprint=create_fingerprint)
+                    if not created_id:
+                        raise HTTPException(
+                            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                            detail="Failed to create chat session"
+                        )
 
         # Retrieve created conversation
         created_conv = db.get_conversation_by_id(created_id)
@@ -5306,23 +5296,14 @@ async def import_chat_session(
             logger.debug("Replayed chat import {} for user {}", chat_id, owner_id)
             return await run_in_threadpool(_project_imported_chat, db, chat_id, owner_id, document is not None)
 
-        try:
-            chat_count = await run_in_threadpool(
-                db.count_conversations_for_user, owner_id, scope_type="global", workspace_id=None
-            )
-        except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS as error:
-            # Fail closed: quota enforcement must work to prevent resource exhaustion.
-            logger.error("Chat limit enforcement failed, denying import: {}", error)
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Quota enforcement unavailable. Please try again later.",
-            ) from error
-        try:
-            await rate_limiter.check_chat_limit(current_user.id, chat_count)
-        except HTTPException as error:
-            raise ChatImportError(
-                "chat_limit_exceeded", error.status_code, str(error.detail), limit=limits.max_chats_per_user
-            ) from None
+        def validate_chat_count(count: int) -> None:
+            """Keep the import error shape while checking the count inside the importer."""
+            try:
+                check_chat_limit(current_user.id, count, limits)
+            except HTTPException as error:
+                raise ChatImportError(
+                    "chat_limit_exceeded", error.status_code, str(error.detail), limit=limits.max_chats_per_user
+                ) from None
 
         lineage = await run_in_threadpool(_resolve_chat_import_lineage, db, prepared, owner_id)
         try:
@@ -5332,6 +5313,7 @@ async def import_chat_session(
                 prepared.messages,
                 owner_client_id=owner_id,
                 request_fingerprint=prepared.fingerprint,
+                validate_chat_count=validate_chat_count,
             )
         except ConflictError as error:
             if getattr(error, "entity", None) == "messages":
@@ -7826,39 +7808,45 @@ def _finish_character_completion(
             actor_id=active_character_id,
             mood_label=resolved_mood_label,
         )
-        # Persist appended user message first, if any
-        if body.append_user_message:
-            appended_user_id = _Character_Chat_Lib_facade.post_message_to_conversation(
+        with admit_message_write(
+            db,
+            chat_id,
+            prompt.rate_limiter._limits,
+            slots=2 if body.append_user_message else 1,
+        ):
+            # Persist appended user message first, if any
+            if body.append_user_message:
+                appended_user_id = _Character_Chat_Lib_facade.post_message_to_conversation(
+                    db=db,
+                    conversation_id=chat_id,
+                    character_name=char_label,
+                    message_content=body.append_user_message,
+                    is_user_message=True,
+                    sender_override="user",
+                    owner_user_id=current_user.id,
+                )
+                if not appended_user_id:
+                    raise HTTPException(
+                        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                        detail="Failed to persist appended user message"
+                    )
+
+            # Persist assistant response (tool_calls stored in metadata only)
+            assistant_content_for_storage = assistant_text if assistant_text else " "
+            assistant_msg_id = _Character_Chat_Lib_facade.post_message_to_conversation(
                 db=db,
                 conversation_id=chat_id,
                 character_name=char_label,
-                message_content=body.append_user_message,
-                is_user_message=True,
-                sender_override="user",
+                message_content=assistant_content_for_storage,
+                is_user_message=False,
+                parent_message_id=appended_user_id,
                 owner_user_id=current_user.id,
             )
-            if not appended_user_id:
+            if not assistant_msg_id:
                 raise HTTPException(
                     status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                    detail="Failed to persist appended user message"
+                    detail="Failed to persist assistant message"
                 )
-
-        # Persist assistant response (tool_calls stored in metadata only)
-        assistant_content_for_storage = assistant_text if assistant_text else " "
-        assistant_msg_id = _Character_Chat_Lib_facade.post_message_to_conversation(
-            db=db,
-            conversation_id=chat_id,
-            character_name=char_label,
-            message_content=assistant_content_for_storage,
-            is_user_message=False,
-            parent_message_id=appended_user_id,
-            owner_user_id=current_user.id,
-        )
-        if not assistant_msg_id:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Failed to persist assistant message"
-            )
         metadata_extra: dict[str, Any] = {
             "speaker_character_id": active_character_id,
             "speaker_character_name": char_label,
@@ -9581,9 +9569,9 @@ async def persist_streamed_assistant_message(
 
         # Enforce message cap (+1 assistant)
         validation_degraded: Exception | None = None
+        limiter = get_character_rate_limiter()
         try:
             current_count = db.count_messages_for_conversation(chat_id)
-            limiter = get_character_rate_limiter()
             await limiter.check_message_limit(chat_id, current_count + 1)
         except HTTPException:
             raise
@@ -9620,13 +9608,14 @@ async def persist_streamed_assistant_message(
             if "user_message_id" in body.model_fields_set:
                 payload["parent_message_id"] = body.user_message_id
             try:
-                assistant_msg_id = db.settle_history_admission(
-                    chat_id,
-                    body.tldw_history_admission_v1.model_dump(mode="json"),
-                    payload,
-                    owner_client_id=str(current_user.id),
-                    owner_key=native_history_owner_key(request, current_user.id),
-                )
+                with admit_message_write(db, chat_id, limiter._limits, message_id=requested_assistant_message_id):
+                    assistant_msg_id = db.settle_history_admission(
+                        chat_id,
+                        body.tldw_history_admission_v1.model_dump(mode="json"),
+                        payload,
+                        owner_client_id=str(current_user.id),
+                        owner_key=native_history_owner_key(request, current_user.id),
+                    )
             except HistorySelectionError as exc:
                 raise HTTPException(409, detail={"status": "stale_selection", "code": exc.code}) from exc
             # Metadata is normalized and protected in the settlement transaction.
@@ -9640,17 +9629,18 @@ async def persist_streamed_assistant_message(
 
         # Persist assistant response via Character_Chat guardrails
         try:
-            assistant_msg_id = _Character_Chat_Lib_facade.post_message_to_conversation(
-                db=db,
-                conversation_id=chat_id,
-                character_name=resolved_speaker_name,
-                message_content=assistant_content,
-                is_user_message=False,
-                message_id=requested_assistant_message_id,
-                parent_message_id=body.user_message_id,
-                ranking=body.ranking if getattr(body, "ranking", None) is not None else None,
-                owner_user_id=current_user.id,
-            )
+            with admit_message_write(db, chat_id, limiter._limits, message_id=requested_assistant_message_id):
+                assistant_msg_id = _Character_Chat_Lib_facade.post_message_to_conversation(
+                    db=db,
+                    conversation_id=chat_id,
+                    character_name=resolved_speaker_name,
+                    message_content=assistant_content,
+                    is_user_message=False,
+                    message_id=requested_assistant_message_id,
+                    parent_message_id=body.user_message_id,
+                    ranking=body.ranking if getattr(body, "ranking", None) is not None else None,
+                    owner_user_id=current_user.id,
+                )
         except ConflictError:
             if not requested_assistant_message_id:
                 raise

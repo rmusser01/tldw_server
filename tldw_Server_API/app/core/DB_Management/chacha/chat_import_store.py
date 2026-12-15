@@ -13,7 +13,7 @@ see ``core.Chat.conversation_import``.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from tldw_Server_API.app.core.Chat.conversation_import import (
@@ -113,6 +113,7 @@ class ChatImportStore:
         *,
         owner_client_id: str,
         request_fingerprint: str,
+        validate_chat_count: Callable[[int], object] | None = None,
     ) -> str:
         """Insert a conversation and all of its messages, or nothing.
 
@@ -127,6 +128,7 @@ class ChatImportStore:
             owner_client_id: The owner of every row written. Nothing in the
                 payload can change it.
             request_fingerprint: SHA-256 hex digest of the import request.
+            validate_chat_count: Reject a new import at the owner's live-chat ceiling.
 
         Returns:
             The conversation id.
@@ -165,12 +167,16 @@ class ChatImportStore:
 
         self._require_own_transaction()
         with self._db.transaction() as conn:
+            if validate_chat_count is not None:
+                self._db.conversation_store.lock_chat_owner(owner, conn=conn)
             if conn.execute("SELECT 1 FROM conversations WHERE id = ?", (conversation_id,)).fetchone() is not None:
                 raise ConflictError(  # noqa: TRY003
                     f"Conversation with ID '{conversation_id}' already exists.",
                     entity="conversations",
                     entity_id=conversation_id,
                 )
+            if validate_chat_count is not None:
+                validate_chat_count(self._db.conversation_store.count_live_chats_for_owner(owner, conn=conn))
             try:
                 self._db.conversation_store.add_conversation(conv_data, conn=conn)
             except UniqueConstraintError as error:

@@ -1495,6 +1495,22 @@ class ConversationStore:
             logger.error(f"Database error fetching conversations for character ID {character_id}: {exc}")
             raise
 
+    def lock_chat_owner(self, owner_id: str, *, conn: Any) -> None:
+        """Share strict startup's owner lock across creates. SQLite already holds BEGIN IMMEDIATE."""
+        if self._ctx.backend_type == BackendType.POSTGRESQL:
+            digest = hashlib.sha256(f"workspace_chat_startup_v1\0{owner_id}".encode()).digest()
+            keys = (int.from_bytes(digest[:4], "big", signed=True), int.from_bytes(digest[4:8], "big", signed=True))
+            conn.execute("SELECT pg_advisory_xact_lock(?, ?)", keys).fetchone()
+
+    @staticmethod
+    def count_live_chats_for_owner(owner_id: str, *, conn: Any) -> int:
+        """Count all scopes under the owner lock, independently of listing filters."""
+        row = conn.execute(
+            "SELECT COUNT(*) AS n FROM conversations WHERE client_id = ? AND deleted = FALSE",
+            (owner_id,),
+        ).fetchone()
+        return int(row["n"])
+
     def count_conversations_for_user(
         self,
         client_id: str,
