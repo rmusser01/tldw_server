@@ -857,6 +857,15 @@ def test_federation_callback_enrols_an_account_the_admin_flagged(
     body = callback.json()
     assert body["enrollment"]["secret"]
     assert "access_token" not in body
+    # The enrolment completes: the SSO user carries the password hash its fingerprint was taken from.
+    import pyotp
+
+    done = federation_client.post(
+        "/api/v1/auth/mfa/login",
+        json={"session_token": body["session_token"], "mfa_token": pyotp.TOTP(body["enrollment"]["secret"]).now()},
+    )
+    assert done.status_code == 200, done.text
+    assert done.json()["access_token"]
 
 
 def test_federation_callback_refuses_a_locked_account_before_linking_it(
