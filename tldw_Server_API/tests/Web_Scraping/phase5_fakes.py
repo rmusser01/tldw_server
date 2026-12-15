@@ -438,7 +438,7 @@ class Phase5Harness:
                     return await submit_page(job, **kwargs)
 
                 patch.setattr(self.scraper.job_queue, "submit_page", submit_owned)
-                patch.setattr(self.scraper, "_apply_dedup", lambda _url, data: data)
+                patch.setattr(self.scraper, "_apply_dedup", lambda _url, data, *, owner=None: data)
             try:
                 yield
             finally:
