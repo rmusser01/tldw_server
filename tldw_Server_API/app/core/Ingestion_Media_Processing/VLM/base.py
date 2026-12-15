@@ -39,6 +39,8 @@ class VLMBackend(ABC):
     """
 
     name: str = "base"
+    # Module probes for listing without importing the provider runtime.
+    provider_modules: tuple[str, ...] = ()
 
     @classmethod
     def available(cls) -> bool:

@@ -45,6 +45,10 @@ async def test_shutdown_resource_cleanup_runs_steps_in_order(
         assert guard_exceptions == (RuntimeError,)
         calls.append("tts-resource-manager")
 
+    async def _record_vlm(*, guard_exceptions):
+        assert guard_exceptions == (RuntimeError,)
+        calls.append("vlm")
+
     async def _record_http_client(*, guard_exceptions):
         assert guard_exceptions == (RuntimeError,)
         calls.append("http-client")
@@ -79,6 +83,7 @@ async def test_shutdown_resource_cleanup_runs_steps_in_order(
     monkeypatch.setattr(shutdown_resources, "_shutdown_mcp_rate_limiter", _record_mcp_rate_limiter)
     monkeypatch.setattr(shutdown_resources, "_shutdown_tts_service", _record_tts_service)
     monkeypatch.setattr(shutdown_resources, "_shutdown_tts_resource_manager", _record_tts_resource_manager)
+    monkeypatch.setattr(shutdown_resources, "_shutdown_vlm_resources", _record_vlm)
     monkeypatch.setattr(shutdown_resources, "_shutdown_http_client", _record_http_client)
     monkeypatch.setattr(shutdown_resources, "_shutdown_chacha_resources", _record_chacha)
     monkeypatch.setattr(shutdown_resources, "_shutdown_prompts_resources", _record_prompts)
@@ -103,6 +108,7 @@ async def test_shutdown_resource_cleanup_runs_steps_in_order(
         "mcp-rate-limiter",
         "tts-service",
         "tts-resource-manager",
+        "vlm",
         "http-client",
         "chacha",
         "prompts",

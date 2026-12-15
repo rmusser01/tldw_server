@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import sys
+from importlib.util import find_spec
+
 from .base import VLMBackend
 
 _BACKEND_NONCRITICAL_EXCEPTIONS = (
@@ -54,7 +57,7 @@ def get_backend(name: str | None = None) -> VLMBackend | None:
 
 def list_backends() -> dict[str, dict[str, bool]]:
     """
-    Return a lightweight summary of available backends.
+    Report installed providers. Selection still verifies their runtime imports.
     {
       "hf_table_transformer": {"available": true}
     }
@@ -64,7 +67,13 @@ def list_backends() -> dict[str, dict[str, bool]]:
     for k, cls in mapping.items():
         ok = False
         try:
-            ok = bool(cls.available())
+            if cls.provider_modules:
+                ok = all(
+                    sys.modules[module] is not None if module in sys.modules else find_spec(module) is not None
+                    for module in cls.provider_modules
+                )
+            else:
+                ok = bool(cls.available())
         except _BACKEND_NONCRITICAL_EXCEPTIONS:
             ok = False
         out[k] = {"available": ok}

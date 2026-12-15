@@ -40,6 +40,8 @@ Blank source content returns HTTP 422. If a chunker produces zero usable chunks 
   - Processors are pure functions where feasible; DB write boundaries are at the API layer. Media is validated → normalized → parsed → chunked (optional) → analyzed (optional) → result dict.
   - Chunking integrates with `app/core/Chunking` for consistent strategies and metadata.
   - OCR/VLM are pluggable via registries; backends are optional and auto‑detected.
+  - `GET /api/v1/vlm/backends` reports installed provider modules without initializing the runtimes. Backend selection verifies the imports before use.
+  - Each worker lazily retains up to two VLM resources across PDF ingestion and retrieval. Docling reuses its default converter. The table detector uses the effective `VLM_TABLE_MODEL_NAME`, `VLM_TABLE_REVISION` and `VLM_TABLE_THRESHOLD` as its key. Requests sharing a key run inference serially. Other keys can run concurrently and evict the least recently used idle resource, waiting if both slots are busy. Failed loads can retry. Shutdown releases idle resources immediately and active resources after their last call.
 - Key Classes/Functions (entry points):
   - `tldw_Server_API/app/core/Ingestion_Media_Processing/PDF/PDF_Processing_Lib.py:202` — `process_pdf(...)`
   - `tldw_Server_API/app/core/Ingestion_Media_Processing/Plaintext/Plaintext_Files.py:264` — `process_document_content(...)`

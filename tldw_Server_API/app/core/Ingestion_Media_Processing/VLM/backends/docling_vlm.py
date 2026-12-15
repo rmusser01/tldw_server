@@ -4,6 +4,7 @@ import re
 from typing import Any
 
 from ..base import VLMBackend, VLMDetection, VLMResult
+from ..resource_cache import use_resource
 
 
 class DoclingVLMBackend(VLMBackend):
@@ -22,10 +23,7 @@ class DoclingVLMBackend(VLMBackend):
     """
 
     name = "docling"
-
-    def __init__(self):
-        self._converter = None
-        self._loaded = False
+    provider_modules = ("docling.document_converter",)
 
     @classmethod
     def available(cls) -> bool:
@@ -35,13 +33,11 @@ class DoclingVLMBackend(VLMBackend):
             return False
         return True
 
-    def _lazy_load(self):
-        if self._loaded:
-            return
+    @staticmethod
+    def _load_converter() -> Any:
         from docling.document_converter import DocumentConverter
 
-        self._converter = DocumentConverter()
-        self._loaded = True
+        return DocumentConverter()
 
     def describe(self) -> dict[str, Any]:
         return {"name": self.name, "available": self.available()}
@@ -63,9 +59,8 @@ class DoclingVLMBackend(VLMBackend):
         *,
         max_pages: int | None = None,
     ) -> VLMResult:
-        self._lazy_load()
-        # Parse PDF via docling
-        result = self._converter.convert(pdf_path)
+        with use_resource((self.name,), self._load_converter) as converter:
+            result = converter.convert(pdf_path)
         doc = getattr(result, "document", None)
         status = getattr(result, "status", None)
         complete = doc is not None and (status is None or getattr(status, "value", status) == "success")
@@ -102,7 +97,7 @@ class DoclingVLMBackend(VLMBackend):
                 if isinstance(items, list) and items:
                     structured_any = True
                     for it in items:
-                        md: dict[str, Any] = {}
+                        md = {}
                         page = getattr(it, "page", None) or getattr(it, "page_number", None)
                         if page is not None:
                             md["page"] = int(page)
@@ -114,7 +109,8 @@ class DoclingVLMBackend(VLMBackend):
             if structured_any and detections:
                 page_map: dict[int, list[dict[str, Any]]] = {}
                 for d in detections:
-                    p = int(d.metadata.get("page")) if d.metadata.get("page") is not None else -1
+                    page = d.metadata.get("page")
+                    p = int(page) if page is not None else -1
                     page_map.setdefault(p, []).append({"label": d.label, "score": d.score, "bbox": d.bbox})
                 for p, dets in page_map.items():
                     by_page.append({"page": (None if p < 0 else p), "detections": dets})
@@ -126,7 +122,7 @@ class DoclingVLMBackend(VLMBackend):
         try:
             md_text = None
             # If doc exposes markdown export, use it regardless to enrich with images if needed
-            if hasattr(doc, "export_to_markdown"):
+            if doc is not None and hasattr(doc, "export_to_markdown"):
                 try:
                     md_text = doc.export_to_markdown()
                 except Exception:
