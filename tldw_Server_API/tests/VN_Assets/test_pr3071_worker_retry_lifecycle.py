@@ -174,12 +174,12 @@ async def test_explicit_adapter_error_respects_retry_disposition(
 
 
 @pytest.mark.parametrize("boundary", ["attachment", "publication"])
-async def test_exhausted_storage_reconciliation_fails_without_deleting_recoverable_bytes(
+async def test_storage_reconciliation_retains_bytes_until_retries_are_exhausted(
     lifecycle: SimpleNamespace,
     monkeypatch: pytest.MonkeyPatch,
     boundary: str,
 ) -> None:
-    """An exhausted handoff is a retryable failed batch, not a permanently active claim."""
+    """A queued retry owns the bytes. Final failure releases its hidden file and quota once."""
 
     def unavailable(*_args: Any, **_kwargs: Any) -> None:
         raise RuntimeError("finite settlement outage")
@@ -191,15 +191,20 @@ async def test_exhausted_storage_reconciliation_fails_without_deleting_recoverab
     first = await deliver(lifecycle)
     assert lifecycle.jobs.get_job(first["id"])["status"] == "queued"
     assert lifecycle.repo.get_batch(batch_id)["status"] != "failed"
-    records = dict(lifecycle.storage.records)
+    records = list(lifecycle.storage.records)
+    assert len(records) == 1
+    assert lifecycle.storage.removed == []
+    assert lifecycle.storage.usage == len(b"fake-png")
+    assert [path.read_bytes() for path in lifecycle.outputs.glob("generated-*.png")] == [b"fake-png"]
     second = await deliver(lifecycle)
     assert second["id"] == first["id"] and second["retry_count"] == 1
     assert lifecycle.jobs.get_job(first["id"])["status"] == "failed"
     assert lifecycle.repo.get_batch(batch_id)["status"] == "failed"
     assert lifecycle.repo.get_variant_outcome(batch_id, lifecycle.slot.id, 0)["outcome_status"] == "failed"
-    assert lifecycle.storage.records == records
-    assert lifecycle.storage.usage == len(b"fake-png")
-    assert [path.read_bytes() for path in lifecycle.outputs.glob("generated-*.png")] == [b"fake-png"]
+    assert lifecycle.storage.removed == records
+    assert lifecycle.storage.records == {}
+    assert lifecycle.storage.usage == 0
+    assert not list(lifecycle.outputs.glob("generated-*.png"))
     assert len(lifecycle.adapter.requests) == 1
     assert lifecycle.service.retry_slot(lifecycle.pack.id, lifecycle.slot.id).source_batch_id == batch_id
 
@@ -525,10 +530,9 @@ async def test_first_delivery_quarantine_terminalizes_exact_v1_claim(
     assert lifecycle.repo.get_batch(batch_id)["status"] == "failed"
     assert lifecycle.repo.get_variant_outcome(batch_id, lifecycle.slot.id, 0)["outcome_status"] == "failed"
     assert lifecycle.repo.get_slot(lifecycle.slot.id)["status"] == "failed"
-    if boundary in {"attachment", "publication"}:
-        assert lifecycle.storage.usage == len(b"fake-png")
-        assert len(lifecycle.storage.records) == 1
-        assert [p.read_bytes() for p in lifecycle.outputs.glob("generated-*.png")] == [b"fake-png"]
-    else:
-        assert lifecycle.storage.records == {}
+    expected_removals = 1 if boundary in {"attachment", "publication"} else 0
+    assert len(lifecycle.storage.removed) == expected_removals
+    assert lifecycle.storage.usage == 0
+    assert lifecycle.storage.records == {}
+    assert not list(lifecycle.outputs.glob("generated-*.png"))
     assert lifecycle.service.retry_slot(lifecycle.pack.id, lifecycle.slot.id).source_batch_id == batch_id

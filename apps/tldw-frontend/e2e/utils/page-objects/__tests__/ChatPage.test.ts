@@ -38,4 +38,23 @@ describe("ChatPage transcript", () => {
       { role: "assistant", content: "Answer" },
     ])
   })
+
+  it("reads the message body separately from accessible speaker headings", async () => {
+    const transcript = document.createElement("div")
+    transcript.innerHTML = [
+      '<article data-testid="chat-message" data-role="user"><h2 class="sr-only">You</h2><div data-message-body="true">Plain question</div></article>',
+      '<article data-testid="chat-message" data-role="assistant"><h2 class="sr-only">Reply from Mira</h2><div data-message-body="true"><h2>Reply from Mira</h2><p>Answer</p></div></article>',
+    ].join("")
+    const root = domLocator([transcript])
+    const chat = new ChatPage({
+      locator: root.locator,
+      getByTestId: root.getByTestId,
+      getByRole: () => root,
+    } as never)
+
+    await expect(chat.getMessages()).resolves.toEqual([
+      { role: "user", content: "Plain question" },
+      { role: "assistant", content: "Reply from Mira\nAnswer" },
+    ])
+  })
 })

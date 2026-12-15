@@ -37,7 +37,11 @@ export class ChatPage {
   }
 
   private async getMessageBodyText(message: Locator): Promise<string> {
-    const contentCandidates = message.locator(
+    // Speaker headings label the article for assistive technology. Only the
+    // message body belongs in the transcript, including its own Markdown headings.
+    const body = message.locator('[data-message-body="true"]').first()
+    const content = (await body.count()) > 0 ? body : message
+    const contentCandidates = content.locator(
       "p, pre, li, blockquote, h1, h2, h3, h4, h5, h6"
     )
     const candidateTexts = (await contentCandidates.allTextContents().catch(() => []))
@@ -48,7 +52,7 @@ export class ChatPage {
       return candidateTexts.join("\n")
     }
 
-    return (((await message.textContent().catch(() => "")) || "")
+    return (((await content.textContent().catch(() => "")) || "")
       .split(/\n+/)
       .map((text) => this.normalizeMessageText(text))
       .filter((text) => Boolean(text) && !this.isMessageChrome(text))

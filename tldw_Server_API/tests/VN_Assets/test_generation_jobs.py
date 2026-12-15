@@ -676,10 +676,12 @@ async def test_takeover_backend_contention_is_retryable_until_stale_adapter_exit
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_legacy_backend_contention_keeps_failure_behavior(
-    fake_jobs: FakeJobs, service: VNAssetPackService, pack_with_slots: SimpleNamespace,
+async def test_legacy_backend_contention_is_retryable(
+    fake_jobs: FakeJobs,
+    service: VNAssetPackService,
+    pack_with_slots: SimpleNamespace,
 ) -> None:
-    """Legacy generation retains its terminal backend-contention behavior."""
+    """An inline caller can retry legacy generation when the gate opens."""
     from tldw_Server_API.app.core.VN_Assets.worker import VNAssetGenerationWorker
 
     slot = pack_with_slots.slots[0]
@@ -688,17 +690,27 @@ async def test_legacy_backend_contention_keeps_failure_behavior(
     )
     gate = BackendGenerationGate(default_local_limit=1)
     worker = VNAssetGenerationWorker(
-        repo=service.repo, jobs_manager=fake_jobs, backend_gate=gate,
+        repo=service.repo,
+        jobs_manager=fake_jobs,
+        backend_gate=gate,
         image_registry=FakeImageRegistry(FakeImageAdapter()),
+        save_vn_asset_image=RecordingVNSaver(),
     )
+    payload = {
+        "pack_id": pack_with_slots.id,
+        "slot_id": slot.id,
+        "variant_index": 0,
+        "batch_id": batch["id"],
+        "user_id": 1,
+    }
     with gate.try_acquire("stable_diffusion_cpp"):
-        with pytest.raises(ValueError, match="vn_asset_backend_busy"):
-            await worker.handle_generate_variant({
-                "pack_id": pack_with_slots.id, "slot_id": slot.id, "variant_index": 0,
-                "batch_id": batch["id"], "user_id": 1,
-            })
-    assert service.repo.get_batch(batch["id"])["status"] == "failed"
-    assert service.repo.get_batch(batch["id"])["failed_count"] == 1
+        with pytest.raises(VNAssetGenerationError, match="vn_asset_backend_busy") as caught:
+            await worker.handle_generate_variant(payload)
+    assert caught.value.retryable  # nosec B101
+    assert service.repo.get_batch(batch["id"])["failed_count"] == 0  # nosec B101
+    result = await worker.handle_generate_variant(payload)
+    assert result["generated_file_id"] == 77  # nosec B101
+    assert service.repo.get_batch(batch["id"])["status"] == "completed"  # nosec B101
 
 
 @pytest.mark.integration

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import inspect
 import json
 import sqlite3
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import Iterable, Mapping
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from typing import Any
 
@@ -34,6 +36,7 @@ from tldw_Server_API.app.core.DB_Management.VNAssetPacks_DB import VNAssetPacksR
 from tldw_Server_API.app.core.exceptions import VNAssetGenerationError
 from tldw_Server_API.app.core.Storage import generated_file_helpers
 from tldw_Server_API.app.core.VN_Assets import derived
+from tldw_Server_API.app.core.VN_Assets.cleanup_audit import CleanupAudit
 from tldw_Server_API.app.core.VN_Assets.jobs import (
     VN_ASSETS_DOMAIN,
     build_legacy_activity_reader,
@@ -129,6 +132,7 @@ class VNAssetPackService:
         resource_id: str,
         idempotency_key: str | None,
         payload_hash: str,
+        storage_token: str | None = None,
         generation_pack_id: int | None = None,
         jobs_manager: Any | None = None,
     ) -> dict[str, Any] | None:
@@ -146,6 +150,7 @@ class VNAssetPackService:
             resource_id=resource_id,
             idempotency_key=idempotency_key,
             payload_hash=payload_hash,
+            storage_token=storage_token,
         )
         if claimed:
             return None
@@ -427,9 +432,19 @@ class VNAssetPackService:
         files_repo: Any,
         unregister_generated_file: Any | None = None,
         blocker_provider: Any | None = None,
-        checkpoint: Callable[[VNAssetCleanupResponse, VNAssetCleanupFile | None], Awaitable[None]] | None = None,
+        audit: CleanupAudit | None = None,
     ) -> VNAssetCleanupResponse:
         """Preview cleanup or checkpoint the confirmed effects of its execution."""
+        prior = audit.resume() if audit else None
+        targets = audit.progress.get("targets") if audit else None
+        if prior:
+            if prior.failed_step:
+                return prior
+            if targets is not None:
+                finished = set(prior.skipped_file_ids) | set(prior.unregistered_file_ids)
+                targets = {key: value for key, value in targets.items() if value not in finished}
+                if not targets:
+                    return prior
         self._require_pack(pack_id)
         statuses = set(request.effective_statuses)
         if invalid_statuses := sorted(statuses - VALID_REVIEW_STATUSES):
@@ -468,6 +483,8 @@ class VNAssetPackService:
             if raw_file_id is None:
                 continue
             file_id = int(raw_file_id)
+            if targets is not None and targets.get(str(item_id)) != file_id:
+                continue
             if self.repo.count_items_referencing_generated_file(file_id, exclude_item_id=item_id) > 0:
                 skipped_file_ids.append(file_id)
                 continue
@@ -541,16 +558,24 @@ class VNAssetPackService:
             blocked_count=len(cleanup_blocked),
             cleanup_blocked=cleanup_blocked,
         )
-        if checkpoint is not None:
-            await checkpoint(result, None)
+        if audit is not None:
+            if prior:
+                result = prior
+                if targets is not None:
+                    eligible = {int(record["id"]) for _, record, _ in candidates}
+                    result.skipped_file_ids.extend(file_id for file_id in targets.values() if file_id not in eligible)
+                    result.cleanup_blocked.extend(cleanup_blocked)
+                    result.blocked_count = len(result.cleanup_blocked)
+            audit.progress["targets"] = {str(item["id"]): int(record["id"]) for item, record, _ in candidates}
+            await audit.save(result, None)
 
         for item, record, byte_count in candidates:
             item_id = int(item["id"])
             file_id = int(record["id"])
             storage_path = str(record.get("storage_path") or "")
             target = VNAssetCleanupFile(item_id=item_id, file_id=file_id)
-            if checkpoint is not None:
-                await checkpoint(result, target)
+            if audit is not None:
+                await audit.save(result, target)
             stage: VNAssetCleanupStage = "resolve_path"
             try:
                 if storage_path:
@@ -564,6 +589,8 @@ class VNAssetPackService:
                             file_id,
                         )
                         result.skipped_file_ids.append(file_id)
+                        if audit:
+                            audit.confirm(result)
                         continue
 
                 stage = "unregister"
@@ -573,6 +600,8 @@ class VNAssetPackService:
                     unregister_generated_file=unregister_generated_file,
                 ):
                     result.skipped_file_ids.append(file_id)
+                    if audit:
+                        audit.confirm(result)
                     continue
 
                 result.files_deleted += 1
@@ -580,7 +609,9 @@ class VNAssetPackService:
                 result.reclaimed_bytes += byte_count
                 result.unregistered_file_ids.append(file_id)
                 stage = "remove_item"
-                if self.repo.delete_item(item_id):
+                if audit is not None:
+                    audit.remove_item(result, target)
+                elif self.repo.delete_item(item_id):
                     result.removed_item_ids.append(item_id)
                 stage = "unlink"
                 if storage_path and await asyncio.to_thread(
@@ -588,7 +619,7 @@ class VNAssetPackService:
                 ):
                     result.unlinked_file_ids.append(file_id)
             except Exception as exc:
-                if checkpoint is None:
+                if audit is None:
                     raise
                 logger.warning(
                     "VN asset cleanup stopped at {} for pack_id={} item_id={} file_id={} ({})",
@@ -599,6 +630,11 @@ class VNAssetPackService:
                     type(exc).__name__,
                 )
                 result.failed_step = VNAssetCleanupFailure(item_id=item_id, file_id=file_id, stage=stage)
+            # Cancellation leaves the uncertain step intact. A finally block
+            # would erase the only evidence of a possibly committed deletion.
+            if audit is not None:
+                audit.confirm(result)
+            if result.failed_step:
                 break
 
         return result
@@ -624,6 +660,7 @@ class VNAssetPackService:
         image_bytes: bytes,
         mime_type: str,
         variant_index: int = 0,
+        storage_token: str | None = None,
         parent_item_id: int | None = None,
         sprite_cutout: bool = False,
     ) -> VNAssetItemResponse:
@@ -632,6 +669,7 @@ class VNAssetPackService:
         _validate_variant_index(slot, variant_index)
         image_format = image_format_from_mime_type(mime_type)
         width, height = detect_image_dimensions(image_bytes, mime_type)
+
         crop = None
         if sprite_cutout:
             if slot["asset_type"] != "sprite" or parent_item_id is not None:
@@ -644,24 +682,42 @@ class VNAssetPackService:
             width, height = await asyncio.to_thread(derived.depth_size, image_bytes, parent["width"], parent["height"])
         elif slot["asset_type"] == ASSET_TYPE_DEPTH_COMPANION:
             raise ValueError("vn_asset_depth_parent_required")
-        item = self.repo.create_item(
-            pack_id=pack_id,
-            capacity_limit=self.item_limit,
-            slot_id=slot_id,
-            variant_index=variant_index,
-            mime_type="image/png" if crop else mime_type,
-            width=width,
-            height=height,
-            bytes=len(image_bytes),
-            review_status="draft",
-            source="uploaded",
-            parent_item_id=parent_item_id,
-            depth_kind="uploaded" if parent_item_id else None,
-            has_alpha=True if crop else None,
-            crop_box=crop,
-            trim_status="processed" if crop else "unknown",
-        )
+
+        def transaction():
+            """Keep external storage outside both fenced metadata transactions."""
+            if storage_token is None:
+                return nullcontext({})
+            return self.repo.storage_transaction(
+                owner_user_id=self.owner_user_id,
+                scope="vn_asset_item_upload",
+                resource_id=f"pack:{pack_id}:slot:{slot_id}",
+                storage_token=storage_token,
+            )
+
+        direct_hash = None
+        if storage_token is None:
+            direct_hash = f"{mime_type}:{parent_item_id}:{sprite_cutout}:{hashlib.sha256(image_bytes).hexdigest()}"
+        with transaction() as progress:
+            item = self.repo.reserve_upload_item(
+                pack_id=pack_id,
+                capacity_limit=self.item_limit,
+                slot_id=slot_id,
+                variant_index=variant_index,
+                mime_type="image/png" if crop else mime_type,
+                width=width,
+                height=height,
+                bytes=len(image_bytes),
+                parent_item_id=parent_item_id,
+                depth_kind="uploaded" if parent_item_id else None,
+                has_alpha=True if crop else None,
+                crop_box=crop,
+                trim_status="processed" if crop else "unknown",
+                progress=progress,
+                direct_hash=direct_hash,
+            )
         item_id = int(item["id"])
+        # AuthNZ returns the existing registration for this owner/item pair
+        # after a crash between its commit and the local attachment.
         try:
             record = await generated_file_helpers.save_and_register_vn_asset_image(
                 user_id=self.owner_user_id,
@@ -672,25 +728,38 @@ class VNAssetPackService:
                 asset_type=str(slot["asset_type"]),
                 labels=_loads_json(slot["labels_json"], {}),
             )
-            updated_item = self.repo.update_item_storage(
-                item_id,
-                generated_file_id=int(record["id"]),
-                storage_ref=record.get("storage_path"),
-                mime_type=str(record.get("mime_type") or item["mime_type"]),
-                width=width,
-                height=height,
-                bytes=len(image_bytes),
-                backend_metadata={
-                    "upload": {
-                        "original_mime_type": mime_type,
-                        "image_format": image_format,
-                    }
-                },
-            )
         except Exception:
-            self.repo.delete_item(item_id)
+            if storage_token is None:
+                self.repo.delete_item(item_id)
             raise
-        return self._item_response(updated_item or item)
+        try:
+            with transaction() as progress, self.repo.generation_transaction():
+                updated_item = self.repo.attach_registered_item(
+                    item_id,
+                    generated_file_id=int(record["id"]),
+                    storage_ref=record.get("storage_path"),
+                    mime_type=str(record.get("mime_type") or item["mime_type"]),
+                    width=width,
+                    height=height,
+                    bytes=len(image_bytes),
+                    backend_metadata={
+                        "upload": {
+                            "original_mime_type": mime_type,
+                            "image_format": image_format,
+                        }
+                    },
+                )
+                response = self._item_response(updated_item)
+                progress["uploaded"] = response.model_dump(mode="json")
+        except VNAssetGenerationError as exc:
+            if storage_token is not None and exc.code == "vn_asset_storage_handoff_retryable":
+                self.repo.retry_upload_attachment(
+                    owner_user_id=self.owner_user_id,
+                    resource_id=f"pack:{pack_id}:slot:{slot_id}",
+                    storage_token=storage_token,
+                )
+            raise
+        return response
 
     def review_item_for_pack(
         self,
