@@ -532,3 +532,65 @@ def test_tool_discovery_module_keeps_package_boundary_clean() -> None:
     assert "tldw_Server_API" not in imports
     assert all(not item.startswith("tldw_Server_API.") for item in imports)
     assert tool_discovery.__name__ == "mcp_unified.gateway.tool_discovery"
+
+
+def test_exact_lookup_evaluates_only_the_requested_tool() -> None:
+    from unittest.mock import patch
+
+    profile = _profile(
+        allowed_tools=["target"],
+        recommended_tools=[{"id": f"optional-{i}"} for i in range(1000)],
+    )
+    profile.metadata["tooling"]["progressive_disclosure"]["direct_categories"] = ["code"]
+    tools = [{"name": f"other-{i}", "metadata": {"category": "code"}} for i in range(999)]
+    tools.append({"name": "target", "metadata": {"category": "code"}})
+    for lookup in (describe_profile_tool, resolve_profile_tool_call, find_direct_profile_backend_tool):
+        with (
+            patch.object(
+                tool_discovery, "build_effective_policy_result", wraps=tool_discovery.build_effective_policy_result
+            ) as policy,
+            patch.object(
+                tool_discovery, "_installed_backend_entry", wraps=tool_discovery._installed_backend_entry
+            ) as installed,
+            patch.object(tool_discovery, "_recommended_entry", wraps=tool_discovery._recommended_entry) as recommended,
+        ):
+            assert lookup(profile, tools, " target ")
+            named_calls = [call.kwargs["tool_name"] for call in policy.call_args_list if "tool_name" in call.kwargs]
+            assert (len(named_calls), installed.call_count, recommended.call_count) == (1, 1, 0)
+            assert named_calls == ["target"]
+
+
+def test_exact_results_match_full_catalog_after_policy_changes() -> None:
+    profile = _profile(
+        capabilities=["search"],
+        recommended_tools=[
+            {"tool_id": "duplicate", "description": "recommendation"},
+            {"name": "optional"},
+            {"id": "optional", "description": "duplicate recommendation"},
+        ],
+    )
+    profile.metadata["tooling"]["progressive_disclosure"]["direct_categories"] = ["code"]
+    tools = [
+        None,
+        {"name": "duplicate", "metadata": {"category": "code"}},
+        {"name": " duplicate ", "metadata": {"capability": "search", "category": "browser"}},
+        {"name": "duplicate", "metadata": {"capability": "search", "category": "code"}},
+        {"name": "hidden"},
+    ]
+    for denied in ([], ["duplicate"]):
+        profile.policy_document.denied_tools = denied
+        catalog = {row["tool_id"]: row for row in list_profile_tools(profile, tools)["tools"]}
+        for name in ("duplicate", "optional", "absent", "hidden"):
+            entry = catalog.get(name)
+            assert describe_profile_tool(profile, tools, name) == entry
+            call = resolve_profile_tool_call(profile, tools, name)
+            if entry is None:
+                assert call["status"] == "not_found"
+            elif entry["installation_status"] == "installed":
+                assert call["status"] == "resolved"
+                assert call["tool"] is tools[2]
+            else:
+                assert call["status"] == "unavailable"
+            assert find_direct_profile_backend_tool(profile, tools, name) is None
+    profile.enabled = False
+    assert describe_profile_tool(profile, tools, "optional") is None
