@@ -203,6 +203,7 @@ Knobs (strategy_params):
 - `trace_top_k`: how many top candidates to store in final trace
 - `scorer_model` selects an alternate scoring model on the configured provider. Rewrites, feedback, and case runs use the main model.
 - `token_budget` limits the whole run, including baseline cases, candidate rewrites, model scoring, rollouts and feedback retries. A call already in progress can exceed the limit by its own usage. Further provider calls stop once the limit is reached. Cached results consume zero additional tokens. Responses without usage use a completion-length estimate.
+- Rollout reuse requires the same system and user prompts, model behavior, scoring metric and test case records. Editing a case under the same ID triggers a fresh evaluation. SQLite can also reuse matching scores for one hour across optimizer instances. PostgreSQL uses in-memory reuse only. The current key format ignores scores stored under the previous rollout format.
 
 Observability:
 - Iteration WS events are throttled; see `/api/v1/prompt-studio/ws`.
