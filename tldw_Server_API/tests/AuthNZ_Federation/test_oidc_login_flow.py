@@ -868,6 +868,56 @@ def test_federation_callback_enrols_an_account_the_admin_flagged(
     assert done.json()["access_token"]
 
 
+def test_federation_callback_answers_503_when_the_mfa_status_cannot_be_read(
+    federation_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """TASK-15901: SSO sign-in fails closed when the account's MFA status read fails."""
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+    from tldw_Server_API.app.core.AuthNZ.federation.oidc_service import OIDCFederationService
+    from tldw_Server_API.app.core.AuthNZ.password_service import PasswordService
+    from tldw_Server_API.app.core.AuthNZ.repos.mfa_repo import AuthnzMfaRepo
+    from tldw_Server_API.app.core.AuthNZ.settings import get_settings
+    from tldw_Server_API.app.core.DB_Management.Users_DB import UsersDB
+
+    monkeypatch.delenv("REDIS_URL", raising=False)
+    reset_settings()
+
+    async def _seed_user() -> None:
+        pool = await get_db_pool()
+        users_db = UsersDB(pool)
+        await users_db.initialize()
+        await users_db.create_user(
+            username="alice",
+            email="alice@example.com",
+            password_hash=PasswordService(get_settings()).hash_password("FedLink!7Qx"),
+            is_active=True,
+            is_verified=True,
+        )
+
+    asyncio.run(_seed_user())
+    _create_corp_provider(federation_client)
+    state = _new_state(federation_client)
+
+    async def _fake_exchange(self, **_kwargs: Any) -> dict:
+        return {
+            "sub": "external-subject-123",
+            "email": "alice@example.com",
+            "email_verified": True,
+            "iss": "https://issuer.example.com",
+        }
+
+    async def _down(self, user_id):
+        raise OSError("database is down")
+
+    monkeypatch.setattr(OIDCFederationService, "exchange_authorization_code", _fake_exchange, raising=False)
+    monkeypatch.setattr(AuthnzMfaRepo, "get_mfa_status_row", _down)
+
+    callback = federation_client.get(f"/api/v1/auth/federation/corp/callback?state={state}&code=code-123")
+    assert (callback.status_code, callback.json()) == (503, {"detail": "Sign-in is temporarily unavailable"})
+    assert "access_token" not in callback.text
+
+
 def test_federation_callback_refuses_a_locked_account_before_linking_it(
     federation_client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
