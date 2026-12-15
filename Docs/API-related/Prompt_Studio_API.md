@@ -191,6 +191,12 @@ The `job` field contains the newest matching job. The `timeline` contains up to 
   - Supports async run via background task
 - List: `GET /api/v1/prompt-studio/evaluations?project_id=...&prompt_id=...`
 
+### Background task health
+
+- `POST /api/v1/prompt-studio/background/ping` schedules a diagnostic task and returns its ID, processing status and creation time.
+- Poll `GET /api/v1/prompt-studio/background/pings/{ping_id}` on the **same API worker**. Use worker affinity in multi-worker deployments. Another worker or a restarted worker returns HTTP 404.
+- Each worker keeps up to 1,024 pings. Entries expire five minutes after the last status change. Polling does not extend that time. Expired entries are reclaimed on the next read or write. At capacity, the least recently used ping can be evicted earlier. Expired and evicted IDs return HTTP 404.
+
 ### Optimizations
 - Create: `POST /api/v1/prompt-studio/optimizations/create`
 - List: `GET /api/v1/prompt-studio/optimizations/list/{project_id}`
