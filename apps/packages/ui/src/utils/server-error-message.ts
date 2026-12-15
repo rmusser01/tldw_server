@@ -1,8 +1,8 @@
 import { classifyBackendUnreachableError } from "@/services/backend-unreachable"
 import type { DictationErrorClass } from "@/hooks/useDictationStrategy"
 import { getStructuredApiErrorCode } from "@/services/tldw/api-error"
-import { isRequestConfigScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
-import type { VoiceConversationRuntimeError } from "@/services/tldw/voice-conversation"
+import { isRequestConfigScopeChangedError } from "@/services/tldw/request-scope-change"
+import type { VoiceConversationRuntimeError } from "@/services/tldw/voice-conversation-types"
 import { formatErrorMessage } from "@/utils/format-error-message"
 
 const MAX_ERROR_LENGTH = 220

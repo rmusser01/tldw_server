@@ -72,14 +72,15 @@ describe("chat RAG scoped errors", () => {
     const getLatestChatVersion = vi.fn().mockResolvedValue(5)
     const client = {
       getLatestChatVersion,
-      isVersionConflictError: chatRagMethods.isVersionConflictError,
-      normalizeChatSummary: (response: unknown) => response
+      isVersionConflictError: chatRagMethods.isVersionConflictError
     } as unknown as TldwApiClientCore
     mocks.bgRequest
       .mockRejectedValueOnce(Object.assign(new Error("version conflict"), { status: 409 }))
       .mockResolvedValueOnce(chat)
 
-    await expect(chatRagMethods.restoreChat.call(client, "chat", { expectedVersion: 4 })).resolves.toEqual(chat)
+    const restored = await chatRagMethods.restoreChat.call(client, "chat", { expectedVersion: 4 })
+    expect(restored).toEqual(chatRagMethods.normalizeChatSummary(chat))
+    expect(restored).toMatchObject(chat)
     expect(getLatestChatVersion).toHaveBeenCalledOnce()
     expect(mocks.bgRequest).toHaveBeenLastCalledWith(expect.objectContaining({
       path: expect.stringContaining("expected_version=5")

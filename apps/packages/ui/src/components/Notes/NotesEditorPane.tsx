@@ -1063,8 +1063,8 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
         onToggleInspector={() => setInspectorOpen(!inspectorOpen)}
         inspectorToggleRef={inspectorToggleRef}
       />
-      <div className="flex-1 flex flex-col xl:flex-row gap-4 px-4 py-3 overflow-auto" data-testid="notes-editor-body">
-        <div className="flex min-w-0 flex-1 flex-col">
+      <div className="flex min-h-0 flex-1 flex-col gap-[min(1rem,5%)] overflow-hidden px-4 py-3 xl:flex-row">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-auto" data-testid="notes-editor-body">
         {/* Keep the live region mounted so updates are announced after an outage starts. */}
         <span
           className="sr-only"
@@ -1652,7 +1652,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
         <div className="mt-2 flex-1 min-h-0">
           {editorMode === 'preview' ? (
             content.trim().length > 0 ? (
-              <div className="h-full flex flex-col">
+              <div className="flex h-full min-h-0 flex-col">
                 <Typography.Text
                   type="secondary"
                   className="block text-caption mb-2 text-text-muted"
