@@ -10,22 +10,28 @@ from typing import Any, Optional
 from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import PromptStudioDatabase
+from tldw_Server_API.app.core.LLM_Calls.adapter_utils import provider_auth_is_resolved
+from tldw_Server_API.app.core.LLM_Calls.provider_metadata import provider_requires_api_key
 from tldw_Server_API.app.core.Logging.log_context import (
     log_context,
     new_request_id,
 )
 from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
     ProviderCallCredentials,
+    ProviderCredentialRuntime,
+    mark_provider_credential_used,
 )
 
 from ..optimization_model_config import (
     normalize_durable_optimization_config,
+    normalize_optimization_model_config,
     reconcile_optimization_strategy,
     strip_sensitive_optimization_config,
 )
 from .job_types import JobType
 from .test_case_generator import TestCaseGenerator
 from .test_case_manager import TestCaseManager
+from .test_runner import TestRunner
 
 ########################################################################################################################
 # Job Processor
@@ -425,42 +431,39 @@ class JobProcessor:
     ####################################################################################################################
     # Evaluation Jobs
 
-    async def process_evaluation_job(self, payload: dict[str, Any], entity_id: int) -> dict[str, Any]:
-        """
-        Process an evaluation job.
+    async def process_evaluation_job(
+        self,
+        payload: dict[str, Any],
+        entity_id: int,
+        *,
+        get_runtime: Callable[[], Awaitable[ProviderCredentialRuntime]] | None = None,
+    ) -> dict[str, Any]:
+        """Grade the persisted case/model matrix, preserving terminal records on replay."""
+        evaluation_id = entity_id
+        evaluation = self.db.get_evaluation(evaluation_id)
+        if not evaluation:
+            raise ValueError(f"Evaluation {evaluation_id} not found")
+        if evaluation.get("status") in {"completed", "cancelled"}:
+            return {
+                "evaluation_id": evaluation_id,
+                "test_runs": len(evaluation.get("test_run_ids") or []),
+                "aggregate_metrics": evaluation.get("aggregate_metrics"),
+                "total_tokens": evaluation.get("total_tokens"),
+                "total_cost": evaluation.get("total_cost"),
+                "status": evaluation["status"],
+            }
 
-        Args:
-            payload: Job payload with evaluation parameters
-            entity_id: Evaluation ID
-
-        Returns:
-            Evaluation results
-        """
+        test_runs: list[dict[str, Any]] = []
         try:
-            evaluation_id = entity_id
             prompt_id = payload.get("prompt_id")
-            test_case_ids = payload.get("test_case_ids", [])
-            model_configs = payload.get("model_configs", [])
-            req_id = payload.get("request_id") or new_request_id()
             with log_context(
                 ps_component="job_processor",
                 ps_job_kind="evaluation",
-                request_id=req_id,
+                request_id=payload.get("request_id") or new_request_id(),
                 evaluation_id=evaluation_id,
-                prompt_id=prompt_id,
+                prompt_id=evaluation.get("prompt_id"),
                 job_id=payload.get("job_id"),
             ):
-                logger.info(
-                    "PS evaluation.start evaluation_id={} prompt_id={} test_cases={} models={}",
-                    evaluation_id,
-                    prompt_id,
-                    len(test_case_ids),
-                    len(model_configs),
-                )
-
-                evaluation = self.db.get_evaluation(evaluation_id)
-                if not evaluation:
-                    raise ValueError(f"Evaluation {evaluation_id} not found")
                 project_id = self._positive_id(
                     evaluation.get("project_id"),
                     label="project",
@@ -507,7 +510,16 @@ class JobProcessor:
                             "Queued model config snapshot does not match the "
                             "persisted evaluation"
                         )
-                model_configs = persisted_model_configs
+                if not test_case_ids:
+                    raise ValueError("Evaluation requires at least one test case")
+                # Normalize the whole snapshot before the first billable call.
+                model_configs = []
+                for selection in persisted_model_configs:
+                    if "provider" not in selection and "api_name" not in selection:
+                        selection["provider"] = "openai"
+                    model_configs.append(
+                        normalize_optimization_model_config(selection, allow_default=True, reject_sensitive=True)
+                    )
 
                 self._require_prompt_in_project(prompt_id, project_id)
                 for test_case_id in test_case_ids:
@@ -521,31 +533,23 @@ class JobProcessor:
                     },
                 )
 
-                # Process test cases
-                test_runs = []
-                total_tokens = 0
-                total_cost = 0.0
-
+                runtime = await get_runtime() if get_runtime is not None else None
                 for test_case_id in test_case_ids:
                     for model_config in model_configs:
-                        # Simulate test execution (would call actual LLM here)
-                        test_run = await self._execute_test_case(
-                            prompt_id, test_case_id, model_config
+                        run = await self._execute_test_case(
+                            prompt_id, test_case_id, model_config, runtime=runtime
                         )
-                        test_runs.append(test_run)
-                        total_tokens += test_run.get("tokens_used", 0)
-                        total_cost += test_run.get("cost_estimate", 0.0)
+                        test_runs.append(run)
 
-                    # Add small delay to avoid rate limiting
-                    await asyncio.sleep(0.1)
-
-                # Calculate aggregate metrics
                 aggregate_metrics = self._calculate_aggregate_metrics(test_runs)
+                total_tokens = aggregate_metrics["total_tokens"]
+                total_cost = aggregate_metrics["total_cost"]
 
                 self.db.update_evaluation(
                     evaluation_id,
                     {
                         "status": "completed",
+                        "error_message": None,
                         "completed_at": datetime.now(timezone.utc),
                         "test_run_ids": [tr["id"] for tr in test_runs],
                         "aggregate_metrics": aggregate_metrics,
@@ -574,9 +578,9 @@ class JobProcessor:
 
         except Exception as e:
             logger.error(
-                "PS evaluation.error evaluation_id={} error={}",
+                "PS evaluation.error evaluation_id={} error_type={}",
                 entity_id,
-                e,
+                type(e).__name__,
             )
 
             # Update evaluation status to failed
@@ -585,99 +589,61 @@ class JobProcessor:
                 {
                     "status": "failed",
                     "error_message": "Prompt Studio evaluation job failed",
+                    "test_run_ids": [run["id"] for run in test_runs],
                     "completed_at": datetime.now(timezone.utc),
                 },
             )
 
             raise
 
-    async def _execute_test_case(self, prompt_id: int, test_case_id: int,
-                                 model_config: dict[str, Any]) -> dict[str, Any]:
-        """
-        Execute a single test case (simulation).
+    async def _execute_test_case(
+        self,
+        prompt_id: int,
+        test_case_id: int,
+        model_config: dict[str, Any],
+        *,
+        runtime: ProviderCredentialRuntime | None,
+    ) -> dict[str, Any]:
+        """Run and persist exactly one case using the worker owner's provider scope."""
+        if runtime is None:
+            raise ValueError("Evaluation requires a provider credential runtime")
+        provider = model_config["provider"]
+        credentials = await runtime.resolve(provider, model=model_config["model"])
+        if provider_requires_api_key(provider) and not provider_auth_is_resolved(
+            provider,
+            api_key=credentials.api_key,
+            app_config=credentials.app_config,
+            credentials_resolved=credentials.credentials_resolved,
+        ):
+            raise ValueError("Provider credentials are unavailable")
 
-        In production, this would call the actual LLM API.
-        """
-        import random
-        import uuid
+        async def mark_used() -> None:
+            if not await mark_provider_credential_used(runtime, credentials):
+                raise RuntimeError("Evaluation provider execution was not validated")
 
-        # Simulate execution delay
-        await asyncio.sleep(random.uniform(0.5, 1.5))
-
-        # Resolve both persisted resources before creating a dependent run.
-        test_case = self.test_manager.get_test_case(test_case_id)
-        if not test_case or test_case.get("deleted"):
-            raise ValueError(f"Test case {test_case_id} not found")
-        test_case_project_id = self._positive_id(
-            test_case.get("project_id"),
-            label="test case project",
-        )
-        self._require_prompt_in_project(prompt_id, test_case_project_id)
-
-        # Simulate test run result
-        test_run = {
-            "id": random.randint(1000, 9999),
-            "uuid": str(uuid.uuid4()),
-            "prompt_id": prompt_id,
-            "test_case_id": test_case_id,
-            "model_name": model_config.get("model", "gpt-3.5-turbo"),
-            "inputs": test_case["inputs"],
-            "outputs": {
-                "result": f"Simulated output for {test_case.get('name', 'test')}"
-            },
-            "expected_outputs": test_case.get("expected_outputs"),
-            "scores": {
-                "accuracy": random.uniform(0.7, 1.0),
-                "relevance": random.uniform(0.6, 1.0)
-            },
-            "execution_time_ms": random.randint(100, 2000),
-            "tokens_used": random.randint(50, 500),
-            "cost_estimate": random.uniform(0.001, 0.01)
-        }
-
-        # Store test run in database
-        tc_project_id = test_case_project_id
-
-        persisted = self.db.create_test_run(
-            project_id=tc_project_id,
+        return await TestRunner(self.db).run_single_test(
             prompt_id=prompt_id,
             test_case_id=test_case_id,
-            model_name=test_run["model_name"],
-            model_params=model_config,
-            inputs=test_run["inputs"],
-            outputs=test_run["outputs"],
-            expected_outputs=test_run["expected_outputs"],
-            scores=test_run["scores"],
-            execution_time_ms=test_run["execution_time_ms"],
-            tokens_used=test_run["tokens_used"],
-            cost_estimate=test_run["cost_estimate"],
-            client_id=self.db.client_id,
+            model_config=model_config,
+            provider_credentials=credentials,
+            on_provider_success=mark_used,
+            strict_provider_errors=True,
         )
 
-        test_run["id"] = persisted.get("id", test_run.get("id"))
-        test_run["uuid"] = persisted.get("uuid", test_run.get("uuid"))
-
-        return test_run
-
-    def _calculate_aggregate_metrics(self, test_runs: list[dict[str, Any]]) -> dict[str, Any]:
-        """Calculate aggregate metrics from test runs."""
-        if not test_runs:
-            return {}
-
-        # Calculate averages
-        total_accuracy = sum(tr.get("scores", {}).get("accuracy", 0) for tr in test_runs)
-        total_relevance = sum(tr.get("scores", {}).get("relevance", 0) for tr in test_runs)
-
-        metrics = {
+    @staticmethod
+    def _calculate_aggregate_metrics(test_runs: list[dict[str, Any]]) -> dict[str, Any]:
+        """Exclude ungraded cases from the mean and leave incomplete usage unknown."""
+        scores = [run["scores"]["aggregate_score"] for run in test_runs]
+        graded = [score for score in scores if score is not None]
+        tokens = [run.get("tokens_used") for run in test_runs]
+        costs = [run.get("cost_estimate") for run in test_runs]
+        return {
             "total_runs": len(test_runs),
-            "avg_accuracy": total_accuracy / len(test_runs),
-            "avg_relevance": total_relevance / len(test_runs),
-            "avg_execution_time_ms": sum(tr.get("execution_time_ms", 0) for tr in test_runs) / len(test_runs),
-            "total_tokens": sum(tr.get("tokens_used", 0) for tr in test_runs),
-            "total_cost": sum(tr.get("cost_estimate", 0) for tr in test_runs)
+            "average_score": sum(graded) / len(graded) if graded else None,
+            "avg_execution_time_ms": sum(run["execution_time_ms"] for run in test_runs) / len(test_runs),
+            "total_tokens": sum(tokens) if None not in tokens else None,
+            "total_cost": sum(costs) if None not in costs else None,
         }
-
-        return metrics
 
     ####################################################################################################################
     # Optimization Jobs
