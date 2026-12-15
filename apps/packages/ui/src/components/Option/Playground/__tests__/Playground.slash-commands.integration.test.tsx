@@ -270,6 +270,16 @@ describe("Playground slash commands", { timeout: 60_000 }, () => {
     expect(before.selectedSystemPrompt).toBe("p1")
   })
 
+  // Improve sits beside Send only while there is a draft; recipes are still reachable from an empty one.
+  it("Build from recipe… in the attach menu opens the recipe builder on an empty draft", async () => {
+    const view = await renderPlayground({ server: createFakeTldwServer() })
+    expect(view.composer).toHaveValue("")
+    await view.user.click(screen.getByRole("button", { name: "More attachments" }))
+    await view.user.click(await screen.findByRole("button", { name: "Build from recipe…" }, HARNESS_WAIT))
+    // antd names every dialog "test-id" here, so find the builder by its own control.
+    expect(await screen.findByRole("combobox", { name: "Recipe source" }, HARNESS_WAIT)).toBeInTheDocument()
+  })
+
   it("/prompt opens the message picker with its search", async () => {
     await seedSavedPrompts()
     const view = await renderPlayground({ server: createFakeTldwServer() })

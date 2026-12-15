@@ -251,17 +251,24 @@ describe("PlaygroundChat selected server chat load state", () => {
     )
 
     const panel = screen.getByRole("alert")
+    expect(panel).toHaveClass("text-body", "border-danger/30", "bg-danger/5")
     expect(panel).toHaveTextContent("Couldn't load this conversation.")
     expect(panel).toHaveTextContent("Your messages are safe on the server.")
     const details = within(panel).getByText("Technical details").closest("details")
+    expect(details).toHaveClass("text-caption")
     expect(details).not.toHaveAttribute("open")
-    expect(within(details as HTMLElement).getByText(rawError)).toHaveClass("break-all")
+    expect(within(details as HTMLElement).getByText(rawError)).toHaveClass("font-mono")
 
-    fireEvent.click(within(panel).getByRole("button", { name: "Open another chat" }))
+    const openAnother = within(panel).getByRole("button", { name: "Open another chat" })
+    expect(within(openAnother).getByText("Open another chat")).toHaveClass("text-body")
+    fireEvent.click(openAnother)
     expect(openSidebar).toHaveBeenCalledTimes(1)
     window.removeEventListener("tldw:open-chat-sidebar", openSidebar)
 
-    fireEvent.click(within(panel).getByRole("button", { name: "Retry" }))
+    const retry = within(panel).getByRole("button", { name: "Retry" })
+    expect(retry).toHaveClass("bg-primary", "text-primary-foreground")
+    expect(within(retry).getByText("Retry")).toHaveClass("text-body")
+    fireEvent.click(retry)
     expect(
       usePlaygroundSessionStore.getState().serverChatSelectionIntent?.chatId
     ).toBe("chat-1")

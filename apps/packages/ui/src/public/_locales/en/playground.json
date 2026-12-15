@@ -473,6 +473,15 @@
   "aria_chatTranscript": {
     "message": "Chat messages"
   },
+  "aria_chatTurnPosition": {
+    "message": "Chat item {{current}} of {{total}}"
+  },
+  "aria_replyFrom": {
+    "message": "Reply from {{speaker}}"
+  },
+  "aria_turnWithTime": {
+    "message": "{{speaker}}, {{time}}"
+  },
   "more_history": {
     "message": "Chat saving"
   },
@@ -4868,6 +4877,9 @@
   "savedReplyActions_regenerateUnavailable": {
     "message": "This saved reply can't be regenerated here. Use New Branch to try again from this point."
   },
+  "replyModelAriaLabel": {
+    "message": "{{message}}, model {{model}}"
+  },
   "composer_scrollToLatestReplyInProgress": {
     "message": "Reply in progress, scroll to latest messages"
   },
@@ -5393,6 +5405,9 @@
   },
   "actions_insertSavedPrompt": {
     "message": "Insert saved prompt…"
+  },
+  "actions_buildFromRecipe": {
+    "message": "Build from recipe…"
   },
   "actions_insertSavedPromptHint": {
     "message": "/prompt"

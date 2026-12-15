@@ -296,6 +296,7 @@ describe("NotesManagerPage stage 10 AI content assist actions", () => {
         (screen.getByPlaceholderText("Write your note here... (Markdown supported)") as HTMLTextAreaElement).value
       ).toContain("Summary:")
     })
+    expect(screen.getByTestId("notes-editor-provenance")).toHaveClass("text-caption")
     expect(screen.getByTestId("notes-editor-provenance")).toHaveTextContent(
       "Latest AI assist (Summarize"
     )
