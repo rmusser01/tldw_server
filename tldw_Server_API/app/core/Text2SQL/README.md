@@ -6,6 +6,9 @@ Text2SQL turns natural-language questions into guarded, read-only SQL execution 
 
 - `service.py` contains the core Text2SQL service orchestration.
 - `sql_guard.py` enforces read-only SQL policy and query normalization.
+  The executor supplies the SQL dialect for both parsing and output. SQLite
+  queries can use bracketed identifiers and native functions such as
+  `strftime`. Executors without a declared dialect retain SQLGlot's generic mode.
 - `executor.py` defines the executor protocol and SQLite read-only executor.
 - `source_registry.py` normalizes canonical source identifiers.
 - Related API surface: `app/api/v1/endpoints/text2sql.py`.

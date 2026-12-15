@@ -34,7 +34,9 @@ class SqlGuard:
         self.default_limit = default_limit
         self.max_limit = max_limit
 
-    def validate_and_rewrite(self, sql: str, *, row_budget: int | None = None) -> GuardedSql:
+    def validate_and_rewrite(
+        self, sql: str, *, row_budget: int | None = None, dialect: str | None = None
+    ) -> GuardedSql:
         """Validate read-only SQL, allowing one lookahead row for a bounded response."""
         if row_budget is not None and not 1 <= row_budget <= self.max_limit:
             raise ValueError("row_budget must be between 1 and max_limit")
@@ -44,8 +46,8 @@ class SqlGuard:
             raise SqlPolicyViolation("SQL must not be empty")
 
         try:
-            statements = sqlglot.parse(text)
-        except sqlglot.errors.ParseError as exc:
+            statements = sqlglot.parse(text, read=dialect)
+        except (sqlglot.errors.ParseError, sqlglot.errors.TokenError) as exc:
             raise SqlPolicyViolation("Invalid SQL syntax") from exc
 
         if len(statements) != 1:
@@ -71,7 +73,7 @@ class SqlGuard:
                 limit_clamped = True
 
         return GuardedSql(
-            sql=tree.sql(),
+            sql=tree.sql(dialect=dialect),
             limit_injected=limit_injected,
             limit_clamped=limit_clamped,
         )
