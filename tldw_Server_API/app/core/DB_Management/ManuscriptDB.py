@@ -3686,7 +3686,7 @@ class ManuscriptDBHelper:
         return "".join(parts), digest.digest()
 
     def get_analysis_context(self, scope_type: str, scope_id: str) -> ManuscriptAnalysisContext | None:
-        """Capture the prompt window and one lookahead character before generation."""
+        """Capture the complete input under a short transaction, released before generation."""
         with self.db.transaction() as conn:
             self._set_pg_repeatable_read_if_fresh(conn)
             characters = world = ""
