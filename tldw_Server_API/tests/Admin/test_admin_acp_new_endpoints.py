@@ -223,6 +223,68 @@ def test_scoped_admin_edits_round_trip(monkeypatch, tmp_path, resource, fields):
         assert record["rules"] == [] and record["priority"] == 0
 
 
+def test_permission_policies_filter_persisted_scopes(monkeypatch, tmp_path):
+    """HTTP filters must match SQLite TEXT scopes as well as unscoped defaults."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from tldw_Server_API.app.api.v1.endpoints.admin import admin_acp_agents
+
+    store = _make_store(tmp_path)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.services.admin_acp_sessions_service.get_acp_session_store",
+        mock.AsyncMock(return_value=store),
+    )
+    app = FastAPI()
+    app.include_router(admin_acp_agents.router, prefix="/api/v1/admin")
+    url = "/api/v1/admin/acp/permission-policies"
+    store._db.create_permission_policy(name="legacy", rules_json="[]", org_id="007", team_id="011")
+    scopes = {
+        "both": (7, 11),
+        "global": (None, None),
+        "org": (7, None),
+        "other-org": (8, 11),
+        "other-team": (7, 12),
+        "team": (None, 11),
+    }
+    with TestClient(app) as client:
+        for name, (org_id, team_id) in scopes.items():
+            response = client.post(url, json={"name": name, "org_id": org_id, "team_id": team_id})
+            assert response.status_code == 201, response.text
+        scopes["legacy"] = (7, 11)
+        for filters, expected in [
+            ({"org_id": 7}, ["both", "global", "legacy", "org", "other-team", "team"]),
+            ({"team_id": 11}, ["both", "global", "legacy", "org", "other-org", "team"]),
+            ({"org_id": 7, "team_id": 11}, ["both", "global", "legacy", "org", "team"]),
+            ({"org_id": 0, "team_id": 0}, ["global"]),
+            ({}, sorted(scopes)),
+        ]:
+            response = client.get(url, params=filters)
+            assert response.status_code == 200, response.text
+            body = response.json()
+            assert [p["name"] for p in body["policies"]] == expected
+            assert body["total"] == len(expected)
+            for policy in body["policies"]:
+                assert (policy["org_id"], policy["team_id"]) == scopes[policy["name"]]
+
+
+@pytest.mark.asyncio
+async def test_permission_policy_scope_types_and_unsupported_values(tmp_path):
+    """Only a stored NULL can represent an unscoped field in the admin list."""
+    store = _make_store(tmp_path)
+    created = await store.create_permission_policy({"name": "scoped", "org_id": 0, "team_id": 11})
+    assert (created.org_id, created.team_id) == (0, 11)
+    updated = await store.update_permission_policy(created.id, {"org_id": 7, "team_id": None})
+    assert (updated.org_id, updated.team_id) == (7, None)
+
+    store._db.create_permission_policy(name="other", rules_json="[]", org_id="org-7")
+    store._db.create_permission_policy(name="blank", rules_json="[]", team_id="")
+    store._db.create_permission_policy(name="malformed", rules_json="[]", team_id="1_1")
+    store._db.create_permission_policy(name="global", rules_json="[]")
+    assert [p.name for p in await store.list_permission_policies(org_id=7)] == ["global", "scoped"]
+    assert [p.name for p in await store.list_permission_policies()] == ["global", "scoped"]
+
+
 @pytest.mark.asyncio
 async def test_windowed_agent_cost_uses_all_models_and_preserves_unpriced_and_free(monkeypatch, tmp_path):
     """The seven-day window covers all priced models and ignores older sessions."""
