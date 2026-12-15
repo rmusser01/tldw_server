@@ -561,6 +561,8 @@ async def update_feed_subscription(
                 raise APIValidationError(reason)
     if payload.active is not None:
         patch["active"] = payload.active
+    if payload.tags is not None:
+        patch["tags"] = [tag for tag in payload.tags if tag]
     try:
         if payload.url is None:
             source = db.update_source(feed_id, patch)
@@ -571,12 +573,6 @@ async def update_feed_subscription(
     except _COLLECTIONS_FEEDS_NONCRITICAL_EXCEPTIONS as exc:
         logger.error("collections_feeds_update_source_failed")
         raise HTTPException(status_code=400, detail="feed_update_failed") from exc
-    if payload.tags is not None:
-        try:
-            db.set_source_tags(feed_id, [t for t in payload.tags if t])
-            source = db.get_source(feed_id)
-        except _COLLECTIONS_FEEDS_NONCRITICAL_EXCEPTIONS:
-            logger.error("collections_feeds_update_tags_failed")
 
     job = _load_job(db, settings)
     if job and any(value is not None for value in (payload.schedule_expr, payload.timezone, payload.active)):

@@ -4,6 +4,7 @@ FastAPI dependencies for Watchlists database access (per-user Media DB).
 
 from fastapi import Depends, HTTPException, status
 from loguru import logger
+from starlette.concurrency import run_in_threadpool
 
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
@@ -18,19 +19,8 @@ async def get_watchlists_db_for_user(
         logger.error("get_watchlists_db_for_user called without a valid User")
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="User identification failed")
     try:
-        db = WatchlistsDatabase.for_user(user_id=current_user.id)
-        # Defensive: ensure schema exists for this user's DB in test/minimal app
-        # contexts. Uses the de-duplicated path -- ensure_schema() itself issues
-        # ~60 DDL statements and this runs on every request.
-        try:
-            db.ensure_schema_once()
-        except Exception as schema_error:
-            # Best-effort; creation may have already occurred or be gated by init
-            logger.debug(
-                "Watchlists DB schema ensure failed in dependency setup: error_type={}",
-                type(schema_error).__name__,
-            )
-        return db
+        # Resolution and cold schema upgrades both perform blocking I/O.
+        return await run_in_threadpool(WatchlistsDatabase.for_user, user_id=current_user.id)
     except DatabaseError as e:
         logger.error(
             "Failed to init Watchlists DB for user {}: error_type={}",
