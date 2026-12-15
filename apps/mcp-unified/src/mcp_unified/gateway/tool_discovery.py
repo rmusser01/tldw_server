@@ -11,6 +11,7 @@ from functools import lru_cache
 from math import log
 from typing import Any
 
+from mcp_unified.profiles.decisions import ToolRuleIndex
 from mcp_unified.profiles.models import MCPProfile
 from mcp_unified.profiles.resolution import build_effective_policy_result
 
@@ -300,10 +301,11 @@ def _visible_entries(profile: MCPProfile, backend_tools: Any) -> list[_ToolEntry
     if build_effective_policy_result(profile).status != "resolved":
         return []
 
+    rules = ToolRuleIndex(profile)
     installed: list[_ToolEntry] = []
     seen_installed: set[str] = set()
     for tool in _backend_tool_sequence(backend_tools):
-        entry = _installed_entry(profile, tool)
+        entry = _installed_entry(profile, tool, rules)
         if entry is None or entry.tool_id in seen_installed:
             continue
         installed.append(entry)
@@ -326,10 +328,10 @@ def _backend_tool_sequence(backend_tools: Any) -> Sequence[Any]:
     return backend_tools if isinstance(backend_tools, list) else ()
 
 
-def _installed_entry(profile: MCPProfile, tool: Any) -> _ToolEntry | None:
+def _installed_entry(profile: MCPProfile, tool: Any, rules: ToolRuleIndex) -> _ToolEntry | None:
     """Normalize one installed backend descriptor when profile policy grants it."""
 
-    if not isinstance(tool, dict) or not _installed_tool_allowed(profile, tool):
+    if not isinstance(tool, dict) or not _installed_tool_allowed(profile, tool, rules):
         return None
     return _installed_backend_entry(profile, tool)
 
@@ -472,14 +474,14 @@ def _recommended_entry(
     )
 
 
-def _installed_tool_allowed(profile: MCPProfile, tool: dict[str, Any]) -> bool:
+def _installed_tool_allowed(profile: MCPProfile, tool: dict[str, Any], rules: ToolRuleIndex) -> bool:
     """Return whether effective profile policy grants an installed backend tool."""
 
     tool_name = _tool_name(tool)
     if tool_name is None:
         return False
 
-    name_result = build_effective_policy_result(profile, tool_name=tool_name)
+    name_result = build_effective_policy_result(profile, tool_name=tool_name, _tool_rules=rules)
     if name_result.status == "resolved":
         return True
     if name_result.reason_code != "tool_not_allowed":
@@ -490,6 +492,7 @@ def _installed_tool_allowed(profile: MCPProfile, tool: dict[str, Any]) -> bool:
             profile,
             tool_name=tool_name,
             capability=capability,
+            _tool_rules=rules,
         )
         if capability_result.status == "resolved":
             return True

@@ -26,6 +26,7 @@ from pydantic import (
 
 from mcp_unified.interfaces.storage import AuditStore
 from mcp_unified.profiles import MCPProfile, explain_profile_tool_decision
+from mcp_unified.profiles.decisions import ToolRuleIndex
 from mcp_unified.profiles.permission_rules import compile_permission_rules
 from mcp_unified.profiles.subjects import (
     PermissionSubjectLimitError,
@@ -529,12 +530,14 @@ class GatewayPolicyExplainService:
             )
             runtime_effective = request.mode == PolicyExplainMode.RUNTIME_EFFECTIVE
             preview_entries: list[ProfileToolPreviewEntry] = []
+            rules = ToolRuleIndex(profile)
             for row in filtered_rows:
                 entry, entry_degraded_reasons = await _profile_tool_preview_entry(
                     profile,
                     row.tool_name,
                     capability=request.capability,
                     argument_sensitive=argument_sensitive,
+                    rules=rules,
                     installation_status=row.installation_status,
                     runtime_effective=runtime_effective,
                     policy_grant_store=(
@@ -826,6 +829,7 @@ async def _simulate_tool_call_policy_async(
     capability: str | None,
     policy_grant_store: Any | None,
     session_id: str | None,
+    rules: ToolRuleIndex | None = None,
 ) -> Mapping[str, Any]:
     return await asyncio.to_thread(
         simulate_tool_call_policy,
@@ -835,6 +839,7 @@ async def _simulate_tool_call_policy_async(
         capability=capability,
         policy_grant_store=policy_grant_store,
         session_id=session_id,
+        _tool_rules=rules,
     )
 
 
@@ -844,6 +849,7 @@ async def _profile_tool_preview_entry(
     *,
     capability: str | None,
     argument_sensitive: bool,
+    rules: ToolRuleIndex,
     installation_status: str = "unknown",
     runtime_effective: bool,
     policy_grant_store: Any | None,
@@ -853,6 +859,7 @@ async def _profile_tool_preview_entry(
         profile,
         tool_name,
         capability=capability,
+        _tool_rules=rules,
     )
     degraded_reasons: list[str] = []
     if runtime_effective:
@@ -863,6 +870,7 @@ async def _profile_tool_preview_entry(
             capability=capability,
             policy_grant_store=policy_grant_store,
             session_id=session_id,
+            rules=rules,
         )
         effective_decision = _effective_decision_from_simulation(
             simulator_result,
