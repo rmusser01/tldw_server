@@ -375,10 +375,18 @@ evaluation and returns its ID without contacting a model provider. Retrieve it w
 
 For a computed evaluation, `run_async: true` returns the running record before its test
 cases finish. A subsequent read includes the stored test-run IDs and aggregate metrics.
-Creation, detail and list responses include recorded public model settings. With multiple
-`model_configs`, the first configuration drives execution. API key references and endpoint
-overrides are excluded from the recorded settings. Older records can have null names or
-descriptions.
+Use `"config": {"provider": "ollama", "model_name": "llama3.2"}` to select a local model.
+The equivalent legacy form is `"model_configs": [{"api_name": "ollama", "model": "llama3.2"}]`.
+When both forms are supplied they must agree. Omitted provider and model settings default to
+OpenAI and `gpt-3.5-turbo`. Other providers require an explicit model. The server resolves
+credentials for the selected provider. A legacy `api_endpoint` cannot select a provider or
+override a configured URL. Supply `provider` or `api_name` explicitly if including that field.
+
+Computed evaluations run one model per request. Multiple configurations return HTTP 422
+before work starts. Submit a separate request for each model. Older queued evaluations with
+multiple configurations fail before inference. Precomputed metrics and historical reads can
+still include multiple recorded configurations. Creation, detail and list responses exclude
+API key references and endpoint overrides. Older records can have null names or descriptions.
 
 ### Compare two revisions and save a reviewed answer
 
