@@ -25,14 +25,33 @@ class PromptStudioMetrics:
 
     def __init__(self, registry: MetricsRegistry | None = None) -> None:
         """Initialize Prompt Studio metrics."""
-        self.metrics_manager = registry if registry is not None else get_metrics_registry()
-        self._register_metrics()
+        self._explicit_registry: MetricsRegistry | None = registry
+        self._registered_registry_id: int | None = None
+        self._register_metrics(self.metrics_manager)
 
-    def _register_metrics(self):
+    @property
+    def metrics_manager(self) -> MetricsRegistry:
+        """Resolve the active registry, re-registering definitions if the global registry resets."""
+        registry = self._explicit_registry if self._explicit_registry is not None else get_metrics_registry()
+        reg_id = id(registry)
+        if self._registered_registry_id != reg_id:
+            self._registered_registry_id = reg_id
+            self._register_metrics(registry)
+        return registry
+
+    @metrics_manager.setter
+    def metrics_manager(self, registry: MetricsRegistry) -> None:
+        self._explicit_registry = registry
+        self._registered_registry_id = id(registry)
+        self._register_metrics(registry)
+
+    def _register_metrics(self, registry: MetricsRegistry | None = None):
         """Register Prompt Studio specific metrics."""
+        target = registry if registry is not None else self.metrics_manager
+        self._registered_registry_id = id(target)
 
         # Prompt execution metrics
-        self.metrics_manager.register_metric(
+        target.register_metric(
             MetricDefinition(
                 name="prompt_studio.executions.total",
                 type=MetricType.COUNTER,
@@ -41,7 +60,7 @@ class PromptStudioMetrics:
             )
         )
 
-        self.metrics_manager.register_metric(
+        target.register_metric(
             MetricDefinition(
                 name="prompt_studio.executions.duration_seconds",
                 type=MetricType.HISTOGRAM,
@@ -52,7 +71,7 @@ class PromptStudioMetrics:
             )
         )
 
-        self.metrics_manager.register_metric(
+        target.register_metric(
             MetricDefinition(
                 name="prompt_studio.tokens.used",
                 type=MetricType.COUNTER,
@@ -61,7 +80,7 @@ class PromptStudioMetrics:
             )
         )
 
-        self.metrics_manager.register_metric(
+        target.register_metric(
             MetricDefinition(
                 name="prompt_studio.cost.total",
                 type=MetricType.COUNTER,
@@ -72,7 +91,7 @@ class PromptStudioMetrics:
         )
 
         # Test and evaluation metrics
-        self.metrics_manager.register_metric(
+        target.register_metric(
             MetricDefinition(
                 name="prompt_studio.tests.total",
                 type=MetricType.COUNTER,
@@ -81,7 +100,7 @@ class PromptStudioMetrics:
             )
         )
 
-        self.metrics_manager.register_metric(
+        target.register_metric(
             MetricDefinition(
                 name="prompt_studio.evaluations.score",
                 type=MetricType.HISTOGRAM,
@@ -91,7 +110,7 @@ class PromptStudioMetrics:
             )
         )
 
-        self.metrics_manager.register_metric(
+        target.register_metric(
             MetricDefinition(
                 name="prompt_studio.evaluations.duration_seconds",
                 type=MetricType.HISTOGRAM,
@@ -103,7 +122,7 @@ class PromptStudioMetrics:
         )
 
         # Optimization metrics
-        self.metrics_manager.register_metric(
+        target.register_metric(
             MetricDefinition(
                 name="prompt_studio.optimizations.total",
                 type=MetricType.COUNTER,
@@ -112,7 +131,7 @@ class PromptStudioMetrics:
             )
         )
 
-        self.metrics_manager.register_metric(
+        target.register_metric(
             MetricDefinition(
                 name="prompt_studio.optimizations.improvement",
                 type=MetricType.HISTOGRAM,
@@ -122,7 +141,7 @@ class PromptStudioMetrics:
             )
         )
 
-        self.metrics_manager.register_metric(
+        target.register_metric(
             MetricDefinition(
                 name="prompt_studio.optimizations.iterations",
                 type=MetricType.HISTOGRAM,
@@ -132,8 +151,12 @@ class PromptStudioMetrics:
             )
         )
 
-        # Job queue metrics
-        self.metrics_manager.register_metric(
+        self._register_job_metrics(target)
+        self._register_infra_and_mcts_metrics(target)
+
+    def _register_job_metrics(self, target: MetricsRegistry) -> None:
+        """Register Prompt Studio job queue metrics."""
+        target.register_metric(
             MetricDefinition(
                 name="prompt_studio.jobs.queued",
                 type=MetricType.GAUGE,
@@ -142,7 +165,7 @@ class PromptStudioMetrics:
             )
         )
 
-        self.metrics_manager.register_metric(
+        target.register_metric(
             MetricDefinition(
                 name="prompt_studio.jobs.processing",
                 type=MetricType.GAUGE,
@@ -152,7 +175,7 @@ class PromptStudioMetrics:
         )
 
         # A worker may be tracking a job while the status route refreshes the DB snapshot.
-        self.metrics_manager.register_metric(
+        target.register_metric(
             MetricDefinition(
                 name="prompt_studio.jobs.in_flight",
                 type=MetricType.UP_DOWN_COUNTER,
@@ -161,7 +184,7 @@ class PromptStudioMetrics:
             )
         )
 
-        self.metrics_manager.register_metric(
+        target.register_metric(
             MetricDefinition(
                 name="prompt_studio.jobs.completed",
                 type=MetricType.COUNTER,
@@ -170,7 +193,7 @@ class PromptStudioMetrics:
             )
         )
 
-        self.metrics_manager.register_metric(
+        target.register_metric(
             MetricDefinition(
                 name="prompt_studio.jobs.duration_seconds",
                 type=MetricType.HISTOGRAM,
@@ -182,7 +205,7 @@ class PromptStudioMetrics:
         )
 
         # Additional job metrics
-        self.metrics_manager.register_metric(
+        target.register_metric(
             MetricDefinition(
                 name="prompt_studio.jobs.queue_latency_seconds",
                 type=MetricType.HISTOGRAM,
@@ -193,7 +216,7 @@ class PromptStudioMetrics:
             )
         )
 
-        self.metrics_manager.register_metric(
+        target.register_metric(
             MetricDefinition(
                 name="prompt_studio.jobs.retries_total",
                 type=MetricType.COUNTER,
@@ -202,7 +225,7 @@ class PromptStudioMetrics:
             )
         )
 
-        self.metrics_manager.register_metric(
+        target.register_metric(
             MetricDefinition(
                 name="prompt_studio.jobs.scheduled_total",
                 type=MetricType.COUNTER,
@@ -211,7 +234,7 @@ class PromptStudioMetrics:
             )
         )
 
-        self.metrics_manager.register_metric(
+        target.register_metric(
             MetricDefinition(
                 name="prompt_studio.jobs.failures_total",
                 type=MetricType.COUNTER,
@@ -220,7 +243,7 @@ class PromptStudioMetrics:
             )
         )
 
-        self.metrics_manager.register_metric(
+        target.register_metric(
             MetricDefinition(
                 name="prompt_studio.jobs.lease_renewals_total",
                 type=MetricType.COUNTER,
@@ -229,7 +252,7 @@ class PromptStudioMetrics:
             )
         )
 
-        self.metrics_manager.register_metric(
+        target.register_metric(
             MetricDefinition(
                 name="prompt_studio.jobs.reclaims_total",
                 type=MetricType.COUNTER,
@@ -238,7 +261,7 @@ class PromptStudioMetrics:
             )
         )
 
-        self.metrics_manager.register_metric(
+        target.register_metric(
             MetricDefinition(
                 name="prompt_studio.jobs.stale_processing",
                 type=MetricType.GAUGE,
@@ -246,7 +269,7 @@ class PromptStudioMetrics:
             )
         )
 
-        self.metrics_manager.register_metric(
+        target.register_metric(
             MetricDefinition(
                 name="prompt_studio.jobs.backlog",
                 type=MetricType.GAUGE,
@@ -255,8 +278,10 @@ class PromptStudioMetrics:
             )
         )
 
+    def _register_infra_and_mcts_metrics(self, target: MetricsRegistry) -> None:
+        """Register Prompt Studio idempotency, lock, WebSocket, DB, and MCTS metrics."""
         # Idempotency
-        self.metrics_manager.register_metric(
+        target.register_metric(
             MetricDefinition(
                 name="prompt_studio.idempotency.hit_total",
                 type=MetricType.COUNTER,
@@ -264,7 +289,7 @@ class PromptStudioMetrics:
                 labels=["entity_type"]
             )
         )
-        self.metrics_manager.register_metric(
+        target.register_metric(
             MetricDefinition(
                 name="prompt_studio.idempotency.miss_total",
                 type=MetricType.COUNTER,
@@ -274,21 +299,21 @@ class PromptStudioMetrics:
         )
 
         # Postgres advisory locks
-        self.metrics_manager.register_metric(
+        target.register_metric(
             MetricDefinition(
                 name="prompt_studio.pg_advisory.lock_attempts_total",
                 type=MetricType.COUNTER,
                 description="Advisory lock attempts"
             )
         )
-        self.metrics_manager.register_metric(
+        target.register_metric(
             MetricDefinition(
                 name="prompt_studio.pg_advisory.locks_acquired_total",
                 type=MetricType.COUNTER,
                 description="Advisory locks acquired"
             )
         )
-        self.metrics_manager.register_metric(
+        target.register_metric(
             MetricDefinition(
                 name="prompt_studio.pg_advisory.unlocks_total",
                 type=MetricType.COUNTER,
@@ -297,7 +322,7 @@ class PromptStudioMetrics:
         )
 
         # WebSocket metrics
-        self.metrics_manager.register_metric(
+        target.register_metric(
             MetricDefinition(
                 name="prompt_studio.websocket.connections",
                 type=MetricType.GAUGE,
@@ -305,7 +330,7 @@ class PromptStudioMetrics:
             )
         )
 
-        self.metrics_manager.register_metric(
+        target.register_metric(
             MetricDefinition(
                 name="prompt_studio.websocket.messages",
                 type=MetricType.COUNTER,
@@ -315,7 +340,7 @@ class PromptStudioMetrics:
         )
 
         # Database metrics
-        self.metrics_manager.register_metric(
+        target.register_metric(
             MetricDefinition(
                 name="prompt_studio.database.operations",
                 type=MetricType.COUNTER,
@@ -324,7 +349,7 @@ class PromptStudioMetrics:
             )
         )
 
-        self.metrics_manager.register_metric(
+        target.register_metric(
             MetricDefinition(
                 name="prompt_studio.database.latency_ms",
                 type=MetricType.HISTOGRAM,
@@ -336,7 +361,7 @@ class PromptStudioMetrics:
         )
 
         # MCTS metrics
-        self.metrics_manager.register_metric(
+        target.register_metric(
             MetricDefinition(
                 name="prompt_studio.mcts.sims_total",
                 type=MetricType.COUNTER,
@@ -344,7 +369,7 @@ class PromptStudioMetrics:
                 labels=["strategy"]
             )
         )
-        self.metrics_manager.register_metric(
+        target.register_metric(
             MetricDefinition(
                 name="prompt_studio.mcts.tree_nodes",
                 type=MetricType.HISTOGRAM,
@@ -353,7 +378,7 @@ class PromptStudioMetrics:
                 buckets=[1, 2, 5, 10, 20, 50, 100, 200, 500]
             )
         )
-        self.metrics_manager.register_metric(
+        target.register_metric(
             MetricDefinition(
                 name="prompt_studio.mcts.avg_branching",
                 type=MetricType.HISTOGRAM,
@@ -362,7 +387,7 @@ class PromptStudioMetrics:
                 buckets=[0.5, 1, 1.5, 2, 3, 4, 5]
             )
         )
-        self.metrics_manager.register_metric(
+        target.register_metric(
             MetricDefinition(
                 name="prompt_studio.mcts.best_reward",
                 type=MetricType.HISTOGRAM,
@@ -371,7 +396,7 @@ class PromptStudioMetrics:
                 buckets=[0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]
             )
         )
-        self.metrics_manager.register_metric(
+        target.register_metric(
             MetricDefinition(
                 name="prompt_studio.mcts.tokens_spent",
                 type=MetricType.COUNTER,
@@ -379,7 +404,7 @@ class PromptStudioMetrics:
                 labels=["strategy"]
             )
         )
-        self.metrics_manager.register_metric(
+        target.register_metric(
             MetricDefinition(
                 name="prompt_studio.mcts.duration_ms",
                 type=MetricType.HISTOGRAM,
@@ -390,7 +415,7 @@ class PromptStudioMetrics:
             )
         )
         # Error counters (prunes, scorer failures, evaluator timeouts)
-        self.metrics_manager.register_metric(
+        target.register_metric(
             MetricDefinition(
                 name="prompt_studio.mcts.errors_total",
                 type=MetricType.COUNTER,
