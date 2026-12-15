@@ -13,10 +13,14 @@ from tldw_Server_API.app.core.AuthNZ.profile_version import (
     UserWriteResult,
     VersionedUserWriteGateway,
 )
+from tldw_Server_API.app.core.exceptions import TransactionPassthroughError
 
 
-class MFAAlreadySetError(Exception):
-    """A conditional ``set_mfa_config`` found a secret already stored and wrote nothing."""
+class MFAAlreadySetError(TransactionPassthroughError):
+    """A conditional ``set_mfa_config`` found a secret already stored and wrote nothing.
+
+    A passthrough error, so that the pool's transaction does not turn it into a 500 on the way out.
+    """
 
 
 @dataclass
