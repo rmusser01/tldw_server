@@ -1,6 +1,9 @@
 import React from "react"
 import { fireEvent, render, screen } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import collections from "../../../../assets/locale/en/collections.json"
+import option from "../../../../assets/locale/en/option.json"
+import publicOption from "../../../../public/_locales/en/option.json"
 import { CollectionsPlaygroundPage } from "../index"
 
 const navigateMock = vi.fn()
@@ -79,7 +82,9 @@ vi.mock("@/components/Common/PageShell", () => ({
 }))
 
 vi.mock("@/components/Common/DismissibleBetaAlert", () => ({
-  DismissibleBetaAlert: () => <div data-testid="collections-beta-alert">beta</div>
+  DismissibleBetaAlert: ({ description }: { description: string }) => (
+    <div data-testid="collections-beta-alert">{description}</div>
+  )
 }))
 
 vi.mock("@/components/Common/FeatureEmptyState", () => ({
@@ -193,10 +198,24 @@ describe("CollectionsPlaygroundPage", () => {
     ).toBeInTheDocument()
   })
 
+  it("names the page Reading Lists in both English header catalogs", () => {
+    expect(option.header.modeCollections).toBe("Reading Lists")
+    expect(publicOption.header_modeCollections.message).toBe(option.header.modeCollections)
+  })
+
+  it("uses the English beta notice when translations are unavailable", () => {
+    render(<CollectionsPlaygroundPage />)
+
+    expect(screen.getByTestId("collections-beta-alert")).toHaveTextContent(
+      collections.betaDescription
+    )
+  })
+
   it("renders collections tabs when the connection is ready", () => {
     render(<CollectionsPlaygroundPage />)
 
     expect(screen.getByTestId("collections-heading")).toHaveTextContent(/^Reading Lists$/)
+    expect(screen.getByRole("tab", { name: "Reading List" })).toBeInTheDocument()
     expect(screen.getByText("Reading Items List")).toBeInTheDocument()
   })
 })

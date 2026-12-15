@@ -150,7 +150,7 @@ export const CollectionsPlaygroundPage: React.FC = () => {
           message={t("collections:betaNotice", "Beta Feature")}
           description={t(
             "collections:betaDescription",
-            "Collections is currently in beta. Some features may require backend support."
+            "Reading Lists is currently in beta. Some features may require backend support."
           )}
           className="mb-6"
         />
