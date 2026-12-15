@@ -5,9 +5,9 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import AbstractContextManager, closing
+from contextlib import AbstractContextManager, closing, contextmanager
 from contextvars import copy_context
 from functools import partial
 from threading import Lock
@@ -267,6 +267,8 @@ CREATE TABLE IF NOT EXISTS vn_asset_idempotency_records (
     payload_hash TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'completed',
     batch_id INTEGER REFERENCES vn_asset_batches(id),
+    storage_token TEXT,
+    storage_progress_json TEXT,
     response_json TEXT NOT NULL,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -425,6 +427,8 @@ class VNAssetPacksRepository:
             if existing is not None:
                 if str(existing["payload_hash"]) != payload_hash:
                     raise ValueError("idempotency_key_conflict")
+                if existing["storage_token"] is not None:
+                    raise ValueError("idempotency_key_in_progress")
                 conn.execute(
                     """
                     UPDATE vn_asset_idempotency_records
@@ -489,11 +493,12 @@ class VNAssetPacksRepository:
         resource_id: str,
         idempotency_key: str,
         payload_hash: str,
+        storage_token: str | None = None,
     ) -> tuple[dict[str, Any], bool]:
         """Atomically claim an idempotency key before side effects run.
 
-        Returns the record and True when this caller created the in-progress
-        claim. Returns the existing record and False for replay/in-progress
+        Returns the record and True when this caller created or reclaimed
+        the claim. Returns the existing record and False for replay/in-progress
         cases. Raises ValueError when the same key was used for a different
         payload.
         """
@@ -509,9 +514,10 @@ class VNAssetPacksRepository:
                         idempotency_key,
                         payload_hash,
                         status,
+                        storage_token,
                         response_json
                     )
-                    VALUES (?, ?, ?, ?, ?, 'in_progress', '{}')
+                    VALUES (?, ?, ?, ?, ?, 'in_progress', ?, '{}')
                     """,
                     (
                         owner_user_id,
@@ -519,6 +525,7 @@ class VNAssetPacksRepository:
                         resource_id,
                         idempotency_key,
                         payload_hash,
+                        storage_token,
                     ),
                 )
                 claimed = True
@@ -558,7 +565,77 @@ class VNAssetPacksRepository:
                     (record["id"],),
                 )
                 claimed = reclaimed.rowcount == 1
+            if not claimed and storage_token and scope in {"vn_asset_cleanup", "vn_asset_item_upload"}:
+                # Old uploads lack a stable item reference. Never guess which
+                # of the owner's items belongs to a pre-upgrade claim.
+                takeover = conn.execute(
+                    """
+                    UPDATE vn_asset_idempotency_records SET storage_token = ?, updated_at = CURRENT_TIMESTAMP
+                    WHERE id = ? AND status = 'in_progress' AND batch_id IS NULL
+                      AND (storage_token IS NOT NULL OR scope = 'vn_asset_cleanup')
+                      AND updated_at <= datetime('now', '-2 minutes')
+                    """,
+                    (storage_token, record["id"]),
+                )
+                claimed = takeover.rowcount == 1
+                if claimed:
+                    record = dict(
+                        conn.execute(
+                            "SELECT * FROM vn_asset_idempotency_records WHERE id = ?", (record["id"],)
+                        ).fetchone()
+                    )
             return record, claimed
+
+    @contextmanager
+    def storage_transaction(
+        self,
+        *,
+        owner_user_id: int,
+        scope: str,
+        resource_id: str,
+        storage_token: str,
+    ) -> Iterator[dict[str, Any]]:
+        """Fence a short local mutation and its recovery state with the current attempt.
+
+        The first write serializes takeover with the local effect. Never await
+        storage I/O here. An attached upload commits its replay snapshot in
+        this same transaction, before returning to the HTTP layer.
+        """
+        self._ensure_schema_initialized()
+        with self.db.transaction() as conn:
+            params = (owner_user_id, scope, resource_id, storage_token)
+            cursor = conn.execute(
+                """
+                UPDATE vn_asset_idempotency_records SET updated_at = CURRENT_TIMESTAMP
+                WHERE owner_user_id = ? AND scope = ? AND resource_id = ? AND storage_token = ?
+                  AND status = 'in_progress'
+                """,
+                params,
+            )
+            if cursor.rowcount != 1:
+                raise ValueError("idempotency_key_in_progress")
+            row = conn.execute(
+                """
+                SELECT id, storage_progress_json FROM vn_asset_idempotency_records
+                WHERE owner_user_id = ? AND scope = ? AND resource_id = ? AND storage_token = ?
+                """,
+                params,
+            ).fetchone()
+            progress = json.loads(row["storage_progress_json"] or "{}")
+            yield progress
+            if "uploaded" in progress:
+                conn.execute(
+                    """
+                    UPDATE vn_asset_idempotency_records SET status = 'completed', response_json = ?,
+                        storage_progress_json = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?
+                    """,
+                    (_json_dump(progress["uploaded"]), row["id"]),
+                )
+            else:
+                conn.execute(
+                    "UPDATE vn_asset_idempotency_records SET storage_progress_json = ? WHERE id = ?",
+                    (_json_dump(progress), row["id"]),
+                )
 
     def complete_idempotency_record(
         self,
@@ -589,6 +666,7 @@ class VNAssetPacksRepository:
                     response_json = excluded.response_json,
                     updated_at = CURRENT_TIMESTAMP
                 WHERE vn_asset_idempotency_records.status = 'in_progress'
+                  AND vn_asset_idempotency_records.storage_token IS NULL
                   AND vn_asset_idempotency_records.payload_hash = excluded.payload_hash
                 """,
                 (
@@ -610,6 +688,8 @@ class VNAssetPacksRepository:
                 raise RuntimeError("completed_idempotency_record_not_found")
             if record["payload_hash"] != payload_hash:
                 raise ValueError("idempotency_key_conflict")
+            if record["status"] != "completed":
+                raise ValueError("idempotency_key_in_progress")
             return record
 
     def save_cleanup_checkpoint(
@@ -620,6 +700,8 @@ class VNAssetPacksRepository:
         pack_id: int,
         snapshot: Mapping[str, Any],
         complete: bool = False,
+        storage_token: str | None = None,
+        progress: Mapping[str, Any] | None = None,
     ) -> None:
         """Persist progress for an admitted cleanup or finalize its replay result."""
         self._ensure_schema_initialized()
@@ -627,21 +709,23 @@ class VNAssetPacksRepository:
             cursor = conn.execute(
                 """
                 UPDATE vn_asset_idempotency_records
-                SET response_json = ?, status = ?, updated_at = CURRENT_TIMESTAMP
+                SET response_json = ?, status = ?, storage_progress_json = ?, updated_at = CURRENT_TIMESTAMP
                 WHERE id = ? AND owner_user_id = ? AND resource_id = ?
                   AND scope = 'vn_asset_cleanup' AND status = 'in_progress'
-                  AND batch_id IS NULL
+                  AND batch_id IS NULL AND storage_token IS ?
                 """,
                 (
                     _json_dump(dict(snapshot)),
                     "completed" if complete else "in_progress",
+                    None if complete else _json_or_none(progress),
                     audit_id,
                     owner_user_id,
                     f"pack:{pack_id}",
+                    storage_token,
                 ),
             )
             if cursor.rowcount != 1:
-                raise RuntimeError("cleanup_audit_claim_not_found")
+                raise ValueError("idempotency_key_in_progress")
 
     def list_cleanup_receipts(
         self,
@@ -673,6 +757,7 @@ class VNAssetPacksRepository:
         scope: str,
         resource_id: str,
         idempotency_key: str,
+        storage_token: str | None = None,
     ) -> None:
         """Release a failed claim while retaining started cleanup receipts."""
         self._ensure_schema_initialized()
@@ -685,10 +770,10 @@ class VNAssetPacksRepository:
                   AND resource_id = ?
                   AND idempotency_key = ?
                   AND status = 'in_progress'
-                  AND batch_id IS NULL
+                  AND batch_id IS NULL AND storage_token IS ? AND storage_progress_json IS NULL
                   AND (scope <> 'vn_asset_cleanup' OR response_json = '{}')
                 """,
-                (owner_user_id, scope, resource_id, idempotency_key),
+                (owner_user_id, scope, resource_id, idempotency_key, storage_token),
             )
 
     def create_portability_job(
@@ -3991,6 +4076,10 @@ def _ensure_batch_fanout_columns(conn: Any) -> None:
             "ALTER TABLE vn_asset_idempotency_records "
             "ADD COLUMN status TEXT NOT NULL DEFAULT 'completed'"
         )
+    if "storage_token" not in idempotency_columns:
+        conn.execute("ALTER TABLE vn_asset_idempotency_records ADD COLUMN storage_token TEXT")
+    if "storage_progress_json" not in idempotency_columns:
+        conn.execute("ALTER TABLE vn_asset_idempotency_records ADD COLUMN storage_progress_json TEXT")
     if "batch_id" not in idempotency_columns:
         conn.execute(
             "ALTER TABLE vn_asset_idempotency_records "
