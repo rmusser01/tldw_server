@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+import json
 from typing import Any
 
 
@@ -422,9 +423,15 @@ async def _install_version_one(db: Any, *, is_postgres: bool) -> None:
                 source_id INTEGER NULL REFERENCES external_sources(id) ON DELETE SET NULL,
                 payload_hash TEXT,
                 received_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                delivery_key TEXT,
+                submitted_job_id TEXT,
                 UNIQUE(provider, receipt_key)
             )
             """
+        )
+        await db.execute(
+            "ALTER TABLE external_webhook_receipts ADD COLUMN IF NOT EXISTS delivery_key TEXT, "
+            "ADD COLUMN IF NOT EXISTS submitted_job_id TEXT"
         )
     else:
         await db.execute(
@@ -578,13 +585,136 @@ async def _install_version_one(db: Any, *, is_postgres: bool) -> None:
                 source_id INTEGER,
                 payload_hash TEXT,
                 received_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                delivery_key TEXT,
+                submitted_job_id TEXT,
                 UNIQUE(provider, receipt_key)
             )
             """,
         )
 
+        await _ensure_sqlite_column(db, "external_webhook_receipts", "delivery_key", "delivery_key TEXT")
+        await _ensure_sqlite_column(db, "external_webhook_receipts", "submitted_job_id", "submitted_job_id TEXT")
+
+    await db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_external_webhook_pending ON external_webhook_receipts(delivery_key) "
+        "WHERE delivery_key IS NOT NULL AND submitted_job_id IS NULL"
+    )
     await db.execute(_FILE_SYNC_PAGE_ITEMS_DDL)
     await _mark_sources_needing_rescan(db, is_postgres=is_postgres)
+
+
+async def reserve_webhook_receipts(
+    db: Any,
+    *,
+    provider: str,
+    source_id: int,
+    receipts: dict[str, str | None],
+    delivery_key: str,
+    postgres: bool,
+) -> dict[str, int]:
+    """Keep a source batch together on concurrent retries, even with different input order."""
+    # One insert per source. A second statement sees any concurrent winner after
+    # ON CONFLICT has waited for its commit. Legacy rows have no delivery key.
+    document = json.dumps(receipts)
+    if postgres:
+        await db.execute(
+            """
+            INSERT INTO external_webhook_receipts
+                (provider, source_id, delivery_key, receipt_key, payload_hash, received_at)
+            SELECT $1, $2, $3, key, value, CURRENT_TIMESTAMP AT TIME ZONE 'UTC'
+            FROM jsonb_each_text($4::jsonb) ORDER BY key
+            ON CONFLICT (provider, receipt_key) DO NOTHING
+            """,
+            provider,
+            source_id,
+            delivery_key,
+            document,
+        )
+        rows = await db.fetch(
+            """
+            SELECT delivery_key, count(*) FROM external_webhook_receipts
+            WHERE provider=$1 AND source_id=$2 AND receipt_key IN (SELECT jsonb_object_keys($3::jsonb))
+              AND delivery_key IS NOT NULL AND submitted_job_id IS NULL
+            GROUP BY delivery_key
+            """,
+            provider,
+            source_id,
+            document,
+        )
+    else:
+        await db.execute(
+            """
+            INSERT INTO external_webhook_receipts (provider, source_id, delivery_key, receipt_key, payload_hash)
+            SELECT ?, ?, ?, key, value FROM json_each(?) WHERE true
+            ON CONFLICT (provider, receipt_key) DO NOTHING
+            """,
+            (provider, source_id, delivery_key, document),
+        )
+        await db.commit()
+        cursor = await db.execute(
+            """
+            SELECT delivery_key, count(*) FROM external_webhook_receipts
+            WHERE provider=? AND source_id=? AND receipt_key IN (SELECT key FROM json_each(?))
+              AND delivery_key IS NOT NULL AND submitted_job_id IS NULL
+            GROUP BY delivery_key
+            """,
+            (provider, source_id, document),
+        )
+        rows = await cursor.fetchall()
+    return {row[0]: row[1] for row in rows}
+
+
+async def acknowledge_webhook_delivery(
+    db: Any, *, source_id: int, delivery_key: str, job_id: str, postgres: bool
+) -> bool:
+    """Only one callback can claim acceptance for a batch of pending receipts."""
+    if postgres:
+        return bool(
+            await db.fetchrow(
+                """
+            UPDATE external_webhook_receipts SET submitted_job_id=$1
+            WHERE source_id=$2 AND delivery_key=$3 AND submitted_job_id IS NULL
+            RETURNING id
+            """,
+                job_id,
+                source_id,
+                delivery_key,
+            )
+        )
+    cursor = await db.execute(
+        """
+        UPDATE external_webhook_receipts SET submitted_job_id=?
+        WHERE source_id=? AND delivery_key=? AND submitted_job_id IS NULL
+        """,
+        (job_id, source_id, delivery_key),
+    )
+    await db.commit()
+    return bool(cursor.rowcount > 0)
+
+
+async def retry_superseded_delivery(
+    db: Any, *, source_id: int, delivery_key: str, retry_key: str, postgres: bool
+) -> None:
+    """Replace the key of a cancelled admission only while the batch is still pending."""
+    if postgres:
+        await db.execute(
+            """
+            UPDATE external_webhook_receipts SET delivery_key=$1
+            WHERE source_id=$2 AND delivery_key=$3 AND submitted_job_id IS NULL
+            """,
+            retry_key,
+            source_id,
+            delivery_key,
+        )
+        return
+    await db.execute(
+        """
+        UPDATE external_webhook_receipts SET delivery_key=?
+        WHERE source_id=? AND delivery_key=? AND submitted_job_id IS NULL
+        """,
+        (retry_key, source_id, delivery_key),
+    )
+    await db.commit()
 
 
 class _FileItemSQLiteConnection:
