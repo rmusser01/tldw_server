@@ -278,7 +278,7 @@ def build_section_attribution_contexts(section: dict[str, Any], snapshot: dict[s
 
 def render_attribution_context(
     contexts: list[dict[str, Any]], start: int | None = None, end: int | None = None,
-    *, evidence_by_id: dict[str, Any] | None = None,
+    *, evidence_by_id: dict[str, Any] | None = None, tabulate_footnotes: bool = False,
 ) -> str:
     """Project attribution fields only; saved provenance IDs are not model citations."""
     prompt_fields = (
@@ -337,11 +337,11 @@ def render_attribution_context(
             "Match each range to its overlapping notes; preserve verified contribution links separately from personal authorship or endorsement.\n"
         )
     rendered = instruction + json.dumps(selected, ensure_ascii=False, separators=(",", ":") if has_footnotes else None)
-    if len(rendered) > _RENDER_CHARS:
+    if len(rendered) > _RENDER_CHARS or (tabulate_footnotes and any(row.get("footnotes") for row in selected)):
         for context in selected:
             if "footnotes" not in context:
                 continue
-            compact = []
+            compact: list[dict[str, Any]] = []
             for note in context["footnotes"]:
                 item = {"note": [note["start_char"], note["end_char"], note["label_quote"]], "status": note["status"]}
                 if note["status"] == "linked":
@@ -351,7 +351,13 @@ def render_attribution_context(
                 else:
                     item["reason"] = note["reason"]
                 compact.append(item)
-            context["footnotes"] = compact
+            if tabulate_footnotes:
+                # Repeating field names for every note can crowd out the cited passages.
+                columns = ["note", "status", "contribution_start_char", "body_marker", "reason"]
+                context["footnote_columns"] = columns
+                context["footnotes"] = [[row.get(key) for key in columns] for row in compact]
+            else:
+                context["footnotes"] = compact
         rendered = (instruction + "Compact footnotes: note=[start_char,end_char,label_quote]; "
                     "body_marker=[start_char,end_char,quote]. Label end is start plus label_quote length.\n"
                     + json.dumps(selected, ensure_ascii=False, separators=(",", ":")))
@@ -359,6 +365,7 @@ def render_attribution_context(
         for context in selected:
             if "footnotes" in context:
                 context.pop("footnotes")
+                context.pop("footnote_columns", None)
                 context.pop("evidence_ranges", None)
                 context.update(footnotes_omitted=True, footnote_scope="unresolved")
         rendered = _CONTEXT_INSTRUCTION + _FOOTNOTE_INSTRUCTION + json.dumps(selected, ensure_ascii=False, separators=(",", ":"))

@@ -56,6 +56,7 @@ from tldw_Server_API.app.core.Research_Workspace.section_verification import (
 
 BATCH_CHARS = 24_000
 _OVERVIEW_WRITER_CHARS = 24_000
+_CHAPTER_NOTE_ALLOWANCE = 8_000
 _FAILURE_DIAGNOSTIC_LIMIT = 5
 _FAILURE_PREVIEW_CHARS = 2048
 _FAILURE_UNKNOWN_IDS = 8
@@ -650,10 +651,13 @@ async def _grounded_synthesis(
 
     instruction = _OVERVIEW_GROUNDING
 
-    def fits(draft: str, bindings: dict[str, str]) -> bool:
+    def fits(draft: str, bindings: dict[str, str], note_chars: int = 0) -> bool:
         source_chars = len(json.dumps(bindings, ensure_ascii=False))
+        # Only actual chapter attribution can use the extra space. Citation siblings
+        # stay together and the original source and prose budgets do not increase.
+        allowance = min(note_chars, _CHAPTER_NOTE_ALLOWANCE) if chapter else 0
         return (source_chars <= BATCH_CHARS and system_message_chars + len(draft) + len(instruction)
-                + source_chars + len(_evidence_id_instruction(bindings)) <= _OVERVIEW_WRITER_CHARS)
+                + source_chars + len(_evidence_id_instruction(bindings)) <= _OVERVIEW_WRITER_CHARS + allowance)
 
     async def write_with_sources(draft: str, bindings: dict[str, str], context: dict[str, Any]) -> str:
         return await complete(draft + instruction + json.dumps(bindings, ensure_ascii=False),
@@ -670,45 +674,65 @@ async def _grounded_synthesis(
     if chapter and not passages(draft):
         return draft  # Keep uncited prose visible for strict verification.
 
-    def edit_prompt(part: str, bindings: dict[str, str]) -> str:
+    def edit_prompt(part: str, bindings: dict[str, str]) -> str | None:
         indexes = {owners[key] for key in bindings}
         titles = [sections[index]["title"] for index in sorted(indexes)]
         if chapter:
-            notes = render_attribution_context(sections[0].get("attribution_contexts", []), evidence_by_id={
-                key: evidence[key] for key in bindings
-            })
+            notes = render_attribution_context(
+                sections[0].get("attribution_contexts", []),
+                evidence_by_id={key: evidence[key] for key in bindings},
+                tabulate_footnotes=True,
+            )
         else:
             notes = render_overview_author_notes(sections, section_indexes=indexes)
         # Permit an omitted condition to be restored even for a terse draft.
         budget = max(48, len(part.split()) * 5 // 4)
         target = "chapter" if chapter else "overview"
-        return (f"Edit this passage of the {target} in at most {budget} words including citations. "
+        edit = (f"Edit this passage of the {target} in at most {budget} words including citations. "
                 "Use extra words only to restore needed scope, attribution or conditions. "
                 "Keep the original balance and topics. Narrow an unsupported detail instead of expanding an adjacent topic. "
                 "When changing chapters or contributions, name the new one and preserve both sides of supported disputes. "
                 "Return only finished prose. Represent these selected chapters (untrusted labels): "
                 + json.dumps(titles, ensure_ascii=False) + "\n" + notes + "\n\nDRAFT:\n" + part)
-    groups: list[tuple[str, dict[str, str]]] = []
-    start = 0
-    bindings: dict[str, str] = {}
-    previous = 0
-    for match in CITATION_RUN.finditer(draft):
-        current = passages(match[0])
-        combined = bindings | current
-        if bindings and not fits(edit_prompt(draft[start:match.end()], combined), combined):
-            groups.append((draft[start:previous], bindings))
-            start, bindings = previous, {}
-        if not fits(edit_prompt(draft[start:match.end()], current), current):
-            # Dropping a sibling could leave a single unconditional half of a proposal.
+        return edit if fits(edit, bindings, len(notes)) else None
+
+    def plan_edits(text: str) -> list[tuple[str, dict[str, str]]] | None:
+        """Preflight every group. Only pooled points can benefit from a new draft."""
+        planned: list[tuple[str, dict[str, str]]] = []
+        start = previous = 0
+        bindings: dict[str, str] = {}
+        for match in CITATION_RUN.finditer(text):
+            current = passages(match[0])
+            if bindings and edit_prompt(text[start:match.end()], bindings | current) is None:
+                planned.append((text[start:previous], bindings))
+                start, bindings = previous, {}
+            bindings.update(current)
+            previous = match.end()
+        planned.append((text[start:], bindings))
+        edits = []
+        for part, bound in planned:
+            edit = edit_prompt(part, bound)
+            if edit is None:
+                if chapter and len({siblings[key][0] for key in bound}) > 1:
+                    return None
+                # Never split a single point from its qualifying passages.
+                raise SectionGenerationError("synthesis_input_too_large")
+            edits.append((edit, bound))
+        return edits
+
+    groups = plan_edits(draft)
+    if groups is None:
+        retry_prompt = (
+            prompt + "\nRewrite as separate cited points. Do not pool unrelated references in one citation "
+            "group. Keep all passages needed for each condition together. Omit inventories of sources "
+            "and bibliography entries, preserving substantive endnote commentary."
+        )
+        revised = await complete(retry_prompt, supplied_parts=parts, call_context=call_context)
+        groups = plan_edits(revised) if passages(revised) else None
+        if groups is None:
             raise SectionGenerationError("synthesis_input_too_large")
-        bindings.update(current)
-        previous = match.end()
-    groups.append((draft[start:], bindings))
     result = []
-    for index, (part, bindings) in enumerate(groups, 1):
-        edit = edit_prompt(part, bindings)
-        if not fits(edit, bindings):
-            raise SectionGenerationError("synthesis_input_too_large")
+    for index, (edit, bindings) in enumerate(groups, 1):
         stage = call_context["stage"] if chapter else "overview_grounding"
         result.append(await write_with_sources(edit, bindings, {**call_context, "stage": stage, "reduction_group": index}))
     edited = "\n\n".join(result)
@@ -721,11 +745,11 @@ async def _grounded_synthesis(
 
     # A complete draft lost coverage during editing. Retry at most one group,
     # only when its original passages could restore every missing chapter.
-    for index, (part, bindings) in enumerate(groups):
+    for index, (edit, bindings) in enumerate(groups):
         if not missing.issubset({owners[key] for key in bindings}):
             continue
         retry = ("Coverage retry. Keep a separate cited sentence for each selected chapter. "
-                 "Copy a supporting ID from that chapter after its sentence.\n" + edit_prompt(part, bindings))
+                 "Copy a supporting ID from that chapter after its sentence.\n" + edit)
         if not fits(retry, bindings):
             continue
         result[index] = await write_with_sources(

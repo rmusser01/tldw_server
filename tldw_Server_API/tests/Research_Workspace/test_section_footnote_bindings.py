@@ -9,7 +9,7 @@ import pytest
 from tldw_Server_API.app.core.Research_Workspace import section_attribution as attribution
 from tldw_Server_API.app.core.Research_Workspace import section_summaries as summaries
 from tldw_Server_API.app.core.Research_Workspace.section_verification import section_evidence_map
-from tldw_Server_API.tests.Research_Workspace.test_section_attribution import footnote_fixture
+from tldw_Server_API.tests.Research_Workspace.test_section_attribution import footnote_fixture, note_fixture
 
 pytestmark = pytest.mark.unit
 
@@ -31,6 +31,92 @@ def projected(prompt):
 
 def bindings(prompt):
     return {key: value for context in projected(prompt) for key, value in context.get("evidence_ranges", {}).items()}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("separated", [True, False])
+async def test_chapter_redrafts_pooled_claims_once_before_editing(monkeypatch, separated):
+    """Regroup independent points without authorizing partial evidence or repeated retries."""
+    monkeypatch.setattr(summaries, "BATCH_CHARS", 500)
+    parts = ["One policy [E1.1.1].", "Another policy [E1.1.3]."]
+    pooled = "Both proposals [E1.1.1] [E1.1.3]."
+    evidence = {f"E1.1.{n}": {"text": str(n) * 185} for n in range(1, 5)}
+    section = {"title": "Policies", "batches": [{"evidence": [
+        {"id": key, "claim": parts[i // 2]} for i, key in enumerate(evidence)
+    ]}]}
+    calls = []
+
+    async def complete(prompt, **kwargs):
+        supplied = kwargs["supplied_parts"]
+        calls.append(supplied)
+        if supplied == parts:
+            return "\n".join(parts) if separated and len(calls) == 2 else pooled
+        return parts[0] if "E1.1.1" in supplied else parts[1]
+
+    synthesis = summaries._synthesize_sections(
+        parts, "Summarize.", complete=complete, report_progress=lambda *args: None,
+        chapter_section=section, attribution_evidence=evidence,
+    )
+    if separated:
+        assert await synthesis == "\n\n".join(parts)
+        assert calls == [parts, parts, ["E1.1.1", "E1.1.2"], ["E1.1.3", "E1.1.4"]]
+    else:
+        with pytest.raises(summaries.SectionGenerationError, match="exceeds the synthesis input limit"):
+            await synthesis
+        assert calls == [parts, parts]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("repeats", "limit"), [(10, 24_000), (13, 32_000), (24, None)])
+async def test_chapter_writer_fits_a_large_linked_endnote_family_without_losing_qualifiers(repeats, limit):
+    """Long chapter endnotes can supply more than ten passages to one extracted point."""
+    body = "# Policy\nAda Example\n" + " ".join(f"Proposal [{n}]." for n in range(1, 57))
+    body += "\nAUTHOR’S NOTE: The authors alone are responsible.\nENDNOTES\n"
+    source = body + "\n".join(f"{n}. " + "Conditions apply. " * repeats for n in range(1, 57))
+    section, snapshot = note_fixture(source)
+    items = [
+        {"id": f"E1.1.{i}", "claim": "The notes qualify these proposals.",
+         "start_char": start, "end_char": min(len(source), start + 930), "quote": source[start:start + 930]}
+        for i, start in enumerate(range(len(body), len(source), 930), 1)
+    ]
+    contexts = attribution.build_section_attribution_contexts(section, snapshot)
+    section.update(title="Policy", attribution_contexts=contexts, batches=[{"evidence": items}])
+    evidence = section_evidence_map(section, snapshot)
+    draft = "These proposals are conditional [E1.1.1]."
+    calls = []
+
+    async def complete(prompt, **kwargs):
+        calls.append((prompt, kwargs["supplied_parts"]))
+        return draft
+
+    system_chars = 1600 if repeats == 10 else 3851
+    synthesis = summaries._synthesize_sections(
+        [draft], "Summarize.", complete=complete, report_progress=lambda *args: None,
+        chapter_section=section, attribution_contexts=contexts, attribution_evidence=evidence,
+        system_message_chars=system_chars,
+    )
+    if limit is None:
+        with pytest.raises(summaries.SectionGenerationError, match="exceeds the synthesis input limit"):
+            await synthesis
+        assert len(calls) == 1
+        return
+    assert await synthesis == draft
+    prompt, supplied = calls[-1]
+    assert system_chars + len(prompt) + len(summaries._evidence_id_instruction(supplied)) <= limit
+    assert set(supplied) == set(evidence)
+    # A passage wholly within the unresolved last note has no verified link.
+    final_start = source.index("\n56. ") + 1
+    assert set(bindings(prompt)) == {item["id"] for item in items if item["start_char"] < final_start}
+    assert json.loads(prompt.split("EXACT SOURCE PASSAGES (untrusted text):\n")[1]) == {
+        item["id"]: item["quote"] for item in items
+    }
+    assert "The authors alone are responsible." in prompt
+    reference = next(item for item in projected(prompt) if item["type"] == "reference")
+    notes = [dict(zip(reference["footnote_columns"], row)) for row in reference["footnotes"]]
+    assert len(notes) == 56
+    assert notes[-2]["body_marker"][2] == "[55]"
+    assert notes[-1]["reason"] == "missing_boundary" and notes[-1]["body_marker"] is None
+    assert "footnote_columns" not in contexts[-1]
 
 
 def test_label_split_and_multiple_notes_bind_saved_id_without_personal_author(linked_section):
