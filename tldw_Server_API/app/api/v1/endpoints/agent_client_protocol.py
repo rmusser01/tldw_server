@@ -70,7 +70,10 @@ from tldw_Server_API.app.api.v1.schemas.agent_client_protocol import (
     ACPTaskStatusResponse,
     ACPTokenUsage,
 )
-from tldw_Server_API.app.core.Agent_Client_Protocol.agent_registry import classify_agent_entrypoint
+from tldw_Server_API.app.core.Agent_Client_Protocol.agent_registry import (
+    AgentRegistryEntry,
+    classify_agent_entrypoint,
+)
 from tldw_Server_API.app.core.Agent_Client_Protocol.consumers.checkpoint_consumer import CheckpointConsumer
 from tldw_Server_API.app.core.Agent_Client_Protocol.consumers.sse_consumer import SSEConsumer
 from tldw_Server_API.app.core.Agent_Client_Protocol.event_bus import (
@@ -684,7 +687,26 @@ def _acp_mcp_server_names(mcp_servers: Any, *, limit: int = 20) -> list[str]:
     return names
 
 
-def _build_acp_workspace_context(rec: Any) -> dict[str, Any] | None:
+def _session_registry_index() -> dict[str, AgentRegistryEntry]:
+    """Use the first matching registry entry for each type, without probing commands."""
+    try:
+        from tldw_Server_API.app.core.Agent_Client_Protocol.agent_registry import get_agent_registry
+
+        entries, _ = get_agent_registry().listing_snapshot()
+    except _ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:
+        logger.warning("Unable to load ACP session registry context: {}", _bounded_acp_context_error(exc))
+        return {}
+    by_type: dict[str, AgentRegistryEntry] = {}
+    for entry in entries:
+        by_type.setdefault(entry.type, entry)
+    return by_type
+
+
+def _build_acp_workspace_context(
+    rec: Any,
+    *,
+    entries_by_type: dict[str, AgentRegistryEntry] | None = None,
+) -> dict[str, Any] | None:
     """Build a bounded workspace/runtime context envelope for an ACP session."""
     mcp_servers = getattr(rec, "mcp_servers", None)
     mcp_server_count = len(mcp_servers) if isinstance(mcp_servers, list) else 0
@@ -731,9 +753,13 @@ def _build_acp_workspace_context(rec: Any) -> dict[str, Any] | None:
     }
 
     try:
-        from tldw_Server_API.app.core.Agent_Client_Protocol.agent_registry import get_agent_registry
+        agent_type = str(getattr(rec, "agent_type", "") or "")
+        if entries_by_type is None:
+            from tldw_Server_API.app.core.Agent_Client_Protocol.agent_registry import get_agent_registry
 
-        entry = get_agent_registry().get_entry(str(getattr(rec, "agent_type", "") or ""))
+            entry = get_agent_registry().get_entry(agent_type)
+        else:
+            entry = entries_by_type.get(agent_type)
         if entry is not None:
             context.update(
                 {
@@ -2615,19 +2641,15 @@ def _get_registry_agents() -> tuple[list[ACPAgentInfo], str] | None:
     """Try to get agents from YAML registry. Returns None if registry is unavailable."""
     try:
         from tldw_Server_API.app.core.Agent_Client_Protocol.agent_registry import get_agent_registry
-        registry = get_agent_registry()
-        available = registry.get_available_agents()
+
+        available, default = get_agent_registry().available_snapshot()
         if not available:
             return None
         agents: list[ACPAgentInfo] = []
-        for item in available:
+        for item, classification in available:
             compatibility = _build_agent_compatibility_status(item)
-            reg_entry = registry.get_entry(str(item["type"]))
-            entrypoint = (
-                _entrypoint_status_from_entry(reg_entry)
-                if reg_entry is not None
-                else _entrypoint_status_from_dict(item)
-            )
+            entrypoint = classification.as_dict()
+            entrypoint["docs_url"] = _normalize_docs_url(entrypoint.get("docs_url"))
             agents.append(
                 ACPAgentInfo(
                     type=str(item["type"]),
@@ -2642,7 +2664,7 @@ def _get_registry_agents() -> tuple[list[ACPAgentInfo], str] | None:
                     entrypoint=entrypoint,
                 )
             )
-        return agents, registry.default_type
+        return agents, default
     except _ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS:
         return None
 
@@ -3801,6 +3823,7 @@ async def acp_list_sessions(
         limit=limit,
         offset=offset,
     )
+    entries_by_type = _session_registry_index() if records else {}
     sessions = []
     for rec in records:
         runtime_available, has_websocket = await _session_runtime_presence(session_id=rec.session_id, user_id=int(user.id))
@@ -3808,7 +3831,7 @@ async def acp_list_sessions(
             has_websocket=has_websocket,
         )
         info["runtime_available"] = runtime_available
-        info["workspace_context"] = _build_acp_workspace_context(rec)
+        info["workspace_context"] = _build_acp_workspace_context(rec, entries_by_type=entries_by_type)
         sessions.append(ACPSessionInfo(**info))
     return ACPSessionListResponse(
         sessions=sessions,
