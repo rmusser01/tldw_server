@@ -34,8 +34,8 @@ async def test_create_or_reuse_branch_session_rejects_revoked_at_only_shared_act
     async def existing_session(**_kwargs: Any) -> dict[str, Any]:
         return {"id": "pss_existing"}
 
-    monkeypatch.setattr(repo, "get_shared_actor", revoked_actor)
-    monkeypatch.setattr(repo, "find_active_session", existing_session)
+    monkeypatch.setattr(type(repo), "get_shared_actor", staticmethod(revoked_actor))
+    monkeypatch.setattr(type(repo), "find_active_session", staticmethod(existing_session))
 
     with pytest.raises(RuntimeError, match="revoked shared actor"):
         await service.create_or_reuse_branch_session(
