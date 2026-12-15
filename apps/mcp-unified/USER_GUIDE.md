@@ -669,6 +669,9 @@ curl -sS -X POST "$MCP_UNIFIED_GATEWAY_URL/profiles/<profile-id>/tool-preview" \
 Security notes:
 
 - These calls require the gateway admin policy-explain permission remotely.
+- The two HTTP routes share a process-local limit of 120 requests per
+  admin identity and client address in a rolling 60-second window. HTTP 429
+  responses do not extend that window.
 - Calls are audited when audit storage is configured.
 - Responses redact or sanitize sensitive subjects and do not echo raw arguments.
 - Prefer `--args-json-file` or `--args-stdin` over inline `--args-json` for
