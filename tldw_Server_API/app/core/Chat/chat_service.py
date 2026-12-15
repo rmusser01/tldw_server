@@ -4031,6 +4031,7 @@ async def execute_streaming_call(
     forward_usage_chunk: bool = False,
     on_usage_claimed: Callable[[], None] | None = None,
     estimated_request_tokens: int | None = None,
+    visual_turn: _streaming_pipeline.VisualTurn | None = None,
 ) -> StreamingResponse:
     """Execute a streaming LLM call with queue, failover, moderation, and persistence.
 

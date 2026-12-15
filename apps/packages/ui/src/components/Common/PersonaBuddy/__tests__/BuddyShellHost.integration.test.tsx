@@ -7,8 +7,14 @@ import {
   DEFAULT_PERSONA_BUDDY_SHELL_POSITIONS,
   usePersonaBuddyShellStore
 } from "@/store/persona-buddy-shell"
+import { getPersonaVisualPack, listPersonaVisualPacks } from "@/services/persona-visuals"
+import type { PersonaVisualPack } from "@/types/persona-visuals"
+import { beginCharacterVisualTurn, retireCharacterVisualTurn, shareableCharacterStates } from "@/services/character-visual-state"
+import { useStoreMessageOption } from "@/store/option"
+import { useBuddyManagementStore } from "@/store/buddy-management"
 import { usePersonaVisualRuntimeStore } from "@/store/persona-visual-runtime"
-import { asPersonaVisualCustomStateId } from "@/types/persona-visuals"
+import type { PersonaBuddyRenderContext } from "@/types/persona-buddy"
+import { asPersonaVisualCustomStateId, PERSONA_VISUAL_PACK_ACTIVATED_EVENT } from "@/types/persona-visuals"
 import {
   BuddyShellRenderContextProvider,
   useSetBuddyShellRenderContext
@@ -17,6 +23,8 @@ import { BuddyShellHost } from "../BuddyShellHost"
 import { useGuideSlot } from "../guide-slot"
 
 const mocks = vi.hoisted(() => ({
+  binding: vi.fn(),
+  alpha: vi.fn(),
   reducedMotion: false,
   visualPack: null as Record<string, unknown> | null,
   acquireAsset: vi.fn(),
@@ -28,6 +36,8 @@ const mocks = vi.hoisted(() => ({
     generation: number
   }>
 }))
+
+vi.mock("../shellCharacterBinding", () => ({ useShellCharacterBinding: mocks.binding }))
 
 vi.mock("../personaCompanionEngine", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../personaCompanionEngine")>()
@@ -88,17 +98,19 @@ vi.mock("@/services/persona-buddy", () => ({
   updatePersonaBuddyPreferences: vi.fn()
 }))
 
-vi.mock("@/services/persona-visual-assets", () => ({
+vi.mock("@/services/persona-visual-assets", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/services/persona-visual-assets")>()),
   acquirePersonaVisualAsset: mocks.acquireAsset,
   PERSONA_VIDEO_MAX_BYTES: 64 * 1024 * 1024
 }))
 
 vi.mock("../personaVideoPlayback", () => ({
-  probePersonaVideoAlpha: async () => true,
+  probePersonaVideoAlpha: mocks.alpha,
   waitForPersonaVideoFrame: mocks.waitForVideoFrame
 }))
 
-vi.mock("@/services/persona-visuals", () => ({
+vi.mock("@/services/persona-visuals", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/services/persona-visuals")>()),
   listPersonaVisualPacks: vi.fn(async () => ({
     packs: mocks.visualPack ? [mocks.visualPack] : [],
     active_pack: mocks.visualPack
@@ -257,7 +269,7 @@ const renderControllableRealHost = () => {
       </BuddyShellRenderContextProvider>
     </MemoryRouter>
   )
-  return { ...view, setContext: (next: typeof context) => setContext(next) }
+  return { ...view, setContext: (next: PersonaBuddyRenderContext) => setContext(next) }
 }
 
 describe("BuddyShellHost real companion integration", () => {
@@ -266,6 +278,8 @@ describe("BuddyShellHost real companion integration", () => {
   beforeEach(() => {
     originalWidth = window.innerWidth
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 300 })
+    mocks.binding.mockReset().mockReturnValue(null)
+    mocks.alpha.mockReset().mockResolvedValue(true)
     mocks.reducedMotion = false
     mocks.visualPack = buildPack()
     mocks.engineReactions = []
@@ -307,6 +321,9 @@ describe("BuddyShellHost real companion integration", () => {
 
   afterEach(() => {
     cleanup()
+    retireCharacterVisualTurn()
+    useStoreMessageOption.setState({ streaming: false, isProcessing: false })
+    useBuddyManagementStore.getState().setAttached(false)
     vi.useRealTimers()
     vi.restoreAllMocks()
     Object.defineProperty(window, "innerWidth", {
@@ -600,5 +617,316 @@ describe("BuddyShellHost real companion integration", () => {
       y: 100
     })
     expect(screen.getByTestId("persona-buddy-dock")).toHaveStyle({ left: "88px" })
+  })
+
+  describe("linked character expressions", () => {
+    const decode = vi.fn()
+    const originalDecode = HTMLImageElement.prototype.decode
+    const target = { ownerKey: "owner", conversationId: "conversation", characterId: "character" }
+    const link = {
+      ...target,
+      personaId: "persona-1",
+      requestScope: { userId: "owner", config: { serverUrl: "https://owner.test", authMode: "multi-user" } },
+      revision: "link-1",
+      buddySummary: context.buddy_summary,
+      isCurrent: () => true
+    }
+    const cue = () => screen.queryByTestId("persona-shell-character-cue")
+    const begin = (controller = new AbortController()) => {
+      const turn = beginCharacterVisualTurn({ ...target, attemptId: "attempt", signal: controller.signal })
+      turn.event({ state: "joy", at_char: 0 }, 0)
+      return turn
+    }
+    const settle = async (turn = begin()) => {
+      await act(async () => { turn.settle(() => true) })
+    }
+    const mount = async () => {
+      const view = renderControllableRealHost()
+      await screen.findByTestId("persona-visual-frame")
+      vi.useFakeTimers()
+      return view
+    }
+    beforeEach(() => {
+      HTMLImageElement.prototype.decode = decode.mockReset().mockResolvedValue(undefined)
+      mocks.binding.mockReturnValue(link)
+      const pack = buildPack()
+      mocks.visualPack = {
+        ...pack,
+        user_id: "owner",
+        manifest_version: 1,
+        revision_number: 2,
+        review: { pack_id: pack.id, user_id: "owner", fingerprint: "f".repeat(64) },
+        manifest: {
+          ...pack.manifest,
+          states: {
+            ...pack.manifest.states,
+            joy: { animation_id: "click" },
+            "sad-smile": { animation_id: "drag" }
+          },
+          fallbacks: { absent: ["joy"] }
+        },
+        assets_by_id: Object.fromEntries(Object.entries(pack.assets_by_id).map(([id, asset]) => [
+          id, {
+            ...asset,
+            persona_id: pack.persona_id,
+            pack_id: pack.id,
+            byte_size: 84,
+            checksum_sha256: "f".repeat(64),
+            url: `/api/v1/persona/profiles/persona-1/visual-packs/${pack.id}/assets/${id}/content`
+          }
+        ]))
+      }
+    })
+
+    afterEach(() => {
+      HTMLImageElement.prototype.decode = originalDecode
+    })
+
+    it.each(["owner", "id", "revision", "version"])("rejects a linked pack with the wrong %s", async (field) => {
+      const pack = mocks.visualPack as unknown as PersonaVisualPack
+      if (field === "owner") {
+        mocks.binding.mockReturnValue({ ...link, requestScope: { ...link.requestScope, userId: 42 } })
+      } else {
+        const listed = {
+          ...pack,
+          assets_by_id: undefined,
+          ...(field === "id" ? { id: "other" } : {}),
+          ...(field === "revision" ? { revision_number: 7 } : {}),
+          ...(field === "version" ? { version: 9 } : {})
+        }
+        vi.mocked(listPersonaVisualPacks).mockResolvedValueOnce({ packs: [listed], active_pack: listed })
+      }
+      renderRealHost()
+      await act(async () => {})
+      expect(shareableCharacterStates(target.ownerKey, target.conversationId, target.characterId)).toEqual([])
+      expect(mocks.acquireAsset).not.toHaveBeenCalled()
+    })
+
+    it("pins list, detail, and raster reads even when a single-user key has no account id", async () => {
+      const requestScope = { userId: null, config: {
+        serverUrl: "https://one.test", authMode: "single-user", expectedSingleUserApiKeyScope: "scope"
+      } }
+      mocks.binding.mockReturnValue({ ...link, requestScope })
+      const listed = { ...mocks.visualPack, assets_by_id: undefined } as unknown as PersonaVisualPack
+      vi.mocked(listPersonaVisualPacks).mockResolvedValueOnce({ packs: [listed], active_pack: listed })
+      await mount()
+      await settle()
+      expect(cue()).toBeVisible()
+      expect(listPersonaVisualPacks).toHaveBeenCalledWith(link.personaId, requestScope)
+      expect(getPersonaVisualPack).toHaveBeenCalledWith(link.personaId, listed.id, undefined, requestScope)
+      expect(mocks.acquireAsset.mock.calls.map(([asset]) => asset.id)).toEqual(
+        expect.arrayContaining(["idle-asset", "click-asset"])
+      )
+      for (const [, options] of mocks.acquireAsset.mock.calls) expect(options.requestScope).toBe(requestScope)
+    })
+
+    it.each(["failed", "stalled"])("does not cover the base with a %s image decode", async (kind) => {
+      await mount()
+      const base = screen.getByTestId("persona-visual-frame")
+      let finish!: () => void
+      if (kind === "failed") decode.mockRejectedValueOnce(new Error("decode failed"))
+      else decode.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve }))
+      await settle()
+      expect(base).toBeVisible()
+      if (kind === "stalled") {
+        expect(cue()).not.toBeVisible()
+        act(() => vi.advanceTimersByTime(2000))
+        await act(async () => finish())
+      }
+      expect(cue()).toBeNull()
+    })
+
+    it("renders one exact cue on a character route while keeping focus, base frame, position and engine state", async () => {
+      render(<MemoryRouter><BuddyShellHost root="web" /></MemoryRouter>)
+      const base = await screen.findByTestId("persona-visual-frame")
+      const input = document.body.appendChild(document.createElement("input"))
+      input.focus()
+      const turn = begin()
+      turn.event({ state: "sad-smile", at_char: 1 }, 1)
+      turn.event({ state: "absent", at_char: 2 }, 2)
+      turn.event({ state: "unknown", at_char: 3 }, 3)
+      expect(cue()).toBeNull()
+      await settle(turn)
+      await settle(turn)
+      expect(cue()).toHaveAttribute("data-visual-state", "sad-smile")
+      expect(cue()?.querySelector("img")).toHaveAttribute("src", "blob:drag-asset")
+      expect(base).toBeInTheDocument()
+      expect(base).toHaveAttribute("src", "blob:idle-asset")
+      expect(input).toHaveFocus()
+      expect(screen.getByTestId("persona-buddy-dock")).toHaveStyle({ left: "20px", top: "100px" })
+      expect(screen.getByTestId("persona-buddy-dock")).toHaveAttribute("data-companion-requested-state", "idle")
+    })
+
+    it("offers exact custom state names and honors only the negotiated cue", async () => {
+      await mount()
+      const attemptId = crypto.randomUUID()
+      const turn = beginCharacterVisualTurn({
+        ...target,
+        attemptId,
+        signal: new AbortController().signal,
+        allowSharing: () => true
+      })
+      expect(JSON.parse(turn.offer ?? "{}").states).toEqual(["joy", "reaction.click", "reaction.drag", "sad-smile"])
+      turn.frame({ tldw_visual_mode_v1: { attempt_id: attemptId, mode: "tool" } }, true)
+      turn.frame({ tldw_visual_state_v1: { attempt_id: attemptId, call_id: "call1", state: "reaction.drag" } }, true)
+      turn.event({ state: "joy", at_char: 2 }, 0)
+      await settle(turn)
+      expect(cue()).toHaveAttribute("data-visual-state", "reaction.drag")
+    })
+
+    it.each([999, 1000])("waits strictly under a second for main chat idle (%i ms)", async (delay) => {
+      await mount()
+      act(() => useStoreMessageOption.setState({ streaming: true }))
+      await settle()
+      expect(cue()).toBeNull()
+      act(() => vi.advanceTimersByTime(delay))
+      await act(async () => useStoreMessageOption.setState({ streaming: false }))
+      if (delay === 999) {
+        expect(cue()).toBeVisible()
+        act(() => vi.advanceTimersByTime(1999))
+        expect(cue()).toBeVisible()
+        act(() => vi.advanceTimersByTime(1))
+      }
+      expect(cue()).toBeNull()
+    })
+
+    it.each(["late mount", "stop", "superseded", "pack", "hidden", "relink", "unmount", "attached", "lease"])(
+      "discards the captured turn after %s",
+      async (reason) => {
+        const controller = new AbortController()
+        const early = reason === "late mount" ? begin(controller) : null
+        let current = true
+        mocks.binding.mockReturnValue({ ...link, isCurrent: () => current })
+        const view = await mount()
+        const turn = early ?? begin(controller)
+        await act(async () => {
+          if (reason === "stop") controller.abort()
+          if (reason === "superseded") begin()
+          if (reason === "unmount") view.unmount()
+          if (reason === "lease") current = false
+          if (reason === "attached") useBuddyManagementStore.getState().setAttached(true)
+          if (reason === "pack") {
+            mocks.visualPack = { ...mocks.visualPack, revision_number: 3 }
+            window.dispatchEvent(new CustomEvent(PERSONA_VISUAL_PACK_ACTIVATED_EVENT, {
+              detail: { personaId: link.personaId }
+            }))
+          }
+          if (reason === "hidden") {
+            const visibility = vi.spyOn(document, "visibilityState", "get")
+            visibility.mockReturnValue("hidden")
+            document.dispatchEvent(new Event("visibilitychange"))
+            visibility.mockReturnValue("visible")
+            document.dispatchEvent(new Event("visibilitychange"))
+          }
+          if (reason === "relink") {
+            mocks.binding.mockReturnValue({ ...link, revision: "link-2" })
+            view.setContext({ ...context, surface_id: "relinked" })
+          }
+        })
+        await settle(turn)
+        expect(cue()).toBeNull()
+        expect(mocks.acquireAsset.mock.calls.map(([asset]) => asset.id)).not.toContain("click-asset")
+      }
+    )
+
+    it.each(["voice", "tool", "recovery", "manual", "drag", "action", "controls", "turn", "lease"])(
+      "retires a visible expression on %s",
+      async (reason) => {
+        let current = true
+        mocks.binding.mockReturnValue({ ...link, isCurrent: () => current })
+        const view = await mount()
+        await settle()
+        expect(cue()).toBeVisible()
+        const avatar = screen.getByRole("button", { name: "Avatar for Persona One" })
+        await act(async () => {
+          if (reason === "voice") view.setContext({ ...context, live_voice_is_listening: true })
+          if (reason === "tool") view.setContext({ ...context, active_tool_name: "search" })
+          if (reason === "recovery") view.setContext({ ...context, recovery_mode: "retry" })
+          if (reason === "manual") usePersonaVisualRuntimeStore.getState().setOverride({
+            personaId: link.personaId, state: "idle", sessionId: null, reason: null, expiresAt: Date.now() + 5000
+          })
+          if (reason === "action") fireEvent.keyDown(avatar, { key: " " })
+          if (reason === "controls") usePersonaBuddyShellStore.getState().setOpen(true)
+          if (reason === "turn") begin()
+          if (reason === "lease") {
+            current = false
+            vi.advanceTimersByTime(20)
+          }
+          if (reason === "drag") {
+            fireEvent.pointerDown(avatar, { button: 0, pointerId: 31, clientX: 20, clientY: 100 })
+            fireEvent.pointerMove(window, { pointerId: 31, clientX: 40, clientY: 100 })
+          }
+        })
+        expect(cue()).toBeNull()
+        if (reason === "action") expect(screen.getByTestId("persona-buddy-dock"))
+          .toHaveAttribute("data-companion-requested-state", clickState)
+      }
+    )
+
+    it("retains the base on failure or stalled media and releases a late asset", async () => {
+      await mount()
+      const base = screen.getByTestId("persona-visual-frame")
+      mocks.acquireAsset.mockRejectedValueOnce(new Error("failed"))
+      await settle()
+      expect(cue()).toBeNull()
+      const release = vi.fn()
+      let finish!: () => void
+      mocks.acquireAsset.mockImplementationOnce(() => new Promise((resolve) => {
+        finish = () => resolve({ url: "blob:late", release })
+      }))
+      await settle()
+      expect(base).toBeVisible()
+      act(() => vi.advanceTimersByTime(2000))
+      await act(async () => finish())
+      expect(release).toHaveBeenCalledOnce()
+      expect(cue()).toBeNull()
+      expect(base).toBeVisible()
+    })
+
+    it.each(["video", "codec unavailable", "reduced motion"])("uses exact reviewed raster and video (%s)", async (mode) => {
+      const raster = mocks.visualPack as ReturnType<typeof buildPack>
+      mocks.visualPack = {
+        ...raster,
+        renderer_type: "video_clips",
+        manifest: {
+          manifest_version: 1,
+          renderer_type: "video_clips",
+          fallback_manifest: raster.manifest,
+          states: { joy: { animation_id: "smile" } },
+          animations: { smile: { asset_id: "clip", loop: false, alignment: { baseline: 1 } } }
+        },
+        assets_by_id: {
+          ...raster.assets_by_id,
+          clip: {
+            id: "clip", pack_id: raster.id, persona_id: raster.persona_id, mime_type: "video/webm",
+            byte_size: 150, checksum_sha256: "a".repeat(64),
+            url: `/api/v1/persona/profiles/persona-1/visual-packs/${raster.id}/assets/clip/content`
+          }
+        }
+      }
+      mocks.reducedMotion = mode === "reduced motion"
+      mocks.alpha.mockResolvedValue(mode !== "codec unavailable")
+      mocks.waitForVideoFrame.mockResolvedValue(undefined)
+      vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined)
+      vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => undefined)
+      vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => undefined)
+      await mount()
+      await settle()
+      expect(cue()?.querySelector("img")).toHaveAttribute("src", "blob:click-asset")
+      if (mode === "video") {
+        expect(cue()?.querySelector("video")).toBeVisible()
+        expect(mocks.acquireAsset).toHaveBeenCalledWith(
+          expect.objectContaining({ id: "clip" }), expect.objectContaining({ requestScope: link.requestScope })
+        )
+      }
+      else expect(cue()?.querySelector("img")).toBeVisible()
+      if (mocks.reducedMotion) {
+        expect(mocks.alpha).not.toHaveBeenCalled()
+        expect(mocks.acquireAsset).toHaveBeenCalledWith(
+          expect.objectContaining({ id: "click-asset" }),
+          expect.objectContaining({ stillPngOnly: true })
+        )
+      }
+    })
   })
 })

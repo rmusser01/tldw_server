@@ -46,6 +46,7 @@ import tldw_Server_API.app.core.testing as _testing
 import tldw_Server_API.app.core.Usage.llm_accounting as _llm_accounting
 import tldw_Server_API.app.core.Usage.llm_call_context as _llm_call_context
 from tldw_Server_API.app.core.Chat.streaming_utils import StopStreamWithError
+from tldw_Server_API.app.core.Chat.visual_state_tool import VisualCalls, VisualTurn, has_visible_answer
 from tldw_Server_API.app.core.exception_types import ModerationExecutionError
 
 if TYPE_CHECKING:
@@ -76,6 +77,7 @@ class StreamingPipelineRequest:
     retain_reasoning: bool | None = None
     selected_text_event_is_supported: Callable[[Any], bool] | None = None
     defer_provider_finish: bool | None = None
+    visual_calls: VisualCalls | None = None
 
 
 def create_chat_streaming_response(
@@ -107,6 +109,7 @@ def create_chat_streaming_response(
         "retain_reasoning": request.retain_reasoning,
         "selected_text_event_is_supported": request.selected_text_event_is_supported,
         "defer_provider_finish": request.defer_provider_finish,
+        "visual_calls": request.visual_calls,
     }
     factory_kwargs.update(
         {
@@ -318,6 +321,7 @@ async def save_callback(
     generation: dict[str, Any] | None = None,
     stream_usage: _usage_accounting._StreamUsage | None = None,
     provider_reasoning: str | None = None,
+    visual_calls: VisualCalls | None = None,
 ):
     # The usage row and the token commit, once per stream, detached: a client drop or a failure during the
     # save below must not lose it (an early end records in _finalize_stream)
@@ -360,6 +364,13 @@ async def save_callback(
             provider_reasoning=provider_reasoning
             if provider_reasoning and _gateway.official_moonshot_chat_base_url(cst.selected_provider, cst.cleaned_args) else None,
         )
+
+    scope = visual_calls.turn.scope if visual_calls and visual_calls.turn else None
+    visible = False
+    if scope and visual_calls and visual_calls.calls and not post_stream_blocked:
+        visible = has_visible_answer(full_reply_to_save)
+        if not visible and not tool_calls and not function_call:
+            raise StopStreamWithError(message="Incomplete assistant response", error_type="incomplete_response")
 
     if cst.structured_request_context is not None:
         try:
@@ -569,6 +580,20 @@ async def save_callback(
             ]
         )
 
+    if saved_message_id and visible and scope and visual_calls:
+        # The native writer already checked the admitted input revision. Re-read the actor before release.
+        from tldw_Server_API.app.core.Chat.completion_errors import _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS
+
+        try:
+            current = await asyncio.to_thread(cst.chat_db.get_conversation_by_id, cst.final_conversation_id)
+            visual_calls.settled = (
+                scope.owner_id == cst.client_id and scope.input_id == cst.assistant_parent_message_id
+                and scope.owner_key == _persistence_service.native_history_owner_key(cst.request, cst.client_id)
+                and scope.matches(current)
+            )
+        except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
+            _loguru.logger.debug("No verified visual binding at chat settlement")
+
     if events:
         return {
             "saved_message_id": saved_message_id,
@@ -600,6 +625,13 @@ async def tracked_streaming_generator(cst: "StreamCall"):
         cst.chunk_seq = 0
 
         cst.stream_holdback = ""
+        visual_calls = None
+        if cst.visual_turn:
+            turn = cst.visual_turn
+            if cst.selected_provider != cst.provider:
+                turn = VisualTurn(turn.offer, None)
+            yield _sse.sse_data(turn.mode_frame())
+            visual_calls = VisualCalls(turn)
         if _streaming_utils.CHAT_STREAM_INCLUDE_METADATA and cst.final_conversation_id:
             metadata_payload = {
                 "event": "tldw_metadata",
@@ -663,7 +695,8 @@ async def tracked_streaming_generator(cst: "StreamCall"):
                 stream=cst.raw_stream_iter,  # type: ignore[arg-type]
                 conversation_id=cst.final_conversation_id,
                 model_name=cst.model,
-                save_callback=functools.partial(save_callback, cst),
+                visual_calls=visual_calls,
+                save_callback=functools.partial(save_callback, cst, visual_calls=visual_calls),
                 partial_save_callback=functools.partial(partial_save_callback, cst) if cst.keep_partial_replies else None,
                 finalize_callback=_finalize_stream,
                 on_first_output=functools.partial(_record_provider_output_once, cst),

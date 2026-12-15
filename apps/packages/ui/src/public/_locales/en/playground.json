@@ -1,4 +1,40 @@
 {
+  "buddyReactions_title": {
+    "message": "Buddy reactions"
+  },
+  "buddyReactions_lifetime": {
+    "message": "Only for this chat until you leave or reload."
+  },
+  "buddyReactions_attached": {
+    "message": "Your attached Buddy takes priority over a Persona link."
+  },
+  "buddyReactions_unlink": {
+    "message": "Unlink Persona"
+  },
+  "buddyReactions_artwork": {
+    "message": "Persona artwork"
+  },
+  "buddyReactions_empty": {
+    "message": "No Persona with Buddy artwork"
+  },
+  "buddyReactions_choose": {
+    "message": "Choose a Persona"
+  },
+  "buddyReactions_link": {
+    "message": "Link Persona"
+  },
+  "buddyReactions_notice": {
+    "message": "Native Chat uses its own prompt and your selected model. The provider and cost may differ from saved Roleplay. Your server receives these names with each eligible message and may share them with its configured OpenAI provider."
+  },
+  "buddyReactions_active": {
+    "message": "Native streaming active. Stop sharing to return to saved Roleplay."
+  },
+  "buddyReactions_share": {
+    "message": "Use native streaming and share expressions"
+  },
+  "buddyReactions_error": {
+    "message": "Could not verify this chat or artwork. Reopen Buddy reactions to try again."
+  },
   "requestedWorkspace_localWork": {
     "message": "Your local draft or saved Chat has been kept. Return to the account where it was created to save or export it, then retry."
   },
