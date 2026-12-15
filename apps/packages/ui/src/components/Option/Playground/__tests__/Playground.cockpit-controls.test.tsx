@@ -386,7 +386,8 @@ vi.mock("@/services/chat-settings", async importOriginal => ({
     chatSettingsState.syncChatSettingsForServerChat(params),
 }));
 
-vi.mock("@/services/tldw-server", () => ({
+vi.mock("@/services/tldw-server", async (original) => ({
+  ...await original<typeof import("@/services/tldw-server")>(),
   fetchChatModels: tldwServerState.fetchChatModels,
 }));
 

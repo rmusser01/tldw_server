@@ -1549,7 +1549,7 @@ async def main() -> None:
 
     # Every embeddings call refuses until the override store is loaded (ADR-086); a store that cannot be read
     # stops the worker before it takes a job.
-    register_moderation_gateway_hooks()
+    await asyncio.to_thread(register_moderation_gateway_hooks, worker=True)
     async with contextlib.AsyncExitStack() as stack:
         await _enter_override_store(stack, standalone_llm_provider_overrides())
         sdk = WorkerSDK(_jobs_manager(), cfg)

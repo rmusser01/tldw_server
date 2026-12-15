@@ -989,7 +989,7 @@ async def main(heavy: bool = False) -> None:
     from tldw_Server_API.app.core.Moderation.gateway_hooks import register_moderation_gateway_hooks
     from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import standalone_llm_provider_overrides
 
-    register_moderation_gateway_hooks()
+    await asyncio.to_thread(register_moderation_gateway_hooks, worker=True)
     async with standalone_llm_provider_overrides():
         await (run_media_ingest_heavy_jobs_worker() if heavy else run_media_ingest_jobs_worker())
 
