@@ -75,10 +75,6 @@ const capabilityProbe = vi.hoisted(() => ({
     onSwitchModel?: () => void;
     additionalCommands?: unknown[];
   } | null,
-  promptCommands: [{ id: 'prompt-probe', label: 'Prompt probe' }] as Array<{
-    id: string;
-    label: string;
-  }>,
 }));
 
 const connectionState = vi.hoisted(() => ({
@@ -454,10 +450,6 @@ vi.mock('@/components/Common/CommandPaletteHost', () => ({
   },
 }));
 
-vi.mock('@/components/Option/Prompt/usePromptPaletteCommands', () => ({
-  usePromptPaletteCommands: () => capabilityProbe.promptCommands,
-}));
-
 vi.mock('@/components/Common/TutorialRunner', () => ({
   TutorialRunner: () => <div data-testid="tutorial-runner" />,
 }));
@@ -647,6 +639,25 @@ describe('WebLayout /chat scroll contract', () => {
     act(() => window.dispatchEvent(new CustomEvent('tldw:open-chat-sidebar')));
     expect(await screen.findByRole('dialog', { name: 'Menu' })).toBeInTheDocument();
     expect(screen.queryByRole('dialog', { name: 'Chats' })).toBeNull();
+  });
+
+  it.each([false, true])('uses the Notes menu with the persistent sidebar off at mobile=%s', async (mobile) => {
+    capabilityProbe.actualDrawer = true;
+    featureFlagState.showChatSidebar = false;
+    mediaQueryState.isMobile = mobile;
+    routerState.location.pathname = '/notes';
+    const content = () => <OptionLayout><div>Workspace content</div></OptionLayout>;
+    const { rerender } = render(content());
+    act(() => window.dispatchEvent(new CustomEvent('tldw:open-chat-sidebar')));
+    const dialog = await screen.findByRole('dialog', { name: 'Menu' });
+    expect(within(dialog).getByTestId('chat-sidebar')).toBeInTheDocument();
+
+    routerState.location.pathname = '/chat';
+    rerender(content());
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    act(() => window.dispatchEvent(new CustomEvent('tldw:open-chat-sidebar')));
+    const legacyHistory = await screen.findByRole('dialog');
+    expect(within(legacyHistory).queryByTestId('chat-sidebar')).not.toBeInTheDocument();
   });
 
   it('demand-mounts the helper in a cold real mobile Drawer without opening the sidebar', async () => {
@@ -1383,7 +1394,7 @@ describe('WebLayout /chat scroll contract', () => {
     expect(layoutUiState.value.setChatSidebarCollapsed).not.toHaveBeenCalledWith(true);
   });
 
-  it('uses h-dvh on viewport-constrained /chat, wires prompt palette commands, and dispatches model settings on /chat', () => {
+  it('uses h-dvh on viewport-constrained /chat, leaves prompt commands to the palette host, and dispatches model settings on /chat', () => {
     const onOpenModelSettings = vi.fn();
     window.addEventListener('tldw:open-model-settings', onOpenModelSettings);
     try {
@@ -1399,9 +1410,7 @@ describe('WebLayout /chat scroll contract', () => {
           <div>Chat route</div>
         </OptionLayout>
       );
-      expect(capabilityProbe.paletteProps?.additionalCommands).toEqual(
-        capabilityProbe.promptCommands
-      );
+      expect(capabilityProbe.paletteProps?.additionalCommands).toBeUndefined();
       capabilityProbe.paletteProps?.onSwitchModel?.();
       expect(onOpenModelSettings).toHaveBeenCalledTimes(1);
 

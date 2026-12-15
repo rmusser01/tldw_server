@@ -3118,7 +3118,7 @@ class CharactersRAGDB:
         return _execute(conn)
 
     def _initialize_schema(self):
-        from tldw_Server_API.app.core.DB_Management.chacha import feedback_schema
+        from tldw_Server_API.app.core.DB_Management.chacha import feedback_schema, manuscript_word_counts
         from tldw_Server_API.app.core.DB_Management.chacha.document_generator_schema import ensure_document_schema
         from tldw_Server_API.app.core.DB_Management.chacha.manuscript_version_schema import (
             ensure_manuscript_version_schema,
@@ -3144,6 +3144,7 @@ class CharactersRAGDB:
             raise NotImplementedError(
                 f"Schema initialization not implemented for backend {self.backend_type}"
             )
+        manuscript_word_counts.ensure_manuscript_word_counts(self)
         ensure_document_schema(self)
         ensure_manuscript_version_schema(self)
 
