@@ -39,6 +39,7 @@ from tldw_Server_API.app.core.Prompt_Management.prompt_studio.jobs_adapter impor
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.optimization_engine import (
     OptimizationEngine,
 )
+from tldw_Server_API.tests.prompt_studio.db_stub_contract import OptimizationSelectionStub
 
 pytestmark = pytest.mark.unit
 
@@ -129,7 +130,7 @@ class _CapturingDb:
         }
 
 
-class _LegacyOptimizationDb:
+class _LegacyOptimizationDb(OptimizationSelectionStub):
     client_id = "legacy-optimization-contract"
 
     def __init__(self, optimization_config: dict[str, Any]) -> None:

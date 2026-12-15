@@ -27,6 +27,7 @@ from ..optimization_model_config import (
 from . import mcts_optimizer as mcts_optimizer_module
 from .comparison_scores import CaseScores, report_evaluation_failures, reviewed_grading_mode
 from .evaluation_metrics import EvaluationMetrics
+from .execution_selection import execution_selection
 from .mcts_optimizer import MCTSOptimizer
 from .optimization_strategies import IterativeRefinementOptimizer
 from .prompt_executor import PromptExecutor
@@ -855,6 +856,9 @@ class OptimizationEngine:
         if not test_case_ids:
             raise ValueError("Optimization requires at least one test case")
 
+        execution_selection(
+            self.db, optimization["initial_prompt_id"], test_case_ids, project_id=optimization["project_id"]
+        )
         holdout_state = None
         if strategy == "bootstrap" and callable(getattr(self.db, "get_bootstrap_state", None)):
             holdout_state = self.db.get_bootstrap_state(optimization_id)

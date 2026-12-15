@@ -218,6 +218,8 @@ class JobProcessor:
             optimization.get("test_case_ids"),
             label="test case",
         )
+        if "project_id" in payload and self._positive_id(payload["project_id"], label="queued project") != project_id:
+            raise ValueError("Queued project does not match the persisted optimization project")
         if "initial_prompt_id" in payload:
             queued_prompt_id = self._positive_id(
                 payload.get("initial_prompt_id"),

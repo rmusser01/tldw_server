@@ -11,13 +11,13 @@ from typing import Any
 
 import pytest
 
-from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import (
-    PromptStudioDatabase,
-    _BackendPromptStudioDatabase,
-)
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.prompt_studio_db.repositories.optimizations import (
     OptimizationsRepository,
+)
+from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import (
+    PromptStudioDatabase,
+    _BackendPromptStudioDatabase,
 )
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio import (
@@ -33,6 +33,7 @@ from tldw_Server_API.app.core.Prompt_Management.prompt_studio.optimization_engin
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.services import (
     jobs_worker,
 )
+from tldw_Server_API.tests.prompt_studio.db_stub_contract import OptimizationSelectionStub
 
 
 @pytest.fixture
@@ -211,6 +212,7 @@ async def test_engine_start_race_returns_concurrent_completion_without_dispatch(
     pending = {
         "id": optimization_id,
         "status": "pending",
+        "project_id": 7,
         "initial_prompt_id": 5,
         "optimized_prompt_id": None,
         "iterations_completed": 0,
@@ -233,7 +235,7 @@ async def test_engine_start_race_returns_concurrent_completion_without_dispatch(
         "iterations_completed": 3,
     }
 
-    class _RaceDB:
+    class _RaceDB(OptimizationSelectionStub):
         client_id = "engine-start-race"
 
         def get_optimization(self, _optimization_id: int) -> dict[str, Any]:
@@ -720,12 +722,13 @@ def test_sqlite_retry_pending_cannot_revive_a_cancelled_optimization(
 
 @pytest.mark.asyncio
 async def test_jobs_state_lookup_failure_blocks_prompt_completion() -> None:
-    class FakeDB:
+    class FakeDB(OptimizationSelectionStub):
         def __init__(self) -> None:
             self.client_id = "final-gate-test"
             self.row: dict[str, Any] = {
                 "id": 7,
                 "status": "pending",
+                "project_id": 7,
                 "initial_prompt_id": 11,
                 "optimizer_type": "mcts",
                 "max_iterations": 1,

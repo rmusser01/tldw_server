@@ -33,6 +33,7 @@ from ....core.Provider_Credentials.provider_credential_runtime import (
     is_runtime_issued_provider_call_credentials,
 )
 from ..structured_prompts import StructuredPromptAssemblyError
+from .execution_selection import execution_selection, require_case_project
 from .gateway_call import call_prompt_studio_llm
 from .optimization_budget import OptimizationTokenBudget, check_provider_budget, reported_tokens
 from .program_evaluator import ProgramEvaluator
@@ -162,13 +163,14 @@ class TestRunner:
         _log = logger.bind(ps_component="test_runner", prompt_id=prompt_id, test_case_id=test_case_id, model=model)
         _log.info("PS testrun.start temperature={} max_tokens={}", temperature, max_tokens)
         prompt = self.db.get_prompt(prompt_id)
-        if not prompt or prompt.get("deleted"):
+        if not prompt or prompt.get("deleted") or prompt.get("project_id") is None:
             raise ValueError(f"Prompt {prompt_id} not found")
 
         test_case = self.db.get_test_case(test_case_id)
         if not test_case:
             raise ValueError(f"Test case {test_case_id} not found")
 
+        require_case_project(test_case, prompt["project_id"])
         inputs = test_case.get("inputs") or {}
         expected = test_case.get("expected_outputs") or {}
 
@@ -282,7 +284,7 @@ class TestRunner:
         # Optimizers pass None to defer the single write until the correct grader has run.
         if persist_run is True or (persist_run is None and review_scores is not None):
             stored_run = self.db.create_test_run(
-                project_id=prompt.get("project_id") or test_case.get("project_id"),
+                project_id=prompt["project_id"],
                 prompt_id=prompt_id,
                 test_case_id=test_case_id,
                 model_name=model,
@@ -500,18 +502,19 @@ class TestRunner:
         if (result.get("scores") or {}).get("grading_mode") in ("exact_response", "human_review"):
             return result
 
-        try:
-            test_case = self.db.get_test_case(test_case_id)
-        except Exception:
-            test_case = None
-        runner_hint = None
-        if isinstance(test_case, dict):
-            runner_hint = (
-                (test_case.get("expected_outputs") or {}).get("runner")
-                or (test_case.get("expected_outputs") or {}).get("_runner")
-                or (test_case.get("inputs") or {}).get("runner")
-                or (test_case.get("inputs") or {}).get("_runner")
-            )
+        # A provider call may outlive the selection. Do not grade a replacement
+        # case from a different project or fall back to its project on write.
+        prompt_row = self.db.get_prompt(prompt_id)
+        if not prompt_row or prompt_row.get("deleted") or prompt_row.get("project_id") is None:
+            raise ValueError(f"Prompt {prompt_id} not found")
+        project_id = prompt_row["project_id"]
+        test_case = require_case_project(self.db.get_test_case(test_case_id), project_id)
+        expected_outputs = test_case.get("expected_outputs") or {}
+        inputs = test_case.get("inputs") or {}
+        runner_hint = (
+            expected_outputs.get("runner") or expected_outputs.get("_runner")
+            or inputs.get("runner") or inputs.get("_runner")
+        )
 
         eval_res = None
         reward = None
@@ -519,15 +522,11 @@ class TestRunner:
         if str(runner_hint or "").lower() == "python":
             # Sandboxed program evaluator (feature-gated per project)
             pe = ProgramEvaluator()
-            try:
-                project_id = (self.db.get_prompt(prompt_id) or {}).get("project_id")
-            except Exception:
-                project_id = None
             eval_res = pe.evaluate(
                 project_id=project_id,
                 db=self.db,
                 llm_output=result.get("actual", {}).get("response", ""),
-                spec=(self.db.get_test_case(test_case_id) or {}).get("expected_outputs") or {},
+                spec=expected_outputs,
             )
             reward = eval_res.reward
             score = max(0.0, min(1.0, reward / 10.0))
@@ -575,14 +574,6 @@ class TestRunner:
             scores_payload["reward"] = float(reward)
         if eval_res is not None:
             scores_payload["program_eval_success"] = bool(eval_res.success)
-
-        try:
-            prompt_row = self.db.get_prompt(prompt_id) or {}
-        except Exception:
-            prompt_row = {}
-        project_id = prompt_row.get("project_id") or (test_case or {}).get("project_id")
-        if project_id is None:
-            raise ValueError(f"Prompt/test case project_id unavailable for test_case_id={test_case_id}")
 
         stored_run = self.db.create_test_run(
             project_id=project_id,
@@ -661,6 +652,7 @@ class TestRunner:
         Returns:
             List of test run results
         """
+        execution_selection(self.db, prompt_id, test_case_ids)
         if parallel:
             # Run tests concurrently
             _log = logger.bind(ps_component="test_runner", prompt_id=prompt_id, total_tests=len(test_case_ids))
