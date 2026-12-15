@@ -6,7 +6,7 @@
     "unlink": "Unlink Persona",
     "artwork": "Persona artwork",
     "empty": "No Persona with Buddy artwork",
-    "choose": "Choose a Persona",
+    "choose": "Choose Persona artwork",
     "link": "Link Persona",
     "notice": "Native Chat uses its own prompt and your selected model. The provider and cost may differ from saved Roleplay. Your server receives these names with each eligible message and may share them with its configured OpenAI provider.",
     "active": "Native streaming active. Stop sharing to return to saved Roleplay.",

@@ -37,6 +37,7 @@ Verification during implementation
 - python -m pytest -q tldw_Server_API/tests/Docs passed 211 tests with three published-tree parity failures. Compared clean generated outputs on dev and the branch using Helper_Scripts/refresh_docs_published.sh. Published differences from source fell from 37 to 36, with no new drift. Only the two decisions, corresponding index entries and Buddy guides were published. The standalone python -m mkdocs build --strict -f Docs/mkdocs.yml with a temporary site directory passed after the separate pytest wrapper timed out under load.
 - Final rebase onto 27378e19032 retained all four patches unchanged by git range-diff. No feature source or test bytes changed. git diff --check passed. These tests ran during implementation, not as a fresh full suite on the new base.
 Publication check on dev 27378e19032. Renumbered this task and the shell decision to avoid collisions with open PRs #5694 and #5696. No runtime changes.
+PR #5703 review. The Chat copy gate rejected the Persona selector as ambiguous. Clarified that it selects artwork in the English source, extension mirror and component fallback. The copy gate, its 5 tests, 339 tests across 14 changed UI suites, 78 stream and visual-state tests and scoped ESLint passed. Bandit differences were test assertions only. ADR-333 and ADR-334 still apply. This wording change makes no new architectural decision.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

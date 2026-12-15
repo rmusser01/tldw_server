@@ -269,7 +269,7 @@ function ReactionPanel({
                           "buddyReactions.empty",
                           "No Persona with Buddy artwork"
                         )
-                      : t("buddyReactions.choose", "Choose a Persona")}
+                      : t("buddyReactions.choose", "Choose Persona artwork")}
                   </option>
                   {profiles?.map((p) => (
                     <option key={p.id} value={p.id}>
