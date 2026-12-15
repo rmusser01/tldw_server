@@ -176,6 +176,10 @@ export function runStrictTsRatchet({
       throw new Error(`Failed to execute tsc: ${proc.error.message}`)
     }
 
+    if (proc.signal) {
+      throw new Error(`tsc was interrupted by ${proc.signal} before finishing the strict check`)
+    }
+
     const targetAbs = new Set(checkedFiles.map((rel) => path.resolve(resolvedRoot, rel)))
     const output = `${proc.stdout || ''}\n${proc.stderr || ''}`
     const parsedErrors = []

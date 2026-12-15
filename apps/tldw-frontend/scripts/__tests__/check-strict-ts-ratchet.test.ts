@@ -105,6 +105,19 @@ describe('strict TypeScript ratchet on new frontend files', () => {
     expect(res.checkedFiles).toEqual(['apps/packages/ui/src/utils/wrapper.ts'])
   })
 
+  it('fails closed if tsc is interrupted after reporting a legacy diagnostic', () => {
+    const { repoRoot, baseSha } = createFixtureRepo()
+    writeFileSync(path.join(repoRoot, 'apps/tldw-frontend/pages/new.ts'), 'export const n = 1')
+    const interrupted = path.join(repoRoot, 'interrupted.cjs')
+    writeFileSync(
+      interrupted,
+      `console.log('../packages/ui/src/utils/legacy.ts(1,27): error TS7006: Implicit any')
+       process.kill(process.pid, 'SIGTERM')`
+    )
+    const res = runStrictTsRatchet({ repoRoot, baseRef: baseSha, tscBin: interrupted })
+    expect(res.exitCode).toBe(2)
+  })
+
   it('fails closed when --base ref is unreachable', () => {
     const { repoRoot } = createFixtureRepo()
     const res = runStrictTsRatchet({

@@ -1993,7 +1993,7 @@
   },
   "packages/ui/src/components/Option/Playground/ComposerTextarea.tsx": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 4
+      "count": 1
     }
   },
   "packages/ui/src/components/Option/Playground/ContextFootprintPanel.tsx": {
@@ -2008,16 +2008,6 @@
   },
   "packages/ui/src/components/Option/Playground/InstructionsSheet.tsx": {
     "react-hooks/refs": {
-      "count": 2
-    }
-  },
-  "packages/ui/src/components/Option/Playground/MentionsDropdown.tsx": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 1
-    }
-  },
-  "packages/ui/src/components/Option/Playground/ModelRecommendationsPanel.tsx": {
-    "@typescript-eslint/no-explicit-any": {
       "count": 2
     }
   },
@@ -2084,16 +2074,6 @@
   "packages/ui/src/components/Option/Playground/PlaygroundStartupTemplateModal.tsx": {
     "@typescript-eslint/no-explicit-any": {
       "count": 3
-    }
-  },
-  "packages/ui/src/components/Option/Playground/PlaygroundToolsPopover.tsx": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 2
-    }
-  },
-  "packages/ui/src/components/Option/Playground/SavedRolePlaySetupsPanel.tsx": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 2
     }
   },
   "packages/ui/src/components/Option/Playground/SessionInsightsPanel.tsx": {
@@ -3207,9 +3187,6 @@
     }
   },
   "packages/ui/src/components/Sidepanel/Chat/ArtifactsPanel.tsx": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 1
-    },
     "react-hooks/set-state-in-effect": {
       "count": 1
     }
@@ -3757,11 +3734,6 @@
       "count": 1
     }
   },
-  "packages/ui/src/hooks/useTTS.tsx": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 4
-    }
-  },
   "packages/ui/src/hooks/useTldwModels.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 3
@@ -3886,7 +3858,7 @@
   },
   "packages/ui/src/routes/sidepanel-chat.tsx": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 4
+      "count": 2
     }
   },
   "packages/ui/src/routes/sidepanel-persona.tsx": {
