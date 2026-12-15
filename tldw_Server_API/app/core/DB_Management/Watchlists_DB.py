@@ -2535,11 +2535,12 @@ class WatchlistsDatabase:
         """Reserve a URL inside the feed transaction without modifying an existing source."""
         self.get_watchlist(watchlist_id, connection=connection)
         now = _utcnow_iso()
+        id_sql = next_watchlist_id_sql(self.backend, "source")
         result = self._execute_insert(
-            """
-            INSERT INTO sources (user_id, name, url, source_type, active, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, url) DO NOTHING
-            """,
+            f"""
+            INSERT INTO sources (id, user_id, name, url, source_type, active, created_at, updated_at)
+            VALUES ({id_sql}, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, url) DO NOTHING
+            """,  # nosec B608 - id_sql contains only fixed backend allocation expressions
             (self.user_id, name, url, source_type, int(active), now, now),
             connection=connection,
         )

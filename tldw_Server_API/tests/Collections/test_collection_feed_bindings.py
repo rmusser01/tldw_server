@@ -244,3 +244,24 @@ def test_legacy_postgres_feed_filter_ignores_malformed_text(pg_database_config, 
         assert total == 1 and rows[0].id == feed.id  # nosec B101
     finally:
         backend.get_pool().close_all()
+
+
+def test_feed_creation_preserves_a_deleted_sources_history_and_undo(db):
+    """A new collection subscription must leave an unrelated source recoverable."""
+    first = db.create_watchlist(name="First")
+    second = db.create_watchlist(name="Second")
+    old = db.create_source(
+        name="old", url="https://example.org/old", source_type="feed", tags=["old"], watchlist_id=first.id
+    )
+    db.mark_seen_item(old.id, "old article")
+    db.delete_source_reversible(old.id, undo_window_seconds=60)
+    with db.transaction() as conn:
+        new = db.create_collection_feed_source(
+            name="new", url="https://example.org/new", source_type="feed", active=True,
+            tags=["new"], watchlist_id=second.id, connection=conn,
+        )
+    assert new.id != old.id  # nosec B101
+    assert not db.has_seen_item(new.id, "old article")  # nosec B101
+    assert db.restore_source(old.id).url == old.url  # nosec B101
+    assert db.has_seen_item(old.id, "old article")  # nosec B101
+    assert db.list_source_watchlist_ids(new.id) == [second.id]  # nosec B101
