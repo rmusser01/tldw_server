@@ -198,7 +198,8 @@ vi.mock("@/services/tldw/TldwApiClient", () => ({
 type HookOptions = Parameters<typeof useOriginalSdkSceneFixture>[0]
 
 const createHookOptions = () => ({
-  t: ((_key: string, fallback?: string) => fallback || _key) as HookOptions["t"],
+  t: ((key: string, fallback?: string | { defaultValue?: string }) =>
+    typeof fallback === "string" ? fallback : fallback?.defaultValue ?? key) as HookOptions["t"],
   notification: {
     error: vi.fn(),
     warning: vi.fn(),
@@ -1164,7 +1165,10 @@ describe("useChatActions persona integration", () => {
           isRegenerate,
           serverChatIdOverride: "bound-original-chat",
           requestOverrides: { ...modeOverrides, tldwTurn }
-        })).toEqual({ status: "failed", errorMessage: error.message })
+        })).toEqual({
+          status: "failed", errorMessage: error.message,
+          recoveryMessage: "Could not complete the chat request. Try again."
+        })
       })
 
       expect(getChatMock).toHaveBeenCalledWith("bound-original-chat", {
@@ -1206,7 +1210,8 @@ describe("useChatActions persona integration", () => {
           requestOverrides: { ...modeOverrides, tldwTurn }
         })).toEqual({
           status: "failed",
-          errorMessage: "The bound conversation is unavailable in this workspace."
+          errorMessage: "The bound conversation is unavailable in this workspace.",
+          recoveryMessage: "Could not complete the chat request. Try again."
         })
       })
 
@@ -1596,7 +1601,10 @@ describe("useChatActions persona integration", () => {
           requestScope: expectedScope,
           ...(rag ? { ragMediaIds: [7], fileRetrievalEnabled: true } : {})
         }
-      })).toEqual({ status: "failed", errorMessage: "Request scope changed" })
+      })).toEqual({
+        status: "failed", errorMessage: "Request scope changed",
+        recoveryMessage: "Could not complete the chat request. Try again."
+      })
     })
 
     expect(loadServicePromptSnapshotMock).toHaveBeenCalledWith(
