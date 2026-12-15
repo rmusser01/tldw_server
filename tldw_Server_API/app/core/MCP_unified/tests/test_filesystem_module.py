@@ -2,12 +2,16 @@ from __future__ import annotations
 
 import hashlib
 import os
+import secrets
 import stat
 import threading
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 from mcp_unified.interfaces.path_scope import PathScopeCandidate
 
 from tldw_Server_API.app.core.MCP_unified.modules.base import ModuleConfig
@@ -970,6 +974,153 @@ async def test_filesystem_read_can_include_line_numbers(tmp_path: Path) -> None:
     assert result["line_count_total"] == 3  # nosec B101
     assert result["bytes_read"] == len(b"beta\ngamma\n")  # nosec B101
     assert result["truncated"] is False  # nosec B101
+
+
+@settings(max_examples=200, derandomize=True, database=None)
+@given(
+    text=st.text(alphabet="abé🙂\r\n\v\f\x1c\x1d\x1e\x85\u2028\u2029", max_size=80),
+    start=st.integers(min_value=1, max_value=30),
+    budget=st.integers(min_value=1, max_value=100),
+)
+def test_read_window_offsets_match_splitlines(text: str, start: int, budget: int) -> None:
+    """Match the original splitlines semantics even when the scan ends inside a separator."""
+    data = text.encode()
+    prefix = text.splitlines(keepends=True)[: start - 1]
+    expected = len("".join(prefix).encode())
+    handle = BytesIO(data)
+    offset, skipped, _ = FilesystemModule._locate_read_window(
+        handle, file_size=len(data), start_line=start, scan_max_bytes=budget
+    )
+    if expected > budget:
+        assert offset is None
+    else:
+        assert offset == handle.tell() == expected
+        assert skipped == len(prefix)
+
+
+def _window_reader(root: Path, **settings: int) -> FilesystemModule:
+    """Use the real filesystem reader with a temporary trusted workspace."""
+    return FilesystemModule(
+        ModuleConfig(name="filesystem", settings={"read_receipt_secret": secrets.token_urlsafe(32), **settings}),
+        workspace_root_resolver=_FakeWorkspaceRootResolver({"workspace_root": str(root)}),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hash_limit", [3, 1_000])
+@pytest.mark.parametrize(("newline", "style"), [("\n", "lf"), ("\r\n", "crlf"), ("\r", "cr")])
+async def test_filesystem_read_window_starts_byte_budget_at_requested_line(
+    tmp_path: Path, hash_limit: int, newline: str, style: str
+) -> None:
+    lines = [f"café{i}{newline}" for i in range(1, 10)]
+    data = "".join(lines).encode()
+    (tmp_path / "story.txt").write_bytes(data)
+    size = len(lines[6].encode())
+    module = _window_reader(tmp_path, read_hash_max_file_bytes=hash_limit, read_max_bytes=size)
+    result = await module.execute_tool(
+        "fs.read",
+        {"path": "story.txt", "start_line": 7, "max_bytes": 999, "include_line_numbers": True},
+        context=RequestContext(request_id="window", user_id="1"),
+    )
+    assert result["content"] == "7\t" + lines[6]
+    assert (result["start_line"], result["end_line"]) == (7, 7)
+    assert (result["bytes_read"], result["bytes_total"]) == (size, len(data))
+    assert result["newline_style"] == style
+    assert result["truncation_reason"] == "max_bytes"
+    assert result["eval"]["truncated"] is True
+    assert "read_receipt" not in result
+    if hash_limit >= len(data):
+        assert result["sha256"] == hashlib.sha256(data).hexdigest()
+        assert result["line_count_total"] == 9
+    else:
+        assert result["hash_omitted_reason"] == "hash_omitted_file_too_large"
+        assert result["line_count_total"] is None
+        assert "sha256" not in result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hash_limit", [2, 1_000])
+@pytest.mark.parametrize(
+    ("start", "budget", "expected", "end", "truncated"),
+    [
+        (4, 3, "é", 4, True),
+        (4, 1, "", 3, True),
+        (4, 6, "é🙂", 4, False),
+        (4, 100, "é🙂", 4, False),
+        (5, 2, "", 4, False),
+        (9, 100, "", 8, False),
+    ],
+)
+async def test_filesystem_read_window_utf8_tail_and_eof_do_not_issue_receipts(
+    tmp_path: Path, hash_limit: int, start: int, budget: int, expected: str, end: int, truncated: bool
+) -> None:
+    data = "first\r\nsecond\rthird\né🙂".encode()
+    (tmp_path / "story.txt").write_bytes(data)
+    module = _window_reader(tmp_path, read_hash_max_file_bytes=hash_limit)
+    result = await module.execute_tool(
+        "fs.read",
+        {"path": "story.txt", "start_line": start, "max_bytes": budget},
+        context=RequestContext(request_id="window", user_id="1"),
+    )
+    assert result["content"] == expected
+    assert result["end_line"] == end
+    assert result["newline_style"] == "mixed"
+    assert result["bytes_read"] == len(expected.encode()) <= budget
+    assert result["truncated"] is truncated
+    assert result["line_count_total"] == (4 if hash_limit >= len(data) or not truncated else None)
+    assert "read_receipt" not in result
+    if hash_limit >= len(data):
+        assert result["sha256"] == hashlib.sha256(data).hexdigest()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hash_limit", [2, 200_000])
+@pytest.mark.parametrize("boundary", ["\r\n", "\u2028", "🙂\n"])
+async def test_filesystem_read_window_handles_chunk_boundaries_and_line_cap(
+    tmp_path: Path, hash_limit: int, boundary: str
+) -> None:
+    data = b"x" * 65_535 + boundary.encode() + "y\u2028é\nlast".encode()
+    (tmp_path / "story.txt").write_bytes(data)
+    module = _window_reader(tmp_path, read_hash_max_file_bytes=hash_limit)
+    result = await module.execute_tool(
+        "fs.read",
+        {"path": "story.txt", "start_line": 3, "max_lines": 1, "max_bytes": 7},
+        context=RequestContext(request_id="window", user_id="1"),
+    )
+    assert result["content"] == "é\n"
+    assert result["line_count_total"] == 4
+    assert result["truncation_reason"] == "max_lines"
+    assert "read_receipt" not in result
+
+
+@pytest.mark.asyncio
+async def test_filesystem_read_window_reports_scan_limit_separately(tmp_path: Path) -> None:
+    (tmp_path / "story.txt").write_bytes(b"1234567\nnext\nlast")
+    module = _window_reader(tmp_path, read_scan_max_bytes=8, read_hash_max_file_bytes=2)
+    context = RequestContext(request_id="window", user_id="1")
+    args = {"path": "story.txt", "max_bytes": 4}
+    within = await module.execute_tool("fs.read", {**args, "start_line": 2}, context=context)
+    assert within["content"] == "next"
+    beyond = await module.execute_tool("fs.read", {**args, "start_line": 3}, context=context)
+    assert beyond["content"] == ""
+    assert beyond["truncation_reason"] == "read_scan_max_bytes"
+    assert beyond["line_count_total"] is None
+    assert beyond["bytes_read"] == 0
+    assert beyond["eval"]["truncated"] is True
+    assert "read_receipt" not in beyond
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalid", [b"\x00", b"\xff"])
+async def test_filesystem_read_window_validates_skipped_bytes(tmp_path: Path, invalid: bytes) -> None:
+    (tmp_path / "story.txt").write_bytes(b"prefix" + invalid + b"\nabc")
+    module = _window_reader(tmp_path, read_hash_max_file_bytes=2)
+    with pytest.raises(ValueError, match="binary content is not supported"):
+        await module.execute_tool(
+            "fs.read",
+            {"path": "story.txt", "start_line": 2, "max_bytes": 3},
+            context=RequestContext(request_id="window", user_id="1"),
+        )
 
 
 @pytest.mark.asyncio
