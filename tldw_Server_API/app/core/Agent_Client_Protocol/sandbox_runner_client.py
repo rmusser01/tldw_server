@@ -744,7 +744,7 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
                 raise ACPResponseError("Prompt cancelled before dispatch")
             operation.source_client = sess.client
             operation.task = asyncio.create_task(self._run_prompt_rpc(sess, operation, wire_prompt))
-            operation.task.add_done_callback(self._observe_prompt_rpc)
+            operation.task.add_done_callback(operation.observe_reply)
             try:
                 if sess.client.rpc_timeout_sec > 0:
                     response = await asyncio.wait_for(asyncio.shield(operation.task), timeout=sess.client.rpc_timeout_sec)
@@ -765,22 +765,7 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
         self, sess: SandboxSessionHandle, operation: ActivePrompt, prompt: list[dict[str, Any]],
     ) -> ACPMessage:
         try:
-            if operation.cancelled:
-                raise ACPResponseError("Prompt cancelled before dispatch")
-            rpc_params: dict[str, Any] = {
-                "sessionId": sess.session_id,
-                "prompt": prompt,
-                "attemptId": operation.attempt_id,
-                "generation": operation.generation,
-            }
-            response = await sess.client.call(
-                "session/prompt", rpc_params, timeout_sec=0,
-                on_response_received=operation.close_native_capture,
-            )
-            if operation.cancelled and not (
-                isinstance(response.result, dict) and response.result.get("stopReason") == "cancelled"
-            ):
-                raise ACPResponseError("ACP prompt cancelled before its reply settled")
+            response = await operation.call_prompt(sess.client, sess.session_id, prompt)
             if self._sessions.get(sess.session_id) is sess and self._active_prompts.get(sess.session_id) is operation:
                 operation.publish_native_text(response.result)
             return response
@@ -807,11 +792,6 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
             await self._broadcast_to_session(session_id, {
                 "type": "prompt_settled", "session_id": session_id,
             })
-
-    @staticmethod
-    def _observe_prompt_rpc(task: asyncio.Task[ACPMessage]) -> None:
-        if not task.cancelled():
-            task.exception()
 
     async def _stop_interrupted_prompt(self, session_id: str, operation: ActivePrompt) -> None:
         if self._active_prompts.get(session_id) is not operation:
@@ -855,14 +835,7 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
 
     async def _send_operation_stop(self, session_id: str, operation: ActivePrompt) -> None:
         await self._retire_prompt_permissions(session_id, operation)
-        await operation.source_client.notify(
-            "session/cancel",
-            {
-                "sessionId": session_id,
-                "attemptId": operation.attempt_id,
-                "generation": operation.generation,
-            },
-        )
+        await operation.notify_cancel(operation.source_client, session_id)
 
     async def close_session(self, session_id: str) -> None:
         sess = await self._get_session(session_id, required=False)
