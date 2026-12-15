@@ -1805,7 +1805,11 @@ async def search_messages(
             offset=offset,
         )
 
-        total = db.count_messages_by_content(query, chat_id)
+        try:
+            total = db.count_messages_by_content(query, chat_id)
+        except CharactersRAGDBError as exc:
+            logger.warning("count_messages_by_content failed for chat {}: {}", chat_id, exc)
+            total = 0
         if not results:
             results = []
         has_more = len(results) > limit
