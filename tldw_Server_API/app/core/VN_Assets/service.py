@@ -33,6 +33,7 @@ from tldw_Server_API.app.core.DB_Management.vn_asset_slot_state import derive_sl
 from tldw_Server_API.app.core.DB_Management.VNAssetPacks_DB import VNAssetPacksRepository
 from tldw_Server_API.app.core.exceptions import VNAssetGenerationError
 from tldw_Server_API.app.core.Storage import generated_file_helpers
+from tldw_Server_API.app.core.VN_Assets import derived
 from tldw_Server_API.app.core.VN_Assets.jobs import (
     VN_ASSETS_DOMAIN,
     build_legacy_activity_reader,
@@ -602,6 +603,19 @@ class VNAssetPackService:
 
         return result
 
+    def _depth_parent(self, pack_id: int, slot: Mapping[str, Any], parent_id: int) -> dict[str, Any]:
+        """Require an approved background in the configured dependency slot."""
+        parent = self._require_item_in_pack(pack_id, parent_id)
+        background = self._require_slot_in_pack(pack_id, parent["slot_id"])
+        if (
+            slot["asset_type"] != ASSET_TYPE_DEPTH_COMPANION
+            or background["asset_type"] != ASSET_TYPE_BACKGROUND
+            or slot["depends_on_slot_id"] not in (None, parent["slot_id"])
+            or parent["review_status"] != ITEM_REVIEW_STATUS_APPROVED
+        ):
+            raise ValueError("vn_asset_invalid_depth_parent")
+        return parent
+
     async def upload_item(
         self,
         pack_id: int,
@@ -610,23 +624,42 @@ class VNAssetPackService:
         image_bytes: bytes,
         mime_type: str,
         variant_index: int = 0,
+        parent_item_id: int | None = None,
+        sprite_cutout: bool = False,
     ) -> VNAssetItemResponse:
         self._require_pack(pack_id)
         slot = self._require_slot_in_pack(pack_id, slot_id)
         _validate_variant_index(slot, variant_index)
         image_format = image_format_from_mime_type(mime_type)
         width, height = detect_image_dimensions(image_bytes, mime_type)
+        crop = None
+        if sprite_cutout:
+            if slot["asset_type"] != "sprite" or parent_item_id is not None:
+                raise ValueError("vn_sprite_slot_required")
+            image_bytes, crop = await asyncio.to_thread(derived.sprite_cutout, image_bytes)
+            width, height = crop["width"], crop["height"]
+            image_format = "png"
+        elif parent_item_id is not None:
+            parent = self._depth_parent(pack_id, slot, parent_item_id)
+            width, height = await asyncio.to_thread(derived.depth_size, image_bytes, parent["width"], parent["height"])
+        elif slot["asset_type"] == ASSET_TYPE_DEPTH_COMPANION:
+            raise ValueError("vn_asset_depth_parent_required")
         item = self.repo.create_item(
             pack_id=pack_id,
             capacity_limit=self.item_limit,
             slot_id=slot_id,
             variant_index=variant_index,
-            mime_type=mime_type,
+            mime_type="image/png" if crop else mime_type,
             width=width,
             height=height,
             bytes=len(image_bytes),
             review_status="draft",
             source="uploaded",
+            parent_item_id=parent_item_id,
+            depth_kind="uploaded" if parent_item_id else None,
+            has_alpha=True if crop else None,
+            crop_box=crop,
+            trim_status="processed" if crop else "unknown",
         )
         item_id = int(item["id"])
         try:
@@ -643,7 +676,7 @@ class VNAssetPackService:
                 item_id,
                 generated_file_id=int(record["id"]),
                 storage_ref=record.get("storage_path"),
-                mime_type=str(record.get("mime_type") or mime_type),
+                mime_type=str(record.get("mime_type") or item["mime_type"]),
                 width=width,
                 height=height,
                 bytes=len(image_bytes),
@@ -806,12 +839,44 @@ class VNAssetPackService:
             errors=list(readiness.errors),
         )
 
+    def _pin_depth_parents(
+        self,
+        pack_id: int,
+        slots: list[dict[str, Any]],
+        recipe: dict[str, Any],
+        triggered_by: int | None,
+    ) -> None:
+        """Freeze a reviewed parent when approval or an unambiguous slot identifies one."""
+        by_slot: dict[int, list[dict[str, Any]]] | None = None
+        for slot, entry in zip(slots, recipe["slots"], strict=True):
+            if slot["asset_type"] != ASSET_TYPE_DEPTH_COMPANION or not entry["variant_count"]:
+                continue
+            parent_id = triggered_by
+            if parent_id is None:
+                if by_slot is None:
+                    by_slot = {}
+                    for item in self.repo.list_items(pack_id):
+                        if item["review_status"] == ITEM_REVIEW_STATUS_APPROVED:
+                            by_slot.setdefault(item["slot_id"], []).append(item)
+                candidates = by_slot.get(slot["depends_on_slot_id"], [])
+                preferred = [item for item in candidates if item["preferred"]]
+                choices = preferred or candidates
+                if len(choices) != 1:
+                    continue
+                parent_id = choices[0]["id"]
+            parent = self._depth_parent(pack_id, slot, parent_id)
+            entry["parent_item_id"] = parent_id
+            for field in ("width", "height"):
+                if parent[field]:
+                    entry[field] = parent[field]
+
     def start_generation(
         self,
         pack_id: int,
         request: VNAssetGenerationRequest | None = None,
         *,
         user_id: int | None = None,
+        depth_parent_id: int | None = None,
         jobs_manager: Any | None = None,
         idempotency_receipt: Mapping[str, str] | None = None,
     ) -> VNAssetGenerationStatusResponse:
@@ -848,6 +913,7 @@ class VNAssetPackService:
                 owner_user_id=requested_by_user_id,
                 variant_count=variant_count,
             )
+            self._pin_depth_parents(pack_id, slots, recipe, depth_parent_id)
             recipes = [
                 {
                     "slot_id": int(entry["slot_id"]),
@@ -1104,7 +1170,7 @@ class VNAssetPackService:
 
         approved_depth_slot_ids: set[int] = set()
         for existing in self.repo.list_items(pack_id):
-            if str(existing["review_status"]) != ITEM_REVIEW_STATUS_APPROVED:
+            if existing["parent_item_id"] != item["id"] or existing["review_status"] != ITEM_REVIEW_STATUS_APPROVED:
                 continue
             existing_slot = self.repo.get_slot(int(existing["slot_id"]))
             if existing_slot is not None and str(existing_slot["asset_type"]) == ASSET_TYPE_DEPTH_COMPANION:
@@ -1123,6 +1189,7 @@ class VNAssetPackService:
                 self.start_generation(
                     pack_id,
                     VNAssetGenerationRequest(slot_ids=[depth_slot_id], variant_count=1),
+                    depth_parent_id=int(item["id"]),
                     user_id=self.owner_user_id,
                     jobs_manager=self.jobs_manager,
                 )
