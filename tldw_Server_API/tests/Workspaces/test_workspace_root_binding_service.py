@@ -814,3 +814,77 @@ def test_inventory_sandbox_mount_ready_resolver_still_returns_local_path(tmp_pat
     assert result.local_path == tmp_path.resolve()
     assert result.root_snapshot_token is not None
     assert result.root_snapshot_token.startswith("primary:7:")
+
+
+@pytest.mark.parametrize(
+    ("case", "status", "code"),
+    [
+        ("empty", 400, "workspace_project_root_path_required"),
+        ("relative", 400, "workspace_project_root_not_absolute"),
+        ("unconfigured", 503, "workspace_project_roots_not_configured"),
+        ("sibling", 403, "workspace_project_root_outside_allowed_roots"),
+        ("symlink", 400, "workspace_project_root_symlink"),
+        ("escape", 403, "workspace_project_root_outside_allowed_roots"),
+        ("missing", 400, "workspace_project_root_missing"),
+        ("file", 400, "workspace_project_root_not_directory"),
+        ("valid", 200, None),
+    ],
+)
+def test_host_directory_validation_matches_attach_and_scan(db, tmp_path, case, status, code):
+    allowed = tmp_path / "allowed"
+    project = allowed / "project"
+    sibling = tmp_path / "allowed-other"
+    project.mkdir(parents=True)
+    (sibling / "outside").mkdir(parents=True)
+    (allowed / "link").symlink_to(sibling, target_is_directory=True)
+    (allowed / "file").touch()
+    candidate = {
+        "empty": " ",
+        "relative": "project",
+        "unconfigured": str(project),
+        "sibling": str(sibling),
+        "symlink": str(allowed / "link"),
+        "escape": str(allowed / "link" / "outside"),
+        "missing": str(allowed / "missing"),
+        "file": str(allowed / "file"),
+        "valid": f"  {allowed}/project/../project  ",
+    }[case]
+    roots = [] if case == "unconfigured" else [allowed]
+    if case == "escape":
+        # A symlink crossing into a different allowed root still escapes the first.
+        roots.append(sibling)
+    db.workspace_store.upsert_workspace("ws-1", "Workspace")
+    scan = root_binding_service.resolve_workspace_root_for_inventory_scan(
+        root={"backend": "host_local", "absolute_root": candidate, "root_id": "primary", "version": 4},
+        allowed_roots=roots,
+    )
+
+    def attach():
+        return attach_primary_workspace_root(
+            db=db,
+            workspace_id="ws-1",
+            user_id="1",
+            request=WorkspaceRootAttachRequest(backend="host_local", absolute_root=candidate),
+            allowed_roots=roots,
+        )
+
+    if code:
+        with pytest.raises(root_binding_service.WorkspaceRootServiceError) as error:
+            attach()
+        assert error.value.status_code == status
+        assert not scan.ok and error.value.code == scan.failure_code == code
+        if case == "empty":
+            assert str(error.value) == "absolute_root is required for host_local roots."
+            assert scan.message == "Workspace project root path is required."
+        elif case == "relative":
+            assert str(error.value) == "absolute_root must be absolute after user expansion."
+            assert scan.message == "Workspace project root path must be absolute."
+        else:
+            assert str(error.value) == scan.message
+        assert scan.local_path is None and scan.root_snapshot_token is None
+        return
+    attached = attach()
+    assert scan.ok and scan.local_path == project.resolve()
+    assert attached["absolute_root"] == str(scan.local_path)
+    assert attached["display_name"] == "project"
+    assert scan.root_snapshot_token.startswith("primary:4:")

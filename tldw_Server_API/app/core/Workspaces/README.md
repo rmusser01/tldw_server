@@ -197,6 +197,17 @@ passes.
 - `status_projection.py` builds read-computed source status by merging
   workspace source rows, active/failed Jobs, Media DB chunk/vector state, and
   readiness summaries.
+- `PUT /api/v1/workspaces/{workspace_id}/roots/primary` validates a Sandbox
+  volume against the authenticated owner, workspace and any existing root
+  assignment. Set `strict_sandbox_validation` to require a ready registration.
+  A non-strict attach can save an unconfigured placeholder.
+- Inventory workers check the registered volume against the Jobs owner, workspace
+  and root on every scan. A ready record also needs a usable local mount on the
+  worker. Configure the API and worker to use the same persistent Sandbox store
+  for shared registrations. An in-memory store is local to its instance.
+- Host-local attachment and inventory apply the same directory checks. The
+  requested path and its physical target must fall under the same allowed root.
+  The root directory itself cannot be a symlink.
 - File inventory scans are Jobs-backed and metadata-only. They enumerate
   project-root-relative paths, entry kinds, size/mtime/mode metadata, extension
   and MIME/language hints, ignore decisions, bounded diagnostics, and aggregate

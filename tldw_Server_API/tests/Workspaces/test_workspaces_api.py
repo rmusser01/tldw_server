@@ -1564,8 +1564,10 @@ def test_upsert_workspace_maps_input_error_to_400(workspace_fastapi_app):
             workspace_id: str,
             name: str,
             *,
+            description: str | None,
+            archived: bool | None,
             study_materials_policy: str,
-            workspace_profile: str,
+            workspace_profile: str | None,
         ):
             _ = (workspace_id, name, study_materials_policy, workspace_profile)
             raise InputError("invalid workspace create")
@@ -1600,8 +1602,10 @@ def test_upsert_workspace_maps_database_error_to_contextual_500(workspace_fastap
             workspace_id: str,
             name: str,
             *,
+            description: str | None,
+            archived: bool | None,
             study_materials_policy: str,
-            workspace_profile: str,
+            workspace_profile: str | None,
         ):
             _ = (workspace_id, name, study_materials_policy, workspace_profile)
             raise CharactersRAGDBError("sqlite backend unavailable")
@@ -3065,3 +3069,50 @@ def test_delete_workspace_validates_sharing_owner_before_mutation(workspace_fast
         assert response.status_code == 204, response.text
         assert cleanup_calls == [(workspace_id, 1)]
         assert db.workspace_store.get_workspace(workspace_id) is None
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("case", ["ready", "unknown", "owner", "workspace", "root", "unavailable"])
+def test_strict_attach_uses_sandbox_registry(workspace_fastapi_app, db, tmp_path, monkeypatch, case):
+    from tldw_Server_API.app.core.Sandbox.models import WorkspaceVolume, WorkspaceVolumeState
+    from tldw_Server_API.app.core.Sandbox.store import get_store
+
+    monkeypatch.setenv("SANDBOX_STORE_BACKEND", "sqlite")
+    monkeypatch.setenv("SANDBOX_STORE_DB_PATH", str(tmp_path / "sandbox.db"))
+    db.workspace_store.upsert_workspace("ws-root", "Rooted Workspace")
+    if case != "unknown":
+        get_store().put_workspace_volume(
+            WorkspaceVolume(
+                id="volume-123",
+                workspace_id="ws-other" if case == "workspace" else "ws-root",
+                user_id="2" if case == "owner" else "1",
+                root_id="other" if case == "root" else "custom",
+                state=WorkspaceVolumeState.unavailable if case == "unavailable" else WorkspaceVolumeState.ready,
+                display_name="Private project",
+                mount_path="/workspace/project",
+            )
+        )
+    body = {
+        "root_id": "custom",
+        "backend": "sandbox_volume",
+        "sandbox_volume_id": "volume-123",
+        "strict_sandbox_validation": True,
+    }
+    response = _put_workspace_primary_root_response(workspace_fastapi_app, db, body)
+    assert "/workspace/project" not in response.text
+    if case != "ready":
+        assert response.status_code == 503, response.text
+        assert response.json()["detail"]["code"] == "workspace_sandbox_volume_resolver_unavailable"
+        assert not db.workspace_store.get_workspace_primary_root("ws-root")
+        assert "Private project" not in response.text
+        return
+
+    assert response.status_code == 200, response.text
+    primary = response.json()["primary_root"]
+    assert primary["sandbox_mount_state"] == "ready"
+    assert primary["display_name"] == "Private project"
+    # Omitting the root on an idempotent retry retains the previously bound id.
+    body.pop("root_id")
+    retry = _put_workspace_primary_root_response(workspace_fastapi_app, db, body)
+    assert retry.status_code == 200, retry.text
+    assert retry.json()["primary_root"]["root_id"] == "custom"
