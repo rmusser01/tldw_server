@@ -7,7 +7,7 @@ import pytest
 import redis.asyncio as aioredis
 from redis.asyncio.retry import Retry
 from redis.backoff import NoBackoff
-from redis.exceptions import BusyLoadingError, NoScriptError
+from redis.exceptions import BusyLoadingError, NoScriptError, OutOfMemoryError
 from redis.exceptions import ConnectionError as RedisConnectionError
 
 pytestmark = pytest.mark.rate_limit
@@ -450,3 +450,52 @@ async def test_a_redis_outage_is_logged_as_a_warning_once_a_minute(monkeypatch):
     assert [m for m in seen if "Redis" in m] == [
         "Resource Governor Redis backend 'rg_down_warn' is failing (ConnectionError); this worker enforces its limits on its own until it recovers"
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("category", ["streams", "jobs"])
+@pytest.mark.parametrize("scope", ["global", "user"])
+@pytest.mark.parametrize("command", ["zcard", "zadd"])
+@pytest.mark.parametrize("mode", ["fail_open", "fail_closed", "fallback_memory"])
+async def test_partial_lease_failure_preserves_the_selected_workers_count(
+    category: str, scope: str, command: str, mode: str, monkeypatch
+) -> None:
+    """ADR-078 keeps a worker lease in all modes. Only failed reads select the memory delegate here."""
+    monkeypatch.delenv("RG_TEST_PURGE_LEASES_BEFORE_RESERVE")
+    now = [1000.0]
+    limits = {"max_concurrent": 1, "ttl_sec": 60}
+    policy = {category: limits, "scopes": ["global", "user"], "fail_mode": mode}
+    if category == "jobs":
+        policy["fail_mode"] = "fail_open" if mode == "fallback_memory" else "fallback_memory"
+        limits["fail_mode"] = mode
+    rg = _governor(policy, ns="lease-outage", time_source=lambda: now[0])
+    request = RGRequest(entity="user:1", categories={category: {"units": 1}}, tags={"policy_id": "p"})
+    keys = {name: rg._keys.lease("p", category, name, value) for name, value in [("global", "*"), ("user", "1")]}
+
+    class PartialOutage(InMemoryAsyncRedis):
+        """Fail one scope on the non-script path after the capability probe fails."""
+
+        async def zcard(self, key: str) -> int:
+            if key.endswith(":__rg_probe__") or (command == "zcard" and key == keys[scope]):
+                raise RedisConnectionError("unable to read")
+            return await super().zcard(key)
+
+        async def zadd(self, key: str, mapping: dict[str, float]) -> None:
+            if command == "zadd" and key == keys[scope]:
+                raise OutOfMemoryError("unable to add")
+            await super().zadd(key, mapping)
+
+    client = PartialOutage()
+    rg._client = client
+    decision, handle = await rg.reserve(request)
+    assert decision.allowed and handle
+    assert bool(decision.details.get("fallback_memory")) == (mode == "fallback_memory" and command == "zcard")
+    now[0] += 45
+    await rg.renew(handle, 60)
+    now[0] += 30
+    denied, other = await rg.reserve(request)
+    assert not denied.allowed and other is None
+    await rg.release(handle)
+    for key in keys.values():
+        assert await InMemoryAsyncRedis.zcard(client, key) == 0
+    assert (await rg.check(request)).allowed

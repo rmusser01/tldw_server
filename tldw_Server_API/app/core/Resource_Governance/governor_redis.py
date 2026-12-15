@@ -1105,29 +1105,10 @@ class RedisResourceGovernor(ResourceGovernor):
                     elif allowed and key_b in self._stub_backoff_until:
                         with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
                             del self._stub_backoff_until[key_b]
-                    # Optional durable daily caps (v1.1) backed by ResourceDailyLedger.
-                    try:
-                        daily_cap = int((pol.get(category) or {}).get("daily_cap") or 0)
-                    except _RG_NONCRITICAL_EXCEPTIONS:
-                        daily_cap = 0
-                    daily_details: dict[str, Any] = {}
-                    if daily_cap > 0:
-                        daily_allowed, daily_ra, daily_details = await check_daily_cap(
-                            entity_scope=entity_scope,
-                            entity_value=entity_value,
-                            category=category,
-                            daily_cap=daily_cap,
-                            units=units,
-                        )
-                        if not daily_allowed:
-                            allowed = False
-                        retry_after = max(int(retry_after or 0), int(daily_ra or 0))
-
                     per_category[category] = {
                         "allowed": allowed,
                         "limit": limit,
                         "retry_after": retry_after,
-                        **(daily_details or {}),
                     }
                     # Final smoothing guard retained inside _allow_requests_sliding_check_only.
                 elif category == "tokens":
@@ -1149,28 +1130,10 @@ class RedisResourceGovernor(ResourceGovernor):
                             counts.append(int(_cnt))
                             allowed = allowed and ok
                             retry_after = max(retry_after, ra)
-                    # Optional durable daily caps (v1.1) for tokens via ResourceDailyLedger.
-                    daily_details: dict[str, Any] = {}
-                    try:
-                        daily_cap = int((pol.get("tokens") or {}).get("daily_cap") or 0)
-                    except _RG_NONCRITICAL_EXCEPTIONS:
-                        daily_cap = 0
-                    if daily_cap > 0:
-                        daily_allowed, daily_ra, daily_details = await check_daily_cap(
-                            entity_scope=entity_scope,
-                            entity_value=entity_value,
-                            category="tokens",
-                            daily_cap=daily_cap,
-                            units=int(daily_req.categories[category].get("units") or 0),
-                        )
-                        if not daily_allowed:
-                            allowed = False
-                        retry_after = max(int(retry_after or 0), int(daily_ra or 0))
                     per_category[category] = {
                         "allowed": allowed,
                         "limit": limit,
                         "retry_after": retry_after,
-                        **(daily_details or {}),
                     }
                 elif category in ("streams", "jobs"):
                     limit, ttl_sec, scope_keys = lease_limits(pol, category, cfg, entity_scope, entity_value)
@@ -1241,31 +1204,28 @@ class RedisResourceGovernor(ResourceGovernor):
                             "ttl_sec": ttl_sec,
                         }
                 else:
-                    allowed = True
-                    retry_after = 0
-                    details_other: dict[str, Any] = {"allowed": True, "retry_after": 0}
-                    try:
-                        daily_cap = int((pol.get(category) or {}).get("daily_cap") or 0)
-                    except _RG_NONCRITICAL_EXCEPTIONS:
-                        daily_cap = 0
-                    if daily_cap > 0:
-                        daily_allowed, daily_ra, daily_details = await check_daily_cap(
-                            entity_scope=entity_scope,
-                            entity_value=entity_value,
-                            category=category,
-                            daily_cap=daily_cap,
-                            units=units,
-                        )
-                        if not daily_allowed:
-                            allowed = False
-                        retry_after = max(int(retry_after or 0), int(daily_ra or 0))
-                        try:
-                            details_other.update({"limit": int(daily_cap), **(daily_details or {})})
-                        except _RG_NONCRITICAL_EXCEPTIONS:
-                            details_other["limit"] = int(daily_cap)
-                    details_other["allowed"] = allowed
-                    details_other["retry_after"] = retry_after
-                    per_category[category] = details_other
+                    per_category[category] = {"allowed": True, "retry_after": 0}
+
+                # Daily headroom is independent of live capacity, including for
+                # leases without a slot limit. Charge only in reserve().
+                try:
+                    daily_cap = int((pol.get(category) or {}).get("daily_cap") or 0)
+                except _RG_NONCRITICAL_EXCEPTIONS:
+                    daily_cap = 0
+                if daily_cap > 0:
+                    daily_allowed, daily_ra, daily_details = await check_daily_cap(
+                        entity_scope=entity_scope,
+                        entity_value=entity_value,
+                        category=category,
+                        daily_cap=daily_cap,
+                        units=int(daily_req.categories[category].get("units") or 0),
+                    )
+                    category_details = per_category[category]
+                    category_details.update(daily_details)
+                    category_details["allowed"] = category_details["allowed"] and daily_allowed
+                    category_details["retry_after"] = max(int(category_details["retry_after"]), daily_ra)
+                    if category not in ("requests", "tokens") and not category_details.get("limit"):
+                        category_details["limit"] = daily_cap
 
                 if overall_allowed and not per_category[category]["allowed"]:
                     overall_allowed = False
@@ -1456,6 +1416,16 @@ class RedisResourceGovernor(ResourceGovernor):
             if not published:
                 await self._discard_pending(client, req, attempt)
 
+    async def _reserve_fallback(
+        self, delegate: MemoryResourceGovernor, req: RGRequest, op_id: str | None
+    ) -> tuple[RGDecision, str | None]:
+        """Keep the fallback visible on the decision and route settlement to the same governor."""
+        decision, handle = await delegate.reserve(req, op_id=op_id)
+        decision.details["fallback_memory"] = True
+        if handle:
+            self._fallback_handles.add(handle)
+        return decision, handle
+
     async def _reserve_once(self, req: RGRequest, op_id: str | None, attempt: _PendingAdmission) -> tuple[RGDecision, str | None]:
         # Use native logic for both real Redis and in-memory stub.
         self._maybe_evict_idle(self._time())
@@ -1639,10 +1609,7 @@ class RedisResourceGovernor(ResourceGovernor):
 
         dec = await self.check(req)
         if (dec.details or {}).get("fallback_memory") and self._stub_delegate is not None:
-            dec_f, handle_f = await self._stub_delegate.reserve(req, op_id=op_id)
-            if handle_f:
-                self._fallback_handles.add(handle_f)
-            return dec_f, handle_f
+            return await self._reserve_fallback(self._stub_delegate, req, op_id)
         if not dec.allowed:
             cats_bm = (dec.details or {}).get("categories") or {}
             has_requests_denial = any(
@@ -1841,10 +1808,7 @@ class RedisResourceGovernor(ResourceGovernor):
                                 else:
                                     # Redis dropped after check() passed: the worker's memory governor counts the
                                     # request, as at check(). Nothing has been added to Redis yet.
-                                    dec_f, handle_f = await self._stub_delegate.reserve(daily_req, op_id=op_id)
-                                    if handle_f:
-                                        self._fallback_handles.add(handle_f)
-                                    return dec_f, handle_f
+                                    return await self._reserve_fallback(self._stub_delegate, daily_req, op_id)
                             counts.append(int(cnt))
                             if not ok:
                                 ok_all = False
@@ -1916,10 +1880,7 @@ class RedisResourceGovernor(ResourceGovernor):
                     await self._zrem_members(key=key, members=mems)
             if fallback_to_memory and self._stub_delegate is not None:
                 # Redis rejected the window write: this worker's memory governor counts the request.
-                dec_f, handle_f = await self._stub_delegate.reserve(daily_req, op_id=op_id)
-                if handle_f:
-                    self._fallback_handles.add(handle_f)
-                return dec_f, handle_f
+                return await self._reserve_fallback(self._stub_delegate, daily_req, op_id)
             try:
                 # Establish deny-until/backoff using the computed retry_after for stability
                 now_df = self._time()
