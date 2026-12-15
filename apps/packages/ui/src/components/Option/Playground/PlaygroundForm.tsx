@@ -3375,7 +3375,7 @@ export const PlaygroundForm = ({
     toggle: toggleCompareMode,
     announce: () => setModeAnnouncement(toText(t("playground:composer.modeCompareEnabled", "Compare mode enabled."))),
   });
-  const compareBlocked = isSavedRoleplayConversation(historySelection);
+  const savedRoleplayChat = isSavedRoleplayConversation(historySelection);
   const renderCompareControl = (extra?: { compact?: boolean; openAddModelsRequest?: number }) => (
     <CompareToggle
       featureEnabled={compareFeatureEnabled}
@@ -3419,8 +3419,8 @@ export const PlaygroundForm = ({
       footerAction={compareFeatureEnabled ? {
         label: toText(t("playground:compare.withAnotherModel", "Compare with another model…")),
         // A saved role-play chat refuses Compare at Send; an option already on can still be managed.
-        disabled: compareBlocked && !compareModeActive,
-        reason: compareBlocked ? toText(t("playground:composer.tools.savedRoleplayBlocked",
+        disabled: savedRoleplayChat && !compareModeActive,
+        reason: savedRoleplayChat ? toText(t("playground:composer.tools.savedRoleplayBlocked",
           "A saved role-play chat can't send this. Start a new chat to use it.")) : undefined,
         onClick: compareFromPicker.start,
       } : undefined}
@@ -5730,7 +5730,6 @@ export const PlaygroundForm = ({
           ? t("playground:composer.toolRunDone", "Done")
           : t("playground:composer.toolRunIdle", "Idle");
   // Tools: rows grouped by how long their values last (Stage 4).
-  const savedRoleplayChat = isSavedRoleplayConversation(historySelection);
   const chatStyle = useChatStyle({
     modelId: selectedModel,
     serverChatId,
@@ -5915,7 +5914,7 @@ export const PlaygroundForm = ({
       setSelectedSystemPrompt={setSelectedSystemPrompt} setSelectedQuickPrompt={setSelectedQuickPrompt} />
   </>);
   const modelCatalogSubmitDisabledReason = composerModelsLoading && !activeImageCommand &&
-    !isSavedRoleplayConversation(historySelection)
+    !savedRoleplayChat
     ? toText(t("playground:composer.modelsLoading", "Loading models…")) : null;
   const sendControl = (
     <PlaygroundSendControl
