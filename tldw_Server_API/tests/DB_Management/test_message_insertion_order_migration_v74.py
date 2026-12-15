@@ -45,18 +45,36 @@ def test_v74_upgrade_preserves_legacy_and_rejects_unknown_anchor(legacy_v73):
         upstream_columns = set(conn.execute("PRAGMA table_info(conversations)"))
     db = CharactersRAGDB(path, client_id="order-owner")
     try:
-        # Allow precisely dev's added native columns; keep the original DDL comparison for the rest.
+        # Normalize only the known later migrations before comparing the original DDL.
         additions = {
             "native_chat_asset_references": (
                 ", role TEXT CHECK (role IN ('message_image','document_context','generated_image','reference_image'))"
             ),
             "native_chat_quota_intents": ", quota_owner_json TEXT",
+            "notes": ", pinned_at DATETIME",
+            "flashcard_review_sessions": ", suggestions_refresh_queue TEXT, legacy_refresh_observed BOOLEAN",
+            "workspaces": (
+                ", tool_policy_profile_id INTEGER CHECK (tool_policy_profile_id IS NULL)"
+                ", tool_policy_profile_eligibility_epoch TEXT CHECK (tool_policy_profile_eligibility_epoch IS NULL)"
+                ", tool_policy_binding_revision TEXT, source_revision TEXT"
+                ", source_selection_explicit BOOLEAN NOT NULL DEFAULT FALSE, quick_note_revision TEXT"
+            ),
+        }
+        # v88 rebuilds these tables with a quoted name and one more permitted value.
+        visual_checks = {
+            "persona_visual_packs": ("'live2d','video_clips'", "'live2d'"),
+            "persona_visual_assets": ("'generated_candidate','video_clip'", "'generated_candidate'"),
         }
         upgraded_schema = set()
         for kind, name, sql in db.get_connection().execute("SELECT type, name, sql FROM sqlite_master"):
             if kind == "table" and name in additions:
                 assert additions[name] in sql
                 sql = sql.replace(additions[name], "", 1)
+            if kind == "table" and name in visual_checks:
+                extended, original = visual_checks[name]
+                assert extended in sql
+                sql = sql.replace(extended, original, 1)
+                sql = sql.replace(f'CREATE TABLE "{name}" (', f"CREATE TABLE {name} (", 1)
             upgraded_schema.add((kind, name, sql))
         assert {row for row in upstream_schema if row[:2] != ("table", "conversations")} <= upgraded_schema
         assert upstream_columns <= {tuple(row) for row in db.get_connection().execute("PRAGMA table_info(conversations)")}
