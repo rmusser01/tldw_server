@@ -772,6 +772,13 @@ async def save_and_register_file_export(
     check_quota: bool = True,
 ) -> dict[str, Any]:
     """Save a generated file export and register it for quota tracking."""
+    service = await _preflight_generated_file_write(
+        user_id=user_id,
+        file_size_bytes=len(file_bytes),
+        org_id=org_id,
+        team_id=team_id,
+        check_quota=check_quota,
+    )
     filename = _generate_filename("file_export", file_format)
     category_folder = "file_exports"
     file_path = await _save_file(user_id, file_bytes, category_folder, filename)
@@ -779,7 +786,6 @@ async def save_and_register_file_export(
     relative_path = str(file_path.relative_to(outputs_dir))
     mime_type = content_type or EXPORT_MIME_TYPES.get(file_format.lower(), "application/octet-stream")
 
-    service = await get_storage_service()
     try:
         file_record = await service.register_generated_file(
             user_id=user_id,

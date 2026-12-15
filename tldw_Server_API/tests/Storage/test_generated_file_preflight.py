@@ -20,6 +20,7 @@ DATA = b"example output\x00"
             helpers.save_and_register_voice_clone,
             {"voice_data": DATA, "voice_name": "Sam", "voice_format": "pt", "provider": "local"},
             "voice_clone",
+            "voice_clones",
             "voice_studio",
             "Sam.pt",
             "application/octet-stream",
@@ -33,20 +34,36 @@ DATA = b"example output\x00"
                 "source_ref": "doc:1",
             },
             "spreadsheet",
+            "spreadsheets",
             "data_tables",
             "budget.csv",
             "text/csv",
         ),
         (
+            helpers.save_and_register_file_export,
+            {
+                "file_bytes": DATA,
+                "file_format": "md",
+                "original_filename": "notes.md",
+                "source_ref": "doc:1",
+            },
+            "export",
+            "file_exports",
+            "export",
+            "notes.md",
+            "text/markdown",
+        ),
+        (
             helpers.save_and_register_mindmap,
             {"mindmap_bytes": DATA, "mindmap_format": "svg", "title": "Map", "source_ref": "doc:1"},
             "mindmap",
+            "mindmaps",
             "mindmap",
             "Map.svg",
             "image/svg+xml",
         ),
     ],
-    ids=["voice", "spreadsheet", "mindmap"],
+    ids=["voice", "spreadsheet", "file_export", "mindmap"],
 )
 def output(request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Any, ...]:
     """Redirect only the output root so each helper performs real filesystem I/O."""
@@ -103,7 +120,7 @@ async def test_registration_preserves_output_and_category_metadata(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    save, kwargs, category, source, original, mime = output
+    save, kwargs, category, folder, source, original, mime = output
     service = AsyncMock()
     service.register_generated_file.return_value = {"id": 99}
     monkeypatch.setattr(helpers, "get_storage_service", AsyncMock(return_value=service))
@@ -114,7 +131,7 @@ async def test_registration_preserves_output_and_category_metadata(
     service.register_generated_file.assert_awaited_once()
     record = service.register_generated_file.await_args.kwargs
     relative = Path(record["storage_path"])
-    assert relative.parts[0] == f"{category}s"
+    assert relative.parts[0] == folder
     assert relative.name == record["filename"]
     assert relative.suffix == Path(original).suffix
     assert (tmp_path / relative).read_bytes() == DATA
