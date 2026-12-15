@@ -2403,6 +2403,25 @@ class PromptsDatabase:
             raise DatabaseError(f"Failed to delete prompt collection: {e}") from e
 
     # --- Read Methods ---
+    def get_workspace_membership_rows(self, ids: list[int]) -> dict[str, dict[str, Any]]:
+        """Read prompt headers by canonical ID, preserving the authored name in Trash."""
+        if not ids:
+            return {}
+        query = (
+            "SELECT p.id, p.author, p.last_modified, p.deleted, p.prompt_schema_version, "
+            "COALESCE(NULLIF(p.prompt_format, ''), 'legacy') AS prompt_format, "
+        )
+        if self._artifact_schema_ready:
+            query += (
+                "COALESCE(t.name, p.name) AS name FROM Prompts p "
+                "LEFT JOIN prompt_artifact_trash t ON p.deleted = 1 AND t.prompt_uuid = p.uuid "
+            )
+        else:
+            query += "p.name FROM Prompts p "
+        query += "WHERE p.id IN (" + ",".join("?" for _ in ids) + ")"
+        rows = self.execute_query(query, tuple(ids)).fetchall()
+        return {str(row["id"]): dict(row) for row in rows}
+
     def get_prompt_by_id(self, prompt_id: int, include_deleted: bool = False) -> Optional[dict]:
         query = "SELECT * FROM Prompts WHERE id = ?"
         params = [prompt_id]
