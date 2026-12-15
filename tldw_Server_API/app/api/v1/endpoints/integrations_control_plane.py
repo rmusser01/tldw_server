@@ -1,50 +1,12 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 
+import tldw_Server_API.app.api.v1.utils.chatops.slack_oauth_admin as _slack_oauth_admin
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import RequireRole, User, get_auth_principal, get_request_user
-from tldw_Server_API.app.api.v1.utils.chatops.discord_oauth_admin import discord_oauth_start_impl
-from tldw_Server_API.app.api.v1.utils.chatops.discord_support import (
-    _decrypt_discord_payload,
-    _discord_policy_for_guild,
-    _encrypt_discord_payload,
-    _get_oauth_state_repo as _get_discord_oauth_state_repo,
-    _normalize_installations_payload as _normalize_discord_installations_payload,
-    _oauth_auth_url as _discord_oauth_auth_url,
-    _oauth_client_id as _discord_oauth_client_id,
-    _oauth_permissions as _discord_oauth_permissions,
-    _oauth_redirect_uri as _discord_oauth_redirect_uri,
-    _oauth_scope as _discord_oauth_scope,
-    _oauth_state_ttl_seconds as _discord_oauth_state_ttl_seconds,
-    _set_discord_policy,
-)
-from tldw_Server_API.app.api.v1.utils.chatops.slack_support import (
-    _coerce_nonempty_string,
-    _decrypt_slack_payload,
-    _encrypt_slack_payload,
-    _get_oauth_state_repo as _get_slack_oauth_state_repo,
-    _normalize_installations_payload as _normalize_slack_installations_payload,
-    _oauth_auth_url as _slack_oauth_auth_url,
-    _oauth_client_id as _slack_oauth_client_id,
-    _oauth_redirect_uri as _slack_oauth_redirect_uri,
-    _oauth_scopes as _slack_oauth_scopes,
-    _oauth_state_ttl_seconds as _slack_oauth_state_ttl_seconds,
-    _set_slack_policy,
-    _slack_policy_for_workspace,
-)
-from tldw_Server_API.app.api.v1.utils.chatops.telegram_support import (
-    TelegramScope,
-    _resolve_shared_scope,
-    telegram_admin_get_bot_impl,
-    telegram_admin_list_linked_actors_impl,
-    telegram_admin_put_bot_impl,
-    telegram_admin_revoke_linked_actor_impl,
-    telegram_admin_start_link_impl,
-)
 from tldw_Server_API.app.api.v1.schemas.integrations_control_plane_schemas import (
     DiscordWorkspacePolicy,
     DiscordWorkspacePolicyResponse,
@@ -65,15 +27,82 @@ from tldw_Server_API.app.api.v1.schemas.telegram_schemas import (
     TelegramLinkedActorListResponse,
     TelegramLinkedActorRevokeResponse,
 )
+from tldw_Server_API.app.api.v1.utils.chatops.discord_oauth_admin import discord_oauth_start_impl
+from tldw_Server_API.app.api.v1.utils.chatops.discord_support import (
+    _decrypt_discord_payload,
+    _discord_policy_for_guild,
+    _encrypt_discord_payload,
+    _set_discord_policy,
+)
+from tldw_Server_API.app.api.v1.utils.chatops.discord_support import (
+    _get_oauth_state_repo as _get_discord_oauth_state_repo,
+)
+from tldw_Server_API.app.api.v1.utils.chatops.discord_support import (
+    _normalize_installations_payload as _normalize_discord_installations_payload,
+)
+from tldw_Server_API.app.api.v1.utils.chatops.discord_support import (
+    _oauth_auth_url as _discord_oauth_auth_url,
+)
+from tldw_Server_API.app.api.v1.utils.chatops.discord_support import (
+    _oauth_client_id as _discord_oauth_client_id,
+)
+from tldw_Server_API.app.api.v1.utils.chatops.discord_support import (
+    _oauth_permissions as _discord_oauth_permissions,
+)
+from tldw_Server_API.app.api.v1.utils.chatops.discord_support import (
+    _oauth_redirect_uri as _discord_oauth_redirect_uri,
+)
+from tldw_Server_API.app.api.v1.utils.chatops.discord_support import (
+    _oauth_scope as _discord_oauth_scope,
+)
+from tldw_Server_API.app.api.v1.utils.chatops.discord_support import (
+    _oauth_state_ttl_seconds as _discord_oauth_state_ttl_seconds,
+)
+from tldw_Server_API.app.api.v1.utils.chatops.oauth_admin import installation_update, save_installations
+from tldw_Server_API.app.api.v1.utils.chatops.slack_support import (
+    _coerce_nonempty_string,
+    _decrypt_slack_payload,
+    _encrypt_slack_payload,
+    _set_slack_policy,
+    _slack_policy_for_workspace,
+)
+from tldw_Server_API.app.api.v1.utils.chatops.slack_support import (
+    _get_oauth_state_repo as _get_slack_oauth_state_repo,
+)
+from tldw_Server_API.app.api.v1.utils.chatops.slack_support import (
+    _normalize_installations_payload as _normalize_slack_installations_payload,
+)
+from tldw_Server_API.app.api.v1.utils.chatops.slack_support import (
+    _oauth_auth_url as _slack_oauth_auth_url,
+)
+from tldw_Server_API.app.api.v1.utils.chatops.slack_support import (
+    _oauth_client_id as _slack_oauth_client_id,
+)
+from tldw_Server_API.app.api.v1.utils.chatops.slack_support import (
+    _oauth_redirect_uri as _slack_oauth_redirect_uri,
+)
+from tldw_Server_API.app.api.v1.utils.chatops.slack_support import (
+    _oauth_scopes as _slack_oauth_scopes,
+)
+from tldw_Server_API.app.api.v1.utils.chatops.slack_support import (
+    _oauth_state_ttl_seconds as _slack_oauth_state_ttl_seconds,
+)
+from tldw_Server_API.app.api.v1.utils.chatops.telegram_support import (
+    TelegramScope,
+    _resolve_shared_scope,
+    telegram_admin_get_bot_impl,
+    telegram_admin_list_linked_actors_impl,
+    telegram_admin_put_bot_impl,
+    telegram_admin_revoke_linked_actor_impl,
+    telegram_admin_start_link_impl,
+)
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.repos import get_workspace_provider_installations_repo
 from tldw_Server_API.app.core.AuthNZ.settings import get_settings
 from tldw_Server_API.app.core.Provider_Credentials.repos.org_provider_secrets_repo import AuthnzOrgProviderSecretsRepo
 from tldw_Server_API.app.core.Provider_Credentials.repos.user_provider_secrets_repo import AuthnzUserProviderSecretsRepo
-from tldw_Server_API.app.core.Provider_Credentials.user_provider_secrets import key_hint_for_api_key
 from tldw_Server_API.app.services.integrations_control_plane_service import IntegrationsControlPlaneService
-import tldw_Server_API.app.api.v1.utils.chatops.slack_oauth_admin as _slack_oauth_admin
 
 router = APIRouter(prefix="/integrations", tags=["integrations"])
 
@@ -136,7 +165,9 @@ def _resolve_workspace_org_id(principal: AuthPrincipal, request: Request | None 
     )
 
 
-def _resolve_workspace_telegram_scope(principal: AuthPrincipal, request: Request | None, *, org_id: int) -> TelegramScope:
+def _resolve_workspace_telegram_scope(
+    principal: AuthPrincipal, request: Request | None, *, org_id: int
+) -> TelegramScope:
     try:
         return _resolve_shared_scope(principal=principal, request=request)
     except HTTPException:
@@ -202,21 +233,6 @@ def _extract_user_id(user: User, principal: AuthPrincipal) -> int:
     raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Authenticated user id is required")
 
 
-def _build_personal_installation_metadata(installations: dict[str, Any]) -> dict[str, int]:
-    installation_count = 0
-    active_installation_count = 0
-    for installation in installations.values():
-        if not isinstance(installation, dict):
-            continue
-        installation_count += 1
-        if not bool(installation.get("disabled")):
-            active_installation_count += 1
-    return {
-        "installation_count": installation_count,
-        "active_installation_count": active_installation_count,
-    }
-
-
 def _external_ids_from_installations(
     installations: dict[str, Any],
     *,
@@ -226,7 +242,9 @@ def _external_ids_from_installations(
     for installation_key, installation in installations.items():
         if not isinstance(installation, dict):
             continue
-        external_id = _coerce_nonempty_string(installation.get(external_id_key)) or _coerce_nonempty_string(installation_key)
+        external_id = _coerce_nonempty_string(installation.get(external_id_key)) or _coerce_nonempty_string(
+            installation_key
+        )
         if external_id and external_id not in external_ids:
             external_ids.append(external_id)
     return external_ids
@@ -286,20 +304,57 @@ async def _start_personal_integration_connect_flow(
     )
 
 
-async def _load_personal_installations(
+async def _mutate_personal_installations(
     *,
     provider: PersonalIntegrationProvider,
     user_id: int,
+    workspace_org_id: int,
     service: IntegrationsControlPlaneService,
-):
-    decrypt_payload, encrypt_payload, normalize_payload, external_id_key = _personal_payload_helpers(provider)
-    row = await service.user_provider_secrets_repo.fetch_secret_for_user(user_id, provider)
-    payload = decrypt_payload(row.get("encrypted_blob")) if row else None
-    merged_payload = normalize_payload(payload)
-    installations = merged_payload.get("installations")
-    if not isinstance(installations, dict) or not any(isinstance(item, dict) for item in installations.values()):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="integration_not_found")
-    return row, merged_payload, installations, encrypt_payload, external_id_key
+    disabled: bool | None,
+) -> None:
+    """Change the whole personal connection under the per-installation writers' lock.
+
+    A missing disabled flag requests deletion of the connection.
+    """
+    decrypt, encrypt, normalize, external_id_key = _personal_payload_helpers(provider)
+    async with installation_update(
+        provider,
+        user_id,
+        secrets_repo=service.user_provider_secrets_repo,
+        registry=service.workspace_installations_repo,
+        decrypt_payload=decrypt,
+        normalize_installations_payload=normalize,
+    ) as (user_repo, registry, merged_payload):
+        installations = merged_payload["installations"]
+        external_ids = _external_ids_from_installations(installations, external_id_key=external_id_key)
+        if not external_ids:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="integration_not_found")
+        if disabled is None:
+            installations.clear()
+        else:
+            for installation in installations.values():
+                if isinstance(installation, dict):
+                    installation["disabled"] = disabled
+
+        await save_installations(
+            user_repo,
+            user_id=user_id,
+            provider=provider,
+            payload=merged_payload,
+            encrypt_payload=encrypt,
+            hint_token=_pick_key_hint_token(installations),
+        )
+        for external_id in external_ids:
+            if disabled is None:
+                written = await registry.delete_installation(
+                    org_id=workspace_org_id, provider=provider, external_id=external_id
+                )
+            else:
+                written = await registry.set_disabled(
+                    org_id=workspace_org_id, provider=provider, external_id=external_id, disabled=disabled
+                )
+            if not written:
+                raise RuntimeError("Workspace installation write did not apply")
 
 
 async def _build_personal_provider_response(
@@ -330,7 +385,9 @@ async def _build_slack_workspace_policy_response(
     workspace_repo: Any,
     org_id: int,
 ) -> SlackWorkspacePolicyResponse:
-    installation_ids = await _list_workspace_installation_ids(workspace_repo=workspace_repo, org_id=org_id, provider="slack")
+    installation_ids = await _list_workspace_installation_ids(
+        workspace_repo=workspace_repo, org_id=org_id, provider="slack"
+    )
     policies = [_slack_policy_for_workspace(installation_id) for installation_id in installation_ids]
     if not policies:
         policies = [_slack_policy_for_workspace(None)]
@@ -347,7 +404,9 @@ async def _update_slack_workspace_policy(
     org_id: int,
     payload: SlackWorkspacePolicyUpdate,
 ) -> SlackWorkspacePolicyResponse:
-    installation_ids = await _list_workspace_installation_ids(workspace_repo=workspace_repo, org_id=org_id, provider="slack")
+    installation_ids = await _list_workspace_installation_ids(
+        workspace_repo=workspace_repo, org_id=org_id, provider="slack"
+    )
     update_payload = payload.model_dump(exclude_none=True)
     applied_policies: list[dict[str, Any]] = []
     if installation_ids:
@@ -452,37 +511,13 @@ async def update_personal_integration(
     _normalize_personal_connection_id(resolved_provider, connection_id)
     user_id = _extract_user_id(user, principal)
     workspace_org_id = _resolve_workspace_org_id(principal, request)
-    _, merged_payload, installations, encrypt_payload, external_id_key = await _load_personal_installations(
+    await _mutate_personal_installations(
         provider=resolved_provider,
         user_id=user_id,
+        workspace_org_id=workspace_org_id,
         service=service,
+        disabled=not payload.enabled,
     )
-
-    disabled = not bool(payload.enabled)
-    for installation in installations.values():
-        if isinstance(installation, dict):
-            installation["disabled"] = disabled
-
-    now = datetime.now(timezone.utc)
-    key_hint_token = _pick_key_hint_token(installations)
-    await service.user_provider_secrets_repo.upsert_secret(
-        user_id=user_id,
-        provider=resolved_provider,
-        encrypted_blob=encrypt_payload(merged_payload),
-        key_hint=key_hint_for_api_key(key_hint_token) if key_hint_token else None,
-        metadata=_build_personal_installation_metadata(installations),
-        updated_at=now,
-        created_by=user_id,
-        updated_by=user_id,
-    )
-
-    for external_id in _external_ids_from_installations(installations, external_id_key=external_id_key):
-        await service.workspace_installations_repo.set_disabled(
-            org_id=workspace_org_id,
-            provider=resolved_provider,
-            external_id=external_id,
-            disabled=disabled,
-        )
 
     return await _build_personal_provider_response(
         provider=resolved_provider,
@@ -504,26 +539,13 @@ async def delete_personal_integration(
     normalized_connection_id = _normalize_personal_connection_id(resolved_provider, connection_id)
     user_id = _extract_user_id(user, principal)
     workspace_org_id = _resolve_workspace_org_id(principal, request)
-    _, _, installations, _, external_id_key = await _load_personal_installations(
+    await _mutate_personal_installations(
         provider=resolved_provider,
         user_id=user_id,
+        workspace_org_id=workspace_org_id,
         service=service,
+        disabled=None,
     )
-
-    now = datetime.now(timezone.utc)
-    await service.user_provider_secrets_repo.delete_secret(
-        user_id=user_id,
-        provider=resolved_provider,
-        revoked_by=user_id,
-        revoked_at=now,
-    )
-
-    for external_id in _external_ids_from_installations(installations, external_id_key=external_id_key):
-        await service.workspace_installations_repo.delete_installation(
-            org_id=workspace_org_id,
-            provider=resolved_provider,
-            external_id=external_id,
-        )
 
     return PersonalIntegrationDeleteResponse(
         deleted=True,

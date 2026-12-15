@@ -23,17 +23,30 @@ other line is one implementation.
 from __future__ import annotations
 
 import secrets
+from collections.abc import AsyncIterator, Awaitable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any, Awaitable, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from fastapi import HTTPException, status
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User
+from tldw_Server_API.app.core.exceptions import DatabaseError
 from tldw_Server_API.app.core.Provider_Credentials.user_provider_secrets import key_hint_for_api_key
+
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.AuthNZ.repos.workspace_provider_installations_repo import (
+        WorkspaceProviderInstallationsRepo,
+    )
+    from tldw_Server_API.app.core.Provider_Credentials.repos.user_provider_secrets_repo import (
+        AuthnzUserProviderSecretsRepo,
+    )
 
 __all__ = [
     "ChatOpsOAuthProvider",
+    "installation_update",
+    "save_installations",
     "oauth_start",
     "oauth_callback",
     "admin_get_policy",
@@ -80,6 +93,79 @@ class ChatOpsOAuthProvider:
     blank_key_hint_as_empty: bool = False
     #: Nested token-response fields to lift, as public_key -> (container, field).
     installation_nested_keys: dict[str, tuple[str, str]] = field(default_factory=dict)
+
+
+@asynccontextmanager
+async def installation_update(
+    provider: str,
+    user_id: int,
+    *,
+    secrets_repo: AuthnzUserProviderSecretsRepo,
+    registry: WorkspaceProviderInstallationsRepo,
+    decrypt_payload: Callable[[Any], Any],
+    normalize_installations_payload: Callable[[Any], dict[str, Any]],
+) -> AsyncIterator[tuple[AuthnzUserProviderSecretsRepo, WorkspaceProviderInstallationsRepo, dict[str, Any]]]:
+    """Read a fresh encrypted map under the same transaction as both writes."""
+    try:
+        async with secrets_repo.installation_transaction(registry, user_id=user_id, provider=provider) as (
+            user_repo,
+            workspace_repo,
+        ):
+            row = await user_repo.fetch_secret_for_user(user_id, provider)
+            payload = decrypt_payload(row.get("encrypted_blob")) if row else None
+            if row and (not isinstance(payload, dict) or not isinstance(payload.get("installations"), dict)):
+                # Normalizing a damaged or unreadable map to {} would erase siblings.
+                raise ValueError("Unreadable installation map")
+            yield user_repo, workspace_repo, normalize_installations_payload(payload)
+    except (DatabaseError, RuntimeError, ValueError, OSError):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="installation_update_unavailable",
+        ) from None
+
+
+def _build_personal_installation_metadata(installations: dict[str, Any]) -> dict[str, int]:
+    installation_count = 0
+    active_installation_count = 0
+    for installation in installations.values():
+        if not isinstance(installation, dict):
+            continue
+        installation_count += 1
+        if not bool(installation.get("disabled")):
+            active_installation_count += 1
+    return {
+        "installation_count": installation_count,
+        "active_installation_count": active_installation_count,
+    }
+
+
+async def save_installations(
+    user_repo: AuthnzUserProviderSecretsRepo,
+    *,
+    user_id: int,
+    provider: str,
+    payload: dict[str, Any],
+    encrypt_payload: Callable[[dict[str, Any]], str],
+    hint_token: str | None,
+) -> None:
+    """Persist a locked map or revoke its final entry before writing the registry."""
+    now = datetime.now(timezone.utc)
+    if payload["installations"]:
+        saved = await user_repo.upsert_secret(
+            user_id=user_id,
+            provider=provider,
+            encrypted_blob=encrypt_payload(payload),
+            key_hint=key_hint_for_api_key(hint_token) if hint_token else None,
+            metadata=_build_personal_installation_metadata(payload["installations"]),
+            updated_at=now,
+            created_by=user_id,
+            updated_by=user_id,
+        )
+        if saved:
+            return
+    elif await user_repo.delete_secret(user_id=user_id, provider=provider, revoked_by=user_id, revoked_at=now):
+        return
+    raise RuntimeError("Installation credential write did not apply")
 
 
 async def oauth_start(
@@ -259,17 +345,6 @@ async def oauth_callback(
             detail=provider.missing_entity_detail,
         )
 
-    user_repo = await get_user_secret_repo()
-    existing_row = await user_repo.fetch_secret_for_user(user_id, provider.name)
-    existing_payload = (
-        decrypt_payload(existing_row.get("encrypted_blob")) if existing_row else None
-    )
-    merged_payload = normalize_installations_payload(existing_payload)
-    installations = merged_payload.get("installations")
-    if not isinstance(installations, dict):
-        installations = {}
-        merged_payload["installations"] = installations
-
     now = datetime.now(timezone.utc)
     record: dict[str, Any] = {
         provider.entity_id_key: entity_id,
@@ -280,11 +355,7 @@ async def oauth_callback(
         record[key] = coerce_nonempty_string(token_payload.get(key))
     for public_key, (container_key, inner_key) in provider.installation_nested_keys.items():
         container = token_payload.get(container_key)
-        record[public_key] = (
-            coerce_nonempty_string(container.get(inner_key))
-            if isinstance(container, dict)
-            else None
-        )
+        record[public_key] = coerce_nonempty_string(container.get(inner_key)) if isinstance(container, dict) else None
     record.update(
         {
             "installed_at": now.isoformat(),
@@ -292,32 +363,37 @@ async def oauth_callback(
             "disabled": False,
         }
     )
-    installations[entity_id] = record
+    org_id = state_org_id if state_org_id is not None else await resolve_workspace_org_id(user_id)
+    async with installation_update(
+        provider.name,
+        user_id,
+        secrets_repo=await get_user_secret_repo(),
+        registry=await get_workspace_provider_installations_repo(),
+        decrypt_payload=decrypt_payload,
+        normalize_installations_payload=normalize_installations_payload,
+    ) as (user_repo, workspace_repo, merged_payload):
+        installations = merged_payload["installations"]
+        installations[entity_id] = record
 
-    encrypted_blob = encrypt_payload(merged_payload)
-    await user_repo.upsert_secret(
-        user_id=user_id,
-        provider=provider.name,
-        encrypted_blob=encrypted_blob,
-        key_hint=key_hint_for_api_key(access_token),
-        metadata={"installation_count": len(installations)},
-        updated_at=now,
-        created_by=user_id,
-        updated_by=user_id,
-    )
+        await save_installations(
+            user_repo,
+            user_id=user_id,
+            provider=provider.name,
+            payload=merged_payload,
+            encrypt_payload=encrypt_payload,
+            hint_token=access_token,
+        )
 
-    workspace_repo = await get_workspace_provider_installations_repo()
-    org_id = (
-        state_org_id if state_org_id is not None else await resolve_workspace_org_id(user_id)
-    )
-    await workspace_repo.upsert_installation(
-        org_id=int(org_id),
-        provider=provider.name,
-        external_id=entity_id,
-        display_name=entity_name,
-        installed_by_user_id=user_id,
-        disabled=False,
-    )
+        written = await workspace_repo.upsert_installation(
+            org_id=int(org_id),
+            provider=provider.name,
+            external_id=entity_id,
+            display_name=entity_name,
+            installed_by_user_id=user_id,
+            disabled=False,
+        )
+        if not written:
+            raise RuntimeError("Workspace installation write did not apply")
     return {
         "ok": True,
         "status": "installed",
@@ -410,51 +486,45 @@ async def admin_delete_installation(
             detail=f"{provider.entity_id_key} is required",
         )
     user_id = int(user.id)
-    user_repo = await get_user_secret_repo()
-    row = await user_repo.fetch_secret_for_user(user_id, provider.name)
-    payload = decrypt_payload(row.get("encrypted_blob")) if row else None
-    merged_payload = normalize_installations_payload(payload)
-    installations = merged_payload.get("installations")
-    if not isinstance(installations, dict) or cleaned not in installations:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="installation_not_found",
-        )
+    org_id = await resolve_workspace_org_id(user_id)
+    async with installation_update(
+        provider.name,
+        user_id,
+        secrets_repo=await get_user_secret_repo(),
+        registry=await get_workspace_provider_installations_repo(),
+        decrypt_payload=decrypt_payload,
+        normalize_installations_payload=normalize_installations_payload,
+    ) as (user_repo, workspace_repo, merged_payload):
+        installations = merged_payload["installations"]
+        if cleaned not in installations:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="installation_not_found",
+            )
 
-    installations.pop(cleaned, None)
-    now = datetime.now(timezone.utc)
-    if not installations:
-        await user_repo.delete_secret(
-            user_id=user_id,
-            provider=provider.name,
-            revoked_by=user_id,
-            revoked_at=now,
-        )
-    else:
+        installations.pop(cleaned, None)
         replacement_token: str | None = None
         for remaining in installations.values():
             if isinstance(remaining, dict):
                 replacement_token = coerce_nonempty_string(remaining.get("access_token"))
                 if replacement_token:
                     break
-        await user_repo.upsert_secret(
+        await save_installations(
+            user_repo,
             user_id=user_id,
             provider=provider.name,
-            encrypted_blob=encrypt_payload(merged_payload),
-            key_hint=key_hint_for_api_key(replacement_token) if replacement_token else None,
-            metadata={"installation_count": len(installations)},
-            updated_at=now,
-            created_by=user_id,
-            updated_by=user_id,
+            payload=merged_payload,
+            encrypt_payload=encrypt_payload,
+            hint_token=replacement_token,
         )
 
-    workspace_repo = await get_workspace_provider_installations_repo()
-    org_id = await resolve_workspace_org_id(user_id)
-    await workspace_repo.delete_installation(
-        org_id=int(org_id),
-        provider=provider.name,
-        external_id=cleaned,
-    )
+        written = await workspace_repo.delete_installation(
+            org_id=int(org_id),
+            provider=provider.name,
+            external_id=cleaned,
+        )
+        if not written:
+            raise RuntimeError("Workspace installation write did not apply")
     return {"ok": True, "status": "deleted", provider.entity_id_key: cleaned}
 
 
@@ -481,45 +551,44 @@ async def admin_set_installation_state(
 
     disabled = bool((payload or {}).get("disabled"))
     user_id = int(user.id)
-    user_repo = await get_user_secret_repo()
-    row = await user_repo.fetch_secret_for_user(user_id, provider.name)
-    stored_payload = decrypt_payload(row.get("encrypted_blob")) if row else None
-    merged_payload = normalize_installations_payload(stored_payload)
-    installations = merged_payload.get("installations")
-    if not isinstance(installations, dict):
-        installations = {}
-        merged_payload["installations"] = installations
-    installation = installations.get(cleaned)
-    if not isinstance(installation, dict):
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="installation_not_found",
+    org_id = await resolve_workspace_org_id(user_id)
+    async with installation_update(
+        provider.name,
+        user_id,
+        secrets_repo=await get_user_secret_repo(),
+        registry=await get_workspace_provider_installations_repo(),
+        decrypt_payload=decrypt_payload,
+        normalize_installations_payload=normalize_installations_payload,
+    ) as (user_repo, workspace_repo, merged_payload):
+        installations = merged_payload["installations"]
+        installation = installations.get(cleaned)
+        if not isinstance(installation, dict):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="installation_not_found",
+            )
+
+        installation["disabled"] = disabled
+        key_hint_token = coerce_nonempty_string(installation.get("access_token"))
+        if provider.blank_key_hint_as_empty:
+            key_hint_token = key_hint_token or ""
+        await save_installations(
+            user_repo,
+            user_id=user_id,
+            provider=provider.name,
+            payload=merged_payload,
+            encrypt_payload=encrypt_payload,
+            hint_token=key_hint_token,
         )
 
-    installation["disabled"] = disabled
-    now = datetime.now(timezone.utc)
-    key_hint_token = coerce_nonempty_string(installation.get("access_token"))
-    if provider.blank_key_hint_as_empty:
-        key_hint_token = key_hint_token or ""
-    await user_repo.upsert_secret(
-        user_id=user_id,
-        provider=provider.name,
-        encrypted_blob=encrypt_payload(merged_payload),
-        key_hint=key_hint_for_api_key(key_hint_token) if key_hint_token else None,
-        metadata={"installation_count": len(installations)},
-        updated_at=now,
-        created_by=user_id,
-        updated_by=user_id,
-    )
-
-    workspace_repo = await get_workspace_provider_installations_repo()
-    org_id = await resolve_workspace_org_id(user_id)
-    await workspace_repo.set_disabled(
-        org_id=int(org_id),
-        provider=provider.name,
-        external_id=cleaned,
-        disabled=disabled,
-    )
+        written = await workspace_repo.set_disabled(
+            org_id=int(org_id),
+            provider=provider.name,
+            external_id=cleaned,
+            disabled=disabled,
+        )
+        if not written:
+            raise RuntimeError("Workspace installation write did not apply")
     return {
         "ok": True,
         "status": "updated",
