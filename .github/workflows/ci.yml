@@ -1789,6 +1789,7 @@ jobs:
               tldw_Server_API/tests/Evaluations/test_evaluations_unified.py
               tldw_Server_API/tests/Evaluations/test_evaluations_webhooks_*.py
               tldw_Server_API/tests/Evaluations/test_mineru_ocr_evaluator.py
+              tldw_Server_API/tests/Evaluations/test_ocr_pdf_upload_limits.py
               tldw_Server_API/tests/Evaluations/test_ms_g_eval.py
               tldw_Server_API/tests/Evaluations/test_geval_judge_contract.py
               tldw_Server_API/tests/Evaluations/test_ocr_metrics.py
