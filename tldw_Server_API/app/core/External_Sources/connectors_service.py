@@ -953,6 +953,13 @@ async def upsert_source_sync_state(db, *, source_id: int, **updates: Any) -> dic
         data.get("active_job_id"),
         data.get("active_job_started_at"),
         data.get("bootstrap_cursor"),
+        # A concurrent renewal can publish a new channel after our initial
+        # read. Keep the current route for every field the caller omitted.
+        "webhook_status" in updates,
+        "webhook_subscription_id" in updates,
+        "webhook_expires_at" in updates,
+        "webhook_metadata" in updates,
+        "bootstrap_cursor" in updates,
     ]
     if is_pg:
         row = await db.fetchrow(
@@ -990,21 +997,22 @@ async def upsert_source_sync_state(db, *, source_id: int, **updates: Any) -> dic
                 last_sync_failed_at = EXCLUDED.last_sync_failed_at,
                 last_error = EXCLUDED.last_error,
                 retry_backoff_count = EXCLUDED.retry_backoff_count,
-                webhook_status = EXCLUDED.webhook_status,
-                webhook_subscription_id = EXCLUDED.webhook_subscription_id,
-                webhook_expires_at = EXCLUDED.webhook_expires_at,
-                webhook_metadata = CASE WHEN $19 THEN EXCLUDED.webhook_metadata
+                webhook_status = CASE WHEN $19 THEN EXCLUDED.webhook_status
+                                 ELSE external_source_sync_state.webhook_status END,
+                webhook_subscription_id = CASE WHEN $20 THEN EXCLUDED.webhook_subscription_id
+                                          ELSE external_source_sync_state.webhook_subscription_id END,
+                webhook_expires_at = CASE WHEN $21 THEN EXCLUDED.webhook_expires_at
+                                     ELSE external_source_sync_state.webhook_expires_at END,
+                webhook_metadata = CASE WHEN $22 THEN EXCLUDED.webhook_metadata
                                         ELSE external_source_sync_state.webhook_metadata END,
                 needs_full_rescan = EXCLUDED.needs_full_rescan,
                 active_job_id = EXCLUDED.active_job_id,
                 active_job_started_at = EXCLUDED.active_job_started_at,
-                bootstrap_cursor = CASE WHEN $20 THEN EXCLUDED.bootstrap_cursor
+                bootstrap_cursor = CASE WHEN $23 THEN EXCLUDED.bootstrap_cursor
                                         ELSE external_source_sync_state.bootstrap_cursor END
             RETURNING *
             """,
             *values,
-            "webhook_metadata" in updates,
-            "bootstrap_cursor" in updates,
         )
         return _normalize_sync_state_row(row) or {}
 
@@ -1040,9 +1048,12 @@ async def upsert_source_sync_state(db, *, source_id: int, **updates: Any) -> dic
             last_sync_failed_at = excluded.last_sync_failed_at,
             last_error = excluded.last_error,
             retry_backoff_count = excluded.retry_backoff_count,
-            webhook_status = excluded.webhook_status,
-            webhook_subscription_id = excluded.webhook_subscription_id,
-            webhook_expires_at = excluded.webhook_expires_at,
+            webhook_status = CASE WHEN ? THEN excluded.webhook_status
+                             ELSE external_source_sync_state.webhook_status END,
+            webhook_subscription_id = CASE WHEN ? THEN excluded.webhook_subscription_id
+                                      ELSE external_source_sync_state.webhook_subscription_id END,
+            webhook_expires_at = CASE WHEN ? THEN excluded.webhook_expires_at
+                                 ELSE external_source_sync_state.webhook_expires_at END,
             webhook_metadata = CASE WHEN ? THEN excluded.webhook_metadata
                                     ELSE external_source_sync_state.webhook_metadata END,
             needs_full_rescan = excluded.needs_full_rescan,
@@ -1051,10 +1062,64 @@ async def upsert_source_sync_state(db, *, source_id: int, **updates: Any) -> dic
             bootstrap_cursor = CASE WHEN ? THEN excluded.bootstrap_cursor
                                     ELSE external_source_sync_state.bootstrap_cursor END
         """,
-        (*values, "webhook_metadata" in updates, "bootstrap_cursor" in updates),
+        values,
     )
     await getattr(db, "commit", lambda: None)()
     return await get_source_sync_state(db, source_id=source_id) or {}
+
+
+async def save_drive_watch(
+    db: Any,
+    *,
+    source_id: int,
+    job_id: str,
+    expected: str,
+    channel_id: str | None,
+    expires_at: str | datetime | None,
+    metadata: dict[str, Any],
+) -> None:
+    """Publish a complete channel registration only while the job owns its source."""
+    from tldw_Server_API.app.core.DB_Management.Connectors_DB import publish_drive_watch
+
+    expiry = _naive_utc_timestamp(expires_at)
+    if not channel_id or expiry is None:
+        raise ValueError("Incomplete Drive watch")
+    postgres = _is_postgres_connection(db)
+    if not await publish_drive_watch(
+        db,
+        is_postgres=postgres,
+        source_id=source_id,
+        job_id=job_id,
+        expected=expected,
+        channel_id=channel_id,
+        expires_at=expiry if postgres else expires_at,
+        metadata=json.dumps(metadata),
+    ):
+        raise SourceSyncReservationLost()
+
+
+async def acknowledge_drive_watch_sync(
+    db: Any,
+    *,
+    source_id: int,
+    job_id: str,
+    previous: dict[str, Any] | None,
+) -> None:
+    """Consume the one catch-up requested for notifications overlapping a Drive handoff."""
+    row = previous or {}
+    metadata = dict(row.get("webhook_metadata") or {})
+    if not metadata.pop("_drive_sync_pending", False):
+        return
+    channel_id = row["webhook_subscription_id"]
+    await save_drive_watch(
+        db,
+        source_id=source_id,
+        job_id=job_id,
+        expected=channel_id,
+        channel_id=channel_id,
+        expires_at=row["webhook_expires_at"],
+        metadata=metadata,
+    )
 
 
 async def get_source_by_webhook_subscription(
