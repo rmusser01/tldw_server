@@ -81,6 +81,15 @@ describe("ArtifactsPanel footer at side-panel widths (XS-18)", () => {
     expect(screen.queryByText("Run (N/A)")).not.toBeInTheDocument()
   })
 
+  it("exposes artifact source as code with a decorative gutter", () => {
+    useArtifactsStore.getState().openArtifact(codeArtifact)
+    render(<ArtifactsPanel />)
+
+    const code = screen.getByRole("code")
+    expect(code).toHaveTextContent(codeArtifact.content)
+    expect(within(code).getByText("1")).toHaveAttribute("aria-hidden", "true")
+  })
+
   it("lets the table actions wrap onto more lines instead of overflowing", () => {
     useArtifactsStore.getState().openArtifact(tableArtifact)
     render(<ArtifactsPanel />)

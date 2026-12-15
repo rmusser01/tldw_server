@@ -48,7 +48,13 @@ vi.mock("antd", () => ({
     <img src={src || ""} alt={alt || ""} />
   ),
   Tooltip: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  Collapse: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+  Collapse: ({
+    activeKey,
+    items
+  }: {
+    activeKey: string[]
+    items: { key: string; children: React.ReactNode }[]
+  }) => <>{items.find(({ key }) => activeKey.includes(key))?.children}</>,
   Avatar: ({ src, alt }: { src?: string; alt?: string }) => (
     <img src={src || ""} alt={alt || ""} />
   ),
@@ -361,6 +367,25 @@ describe("PlaygroundMessage routing fallback integration", () => {
     rerender(<PlaygroundMessage {...props} messageView="transcript" />)
     expect(screen.queryByText(/20 prompt/)).toBeNull()
     expect(screen.getByTestId("chat-message")).toBe(row)
+  })
+
+  it("uses the shared caption scale for citation guidance and actions", () => {
+    render(
+      <PlaygroundMessage
+        {...baseProps}
+        messageView="research"
+        sources={[{ name: "Project notes" }]}
+      />
+    )
+
+    const guidance = screen.getByText(/^Inspect source rationale/).parentElement
+    expect(guidance).toHaveClass("text-caption")
+    expect(guidance).toContainElement(
+      screen.getByRole("button", { name: "Ask with these sources" })
+    )
+    expect(guidance).toContainElement(
+      screen.getByRole("button", { name: "Open Search & Context" })
+    )
   })
 
   it.each(["transcript", "research"] as const)("preserves the saved user avatar in %s with portraits and bubbles disabled", (messageView) => {

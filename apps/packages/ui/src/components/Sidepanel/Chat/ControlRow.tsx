@@ -441,6 +441,10 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
     requestAnimationFrame(() => moreBtnRef.current?.focus())
   }
 
+  const toolChoiceLabel = t(
+    "sidepanel:controlRow.toolChoiceLabel",
+    "When to use tools"
+  )
   const moreMenuContent = (
     <div
       className="flex flex-col gap-2 p-2 min-w-[200px]"
@@ -478,7 +482,7 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
         {t("playground:composer.responseAndTools", "Response & tools")}
       </div>
       <div className="text-xs text-text-muted">
-        {t("sidepanel:controlRow.toolChoiceLabel", "Tool choice")}
+        {toolChoiceLabel}
       </div>
       <Tooltip
         title={
@@ -490,15 +494,10 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
                 ? t("sidepanel:controlRow.mcpToolsLoading", "Loading tools...")
                 : chatMcpToolCount === 0
                   ? t("sidepanel:controlRow.mcpToolsEmpty", "No MCP tools available")
-                  : ""
-        }
-        open={
-          !hasMcp ||
-          mcpHealthState === "unhealthy" ||
-          mcpToolsLoading ||
-          chatMcpToolCount === 0
-            ? undefined
-            : false
+                  : t(
+                      "playground:composer.mcpToolsHelp",
+                      "Uses MCP tools configured on your server"
+                    )
         }
       >
         <Radio.Group
@@ -506,7 +505,7 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
           value={toolChoice}
           onChange={(e) => setToolChoice(e.target.value as ToolChoice)}
           className="flex flex-wrap gap-2"
-          aria-label={t("sidepanel:controlRow.toolChoiceLabel", "Tool choice")}
+          aria-label={toolChoiceLabel}
           disabled={
             !hasMcp ||
             mcpHealthState === "unhealthy" ||
@@ -518,18 +517,18 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
             {t("sidepanel:controlRow.toolChoiceAuto", "Auto")}
           </Radio.Button>
           <Radio.Button value="required">
-            {t("sidepanel:controlRow.toolChoiceRequired", "Required")}
+            {t("sidepanel:controlRow.toolChoiceRequired", "Always")}
           </Radio.Button>
           <Radio.Button value="none">
-            {t("sidepanel:controlRow.toolChoiceNone", "None")}
+            {t("sidepanel:controlRow.toolChoiceNone", "Off")}
           </Radio.Button>
         </Radio.Group>
       </Tooltip>
-      <div className="text-[11px] text-text-muted">
+      <div className="text-caption text-text-muted">
         {t("sidepanel:controlRow.toolRunStatus", "Tool run")}: {toolRunStatusLabel}
       </div>
       <div className="text-caption text-text-muted font-medium">
-        {t("sidepanel:controlRow.mcpToolsLabel", "MCP tools")}
+        {t("sidepanel:controlRow.mcpToolsLabel", "Tools on your server")}
       </div>
       <McpToolSelector
         discoveredTools={discoveredMcpTools}
@@ -548,7 +547,7 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
         {t("sidepanel:controlRow.mcpToolsFiltersLabel", "Tool filters")}
       </div>
       {isSmallModel && hasMcp && (
-        <div className="rounded-md border border-border bg-surface2/60 px-2 py-1 text-[11px] text-text-muted">
+        <div className="rounded-md border border-border bg-surface2/60 px-2 py-1 text-caption text-text-muted">
           {t(
             "sidepanel:controlRow.mcpSmallModelHint",
             "Small/fast model: use catalog/module filters or the discovery tools (mcp.catalogs.list → mcp.modules.list → mcp.tools.list) to keep tool context light."
@@ -581,7 +580,7 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
                   >
                     <div className="flex flex-col">
                       <span className="text-sm">{catalog.name}</span>
-                      <span className="text-[11px] text-text-muted">ID {catalog.id}</span>
+                      <span className="text-caption text-text-muted">ID {catalog.id}</span>
                     </div>
                   </Select.Option>
                 ))}
@@ -597,7 +596,7 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
                   >
                     <div className="flex flex-col">
                       <span className="text-sm">{catalog.name}</span>
-                      <span className="text-[11px] text-text-muted">ID {catalog.id}</span>
+                      <span className="text-caption text-text-muted">ID {catalog.id}</span>
                     </div>
                   </Select.Option>
                 ))}
@@ -613,7 +612,7 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
                   >
                     <div className="flex flex-col">
                       <span className="text-sm">{catalog.name}</span>
-                      <span className="text-[11px] text-text-muted">ID {catalog.id}</span>
+                      <span className="text-caption text-text-muted">ID {catalog.id}</span>
                     </div>
                   </Select.Option>
                 ))}
@@ -735,7 +734,7 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
       <button
         type="button"
         onClick={() => setAdvancedToolsExpanded((open) => !open)}
-        className="flex items-center justify-between px-2 py-1 text-[10px] font-semibold uppercase text-text-muted tracking-wider hover:text-text transition"
+        className="flex items-center justify-between px-2 py-1 text-label font-semibold uppercase text-text-muted hover:text-text transition"
       >
         <span>{t("sidepanel:controlRow.advanced", "Advanced")}</span>
         <ChevronRight
@@ -759,7 +758,7 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
               onChange={(checked) => setAllowExternalImages(checked)}
             />
           </div>
-          <p className="text-[11px] text-text-muted">
+          <p className="text-caption text-text-muted">
             {t(
               "sidepanel:controlRow.allowExternalImagesHelp",
               "When off, external image URLs are blocked and shown as links."
@@ -781,7 +780,7 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
               onChange={(checked) => setShowMoodBadge(checked)}
             />
           </div>
-          <p className="text-[11px] text-text-muted">
+          <p className="text-caption text-text-muted">
             {t(
               "sidepanel:controlRow.showMoodBadgeHelp",
               "Shows labels like \"Mood: neutral\" on assistant messages."
@@ -802,7 +801,7 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
               onChange={(checked) => setShowMoodConfidence(checked)}
             />
           </div>
-          <p className="text-[11px] text-text-muted">
+          <p className="text-caption text-text-muted">
             {t(
               "sidepanel:controlRow.showMoodConfidenceHelp",
               "Adds confidence percentage when available."

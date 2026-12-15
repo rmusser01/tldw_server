@@ -36,7 +36,7 @@ const makeFile = (
 })
 
 describe("DocumentProcessingChoices", () => {
-  it("applies a batch mode and keeps per-file overrides visible", async () => {
+  it("uses shared typography for batch and per-file processing choices", async () => {
     const user = userEvent.setup()
     const onChangeFiles = vi.fn()
 
@@ -45,6 +45,17 @@ describe("DocumentProcessingChoices", () => {
         files={[makeFile("a.pdf"), makeFile("b.pdf")]}
         onChangeFiles={onChangeFiles}
       />
+    )
+
+    expect(screen.getByText("Document handling")).toHaveClass(
+      "text-label",
+      "uppercase"
+    )
+    const captionArea = screen
+      .getByTestId("document-processing-summary")
+      .closest(".text-caption")
+    expect(captionArea).toContainElement(
+      screen.getByText("Convert pages to images")
     )
 
     expect(screen.getByRole("button", { name: /Add to chat/i })).toHaveAttribute(
@@ -63,10 +74,11 @@ describe("DocumentProcessingChoices", () => {
     ])
 
     const adjustButton = screen.getByRole("button", { name: /Adjust per file/i })
+    expect(captionArea).toContainElement(adjustButton)
     expect(adjustButton).toHaveAttribute("aria-expanded", "false")
     await user.click(adjustButton)
     expect(adjustButton).toHaveAttribute("aria-expanded", "true")
-    expect(screen.getByText("a.pdf")).toBeInTheDocument()
+    expect(captionArea).toContainElement(screen.getByText("a.pdf"))
     expect(screen.getByText("b.pdf")).toBeInTheDocument()
   })
 

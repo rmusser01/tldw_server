@@ -495,7 +495,7 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
             {displayTitle}
           </Typography.Title>
           {studioBadgeLabel ? (
-            <span className="rounded-full border border-primary/30 bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">
+            <span className="rounded-full border border-primary/30 bg-primary/10 px-2 py-0.5 text-caption font-medium text-primary">
               {studioBadgeLabel}
             </span>
           ) : null}
@@ -522,7 +522,7 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
         )}
         {sourceLinks.length > 0 && (
           <div className="mt-1 flex flex-wrap items-center gap-1">
-            <span className="text-[11px] text-text-muted">
+            <span className="text-caption text-text-muted">
               {t('option:notesSearch.linkedSourcesLabel', {
                 defaultValue: 'Sources'
               })}
@@ -732,7 +732,8 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
         <MenuButton
           menu={{
             items: overflowMenuItems,
-            onClick: handleOverflowMenuClick
+            onClick: handleOverflowMenuClick,
+            triggerSubMenuAction: 'click'
           }}
         >
           {(triggerProps) => (
