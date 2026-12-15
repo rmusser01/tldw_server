@@ -146,22 +146,20 @@ async def test_default_batch_real_analyzer_parent_stop_cannot_fail_open_or_fetch
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "page_limit, expected_calls, reason", [(1000, 5, "frontier_exhausted"), (4, 4, "budget_exhausted")]
-)
-async def test_default_batch_dedup_retries_charge_each_canonical_attempt(batch, page_limit, expected_calls, reason):
+@pytest.mark.parametrize("page_limit", [1000, 2])
+async def test_default_batch_duplicate_is_terminal_even_at_exact_attempt_limit(batch, page_limit):
     batch.limits(page_attempts=page_limit)
     batch.body = "<html><body><article>" + ("<p>" + PARAGRAPH * 5 + "</p>") * 8 + "</article></body></html>"
     batch.unique = False
     try:
         report = await batch.scraper._batch_report([BASE + "one", BASE + "two"])
-        assert report.outcome.stop_reason == reason
+        assert report.outcome.stop_reason == "frontier_exhausted"
         snapshot = batch.contexts[0].snapshot()
-        assert snapshot.page_attempts == snapshot.network_requests == len(batch.calls) == expected_calls
+        assert snapshot.page_attempts == snapshot.network_requests == len(batch.calls) == 2
         assert report.articles[0]["extraction_successful"]
         assert not any(item.get("content") for item in report.articles[1:])
-        if reason == "frontier_exhausted":
-            assert report.articles[1]["is_duplicate"]
+        assert report.articles[1]["is_duplicate"]
+        assert report.articles[1]["error"] == "Duplicate content"
     finally:
         await batch.scraper.stop()
 
@@ -385,6 +383,7 @@ async def test_public_default_batch_policy_failure_keeps_enhanced_failure_shape(
         assert batch.calls == []
         assert results[0]["extraction_successful"] is False
         assert results[0]["policy_reason"]
+        assert batch.contexts[0].snapshot().page_attempts == 1
         assert not any(key in results[0] for key in ("title", "author", "date", "content"))
     finally:
         await batch.scraper.stop()
@@ -495,7 +494,25 @@ async def test_enhanced_terminal_http_failure_does_not_render(batch, browser_out
         assert result["extraction_successful"] is False
         assert result["error"] == f"Article retrieval failed: HTTP {status} (expected terminal 2xx response)"
         assert browser_outbound == []
-        assert len(batch.calls) == batch.contexts[0].snapshot().page_attempts == 4
+        assert len(batch.calls) == batch.contexts[0].snapshot().page_attempts == 1
+    finally:
+        await batch.scraper.stop()
+
+
+@pytest.mark.asyncio
+async def test_default_batch_timeout_retries_once_then_delivers_in_input_order(batch):
+    def fail_once(url, kwargs):
+        if len(batch.calls) == 1:
+            raise TimeoutError()
+
+    batch.before_send = fail_once
+    urls = [BASE + "one", BASE + "two"]
+    try:
+        report = await batch.scraper._batch_report(urls)
+        assert [url for url, _ in batch.calls] == [urls[0], urls[0], urls[1]]
+        assert [item["url"] for item in report.articles] == urls
+        assert all(item["extraction_successful"] for item in report.articles)
+        assert batch.contexts[0].snapshot().page_attempts == 3
     finally:
         await batch.scraper.stop()
 

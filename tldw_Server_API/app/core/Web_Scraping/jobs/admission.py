@@ -69,6 +69,9 @@ PUBLIC_DIAGNOSTICS = frozenset(
     {
         "execution_failed",
         "source_extraction_failed",
+        "source_access_denied",
+        "duplicate_content",
+        "extraction_timeout",
         "deadline_exhausted",
         "budget_exhausted",
         "Job cancelled",

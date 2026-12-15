@@ -174,6 +174,11 @@ is not the canonical single-page facade.
 The `crawl` and `jobs` packages own recursive traversal and process-local job
 state as described in
 [ADR-105](../../../../Docs/ADR/105-web-scraping-crawl-and-process-local-job-ownership.md).
+The queue retries failed pages only for the structured `extraction_timeout`
+code, up to the job's `max_retries`. Policy denials and duplicate content
+always end the attempt sequence. Live callers receive the original failure
+while polling history reports a safe category.
+
 The enhanced scraper remains separate until its retry, job, and extraction
 semantics have their own migration design. The parallel legacy `WebSearch`
 package is unchanged. Phase 7 compatibility-wrapper and proven dead-code removal is
