@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass
 from threading import RLock
-from typing import Any
+from typing import Any, Literal
 
 from tldw_Server_API.app.core.Chat.chat_loop_schemas import ChatLoopEvent, ChatLoopEventType
 
@@ -32,11 +32,15 @@ class InMemoryChatLoopStore:
     def __init__(self) -> None:
         self._events: dict[str, list[ChatLoopEvent]] = defaultdict(list)
         self._checkpoints: dict[str, ChatLoopCheckpoint] = {}
+        # Checkpoints can drop the original proposal or resolution from the replay tail.
+        self._approvals: dict[tuple[str, str], str | None] = {}
         self._lock = RLock()
 
     def append(self, run_id: str, event: ChatLoopEventType, data: dict[str, Any]) -> ChatLoopEvent:
         """Append one event and return the canonical stored envelope."""
         with self._lock:
+            if self._terminal_event(run_id):
+                raise ValueError("run already ended")
             checkpoint = self._checkpoints.get(run_id)
             base_seq = checkpoint.last_seq if checkpoint is not None else 0
             if self._events[run_id]:
@@ -48,6 +52,22 @@ class InMemoryChatLoopStore:
                 event=event,
                 data=data,
             )
+            approval_id = data.get("approval_id")
+            if event in {"approval_required", "approval_resolved"}:
+                if not isinstance(approval_id, str) or not approval_id:
+                    raise ValueError("approval ID required")
+                key = (run_id, approval_id)
+                if event == "approval_required":
+                    if key in self._approvals:
+                        raise ValueError("approval already proposed")
+                    self._approvals[key] = None
+                else:
+                    decision = data.get("decision")
+                    if key not in self._approvals or self._approvals[key] is not None:
+                        raise ValueError("approval not pending")
+                    if decision not in ("approve", "reject"):
+                        raise ValueError("invalid decision")
+                    self._approvals[key] = decision
             self._events[run_id].append(record)
             if checkpoint is not None:
                 self._checkpoints[run_id] = ChatLoopCheckpoint(
@@ -57,6 +77,51 @@ class InMemoryChatLoopStore:
                     dropped_events=checkpoint.dropped_events,
                 )
             return record
+
+    def _terminal_event(self, run_id: str) -> str | None:
+        """The tail always retains the last event. Call with the store lock held."""
+        events = self._events.get(run_id)
+        if events and events[-1].event in {"run_complete", "run_error", "run_cancelled"}:
+            return events[-1].event
+        return None
+
+    def resolve_approval(self, run_id: str, approval_id: str, decision: Literal["approve", "reject"]) -> bool:
+        """Record an outstanding decision or acknowledge an identical retry."""
+        with self._lock:
+            key = (run_id, approval_id)
+            if key not in self._approvals:
+                return False
+            previous = self._approvals[key]
+            if previous is not None:
+                return previous == decision
+            if self._terminal_event(run_id):
+                return False
+            self.append(run_id, "approval_resolved", {"approval_id": approval_id, "decision": decision})
+            return True
+
+    def cancel(self, run_id: str) -> bool:
+        """Cancel an active run once, preserving any other terminal outcome."""
+        with self._lock:
+            if not self._events.get(run_id):
+                return False
+            terminal = self._terminal_event(run_id)
+            if terminal:
+                return terminal == "run_cancelled"
+            self.append(run_id, "run_cancelled", {})
+            return True
+
+    def finish(self, run_id: str, text: str | None) -> None:
+        """Publish one complete result atomically unless cancellation already won."""
+        with self._lock:
+            if self._terminal_event(run_id):
+                return
+            if not text:
+                self.append(run_id, "run_error", {"error": "Chat loop failed"})
+                return
+            self.append(run_id, "llm_chunk", {"text": text})
+            self.append(run_id, "llm_complete", {})
+            self.append(run_id, "assistant_message_committed", {"content": text})
+            self.append(run_id, "run_complete", {})
 
     def list_after(self, run_id: str, seq: int) -> list[ChatLoopEvent]:
         """List all events for run_id where event.seq > seq."""
