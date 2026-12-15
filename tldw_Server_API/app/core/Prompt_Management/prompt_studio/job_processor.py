@@ -5,6 +5,7 @@ import asyncio
 import json
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
+from itertools import product
 from typing import Any, Optional
 
 from loguru import logger
@@ -525,6 +526,22 @@ class JobProcessor:
                 for test_case_id in test_case_ids:
                     self._require_test_case_in_project(test_case_id, project_id)
 
+                remaining = product(test_case_ids, model_configs)
+                saved_ids = self._positive_id_list(
+                    evaluation.get("test_run_ids") or [], label="test run"
+                )
+                # A failed attempt records a case-major prefix. Validate all of
+                # it before dispatch, and keep the original IDs if validation fails.
+                if len(saved_ids) > len(test_case_ids) * len(model_configs):
+                    raise ValueError("Evaluation has more runs than configured cases")
+                restored = []
+                for run_id in saved_ids:
+                    case_id, config = next(remaining)
+                    restored.append(self._load_evaluation_run(
+                        run_id, project_id, prompt_id, case_id, config
+                    ))
+                test_runs = restored
+
                 self.db.update_evaluation(
                     evaluation_id,
                     {
@@ -533,13 +550,14 @@ class JobProcessor:
                     },
                 )
 
-                runtime = await get_runtime() if get_runtime is not None else None
-                for test_case_id in test_case_ids:
-                    for model_config in model_configs:
-                        run = await self._execute_test_case(
-                            prompt_id, test_case_id, model_config, runtime=runtime
-                        )
-                        test_runs.append(run)
+                runtime = None
+                for test_case_id, model_config in remaining:
+                    if runtime is None and get_runtime is not None:
+                        runtime = await get_runtime()
+                    run = await self._execute_test_case(
+                        prompt_id, test_case_id, model_config, runtime=runtime
+                    )
+                    test_runs.append(run)
 
                 aggregate_metrics = self._calculate_aggregate_metrics(test_runs)
                 total_tokens = aggregate_metrics["total_tokens"]
@@ -589,12 +607,36 @@ class JobProcessor:
                 {
                     "status": "failed",
                     "error_message": "Prompt Studio evaluation job failed",
-                    "test_run_ids": [run["id"] for run in test_runs],
+                    **({"test_run_ids": [run["id"] for run in test_runs]} if test_runs else {}),
                     "completed_at": datetime.now(timezone.utc),
                 },
             )
 
             raise
+
+    def _load_evaluation_run(
+        self, run_id: int, project_id: int, prompt_id: int, case_id: int, config: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Only reuse a measured result for the same case and model in this project."""
+        run = self.db.get_test_run(run_id)
+        params = config["parameters"]
+        if (
+            not run
+            or run.get("project_id") != project_id
+            or run.get("prompt_id") != prompt_id
+            or run.get("test_case_id") != case_id
+            or run.get("model_name") != config["model"]
+            or run.get("model_params") != {
+                "provider": config["provider"],
+                "temperature": float(params.get("temperature", 0.7)),
+                "max_tokens": int(params.get("max_tokens", 1000)),
+            }
+            or "aggregate_score" not in (run.get("scores") or {})
+            or run.get("execution_time_ms") is None
+            or run.get("error_message")
+        ):
+            raise ValueError("Stored test run does not match the evaluation snapshot")
+        return run
 
     async def _execute_test_case(
         self,

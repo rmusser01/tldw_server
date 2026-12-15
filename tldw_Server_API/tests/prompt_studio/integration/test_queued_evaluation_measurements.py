@@ -148,3 +148,35 @@ async def test_case_model_matrix_uses_each_persisted_configuration(queued_evalua
     ] * 2
     assert result["total_tokens"] == 36
     assert result["total_cost"] == 0.75
+
+
+async def test_retry_does_not_rebill_completed_evaluation_cases(queued_evaluation):
+    """Retry a transient failure resolving the second case after the first was saved."""
+    q = queued_evaluation
+    credential = q.runtime.resolve.return_value
+    q.runtime.resolve.side_effect = [credential, TimeoutError(), credential, credential]
+    q.responses.append(q.responses[1])
+    with pytest.raises(jobs_worker.PromptStudioJobError) as raised:
+        await jobs_worker._handle_job(q.job, job_manager=q.manager)
+    assert raised.value.retryable
+    original = q.db.get_evaluation(q.evaluation_id)["test_run_ids"]
+    assert len(original) == 1
+    await jobs_worker._handle_job(q.job, job_manager=q.manager)
+    assert [req["messages"][-1]["content"] for req in q.calls] == ["Say red", "Say green"]
+    final = q.db.get_evaluation(q.evaluation_id)
+    assert final["test_run_ids"][0] == original[0]
+    assert final["total_tokens"] == 18
+    assert final["total_cost"] == 0.375
+
+
+async def test_retry_rejects_mismatched_prior_runs_without_losing_receipts(queued_evaluation):
+    """A stale or reordered run list cannot cause a new billable request."""
+    q = queued_evaluation
+    await jobs_worker._handle_job(q.job, job_manager=q.manager)
+    ids = q.db.get_evaluation(q.evaluation_id)["test_run_ids"]
+    q.db.update_evaluation(q.evaluation_id, {"status": "failed", "test_run_ids": [ids[1]]})
+    with pytest.raises(jobs_worker.PromptStudioJobError) as raised:
+        await jobs_worker._handle_job(q.job, job_manager=q.manager)
+    assert not raised.value.retryable
+    assert len(q.calls) == 2
+    assert q.db.get_evaluation(q.evaluation_id)["test_run_ids"] == [ids[1]]
