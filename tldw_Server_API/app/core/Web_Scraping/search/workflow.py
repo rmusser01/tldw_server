@@ -374,7 +374,7 @@ def generate_and_search(question: str, search_params: dict) -> dict:
         # Add a small random delay between sub-queries to avoid rate limiting
         # Skip delay for the very first query
         if idx > 0:
-            sleep_time = random.uniform(1, 1.5)
+            sleep_time = random.uniform(1, 1.5)  # nosec B311 - subquery delay jitter only
             time.sleep(sleep_time)
         call_search_params = search_params
         if (
