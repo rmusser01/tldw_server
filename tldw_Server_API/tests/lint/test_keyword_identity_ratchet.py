@@ -90,7 +90,6 @@ KEYWORD_NORMALIZATION_BASELINE: dict[str, int] = {
     "tldw_Server_API/app/core/DB_Management/media_db/repositories/clone_snapshot_repository.py": 1,
     "tldw_Server_API/app/core/Ingestion_Media_Processing/Books/Book_Processing_Lib.py": 1,
     "tldw_Server_API/app/core/Ingestion_Media_Processing/Upload_Sink.py": 1,
-    "tldw_Server_API/app/core/LLM_Calls/structured_output.py": 1,
     "tldw_Server_API/app/core/Local_LLM/Llamafile_Handler.py": 1,
     "tldw_Server_API/app/core/MCP_unified/tests/test_notes_crud_tags.py": 2,  # fake DB in a test
     "tldw_Server_API/app/core/Notes/attachment_policy.py": 2,
