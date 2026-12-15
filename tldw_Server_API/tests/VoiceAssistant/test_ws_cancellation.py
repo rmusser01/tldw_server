@@ -242,3 +242,27 @@ async def test_subscription_closes_generator_when_disconnect_interrupts_write(mo
         assert closed.is_set()
     finally:
         await events.aclose()
+
+
+async def test_workflow_cancel_acknowledges_after_subscription_timeout(monkeypatch, router):
+    async def progress(**kwargs):
+        yield WorkflowProgressEvent(
+            "workflow_timeout",
+            kwargs["run_id"],
+            message="Progress subscription timed out",
+            is_terminal=True,
+        )
+
+    monkeypatch.setattr(router, "stream_workflow_progress", progress)
+    monkeypatch.setattr(router, "cancel_workflow", AsyncMock(return_value=True))
+    async with live_socket() as (send, receive):
+        send("workflow_subscribe", run_id="timed-out")
+        timed_out = await receive()
+        assert timed_out["type"] == "workflow_complete" and timed_out["status"] == "timeout"
+        # Let the finished subscription task settle before cancelling the still-running workflow.
+        await asyncio.sleep(0.05)
+        send("workflow_cancel", run_id="timed-out")
+        ack = await receive()
+        assert ack["type"] == "workflow_complete"
+        assert ack["run_id"] == "timed-out"
+        assert ack["status"] == "cancelled"
