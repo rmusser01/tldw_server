@@ -274,6 +274,7 @@ def test_windows_snapshot_has_protected_owner_and_system_dacl(admin):
         {"A": {"value": "invalid 25%"}},
         {"A": {"value": "%(missing)s"}},
         {"A": {"value": "line1\rline2"}},
+        {"A": {"value": "line1\r    line2"}},
         {"": {"value": "ok"}},
         {"   ": {"value": "ok"}},
         {"Bad\nSec": {"value": "ok"}},
@@ -304,6 +305,7 @@ def test_invalid_import_preserves_ini_and_previous_rollback(admin, sections):
         ("Main", {"path": "%(missing)s"}),
         ("Main", {"literal": "invalid 25%"}),
         ("Main", {"value": "line1\rline2"}),
+        ("Main", {"value": "line1\r    line2"}),
         ("Main", {"": "ok"}),
         ("Main", {"bad\nkey": "ok"}),
         ("Main", {"bad\rkey": "ok"}),
@@ -323,3 +325,15 @@ def test_invalid_section_update_returns_422_and_preserves_ini(admin, section_pat
     assert result.status_code == 422  # nosec B101
     assert (ini.read_bytes(), profiles.read_bytes()) == previous  # nosec B101
     assert client.get(BASE + "/export").status_code == 200  # nosec B101
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_multiline_section_update_accepts_normal_newlines(admin, newline):
+    client, ini, _ = admin
+    result = client.put(
+        BASE + "/sections/Main", json={"values": {"value": f"line1{newline}line2"}}
+    )
+    assert result.status_code == 200  # nosec B101
+    parser = configparser.ConfigParser()
+    parser.read(ini, encoding="utf-8")
+    assert parser.get("Main", "value") == "line1\nline2"  # nosec B101

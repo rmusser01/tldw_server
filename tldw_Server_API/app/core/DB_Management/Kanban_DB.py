@@ -39,6 +39,7 @@ from loguru import logger  # noqa: E402
 
 from tldw_Server_API.app.core.config import settings  # noqa: E402
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths  # noqa: E402
+from tldw_Server_API.app.core.DB_Management.kanban_schema import ensure_kanban_schema  # noqa: E402
 from tldw_Server_API.app.core.exceptions import StorageUnavailableError  # noqa: E402
 from tldw_Server_API.app.core.testing import is_test_context  # noqa: E402
 from tldw_Server_API.app.core.Utils.iso_datetime import utc_iso_sort_key  # noqa: E402
@@ -162,30 +163,34 @@ def _kanban_card_indexable(
     card_id: int,
     expected_version: Any | None = None,
 ) -> bool:
-    """Return True when a card exists, is not deleted/archived, and matches the expected version."""
+    """Check the card and its board owner on a read-only connection to an existing store."""
     try:
-        db_path = DatabasePaths.get_kanban_db_path(user_id)
-        db = KanbanDB(db_path=str(db_path), user_id=str(user_id))
+        user_id = str(user_id)
+        db_path, _ = _normalize_db_path(str(DatabasePaths.resolve_kanban_db_path(user_id)), user_id, existing_only=True)
+        path = Path(db_path)
         try:
-            card = db.get_card(card_id, include_deleted=True)
-            if not card:
+            with contextlib.closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=30)) as conn:
+                row = conn.execute(
+                    """SELECT c.version, c.deleted, c.archived FROM kanban_cards c
+                       JOIN kanban_boards b ON b.id = c.board_id WHERE c.id = ? AND b.user_id = ?""",
+                    (card_id, _normalize_user_id_for_records(user_id)),
+                ).fetchone()
+        except sqlite3.OperationalError as exc:
+            if str(exc) in {"no such table: kanban_cards", "no such table: kanban_boards"}:
                 return False
-            if card.get("deleted") or card.get("archived"):
+            if exc.sqlite_errorcode == sqlite3.SQLITE_CANTOPEN and not path.exists():
                 return False
-            if expected_version is not None:
-                try:
-                    expected_version = int(expected_version)
-                except (TypeError, ValueError):
-                    expected_version = None
-            return not (expected_version is not None and int(card.get("version") or 0) != expected_version)
-        finally:
-            try:
-                db.close()
-            except _KANBAN_NONCRITICAL_EXCEPTIONS as exc:
-                logger.warning(
-                    "Error closing db in _kanban_card_indexable during db.close(): "
-                    f"user_id={user_id}, card_id={card_id}, error={exc}"
-                )
+            raise
+        if row is None:
+            return False
+        version, deleted, archived = row
+        if deleted or archived:
+            return False
+        try:
+            expected = int(expected_version) if expected_version is not None else None
+        except (TypeError, ValueError):
+            expected = None
+        return expected is None or int(version or 0) == expected
     except _KANBAN_NONCRITICAL_EXCEPTIONS as exc:
         logger.warning(f"Kanban card indexability check failed: {exc}")
         return False
@@ -466,18 +471,13 @@ class KanbanDB:
                 yield conn
 
     def _ensure_schema(self) -> None:
-        """Create all tables, indexes, and triggers if they don't exist."""
-        with self._lock:
-            conn = self._connect()
+        """Initialize or repair the versioned schema before serving Kanban operations."""
+        with self._lock, contextlib.closing(self._connect()) as conn:
             try:
-                conn.executescript(self._get_schema_sql())
-                conn.commit()
-                logger.debug("Kanban schema ensured")
-            except _KANBAN_NONCRITICAL_EXCEPTIONS as e:
+                ensure_kanban_schema(conn, self._get_schema_sql)
+            except (sqlite3.Error, *_KANBAN_NONCRITICAL_EXCEPTIONS) as e:
                 logger.error(f"Failed to ensure schema: {e}")
                 raise KanbanDBError(f"Schema creation failed: {e}") from e  # noqa: TRY003
-            finally:
-                conn.close()
 
     def close(self) -> None:
         """
@@ -522,7 +522,7 @@ class KanbanDB:
         self.close()
 
     def _get_schema_sql(self) -> str:
-        """Return the complete schema SQL."""
+        """Return the base tables and indexes installed by the Kanban schema migration."""
         return """
 -- Boards
 CREATE TABLE IF NOT EXISTS kanban_boards (
@@ -803,41 +803,6 @@ CREATE TABLE IF NOT EXISTS kanban_card_links (
 CREATE INDEX IF NOT EXISTS idx_card_links_card ON kanban_card_links(card_id);
 CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_type, linked_id);
 
--- FTS5 for card search
-CREATE VIRTUAL TABLE IF NOT EXISTS kanban_cards_fts USING fts5(
-    title,
-    description,
-    content='kanban_cards',
-    content_rowid='id'
-);
-
--- Triggers for FTS sync (handles archive and soft delete)
--- Only index cards that are neither archived nor deleted
-DROP TRIGGER IF EXISTS kanban_cards_ai;
-CREATE TRIGGER kanban_cards_ai AFTER INSERT ON kanban_cards
-WHEN NEW.deleted = 0 AND NEW.archived = 0 BEGIN
-    INSERT INTO kanban_cards_fts(rowid, title, description)
-    VALUES (NEW.id, NEW.title, NEW.description);
-END;
-
-DROP TRIGGER IF EXISTS kanban_cards_ad;
-CREATE TRIGGER kanban_cards_ad AFTER DELETE ON kanban_cards BEGIN
-    INSERT INTO kanban_cards_fts(kanban_cards_fts, rowid, title, description)
-    VALUES ('delete', OLD.id, OLD.title, OLD.description);
-END;
-
--- Handle content updates, archive, and soft delete/restore
-DROP TRIGGER IF EXISTS kanban_cards_au;
-CREATE TRIGGER kanban_cards_au AFTER UPDATE ON kanban_cards BEGIN
-    -- Only remove old entry if it was previously indexed (not deleted and not archived)
-    INSERT INTO kanban_cards_fts(kanban_cards_fts, rowid, title, description)
-    SELECT 'delete', OLD.id, OLD.title, OLD.description
-    WHERE OLD.deleted = 0 AND OLD.archived = 0;
-    -- Only re-add if not deleted AND not archived
-    INSERT INTO kanban_cards_fts(rowid, title, description)
-    SELECT NEW.id, NEW.title, NEW.description
-    WHERE NEW.deleted = 0 AND NEW.archived = 0;
-END;
 """
 
     # =========================================================================
@@ -5757,112 +5722,56 @@ END;
         return deleted
 
     def assign_label_to_card(self, card_id: int, label_id: int, *, _include_deleted_parent: bool = False) -> bool:
-        """
-        Assign a label to a card.
-
-        Args:
-            card_id: The card ID.
-            label_id: The label ID.
-
-        Returns:
-            True if assigned successfully.
-
-        Raises:
-            NotFoundError: If card or label not found.
-            InputError: If label doesn't belong to the card's board.
-        """
-        assigned = False
-        with self._lock:
-            conn = self._connect()
-            try:
-                # Get card
-                card = self._get_card_by_id(conn, card_id, include_deleted=_include_deleted_parent)
-                if not card:
-                    raise NotFoundError("Card not found", entity="card", entity_id=card_id)  # noqa: TRY003
-
-                # Get label
-                label = self._get_label_by_id(conn, label_id)
-                if not label:
-                    raise NotFoundError("Label not found", entity="label", entity_id=label_id)  # noqa: TRY003
-
-                # Verify label belongs to the same board as the card
-                if label["board_id"] != card["board_id"]:
-                    raise InputError("Label does not belong to the card's board")  # noqa: TRY003
-
-                # Insert (ignore if already exists)
-                now = _utcnow_iso()
-                try:
-                    conn.execute(
-                        "INSERT INTO kanban_card_labels (card_id, label_id, created_at) VALUES (?, ?, ?)",
-                        (card_id, label_id, now)
-                    )
-
-                    # Log activity
-                    self._log_activity_internal(
-                        conn, card["board_id"], "label_assigned", "card", entity_id=card_id,
-                        list_id=card["list_id"], card_id=card_id,
-                        details={"label_id": label_id, "label_name": label["name"]}
-                    )
-
-                    conn.commit()
-                    assigned = True
-                except sqlite3.IntegrityError:
-                    # Already exists, that's fine
-                    pass
-
-            finally:
-                conn.close()
-
-        if assigned:
-            self._sync_vector_index_for_card_id(card_id)
-        return assigned
+        """Assign a label on the card's board, returning False for an existing link."""
+        return self._change_card_label(card_id, label_id, assign=True, include_deleted=_include_deleted_parent)
 
     def remove_label_from_card(self, card_id: int, label_id: int) -> bool:
-        """
-        Remove a label from a card.
+        """Remove an owned label link, including invalid links left by older bulk operations."""
+        return self._change_card_label(card_id, label_id, assign=False)
 
-        Args:
-            card_id: The card ID.
-            label_id: The label ID.
+    def _change_card_label(
+        self, card_id: int, label_id: int, *, assign: bool, include_deleted: bool = False
+    ) -> bool:
+        """Validate a single link and persist its activity in the same transaction."""
+        with self._lock, self._transaction() as conn:
+            card = self._get_card_by_id(conn, card_id, include_deleted=include_deleted)
+            if not card:
+                raise NotFoundError("Card not found", entity="card", entity_id=card_id)  # noqa: TRY003
+            label = self._get_label_by_id(conn, label_id)
+            if not label:
+                if not assign:
+                    return False
+                raise NotFoundError("Label not found", entity="label", entity_id=label_id)  # noqa: TRY003
+            if assign and label["board_id"] != card["board_id"]:
+                raise InputError("Label does not belong to the card's board")  # noqa: TRY003
 
-        Returns:
-            True if removed, False if the association didn't exist.
-        """
-        removed = False
-        with self._lock:
-            conn = self._connect()
-            try:
-                # Verify card belongs to user
-                card = self._get_card_by_id(conn, card_id)
-                if not card:
-                    raise NotFoundError("Card not found", entity="card", entity_id=card_id)  # noqa: TRY003
+            if assign:
+                changed = self._insert_card_label(conn, card_id, label_id, _utcnow_iso())
+            else:
+                changed = conn.execute(
+                    "DELETE FROM kanban_card_labels WHERE card_id = ? AND label_id = ?", (card_id, label_id)
+                ).rowcount > 0
+            if not changed:
+                return False
+            self._log_activity_internal(
+                conn, card["board_id"], "label_assigned" if assign else "label_removed", "card",
+                entity_id=card_id, list_id=card["list_id"], card_id=card_id,
+                details={"label_id": label_id, "label_name": label["name"]},
+            )
 
-                # Get label info for activity log
-                label = self._get_label_by_id(conn, label_id)
+        self._sync_vector_index_for_card_id(card_id)
+        return True
 
-                cur = conn.execute(
-                    "DELETE FROM kanban_card_labels WHERE card_id = ? AND label_id = ?",
-                    (card_id, label_id)
-                )
-
-                if cur.rowcount > 0 and label:
-                    # Log activity
-                    self._log_activity_internal(
-                        conn, card["board_id"], "label_removed", "card", entity_id=card_id,
-                        list_id=card["list_id"], card_id=card_id,
-                        details={"label_id": label_id, "label_name": label["name"]}
-                    )
-
-                conn.commit()
-
-                removed = cur.rowcount > 0
-
-            finally:
-                conn.close()
-
-        if removed:
-            self._sync_vector_index_for_card_id(card_id)
-        return removed
+    @staticmethod
+    def _insert_card_label(conn: sqlite3.Connection, card_id: int, label_id: int, now: str) -> bool:
+        """Only an existing association is a benign conflict."""
+        return conn.execute(
+            """
+            INSERT INTO kanban_card_labels (card_id, label_id, created_at) VALUES (?, ?, ?)
+            ON CONFLICT(card_id, label_id) DO NOTHING
+            """,
+            (card_id, label_id, now),
+        ).rowcount > 0
 
     def get_card_labels(self, card_id: int) -> list[dict[str, Any]]:
         """Get all labels assigned to a card."""
@@ -7774,126 +7683,99 @@ END;
         self,
         card_ids: list[int],
         add_label_ids: list[int] | None = None,
-        remove_label_ids: list[int] | None = None
+        remove_label_ids: list[int] | None = None,
     ) -> dict[str, Any]:
-        """
-        Add and/or remove labels from multiple cards.
+        """Apply same-board labels atomically and count each changed card once.
 
-        Args:
-            card_ids: List of card IDs.
-            add_label_ids: Label IDs to add to all cards.
-            remove_label_ids: Label IDs to remove from all cards.
-
-        Returns:
-            Dict with success status and updated count.
+        Additions take precedence over removals, as in remove-then-add order.
+        A label already in its requested final state is a no-op.
         """
-        if not card_ids:
+        additions = dict.fromkeys(add_label_ids or [])
+        removals = dict.fromkeys(label for label in remove_label_ids or [] if label not in additions)
+        if not card_ids or not (additions or removals):
             return {"success": True, "updated_count": 0}
 
-        add_label_ids = add_label_ids or []
-        remove_label_ids = remove_label_ids or []
-
-        if not add_label_ids and not remove_label_ids:
-            return {"success": True, "updated_count": 0}
-
-        result: dict[str, Any] = {}
-        with self._lock:
-            conn = self._connect()
-            try:
-                # Get all cards and verify they exist
-                placeholders = ",".join("?" * len(card_ids))
-                cur = conn.execute(
-                    """
-                    SELECT id, board_id, title FROM kanban_cards
-                    WHERE id IN ({placeholders}) AND deleted = 0
-                    """.format_map(locals()),  # nosec B608
-                    card_ids
-                )
-                cards = cur.fetchall()
-
-                if len(cards) != len(card_ids):
-                    found_ids = {c["id"] for c in cards}
-                    missing = set(card_ids) - found_ids
-                    raise NotFoundError(f"Cards not found: {missing}", entity="card")  # noqa: TRY003
-
-                # Get unique board IDs
-                board_ids = {c["board_id"] for c in cards}
-
-                # Verify labels belong to the same boards as the cards
-                all_label_ids = set(add_label_ids) | set(remove_label_ids)
-                if all_label_ids:
-                    label_placeholders = ",".join("?" * len(all_label_ids))
-                    cur = conn.execute(
-                        f"SELECT id, board_id, name FROM kanban_labels WHERE id IN ({label_placeholders})",  # nosec B608
-                        list(all_label_ids)
+        changed_ids: list[int] = []
+        with self._lock, self._transaction() as conn:
+            cards, labels = self._bulk_label_targets(conn, set(card_ids), set(additions) | set(removals))
+            remove_slots = ",".join("?" * len(removals))
+            now = _utcnow_iso()
+            for card in cards:
+                card_id = card["id"]
+                changes: list[tuple[str, int]] = []
+                if removals:
+                    # Read the affected IDs under the writer lock for SQLite versions without RETURNING.
+                    params = [card_id, *removals]
+                    where = f"card_id = ? AND label_id IN ({remove_slots})"
+                    current = conn.execute(
+                        f"SELECT label_id FROM kanban_card_labels WHERE {where}", params  # nosec B608
                     )
-                    labels = {row["id"]: row for row in cur.fetchall()}
+                    changes.extend(("label_removed", row["label_id"]) for row in current)
+                    if changes:
+                        conn.execute(f"DELETE FROM kanban_card_labels WHERE {where}", params)  # nosec B608
+                for label_id in additions:
+                    if self._insert_card_label(conn, card_id, label_id, now):
+                        changes.append(("label_assigned", label_id))
 
-                    for label_id in all_label_ids:
-                        if label_id not in labels:
-                            raise NotFoundError(f"Label {label_id} not found", entity="label", entity_id=label_id)  # noqa: TRY003
-                        if labels[label_id]["board_id"] not in board_ids:
-                            raise InputError(f"Label {label_id} does not belong to the same board as the cards")  # noqa: TRY003
+                if not changes:
+                    continue
+                for action, label_id in changes:
+                    self._log_activity_internal(
+                        conn, card["board_id"], action, "card", entity_id=card_id,
+                        list_id=card["list_id"], card_id=card_id,
+                        details={
+                            "label_id": label_id,
+                            "label_name": labels[label_id]["name"],
+                            "card_title": card["title"],
+                        },
+                    )
+                conn.execute(
+                    "UPDATE kanban_cards SET updated_at = ?, version = version + 1 WHERE id = ?",
+                    (now, card_id),
+                )
+                changed_ids.append(card_id)
 
-                now = _utcnow_iso()
-                updated_count = 0
+        if changed_ids:
+            self._sync_vector_index_for_card_ids(changed_ids)
+        return {"success": True, "updated_count": len(changed_ids)}
 
-                for card in cards:
-                    card_updated = False
+    def _bulk_label_targets(
+        self, conn: sqlite3.Connection, card_ids: set[int], label_ids: set[int]
+    ) -> tuple[list[sqlite3.Row], dict[int, sqlite3.Row]]:
+        """Resolve the whole owned batch before mutating any associations."""
+        card_slots = ",".join("?" * len(card_ids))
+        cards = conn.execute(
+            f"""
+            SELECT c.id, c.board_id, c.list_id, c.title FROM kanban_cards c
+            JOIN kanban_boards b ON b.id = c.board_id
+            WHERE c.id IN ({card_slots}) AND c.deleted = 0 AND b.user_id = ?
+            """,  # nosec B608
+            [*card_ids, self.user_id],
+        ).fetchall()
+        if len(cards) != len(card_ids):
+            missing = card_ids - {card["id"] for card in cards}
+            raise NotFoundError(f"Cards not found: {missing}", entity="card")  # noqa: TRY003
 
-                    # Remove labels
-                    if remove_label_ids:
-                        remove_placeholders = ",".join("?" * len(remove_label_ids))
-                        cur = conn.execute(
-                            f"DELETE FROM kanban_card_labels WHERE card_id = ? AND label_id IN ({remove_placeholders})",  # nosec B608
-                            [card["id"]] + remove_label_ids
-                        )
-                        if cur.rowcount > 0:
-                            card_updated = True
-                            for label_id in remove_label_ids:
-                                if label_id in labels:
-                                    self._log_activity_internal(
-                                        conn, card["board_id"], "label_removed", "card",
-                                        entity_id=card["id"], card_id=card["id"],
-                                        details={"label_name": labels[label_id]["name"], "card_title": card["title"]}
-                                    )
+        label_slots = ",".join("?" * len(label_ids))
+        rows = conn.execute(
+            f"""
+            SELECT l.id, l.board_id, l.name FROM kanban_labels l
+            JOIN kanban_boards b ON b.id = l.board_id
+            WHERE l.id IN ({label_slots}) AND b.user_id = ?
+            """,  # nosec B608
+            [*label_ids, self.user_id],
+        )
+        labels = {row["id"]: row for row in rows}
+        if len(labels) != len(label_ids):
+            missing_id = min(label_ids - labels.keys())
+            raise NotFoundError(f"Label {missing_id} not found", entity="label", entity_id=missing_id)  # noqa: TRY003
 
-                    # Add labels
-                    if add_label_ids:
-                        for label_id in add_label_ids:
-                            try:
-                                conn.execute(
-                                    "INSERT INTO kanban_card_labels (card_id, label_id, created_at) VALUES (?, ?, ?)",
-                                    (card["id"], label_id, now)
-                                )
-                                card_updated = True
-                                self._log_activity_internal(
-                                    conn, card["board_id"], "label_assigned", "card",
-                                    entity_id=card["id"], card_id=card["id"],
-                                    details={"label_name": labels[label_id]["name"], "card_title": card["title"]}
-                                )
-                            except sqlite3.IntegrityError:
-                                # Label already assigned, skip
-                                pass
-
-                    if card_updated:
-                        # Update card's updated_at
-                        conn.execute(
-                            "UPDATE kanban_cards SET updated_at = ?, version = version + 1 WHERE id = ?",
-                            (now, card["id"])
-                        )
-                        updated_count += 1
-
-                conn.commit()
-
-                result = {"success": True, "updated_count": updated_count}
-
-            finally:
-                conn.close()
-
-        if result.get("updated_count"):
-            self._sync_vector_index_for_card_ids(card_ids)
-        return result
+        # Every label applies to every card, so the union must be a single board.
+        boards = {card["board_id"] for card in cards}
+        boards.update(label["board_id"] for label in labels.values())
+        if len(boards) != 1:
+            raise InputError("Labels and cards must belong to the same board")  # noqa: TRY003
+        return cards, labels
 
     # =========================================================================
     # Phase 3: Card Filtering

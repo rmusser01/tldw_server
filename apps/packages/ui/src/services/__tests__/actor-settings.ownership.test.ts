@@ -909,6 +909,10 @@ describe("qualified scene and character-default records", () => {
     operationCurrent = false
     release()
     await expect(pending).rejects.toThrow("actor_settings_unavailable")
+    await expect(pending).rejects.toMatchObject({
+      cause: new Error("actor_settings_scope_changed")
+    })
+    expect(console.error).not.toHaveBeenCalled()
     expect(native.isCurrent()).toBe(true)
   })
   it("freezes the scene proposal before a held conditional write", async () => {

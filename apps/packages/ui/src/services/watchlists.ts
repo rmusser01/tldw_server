@@ -3,9 +3,10 @@
  * Provides typed access to tldw_server2 /api/v1/watchlists endpoints
  */
 
+import { getWatchlistsAccountGeneration } from "@/services/watchlists-account-boundary"
 import { bgRequest, bgUpload } from "@/services/background-proxy"
 import type { ClientPathRuntimeWithQuery } from "@/services/tldw/openapi-guard"
-import { getTldwTTSModel, getTldwTTSVoice } from "@/services/tts"
+import { getTldwTTSSelection } from "@/services/tts"
 import type {
   ClaimCluster,
   JobPreviewResult,
@@ -712,8 +713,9 @@ export interface WatchlistAudioSettingsTestRequest {
 export const testWatchlistAudioSettings = async (
   payload: WatchlistAudioSettingsTestRequest
 ): Promise<ArrayBuffer> => {
-  const model = payload.model || (await getTldwTTSModel())
-  const voice = payload.voice || (await getTldwTTSVoice())
+  const legacy = !payload.model || !payload.voice ? await getTldwTTSSelection("legacy") : undefined
+  const model = payload.model || legacy?.model
+  const voice = payload.voice || legacy?.voice
 
   return bgRequest<ArrayBuffer>({
     path: "/api/v1/audio/speech",
@@ -872,6 +874,19 @@ export const getWatchlistRunBriefing = async (
   })
 }
 
+// Only concurrent requests for the same account and operation share a result.
+// A settled request must never consume a later intentional retry.
+const pendingActions = new Map<string, Promise<unknown>>()
+
+function submitOnce<T>(action: string, submit: () => Promise<T>): Promise<T> {
+  const key = getWatchlistsAccountGeneration() + ":" + action
+  const existing = pendingActions.get(key)
+  if (existing) return existing as Promise<T>
+  const pending = Promise.resolve(submit()).finally(() => pendingActions.delete(key))
+  pendingActions.set(key, pending)
+  return pending
+}
+
 export const retryWatchlistBriefingStage = async (
   runId: number,
   stage: WatchlistBriefingRetryStage,
@@ -882,30 +897,30 @@ export const retryWatchlistBriefingStage = async (
   } = {}
 ): Promise<WatchlistBriefingProjection> => {
   const { signal, ...bodyOptions } = options
-  return bgRequest<WatchlistBriefingProjection>({
+  return submitOnce(`briefing:${runId}:${stage}:${!!options.regenerate}:${!!options.confirm_unknown_delivery_retry}`, () => bgRequest<WatchlistBriefingProjection>({
     path: `/api/v1/watchlists/runs/${runId}/briefing/retry`,
     method: "POST",
     body: { stage, ...bodyOptions },
     abortSignal: signal
-  })
+  }))
 }
 
 export const retryWatchlistRunAudio = async (
   runId: number
 ): Promise<WatchlistRunStageRetryResponse> => {
-  return bgRequest<WatchlistRunStageRetryResponse>({
+  return submitOnce(`audio:${runId}`, () => bgRequest<WatchlistRunStageRetryResponse>({
     path: `/api/v1/watchlists/runs/${runId}/retry-audio` as any,
     method: "POST"
-  })
+  }))
 }
 
 export const retryWatchlistRunDelivery = async (
   runId: number
 ): Promise<WatchlistRunStageRetryResponse> => {
-  return bgRequest<WatchlistRunStageRetryResponse>({
+  return submitOnce(`delivery:${runId}`, () => bgRequest<WatchlistRunStageRetryResponse>({
     path: `/api/v1/watchlists/runs/${runId}/retry-delivery` as any,
     method: "POST"
-  })
+  }))
 }
 
 export const getWatchlistRunDiagnostics = async (
@@ -918,11 +933,11 @@ export const getWatchlistRunDiagnostics = async (
 }
 
 export const triggerWatchlistRun = async (jobId: number): Promise<WatchlistRun> => {
-  return bgRequest<WatchlistRun>({
+  return submitOnce(`run:${jobId}`, () => bgRequest<WatchlistRun>({
     path: `/api/v1/watchlists/jobs/${jobId}/run` as any,
     method: "POST",
     timeoutMs: 600000
-  })
+  }))
 }
 
 export interface CancelWatchlistRunResponse {

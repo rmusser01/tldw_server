@@ -1,0 +1,228 @@
+import { act, renderHook, waitFor } from "@testing-library/react"
+import { beforeEach, describe, expect, it, vi } from "vitest"
+import type { MemoryDexie } from "@/components/Option/Playground/__tests__/harness/memory-dexie"
+
+const memory = vi.hoisted(() => ({ db: null as unknown }))
+
+vi.mock("@/db/dexie/schema", async () => {
+  const { createMemoryDexie } = await import(
+    "@/components/Option/Playground/__tests__/harness/memory-dexie"
+  )
+  memory.db = memory.db ?? createMemoryDexie()
+  return { db: memory.db }
+})
+
+import { getChatToolState, saveChatToolState } from "@/db/dexie/helpers"
+import { CHAT_LEVEL_SETTING_KEYS, useStoreChatModelSettings } from "@/store/model"
+import { useStoreMessageOption } from "@/store/option"
+import type { ChatDraftAddress } from "@/utils/chat-draft-address"
+import { useChatToolState } from "../useChatToolState"
+
+const db = () => memory.db as MemoryDexie
+const option = () => useStoreMessageOption.getState()
+const model = () => useStoreChatModelSettings.getState()
+const local = (id: string): ChatDraftAddress => ({ kind: "local", id, profileId: "profile-1" })
+const native = (id: string): ChatDraftAddress => ({ kind: "native", id, ownerKey: "owner-1", scope: { type: "global" } })
+
+const open = (id: string, address: ChatDraftAddress = local(id)) =>
+  act(async () => {
+    option().setChatDraftAddress(address, { kind: "switch" })
+    if (address.kind === "native") {
+      option().setServerChatId(address.id)
+      option().setHistoryId(id, { preserveServerChatId: true })
+    } else {
+      option().setHistoryId(id)
+    }
+  })
+
+const loaded = (id: string) =>
+  waitFor(async () => expect(await getChatToolState(id)).toBeDefined())
+
+const typeDraft = (values: { webSearch?: boolean; toolChoice?: "none" | "auto" | "required"; systemPrompt?: string; temperature?: number }) =>
+  act(async () => {
+    if (values.webSearch !== undefined) option().setWebSearch(values.webSearch)
+    if (values.toolChoice) option().setToolChoice(values.toolChoice)
+    if (values.systemPrompt !== undefined) model().updateSettings({ systemPrompt: values.systemPrompt })
+    if (values.temperature !== undefined) model().updateSettings({ temperature: values.temperature })
+  })
+
+describe("useChatToolState", () => {
+  beforeEach(async () => {
+    await db().chatHistories.clear()
+    await db().chatToolStates.clear()
+    useStoreMessageOption.setState({
+      historyId: null,
+      serverChatId: null,
+      webSearch: false,
+      toolChoice: "none",
+      selectedSystemPrompt: null,
+      chatDraftAddress: null,
+      chatDraftTransition: null
+    })
+    option().startNewChatDraft(false)
+    model().setChatLevelKeys(CHAT_LEVEL_SETTING_KEYS)
+    model().reset()
+  })
+
+  it("restores a chat's web search, model tools, instructions and style when it opens", async () => {
+    await saveChatToolState({
+      history_id: "h1",
+      webSearch: true,
+      toolChoice: "required",
+      instructions: { systemPrompt: "Be brief", templateId: null, selectedSystemPrompt: null },
+      style: { temperature: 0.2, topP: 0.8 },
+      updatedAt: 1
+    })
+    renderHook(() => useChatToolState())
+    await open("h1")
+    await waitFor(() => expect(option().webSearch).toBe(true))
+    expect(option().toolChoice).toBe("required")
+    expect(model().systemPrompt).toBe("Be brief")
+    expect(model().temperature).toBe(0.2)
+    expect(model().topP).toBe(0.8)
+  })
+
+  it("keeps each chat's values apart when switching chats", async () => {
+    const base = { toolChoice: "none" as const, instructions: { systemPrompt: "", templateId: null, selectedSystemPrompt: null }, style: {}, updatedAt: 1 }
+    await saveChatToolState({ history_id: "A", webSearch: true, ...base })
+    await saveChatToolState({ history_id: "B", webSearch: false, ...base })
+    renderHook(() => useChatToolState())
+    await open("A")
+    await waitFor(() => expect(option().webSearch).toBe(true))
+    await open("B")
+    await waitFor(() => expect(option().webSearch).toBe(false))
+    await open("A")
+    await waitFor(() => expect(option().webSearch).toBe(true))
+    expect((await getChatToolState("B"))?.webSearch).toBe(false)
+  })
+
+  it("saves a change to the open chat", async () => {
+    await db().chatHistories.put({ id: "h1", title: "h1", is_rag: false, createdAt: 1 } as never)
+    renderHook(() => useChatToolState())
+    await open("h1")
+    await loaded("h1")
+    await typeDraft({ webSearch: true, temperature: 0.3 })
+    await waitFor(async () => expect((await getChatToolState("h1"))?.webSearch).toBe(true))
+    expect((await getChatToolState("h1"))?.style).toEqual({ temperature: 0.3 })
+  })
+
+  it("carries a new chat's values into its first save", async () => {
+    renderHook(() => useChatToolState())
+    await typeDraft({ webSearch: true, toolChoice: "required", systemPrompt: "Be brief", temperature: 0.2 })
+    await act(async () => {
+      option().setChatDraftAddress(local("h9"), { kind: "bind", sourceAddress: option().chatDraftAddress })
+      option().setHistoryId("h9")
+    })
+    await loaded("h9")
+    expect(await getChatToolState("h9")).toMatchObject({
+      webSearch: true,
+      toolChoice: "required",
+      instructions: { systemPrompt: "Be brief" },
+      style: { temperature: 0.2 }
+    })
+    expect(option().webSearch).toBe(true)
+    expect(option().toolChoice).toBe("required")
+    expect(model().systemPrompt).toBe("Be brief")
+    expect(model().temperature).toBe(0.2)
+  })
+
+  it("carries a new chat's values when it is saved without an address change", async () => {
+    renderHook(() => useChatToolState())
+    await typeDraft({ webSearch: true, systemPrompt: "Persona rules" })
+    await act(async () => {
+      option().setHistoryId("h9")
+    })
+    await loaded("h9")
+    expect(await getChatToolState("h9")).toMatchObject({ webSearch: true, instructions: { systemPrompt: "Persona rules" } })
+    expect(option().webSearch).toBe(true)
+  })
+
+  it("opens a chat saved before this change with its last used prompt and default values", async () => {
+    await db().chatHistories.put({
+      id: "h5", title: "Old chat", is_rag: false, createdAt: 1,
+      last_used_prompt: { prompt_content: "Old" }
+    } as never)
+    renderHook(() => useChatToolState())
+    await typeDraft({ webSearch: true, toolChoice: "auto", temperature: 0.4 })
+    await open("h5")
+    await loaded("h5")
+    expect(option().webSearch).toBe(false)
+    expect(option().toolChoice).toBe("none")
+    expect(model().systemPrompt).toBe("Old")
+    expect(model().temperature).toBeUndefined()
+    expect(await getChatToolState("h5")).toMatchObject({
+      webSearch: false,
+      toolChoice: "none",
+      instructions: { systemPrompt: "Old" },
+      style: {}
+    })
+  })
+
+  it("opens a legacy chat from a fresh draft without adopting the draft's values", async () => {
+    await db().chatHistories.put({ id: "h5", title: "Old chat", is_rag: false, createdAt: 1 } as never)
+    renderHook(() => useChatToolState())
+    await typeDraft({ webSearch: true, systemPrompt: "Leak" })
+    await open("h5")
+    await loaded("h5")
+    expect(option().webSearch).toBe(false)
+    expect(model().systemPrompt ?? "").toBe("")
+  })
+
+  it("opens a server chat without adopting the draft's values", async () => {
+    await db().chatHistories.put({ id: "h6", title: "Server chat", is_rag: false, createdAt: 1, server_chat_id: "c1" } as never)
+    renderHook(() => useChatToolState())
+    await typeDraft({ webSearch: true, systemPrompt: "Leak" })
+    await open("h6", native("c1"))
+    await loaded("h6")
+    expect(option().webSearch).toBe(false)
+    expect(model().systemPrompt ?? "").toBe("")
+  })
+
+  it("never stores a temporary chat's values", async () => {
+    renderHook(() => useChatToolState())
+    await act(async () => {
+      option().setHistoryId("temp")
+    })
+    await typeDraft({ webSearch: true })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(await db().chatToolStates.toArray()).toEqual([])
+  })
+
+  it("keeps the recovered instructions when caching them fails and saves later edits", async () => {
+    await db().chatHistories.put({
+      id: "legacy", title: "Old chat", is_rag: false, createdAt: 1,
+      last_used_prompt: { prompt_content: "Keep me" }
+    } as never)
+    const write = vi.spyOn(db().chatToolStates, "put").mockRejectedValueOnce(new Error("temporary"))
+    try {
+      renderHook(() => useChatToolState())
+      await open("legacy")
+      await waitFor(() => expect(write).toHaveBeenCalled())
+      expect(model().systemPrompt).toBe("Keep me")
+      await typeDraft({ systemPrompt: "Revised" })
+      await waitFor(async () => expect((await getChatToolState("legacy"))?.instructions.systemPrompt).toBe("Revised"))
+    } finally {
+      write.mockRestore()
+    }
+  })
+
+  it("retries a transient history read instead of permanently preferring empty instructions", async () => {
+    const { pageAssistDatabase } = await import("@/db/dexie/chat")
+    await db().chatHistories.put({
+      id: "legacy", title: "Old chat", is_rag: false, createdAt: 1,
+      last_used_prompt: { prompt_content: "Keep these instructions" }
+    } as never)
+    const read = vi.spyOn(pageAssistDatabase, "getHistoryInfo").mockRejectedValueOnce(new Error("temporary"))
+    renderHook(() => useChatToolState())
+    await open("legacy")
+    await waitFor(() => expect(read).toHaveBeenCalledWith("legacy"))
+    await open("other")
+    await loaded("other")
+    expect((await pageAssistDatabase.getHistoryInfo("legacy"))?.last_used_prompt?.prompt_content).toBe("Keep these instructions")
+    await open("legacy")
+    await loaded("legacy")
+    expect((await getChatToolState("legacy"))?.instructions.systemPrompt).toBe("Keep these instructions")
+    expect(model().systemPrompt).toBe("Keep these instructions")
+    read.mockRestore()
+  })
+})

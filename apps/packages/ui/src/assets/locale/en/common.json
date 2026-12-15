@@ -336,7 +336,12 @@
       "conversation": "Conversation",
       "advanced": "Advanced",
       "actor": "Scene Director"
-    }
+    },
+    "conversation": {
+      "instructionsElsewhere": "Instructions are set in their own window.",
+      "editInInstructions": "Edit in Instructions"
+    },
+    "scopeHelpChat": "Temperature, top-p, top-k and penalties are saved with this chat; Style in Tools sets them too. Other Model and Advanced parameters are defaults for the selected model. Save applies staged defaults and scene edits to future turns. API/model choices apply immediately; conversation controls save separately to this chat."
   },
   "copilot": {
     "summary": "Summarize",

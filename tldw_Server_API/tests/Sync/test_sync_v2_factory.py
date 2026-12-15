@@ -73,7 +73,7 @@ def test_sync_v2_factory_registers_each_notes_organization_domain_as_a_complete_
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     note_db = SimpleNamespace(task_store=object())
-    monkeypatch.setattr(factory, "_sync_v2_store_for_user", lambda *args: object())
+    monkeypatch.setattr(factory, "_sync_v2_store_for_user", lambda *args: SimpleNamespace(db=object()))
     monkeypatch.setattr(factory, "_chacha_notes_db_for_user", lambda user_id: note_db)
     monkeypatch.setattr(factory, "_sync_v2_blob_store_for_user", lambda user_id: None)
 
@@ -118,7 +118,7 @@ def test_sync_v2_factory_registers_and_validates_notes_link_pair(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     note_db = SimpleNamespace(task_store=object())
-    monkeypatch.setattr(factory, "_sync_v2_store_for_user", lambda *args: object())
+    monkeypatch.setattr(factory, "_sync_v2_store_for_user", lambda *args: SimpleNamespace(db=object()))
     monkeypatch.setattr(factory, "_chacha_notes_db_for_user", lambda user_id: note_db)
     monkeypatch.setattr(factory, "_sync_v2_blob_store_for_user", lambda user_id: None)
 

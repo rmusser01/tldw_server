@@ -1283,6 +1283,9 @@
   "notesSearch_toolbarSave": {
     "message": "Save"
   },
+  "notesSearch_saveTitleRequired": {
+    "message": "Add a title to save."
+  },
   "notesSearch_linkedConversation": {
     "message": "Linked to conversation"
   },
@@ -6170,6 +6173,9 @@
   "notesSearch_graphViewMode": {
     "message": "Graph view"
   },
+  "notesSearch_graphControls": {
+    "message": "Graph controls"
+  },
   "notesSearch_graphCanvas": {
     "message": "Canvas"
   },
@@ -6249,7 +6255,7 @@
     "message": "Linked notes only"
   },
   "notesSearch_graphAllNotesFilterHint": {
-    "message": "Pick a tag to see part of it."
+    "message": "Pick a tag under Filters to see part of it."
   },
   "notesSearch_graphAllNotesFilterHintRecency": {
     "message": "Pick a tag or an Updated range to see part of it."
@@ -7813,5 +7819,8 @@
   },
   "quickIngest_web_lastReported": {
     "message": "Last reported: {{stage}}"
+  },
+  "promptSelect_savedPrompts": {
+    "message": "Saved prompts"
   }
 }

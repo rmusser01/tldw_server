@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { setTestViewportWidth } from "@/test-utils/viewportWidth";
 import React from "react";
 import {
   act,
@@ -157,6 +158,7 @@ const modelSettingsState = vi.hoisted(() => ({
   value: {
     systemPrompt: "",
     setSystemPrompt: vi.fn(),
+    setChatLevelKeys: vi.fn(),
     temperature: 0.7 as number | undefined,
     topP: 0.9 as number | undefined,
     topK: undefined as number | undefined,
@@ -400,6 +402,8 @@ vi.mock("@/db/dexie/helpers", () => ({
   getRecentChatFromWebUI: vi.fn(async () => null),
 }));
 
+// Per-chat tool state has its own tests; these mocked stores don't subscribe.
+vi.mock("@/hooks/chat/useChatToolState", () => ({ useChatToolState: () => undefined }))
 vi.mock("@/store/model", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/store/model")>();
   const useSettings = Object.assign(
@@ -594,6 +598,8 @@ const renderPlayground = () => render(<Playground />, {
   wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
 });
 afterEach(() => { cleanup(); queryClient.clear(); });
+
+setTestViewportWidth(1536);
 
 describe("Playground cockpit controls", () => {
   beforeEach(() => {
@@ -867,7 +873,7 @@ describe("Playground cockpit controls", () => {
         within(contextRail).queryByText("Draft a concise summary"),
       ).not.toBeInTheDocument();
       fireEvent.click(
-        within(contextRail).getByRole("button", { name: "Clear prompt" }),
+        within(contextRail).getByRole("button", { name: "Clear instructions" }),
       );
       expect(messageOptionState.value.setSelectedQuickPrompt).toHaveBeenCalledWith(
         null,
@@ -1054,9 +1060,9 @@ describe("Playground cockpit controls", () => {
       await screen.findByTestId("playground-cockpit-left-rail"),
     ).getByTestId("playground-context-rail");
     expect(within(contextRail).getByText("Web search")).toBeInTheDocument();
-    // Web search stays on across messages, so the rail must not say "next message".
+    // Web search stays on for the chat, so the rail must not say "next message".
     expect(
-      within(contextRail).getByText("On until you turn it off."),
+      within(contextRail).getByText("On for this chat."),
     ).toBeInTheDocument();
     expect(
       within(contextRail).getByRole("button", { name: "Disable web search" }),
@@ -1139,7 +1145,7 @@ describe("Playground cockpit controls", () => {
 
     fireEvent.click(
       within(promptSource as HTMLElement).getByRole("button", {
-        name: "Clear prompt",
+        name: "Clear instructions",
       }),
     );
     expect(messageOptionState.value.setSelectedQuickPrompt).toHaveBeenCalledWith(

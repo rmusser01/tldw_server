@@ -16,7 +16,7 @@ Central data stores and database abstractions for content, prompts, notes, evalu
   - Backend abstraction for SQLite and PostgreSQL (pooling, transactions, FTS, schema management).
   - Per-user database layout and helpers (paths, structure validation, backups).
   - Media DB v2 with soft-deletes, versioning, sync logs, FTS5, chunking support, claims, templates, and scope columns (org/team).
-  - ChaChaNotes DB for chat, characters, messages, and note-taking.
+  - ChaChaNotes DB for chat, characters, messages, and note-taking. Its `manuscript_versions` entry in `db_schema_version` installs manual writing snapshots at initialization. Existing SQLite snapshots keep their original rows and keys. PostgreSQL stores snapshot times as `TIMESTAMPTZ` and interprets legacy zone-less values as UTC.
   - Prompt Studio DB (projects, prompts, iterations, tests) + FTS and indices.
   - Evaluations DB for unified evaluation flows and metrics.
   - Workflows DB for job orchestration and scheduler state.
@@ -50,6 +50,7 @@ Central data stores and database abstractions for content, prompts, notes, evalu
   - `Workflows_DB.WorkflowsDatabase` — workflow/job orchestration state and scheduler.
   - Backends: `backends.sqlite_backend`, `backends.postgresql_backend`, helpers `tldw_Server_API/app/core/DB_Management/backends/fts_translator.py`, `tldw_Server_API/app/core/DB_Management/backends/query_utils.py`, and `tldw_Server_API/app/core/DB_Management/backends/pg_rls_policies.py`.
 - Data Models & DB:
+  - Kanban opens its per-user SQLite store with a versioned FTS5 index. The first upgrade rebuilds searchable cards and installs the triggers in one writer transaction. Archived and deleted cards stay out of subsequent index rebuilds. Embedding jobs read card eligibility from an existing store.
   - Media v2 tables include `Media`, `Keywords`, `MediaKeywords`, `Transcripts`, `MediaChunks`, `UnvectorizedMediaChunks`, `DocumentVersions`, `DocumentStructureIndex`, `ChunkingTemplates`, `sync_log`, `Claims`, plus indices and FTS tables.
   - With `RAG_ENABLE_STRUCTURE_INDEX` enabled, ingesting or replacing a document’s complete chunk list publishes its sections and paragraphs in the same transaction. Omitting chunks preserves the existing navigation. An explicit empty list clears it. The Media reprocess endpoint also replaces the complete list. Paragraphs belong to the deepest section covering their start offset, with later section starts and then earlier row IDs breaking ties. Section ends are exclusive.
   - Structured heading lists preserve literal punctuation in titles. Stored parent IDs identify the hierarchy even when two display paths look alike. Positioned plain text, quotations, lists and code can each supply paragraph navigation.

@@ -40,7 +40,7 @@ export type SpriteFrameRendererProps = {
 export const normalizePersonaVisualFrames = normalizeFrames
 export const resolveAnimationForState = resolveSpriteAnimationForState
 
-const resolveInitialFrameIndex = (
+export const resolveInitialFrameIndex = (
   animation: PersonaVisualAnimation,
   frames: PersonaVisualFrame[]
 ): number => {
@@ -161,7 +161,7 @@ const renderFrame = ({
 const isFiniteNumber = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value)
 
-const hasUnsupportedRegion = (
+export const hasUnsupportedRegion = (
   frame: PersonaVisualFrame,
   asset: PersonaVisualAsset
 ): boolean => {
@@ -239,7 +239,9 @@ export const SpriteFrameRenderer: React.FC<SpriteFrameRendererProps> = ({
 
   const frame = frames[reducedMotion ? initialFrameIndex : frameIndex] ?? frames[0]
   const asset = frame ? assets[frame.asset_id] : null
-  const resolveAssetUrl = usePersonaVisualAssetUrls(assets, companionMode ? null : asset ?? null)
+  const resolveAssetUrl = usePersonaVisualAssetUrls(
+    assets, companionMode ? null : asset ?? null, reducedMotion && !companionMode
+  )
   const assetUrl = asset ? resolveAssetUrl(asset) : null
   const structuralError: PersonaVisualRenderError | null = !resolved || !frame
     ? "missing_animation"

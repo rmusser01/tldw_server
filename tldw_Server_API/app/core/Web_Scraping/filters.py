@@ -167,6 +167,42 @@ class URLPatternFilter(URLFilter):
         return True
 
 
+def is_content_page(url: str) -> bool:
+    """
+    Determine if a URL is likely to be a content page.
+    This is a basic implementation and may need to be adjusted based on the specific website structure.
+
+    :param url: The URL to check
+    :return: True if the URL is likely a content page, False otherwise
+    """
+    # Exclude common non-content pages
+    exclude_patterns = [
+        "/tag/",
+        "/category/",
+        "/author/",
+        "/search/",
+        "/page/",
+        "wp-content",
+        "wp-includes",
+        "wp-json",
+        "wp-admin",
+        "login",
+        "register",
+        "cart",
+        "checkout",
+        "account",
+        ".jpg",
+        ".png",
+        ".gif",
+        ".pdf",
+        ".zip",
+    ]
+    chain = FilterChain(
+        [ContentTypeFilter(), URLPatternFilter(include_patterns=None, exclude_patterns=exclude_patterns)]
+    )
+    return chain.apply(url)
+
+
 _RobotsStatus = Literal["allowed", "disallowed", "egress_denied", "egress_error", "unreachable"]
 
 

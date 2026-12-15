@@ -47,18 +47,19 @@ describe("Horizon 0C layout safety, touch targets, keyboard & ARIA contracts", (
     expect(sidebar).toContain('hostedMode ? "/account" : "/settings"')
   })
 
-  it("exposes aria-expanded on all six composer/tool disclosure triggers", () => {
+  it("exposes aria-expanded on every composer/tool disclosure trigger", () => {
     const toolsPopover = readUiFile("components/Option/Playground/PlaygroundToolsPopover.tsx")
-    const mcpControl = readUiFile("components/Option/Playground/PlaygroundMcpControl.tsx")
-    const modeLauncher = readUiFile("components/Option/Playground/PlaygroundModeLauncher.tsx")
+    const modelTools = readUiFile("components/Option/Playground/ToolsModelToolsRow.tsx")
+    const toolsRows = readUiFile("components/Option/Playground/hooks/useComposerToolsRows.tsx")
     const sendControl = readUiFile("components/Option/Playground/PlaygroundSendControl.tsx")
 
     expect(toolsPopover).toContain("aria-expanded={advancedToolsExpanded}")
     expect(toolsPopover).toContain("aria-expanded={toolsPopoverOpen}")
-    expect(mcpControl).toContain("aria-expanded={mcpPopoverOpen}")
-    expect(modeLauncher).toContain("aria-expanded={open}")
+    // Model tools replaced the MCP popover; Search & Context's row chevron says whether it is open. Modes is gone.
+    expect(modelTools).toContain("aria-expanded={open}")
+    expect(toolsRows).toContain("aria-expanded={input.contextToolsOpen}")
     expect(sendControl).toContain("aria-expanded={attachmentMenuOpen}")
-    expect(sendControl).toContain("aria-expanded={sendMenuOpen}")
+    expect(sendControl).toMatch(/<MenuButton\s+open={sendMenuOpen}/)
   })
 
   it("sets ignoreIfEditable on useChatShortcuts and useQuickChatShortcuts", () => {

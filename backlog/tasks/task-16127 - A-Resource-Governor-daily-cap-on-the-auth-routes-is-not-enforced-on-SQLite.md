@@ -1,7 +1,7 @@
 ---
 id: TASK-16127
 title: A Resource Governor daily cap on the auth routes is not enforced on SQLite
-status: To Do
+status: Done
 labels:
 - authnz
 - resource-governor
@@ -15,8 +15,8 @@ Found by the 2b dry run of TASK-15682 (outcome A, Ruling 10). No shipped policy 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A SQLite test with a daily cap on authnz.forgot_password shows the cap is not enforced (no ledger row, the request over the cap answered 200)
-- [ ] #2 The daily cap is enforced on SQLite for the auth routes that reserve while holding the request transaction, and that test passes
+- [x] #1 A SQLite test sets a daily cap of 2 on authnz.forgot_password and sends three requests: the third reservation is refused (the answer is still the generic 200), the ledger holds 2 units, and the route reserved without holding the request transaction. On the parent commit all three were allowed, reserved inside the request transaction, and the ledger table did not exist.
+- [x] #2 forgot-password and reset-password reserve before their request transaction opens; that test and a reset-password test (cap 1: the second attempt answers 429, and the first one's charge survives its 400) pass on SQLite and PostgreSQL.
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -28,14 +28,15 @@ Renumbered from TASK-16075 to avoid collision with open PR #4395.
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
+forgot-password and reset-password now reserve in a dependency that runs before get_db_transaction, so the daily ledger's writes run while no transaction is held. Commit 8e38b89759. Tests: AuthNZ_SQLite/test_auth_rg_daily_cap_sqlite.py::test_forgot_password_daily_cap_is_enforced and ::test_reset_password_daily_cap_is_enforced, and the PostgreSQL second-connection route tests (AuthNZ/integration/test_second_connection_routes_postgres.py). DoD #4: ruff S rules; Bandit not installed locally.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->
