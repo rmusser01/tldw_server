@@ -19,7 +19,7 @@ CodeGraph currently targets this initial language set:
 | C | `.c`, `.h` | Tree-sitter |
 | C++ | `.cc`, `.cpp`, `.cxx`, `.hpp`, `.hh`, `.hxx` | Tree-sitter |
 
-Python indexing and context snippets read UTF-8 by default and honor a UTF-8 BOM or a Python source encoding declaration. Invalid encodings appear in the affected file’s errors. Python symbol positions use one-based physical line numbers and UTF-8 byte columns.
+Python indexing and context snippets read UTF-8 by default and honor a UTF-8 BOM or a Python source encoding declaration. Invalid encodings appear in the affected file’s errors. Context reads also reject encoding names longer than 8,192 characters to bound header scanning memory. Python symbol positions use one-based physical line numbers and UTF-8 byte columns.
 
 Python symbol extraction works without Tree-sitter. Install the `codegraph` extra for full dependency health and the Tree-sitter-backed languages.
 
@@ -222,6 +222,17 @@ curl -H "Authorization: Bearer <token>" \
   -d '{"tool_name":"codegraph.callees","arguments":{"symbol":"CodeGraphIndexer","limit":20}}' \
   http://127.0.0.1:8000/api/v1/mcp/tools/execute
 ```
+
+The `codegraph.context` response counts each occurrence of source text against
+`max_context_chars`. The budget covers selected symbol names and paths, file
+paths and snippets, signatures, docstrings, and string values in extractor
+metadata. Relationship endpoints repeat symbol text and each copy counts.
+`include_code=false` omits snippets but still counts metadata.
+
+`truncation.used_chars` reports the number of Unicode characters returned in
+these fields. Stable graph IDs, line numbers, fixed labels, diagnostics, and
+the caller's query are outside the limit. When `truncation.truncated` is true,
+text fields may be prefixes or empty. Use the stable IDs for follow-up lookups.
 
 Build source context for a task:
 

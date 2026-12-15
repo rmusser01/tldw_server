@@ -3,14 +3,59 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
+from io import TextIOWrapper
 from pathlib import Path
 from typing import Any
 
 from tldw_Server_API.app.core.CodeGraph.models import CodeGraphNode, codegraph_node_to_dict
-from tldw_Server_API.app.core.CodeGraph.python_source import read_python_lines
+from tldw_Server_API.app.core.CodeGraph.python_source import python_source_encoding
 
 _SNIPPET_CONTEXT_LINES = 3
 _TOKEN_RE = re.compile(r"[a-zA-Z0-9_]+")
+
+
+@dataclass
+class _ContextBudget:
+    """Account for every occurrence of source text in the response."""
+
+    remaining: int
+    truncated: bool = False
+
+    def take(self, text: str) -> str:
+        """Take only the prefix that fits, counting Unicode characters."""
+        if len(text) > self.remaining:
+            text = text[: self.remaining]
+            self.truncated = True
+        self.remaining -= len(text)
+        return text
+
+    def metadata(self, value: Any) -> Any:
+        """Bound nested extractor values without modifying repository results."""
+        if isinstance(value, str):
+            return self.take(value)
+        if isinstance(value, dict):
+            return {key: self.metadata(item) for key, item in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [self.metadata(item) for item in value]
+        return value
+
+    def fields(self, record: dict[str, Any], *keys: str) -> None:
+        """Charge selected fields in a response-owned copy."""
+        for key in keys:
+            if key in record:
+                record[key] = self.metadata(record[key])
+
+    def relationship(self, edge: dict[str, Any]) -> dict[str, Any]:
+        """Account for both endpoint copies, keeping the stable graph IDs intact."""
+        result = dict(edge)
+        self.fields(result, "file_path", "metadata")
+        for side in ("source", "target"):
+            if isinstance(edge.get(side), dict):
+                endpoint = dict(edge[side])
+                self.fields(endpoint, "name", "qualified_name", "file_path", "signature", "docstring", "metadata")
+                result[side] = endpoint
+        return result
 
 
 class CodeGraphContextBuilder:
@@ -39,8 +84,10 @@ class CodeGraphContextBuilder:
         """Return task-oriented nodes, relationships, files, and source snippets."""
         grouped = _group_nodes_by_file(nodes, max_files=max(1, int(max_files)))
         files: list[dict[str, Any]] = []
-        used_chars = 0
-        truncated = False
+        budget = _ContextBudget(self.max_context_chars)
+        symbols = [codegraph_node_to_dict(node) for node in nodes]
+        for symbol in symbols:
+            budget.fields(symbol, "name", "qualified_name", "file_path")
         skipped_files = 0
 
         for file_path, file_nodes in grouped:
@@ -49,8 +96,8 @@ class CodeGraphContextBuilder:
                 skipped_files += 1
                 continue
 
-            file_context = {
-                "path": file_path,
+            file_context: dict[str, Any] = {
+                "path": budget.take(file_path),
                 "language": _dominant_language(file_nodes),
                 "exists": resolved.exists(),
                 "snippets": [],
@@ -78,44 +125,33 @@ class CodeGraphContextBuilder:
                 files.append(file_context)
                 continue
 
-            if include_code and not truncated:
+            if include_code and not budget.truncated:
                 try:
-                    if file_context["language"] == "python":
-                        lines = [line.removesuffix("\n") for line in read_python_lines(resolved.read_bytes())]
-                    else:
-                        lines = resolved.read_text(encoding="utf-8", errors="replace").splitlines()
+                    with resolved.open("rb") as raw:
+                        python = file_context["language"] == "python"
+                        encoding = python_source_encoding(raw, for_context=True) if python else "utf-8"
+                        with TextIOWrapper(raw, encoding=encoding, errors="strict" if python else "replace") as stream:
+                            file_context["snippets"] = _read_snippets(stream, file_nodes, budget, python=python)
                 except (SyntaxError, LookupError, ValueError) as exc:
-                    file_context["errors"].append(f"source file decoding failed: {exc}")
-                    files.append(file_context)
-                    continue
+                    # Codec errors can embed source text, including an entire declaration.
+                    file_context["errors"].append(f"source file decoding failed: {type(exc).__name__}")
                 except OSError as exc:
                     file_context["errors"].append(f"source file read failed: {exc.strerror or exc.__class__.__name__}")
-                    files.append(file_context)
-                    continue
-                for node in file_nodes:
-                    snippet = _make_snippet(node, lines)
-                    remaining = self.max_context_chars - used_chars
-                    if len(snippet["text"]) > remaining:
-                        snippet["text"] = snippet["text"][: max(0, remaining)]
-                        snippet["truncated"] = True
-                        truncated = True
-                    used_chars += len(snippet["text"])
-                    file_context["snippets"].append(snippet)
-                    if truncated:
-                        break
             files.append(file_context)
-            if truncated:
-                break
+
+        for symbol in symbols:
+            budget.fields(symbol, "signature", "docstring", "metadata")
+        edges = [budget.relationship(edge) for edge in relationships]
 
         return {
             "task": task,
-            "nodes": [codegraph_node_to_dict(node) for node in nodes],
-            "relationships": list(relationships),
+            "nodes": symbols,
+            "relationships": edges,
             "files": files,
             "truncation": {
                 "max_context_chars": self.max_context_chars,
-                "used_chars": used_chars,
-                "truncated": truncated,
+                "used_chars": self.max_context_chars - budget.remaining,
+                "truncated": budget.truncated,
                 "skipped_files": skipped_files,
             },
         }
@@ -258,25 +294,75 @@ def _node_relevance_score(node: CodeGraphNode, tokens: tuple[str, ...]) -> int:
     return score
 
 
-def _make_snippet(node: CodeGraphNode, lines: list[str]) -> dict[str, Any]:
-    if not lines:
-        return {
-            "node_id": node.id,
-            "start_line": 1,
-            "end_line": 0,
-            "text": "",
-            "truncated": False,
-        }
+# TextIOWrapper handles CR and CRLF. Non-Python files historically used str.splitlines().
+_EXTRA_BREAKS = str.maketrans(dict.fromkeys("\v\f\x1c\x1d\x1e\x85\u2028\u2029", "\n"))
+_BLOCK_SIZE = 8192
 
-    node_start = max(1, int(node.start_line or 1))
-    node_end = max(node_start, int(node.end_line or node_start))
-    start_line = max(1, node_start - _SNIPPET_CONTEXT_LINES)
-    end_line = min(len(lines), node_end + _SNIPPET_CONTEXT_LINES)
-    text = "\n".join(lines[start_line - 1 : end_line])
-    return {
-        "node_id": node.id,
-        "start_line": start_line,
-        "end_line": end_line,
-        "text": text,
-        "truncated": False,
-    }
+
+def _read_snippets(
+    stream: TextIOWrapper,
+    nodes: list[CodeGraphNode],
+    budget: _ContextBudget,
+    *,
+    python: bool,
+) -> list[dict[str, Any]]:
+    """Read ranked windows without splitting a whole file or joining an oversized span."""
+    snippets: list[dict[str, Any]] = []
+    # Retain one seek cookie per visited block, so out-of-order windows need not
+    # rescan the file. A block can start midway through a physical line.
+    bookmarks = {1: 0}
+    remaining = budget.remaining
+    truncated = False
+    for node in nodes:
+        first = max(1, int(node.start_line or 1))
+        start = max(1, first - _SNIPPET_CONTEXT_LINES)
+        end = max(first, int(node.end_line or first)) + _SNIPPET_CONTEXT_LINES
+        line = max(key for key in bookmarks if key < start) if start > 1 else 1
+        stream.seek(bookmarks[line])
+        pieces: list[str] = []
+        last_line = line - 1
+        # One newline may be the final terminator, so keep two lookahead
+        # characters to distinguish an exact fit from an omitted blank line.
+        available = remaining + 2
+        while available and line <= end:
+            chunk = stream.read(_BLOCK_SIZE)
+            if not chunk:
+                break
+            if not python:
+                chunk = chunk.translate(_EXTRA_BREAKS)
+            next_line = line + chunk.count("\n")
+            last_line = next_line - int(chunk.endswith("\n"))
+            bookmarks.setdefault(next_line, stream.tell())
+            if next_line >= start:
+                offset = 0
+                while line < start:
+                    offset = chunk.index("\n", offset) + 1
+                    line += 1
+                piece = chunk[offset : offset + available]
+                if next_line > end:
+                    piece = "\n".join(piece.split("\n", end - line + 1)[: end - line + 1])
+                pieces.append(piece)
+                available -= len(piece)
+            line = next_line
+        text = "".join(pieces)
+        if line <= end:
+            text = text.removesuffix("\n")
+        truncated = len(text) > remaining
+        text = text[:remaining]
+        snippets.append(
+            {
+                "node_id": node.id,
+                "start_line": start if last_line else 1,
+                "end_line": start + text.count("\n") if truncated else min(end, last_line),
+                "text": text,
+                "truncated": truncated,
+            }
+        )
+        remaining -= len(text)
+        if truncated:
+            break
+
+    # Commit the charge only once the entire file has decoded successfully.
+    budget.remaining = remaining
+    budget.truncated |= truncated
+    return snippets

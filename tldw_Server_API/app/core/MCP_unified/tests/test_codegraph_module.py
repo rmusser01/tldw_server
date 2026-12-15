@@ -989,7 +989,7 @@ async def test_codegraph_context_can_return_metadata_without_source_text(tmp_pat
 
     assert result["files"][0]["path"] == "app.py"  # nosec B101
     assert result["files"][0]["snippets"] == []  # nosec B101
-    assert result["truncation"]["used_chars"] == 0  # nosec B101
+    assert result["truncation"]["used_chars"] == 2 * (len("helper") + len("app.py"))  # nosec B101
 
 
 @pytest.mark.asyncio
