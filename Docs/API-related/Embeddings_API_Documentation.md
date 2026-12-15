@@ -305,8 +305,9 @@ Manage per-user ChromaDB collections associated with embeddings.
 ### 13. Orchestrator Monitoring (admin)
 
 - SSE live summary: `GET /api/v1/embeddings/orchestrator/events` (Server-Sent Events)
-- With `STREAMS_UNIFIED=1`, disconnecting stops that request’s snapshot polling and releases its Redis connection.
-- Polling summary: `GET /api/v1/embeddings/orchestrator/summary`
+- Concurrent streams for the same admin, tenant context and Redis backend on one event loop share a snapshot for about five seconds. The timestamp reflects when the sample was taken. Disconnecting releases that observer’s connection, and the last disconnect discards the sample.
+- Polling summary: `GET /api/v1/embeddings/orchestrator/summary` reads a fresh snapshot independently of SSE.
+- Worker counters may be partial when the scan limit is reached. `EMB_ORCH_MAX_SCAN_KEYS` (default 500) caps both worker keys and scan pages per sample. Worker metadata is read in batches of up to 100 keys.
 - Contents include queue depths, DLQ depths, queue ages, per-stage flags, and optional per-priority depths when enabled.
 
 ### 14. Stage Controls (admin)
