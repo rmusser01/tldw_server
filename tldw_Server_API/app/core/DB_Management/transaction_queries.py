@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from loguru import logger
+
 
 def dollar(sql: str) -> str:
     """Rewrite ``?`` placeholders as ``$1..$n``. The SQL must not contain a literal ``?``."""
@@ -37,6 +39,14 @@ def row_dict(row: Any) -> dict[str, Any]:
     """
     if row is None:
         return {}
+    if isinstance(row, dict):
+        return dict(row)
+    try:
+        return {key: row[key] for key in row.keys()}
+    except Exception as row_keys_error:
+        logger.bind(error_type=type(row_keys_error).__name__).debug(
+            "AuthNZ row key materialization failed; falling back to dict(row)"
+        )
     # sqlite3.Row and asyncpg.Record both expose the mapping protocol.
     return dict(row)
 
