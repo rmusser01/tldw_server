@@ -304,13 +304,19 @@ describe("Playground slash commands", { timeout: 60_000 }, () => {
     const view = await renderPlayground({ server })
 
     await view.user.click(view.composer)
-    await view.user.type(view.composer, "/ti")
-    expect(await screen.findByText("Show the current time", {}, HARNESS_WAIT)).toBeInTheDocument()
+    // "/ti" also matches the local "Steer active agent" label.
+    await view.user.type(view.composer, "/tim")
+    expect(await screen.findByRole("option", {
+      name: /Show the current time/,
+      selected: true
+    }, HARNESS_WAIT)).toBeVisible()
     await view.user.keyboard("{Enter}")
     await waitFor(() => expect(view.composer).toHaveValue("/time "), HARNESS_WAIT)
 
     await view.user.type(view.composer, "UTC")
+    expect(view.composer).toHaveValue("/time UTC")
     await view.user.keyboard("{Enter}")
+    await waitFor(() => expect(server.completionRequests()).toHaveLength(1), HARNESS_WAIT)
     await waitForChatIdle()
     const completions = server.completionRequests()
     expect(completions).toHaveLength(1)
