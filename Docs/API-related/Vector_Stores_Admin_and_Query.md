@@ -26,6 +26,12 @@ This document describes vector store administration endpoints and advanced query
   - Body: `{ "index_type": "hnsw"|"ivfflat"|"drop", "metric": "cosine"|"euclidean"|"ip", "m": 16, "ef_construction": 200, "lists": 100 }`
   - Drops existing embedding index and creates requested type (or drops only).
 
+## Generate embeddings from media
+
+When generating embeddings for a new store, the API checks token limits across the selection in bounded pages before reserving its name or calling the provider. It reads the selection again and validates each slice as it writes. A failed import leaves the new store unpublished.
+
+For an existing store, the API validates and writes one slice at a time. If a later slice fails, earlier acknowledged writes remain in the store. Retry with the same destination and selection to upsert those chunk IDs again.
+
 ## Import existing media embeddings
 
 Send a POST request to `/api/v1/vector_stores/create_from_media` with `use_existing_embeddings` set to `true`. Select media with `media_ids` or `keywords`. The import copies the owner’s stored chunks, including their IDs, vectors, documents and metadata, to a new store or to `update_existing_store_id`. It recognizes both current string and historical numeric media identifiers. A selection with no matching vectors completes with `upserted` equal to zero.

@@ -576,7 +576,8 @@ def test_copied_media_publication_failure_reverses_batch_completion(library, mon
     assert client.post(f"{PREFIX}/create_from_media", json=payload).json()["upserted"] == 1  # nosec B101
 
 
-def test_cancelled_copy_drains_one_in_flight_page_before_recording_failure(library, monkeypatch):
+@pytest.mark.parametrize("cancel_count", [1, 2])
+def test_cancelled_copy_drains_one_in_flight_page_before_recording_failure(library, monkeypatch, cancel_count):
     from threading import Event
 
     client, manager, mid, dest = library
@@ -603,8 +604,13 @@ def test_cancelled_copy_drains_one_in_flight_page_before_recording_failure(libra
         copying = asyncio.create_task(routes.create_store_from_media(payload, user, db))
         try:
             assert await asyncio.to_thread(writing.wait, 5)  # nosec B101
-            copying.cancel()
-            await asyncio.sleep(0)
+            for _ in range(cancel_count):
+                copying.cancel()
+                await asyncio.sleep(0)
+            # A second cancellation must not let the ledger finalize while
+            # Chroma still owns the first page.
+            done, _ = await asyncio.wait({copying}, timeout=0.15)
+            assert not done  # nosec B101
         finally:
             resume.set()
         with pytest.raises(asyncio.CancelledError):

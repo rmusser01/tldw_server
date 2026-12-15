@@ -7,6 +7,7 @@ import asyncio
 import contextlib
 import pathlib
 import re
+import threading
 import time
 import uuid
 from functools import partial
@@ -57,6 +58,7 @@ from tldw_Server_API.app.core.Embeddings.vector_store_batches_db import (
     init_db as init_batches_db,
 )
 from tldw_Server_API.app.core.exceptions import InvalidMetadataOrderKeyError
+from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.RAG.rag_service.vector_stores.base import VectorStoreAdapter
 from tldw_Server_API.app.core.testing import env_flag_enabled
 from tldw_Server_API.app.core.Utils.pydantic_compat import model_dump_compat
@@ -1572,7 +1574,7 @@ class _MediaImportBatch:
         self.upserted = 0
         self.refresh = refresh
         self.meta = {"source": "create_from_media", "items": items, "destination": "existing" if refresh else "new"}
-        self.cancelled = False
+        self.cancelled = threading.Event()
 
     def acknowledge(self, count: int) -> None:
         """Keep the confirmed count even if writing progress fails."""
@@ -1617,7 +1619,7 @@ async def _import_existing_media_embeddings(
                 offset = 0
                 while True:
                     anyio.from_thread.check_cancelled()
-                    if batch.cancelled:
+                    if batch.cancelled.is_set():
                         return
                     count = await _copy_media_embedding_page(source, stored_id, offset, adapter, batch.store_id)
                     if count:
@@ -1635,18 +1637,12 @@ async def _copy_media_embeddings(
     dimension: int,
 ) -> None:
     """Drain an in-flight page before cancellation can remove its destination."""
-    worker = asyncio.create_task(
+    await await_owned_worker(
         anyio.to_thread.run_sync(
             _media_db_worker, db, anyio.run, _import_existing_media_embeddings, current_user, batch, media_ids, dimension
-        )
+        ),
+        cancel_event=batch.cancelled,
     )
-    try:
-        await asyncio.shield(worker)
-    except asyncio.CancelledError:
-        batch.cancelled = True
-        with anyio.CancelScope(shield=True):
-            await asyncio.gather(worker, return_exceptions=True)
-        raise
 
 
 @router.post("/vector_stores/create_from_media")
@@ -1741,7 +1737,6 @@ async def _write_media_selection(
         or embedding_settings.get("default_model_id")
         or embedding_settings.get("embedding_model")
         or "text-embedding-3-small"
-
     )
     provider = embedding_settings.get("embedding_provider", "openai")
     dimension = payload.dimensions or 1536
