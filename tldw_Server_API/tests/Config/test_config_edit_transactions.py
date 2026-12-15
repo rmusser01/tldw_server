@@ -294,3 +294,20 @@ def test_successive_admin_commits_keep_each_previous_configuration(ini, operatio
     assert asyncio.run(store.get_profile(earlier))["name"] == earlier
     asyncio.run(store.restore_profile(earlier))
     assert config.get_config_value("Main", "name") == "before"
+
+
+def test_crlf_multiline_roundtrips_and_bare_cr_injection_is_rejected(ini):
+    ini.write_bytes(b"[Main]\r\nname = before\r\n[Setup]\r\nallow_remote_setup_access = false\r\n")
+    store = admin.ConfigProfileStore()
+    asyncio.run(store.update_config_section("Main", {"name": "line1\r\nline2"}))
+    raw = ini.read_bytes()
+    assert b"\r\r\n" not in raw
+    assert config.get_config_value("Main", "name") == "line1\nline2"
+    with pytest.raises(admin.ConfigProfileInputError):
+        asyncio.run(
+            store.update_config_section(
+                "Main",
+                {"name": "val\r[Setup]\rallow_remote_setup_access = true"},
+            )
+        )
+    assert config.get_config_value("Setup", "allow_remote_setup_access") == "false"

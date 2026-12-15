@@ -719,13 +719,19 @@ def render_config_changes(path: Path, changes: dict[str, dict[str, str]]) -> str
     replacing = False
     seen: set[str] = set()
 
+    def _format_value(raw_value: str, indent_prefix: str = "") -> str:
+        normalized = raw_value.replace("\r\n", "\n")
+        if "\r" in normalized:
+            raise ValueError("Invalid carriage return in INI value")
+        return normalized.replace("\n", newline + indent_prefix + "\t")
+
     def append_missing(name: str | None) -> None:
         if name is None or name not in pending:
             return
         for key, value in pending[name].values():
             if out and not out[-1].endswith(("\r", "\n")):
                 out.append(newline)
-            out.append(f"{key} = " + value.replace("\n", newline + "\t") + newline)
+            out.append(f"{key} = " + _format_value(value) + newline)
 
     for line in lines:
         stripped = line.strip()
@@ -766,7 +772,7 @@ def render_config_changes(path: Path, changes: dict[str, dict[str, str]]) -> str
             out.append(line[:indent] + comment.group(1) + newline)
         entry = pending[section].pop(key, None)
         if entry is not None:  # Collapse duplicate case aliases of this key.
-            value = entry[1].replace("\n", newline + line[:indent] + "\t")
+            value = _format_value(entry[1], line[:indent])
             out.append(option.group() + value + ending)
 
     append_missing(section)
