@@ -40,12 +40,12 @@ async def test_artifact_gc_appends_deletion_evidence(monkeypatch, tmp_path):
     )
 
     monkeypatch.setattr(
-        gc_mod,
+        gc_mod.maintenance,
         "create_workflows_database",
-        lambda backend=None: db,
+        lambda backend=None: WorkflowsDatabase(db.db_path),
     )
     monkeypatch.setattr(
-        gc_mod,
+        gc_mod.maintenance,
         "get_content_backend_instance",
         lambda: None,
     )

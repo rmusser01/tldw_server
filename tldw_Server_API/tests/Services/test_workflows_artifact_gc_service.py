@@ -31,8 +31,12 @@ async def _run_one_gc_iteration(monkeypatch: pytest.MonkeyPatch, db: Any, logger
     monkeypatch.setenv("WORKFLOWS_ARTIFACT_GC_INTERVAL_SEC", "1")
     monkeypatch.setenv("WORKFLOWS_ARTIFACT_RETENTION_DAYS", "1")
     monkeypatch.setattr(service, "logger", logger)
-    monkeypatch.setattr(service, "get_content_backend_instance", lambda: object())
-    monkeypatch.setattr(service, "create_workflows_database", lambda backend: db)
+    # The test owns this instance and inspects it after the cycle.
+    monkeypatch.setattr(db, "close", lambda: None, raising=False)
+    if not hasattr(db, "backend"):
+        db.backend = None
+    monkeypatch.setattr(service.maintenance, "get_content_backend_instance", lambda: object())
+    monkeypatch.setattr(service.maintenance, "create_workflows_database", lambda backend: db)
 
     async def _fake_wait_for(awaitable: Any, timeout: float) -> None:
         if hasattr(awaitable, "close"):
@@ -53,7 +57,7 @@ async def test_file_delete_failure_log_is_sanitized(monkeypatch, tmp_path):
         def __init__(self) -> None:
             self.deleted: list[str] = []
 
-        def list_artifacts_older_than(self, _cutoff_iso: str) -> list[dict[str, str]]:
+        def list_artifacts_older_than(self, _cutoff_iso: str, **page: Any) -> list[dict[str, str]]:
             return [{"artifact_id": "artifact-file-id", "uri": f"file://{artifact_path}"}]
 
         def clean_expired_artifact(self, artifact_id, cutoff, uri, unlink):
@@ -84,7 +88,7 @@ async def test_file_delete_failure_log_is_sanitized(monkeypatch, tmp_path):
 @pytest.mark.asyncio
 async def test_per_artifact_failure_log_is_sanitized(monkeypatch):
     class _FakeDB:
-        def list_artifacts_older_than(self, _cutoff_iso: str) -> list[dict[str, str]]:
+        def list_artifacts_older_than(self, _cutoff_iso: str, **page: Any) -> list[dict[str, str]]:
             return [{"artifact_id": "artifact-secret-id", "uri": ""}]
 
         def clean_expired_artifact(self, artifact_id, cutoff, uri, unlink):
@@ -105,7 +109,7 @@ async def test_per_artifact_failure_log_is_sanitized(monkeypatch):
 @pytest.mark.asyncio
 async def test_outer_loop_failure_log_is_sanitized(monkeypatch):
     class _FakeDB:
-        def list_artifacts_older_than(self, _cutoff_iso: str) -> list[dict[str, str]]:
+        def list_artifacts_older_than(self, _cutoff_iso: str, **page: Any) -> list[dict[str, str]]:
             raise RuntimeError("artifact list failed at /tmp/workflows-gc-loop-secret")
 
     logger = _LoggerStub()

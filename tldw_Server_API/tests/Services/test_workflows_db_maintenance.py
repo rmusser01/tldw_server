@@ -46,6 +46,9 @@ class _FakeSqliteConnection:
 class _FakeSqliteDB:
     backend = None
 
+    def close(self) -> None:
+        """This fake holds no resources."""
+
     def __init__(self, conn: _FakeSqliteConnection) -> None:
         self._conn = conn
 
