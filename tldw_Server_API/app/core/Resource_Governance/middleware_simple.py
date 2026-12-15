@@ -114,35 +114,16 @@ class RGSimpleMiddleware:
         self._resolve_budget: OrderedDict[str, tuple[float, int]] = OrderedDict()
 
     async def _ensure_loader_matches_env(self, request: Request) -> None:
-        """Ensure app.state.rg_policy_loader reflects current RG_POLICY_PATH.
+        """Apply a configured file change without replacing the active governor's loader."""
+        if not os.getenv("RG_POLICY_PATH"):
+            return
+        from .policy_loader import desired_policy_store, publish_policy
 
-        Tests may change RG_POLICY_PATH between runs while reusing the same
-        FastAPI app instance. This helper refreshes the loader if the source
-        path differs from the current env so that route_map lookups work.
-        """
         try:
-            env_path = os.getenv("RG_POLICY_PATH")
-            if not env_path:
-                return
-            loader = getattr(request.app.state, "rg_policy_loader", None)
-            snap = None
-            try:
-                snap = loader.get_snapshot() if loader else None
-            except _RG_MIDDLEWARE_NONCRITICAL_EXCEPTIONS:
-                snap = None
-            current_path = str(getattr(snap, "source_path", "")) if snap else None
-            if (loader is None) or (snap is None) or (current_path and str(current_path) != str(env_path)):
-                from .policy_loader import PolicyLoader, PolicyReloadConfig
-                # Respect reload flags from env for consistency
-                reload_enabled = (os.getenv("RG_POLICY_RELOAD_ENABLED", "true").lower() in {"1", "true", "yes"})
-                interval = int(os.getenv("RG_POLICY_RELOAD_INTERVAL_SEC", "10") or "10")
-                new_loader = PolicyLoader(env_path, PolicyReloadConfig(enabled=reload_enabled, interval_sec=interval))
-                await new_loader.load_once()
-                request.app.state.rg_policy_loader = new_loader
-                request.app.state.rg_policy_store = "file"
-        except _RG_MIDDLEWARE_NONCRITICAL_EXCEPTIONS:
-            # Best-effort only; never block the request
-            pass
+            if desired_policy_store(request.app) == "file":
+                await publish_policy(request.app, "file")
+        except Exception:  # noqa: BLE001 - retain the last good policy on a failed read
+            logger.debug("Resource governor policy file refresh failed")
 
     def _derive_policy_id(self, request: Request, *, ingress_path: str | None = None) -> str | None:
         """Path, then the innermost mapped tag, then default (ADR-056)."""

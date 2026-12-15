@@ -65,7 +65,7 @@ async def init_resource_governor(app: Any) -> None:
             default_policy_loader as _rg_default_loader,
         )
 
-        _store_mode = _rg_store_sel()
+        desired_store = _store_mode = _rg_store_sel()
         if _store_mode == "db":
             try:
                 from tldw_Server_API.app.core.Resource_Governance.authnz_policy_store import (
@@ -75,6 +75,7 @@ async def init_resource_governor(app: Any) -> None:
                 _store = _RGDBStore()
                 _interval = _rg_reload_interval()
                 rg_loader = _rg_db_loader(_store, _RGReloadCfg(enabled=True, interval_sec=_interval))
+                rg_loader.fallback_on_startup = True
                 logger.info("ResourceGovernor policy loader configured for AuthNZ DB store")
             except _STARTUP_GUARD_EXCEPTIONS as _rg_db_err:
                 logger.warning(f"Failed to configure DB-backed policy store, falling back to file: {_rg_db_err}")
@@ -96,7 +97,11 @@ async def init_resource_governor(app: Any) -> None:
         except _STARTUP_GUARD_EXCEPTIONS as _rg_reload_err:
             logger.debug(f"Policy auto-reload not started: {_rg_reload_err}")
         app.state.rg_policy_loader = rg_loader
+        if _store_mode == "db" and not rg_loader.uses_database:
+            _store_mode = "file"
         app.state.rg_policy_store = _store_mode
+        app.state.rg_policy_retry_store = desired_store if desired_store != _store_mode else None
+        app.state.rg_publication_lock = None
 
         from tldw_Server_API.app.core.config import rg_enabled as _rg_enabled_flag
 
