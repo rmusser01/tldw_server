@@ -953,8 +953,18 @@ mcp-unified-gateway import-config \
   --config ./gateway.json
 ```
 
-Snapshots preserve profile, assignment, external server, and credential grant
-metadata. They do not store secret values.
+Snapshots preserve profiles, the effective global default, external servers,
+and credential grant metadata. They do not store secret values.
+
+Export uses the same enabled global default as the running gateway. The most
+recently updated assignment wins, with the lowest ID breaking ties. Export
+writes a copy under the required snapshot ID `gateway-default` and leaves the
+stored ID unchanged. If no global default is active, the exported
+`default_assignment` is null.
+
+Import checks references before writing. A profile or server in the snapshot
+takes precedence over the stored version. Both dry runs and imports look up
+only referenced profiles and servers missing from the snapshot, once per ID.
 
 ## 7. Use Remote Runtime Commands
 
