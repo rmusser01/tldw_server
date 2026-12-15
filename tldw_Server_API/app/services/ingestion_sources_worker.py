@@ -134,17 +134,24 @@ class _AccountTokenPool(Protocol):
         ...
 
 
-def _previous_snapshot_map(rows: list[dict[str, Any]]) -> dict[str, dict[str, str | None]]:
+def _index_source_history(
+    rows: list[dict[str, Any]],
+) -> tuple[dict[str, dict[str, str | None]], dict[str, dict[str, Any]]]:
+    """Diff only active paths, but retain absent bindings for returning files."""
+    history: dict[str, dict[str, Any]] = {}
     previous: dict[str, dict[str, str | None]] = {}
     for row in rows:
         relative_path = str(row.get("normalized_relative_path") or "").strip()
         if not relative_path:
             continue
+        history[relative_path] = row
+        if not row["present_in_source"]:
+            continue
         previous[relative_path] = {
             "relative_path": relative_path,
             "content_hash": row.get("content_hash"),
         }
-    return previous
+    return previous, history
 
 
 def _iter_changes(diff_result: dict[str, list[dict[str, Any]]]) -> list[tuple[str, dict[str, Any]]]:
@@ -412,16 +419,11 @@ async def _apply_snapshot_changes(
         await _publish_item_receipt(db, source_id, receipt)
         if receipt["job_uuid"] == attempt.job_uuid:
             recovered.append(receipt)
-    previous_rows = await list_source_items(db, source_id=source_id, include_absent=False)
-    all_rows = await list_source_items(db, source_id=source_id, include_absent=True)
-    previous_map = _previous_snapshot_map(previous_rows)
-    all_rows_map = {
-        str(row.get("normalized_relative_path") or ""): row
-        for row in all_rows
-        if row.get("normalized_relative_path")
-    }
-
+    previous_map, all_rows_map = _index_source_history(
+        await list_source_items(db, source_id=source_id, include_absent=True)
+    )
     diff_result = diff_snapshots(previous=previous_map, current=current_items)
+    del previous_map
     failed_paths = set(extraction_failures)
     if failed_paths:
         diff_result["deleted"] = [
