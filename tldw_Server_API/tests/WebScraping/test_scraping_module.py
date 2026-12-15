@@ -301,6 +301,7 @@ async def test_sitemap_scrape_blocks_on_async_policy_before_fetch(monkeypatch):
 def test_provider_missing_keys_google(monkeypatch):
     # Ensure Google provider raises ValueError when API key/engine id missing
     from tldw_Server_API.app.core.Web_Scraping import WebSearch_APIs as ws
+    from tldw_Server_API.app.core.Web_Scraping.search_providers import google
 
     def fake_cfg():
         return {
@@ -313,7 +314,7 @@ def test_provider_missing_keys_google(monkeypatch):
             },
         }
 
-    monkeypatch.setattr(ws, "get_loaded_config", fake_cfg)
+    monkeypatch.setattr(google, "get_loaded_config", fake_cfg)
 
     with pytest.raises(ValueError):
         ws.search_web_google("query")
@@ -321,11 +322,12 @@ def test_provider_missing_keys_google(monkeypatch):
 
 def test_provider_missing_keys_kagi(monkeypatch):
     from tldw_Server_API.app.core.Web_Scraping import WebSearch_APIs as ws
+    from tldw_Server_API.app.core.Web_Scraping.search_providers import kagi
 
     def fake_cfg():
         return {"search_engines": {"kagi_search_api_key": ""}}
 
-    monkeypatch.setattr(ws, "get_loaded_config", fake_cfg)
+    monkeypatch.setattr(kagi, "get_loaded_config", fake_cfg)
 
     with pytest.raises(ValueError):
         ws.search_web_kagi("query", 5)

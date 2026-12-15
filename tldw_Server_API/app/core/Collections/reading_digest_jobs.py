@@ -7,11 +7,13 @@ import re
 import sqlite3
 from collections.abc import Iterable
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from html import escape
 from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.Collections.output_files import OutputFileWriteError, publish_output_text
 from tldw_Server_API.app.core.Collections.reading_service import ReadingService
 from tldw_Server_API.app.core.Collections.utils import is_supported_reading_url
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
@@ -581,11 +583,6 @@ async def handle_reading_digest_job(job: dict[str, Any]) -> dict[str, Any]:
         filename = _build_output_filename(title, "digest", ts, output_format)
         path = _resolve_output_path_for_user(user_id, filename)
 
-        try:
-            await asyncio.to_thread(path.write_text, content or "", encoding="utf-8")
-        except Exception as exc:
-            raise ReadingDigestJobError("reading_digest_write_failed", retryable=False) from exc
-
         retention_until = _resolve_retention_until(schedule.retention_days)
         item_ids = [
             item_id
@@ -627,40 +624,21 @@ async def handle_reading_digest_job(job: dict[str, Any]) -> dict[str, Any]:
             if output_template.description:
                 metadata["template_description"] = output_template.description
 
+        register = partial(
+            collections_db.create_output_artifact,
+            disambiguate_title=True,
+            type_="reading_digest",
+            title=title,
+            format_=output_format,
+            metadata_json=json.dumps(metadata),
+            job_id=job.get("id"),
+            retention_until=retention_until,
+        )
         try:
-            row = await asyncio.to_thread(
-                lambda: collections_db.create_output_artifact(
-                    type_="reading_digest",
-                    title=title,
-                    format_=output_format,
-                    storage_path=filename,
-                    metadata_json=json.dumps(metadata),
-                    job_id=job.get("id"),
-                    retention_until=retention_until,
-                )
-            )
+            row = await asyncio.to_thread(publish_output_text, path, content or "", register)
+        except OutputFileWriteError as exc:
+            raise ReadingDigestJobError("reading_digest_write_failed", retryable=False) from exc
         except Exception as exc:
-            try:
-                await asyncio.to_thread(path.unlink)
-            except FileNotFoundError as cleanup_exc:
-                logger.debug(
-                    "reading_digest: cleanup missing file after db insert failure "
-                    "(schedule_id={}, job_id={}, path={}): {}",
-                    schedule.id,
-                    job.get("id"),
-                    path,
-                    cleanup_exc,
-                )
-            except _READING_DIGEST_NONCRITICAL_EXCEPTIONS as cleanup_exc:
-                logger.debug(
-                    "reading_digest: cleanup unlink failed after db insert failure "
-                    "(schedule_id={}, job_id={}, path={}): {}",
-                    schedule.id,
-                    job.get("id"),
-                    path,
-                    cleanup_exc,
-                    exc_info=True,
-                )
             raise ReadingDigestJobError("reading_digest_db_insert_failed", retryable=False) from exc
 
         try:

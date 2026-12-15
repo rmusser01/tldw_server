@@ -269,7 +269,7 @@ async def get_schedule(
         raise HTTPException(status_code=403, detail="Forbidden")
     import json
     # Best-effort: compute next_run_at if missing (e.g., freshly created)
-    if not s.next_run_at:
+    if s.enabled and not s.next_run_at:
         try:
             from apscheduler.triggers.cron import CronTrigger
             tz = s.timezone or os.getenv("WORKFLOWS_SCHEDULER_TZ", "UTC")
@@ -332,10 +332,10 @@ async def update_schedule(
     update: dict[str, Any] = {}
     if body.name is not None:
         update["name"] = body.name
-    if body.cron is not None or body.timezone is not None:
+    if body.cron is not None or body.timezone is not None or body.enabled is True:
         _validate_cron_or_422(
             body.cron if body.cron is not None else s.cron,
-            body.timezone if body.timezone is not None else s.timezone,
+            body.timezone if body.timezone is not None else (s.timezone or None),
         )
     if body.cron is not None:
         update["cron"] = body.cron
@@ -447,14 +447,10 @@ async def dry_run_schedule(body: DryRunRequest, current_user: User = Depends(get
         "next_run_at": nxt.isoformat() if nxt else None,
         "inputs_preview": body.inputs,
     }
+
+
 def _validate_cron_or_422(cron: str, timezone: str | None) -> None:
     try:
-        from apscheduler.triggers.cron import CronTrigger
-        CronTrigger.from_crontab(cron, timezone=timezone or "UTC")
-    except Exception as e:
-        raise HTTPException(
-            status_code=422,
-            detail=(
-                f"Invalid cron or timezone. Timezone must be an IANA name. Details: {e}"
-            ),
-        ) from e
+        _workflows_scheduler.schedule_cron_trigger(cron, timezone)
+    except _workflows_scheduler.InvalidScheduleTiming as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc

@@ -375,7 +375,7 @@ class TestValidateProviderName:
 
     def test_unknown_provider_non_strict(self):
         """Test unknown provider with warning in non-strict mode."""
-        with patch('tldw_Server_API.app.api.v1.schemas.chat_validators.logger') as mock_logger:
+        with patch('tldw_Server_API.app.core.Chat.chat_validators.logger') as mock_logger:
             result = validate_provider_name("unknown_provider", strict=False)
             assert result == "unknown_provider"
             mock_logger.warning.assert_called()

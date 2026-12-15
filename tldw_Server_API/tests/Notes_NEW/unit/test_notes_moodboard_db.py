@@ -341,3 +341,22 @@ def test_smart_and_hybrid_moodboard_reads_are_tenant_scoped(
         assert leaked_b not in {row["id"] for row in smart_rows + hybrid_rows}
     finally:
         owner_a.close_all_connections()
+
+
+def test_postgres_smart_rule_binds_instants_and_scoped_collection_ids(moodboard_db, monkeypatch):
+    from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+
+    monkeypatch.setattr(CharactersRAGDB, "backend_type", property(lambda _db: BackendType.POSTGRESQL))
+    portable_id = "00000000-0000-4000-8000-000000000001"
+    joins, clauses, params = moodboard_db._build_moodboard_smart_rule_sql_parts({
+        "collection_sync_ids": [portable_id],
+        "notebook_collection_ids": [12],
+        "updated": {"after": "2025-01-02T01:00:00.123456+02:00", "before": "2025-01-01 23:00:00.123456"},
+    }, owner_user_id="1")
+    assert not joins
+    sql, bound = moodboard_db._prepare_backend_statement(" AND ".join(clauses), tuple(params))
+    assert "JOIN chacha_keywords kw" in sql
+    assert "kc.client_id = n.client_id" in sql
+    assert "kc.id IN (%s) OR kc.sync_id IN (%s)" in sql
+    assert "n.last_modified >= %s" in sql and "n.last_modified <= %s" in sql
+    assert bound == ("1", 12, portable_id, "2025-01-01T23:00:00.123456+00:00", "2025-01-01T23:00:00.123456+00:00")

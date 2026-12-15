@@ -12,6 +12,7 @@ from typing import Any, Callable, Protocol
 from uuid import uuid4
 
 from tldw_Server_API.app.core.Local_LLM import handler_utils, llamacpp_inventory_service
+from tldw_Server_API.app.core.Local_LLM.llamacpp_metrics import new_llamacpp_metrics
 from tldw_Server_API.app.core.Local_LLM.llamacpp_process_runner import (
     LlamaCppProcessRunner,
     validate_profile_server_args,
@@ -103,6 +104,8 @@ class LlamaCppSupervisor:
         self.config = config
         self.store = store
         self.runner_factory = runner_factory
+        # Retain totals across profile deletion and process replacement.
+        self.metrics = new_llamacpp_metrics()
         self._runners: dict[str, Any] = {}
         self._locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
         self._store_lock = asyncio.Lock()
@@ -256,11 +259,13 @@ class LlamaCppSupervisor:
         async with self._lock_for(profile_id):
             self._guard_snapshots(profile_id)
             profile = self._require_profile(profile_id)
+            runner = self._runners.get(profile_id)
+            if runner is not None:
+                runtime = runner.status()
+                if runtime.pid is not None or runtime.state == LlamaCppRuntimeState.RUNNING:
+                    await runner.stop()
             if profile.enabled:
                 await self._store_upsert(profile.model_copy(update={"enabled": False}))
-            runner = self._runners.get(profile_id)
-            if runner is not None and runner.status().state == LlamaCppRuntimeState.RUNNING:
-                await runner.stop()
             self._paused.add(profile_id)
             return LlamaCppRuntime(profile_id=profile_id, state=LlamaCppRuntimeState.PAUSED, message="Paused")
 
@@ -642,6 +647,8 @@ class LlamaCppSupervisor:
         runner = self._runners.get(profile_id)
         if runner is None:
             runner = self.runner_factory(self.config, profile_id)
+            if isinstance(runner, LlamaCppProcessRunner):
+                runner.metrics = self.metrics
             self._runners[profile_id] = runner
         return runner
 

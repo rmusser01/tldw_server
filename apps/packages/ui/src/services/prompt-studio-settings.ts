@@ -13,6 +13,7 @@ export type PromptStudioDefaults = {
   evalMaxTokens?: number
   pageSize?: number
   warnSeconds?: number
+  hasCustomExecuteDefaults?: boolean
 }
 
 const STORAGE_KEY = "promptStudioDefaults"
@@ -28,16 +29,32 @@ const DEFAULTS: Required<PromptStudioDefaults> = {
   evalTemperature: 0.2,
   evalMaxTokens: 512,
   pageSize: 10,
-  warnSeconds: 30
+  warnSeconds: 30,
+  hasCustomExecuteDefaults: false
 }
 
 const PROMPT_STUDIO_DEFAULTS_SETTING = defineSetting(
   STORAGE_KEY,
   DEFAULTS,
-  (value) => ({
-    ...DEFAULTS,
-    ...(value && typeof value === "object" ? value : {})
-  })
+  (value) => {
+    const raw =
+      value && typeof value === "object"
+        ? (value as Partial<PromptStudioDefaults>)
+        : null
+    const hasLegacyCustomExecute = Boolean(
+      raw &&
+        (Object.prototype.hasOwnProperty.call(raw, "executeProvider") ||
+          Object.prototype.hasOwnProperty.call(raw, "executeModel"))
+    )
+    return {
+      ...DEFAULTS,
+      ...(raw ?? {}),
+      hasCustomExecuteDefaults:
+        typeof raw?.hasCustomExecuteDefaults === "boolean"
+          ? raw.hasCustomExecuteDefaults
+          : hasLegacyCustomExecute
+    }
+  }
 )
 
 /** Project IDs belong to the server/account; general editor preferences stay local. */
@@ -62,8 +79,16 @@ export async function setPromptStudioDefaults(
   const { defaultProjectId, ...preferences } = updates
   if (!ownerId && defaultProjectId != null) throw new Error("Prompt project owner is unavailable")
   const general = await getSetting(PROMPT_STUDIO_DEFAULTS_SETTING)
-  if (Object.keys(preferences).length)
-    await setSetting(PROMPT_STUDIO_DEFAULTS_SETTING, { ...general, ...preferences })
+  if (Object.keys(preferences).length) {
+    const setsExecuteTarget =
+      Object.prototype.hasOwnProperty.call(preferences, "executeProvider") ||
+      Object.prototype.hasOwnProperty.call(preferences, "executeModel")
+    await setSetting(PROMPT_STUDIO_DEFAULTS_SETTING, {
+      ...general,
+      ...preferences,
+      ...(setsExecuteTarget ? { hasCustomExecuteDefaults: true } : {})
+    })
+  }
   if (ownerId && Object.prototype.hasOwnProperty.call(updates, "defaultProjectId")) {
     const setting = { ...PROMPT_STUDIO_DEFAULTS_SETTING, key: `${STORAGE_KEY}:${ownerId}` }
     const current = await getSetting(setting)

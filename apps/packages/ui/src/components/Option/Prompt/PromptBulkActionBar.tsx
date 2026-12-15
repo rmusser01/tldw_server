@@ -65,12 +65,12 @@ export const PromptBulkActionBar: React.FC<PromptBulkActionBarProps> = (props) =
       data-testid="prompts-bulk-action-bar-scaffold"
       className="flex flex-wrap items-center gap-2 rounded-md border border-primary/30 bg-primary/10 p-2"
     >
-      <span className="text-sm text-primary">{selectedCount} selected</span>
+      <span className="text-sm text-primary-text">{selectedCount} selected</span>
       <button
         type="button"
         disabled={disabled}
         onClick={onBulkExport}
-        className="inline-flex items-center gap-1 rounded border border-primary/30 px-2 py-1 text-sm text-primary hover:bg-primary/10 disabled:opacity-50"
+        className="inline-flex min-h-9 items-center gap-1 rounded border border-primary/30 px-2.5 py-1.5 text-sm text-primary-text hover:bg-primary/10 disabled:opacity-50"
       >
         <Download className="size-3" />
         Export
@@ -79,7 +79,7 @@ export const PromptBulkActionBar: React.FC<PromptBulkActionBarProps> = (props) =
         type="button"
         disabled={disabled}
         onClick={onBulkTag}
-        className="inline-flex items-center gap-1 rounded border border-primary/30 px-2 py-1 text-sm text-primary hover:bg-primary/10 disabled:opacity-50"
+        className="inline-flex min-h-9 items-center gap-1 rounded border border-primary/30 px-2.5 py-1.5 text-sm text-primary-text hover:bg-primary/10 disabled:opacity-50"
       >
         <Tag className="size-3" />
         Add tag
@@ -88,7 +88,7 @@ export const PromptBulkActionBar: React.FC<PromptBulkActionBarProps> = (props) =
         type="button"
         disabled={disabled}
         onClick={onBulkFavoriteToggle}
-        className="inline-flex items-center gap-1 rounded border border-primary/30 px-2 py-1 text-sm text-primary hover:bg-primary/10 disabled:opacity-50"
+        className="inline-flex min-h-9 items-center gap-1 rounded border border-primary/30 px-2.5 py-1.5 text-sm text-primary-text hover:bg-primary/10 disabled:opacity-50"
       >
         <Star className="size-3" />
         Favorite
@@ -97,7 +97,7 @@ export const PromptBulkActionBar: React.FC<PromptBulkActionBarProps> = (props) =
         type="button"
         disabled={disabled}
         onClick={onBulkDelete}
-        className="inline-flex items-center gap-1 rounded border border-danger/30 px-2 py-1 text-sm text-danger hover:bg-danger/10 disabled:opacity-50"
+        className="inline-flex min-h-9 items-center gap-1 rounded border border-danger/30 px-2.5 py-1.5 text-sm text-danger hover:bg-danger/10 disabled:opacity-50"
       >
         <Trash2 className="size-3" />
         Delete
@@ -106,7 +106,7 @@ export const PromptBulkActionBar: React.FC<PromptBulkActionBarProps> = (props) =
         type="button"
         disabled={disabled}
         onClick={onClearSelection}
-        className="ml-auto rounded px-2 py-1 text-sm text-text-muted hover:text-text disabled:opacity-50"
+        className="ml-auto min-h-9 rounded px-2.5 py-1.5 text-sm text-text-muted hover:text-text disabled:opacity-50"
       >
         Clear selection
       </button>

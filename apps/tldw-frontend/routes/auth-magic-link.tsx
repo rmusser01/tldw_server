@@ -1,13 +1,14 @@
 import React from "react"
 import Head from "next/head"
 import Link from "next/link"
-import { useRouter } from "next/router"
 
 import { EMAIL_SHAPE, EmailLinkForm } from "@web/components/auth/EmailLinkForm"
 import { HostedOnlyRoutePlaceholder } from "@web/components/navigation/HostedOnlyRoutePlaceholder"
+import { EmailLinkCompletion } from "@web/routes/email-link-completion"
 import { linkConnection } from "@web/routes/link-connection"
-import { useLinkToken } from "@web/routes/use-link-token"
+import { type LinkFlow, useEmailLinkFlow } from "@web/routes/use-link-token"
 import { isServerUnreachableError, serverDetail } from "@/services/auth-errors"
+import type { UserInfo } from "@/services/tldw/TldwAuth"
 import { isHostedTldwDeployment } from "@/services/tldw/deployment-mode"
 import { errorCode, isAccountLockedError, noteUnlockLanding } from "@/services/tldw/session-identity"
 import { decodeJwtPayload } from "@/utils/media-navigation-scope"
@@ -64,14 +65,20 @@ const claimId = (value: unknown): string | null => {
   return null
 }
 
-const sessionLine = (accessToken: string, link: Claims): string => {
-  const current = decodeJwtPayload(accessToken)
-  const sub = claimId(current?.sub)
-  if (sub !== null && sub === claimId(link?.user_id)) {
+// A token without `exp` counts as live.
+const expired = (token: string): boolean => {
+  const exp = decodeJwtPayload(token)?.exp
+  return typeof exp === "number" && exp * 1000 <= Date.now()
+}
+
+const sessionLine = (user: UserInfo, link: Claims): string | null => {
+  const userId = claimId(user.id)
+  if (!user.is_active || userId === null) return null
+  if (userId === claimId(link?.user_id)) {
     return "This browser is already signed in to this account."
   }
   const name =
-    typeof current?.username === "string" && current.username ? current.username : "another account"
+    typeof user.username === "string" && user.username ? user.username : "another account"
   return `This browser is signed in to ${name}. Continuing signs it in to the account of this link instead.`
 }
 
@@ -149,13 +156,13 @@ const NewLinkForm = () => (
  * link is for and redeems it only when the button is pressed, so a mail
  * scanner that loads the page spends nothing.
  */
-const MagicLinkLanding = () => {
-  const router = useRouter()
-  const { ready, token } = useLinkToken(PAGE_PATH)
+const MagicLinkLanding = ({ ready, token, replacementPending, setRequestPending }: LinkFlow) => {
   const claims = React.useMemo(() => (token ? decodeJwtPayload(token) : null), [token])
+  const isUnlock = claims?.purpose === "account_unlock"
   const [session, setSession] = React.useState<string | null>(null)
   const [refusal, setRefusal] = React.useState<Refusal | null>(null)
   const [pending, setPending] = React.useState(false)
+  const [signedIn, setSignedIn] = React.useState(false)
   const busy = React.useRef(false)
   // Set once the server has answered that this account needs its code.
   const [codeAsked, setCodeAsked] = React.useState(false)
@@ -170,6 +177,14 @@ const MagicLinkLanding = () => {
     codeField.current?.select()
   }, [codeAsked, pending, refusal])
 
+  // A refusal takes the keyboard, so a screen reader user lands on it and not at the top of the page.
+  // While the code field is on screen the effect above keeps the keyboard there instead.
+  const refusalLine = React.useRef<HTMLParagraphElement>(null)
+  React.useEffect(() => {
+    if (!refusal || (codeAsked && refusal.retry)) return
+    refusalLine.current?.focus()
+  }, [refusal, codeAsked])
+
   React.useEffect(() => {
     if (!token) return
     let cancelled = false
@@ -178,9 +193,16 @@ const MagicLinkLanding = () => {
         const { tldwClient } = await import("@/services/tldw/TldwApiClient")
         const config = await tldwClient.getConfig()
         const accessToken = config?.authMode === "multi-user" ? config.accessToken : undefined
-        if (!cancelled && typeof accessToken === "string" && accessToken) {
-          setSession(sessionLine(accessToken, claims))
-        }
+        if (cancelled || busy.current || typeof accessToken !== "string" || !accessToken) return
+        const refreshToken = config?.refreshToken
+        // An expired access token can still be renewed by the usual authenticated request flow.
+        const renewable = typeof refreshToken === "string" && refreshToken !== "" && !expired(refreshToken)
+        if (expired(accessToken) && !renewable) return
+        const { tldwAuth } = await import("@/services/tldw/TldwAuth")
+        if (cancelled || busy.current) return
+        // The server can end a session before its local tokens expire.
+        const user = await tldwAuth.getCurrentUser()
+        if (!cancelled && !busy.current) setSession(sessionLine(user, claims))
       } catch {
         // No line: it is context, not a condition of signing in.
       }
@@ -191,7 +213,7 @@ const MagicLinkLanding = () => {
   }, [token, claims])
 
   const redeem = async () => {
-    if (!token || busy.current) return
+    if (!token || busy.current || replacementPending) return
     // A code typed or pasted with spaces ("123 456") is sent without them.
     const sentCode = codeAsked ? code.replace(/\s+/g, "") : ""
     if (codeAsked && !sentCode) {
@@ -199,6 +221,7 @@ const MagicLinkLanding = () => {
       return
     }
     busy.current = true
+    setRequestPending(true)
     setPending(true)
     setRefusal(null)
     try {
@@ -207,6 +230,8 @@ const MagicLinkLanding = () => {
       await (sentCode
         ? tldwAuth.verifyMagicLink(token, connection, sentCode)
         : tldwAuth.verifyMagicLink(token, connection))
+      setCode("")
+      setSignedIn(true)
     } catch (error) {
       const status = (error as { status?: unknown } | null)?.status
       const reason = status === 401 ? errorCode(error) : undefined
@@ -222,14 +247,8 @@ const MagicLinkLanding = () => {
       }
       busy.current = false
       setPending(false)
-      return
-    }
-    // Signed in; the button stays disabled while the page navigates away.
-    if (claims?.purpose === "account_unlock") {
-      noteUnlockLanding(claims.restore_email === true ? "taken_back" : "unlocked")
-      void router.replace("/settings/sessions")
-    } else {
-      void router.replace("/")
+    } finally {
+      setRequestPending(false)
     }
   }
 
@@ -237,17 +256,32 @@ const MagicLinkLanding = () => {
     <div className="flex min-h-screen items-center justify-center bg-bg px-4">
       <div className="w-full max-w-sm rounded-xl border border-border bg-surface p-8 shadow-sm">
         <h1 className="text-2xl font-semibold text-text">Sign in with your emailed link</h1>
-        {!ready ? null : !token ? (
+        {!ready ? null : replacementPending ? (
+          <p role="status" className="mt-4 text-sm text-text">
+            Finishing the previous sign-in. The new link will appear here.
+          </p>
+        ) : !token ? (
           <div className="mt-4 space-y-3">
             <p className="text-sm text-text">{NO_TOKEN_LINE}</p>
             <NewLinkForm />
           </div>
+        ) : signedIn ? (
+          <EmailLinkCompletion
+            href={isUnlock ? "/settings/sessions" : "/"}
+            label={isUnlock ? "Open Active sessions" : "Continue to tldw"}
+            submittedToken={token}
+            beforeNavigate={isUnlock
+              ? () => noteUnlockLanding(claims.restore_email === true ? "taken_back" : "unlocked")
+              : undefined}
+          >
+            You’re signed in.
+          </EmailLinkCompletion>
         ) : (
           <div className="mt-4 space-y-3">
             <p className="text-sm text-text">{linkLine(claims)}</p>
             {session ? <p className="text-sm text-text-muted">{session}</p> : null}
             {refusal ? (
-              <p role="alert" className="text-sm text-danger">
+              <p ref={refusalLine} tabIndex={-1} role="alert" className="text-sm text-danger">
                 {refusal.text}
               </p>
             ) : null}
@@ -302,22 +336,26 @@ const MagicLinkLanding = () => {
   )
 }
 
-export default function MagicLinkPage() {
-  if (isHostedTldwDeployment()) {
-    return (
-      <HostedOnlyRoutePlaceholder
-        title="Magic Link Sign-In Is Not Active Here"
-        description="Hosted magic-link routes live in the private hosted distribution. Self-host deployments keep auth inside the local server and settings surface."
-        plannedPath="/auth/magic-link"
-      />
-    )
-  }
+const MagicLinkRoute = () => {
+  const { revision, ...flow } = useEmailLinkFlow(PAGE_PATH)
   return (
     <>
       <Head>
         <title>Sign in with a link | tldw</title>
       </Head>
-      <MagicLinkLanding />
+      <MagicLinkLanding key={revision} {...flow} />
     </>
+  )
+}
+
+export default function MagicLinkPage() {
+  return isHostedTldwDeployment() ? (
+    <HostedOnlyRoutePlaceholder
+      title="Magic Link Sign-In Is Not Active Here"
+      description="Hosted magic-link routes live in the private hosted distribution. Self-host deployments keep auth inside the local server and settings surface."
+      plannedPath="/auth/magic-link"
+    />
+  ) : (
+    <MagicLinkRoute />
   )
 }

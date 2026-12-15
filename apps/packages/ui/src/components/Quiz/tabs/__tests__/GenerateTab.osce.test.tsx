@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -12,6 +12,7 @@ import {
 import { listQuizGenerationProfiles } from "@/services/quizzes"
 import { createOsceStation } from "@/services/osce"
 import { tldwClient } from "@/services/tldw"
+import { expectInsideDesignSystemAlertAsync } from "@/test-utils/designSystemAlert"
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
@@ -188,8 +189,12 @@ describe("OSCE Generate and Create controls", () => {
 
   it("reuses the created OSCE quiz shell after a definitive station rejection", async () => {
     const rejected = Object.assign(new Error("station rejected"), { status: 422 })
+    let rejectStation!: (reason: Error) => void
+    const pendingStation = new Promise<never>((_resolve, reject) => {
+      rejectStation = reject
+    })
     const stationCreate = vi.fn()
-      .mockRejectedValueOnce(rejected)
+      .mockReturnValueOnce(pendingStation)
       .mockResolvedValueOnce({ id: 81, quiz_id: 80 })
     vi.mocked(useCreateOsceStationMutation).mockReturnValue({
       mutateAsync: stationCreate,
@@ -205,6 +210,15 @@ describe("OSCE Generate and Create controls", () => {
     const saveButton = screen.getByRole("button", { name: "Save station" })
     fireEvent.click(saveButton)
     await waitFor(() => expect(stationCreate).toHaveBeenCalledTimes(1))
+    try {
+      const shellCreated = await expectInsideDesignSystemAlertAsync("Quiz shell #80 created.")
+      expect(shellCreated).toHaveAttribute("role", "alert")
+      expect(saveButton).toBeDisabled()
+    } finally {
+      await act(async () => {
+        rejectStation(rejected)
+      })
+    }
     expect(screen.getByLabelText("Station title")).toHaveValue("Anticoagulant counselling")
     expect(screen.getByRole("radio", { name: "OSCE" })).toBeDisabled()
     expect(screen.getByLabelText("Quiz Name")).toBeDisabled()
@@ -256,7 +270,8 @@ describe("OSCE Generate and Create controls", () => {
     fillOsceCreateForm()
 
     fireEvent.click(screen.getByRole("button", { name: "Save station" }))
-    expect(await screen.findByText(/Quiz creation status is unknown/i)).toBeInTheDocument()
+    const shellWarning = await expectInsideDesignSystemAlertAsync(/Quiz creation status is unknown/i)
+    expect(shellWarning).toHaveAttribute("role", "alert")
     expect(screen.queryByText("Station creation status is unknown.")).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole("button", { name: "Save station" }))
 

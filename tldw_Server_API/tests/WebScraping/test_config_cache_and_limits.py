@@ -1,23 +1,31 @@
 import asyncio
-import types
 
 import pytest
 
-from tldw_Server_API.app.core.Web_Scraping import WebSearch_APIs as WSA
-from tldw_Server_API.app.core.Web_Scraping.enhanced_web_scraping import EnhancedWebScraper
 from tldw_Server_API.app.core.Infrastructure.circuit_breaker import registry as cb_registry
+from tldw_Server_API.app.core.Web_Scraping import WebSearch_APIs as WSA
+from tldw_Server_API.app.core.Web_Scraping import search_support
+from tldw_Server_API.app.core.Web_Scraping.enhanced_web_scraping import EnhancedWebScraper
+from tldw_Server_API.app.core.Web_Scraping.search import workflow
 
 
-def test_config_cached(monkeypatch):
+@pytest.fixture
+def clean_config_cache(monkeypatch):
+    search_support.get_loaded_config.cache_clear()
+    try:
+        yield
+    finally:
+        search_support.get_loaded_config.cache_clear()
+
+
+def test_config_cached(monkeypatch, clean_config_cache):
     calls = {"n": 0}
 
     def fake_loader():
         calls["n"] += 1
         return {"search_engines": {}, "Web-Scraping": {}}
 
-    # Ensure a cold cache
-    WSA.get_loaded_config.cache_clear()
-    monkeypatch.setattr(WSA, "load_and_log_configs", fake_loader)
+    monkeypatch.setattr(search_support, "load_and_log_configs", fake_loader)
 
     c1 = WSA.get_loaded_config()
     c2 = WSA.get_loaded_config()
@@ -44,7 +52,7 @@ def test_enhanced_scraper_concurrency_config_parsing():
 
 
 @pytest.mark.asyncio
-async def test_circuit_breaker_opens_and_skips(monkeypatch):
+async def test_circuit_breaker_opens_and_skips(monkeypatch, clean_config_cache):
     # Arrange: force breaker to open after 2 failures
     cb_registry.clear()
 
@@ -59,8 +67,7 @@ async def test_circuit_breaker_opens_and_skips(monkeypatch):
             },
         }
 
-    WSA.get_loaded_config.cache_clear()
-    monkeypatch.setattr(WSA, "load_and_log_configs", fake_cfg)
+    monkeypatch.setattr(search_support, "load_and_log_configs", fake_cfg)
 
     calls = {"n": 0}
 
@@ -68,7 +75,7 @@ async def test_circuit_breaker_opens_and_skips(monkeypatch):
         calls["n"] += 1
         raise RuntimeError("rate limited")
 
-    monkeypatch.setattr(WSA, "chat_api_call", fail_call)
+    monkeypatch.setattr(workflow, "chat_api_call", fail_call)
 
     # 5 results; after 2 failures, breaker should open and skip remaining LLM calls
     results = [{"content": "x", "url": f"https://e/{i}"} for i in range(5)]
@@ -83,7 +90,7 @@ async def test_circuit_breaker_opens_and_skips(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_circuit_breaker_is_scoped_per_provider(monkeypatch):
+async def test_circuit_breaker_is_scoped_per_provider(monkeypatch, clean_config_cache):
     cb_registry.clear()
 
     def fake_cfg():
@@ -97,8 +104,7 @@ async def test_circuit_breaker_is_scoped_per_provider(monkeypatch):
             },
         }
 
-    WSA.get_loaded_config.cache_clear()
-    monkeypatch.setattr(WSA, "load_and_log_configs", fake_cfg)
+    monkeypatch.setattr(search_support, "load_and_log_configs", fake_cfg)
 
     calls: list[str] = []
 
@@ -108,7 +114,7 @@ async def test_circuit_breaker_is_scoped_per_provider(monkeypatch):
             raise RuntimeError("rate limited")
         return "Selected Answer: False\nReasoning: not relevant."
 
-    monkeypatch.setattr(WSA, "chat_api_call", provider_aware_call)
+    monkeypatch.setattr(workflow, "chat_api_call", provider_aware_call)
 
     results = [{"content": "x", "url": "https://e/1"}]
 

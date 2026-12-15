@@ -191,7 +191,7 @@ async def test_audit_export_filename_content_disposition(monkeypatch):
         assert r.headers.get("content-type", "").startswith("application/json")
         cd = r.headers.get("content-disposition", "")
         assert "attachment" in cd.lower()
-        assert "filename=custom_audit.json" in cd
+        assert 'filename="custom_audit.json"' in cd
 
         r = await client.get(
             "/api/v1/audit/export?format=csv&filename=export.csv",
@@ -201,7 +201,7 @@ async def test_audit_export_filename_content_disposition(monkeypatch):
         assert r.headers.get("content-type", "").startswith("text/csv")
         cd = r.headers.get("content-disposition", "")
         assert "attachment" in cd.lower()
-        assert "filename=export.csv" in cd
+        assert 'filename="export.csv"' in cd
 
 
 @pytest.mark.asyncio
@@ -784,14 +784,14 @@ async def test_audit_export_filename_extension_normalization(monkeypatch):
             headers={"X-API-KEY": "test-api-key-12345"},
         )
         cd = r.headers.get("content-disposition", "")
-        assert "filename=my_export.csv" in cd
+        assert 'filename="my_export.csv"' in cd
 
         r = await client.get(
             "/api/v1/audit/export?format=json&filename=report.txt",
             headers={"X-API-KEY": "test-api-key-12345"},
         )
         cd = r.headers.get("content-disposition", "")
-        assert "filename=report.json" in cd
+        assert 'filename="report.json"' in cd
 
 
 @pytest.mark.asyncio
@@ -866,35 +866,150 @@ async def test_audit_count_returns_500_on_read_failure(monkeypatch):
             app.dependency_overrides.clear()
 
 @pytest.mark.asyncio
-async def test_audit_export_sets_truncation_headers_when_default_cap_applies(monkeypatch):
+@pytest.mark.parametrize("fmt", ["json", "jsonl", "csv"])
+@pytest.mark.parametrize("eligible", [0, 1, 2, 3])
+async def test_default_export_count_uses_body_snapshot(monkeypatch, tmp_path, fmt, eligible):
+    import csv
+    import json
+    from io import StringIO
+
+    import aiosqlite
+
+    from tldw_Server_API.app.api.v1.API_Deps import Audit_DB_Deps
+    from tldw_Server_API.app.core.Audit.unified_audit_service import AuditContext, UnifiedAuditService
+    from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
+
+    service = UnifiedAuditService(db_path=str(tmp_path / "audit.db"), storage_mode="shared", inline_io=True)
+    service.non_stream_max_rows = 2
+    await service.initialize(start_background_tasks=False)
+
+    async def add(user, resource, method="GET"):
+        context = AuditContext(
+            user_id=user,
+            method=method,
+            endpoint="/items",
+            request_id="r",
+            correlation_id="c",
+            session_id="s",
+            ip_address="127.0.0.1",
+        )
+        await service.log_event(audit_endpoint.AuditEventType.DATA_READ, context=context, resource_id=resource)
+        await service.flush(raise_on_failure=True)
+
+    try:
+        for i in range(eligible):
+            await add("1", str(i))
+        await add("2", "other tenant")
+        await add("1", "other method", "POST")
+
+        # Commit a qualifying row on a different connection after the export read.
+        appended = False
+        original_close = aiosqlite.Cursor.close
+
+        async def append_after_page(cursor):
+            nonlocal appended
+            is_page = cursor.description and cursor.description[0][0] == "event_id"
+            await original_close(cursor)
+            if is_page and not appended:
+                appended = True
+                await add("1", "late")
+
+        monkeypatch.setattr(aiosqlite.Cursor, "close", append_after_page)
+        statements = []
+        original_read = service._read_db
+
+        @asynccontextmanager
+        async def trace_reads():
+            async with original_read() as db:
+                await db.set_trace_callback(statements.append)
+                yield db
+
+        monkeypatch.setattr(service, "_read_db", trace_reads)
+        async with _get_client(monkeypatch) as (client, app):
+            app.dependency_overrides[Audit_DB_Deps.get_audit_service_for_user] = lambda: service
+            app.dependency_overrides[get_request_user] = lambda: User(id=1, username="reader", is_active=True)
+            _override_principal(app, _make_principal(permissions=["system.logs"]))
+            response = await client.get(
+                "/api/v1/audit/export",
+                params={
+                    "format": fmt,
+                    "start_time": "2000-01-01",
+                    "end_time": "2100-01-01",
+                    "request_id": "r",
+                    "correlation_id": "c",
+                    "endpoint": "/items",
+                    "method": "GET",
+                    "session_id": "s",
+                    "ip_address": "127.0.0.1",
+                    "min_risk_score": 0,
+                    "category": "DATA_ACCESS",
+                    "event_type": "DATA_READ",
+                },
+                headers={"X-API-KEY": "test-api-key-12345"},
+            )
+        assert response.status_code == 200
+        assert appended
+        if fmt == "json":
+            rows = response.json()
+        elif fmt == "jsonl":
+            rows = [json.loads(line) for line in response.text.splitlines()]
+        else:
+            rows = list(csv.DictReader(StringIO(response.text)))
+        assert [row["resource_id"] for row in rows] == [str(i) for i in reversed(range(eligible))][:2]
+        headers = {k: v for k, v in response.headers.items() if k.startswith("x-audit-export-")}
+        assert headers == (
+            {
+                "x-audit-export-truncated": "true",
+                "x-audit-export-row-limit": "2",
+                "x-audit-export-total-count": str(eligible),
+            }
+            if eligible > 2
+            else {}
+        )
+        counts = [sql for sql in statements if "SELECT COUNT(*)" in sql.upper()]
+        assert len(counts) == int(eligible > 2)
+        pages = [sql for sql in statements if sql.startswith("SELECT * FROM audit_events")]
+        assert len(pages) == 1
+        assert pages[0].endswith("LIMIT 3")
+    finally:
+        await service.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fmt", ["json", "jsonl", "csv"])
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    ("filename", "stem"),
+    [
+        ("", "audit_export"),
+        ("foo/Crème report.txt", "Crème_report"),
+        ('foo/研究"記\r録.tar.gz', "研究_記_録"),
+    ],
+)
+async def test_download_filename_roundtrip(monkeypatch, fmt, stream, filename, stem):
+    from unittest.mock import AsyncMock
+    from urllib.parse import unquote
+
+    from tldw_Server_API.app.api.v1.API_Deps import Audit_DB_Deps
+    from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
+
+    async def chunks():
+        yield b"body"
+
     async with _get_client(monkeypatch) as (client, app):
-        from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import get_request_user, User
-
-        app.dependency_overrides[get_request_user] = lambda: User(id=1, username="admin", is_active=True)
-        principal = _make_principal(is_admin=True, roles=["admin"], permissions=["system.logs"])
-        _override_principal(app, principal)
-
-        from tldw_Server_API.app.api.v1.API_Deps import Audit_DB_Deps as audit_deps
-
-        class _StubAudit:
-            non_stream_max_rows = 2
-
-            async def export_events(self, **kwargs):
-                return "[]"
-
-            async def count_events(self, **kwargs):
-                return 5
-
-        async def _get_stub_service():
-            return _StubAudit()
-
-        app.dependency_overrides[audit_deps.get_audit_service_for_user] = _get_stub_service
-
-        r = await client.get(
-            "/api/v1/audit/export?format=json",
+        service = AsyncMock()
+        service.export_events.return_value = chunks() if stream else b"body"
+        app.dependency_overrides[Audit_DB_Deps.get_audit_service_for_user] = lambda: service
+        app.dependency_overrides[get_request_user] = lambda: User(id=1, username="reader", is_active=True)
+        _override_principal(app, _make_principal(permissions=["system.logs"]))
+        response = await client.get(
+            "/api/v1/audit/export",
+            params={"format": fmt, "filename": filename, "stream": stream},
             headers={"X-API-KEY": "test-api-key-12345"},
         )
-
-        assert r.status_code == 200
-        assert r.headers.get("x-audit-export-truncated") == "true"
-        assert r.headers.get("x-audit-export-row-limit") == "2"
+    assert response.status_code == 200
+    assert response.content == b"body"
+    header = response.headers["content-disposition"]
+    fallback, encoded = header.split("; filename*=UTF-8''")
+    assert fallback.isascii() and fallback.startswith('attachment; filename="') and fallback.endswith('"')
+    assert unquote(encoded) == f"{stem}.{fmt}"

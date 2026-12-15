@@ -8,7 +8,8 @@ audit traceability.
 
 from __future__ import annotations
 
-from datetime import timedelta
+import time
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from loguru import logger
@@ -72,6 +73,8 @@ async def create_impersonation_token(
             )
 
         users_repo = await _users_repo.AuthnzUsersRepo.from_pool()
+        # The token's iat: a take-back completed after this read refuses it.
+        checked_at = datetime.fromtimestamp(int(time.time()), tz=timezone.utc)
         target_user = await users_repo.get_user_by_id(user_id)
         if not target_user:
             raise HTTPException(
@@ -109,6 +112,7 @@ async def create_impersonation_token(
                 "impersonated_by": actor_id,
                 "impersonation": True,
             },
+            issued_at=checked_at,
         )
 
         await _admin_audit_service.emit_admin_account_audit_event(

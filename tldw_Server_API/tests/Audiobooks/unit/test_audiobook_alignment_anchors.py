@@ -11,6 +11,30 @@ from tldw_Server_API.app.core.Audiobooks.alignment_utils import (
 pytestmark = pytest.mark.unit
 
 
+def test_many_anchors_use_one_pass_over_word_offsets():
+    visits = 0
+
+    class CountedWord(AlignmentWord):
+        def __getattribute__(self, name):
+            nonlocal visits
+            if name == "char_start":
+                visits += 1
+            return super().__getattribute__(name)
+
+    words = [
+        CountedWord(word="x", start_ms=i * 10, end_ms=i * 10 + 5, char_start=i if i % 3 else None)
+        for i in range(900)
+    ]
+    anchors = [AlignmentAnchor(offset=i, time_ms=i * 20) for i in reversed(range(1, 900))]
+    anchors += [AlignmentAnchor(offset=1, time_ms=30), AlignmentAnchor(offset=999, time_ms=12000)]
+    result = apply_alignment_anchors(words, anchors)
+
+    assert (result[0].start_ms, result[1].start_ms, result[2].start_ms) == (0, 30, 40)
+    assert result[-1].start_ms == 899 * 20
+    assert visits <= 2 * len(words) + len(anchors)
+
+
+
 def test_apply_alignment_anchors_shifts_target_block():
     words = [
         AlignmentWord(word="Hello", start_ms=0, end_ms=400, char_start=0, char_end=5),

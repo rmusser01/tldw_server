@@ -10,6 +10,7 @@ import {
   getLlmProviders,
   type ExecutePromptPayload
 } from "@/services/prompt-studio"
+import { getPromptStudioDefaults } from "@/services/prompt-studio-settings"
 import { Button } from "@/components/Common/Button"
 import { sanitizeServerErrorMessage } from "@/utils/server-error-message"
 import {
@@ -92,14 +93,28 @@ export const ExecutePlayground: React.FC<ExecutePlaygroundProps> = ({
     }
   }, [selectedModel, providersCatalog, effectiveProvider, form])
 
-  // Extract variables from user_prompt template
-  const extractVariables = (template?: string | null): string[] => {
-    if (!template) return []
-    const matches = template.match(/\{\{(\w+)\}\}/g) || []
-    return matches.map((m) => m.replace(/\{\{|\}\}/g, ""))
+  // Extract variables from system_prompt, user_prompt, and structured blocks
+  const extractVariables = (p?: any): string[] => {
+    if (!p) return []
+    const sources: string[] = []
+    if (typeof p.system_prompt === "string") sources.push(p.system_prompt)
+    if (typeof p.user_prompt === "string") sources.push(p.user_prompt)
+    if (Array.isArray(p.prompt_definition?.blocks)) {
+      for (const block of p.prompt_definition.blocks) {
+        if (typeof block?.content === "string") sources.push(block.content)
+      }
+    }
+    const found = new Set<string>()
+    for (const src of sources) {
+      const matches = src.match(/\{\{\s*(\w+)\s*\}\}/g) || []
+      for (const m of matches) {
+        found.add(m.replace(/\{\{|\}\}/g, "").trim())
+      }
+    }
+    return Array.from(found)
   }
 
-  const variables = extractVariables(prompt?.user_prompt)
+  const variables = extractVariables(prompt)
 
   // Execute mutation
   const executeMutation = useMutation({
@@ -148,24 +163,73 @@ export const ExecutePlayground: React.FC<ExecutePlaygroundProps> = ({
   })
   const { reset: resetExecution } = executeMutation
 
+  const [savedDefaults, setSavedDefaults] = useState<{
+    executeProvider?: string
+    executeModel?: string
+    hasCustomExecuteDefaults?: boolean
+  } | null>(null)
+
   // Retire results belonging to a previous prompt, opening or mounted caller.
   useEffect(() => {
+    let cancelled = false
     executionGeneration.current += 1
     resetExecution()
     setOutput(null)
     setExecutionStats(null)
     setExecutionError(null)
+    setSavedDefaults(null)
     if (open) {
+      form.resetFields()
       form.setFieldsValue({
         inputs: "{}",
         provider: undefined,
         model: undefined
       })
+      if (typeof getPromptStudioDefaults === "function") {
+        void getPromptStudioDefaults()
+          .then((defaults) => {
+            if (!cancelled && defaults) {
+              setSavedDefaults(defaults)
+            }
+          })
+          .catch(() => {
+            // Ignore settings lookup errors when running in isolated contexts
+          })
+      }
     }
     return () => {
+      cancelled = true
       executionGeneration.current += 1
     }
   }, [open, promptId, form, resetExecution])
+
+  // Apply custom saved execute defaults once the providers catalog is ready, without resetting user edits or results.
+  useEffect(() => {
+    if (!open || !savedDefaults?.hasCustomExecuteDefaults) return
+    if (form.isFieldTouched("provider") || form.getFieldValue("provider")) return
+    const nextValues: Partial<FormValues> = {}
+    if (
+      savedDefaults.executeProvider &&
+      isValidExecuteProvider(providersCatalog, savedDefaults.executeProvider)
+    ) {
+      nextValues.provider = savedDefaults.executeProvider
+      if (
+        !form.isFieldTouched("model") &&
+        !form.getFieldValue("model") &&
+        savedDefaults.executeModel &&
+        isValidExecuteModel(
+          providersCatalog,
+          savedDefaults.executeProvider,
+          savedDefaults.executeModel
+        )
+      ) {
+        nextValues.model = savedDefaults.executeModel
+      }
+    }
+    if (Object.keys(nextValues).length > 0) {
+      form.setFieldsValue(nextValues)
+    }
+  }, [open, promptId, savedDefaults, providersCatalog, form])
 
   const handleClose = () => {
     executionGeneration.current += 1

@@ -12,9 +12,11 @@ Ported from RAGnarok-AI's evaluator pattern, adapted for tldw_server2.
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
 from typing import Any
+
+from tldw_Server_API.app.core.Evaluations.metrics_retrieval import mrr as mrr_at_k
+from tldw_Server_API.app.core.Evaluations.metrics_retrieval import ndcg, unique_ranking
 
 
 def precision_at_k(retrieved_ids: list[str], relevant_ids: list[str], k: int) -> float:
@@ -34,7 +36,7 @@ def precision_at_k(retrieved_ids: list[str], relevant_ids: list[str], k: int) ->
     if k <= 0:
         return 0.0
 
-    retrieved_at_k = retrieved_ids[:k]
+    retrieved_at_k = list(unique_ranking(retrieved_ids, k))
     if not retrieved_at_k:
         return 0.0
 
@@ -61,7 +63,7 @@ def recall_at_k(retrieved_ids: list[str], relevant_ids: list[str], k: int) -> fl
     if k <= 0 or not relevant_ids:
         return 0.0
 
-    retrieved_at_k = set(retrieved_ids[:k])
+    retrieved_at_k = set(unique_ranking(retrieved_ids, k))
     relevant_set = set(relevant_ids)
 
     relevant_retrieved = len(retrieved_at_k & relevant_set)
@@ -82,16 +84,7 @@ def mrr(retrieved_ids: list[str], relevant_ids: list[str]) -> float:
     Returns:
         MRR score between 0.0 and 1.0. Returns 0.0 if no relevant doc found.
     """
-    if not retrieved_ids or not relevant_ids:
-        return 0.0
-
-    relevant_set = set(relevant_ids)
-
-    for rank, doc_id in enumerate(retrieved_ids, start=1):
-        if doc_id in relevant_set:
-            return 1.0 / rank
-
-    return 0.0
+    return mrr_at_k(retrieved_ids, relevant_ids, len(retrieved_ids))
 
 
 def ndcg_at_k(retrieved_ids: list[str], relevant_ids: list[str], k: int) -> float:
@@ -109,26 +102,7 @@ def ndcg_at_k(retrieved_ids: list[str], relevant_ids: list[str], k: int) -> floa
     Returns:
         NDCG score between 0.0 and 1.0.
     """
-    if k <= 0 or not relevant_ids:
-        return 0.0
-
-    relevant_set = set(relevant_ids)
-    retrieved_at_k = retrieved_ids[:k]
-
-    # Calculate DCG (Discounted Cumulative Gain)
-    dcg = 0.0
-    for rank, doc_id in enumerate(retrieved_at_k, start=1):
-        if doc_id in relevant_set:
-            dcg += 1.0 / math.log2(rank + 1)
-
-    # Calculate IDCG (Ideal DCG) - best possible ranking
-    num_relevant_at_k = min(len(relevant_set), k)
-    idcg = sum(1.0 / math.log2(rank + 1) for rank in range(1, num_relevant_at_k + 1))
-
-    if idcg == 0.0:
-        return 0.0
-
-    return dcg / idcg
+    return ndcg(retrieved_ids, relevant_ids, k)
 
 
 def f1_at_k(retrieved_ids: list[str], relevant_ids: list[str], k: int) -> float:

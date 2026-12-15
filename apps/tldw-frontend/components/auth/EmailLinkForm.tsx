@@ -51,6 +51,14 @@ export function EmailLinkForm(props: {
   const [pending, setPending] = React.useState(false)
   const busy = React.useRef(false)
   const lineId = React.useId()
+  const field = React.useRef<HTMLInputElement>(null)
+  const errorLine = React.useRef<HTMLParagraphElement>(null)
+
+  // A refused send moves the keyboard to the message, so a screen reader user lands on it.
+  // The empty-address message is tied to the field, and the keyboard goes there instead (below).
+  React.useEffect(() => {
+    if (error && error !== EMPTY_EMAIL_MESSAGE) errorLine.current?.focus()
+  }, [error])
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault()
@@ -59,6 +67,7 @@ export function EmailLinkForm(props: {
     const address = email.trim()
     if (!address) {
       setError(EMPTY_EMAIL_MESSAGE)
+      field.current?.focus()
       return
     }
     busy.current = true
@@ -80,6 +89,7 @@ export function EmailLinkForm(props: {
       <label className="block">
         <span className="text-sm font-medium text-text">{emailLabel}</span>
         <input
+          ref={field}
           name="email"
           type="email"
           autoComplete="email"
@@ -94,7 +104,7 @@ export function EmailLinkForm(props: {
         />
       </label>
       {error ? (
-        <p id={lineId} role="alert" className="text-sm text-danger">
+        <p id={lineId} ref={errorLine} tabIndex={-1} role="alert" className="text-sm text-danger">
           {error}
         </p>
       ) : null}

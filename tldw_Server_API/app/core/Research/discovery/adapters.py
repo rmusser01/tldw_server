@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
+from .identity import provider_source_rank
 from .models import ResearchSourceCatalogEntry
 from .router import DiscoveryProviderAdapter, DiscoveryProviderError
 
@@ -371,7 +372,7 @@ def _normalize_record(record: dict[str, Any], *, provider: str) -> dict[str, Any
     if provider == "arxiv" and not url and arxiv_id:
         url = f"https://arxiv.org/abs/{arxiv_id}"
 
-    return {
+    normalized = {
         "title": _text(record.get("title")) or "",
         "authors": _authors(record.get("authors")),
         "abstract": abstract,
@@ -385,6 +386,10 @@ def _normalize_record(record: dict[str, Any], *, provider: str) -> dict[str, Any
         "provider": provider,
         "provider_ids": provider_ids,
     }
+    rank = provider_source_rank(record)
+    if rank is not None:
+        normalized["source_rank"] = rank
+    return normalized
 
 
 def _provider_ids(record: dict[str, Any], *, provider: str) -> dict[str, str]:

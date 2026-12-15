@@ -113,7 +113,7 @@ class NemotronParseBackend(OCRBackend):
                 "url": os.getenv("NEMOTRON_VLLM_URL"),
                 "model": os.getenv("NEMOTRON_VLLM_MODEL", "model"),
                 "timeout": int(os.getenv("NEMOTRON_VLLM_TIMEOUT", "60")),
-                "use_data_url": os.getenv("NEMOTRON_VLLM_USE_DATA_URL", "true"),
+                "use_data_url": str(env_bool("NEMOTRON_VLLM_USE_DATA_URL", default=True)).lower(),
             })
         else:
             info.update({

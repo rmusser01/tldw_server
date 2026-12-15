@@ -79,7 +79,12 @@ it.each([
   useStoreChatModelSettings.getState().setSystemPrompt("Prior temporary instruction")
   const view = mount(mark)
   await act(async () => { await view.result.current.handleUsePromptInChat({ ...record, system_prompt: input.system, user_prompt: input.user }) })
-  if (input.choice) await act(async () => { await view.result.current.handleInsertChoice(input.choice) })
+  if (input.choice) {
+    await act(async () => { await view.result.current.handleInsertChoice(input.choice) })
+  } else if (view.result.current.insertPrompt) {
+    // Quick prompts with template variables open the inline variable-fill modal; confirming without filling still warns.
+    await act(async () => { await view.result.current.handleInsertChoice("quick") })
+  }
   expect(warning).toHaveBeenCalledOnce()
   expect(warning).toHaveBeenCalledWith(expect.objectContaining({
     message: "managePrompts.template.unresolvedTitle",

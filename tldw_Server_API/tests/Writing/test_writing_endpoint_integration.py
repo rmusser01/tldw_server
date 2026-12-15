@@ -311,6 +311,37 @@ def test_writing_snapshot_export_import_replace(client_with_writing_db: TestClie
     assert "Snapshot Theme" not in theme_names
 
 
+def test_writing_snapshot_export_reads_sessions_in_one_batch(
+    client_with_writing_db: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """The export probes the writing store and reads every session in one batch."""
+    client = client_with_writing_db
+    store = client.app.state.writing_test_db.writing_store
+    session_ids = []
+    for name in ("Batch Session A", "Batch Session B"):
+        resp = client.post("/api/v1/writing/sessions", json={"name": name, "payload": {"text": name}})
+        assert resp.status_code == 201, resp.text
+        session_ids.append(resp.json()["id"])
+
+    original = store.get_writing_sessions_by_ids
+    calls: list[list[str]] = []
+
+    def spy(ids):
+        calls.append(list(ids))
+        return original(ids)
+
+    monkeypatch.setattr(store, "get_writing_sessions_by_ids", spy)
+
+    export_resp = client.get("/api/v1/writing/snapshot/export")
+
+    assert export_resp.status_code == 200, export_resp.text
+    assert len(calls) == 1
+    assert sorted(calls[0]) == sorted(session_ids)
+    exported = {item["id"]: item["payload"] for item in export_resp.json()["sessions"]}
+    assert exported == {sid: {"text": name} for sid, name in zip(session_ids, ("Batch Session A", "Batch Session B"))}
+
+
 def test_writing_snapshot_import_merge_preserves_existing(client_with_writing_db: TestClient):
     client = client_with_writing_db
 

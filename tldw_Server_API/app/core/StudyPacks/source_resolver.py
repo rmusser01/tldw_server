@@ -267,6 +267,7 @@ class StudySourceResolver:
             raise StudyPackSectionError("study_pack_sections_conflict")
         if chunk_index is not None:
             chunk_index = _parse_non_negative_int(chunk_index, "chunk_index")
+            expected_chunk_id = _clean_text(locator.get("chunk_id"))
             try:
                 chunks = get_unvectorized_chunks_in_range(
                     self.media_db,
@@ -275,6 +276,8 @@ class StudySourceResolver:
                     chunk_index,
                 )
             except DatabaseError as exc:
+                if expected_chunk_id:
+                    raise
                 logger.debug(
                     "Chunk lookup failed for study source media {} chunk {}: {}",
                     media_id,
@@ -282,6 +285,11 @@ class StudySourceResolver:
                     exc,
                 )
                 chunks = []
+            if expected_chunk_id:
+                chunks = [
+                    chunk for chunk in chunks
+                    if (_clean_text(chunk.get("uuid")) or str(chunk_index)) == expected_chunk_id
+                ]
             evidence_parts = [
                 _clean_text(chunk.get("chunk_text"))
                 for chunk in chunks
@@ -304,6 +312,8 @@ class StudySourceResolver:
                     evidence_text=evidence_text,
                     locator=chunk_locator,
                 )
+            if expected_chunk_id:
+                raise ValueError(f"Media {media_id} selected chunk {chunk_index} is no longer available")
 
         transcript = _clean_text(get_latest_transcription(self.media_db, media_id))
         normalized_locator: dict[str, Any] = {"media_id": media_id}

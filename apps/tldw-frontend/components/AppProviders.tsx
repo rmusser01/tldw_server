@@ -4,6 +4,7 @@ import { App as AntdApp, ConfigProvider, Empty } from "antd"
 import { StyleProvider } from "@ant-design/cssinjs"
 import { AccountQueryClientProvider } from "@/components/Common/AccountQueryClientProvider"
 import { useTranslation } from "react-i18next"
+import { LiveAnnouncer } from "@/components/a11y/LiveAnnouncer"
 import { useTheme } from "@/hooks/useTheme"
 import { PageAssistProvider } from "@/components/Common/PageAssistProvider"
 import { FontSizeProvider } from "@/context/FontSizeProvider"
@@ -85,7 +86,9 @@ export const AppProviders: React.FC<AppProvidersProps> = ({
                 direction={direction}
               >
                 <ToastProvider>
-                  <AntdApp>{children}</AntdApp>
+                  <LiveAnnouncer>
+                    <AntdApp>{children}</AntdApp>
+                  </LiveAnnouncer>
                   {splash.visible && splash.card && (
                     <SplashOverlay
                       card={splash.card}

@@ -21,6 +21,7 @@ Common usage
   - `ocr_output_format`: `text|markdown|json`
   - `ocr_prompt_preset`: `general|doc|table|spotting|json`
 - Parallelism: `OCR_PAGE_CONCURRENCY` controls the global per-page OCR concurrency cap (default 1). The PDF pipeline now uses `min(OCR_PAGE_CONCURRENCY, backend profile max_page_concurrency)`, so backend-local caps are respected too. Keep both values small for GPU-backed models unless you have validated higher throughput.
+- PDF ingestion and uploaded-PDF evaluation render pages on one thread per document and limit unfinished page images to the configured worker count. Ingestion uses its effective backend cap. A cancelled evaluation stops submitting more pages while already running provider calls finish.
 - Config override: `Config_Files/config.txt` supports `[OCR] backend_priority` (comma-separated list or JSON array) to control auto selection order.
 
 MinerU-specific notes

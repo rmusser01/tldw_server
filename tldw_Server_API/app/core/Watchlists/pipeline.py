@@ -631,7 +631,7 @@ def _select_sources_for_scope(
             group_ids.append(gid)
     if group_ids:
         try:
-            rows = db.list_sources_by_group_ids(group_ids, active_only=active_only)
+            rows = db.list_sources_by_group_ids(group_ids, active_only=active_only, limit=10000)
             for r in rows:
                 if not active_only or int(r.active or 0) == 1:
                     selected[int(r.id)] = r
@@ -790,7 +790,7 @@ async def run_watchlist_job(
             if getattr(job, "job_filters_json", None):
                 raw = json.loads(job.job_filters_json or "{}")
                 job_filters = normalize_filters(raw)
-                if isinstance(raw, dict) and "require_include" in raw:
+                if isinstance(raw, dict) and raw.get("require_include") is not None:
                     try:
                         job_require_include = bool(raw.get("require_include"))
                     except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:

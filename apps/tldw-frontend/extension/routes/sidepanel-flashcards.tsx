@@ -34,8 +34,8 @@ const SidepanelFlashcards = () => {
   }, [openOptionsHashRoute])
 
   return (
-    <main className="flex min-h-screen items-center justify-center bg-neutral-50 px-4 py-6 text-text dark:bg-surface">
-      <section className="w-full max-w-sm rounded-lg border border-border bg-bg p-4 shadow-sm">
+    <main className="flex min-h-screen items-center justify-center bg-bg px-4 py-6 text-text">
+      <section className="w-full max-w-sm rounded-lg border border-border bg-surface p-4 shadow-sm">
         <div className="space-y-3">
           <div>
             <h1 className="text-base font-semibold">

@@ -502,3 +502,86 @@ class TestCharacterExemplarEndpoints:
         assert len(observed["deletes"]) == 1
         assert observed["deletes"][0]["character_id"] == char_id
         assert observed["deletes"][0]["exemplar_ids"] == [exemplar_id]
+
+    def test_batch_failure_rolls_back_before_embedding_sync(self, test_client, auth_headers, character_db, monkeypatch):
+        char_id = self._create_character(test_client, auth_headers, "Atomic exemplar batch")
+        path = f"/api/v1/characters/{char_id}/exemplars"
+        payload = [{"text": text} for text in ("First", "Second", "Third")]
+        observed = []
+
+        def sync_after_commit(**kwargs):
+            ids = [row["id"] for row in kwargs["exemplars"]]
+            observed.append((ids, character_db.get_connection().in_transaction))
+            raise RuntimeError("Embedding service offline")
+
+        monkeypatch.setattr(
+            characters_endpoint_module._persona_exemplar_embeddings,
+            "upsert_character_exemplar_embeddings",
+            sync_after_commit,
+        )
+        with monkeypatch.context() as patch:
+            # The second real insert hits the primary key of the first.
+            duplicate_id = character_db._generate_uuid()
+            patch.setattr(character_db, "_generate_uuid", lambda: duplicate_id)
+            failed = test_client.post(path, json=payload, headers=auth_headers)
+
+        assert failed.status_code == 409
+        assert character_db.list_character_exemplars(char_id) == []
+        assert observed == []
+        retried = test_client.post(path, json=payload, headers=auth_headers)
+        assert retried.status_code == 201
+        created = retried.json()
+        assert [row["text"] for row in created] == ["First", "Second", "Third"]
+        created_ids = [row["id"] for row in created]
+        assert observed == [(created_ids, False)]
+        assert set(created_ids) == {row["id"] for row in character_db.list_character_exemplars(char_id)}
+
+    @pytest.mark.parametrize("fallback", ["no-owner", "empty-scores", "scorer-unavailable"])
+    def test_hybrid_fallback_matches_exact_filtered_pages(
+        self,
+        test_client,
+        auth_headers,
+        character_db,
+        monkeypatch,
+        fallback,
+    ):
+        char_id = self._create_character(test_client, auth_headers, "Paged exemplar fallback")
+        with character_db.transaction():
+            for i in range(251):
+                character_db.add_character_exemplar(
+                    char_id,
+                    {
+                        "text": f"Citrine catalog {i:03d}",
+                        "emotion": "happy",
+                        "rhetorical": ["opener"] if i < 250 else ["other"],
+                    },
+                )
+        if fallback == "no-owner":
+            monkeypatch.setattr(characters_endpoint_module, "_resolve_exemplar_embedding_user_id", lambda db: None)
+        else:
+
+            def score(*args, **kwargs):
+                if fallback == "scorer-unavailable":
+                    raise RuntimeError("Vector service unavailable")
+                return {}
+
+            monkeypatch.setattr(
+                characters_endpoint_module._persona_exemplar_embeddings, "score_exemplars_with_embeddings", score
+            )
+
+        path = f"/api/v1/characters/{char_id}/exemplars/search"
+        for offset in (0, 199, 200, 240, 260):
+            request = {
+                "query": "Citrine",
+                "filter": {"emotion": "happy", "rhetorical": ["opener"]},
+                "limit": 10,
+                "offset": offset,
+            }
+            lexical = test_client.post(path, json=request, headers=auth_headers)
+            hybrid = test_client.post(path, json={**request, "use_embedding_scores": True}, headers=auth_headers)
+            assert lexical.status_code == hybrid.status_code == 200
+            page = lexical.json()
+            assert page["total"] == 250
+            assert page["pagination"]["has_more"] == (offset + 10 < 250)
+            assert page["pagination"]["next_offset"] == (offset + 10 if offset + 10 < 250 else None)
+            assert hybrid.json() == page

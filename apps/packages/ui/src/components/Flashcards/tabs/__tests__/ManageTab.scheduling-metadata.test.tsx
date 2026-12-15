@@ -104,6 +104,12 @@ vi.mock("@/utils/flashcards-shortcut-hint-telemetry", () => ({
 }))
 
 vi.mock("../../hooks", () => ({
+  useCreateDeckMutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useDeleteDeckMutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useFlashcardStateMutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useRestoreFlashcardMutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useTrashedFlashcardsQuery: () => ({ data: { items: [], total: 0, count: 0 }, isLoading: false, isFetching: false }),
+
   DOCUMENT_VIEW_SUPPORTED_SORTS: ["due", "created"],
   getFlashcardDocumentQueryKey: vi.fn(() => ["flashcards:document", 1]),
   useDecksQuery: vi.fn(),
@@ -328,7 +334,7 @@ describe("ManageTab scheduling metadata visibility", () => {
     await waitFor(() => expect(screen.queryByTestId(`flashcard-item-${sampleCard.uuid}`)).not.toBeInTheDocument())
     fireEvent.click(screen.getByRole("radio", { name: /Trash/ }))
     const deleted = await screen.findByTestId(`flashcard-trash-${sampleCard.uuid}`)
-    expect(within(deleted).getByRole("timer")).toHaveAccessibleName(/Permanently deletes in \d+ seconds/)
+    expect(within(deleted).getByRole("timer")).toHaveAccessibleName(/Moves to server Trash in \d+ seconds/)
     fireEvent.click(within(deleted).getByRole("button", { name: "Undo" }))
     expect(screen.queryByTestId(`flashcard-trash-${sampleCard.uuid}`)).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole("radio", { name: "Cards" }))
@@ -640,14 +646,7 @@ describe("ManageTab scheduling metadata visibility", () => {
       />
     )
 
-    expect(screen.getByText("Deck 9")).toBeInTheDocument()
-    expect(screen.queryByText("Biology · workspace-77")).not.toBeInTheDocument()
-
-    fireEvent.click(screen.getByRole("checkbox", { name: /Show workspace decks/i }))
-
-    await waitFor(() => {
-      expect(screen.getByText("Biology · workspace-77")).toBeInTheDocument()
-    })
+    expect(screen.getByText("Biology · workspace-77")).toBeInTheDocument()
     expect(vi.mocked(useDecksQuery)).toHaveBeenLastCalledWith(
       expect.objectContaining({
         include_workspace_items: true
@@ -659,10 +658,15 @@ describe("ManageTab scheduling metadata visibility", () => {
     ).getByRole("combobox")
     fireEvent.mouseDown(deckSelect)
     expect(screen.getAllByText("Biology · workspace-77").length).toBeGreaterThan(1)
+
+    fireEvent.click(screen.getByRole("checkbox", { name: /Show workspace decks/i }))
+
+    await waitFor(() => {
+      expect(screen.getByText("Deck 9")).toBeInTheDocument()
+    })
   })
 
   it("filters decks and card queries to a selected workspace", async () => {
-    const user = userEvent.setup()
     render(
       <ManageTab
         onNavigateToImport={() => {}}
@@ -671,7 +675,6 @@ describe("ManageTab scheduling metadata visibility", () => {
       />
     )
 
-    await user.click(screen.getByRole("checkbox", { name: /Show workspace decks/i }))
     expect(screen.getByTestId("flashcards-manage-workspace-filter")).toBeInTheDocument()
     expect(
       buildFlashcardsWorkspaceVisibilityOptions(true, "workspace-77")
@@ -733,7 +736,6 @@ describe("ManageTab scheduling metadata visibility", () => {
     const onCreateHandoffConsumed = vi.fn()
     const { rerender } = render(<ManageTab {...baseProps} />)
 
-    fireEvent.click(screen.getByRole("checkbox", { name: /Show workspace decks/i }))
     const workspaceSelect = within(
       screen.getByTestId("flashcards-manage-workspace-filter")
     ).getByRole("combobox")
@@ -802,7 +804,7 @@ describe("ManageTab scheduling metadata visibility", () => {
     })
     fireEvent.click(screen.getByTestId("flashcards-manage-move-scope"))
 
-    fireEvent.change(screen.getByPlaceholderText("Leave blank for general scope"), {
+    fireEvent.change(screen.getByPlaceholderText("Leave blank for personal scope"), {
       target: { value: "workspace-77" }
     })
     fireEvent.click(screen.getByRole("button", { name: /Save/i }))

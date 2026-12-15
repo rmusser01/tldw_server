@@ -200,6 +200,8 @@ describe('ContentViewer stage 14 scheduled source refresh baseline', () => {
       )
     })
 
-    expect(mocks.messageSuccess).toHaveBeenCalledWith('Scheduled source refresh monitor.')
+    expect(mocks.messageSuccess).toHaveBeenCalledWith(
+      'Scheduled source refresh monitor. Manage it in Watchlists.'
+    )
   })
 })

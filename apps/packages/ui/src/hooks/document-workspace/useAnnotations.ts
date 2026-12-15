@@ -8,6 +8,7 @@ import { useDocumentWorkspaceStore } from "@/store/document-workspace"
 import type {
   Annotation,
   AnnotationColor,
+  AnnotationRect,
   AnnotationType
 } from "@/components/DocumentWorkspace/types"
 import { shouldRetryDocumentWorkspaceQuery } from "./request-retry"
@@ -23,6 +24,9 @@ export interface AnnotationResponse {
   annotation_type: AnnotationType
   chapter_title?: string
   percentage?: number
+  rects?: AnnotationRect[]
+  quote_prefix?: string
+  quote_suffix?: string
   created_at: string
   updated_at: string
 }
@@ -45,6 +49,9 @@ export function toAnnotation(response: AnnotationResponse): Annotation {
     annotationType: response.annotation_type,
     chapterTitle: response.chapter_title,
     percentage: response.percentage,
+    rects: response.rects,
+    quotePrefix: response.quote_prefix,
+    quoteSuffix: response.quote_suffix,
     createdAt: new Date(response.created_at),
     updatedAt: new Date(response.updated_at)
   }

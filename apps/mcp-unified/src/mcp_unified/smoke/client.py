@@ -43,10 +43,10 @@ class McpSmokeClient:
 
         return await self.request("ping")
 
-    async def list_tools(self) -> object:
-        """List server tools."""
+    async def list_tools(self, cursor: str | None = None) -> object:
+        """List one page of server tools."""
 
-        return await self.request("tools/list")
+        return await self.request("tools/list", {"cursor": cursor} if cursor is not None else None)
 
     async def call_tool(self, name: str, arguments: JsonObject) -> object:
         """Call one MCP tool with caller-supplied arguments."""

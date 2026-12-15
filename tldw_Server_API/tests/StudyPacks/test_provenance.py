@@ -424,3 +424,88 @@ def test_note_deep_dive_uses_registered_route_and_authoritative_source(
     assert parse_qs(route.query) == {**expected_locator, "source_ref_id": [source_id]}
     assert target["route_kind"] == route_kind
     assert target["source_id"] == source_id
+
+
+def test_read_flashcard_provenance_reuses_the_ranked_target(db: CharactersRAGDB, monkeypatch: pytest.MonkeyPatch):
+    """A native read builds at most one route per citation and returns the winning target."""
+    module = _load_provenance_module()
+    card_uuid = _create_card(db)
+    store = _store(db)
+    store.persist_flashcard_citations(
+        card_uuid,
+        [
+            {"source_type": "note", "source_id": "workspace"},
+            {"source_type": "message", "source_id": "citation-only"},
+            {"source_type": "media", "source_id": "exact", "locator": {"chunk_id": "chunk-4"}},
+        ],
+    )
+
+    targets = []
+    build_target = module._build_deep_dive_target
+
+    def record_target(citation):
+        target = build_target(citation)
+        targets.append(target)
+        return target
+
+    monkeypatch.setattr(module, "_build_deep_dive_target", record_target)
+    result = store.read_flashcard_provenance(card_uuid)
+    assert len(targets) <= len(result["citations"])
+    assert any(target is result["deep_dive_target"] for target in targets)
+    assert result["deep_dive_target"]["source_id"] == result["primary_citation"]["source_id"] == "exact"
+    assert result["primary_citation"] == result["citations"][0]
+    result["primary_citation"]["citation_text"] = "separately editable"
+    assert result["citations"][0]["citation_text"] is None
+
+
+@pytest.mark.parametrize(
+    ("kind", "candidates"),
+    [
+        (
+            "exact_locator",
+            [
+                {"source_type": "note", "source_id": "first", "locator": "anchor"},
+                {"source_type": "media", "source_id": "second", "locator": {"chunk_id": "chunk"}},
+            ],
+        ),
+        (
+            "workspace_route",
+            [
+                {"source_type": "message", "source_id": "first", "locator": {"conversation_id": "chat"}},
+                {"source_type": "note", "source_id": "second"},
+            ],
+        ),
+        (
+            "citation_only",
+            [
+                {"source_type": "message", "source_id": "first"},
+                {"source_type": "message", "source_id": "second"},
+            ],
+        ),
+    ],
+)
+def test_standalone_and_persisted_selection_keep_input_order_on_ties(db: CharactersRAGDB, kind, candidates):
+    """Equal route ranks and ordinals preserve input order after invalid rows are skipped."""
+    module = _load_provenance_module()
+    raw = [{"source_type": "unknown", "source_id": "invalid"}, *(dict(row, ordinal=7) for row in candidates)]
+    primary = module.select_primary_citation(raw)
+    target = module.resolve_deep_dive_target(raw)
+    assert (primary["source_id"], primary["ordinal"]) == ("first", 7)
+    assert (target["source_id"], target["citation_ordinal"], target["route_kind"]) == ("first", 7, kind)
+
+    saved = _store(db).persist_flashcard_citations(_create_card(db), raw)
+    assert [row["source_id"] for row in saved["citations"]] == ["first", "second"]
+    assert saved["primary_citation"] == module.select_primary_citation(saved["citations"])
+    assert saved["deep_dive_target"] == {**target, "citation_ordinal": 0}
+
+
+def test_invalid_only_and_empty_citations_have_no_selection(db: CharactersRAGDB):
+    """Unusable raw sources yield the same empty response as an uncited card."""
+    module = _load_provenance_module()
+    card_uuid = _create_card(db)
+    store = _store(db)
+    for raw in ([], [{"source_type": "note", "source_id": None}, {"source_type": "unsupported", "source_id": "id"}]):
+        assert module.select_primary_citation(raw) is None
+        assert module.resolve_deep_dive_target(raw) is None
+        result = store.persist_flashcard_citations(card_uuid, raw)
+        assert (result["citations"], result["primary_citation"], result["deep_dive_target"]) == ([], None, None)

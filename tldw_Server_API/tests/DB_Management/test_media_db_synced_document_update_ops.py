@@ -138,7 +138,7 @@ def test_apply_synced_document_content_update_updates_media_creates_version_logs
 
     def _fetchone(conn, query, params):
         normalized = " ".join(query.split())
-        if normalized.startswith("SELECT uuid, version, title, content FROM Media"):
+        if normalized.startswith("SELECT uuid, version, title FROM Media"):
             events.append(("fetch_media", params))
         else:
             events.append(("fetch_updated_media", params))
@@ -146,7 +146,7 @@ def test_apply_synced_document_content_update_updates_media_creates_version_logs
 
     execute_calls: list[tuple[str, tuple[object, ...]]] = []
     sync_payloads: list[dict[str, object]] = []
-    fts_calls: list[tuple[object, int, str, str, str | None, str | None]] = []
+    fts_calls: list[tuple[object, int, str, str]] = []
     collection_calls: list[tuple[int, str]] = []
     vector_calls: list[str] = []
 
@@ -163,9 +163,9 @@ def test_apply_synced_document_content_update_updates_media_creates_version_logs
         events.append(("log_sync_event", version))
         sync_payloads.append(payload)
 
-    def _update_fts_media(conn, media_id, title, content, *, old_title=None, old_content=None):
+    def _update_fts_media(conn, media_id, title, content):
         events.append(("update_fts_media", media_id))
-        fts_calls.append((conn, media_id, title, content, old_title, old_content))
+        fts_calls.append((conn, media_id, title, content))
 
     class _FakeCollectionsDatabase:
         @classmethod
@@ -257,7 +257,7 @@ def test_apply_synced_document_content_update_updates_media_creates_version_logs
         }
     ]
     assert fts_calls == [
-        ("conn", 9, "Current Title", "updated body", "Current Title", "old body")
+        ("conn", 9, "Current Title", "updated body")
     ]
     assert collection_calls == [(9, expected_hash)]
     assert vector_calls == ["9"]

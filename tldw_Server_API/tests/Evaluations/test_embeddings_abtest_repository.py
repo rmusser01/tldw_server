@@ -76,3 +76,13 @@ def test_create_test_defaults_timestamp():
     assert entity.test_id == test_id
     assert entity.created_at.tzinfo is not None
     assert entity.created_at <= datetime.now(timezone.utc)
+
+
+def test_deleting_standalone_test_removes_its_execution_receipt():
+    repo = _make_repo()
+    repo.create_test(test_id="reused-id", name="first", config={}, created_by="reviewer")
+    repo.update_test_status(test_id="reused-id", status="running", score_run="key", admit_run=True)
+    repo.update_test_status(test_id="reused-id", status="completed", score_run="key")
+    assert repo.delete_test("reused-id") == 1
+    repo.create_test(test_id="reused-id", name="replacement", config={}, created_by="reviewer")
+    assert repo.update_test_status(test_id="reused-id", status="running", score_run="key", admit_run=True)

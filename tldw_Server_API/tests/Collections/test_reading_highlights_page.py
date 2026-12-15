@@ -114,10 +114,11 @@ def test_only_owned_highlights_on_owned_reading_items_are_counted(client, db):
     feed = item(db, "feed", "Feed", origin="feed")
     allowed = highlight(db, mine, "mine").id
     highlight(other, theirs, "theirs")
-    highlight(db, theirs, "foreign item")
-    highlight(other, mine, "foreign highlight")
-    highlight(db, feed, "other origin")
-    highlight(db, 9999, "orphan")
+    # Historical rows predate the owned-reading-parent check on new highlights.
+    db.backend.execute_many(
+        "INSERT INTO reading_highlights (user_id, item_id, quote, created_at) VALUES (?, ?, ?, ?)",
+        [(owner, parent, "legacy", "2025-01-01") for owner, parent in [(1, theirs), (2, mine), (1, feed), (1, 9999)]],
+    )
     result = client.get(PATH)
     assert result.status_code == 200, result.text
     assert (result.json()["total"], [row["id"] for row in result.json()["items"]]) == (1, [allowed])

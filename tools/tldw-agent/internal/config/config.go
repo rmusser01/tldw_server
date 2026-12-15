@@ -2,6 +2,9 @@
 package config
 
 import (
+	"bytes"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -17,6 +20,9 @@ type Config struct {
 	Security  SecurityConfig  `yaml:"security"`
 	Agent     AgentConfig     `yaml:"agent"`
 	Agents    AgentRegistry   `yaml:"agents"`
+
+	// ACPPromptOnly restricts runner RPCs, not the downstream process itself.
+	ACPPromptOnly bool `yaml:"acp_prompt_only,omitempty"`
 }
 
 // ServerConfig holds LLM server connection settings.
@@ -172,7 +178,38 @@ func loadFrom(path string, allowMissing bool) (*Config, error) {
 		return nil, err
 	}
 
-	if err := yaml.Unmarshal(data, cfg); err != nil {
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	var document yaml.Node
+	if err := decoder.Decode(&document); err != nil {
+		if allowMissing && err == io.EOF {
+			return cfg, nil
+		}
+		return nil, err
+	}
+	if !allowMissing {
+		if len(document.Content) != 1 || document.Content[0].Kind != yaml.MappingNode {
+			return nil, errors.New("explicit config must be a YAML mapping")
+		}
+		if err := decoder.Decode(&yaml.Node{}); err != io.EOF {
+			if err != nil {
+				return nil, err
+			}
+			return nil, errors.New("explicit config must contain a single YAML document")
+		}
+	}
+
+	// Check the YAML node before bool decoding can coerce legacy strings or ignore null.
+	var option struct {
+		ACPPromptOnly yaml.Node `yaml:"acp_prompt_only"`
+	}
+	if err := document.Decode(&option); err != nil {
+		return nil, err
+	}
+	flag := option.ACPPromptOnly
+	if !flag.IsZero() && (flag.Kind != yaml.ScalarNode || flag.ShortTag() != "!!bool") {
+		return nil, errors.New("acp_prompt_only must be a YAML boolean")
+	}
+	if err := document.Decode(cfg); err != nil {
 		return nil, err
 	}
 

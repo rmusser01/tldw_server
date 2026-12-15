@@ -19,12 +19,12 @@ from tldw_Server_API.app.api.v1.schemas.pagination import PagePaginationMeta
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
 from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, User
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from tldw_Server_API.app.core.DB_Management.Collections_DB import ContentItemRow
 from tldw_Server_API.app.core.DB_Management.media_db.errors import (
     DatabaseError,
     InputError,
 )
-from tldw_Server_API.app.core.Utils.keyword_identity import dedupe_keywords, normalize_keyword_identity
 import tldw_Server_API.app.core.DB_Management.media_db.api as _api
 
 router = APIRouter(prefix="/items", tags=["items"])
@@ -383,16 +383,7 @@ async def bulk_update_items(
             elif action == "set_favorite":
                 collections_db.update_content_item(item_id, favorite=payload.favorite)
             elif action in {"add_tags", "remove_tags", "replace_tags"}:
-                current = collections_db.get_content_item(item_id)
-                incoming = dedupe_keywords(payload.tags or [])
-                if action == "replace_tags":
-                    next_tags = incoming
-                elif action == "add_tags":
-                    next_tags = dedupe_keywords([*(current.tags or []), *incoming])
-                else:
-                    remove_set = {normalize_keyword_identity(tag) for tag in incoming}
-                    next_tags = [tag for tag in (current.tags or []) if normalize_keyword_identity(tag) not in remove_set]
-                collections_db.update_content_item(item_id, tags=next_tags)
+                collections_db.update_content_item(item_id, tags=payload.tags, tag_action=action)
             elif action == "delete":
                 if payload.hard:
                     collections_db.delete_content_item(item_id)
@@ -414,7 +405,7 @@ async def bulk_update_items(
         except HTTPException as exc:
             results.append(ItemsBulkResult(item_id=item_id, success=False, error=str(exc.detail)))
             failed += 1
-        except _ITEMS_NONCRITICAL_EXCEPTIONS:
+        except (*_ITEMS_NONCRITICAL_EXCEPTIONS, BackendDatabaseError):
             logger.error("bulk_update_items failed")
             results.append(ItemsBulkResult(item_id=item_id, success=False, error="update_failed"))
             failed += 1

@@ -5,7 +5,7 @@ export type MediaSortBy =
   | 'title_asc'
   | 'title_desc'
 
-export type MediaSearchMode = 'full_text' | 'metadata'
+export type MediaSearchMode = 'full_text' | 'metadata' | 'semantic'
 
 export type MediaSearchField = 'title' | 'content'
 
@@ -30,6 +30,7 @@ interface HasMediaSearchFiltersArgs {
   exactPhrase?: string
   fields?: MediaSearchField[]
   boostFields?: MediaBoostFields
+  collectionId?: number | null
 }
 
 interface BuildMediaSearchPayloadArgs extends HasMediaSearchFiltersArgs {
@@ -100,6 +101,7 @@ export const hasMediaSearchFilters = ({
   exactPhrase,
   fields,
   boostFields,
+  collectionId,
 }: HasMediaSearchFiltersArgs): boolean => {
   const normalizedBoost = normalizeMediaBoostFields(boostFields)
   return (
@@ -110,7 +112,8 @@ export const hasMediaSearchFilters = ({
     sortBy !== 'relevance' ||
     Boolean(exactPhrase?.trim()) ||
     !hasDefaultMediaSearchFields(fields) ||
-    Boolean(normalizedBoost)
+    Boolean(normalizedBoost) ||
+    (typeof collectionId === 'number' && Number.isFinite(collectionId) && collectionId > 0)
   )
 }
 
@@ -124,6 +127,7 @@ export const buildMediaSearchPayload = ({
   exactPhrase,
   fields,
   boostFields,
+  collectionId,
 }: BuildMediaSearchPayloadArgs): Record<string, unknown> => {
   const normalizedFields = normalizeMediaSearchFields(fields)
   const normalizedBoost = normalizeMediaBoostFields(boostFields)
@@ -168,6 +172,10 @@ export const buildMediaSearchPayload = ({
 
   if (normalizedBoost) {
     body.boost_fields = normalizedBoost
+  }
+
+  if (typeof collectionId === 'number' && Number.isFinite(collectionId) && collectionId > 0) {
+    body.collection_id = collectionId
   }
 
   return body

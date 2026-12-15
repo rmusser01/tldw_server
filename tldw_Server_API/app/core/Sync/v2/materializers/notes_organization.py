@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import datetime
+from typing import Any
 
 from loguru import logger
 
@@ -140,7 +142,113 @@ class NotesOrganizationMaterializer:
         guarded_mutation: GuardedProductMutation | None = None,
     ) -> MaterializationResult:
         """Project one accepted organization envelope and record apply state."""
+        group_id = envelope.mutation_group_id
+        if (
+            group_id
+            and not store.projection_checkpoints_deferred
+            and envelope.device_id == _SERVER_ORIGIN_DEVICE_ID
+            and envelope.routing_metadata.get("origin") == "server"
+            and envelope.routing_metadata.get("source") == "conversation-keyword-update"
+            and envelope.routing_metadata.get("server_owner_user_id") == str(self.note_db.client_id)
+        ):
+            intent = store.get_conversation_keyword_intent(envelope.dataset_id, group_id)
+            if intent is not None:
+                return self._recover_conversation_update(envelope, group_id, intent, store)
+        return self._apply_envelope(envelope, store=store, guarded_mutation=guarded_mutation)
 
+    def _recover_conversation_update(
+        self, envelope: SyncEnvelope, group_id: str, intent: Mapping[str, Any], store: SyncV2Store,
+    ) -> MaterializationResult:
+        """Recover one product CAS and every link, or acknowledge its already committed state."""
+        if envelope.server_cursor is None:
+            return MaterializationResult(
+                status="failed",
+                error_code=_ERROR_CODE,
+                message="Stored Sync envelope is missing a server cursor",
+            )
+        try:
+            group = store.list_mutation_group(envelope.dataset_id, group_id)
+            cid = intent["conversation_id"]
+            version = intent["expected_version"]
+            with store.conflict_resolution_savepoint(), self.note_db.transaction():
+                row = self.note_db.get_conversation_by_id(cid)
+                if not row or str(row.get("client_id")) != str(self.note_db.client_id):
+                    raise ConflictError("Conversation missing or owner changed")
+                if row["version"] == version:
+                    if not self.note_db.update_conversation(cid, intent["fields"], version):
+                        raise ConflictError("Conversation version changed")
+                else:
+                    # A later scalar edit may already have followed a committed keyword
+                    # update. Only acknowledge the complete committed set at a newer version.
+                    active = self.note_db.get_keywords_for_conversation(cid)
+                    linked_ids = sorted(str(item["sync_id"]) for item in active)
+                    actual_fields = {
+                        name: str(row[name]) if isinstance(row[name], datetime) else row[name]
+                        for name in intent["fields"]
+                    }
+                    fields_match = actual_fields == intent["fields"]
+                    if row["version"] <= version or linked_ids != intent["keyword_ids"] or not fields_match:
+                        raise ConflictError("Conversation changed before keyword recovery")
+
+                for part in group:
+                    if part.domain not in {"notes.keyword", "notes.keyword_link"}:
+                        raise InputError("Unexpected conversation keyword recovery domain")
+                    outcome = replace(self, domain=part.domain)._apply_envelope(part, store=store)
+                    if outcome.status == "conflict":
+                        raise ConflictError(outcome.message or "Conversation keyword recovery conflicted")
+                    if outcome.status != "applied":
+                        raise CharactersRAGDBError("Conversation keyword recovery failed")
+                store.clear_conversation_keyword_intent(envelope.dataset_id, group_id)
+        except ConflictError:
+            store.mark_envelope_apply_status(
+                envelope.server_cursor,
+                apply_status="conflict",
+                apply_error_code="whole_object_conflict",
+                apply_error_message="Conversation changed before keyword recovery",
+            )
+            return MaterializationResult(
+                status="conflict",
+                conflict_type="whole_object_conflict",
+                error_code="whole_object_conflict",
+            )
+        except Exception as exc:  # noqa: BLE001 - every projection failure is replayable state.
+            return self._record_projection_failure(envelope, exc, store=store)
+        return MaterializationResult(status="applied")
+
+    def _record_projection_failure(
+        self,
+        envelope: SyncEnvelope,
+        exc: Exception,
+        *,
+        store: SyncV2Store,
+    ) -> MaterializationResult:
+        message = _safe_error_message(exc)
+        logger.warning(
+            "Failed to materialize {} envelope {} for object {}: {}",
+            envelope.domain,
+            envelope.client_envelope_id,
+            envelope.object_id,
+            type(exc).__name__,
+        )
+        store.mark_envelope_apply_status(
+            envelope.server_cursor,
+            apply_status="failed",
+            apply_error_code=_ERROR_CODE,
+            apply_error_message=message,
+        )
+        return MaterializationResult(
+            status="failed",
+            error_code=_ERROR_CODE,
+            message=message,
+        )
+
+    def _apply_envelope(
+        self,
+        envelope: SyncEnvelope,
+        *,
+        store: SyncV2Store,
+        guarded_mutation: GuardedProductMutation | None = None,
+    ) -> MaterializationResult:
         if envelope.domain != self.domain:
             return MaterializationResult(status="skipped")
         if envelope.server_cursor is None:
@@ -251,25 +359,7 @@ class NotesOrganizationMaterializer:
             )
             return MaterializationResult(status="applied")
         except Exception as exc:  # noqa: BLE001 - every projection failure is replayable state.
-            message = _safe_error_message(exc)
-            logger.warning(
-                "Failed to materialize {} envelope {} for object {}: {}",
-                envelope.domain,
-                envelope.client_envelope_id,
-                envelope.object_id,
-                type(exc).__name__,
-            )
-            store.mark_envelope_apply_status(
-                envelope.server_cursor,
-                apply_status="failed",
-                apply_error_code=_ERROR_CODE,
-                apply_error_message=message,
-            )
-            return MaterializationResult(
-                status="failed",
-                error_code=_ERROR_CODE,
-                message=message,
-            )
+            return self._record_projection_failure(envelope, exc, store=store)
         return MaterializationResult(status="applied")
 
     def _mark_applied(

@@ -87,7 +87,7 @@ export const EpubSettingsPanel: React.FC<EpubSettingsPanelProps> = ({
     >
       {/* Theme Selection */}
       <div>
-        <div className="mb-2 text-xs font-medium text-text-secondary">
+        <div className="mb-2 text-xs font-medium text-text-muted">
           {t("option:documentWorkspace.theme", "Theme")}
         </div>
         <Segmented
@@ -109,7 +109,9 @@ export const EpubSettingsPanel: React.FC<EpubSettingsPanelProps> = ({
           {Object.entries(THEME_INFO).map(([key, info]) => (
             <button
               key={key}
+              type="button"
               onClick={() => setTheme(key as EpubTheme)}
+              aria-label={t(`option:documentWorkspace.theme${info.label}`, info.label)}
               className={`flex-1 rounded-md border-2 p-2 transition-colors ${
                 theme === key
                   ? "border-primary"
@@ -131,7 +133,7 @@ export const EpubSettingsPanel: React.FC<EpubSettingsPanelProps> = ({
       {/* Font Size */}
       <div>
         <div className="mb-2 flex items-center justify-between">
-          <span className="text-xs font-medium text-text-secondary">
+          <span className="text-xs font-medium text-text-muted">
             {t("option:documentWorkspace.fontSize", "Font Size")}
           </span>
           <span className="text-xs text-text-muted">{fontSize}%</span>
@@ -142,7 +144,7 @@ export const EpubSettingsPanel: React.FC<EpubSettingsPanelProps> = ({
             aria-label={t("option:documentWorkspace.decreaseFontSize", "Decrease font size")}
             onClick={() => setFontSize(Math.max(50, fontSize - 10))}
             disabled={fontSize <= 50}
-            className="flex h-7 w-7 items-center justify-center rounded hover:bg-hover disabled:opacity-50"
+            className="flex h-7 w-7 items-center justify-center rounded hover:bg-surface2 disabled:opacity-50"
           >
             <Minus className="h-3.5 w-3.5" />
           </button>
@@ -160,7 +162,7 @@ export const EpubSettingsPanel: React.FC<EpubSettingsPanelProps> = ({
             aria-label={t("option:documentWorkspace.increaseFontSize", "Increase font size")}
             onClick={() => setFontSize(Math.min(200, fontSize + 10))}
             disabled={fontSize >= 200}
-            className="flex h-7 w-7 items-center justify-center rounded hover:bg-hover disabled:opacity-50"
+            className="flex h-7 w-7 items-center justify-center rounded hover:bg-surface2 disabled:opacity-50"
           >
             <Plus className="h-3.5 w-3.5" />
           </button>
@@ -169,10 +171,11 @@ export const EpubSettingsPanel: React.FC<EpubSettingsPanelProps> = ({
 
       {/* Font Family */}
       <div>
-        <div className="mb-1.5 text-xs font-medium text-text-secondary">
+        <div className="mb-1.5 text-xs font-medium text-text-muted">
           {t("option:documentWorkspace.fontFamily", "Font")}
         </div>
         <Select
+          aria-label={t("option:documentWorkspace.fontFamily", "Font")}
           value={fontFamily}
           onChange={(value) => setFontFamily(value as EpubFontFamily)}
           className="w-full"
@@ -187,7 +190,7 @@ export const EpubSettingsPanel: React.FC<EpubSettingsPanelProps> = ({
       {/* Line Height */}
       <div>
         <div className="mb-2 flex items-center justify-between">
-          <span className="text-xs font-medium text-text-secondary">
+          <span className="text-xs font-medium text-text-muted">
             {t("option:documentWorkspace.lineHeight", "Line Spacing")}
           </span>
           <span className="text-xs text-text-muted">{lineHeight.toFixed(1)}</span>
@@ -205,7 +208,7 @@ export const EpubSettingsPanel: React.FC<EpubSettingsPanelProps> = ({
 
       {/* Scroll Mode */}
       <div>
-        <div className="mb-2 text-xs font-medium text-text-secondary">
+        <div className="mb-2 text-xs font-medium text-text-muted">
           {t("option:documentWorkspace.scrollMode", "Scroll Mode")}
         </div>
         <Segmented
@@ -243,7 +246,7 @@ export const EpubSettingsPanel: React.FC<EpubSettingsPanelProps> = ({
       {/* Spread Mode (only in paginated mode) */}
       {scrollMode === "paginated" && (
         <div>
-          <div className="mb-2 text-xs font-medium text-text-secondary">
+          <div className="mb-2 text-xs font-medium text-text-muted">
             {t("option:documentWorkspace.spreadMode", "Page Spread")}
           </div>
           <Segmented
@@ -280,7 +283,7 @@ export const EpubSettingsPanel: React.FC<EpubSettingsPanelProps> = ({
       <button
         ref={triggerRef}
         type="button"
-        className="rounded p-1.5 hover:bg-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
+        className="flex min-h-11 min-w-11 items-center justify-center rounded p-1.5 text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus sm:min-h-8 sm:min-w-8"
         title={label}
         aria-label={label}
         aria-haspopup="dialog"

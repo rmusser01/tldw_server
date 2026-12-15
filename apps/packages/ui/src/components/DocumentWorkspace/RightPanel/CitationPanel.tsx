@@ -1,8 +1,9 @@
-import React, { useState, useCallback } from "react"
+import React, { useState, useCallback, useRef, useEffect } from "react"
 import { useTranslation } from "react-i18next"
-import { Empty, Spin, Segmented, Button, Tooltip, message } from "antd"
-import { Copy, Check, Quote } from "lucide-react"
+import { Empty, Spin, Select, Button, Tooltip, message } from "antd"
+import { Copy, Check, Quote, Download } from "lucide-react"
 import { useDocumentWorkspaceStore } from "@/store/document-workspace"
+import { downloadBlob } from "@/utils/download-blob"
 import {
   useCitation,
   CITATION_FORMAT_INFO,
@@ -10,12 +11,7 @@ import {
 } from "@/hooks/document-workspace/useCitation"
 
 /**
- * CitationPanel - Generate and copy document citations.
- *
- * Features:
- * - Multiple citation formats (MLA, APA, Chicago, Harvard, IEEE)
- * - One-click copy to clipboard
- * - Uses document metadata for accurate citations
+ * CitationPanel - Generate, copy, and download document citations.
  */
 export const CitationPanel: React.FC = () => {
   const { t } = useTranslation(["option", "common"])
@@ -23,6 +19,15 @@ export const CitationPanel: React.FC = () => {
 
   const [format, setFormat] = useState<CitationFormat>("apa")
   const [copied, setCopied] = useState(false)
+  const copyTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) {
+        window.clearTimeout(copyTimerRef.current)
+      }
+    }
+  }, [])
 
   const { getCitation, isLoading, error, metadata } = useCitation(activeDocumentId)
 
@@ -33,14 +38,24 @@ export const CitationPanel: React.FC = () => {
       await navigator.clipboard.writeText(citation)
       setCopied(true)
       message.success(t("option:documentWorkspace.citationCopied", "Citation copied to clipboard"))
-      setTimeout(() => setCopied(false), 2000)
-    } catch (err) {
+      if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = window.setTimeout(() => setCopied(false), 2000)
+    } catch {
       message.error(t("option:documentWorkspace.copyFailed", "Failed to copy"))
     }
   }, [citation, t])
 
-  const handleFormatChange = (value: string | number) => {
-    setFormat(value as CitationFormat)
+  const handleDownloadBib = useCallback(() => {
+    const bibtex = getCitation("bibtex")
+    const safeTitle = (metadata?.title || `document-${activeDocumentId}`)
+      .replace(/[^a-zA-Z0-9_-]+/g, "_")
+      .slice(0, 48)
+    const blob = new Blob([bibtex + "\n"], { type: "application/x-bibtex;charset=utf-8" })
+    downloadBlob(blob, `${safeTitle}.bib`)
+  }, [activeDocumentId, getCitation, metadata?.title])
+
+  const handleFormatChange = (value: CitationFormat) => {
+    setFormat(value)
     setCopied(false)
   }
 
@@ -49,7 +64,7 @@ export const CitationPanel: React.FC = () => {
     return (
       <div className="flex h-full items-center justify-center p-4">
         <Empty
-          image={<Quote className="h-12 w-12 text-muted mx-auto mb-2" />}
+          image={<Quote className="mx-auto mb-2 h-12 w-12 text-muted" />}
           description={t(
             "option:documentWorkspace.noDocumentForCitation",
             "Generate formatted citations (APA, MLA, Chicago, and more) from your document's metadata."
@@ -83,22 +98,31 @@ export const CitationPanel: React.FC = () => {
     <div className="flex h-full flex-col">
       {/* Format selector */}
       <div className="border-b border-border p-3">
-        <div className="mb-2 text-xs font-medium text-text-secondary">
-          {t("option:documentWorkspace.citationFormat", "Citation Format")}
+        <div className="mb-1.5 flex items-center justify-between gap-2">
+          <span className="text-xs font-medium text-text-muted">
+            {t("option:documentWorkspace.citationFormat", "Citation Format")}
+          </span>
+          <Button
+            size="small"
+            type="text"
+            icon={<Download className="h-3.5 w-3.5" />}
+            onClick={handleDownloadBib}
+            aria-label={t("option:documentWorkspace.downloadBibTeX", "Download .bib file")}
+          >
+            .bib
+          </Button>
         </div>
-        <Segmented
+        <Select
+          aria-label={t("option:documentWorkspace.citationFormat", "Citation Format")}
           value={format}
           onChange={handleFormatChange}
           options={Object.entries(CITATION_FORMAT_INFO).map(([key, info]) => ({
-            value: key,
-            label: info.label
+            value: key as CitationFormat,
+            label: `${info.label} — ${info.description}`
           }))}
           size="small"
-          block
+          className="w-full"
         />
-        <p className="mt-1.5 text-xs text-text-muted">
-          {CITATION_FORMAT_INFO[format].description}
-        </p>
       </div>
 
       {/* Citation display */}
@@ -106,11 +130,16 @@ export const CitationPanel: React.FC = () => {
         <div className="space-y-3">
           {/* Document info */}
           {metadata && (
-            <div className="rounded-lg border border-border bg-surface-hover p-3">
-              <p className="text-sm font-medium">{metadata.title}</p>
+            <div className="rounded-lg border border-border bg-surface2 p-3">
+              <p className="text-sm font-medium text-text">{metadata.title}</p>
               {metadata.authors && metadata.authors.length > 0 && (
-                <p className="mt-1 text-xs text-text-secondary">
+                <p className="mt-1 text-xs text-text-muted">
                   {metadata.authors.join(", ")}
+                </p>
+              )}
+              {metadata.doi && (
+                <p className="mt-1 text-xs text-text-muted">
+                  DOI: {metadata.doi}
                 </p>
               )}
             </div>
@@ -119,13 +148,14 @@ export const CitationPanel: React.FC = () => {
           {/* Citation text */}
           <div>
             <div className="mb-1.5 flex items-center justify-between">
-              <span className="text-xs font-medium text-text-secondary">
+              <span className="text-xs font-medium text-text-muted">
                 {CITATION_FORMAT_INFO[format].label} {t("option:documentWorkspace.citation", "Citation")}
               </span>
               <Tooltip title={copied ? t("common:copied", "Copied!") : t("common:copy", "Copy")}>
                 <Button
                   size="small"
                   type="text"
+                  aria-label={t("option:documentWorkspace.copyCitation", "Copy citation")}
                   icon={
                     copied ? (
                       <Check className="h-3.5 w-3.5 text-success" />
@@ -133,18 +163,29 @@ export const CitationPanel: React.FC = () => {
                       <Copy className="h-3.5 w-3.5" />
                     )
                   }
-                  onClick={handleCopy}
+                  onClick={() => void handleCopy()}
                 />
               </Tooltip>
             </div>
             <div
-              className="rounded-lg border border-border bg-surface p-3 text-sm leading-relaxed cursor-pointer hover:border-primary/50 transition-colors"
-              onClick={handleCopy}
+              role="button"
+              tabIndex={0}
+              aria-label={t("option:documentWorkspace.clickToCopyCitation", "Copy citation to clipboard")}
+              onClick={() => void handleCopy()}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault()
+                  void handleCopy()
+                }
+              }}
+              className={`cursor-pointer rounded-lg border border-border bg-surface p-3 leading-relaxed transition-colors hover:border-primary/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus ${
+                format === "bibtex" ? "whitespace-pre-wrap font-mono text-xs" : "text-sm"
+              }`}
             >
               {citation}
             </div>
-            <p className="mt-2 text-[10px] text-text-muted text-center">
-              {t("option:documentWorkspace.clickToCopy", "Click to copy")}
+            <p className="mt-2 text-center text-[10px] text-text-muted">
+              {t("option:documentWorkspace.clickToCopy", "Click or press Enter to copy")}
             </p>
           </div>
         </div>

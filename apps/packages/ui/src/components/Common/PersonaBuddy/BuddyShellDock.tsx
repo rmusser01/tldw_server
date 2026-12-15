@@ -1,4 +1,8 @@
 import React from "react"
+import { GuideArtwork } from "./GuideArtwork"
+import { AvatarPat } from "./AvatarPat"
+import { useGuideSlot } from "./guide-slot"
+import { getAssetsById, videoManifestFor } from "./personaVisualAssets"
 
 import type { PersonaBuddyShellPosition } from "@/store/persona-buddy-shell"
 import type {
@@ -21,7 +25,7 @@ import {
   getPersonaVisualRenderer,
   PersonaVisualRendererHost
 } from "./personaVisualRenderers"
-import type { PersonaVisualRenderError } from "./personaVisualTypes"
+import type { PersonaVisualRenderError, PersonaVisualVideoPresentation } from "./personaVisualTypes"
 
 type BuddyShellDockProps = {
   buddySummary: PersonaBuddySummary
@@ -31,6 +35,8 @@ type BuddyShellDockProps = {
   visualPack?: PersonaVisualPack | null
   visualState?: PersonaVisualStateId
   visualGeneration?: number
+  visualActionToken?: number | null
+  visualRasterFallback?: boolean
   companionPhase?: PersonaCompanionSnapshot["phase"]
   companionSuspension?: PersonaCompanionSnapshot["suspension"]
   companionTransientOffsetX?: number
@@ -41,6 +47,9 @@ type BuddyShellDockProps = {
   liveControl?: PersonaBuddyLiveControlView | null
   onVisualRenderError?: (error: PersonaVisualRenderError | null) => void
   onVisualReady?: () => void
+  onVideoPresented?: (presentation: PersonaVisualVideoPresentation) => void
+  onVideoRetry?: () => void
+  onVideoFallback?: () => void
   onVisualFailure?: (error: PersonaVisualRenderError) => void
   onVisualComplete?: () => void
   position: PersonaBuddyShellPosition
@@ -71,6 +80,8 @@ export const BuddyShellDock: React.FC<BuddyShellDockProps> = ({
   visualPack = null,
   visualState = "idle",
   visualGeneration = 0,
+  visualActionToken = null,
+  visualRasterFallback = false,
   companionPhase = "idle",
   companionSuspension = "none",
   companionTransientOffsetX = 0,
@@ -81,6 +92,9 @@ export const BuddyShellDock: React.FC<BuddyShellDockProps> = ({
   liveControl = null,
   onVisualRenderError,
   onVisualReady,
+  onVideoPresented,
+  onVideoRetry,
+  onVideoFallback,
   onVisualFailure,
   onVisualComplete,
   position,
@@ -107,6 +121,20 @@ export const BuddyShellDock: React.FC<BuddyShellDockProps> = ({
     : null
   const canMountVisualRenderer =
     !isDormant && Boolean(visualPack?.manifest && visualRenderer)
+  const controlsButton = React.useRef<HTMLButtonElement>(null)
+  const openPageHelp = () => {
+    controlsButton.current?.focus()
+    onCloseControls()
+    window.dispatchEvent(new Event("tldw:open-help-modal"))
+  }
+  const slot = useGuideSlot((state) => state.slot)
+  const guideManifest = visualPack?.renderer_type === "video_clips"
+    ? videoManifestFor(visualPack)?.fallback_manifest
+    : visualPack?.manifest
+  const guideAssets = React.useMemo(
+    () => (slot && visualPack ? getAssetsById(visualPack) : null),
+    [slot, visualPack]
+  )
   const showVisualDiagnostic =
     Boolean(visualDiagnostic) &&
     (isOpen || visualDiagnostic?.severity !== "info")
@@ -149,10 +177,26 @@ export const BuddyShellDock: React.FC<BuddyShellDockProps> = ({
         }
       }}
       style={{
+        visibility: slot && !liveStatusLabel ? "hidden" : undefined,
         left: position.x,
         top: position.y
       }}
     >
+      {slot && !liveStatusLabel && canMountVisualRenderer && guideManifest && guideAssets && (
+        <GuideArtwork
+            slot={slot}
+            manifest={guideManifest}
+            assets={guideAssets}
+            state={
+              visualState === "thinking" ||
+              visualState === "listening" ||
+              visualState === "tool_running"
+                ? visualState
+                : "idle"
+            }
+            animate={!reducedMotion}
+          />
+        )}
       <div
         data-testid="persona-buddy-drag-handle"
         role="button"
@@ -174,26 +218,37 @@ export const BuddyShellDock: React.FC<BuddyShellDockProps> = ({
         className="relative flex h-16 w-16 cursor-grab items-center justify-center rounded-2xl border border-border bg-bg/90 p-2 shadow-lg backdrop-blur focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary active:cursor-grabbing"
       >
         {canMountVisualRenderer && visualPack ? (
-          <div
-            data-testid="persona-buddy-visual-wrapper"
-            className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-surface2 transition-transform duration-150"
-            style={{
-              transform: `${visualFacing === "left" ? "scaleX(-1)" : "scaleX(1)"} ${nudgeActive ? "translateX(4px)" : "translateX(0)"}`
-            }}
+          <AvatarPat
+            enabled={
+              !reducedMotion && !isOpen && !liveStatusLabel && visualState === "idle"
+            }
           >
-            <PersonaVisualRendererHost
-              pack={visualPack}
-              requestedState={visualState}
-              generation={visualGeneration}
-              reducedMotion={reducedMotion}
-              fallbackLabel={buddySummary.persona_name}
-              className="max-h-10 max-w-10 object-contain"
-              onRenderError={onVisualRenderError}
-              onReady={onVisualReady}
-              onFailure={onVisualFailure}
-              onComplete={onVisualComplete}
-            />
-          </div>
+            <div
+              data-testid="persona-buddy-visual-wrapper"
+              className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-surface2 transition-transform duration-150"
+              style={{
+                transform: `${visualFacing === "left" ? "scaleX(-1)" : "scaleX(1)"} ${nudgeActive ? "translateX(4px)" : "translateX(0)"}`
+              }}
+            >
+              <PersonaVisualRendererHost
+                pack={visualPack}
+                requestedState={visualState}
+                generation={visualGeneration}
+                actionToken={visualActionToken}
+                rasterFallback={visualRasterFallback}
+                reducedMotion={reducedMotion}
+                fallbackLabel={buddySummary.persona_name}
+                className="max-h-10 max-w-10 object-contain"
+                onRenderError={onVisualRenderError}
+                onReady={onVisualReady}
+                onVideoPresented={onVideoPresented}
+                onVideoRetry={onVideoRetry}
+                onVideoFallback={onVideoFallback}
+                onFailure={onVisualFailure}
+                onComplete={onVisualComplete}
+              />
+            </div>
+          </AvatarPat>
         ) : (
           <span aria-hidden="true" className="h-3 w-3 rounded-full bg-text-muted/50" />
         )}
@@ -217,6 +272,7 @@ export const BuddyShellDock: React.FC<BuddyShellDockProps> = ({
 
       <button
         type="button"
+        ref={controlsButton}
         aria-label="Open avatar controls"
         onClick={onOpenControls}
         className="absolute -right-2 -top-2 inline-flex h-6 w-6 items-center justify-center rounded-full border border-border bg-bg text-sm text-text opacity-0 shadow-sm transition-opacity focus:opacity-100 group-focus-within:opacity-100 [@media(pointer:coarse)]:opacity-100"
@@ -262,6 +318,7 @@ export const BuddyShellDock: React.FC<BuddyShellDockProps> = ({
         onGlobalAmbientModeChange={onGlobalAmbientModeChange}
         onPersonaAmbientModeChange={onPersonaAmbientModeChange}
         onClose={onCloseControls}
+        onOpenPageHelp={ambientSurface === "sidepanel" ? undefined : openPageHelp}
       />
     </div>
   )

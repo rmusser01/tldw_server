@@ -11,8 +11,9 @@ from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseBackend
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
+from tldw_Server_API.app.core.DB_Management.backends.postgres_fts import postgres_fts_catalog_is_current
 from tldw_Server_API.app.core.DB_Management.chacha import postgres_schema, schema_sql, sqlite_schema
-from tldw_Server_API.app.core.DB_Management.chacha.migrations import postgres_steps, sqlite_steps
+from tldw_Server_API.app.core.DB_Management.chacha.migrations import postgres_steps, sqlite_steps, study_pack_jobs
 from tldw_Server_API.app.core.DB_Management.chacha.postgres_note_schema_contracts import (
     POSTGRES_CORE_INDEX_STATEMENTS,
     require_moodboard_migration_complete,
@@ -148,7 +149,7 @@ def _initialize_schema_sqlite_legacy(ctx, *, target_version: int) -> None:
                     sqlite_schema._ensure_quiz_remediation_conversion_schema_sqlite(ctx, conn)
                     sqlite_schema._ensure_flashcard_fts_triggers_sqlite(ctx, conn)
                     sqlite_schema._ensure_character_cards_fts_triggers_sqlite(ctx, conn)
-                    sqlite_schema._ensure_notes_fts_triggers_sqlite(ctx, conn)
+                    sqlite_schema._ensure_notes_fts_sqlite(ctx, conn)
                     sqlite_schema._ensure_messages_fts_triggers_sqlite(ctx, conn)
                     sqlite_schema._ensure_recent_persona_schema_sqlite(ctx, conn)
                     sqlite_schema._ensure_recent_voice_command_schema_sqlite(ctx, conn)
@@ -943,7 +944,7 @@ def _initialize_schema_sqlite_legacy(ctx, *, target_version: int) -> None:
             sqlite_schema._ensure_web_clipper_schema_sqlite(ctx, conn)
             sqlite_schema._ensure_flashcard_fts_triggers_sqlite(ctx, conn)
             sqlite_schema._ensure_character_cards_fts_triggers_sqlite(ctx, conn)
-            sqlite_schema._ensure_notes_fts_triggers_sqlite(ctx, conn)
+            sqlite_schema._ensure_notes_fts_sqlite(ctx, conn)
             sqlite_schema._ensure_messages_fts_triggers_sqlite(ctx, conn)
             # Seed/heal character_cards_fts before request traffic. Schema V4
             # inserts "Default Assistant" before FTS triggers are created.
@@ -959,7 +960,119 @@ def _initialize_schema_sqlite_legacy(ctx, *, target_version: int) -> None:
         raise CharactersRAGDBError(f"Unexpected error applying schema for '{ctx.schema_name}': {e}") from e  # noqa: TRY003
 
 
-def _postgres_schema_is_current(ctx, conn: Any) -> bool:
+def _postgres_has_receipt_owner_authority(backend: Any, conn: Any) -> bool:
+    """Return True only when current_user holds schema/table owner authority for receipt DDL."""
+    rows = backend.execute(
+        "SELECT pg_has_role(current_user, n.nspowner, 'USAGE') AS owns_schema, "
+        "marker.oid IS NOT NULL AS has_marker, "
+        "CASE WHEN marker.oid IS NOT NULL "
+        "THEN pg_has_role(current_user, marker.relowner, 'USAGE') ELSE NULL END AS owns_marker, "
+        "receipt.oid IS NOT NULL AS has_receipt, "
+        "CASE WHEN receipt.oid IS NOT NULL "
+        "THEN pg_has_role(current_user, receipt.relowner, 'USAGE') ELSE NULL END AS owns_receipt "
+        "FROM pg_namespace n "
+        "LEFT JOIN pg_class marker ON marker.relnamespace = n.oid AND marker.relname = 'db_schema_version' "
+        "LEFT JOIN pg_class receipt ON receipt.relnamespace = n.oid AND receipt.relname = 'ingestion_sink_receipts' "
+        "WHERE n.nspname = current_schema()",
+        connection=conn,
+    ).rows
+    if not rows:
+        return False
+    row = rows[0]
+    if row["has_receipt"] and not row["owns_receipt"]:
+        return False
+    if row["has_marker"]:
+        return bool(row["owns_marker"])
+    return bool(row["owns_schema"])
+
+
+def _ensure_ingestion_receipt_table_postgres(backend: Any, conn: Any) -> None:
+    """Create or idempotently repair the ingestion sink receipts table and forced owner RLS policy."""
+    from tldw_Server_API.app.core.DB_Management.ingestion_sink_receipts import (
+        SINK_RECEIPT_DDL,
+    )
+
+    if not _postgres_has_receipt_owner_authority(backend, conn):
+        raise SchemaError(
+            "Ingestion sink receipts schema requires schema-owner authority before runtime startup."
+        )
+    backend.execute(SINK_RECEIPT_DDL, connection=conn)
+    backend.execute("ALTER TABLE ingestion_sink_receipts ENABLE ROW LEVEL SECURITY", connection=conn)
+    backend.execute("ALTER TABLE ingestion_sink_receipts FORCE ROW LEVEL SECURITY", connection=conn)
+    unexpected = backend.execute(
+        "SELECT 1 FROM pg_policies WHERE schemaname = current_schema() "
+        "AND tablename = 'ingestion_sink_receipts' AND policyname <> 'ingestion_sink_receipts_owner'",
+        connection=conn,
+    )
+    if unexpected.rows:
+        raise SchemaError("PostgreSQL publication RLS policy catalog drifted for ingestion_sink_receipts")
+    backend.execute("DROP POLICY IF EXISTS ingestion_sink_receipts_owner ON ingestion_sink_receipts", connection=conn)
+    backend.execute(
+        "CREATE POLICY ingestion_sink_receipts_owner ON ingestion_sink_receipts FOR ALL "
+        "USING (owner_user_id = NULLIF(current_setting('app.current_user_id', true), '')) "
+        "WITH CHECK (owner_user_id = NULLIF(current_setting('app.current_user_id', true), ''))",
+        connection=conn,
+    )
+
+
+def _ingestion_receipt_table_ready_postgres(ctx, conn: Any, *, repair: bool) -> bool:
+    """Verify ingestion_sink_receipts for runtime roles; allow only schema owners to repair."""
+    table_exists = ctx.backend.table_exists("ingestion_sink_receipts", connection=conn)
+    if table_exists:
+        try:
+            _verify_ingestion_receipt_owner_policy(ctx, conn)
+        except SchemaError:
+            unexpected = ctx.backend.execute(
+                "SELECT 1 FROM pg_policies WHERE schemaname = current_schema() "
+                "AND tablename = 'ingestion_sink_receipts' AND policyname <> 'ingestion_sink_receipts_owner'",
+                connection=conn,
+            )
+            if unexpected.rows:
+                raise
+            if not _postgres_has_receipt_owner_authority(ctx.backend, conn):
+                raise
+        else:
+            return True
+    elif not _postgres_has_receipt_owner_authority(ctx.backend, conn):
+        raise SchemaError(
+            "Ingestion sink receipts table is missing; initialize ChaCha as its schema owner."
+        )
+    if not repair:
+        return False
+    _ensure_ingestion_receipt_table_postgres(ctx.backend, conn)
+    _verify_ingestion_receipt_owner_policy(ctx, conn)
+    return True
+
+
+def _verify_ingestion_receipt_owner_policy(ctx, conn: Any) -> None:
+    """Require the sole forced owner policy for receipts shared with Media."""
+    rows = ctx.backend.execute(
+        "SELECT c.relrowsecurity, c.relforcerowsecurity, p.policyname, p.permissive, "
+        "p.roles::text, p.cmd, p.qual, p.with_check FROM pg_class c "
+        "JOIN pg_namespace n ON n.oid=c.relnamespace "
+        "LEFT JOIN pg_policies p ON p.schemaname=n.nspname AND p.tablename=c.relname "
+        "WHERE n.nspname=current_schema() AND c.relname='ingestion_sink_receipts'",
+        connection=conn,
+    ).rows
+    expected = ctx.normalize_postgres_catalog_expression("owner_user_id = NULLIF(current_setting('app.current_user_id', true), '')")
+    if len(rows) == 1:
+        row = rows[0]
+        if (row["relrowsecurity"] and row["relforcerowsecurity"] and
+                row["policyname"] == "ingestion_sink_receipts_owner" and row["permissive"] == "PERMISSIVE" and
+                row["roles"] == "{public}" and row["cmd"] == "ALL" and
+                all(ctx.normalize_postgres_catalog_expression(row[key]) == expected for key in ("qual", "with_check"))):
+            return
+    raise SchemaError("Ingestion sink receipt owner policy drifted.")
+
+
+def _postgres_schema_is_current(
+    ctx,
+    conn: Any,
+    *,
+    repair_fts: bool = False,
+    repair_flashcard_sessions: bool = False,
+    repair_receipts: bool = False,
+) -> bool:
     """Verify the current completed schema without replaying migration writes.
 
         This is a database check on every open, including a worker's first open;
@@ -976,6 +1089,47 @@ def _postgres_schema_is_current(ctx, conn: Any) -> bool:
         )
     if current_version < 71 or current_version != ctx.postgres_schema_version:
         return False
+    if current_version >= 99:
+        from .migrations.postgres_sync_history import postgres_history
+
+        postgres_history(ctx, conn, 99, require_outbox=current_version >= 108)
+        if current_version >= 100:
+            from .owned_workspace_schema import verify_postgres
+
+            verify_postgres(ctx, conn)
+        if current_version >= 101:
+            from .research_source_schema import verify_postgres as verify_research_sources
+
+            verify_research_sources(ctx, conn)
+        if current_version >= 102:
+            from .research_quick_note_schema import verify_postgres as verify_quick_notes
+
+            verify_quick_notes(ctx, conn)
+        if current_version >= 103:
+            from .research_chat_schema import verify_postgres as verify_research_chat
+
+            verify_research_chat(ctx, conn)
+        if current_version >= 104:
+            from .research_chat_details_schema import verify_postgres as verify_research_chat_details
+
+            verify_research_chat_details(ctx, conn)
+            # A migrated runtime role has DML only. Verify the Chat sidecar table
+            # without invoking the metadata writer's lazy CREATE TABLE path.
+            ctx.backend.execute(
+                "SELECT message_id,tool_calls_json,extra_json,last_modified FROM message_metadata LIMIT 0",
+                connection=conn,
+            )
+            ctx.db._message_metadata_table_ready = True
+        if current_version >= 105:
+            from .research_studio_schema import verify_postgres as verify_research_studio
+
+            verify_research_studio(ctx, conn, files=current_version >= 106, history=current_version >= 107)
+    if current_version >= 97 and not study_pack_jobs.postgres_study_pack_job_receipts_ready(
+        ctx, conn, repair=repair_receipts,
+    ):
+        return False
+    if not _ingestion_receipt_table_ready_postgres(ctx, conn, repair=repair_receipts):
+        return False
     postgres_schema._verify_note_attachment_schema_postgres(ctx, conn, runtime=True)
     postgres_schema._verify_note_task_schema_postgres(ctx, conn, runtime=True)
     has_owner_authority = postgres_schema._verify_notes_moodboard_studio_schema_postgres(ctx, conn)
@@ -991,6 +1145,21 @@ def _postgres_schema_is_current(ctx, conn: Any) -> bool:
             raise SchemaError("Notes PostgreSQL runtime migration-version authority is unsafe.")  # noqa: TRY003
     else:
         require_moodboard_migration_complete(postgres_schema._postgres_v61_progress_row(ctx, conn, "migration"))
+    if not ctx.backend.execute(
+        "SELECT to_regclass(format('%I.idx_suggestion_latest_active', current_schema())) IS NOT NULL",
+        connection=conn,
+    ).scalar:
+        if not has_owner_authority:
+            raise SchemaError("The study snapshot lookup index requires schema-owner repair")
+        ctx.backend.execute(postgres_schema.STUDY_LATEST_ACTIVE_INDEX, connection=conn)
+    for alias, source_table, columns in schema_sql._FTS_CONFIG:
+        table = ctx.map_table(source_table)
+        if not postgres_fts_catalog_is_current(ctx.backend, conn, alias, table, columns):
+            if not has_owner_authority:
+                raise SchemaError(f"PostgreSQL FTS for {table} requires schema-owner repair")
+            if not repair_fts:
+                return False
+            ctx.backend.create_fts_table(alias, table, columns, connection=conn)
     postgres_schema._ensure_note_semantic_schema_postgres(ctx, conn)
     if current_version >= 89:
         postgres_schema._verify_dictionary_schema_postgres(ctx, conn)
@@ -1010,12 +1179,29 @@ def _postgres_schema_is_current(ctx, conn: Any) -> bool:
         verify_postgres_skill_registry(
             ctx.backend, getattr(conn, "_connection", conn), ctx.normalize_postgres_catalog_expression
         )
+    if current_version >= 92:
+        from .migrations.flashcard_sessions import postgres_review_session_scope_ready
+
+        if not postgres_review_session_scope_ready(ctx, conn, repair=repair_flashcard_sessions):
+            return False
     for fts_table, source_table, _ in schema_sql._FTS_CONFIG:
         # Required PostgreSQL capability stays lazy and bound before mapping each source.
         register_fts_table: Callable[[str, str], None] = getattr(ctx.backend, "register_fts_table")  # noqa: B009
         register_fts_table(fts_table, ctx.map_table(source_table))
     ctx.db.runtime_schema_version = current_version
     return True
+
+
+def _finalize_schema_postgres(ctx, conn, current_version: int) -> None:
+    """Apply post-step PostgreSQL schema repairs after versioned migrations."""
+    postgres_schema._ensure_note_semantic_schema_postgres(ctx, conn)
+    _ensure_ingestion_receipt_table_postgres(ctx.backend, conn)
+    if current_version >= 97:
+        study_pack_jobs.postgres_study_pack_job_receipts_ready(ctx, conn, repair=True)
+    if current_version >= 92:
+        from .migrations.flashcard_sessions import postgres_review_session_scope_ready
+
+        postgres_review_session_scope_ready(ctx, conn, repair=True)
 
 
 def _initialize_schema_postgres(ctx):
@@ -1034,12 +1220,21 @@ def _initialize_schema_postgres(ctx):
 
     with postgres_schema_migration(backend, _POSTGRES_SCHEMA_BOOTSTRAP_LOCK_TIMEOUT) as conn:
         postgres_schema._configure_notes_moodboard_studio_v61_postgres_transaction(ctx, conn)
-        if _postgres_schema_is_current(ctx, conn):
+        if _postgres_schema_is_current(
+            ctx, conn, repair_fts=True, repair_flashcard_sessions=True,
+            repair_receipts=True,
+        ):
             if target_version >= 74:
                 ctx.db.repair_conversation_assistant_identity(BackendConnectionWrapper(ctx.db, conn, backend, operation_owned=False))
             return
         schema_exists = backend.table_exists('db_schema_version', connection=conn)
 
+        if target_version >= 99:
+            from .migrations.postgres_sync_history import verify_postgres_predecessor
+
+            initial_version = postgres_schema._get_schema_version_postgres(ctx, conn) if schema_exists else 0
+            if initial_version < 93:
+                verify_postgres_predecessor(ctx, conn, initial_version)
         if not schema_exists:
             postgres_schema._apply_schema_v4_postgres(ctx, conn)
         current_version = postgres_schema._get_schema_version_postgres(ctx, conn, lock=True)
@@ -1048,6 +1243,16 @@ def _initialize_schema_postgres(ctx):
             raise SchemaError(  # noqa: TRY003
                 f"Database schema version ({current_version}) is newer than supported by code ({target_version})."
             )
+        if target_version >= 99 and 93 <= current_version <= 99:
+            from .migrations.postgres_sync_history import upgrade_postgres
+
+            upgrade_postgres(ctx, conn, current_version)
+            for source in range(99, target_version):
+                getattr(postgres_steps, postgres_steps.POSTGRES_STEPS[source])(ctx, conn)
+            ctx.db.repair_conversation_assistant_identity(BackendConnectionWrapper(ctx.db, conn, backend, operation_owned=False))
+            if not _postgres_schema_is_current(ctx, conn, repair_fts=True, repair_flashcard_sessions=True, repair_receipts=True):
+                raise SchemaError("Joined PostgreSQL schema failed readiness verification.")
+            return
         if current_version == 86 and target_version >= 89:
             postgres_schema._bridge_legacy_dictionary_v86_postgres(ctx, conn)
 
@@ -1086,7 +1291,7 @@ def _initialize_schema_postgres(ctx):
             postgres_schema._set_schema_version_postgres(ctx, conn, 72)
             current_version = 72
 
-        if current_version in (71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90) and target_version >= 72:
+        if (current_version == 71 or current_version in postgres_steps.POSTGRES_STEPS) and target_version >= 72:
             # Completed dev schemas need only the new migrations, avoiding
             # replay of the earlier schema reconciliation and its DDL.
             if current_version == 71:
@@ -1099,7 +1304,9 @@ def _initialize_schema_postgres(ctx):
                     current_version = source + 1
             if target_version >= 74:
                 ctx.db.repair_conversation_assistant_identity(BackendConnectionWrapper(ctx.db, conn, backend, operation_owned=False))
-            _postgres_schema_is_current(ctx, conn)
+            _postgres_schema_is_current(
+                ctx, conn, repair_fts=True, repair_flashcard_sessions=True, repair_receipts=True,
+            )
             return
 
         if current_version == 59:
@@ -1423,8 +1630,7 @@ def _initialize_schema_postgres(ctx):
                 ctx.db.runtime_schema_version = source + 1
                 current_version = source + 1
 
-        postgres_schema._ensure_note_semantic_schema_postgres(ctx, conn)
-
+        _finalize_schema_postgres(ctx, conn, current_version)
         if current_version < target_version:
             logger.warning(
                 'ChaChaNotes PostgreSQL schema is at version {} but code expects {}. '

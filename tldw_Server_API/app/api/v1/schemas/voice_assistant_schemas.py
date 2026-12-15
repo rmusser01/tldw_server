@@ -133,6 +133,7 @@ class WSAuthOKMessage(BaseModel):
     type: Literal[WSMessageType.AUTH_OK] = WSMessageType.AUTH_OK
     user_id: int = Field(..., description="Authenticated user ID")
     session_id: str = Field(..., description="Voice session ID")
+    session_persisted: bool | None = Field(default=None, description="False if the new session could not be saved")
 
 
 class WSAuthErrorMessage(BaseModel):

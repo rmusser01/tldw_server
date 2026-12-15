@@ -239,4 +239,5 @@ WS /api/v1/sandbox/runs/{run_id}/stream
 WS /api/v1/voice/assistant
 WS /api/v1/watchlists/runs/{run_id}/stream
 WS /api/v1/workflows/ws
+WS /api/v1/workspaces/{workspace_id}/terminals/{terminal_id}/stream
 WS /v1/realtime

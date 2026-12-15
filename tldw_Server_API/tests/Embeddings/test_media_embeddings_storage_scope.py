@@ -108,7 +108,7 @@ def test_endpoint_chroma_manager_fails_closed_when_base_resolution_fails(
 
 
 @pytest.mark.asyncio
-async def test_generate_embeddings_for_media_uses_user_scoped_chroma_manager(monkeypatch):
+async def test_generate_embeddings_for_media_uses_user_scoped_chroma_manager(monkeypatch, tmp_path):
     async def fake_create_embeddings_batch_async(*, texts, provider, model_id, metadata):
         assert texts == ["hello world"]
         assert provider == "test-provider"
@@ -124,21 +124,15 @@ async def test_generate_embeddings_for_media_uses_user_scoped_chroma_manager(mon
             created["user_id"] = user_id
             created["user_embedding_config"] = user_embedding_config
 
-        def store_in_chroma(
-            self,
-            collection_name,
-            texts,
-            embeddings,
-            ids,
-            metadatas,
-            embedding_model_id_for_dim_check=None,
-        ):
-            stored["collection_name"] = collection_name
+        def close(self):
+            pass
+
+        def publish_media_vectors(self, media_id, generation, *, texts, embeddings, metadatas, model):
+            stored["media_id"] = media_id
             stored["texts"] = texts
             stored["embeddings"] = embeddings
-            stored["ids"] = ids
             stored["metadatas"] = metadatas
-            stored["embedding_model_id_for_dim_check"] = embedding_model_id_for_dim_check
+            stored["embedding_model_id_for_dim_check"] = model
 
     monkeypatch.setattr(
         emb_runtime,
@@ -153,7 +147,7 @@ async def test_generate_embeddings_for_media_uses_user_scoped_chroma_manager(mon
     monkeypatch.setattr(
         media_embeddings,
         "_user_embedding_config",
-        lambda: {"USER_DB_BASE_DIR": "/tmp/test"},  # nosec B108
+        lambda: {"USER_DB_BASE_DIR": str(tmp_path)},
     )
     monkeypatch.setattr(media_embeddings, "ChromaDBManager", FakeChromaDBManager)
 
@@ -174,7 +168,6 @@ async def test_generate_embeddings_for_media_uses_user_scoped_chroma_manager(mon
     assert result["status"] == "success"
     assert result["embedding_count"] == 1
     assert created["user_id"] == "tenant-7"
-    assert stored["collection_name"] == "user_tenant-7_media_embeddings"
-    assert stored["ids"] == ["media_42_chunk_0"]
+    assert stored["media_id"] == 42  # nosec B101
     assert stored["metadatas"][0]["chunk_type"] == "text"
     assert stored["embedding_model_id_for_dim_check"] == "test-model"

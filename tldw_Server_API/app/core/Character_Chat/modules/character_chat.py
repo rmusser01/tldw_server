@@ -6,12 +6,15 @@ the canonical implementation used by the FastAPI endpoints and the public
 facade.
 """
 
+import asyncio
 import base64
 import re
+import sqlite3
 import threading
 import time
+import weakref
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from contextlib import nullcontext
 from datetime import datetime, timezone
 from typing import Any, Optional, Union
@@ -19,15 +22,19 @@ from typing import Any, Optional, Union
 from loguru import logger
 from PIL import Image
 
-from tldw_Server_API.app.core.Character_Chat.constants import MAX_PERSIST_CONTENT_LENGTH
 from tldw_Server_API.app.core.Character_Chat.character_limits import check_message_limit
+from tldw_Server_API.app.core.Character_Chat.constants import MAX_PERSIST_CONTENT_LENGTH
 from tldw_Server_API.app.core.config import settings
+from tldw_Server_API.app.core.DB_Management.backends.base import (
+    DatabaseError as BackendDatabaseError,
+)
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
     ConflictError,
     InputError,
 )
+from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
 from tldw_Server_API.app.core.Workspaces.assistant_defaults import project_assistant_startup
 
 _CHAR_CHAT_NONCRITICAL_EXCEPTIONS = (
@@ -44,14 +51,14 @@ _CHAR_CHAT_NONCRITICAL_EXCEPTIONS = (
     InputError,
 )
 
-_MESSAGE_LIMIT_LOCKS: dict[str, threading.Lock] = {}
+_MESSAGE_LIMIT_LOCKS: dict[str, threading.RLock] = {}
 _MESSAGE_LIMIT_LOCKS_GUARD = threading.Lock()
 
 
-def _get_message_limit_lock(conversation_id: str) -> threading.Lock:
+def _get_message_limit_lock(conversation_id: str) -> threading.RLock:
     """Serialize per-conversation message-limit preflight and insert in this process."""
     with _MESSAGE_LIMIT_LOCKS_GUARD:
-        return _MESSAGE_LIMIT_LOCKS.setdefault(str(conversation_id), threading.Lock())
+        return _MESSAGE_LIMIT_LOCKS.setdefault(str(conversation_id), threading.RLock())
 
 
 from .character_db import load_character_and_image
@@ -89,42 +96,32 @@ def _content_length_for_guardrails(text: str) -> int:
 def _extract_message_attachments(msg_data: dict[str, Any]) -> list[dict[str, Any]]:
     """Build a normalized attachment list for UI consumption."""
 
-    attachments: dict[int, dict[str, Any]] = {}
+    payloads: dict[int, tuple[Any, Optional[str]]] = {}
+    primary = msg_data.get("image_data")
+    if primary is not None:
+        payloads[0] = (primary, msg_data.get("image_mime_type"))
 
-    def _normalize_payload(position: int, data: Any, mime: Optional[str]) -> None:
-        if data is None:
-            return
-        payload = data.tobytes() if isinstance(data, memoryview) else data
-        payload_bytes = payload.encode("utf-8") if isinstance(payload, str) else bytes(payload)
-        attachments[position] = {
+    for entry in msg_data.get("images") or []:
+        if not isinstance(entry, dict) or entry.get("image_data") is None:
+            continue
+        try:
+            position = int(entry["position"]) if entry.get("position") is not None else len(payloads)
+        except (TypeError, ValueError):
+            position = len(payloads)
+        payloads[position] = (entry["image_data"], entry.get("image_mime_type"))
+
+    attachments = []
+    for position, (payload, mime) in sorted(payloads.items()):
+        data = payload.encode("utf-8") if isinstance(payload, str) else bytes(payload)
+        attachments.append({
             "position": position,
-            "data": base64.b64encode(payload_bytes).decode("ascii"),
+            "data": base64.b64encode(data).decode("ascii"),
             "encoding": "base64",
-            "size": len(payload_bytes),
+            "size": len(data),
             "mime_type": mime,
             "message_id": msg_data.get("id"),
-        }
-
-    primary_data = msg_data.get("image_data")
-    primary_mime = msg_data.get("image_mime_type")
-    if primary_data is not None:
-        _normalize_payload(0, primary_data, primary_mime)
-
-    for image_entry in msg_data.get("images") or []:
-        if not isinstance(image_entry, dict):
-            continue
-        position_raw = image_entry.get("position")
-        try:
-            position_int = int(position_raw) if position_raw is not None else len(attachments)
-        except (TypeError, ValueError):
-            position_int = len(attachments)
-        _normalize_payload(
-            position_int,
-            image_entry.get("image_data"),
-            image_entry.get("image_mime_type"),
-        )
-
-    return [attachments[idx] for idx in sorted(attachments.keys())]
+        })
+    return attachments
 
 
 def _infer_character_sender_aliases(
@@ -182,56 +179,102 @@ def _compute_additional_char_aliases(
         user_aliases.add(str(user_name_for_placeholders).strip().lower())
 
     candidate_aliases = _infer_character_sender_aliases(db_messages, user_aliases, char_name_from_card)
-    if not candidate_aliases:
-        return [], []
+    # Multi-speaker histories keep inferred names as character aliases. The first
+    # occurrence fixes the order and the last qualifying spelling is displayed.
+    aliases_by_name = {alias.lower(): alias for alias in candidate_aliases}
+    return list(aliases_by_name.values()), []
 
-    inferred_user_aliases: list[str] = []
-    filtered_char_aliases: list[str] = []
-    normalized_alias_map = {alias.lower(): alias for alias in candidate_aliases}
 
-    # Pre-compute lowercase senders for efficient neighbour lookups
-    sender_sequence: list[Optional[str]] = []
-    for msg in db_messages:
-        sender = msg.get("sender")
-        sender_sequence.append(str(sender).strip().lower() if isinstance(sender, str) else None)
+CONTEXT_WINDOW_MESSAGES = 400
+"""Maximum number of trailing messages loaded per chat turn for prompt assembly.
 
-    def _char_neighbor_set(current_alias: str) -> set[str]:
-        neighbors = {char_name_from_card.strip().lower()}
-        for other_alias in candidate_aliases:
-            normalized_other = other_alias.strip().lower()
-            if normalized_other and normalized_other != current_alias:
-                neighbors.add(normalized_other)
-        return neighbors
+Callers that legitimately need more history (e.g. exports) fetch messages
+directly instead of going through the per-turn loader."""
 
-    for alias_lower, alias_original in normalized_alias_map.items():
-        if not alias_lower:
-            continue
+_ALIAS_CACHE_BY_DB: "weakref.WeakKeyDictionary[CharactersRAGDB, dict[tuple[Any, ...], tuple[list[str], list[str]]]]" = (
+    weakref.WeakKeyDictionary()
+)
+_ALIAS_CACHE_LOCK = threading.Lock()
+_ALIAS_CACHE_MAX_PER_DB = 64
 
-        char_context = 0
-        user_context = 0
-        char_neighbors = _char_neighbor_set(alias_lower)
 
-        for idx, sender_lower in enumerate(sender_sequence):
-            if sender_lower != alias_lower:
-                continue
-            prev_lower = sender_sequence[idx - 1] if idx > 0 else None
-            next_lower = sender_sequence[idx + 1] if idx + 1 < len(sender_sequence) else None
+def _load_recent_conversation_window(
+    db: CharactersRAGDB,
+    conversation_id: str,
+    messages_limit: int,
+) -> list[dict[str, Any]]:
+    """Load the trailing chat window in ascending order, bounded by ``messages_limit``.
 
-            if prev_lower and prev_lower in user_aliases:
-                user_context += 1
-            if next_lower and next_lower in user_aliases:
-                user_context += 1
+    Fetches the newest rows first (DESC) and reverses in memory so the row
+    sequence matches an ASC fetch without loading the whole conversation.
+    """
+    window_limit = max(0, int(messages_limit))
+    raw_db_messages = db.get_messages_for_conversation(
+        conversation_id,
+        limit=window_limit,
+        order_by_timestamp="DESC",
+    )
+    raw_db_messages.reverse()
+    return raw_db_messages
 
-            if prev_lower and prev_lower in char_neighbors:
-                char_context += 1
-            if next_lower and next_lower in char_neighbors:
-                char_context += 1
 
-        # Always treat inferred aliases as character aliases; do not promote to user.
-        # Multi-speaker or multi-character sessions should not be reclassified as user.
-        filtered_char_aliases.append(alias_original)
+def _cached_additional_char_aliases(
+    db: CharactersRAGDB,
+    conversation_id: str,
+    character_id: Optional[int],
+    char_name_from_card: str,
+    user_name: Optional[str],
+    window_messages: list[dict[str, Any]],
+) -> tuple[list[str], list[str]]:
+    """Memoize alias inference per conversation until the history changes.
 
-    return filtered_char_aliases, inferred_user_aliases
+    The key combines conversation/character identity with a fingerprint of the
+    loaded window (row count + last message id), so the O(aliases x messages)
+    neighbour scan reruns only when a message is added or removed, not on
+    every turn.
+    """
+    last_message_id: Optional[str] = None
+    if window_messages:
+        last_message_id = str(window_messages[-1].get("id"))
+    cache_key = (
+        str(conversation_id),
+        character_id,
+        char_name_from_card,
+        user_name,
+        len(window_messages),
+        last_message_id,
+    )
+    can_cache = True
+    with _ALIAS_CACHE_LOCK:
+        try:
+            per_db_cache = _ALIAS_CACHE_BY_DB.get(db)
+        except TypeError:
+            can_cache = False
+            per_db_cache = None
+        if per_db_cache is not None:
+            cached = per_db_cache.get(cache_key)
+            if cached is not None:
+                return list(cached[0]), list(cached[1])
+    result = _compute_additional_char_aliases(
+        window_messages,
+        char_name_from_card,
+        user_name,
+        actual_user_sender_id_in_db="User",
+    )
+    if can_cache:
+        stored = (list(result[0]), list(result[1]))
+        with _ALIAS_CACHE_LOCK:
+            try:
+                per_db_cache = _ALIAS_CACHE_BY_DB.get(db)
+                if per_db_cache is None:
+                    per_db_cache = {}
+                    _ALIAS_CACHE_BY_DB[db] = per_db_cache
+                if len(per_db_cache) >= _ALIAS_CACHE_MAX_PER_DB:
+                    per_db_cache.clear()
+                per_db_cache[cache_key] = stored
+            except TypeError:
+                pass
+    return list(result[0]), list(result[1])
 
 
 def process_db_messages_to_ui_history(
@@ -257,6 +300,7 @@ def process_db_messages_to_ui_history(
         additional_user_sender_ids=additional_user_sender_ids,
         char_first_message=char_first_message,
         keep_trailing_user=keep_trailing_user,
+        include_metadata=False,
     )
 
     processed_history: list[tuple[Optional[str], Optional[str]]] = []
@@ -271,6 +315,83 @@ def process_db_messages_to_ui_history(
     return processed_history
 
 
+def _message_detail(
+    message: dict[str, Any],
+    content: str,
+    *,
+    include_metadata: bool = True,
+) -> dict[str, Any]:
+    """Build a single message entry for UI history, optionally omitting metadata."""
+    if not include_metadata:
+        return {"content": content}
+    raw_sender = message.get("sender")
+    sender = raw_sender.strip() if isinstance(raw_sender, str) else raw_sender
+    return {
+        "id": message.get("id"),
+        "sender": sender or raw_sender,
+        "content": content,
+        "raw_sender": raw_sender,
+        "attachments": _extract_message_attachments(message),
+        "metadata": {
+            "timestamp": message.get("timestamp"),
+            "ranking": message.get("ranking"),
+            "version": message.get("version"),
+        },
+    }
+
+
+def _resolve_ambiguous_sender(
+    message_index: int,
+    processed_text: str,
+    pending_user_buffer: bool,
+    character_messages_seen: int,
+    user_messages_seen: int,
+    next_sender_lower: Optional[str],
+    *,
+    char_first_message_normalized: Optional[str],
+    user_identifiers: set[str],
+    char_identifiers: set[str],
+) -> str:
+    """Resolve a sender that matches both user and character aliases."""
+    if pending_user_buffer:
+        return "character"
+    processed_text_normalized = processed_text.strip()
+    if (
+        char_first_message_normalized
+        and processed_text_normalized
+        and processed_text_normalized == char_first_message_normalized
+        and character_messages_seen == 0
+    ):
+        return "character"
+    if user_messages_seen > character_messages_seen:
+        return "character"
+    if character_messages_seen > user_messages_seen:
+        return "user"
+    if next_sender_lower:
+        # If the following sender is clearly a user (and not a character),
+        # then this ambiguous message is best treated as a character reply.
+        if (
+            next_sender_lower in user_identifiers
+            and next_sender_lower not in char_identifiers
+        ):
+            return "character"
+        # If the following sender is clearly a character (and not a user),
+        # then this ambiguous message should be a user message to maintain alternation.
+        if (
+            next_sender_lower in char_identifiers
+            and next_sender_lower not in user_identifiers
+        ):
+            return "user"
+    if message_index == 0 and char_first_message_normalized:
+        return "character"
+    # Truly ambiguous case - log for debugging
+    logger.debug(
+        f"Ambiguous sender at message index {message_index}, defaulting to 'character'. "
+        f"user_seen={user_messages_seen}, char_seen={character_messages_seen}"
+    )
+    return "character"
+
+
 def process_db_messages_to_rich_ui_history(
     db_messages: list[dict[str, Any]],
     char_name_from_card: str,
@@ -281,6 +402,8 @@ def process_db_messages_to_rich_ui_history(
     additional_user_sender_ids: Optional[Iterable[str]] = None,
     char_first_message: Optional[str] = None,
     keep_trailing_user: bool = False,
+    *,
+    include_metadata: bool = True,
 ) -> list[dict[str, Optional[dict[str, Any]]]]:
     """Convert database messages to UI-friendly structures including metadata."""
 
@@ -330,52 +453,6 @@ def process_db_messages_to_rich_ui_history(
     if isinstance(char_first_message, str):
         char_first_message_normalized = char_first_message.strip()
 
-    def _resolve_ambiguous_sender(
-        message_index: int,
-        processed_text: str,
-        pending_user_buffer: bool,
-        character_messages_seen: int,
-        user_messages_seen: int,
-        next_sender_lower: Optional[str],
-    ) -> str:
-        if pending_user_buffer:
-            return "character"
-        processed_text_normalized = processed_text.strip()
-        if (
-            char_first_message_normalized
-            and processed_text_normalized
-            and processed_text_normalized == char_first_message_normalized
-            and character_messages_seen == 0
-        ):
-            return "character"
-        if user_messages_seen > character_messages_seen:
-            return "character"
-        if character_messages_seen > user_messages_seen:
-            return "user"
-        if next_sender_lower:
-            # If the following sender is clearly a user (and not a character),
-            # then this ambiguous message is best treated as a character reply.
-            if (
-                next_sender_lower in user_identifiers
-                and next_sender_lower not in char_identifiers
-            ):
-                return "character"
-            # If the following sender is clearly a character (and not a user),
-            # then this ambiguous message should be a user message to maintain alternation.
-            if (
-                next_sender_lower in char_identifiers
-                and next_sender_lower not in user_identifiers
-            ):
-                return "user"
-        if message_index == 0 and char_first_message_normalized:
-            return "character"
-        # Truly ambiguous case - log for debugging
-        logger.debug(
-            f"Ambiguous sender at message index {message_index}, defaulting to 'character'. "
-            f"user_seen={user_messages_seen}, char_seen={character_messages_seen}"
-        )
-        return "character"
-
     character_messages_seen = 0
     user_messages_seen = 0
     total_messages = len(db_messages)
@@ -412,18 +489,7 @@ def process_db_messages_to_rich_ui_history(
                     formatted_content = f"[{sender_normalized}] {processed_content}"
                 else:
                     formatted_content = f"[{sender_normalized}]"
-            detail = {
-                "id": msg_data.get("id"),
-                "sender": sender_normalized or sender,
-                "content": formatted_content,
-                "raw_sender": sender,
-                "attachments": _extract_message_attachments(msg_data),
-                "metadata": {
-                    "timestamp": msg_data.get("timestamp"),
-                    "ranking": msg_data.get("ranking"),
-                    "version": msg_data.get("version"),
-                },
-            }
+            detail = _message_detail(msg_data, formatted_content, include_metadata=include_metadata)
             if user_msg_detail_buffer is not None:
                 rich_history.append(
                     {
@@ -494,6 +560,9 @@ def process_db_messages_to_rich_ui_history(
                     character_messages_seen=character_messages_seen,
                     user_messages_seen=user_messages_seen,
                     next_sender_lower=next_sender_lower,
+                    char_first_message_normalized=char_first_message_normalized,
+                    user_identifiers=user_identifiers,
+                    char_identifiers=char_identifiers,
                 )
         elif in_user_identifiers:
             sender_role = "user"
@@ -503,18 +572,7 @@ def process_db_messages_to_rich_ui_history(
             sender_role = None
 
         if sender_role == "character":
-            detail = {
-                "id": msg_data.get("id"),
-                "sender": sender_normalized or sender,
-                "content": processed_content,
-                "raw_sender": sender,
-                "attachments": _extract_message_attachments(msg_data),
-                "metadata": {
-                    "timestamp": msg_data.get("timestamp"),
-                    "ranking": msg_data.get("ranking"),
-                    "version": msg_data.get("version"),
-                },
-            }
+            detail = _message_detail(msg_data, processed_content, include_metadata=include_metadata)
             if user_msg_detail_buffer is not None:
                 rich_history.append(
                     {
@@ -538,18 +596,7 @@ def process_db_messages_to_rich_ui_history(
             continue
 
         if sender_role == "user":
-            detail = {
-                "id": msg_data.get("id"),
-                "sender": sender_normalized or sender,
-                "content": processed_content,
-                "raw_sender": sender,
-                "attachments": _extract_message_attachments(msg_data),
-                "metadata": {
-                    "timestamp": msg_data.get("timestamp"),
-                    "ranking": msg_data.get("ranking"),
-                    "version": msg_data.get("version"),
-                },
-            }
+            detail = _message_detail(msg_data, processed_content, include_metadata=include_metadata)
             if user_msg_detail_buffer is not None:
                 rich_history.append(
                     {
@@ -579,18 +626,7 @@ def process_db_messages_to_rich_ui_history(
             formatted_content = f"[{sender_label}] {processed_content}"
         else:
             formatted_content = processed_content
-        detail = {
-            "id": msg_data.get("id"),
-            "sender": sender_normalized or sender,
-            "content": formatted_content,
-            "raw_sender": sender,
-            "attachments": _extract_message_attachments(msg_data),
-            "metadata": {
-                "timestamp": msg_data.get("timestamp"),
-                "ranking": msg_data.get("ranking"),
-                "version": msg_data.get("version"),
-            },
-        }
+        detail = _message_detail(msg_data, formatted_content, include_metadata=include_metadata)
         if user_msg_detail_buffer is not None:
             rich_history.append(
                 {
@@ -623,11 +659,29 @@ def process_db_messages_to_rich_ui_history(
     return rich_history
 
 
+def load_owned_global_chat_and_character(
+    db: CharactersRAGDB, conversation_id_str: str, owner_id: str, user_name: Optional[str],
+) -> tuple[Optional[dict[str, Any]], list[tuple[Optional[str], Optional[str]]], Optional[Image.Image]]:
+    """Read the owner's default-scope history while its conversation remains in scope."""
+    try:
+        with db.transaction() as conn:
+            if not db.conversation_store.lock_owned_global_conversation(conversation_id_str, owner_id, conn=conn):
+                return None, [], None
+            return load_chat_and_character(db=db, conversation_id_str=conversation_id_str, user_name=user_name)
+    except (sqlite3.Error, BackendDatabaseError) as exc:
+        logger.error(
+            "Database error loading owned global chat {}: {}",
+            conversation_id_str,
+            exc,
+        )
+        raise CharactersRAGDBError("Failed to load conversation") from exc
+
+
 def load_chat_and_character(
     db: CharactersRAGDB,
     conversation_id_str: str,
     user_name: Optional[str],
-    messages_limit: int = 2000,
+    messages_limit: int = CONTEXT_WINDOW_MESSAGES,
 ) -> tuple[
     Optional[dict[str, Any]],
     list[tuple[Optional[str], Optional[str]]],
@@ -653,16 +707,18 @@ def load_chat_and_character(
                 'Conversation {} has no character_id associated.',
                 conversation_id_str,
             )
-            raw_db_messages = db.get_messages_for_conversation(
+            raw_db_messages = _load_recent_conversation_window(
+                db,
                 conversation_id_str,
-                limit=messages_limit,
-                order_by_timestamp="ASC",
+                messages_limit,
             )
-            additional_aliases, extra_user_aliases = _compute_additional_char_aliases(
-                raw_db_messages,
+            additional_aliases, extra_user_aliases = _cached_additional_char_aliases(
+                db,
+                conversation_id_str,
+                None,
                 "Unknown Character",
                 user_name,
-                actual_user_sender_id_in_db="User",
+                raw_db_messages,
             )
             processed_ui_history = process_db_messages_to_ui_history(
                 raw_db_messages,
@@ -683,16 +739,18 @@ def load_chat_and_character(
                 character_id,
                 conversation_id_str,
             )
-            raw_db_messages = db.get_messages_for_conversation(
+            raw_db_messages = _load_recent_conversation_window(
+                db,
                 conversation_id_str,
-                limit=messages_limit,
-                order_by_timestamp="ASC",
+                messages_limit,
             )
-            additional_aliases, extra_user_aliases = _compute_additional_char_aliases(
-                raw_db_messages,
+            additional_aliases, extra_user_aliases = _cached_additional_char_aliases(
+                db,
+                conversation_id_str,
+                character_id,
                 "Unknown Character",
                 user_name,
-                actual_user_sender_id_in_db="User",
+                raw_db_messages,
             )
             processed_ui_history = process_db_messages_to_ui_history(
                 raw_db_messages,
@@ -706,16 +764,18 @@ def load_chat_and_character(
             return None, processed_ui_history, img
 
         char_name_from_card = char_data.get("name", "Character")
-        raw_db_messages = db.get_messages_for_conversation(
+        raw_db_messages = _load_recent_conversation_window(
+            db,
             conversation_id_str,
-            limit=messages_limit,
-            order_by_timestamp="ASC",
+            messages_limit,
         )
-        additional_aliases, extra_user_aliases = _compute_additional_char_aliases(
-            raw_db_messages,
+        additional_aliases, extra_user_aliases = _cached_additional_char_aliases(
+            db,
+            conversation_id_str,
+            character_id,
             char_name_from_card,
             user_name,
-            actual_user_sender_id_in_db="User",
+            raw_db_messages,
         )
         processed_ui_history = process_db_messages_to_ui_history(
             raw_db_messages,
@@ -754,6 +814,8 @@ def start_new_chat_session(
     custom_title: Optional[str] = None,
     greeting_strategy: Optional[str] = None,
     alternate_index: Optional[int] = None,
+    *,
+    source: str | None = None,
 ) -> tuple[
     Optional[str],
     Optional[dict[str, Any]],
@@ -802,6 +864,9 @@ def start_new_chat_session(
             "title": conv_title,
             "client_id": str(db.client_id),
         }
+        if source is not None:
+            conv_payload["source"] = source
+
         def _restore_first_message_template(text: str) -> str:
             restored = text
             user_token = str(user_name).strip() if user_name is not None else ""
@@ -889,6 +954,7 @@ def start_new_chat_session(
             char_name,
         )
 
+        initial_ui_history = []
         if message_to_store_in_db:
             logger.debug(
                 "Added character's first message to new conversation {}.",
@@ -897,10 +963,7 @@ def start_new_chat_session(
             # Ensure returned initial_ui_history aligns with the stored message
             try:
                 processed = replace_placeholders(message_to_store_in_db, char_name, user_name)
-                if initial_ui_history:
-                    initial_ui_history[0] = (None, processed)
-                else:
-                    initial_ui_history = [(None, processed)]
+                initial_ui_history = [(None, processed)]
             except _CHAR_CHAT_NONCRITICAL_EXCEPTIONS as e:
                 logger.warning(f"Failed to update initial_ui_history for conversation {conversation_id_val}: {e}")
         else:
@@ -910,8 +973,6 @@ def start_new_chat_session(
                 character_id,
                 conversation_id_val,
             )
-            if not (initial_ui_history and initial_ui_history[0] and initial_ui_history[0][1]):
-                initial_ui_history = []
 
         return conversation_id_val, char_data, initial_ui_history, img
 
@@ -921,10 +982,10 @@ def start_new_chat_session(
             char_name,
             exc,
         )
-        return conversation_id_val, char_data, initial_ui_history, img
+        return conversation_id_val, char_data, [], img
     except _CHAR_CHAT_NONCRITICAL_EXCEPTIONS as exc:
         logger.error("Unexpected error in start_new_chat_session: {}", exc, exc_info=True)
-        return conversation_id_val, char_data, initial_ui_history, img
+        return conversation_id_val, char_data, [], img
 
 
 def _public_conversation_metadata(
@@ -1153,6 +1214,50 @@ def _bump_conversation_metadata(
                 conv_exc,
             )
             return
+
+
+class CharacterTurnWriteError(CharactersRAGDBError):
+    """Identify the failed half of a character exchange without exposing database details."""
+
+    def __init__(self, role: str):
+        super().__init__(f"Failed to save the {role} message")
+        self.role = role
+
+
+def post_character_turn(
+    db: CharactersRAGDB, conversation_id: str, character_name: str,
+    user_message: str, assistant_message: str, is_cancelled: Callable[[], bool], owner_id: str,
+) -> None:
+    """Publish a linked user/assistant pair or roll back the complete exchange."""
+    role = "user"
+    try:
+        # Take the quota lock before the database write lock, as standalone user posts do.
+        # The user writer below re-enters the same lock.
+        with _get_message_limit_lock(conversation_id), db.transaction() as conn:
+            if is_cancelled():
+                raise asyncio.CancelledError
+            if not db.conversation_store.lock_owned_global_conversation(conversation_id, owner_id, conn=conn):
+                raise NotFoundError("Conversation not found")
+            user_id = post_message_to_conversation(
+                db=db, conversation_id=conversation_id, character_name=character_name,
+                message_content=user_message, is_user_message=True,
+            )
+            if not user_id:
+                raise CharacterTurnWriteError(role)
+            check_message_limit(conversation_id, db.count_messages_for_conversation(conversation_id) + 1)
+            role = "assistant"
+            assistant_id = post_message_to_conversation(
+                db=db, conversation_id=conversation_id, character_name=character_name,
+                message_content=assistant_message, is_user_message=False, parent_message_id=user_id,
+            )
+            if not assistant_id:
+                raise CharacterTurnWriteError(role)
+            if is_cancelled():
+                raise asyncio.CancelledError
+    except CharacterTurnWriteError:
+        raise
+    except (*_CHAR_CHAT_NONCRITICAL_EXCEPTIONS, sqlite3.Error, BackendDatabaseError) as exc:
+        raise CharacterTurnWriteError(role) from exc
 
 
 def post_message_to_conversation(
@@ -1423,7 +1528,10 @@ def retrieve_conversation_messages_for_ui(
             except _CHAR_CHAT_NONCRITICAL_EXCEPTIONS:
                 char_first_message_processed = None
 
-        rich_history = process_db_messages_to_rich_ui_history(
+        project_history = (
+            process_db_messages_to_rich_ui_history if rich_output else process_db_messages_to_ui_history
+        )
+        history = project_history(
             messages_for_processing,
             char_name_from_card=character_name,
             user_name_for_placeholders=user_name,
@@ -1435,22 +1543,7 @@ def retrieve_conversation_messages_for_ui(
             keep_trailing_user=True,
         )
 
-        if order_upper == "DESC":
-            rich_history = list(reversed(rich_history))
-
-        if rich_output:
-            return rich_history
-
-        processed_ui_history = []
-        for turn in rich_history:
-            user_content = turn["user"]["content"] if turn["user"] else None
-            character_content = None
-            if turn["character"]:
-                character_content = turn["character"]["content"]
-            elif turn["non_character"]:
-                character_content = turn["non_character"]["content"]
-            processed_ui_history.append((user_content, character_content))
-        return processed_ui_history
+        return list(reversed(history)) if order_upper == "DESC" else history
 
     except CharactersRAGDBError as exc:
         logger.error(

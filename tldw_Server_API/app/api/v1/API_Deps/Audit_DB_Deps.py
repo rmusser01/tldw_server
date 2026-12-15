@@ -957,14 +957,7 @@ async def shutdown_all_audit_services(*, raise_on_error: bool = True) -> AuditSh
     """
     services: list[UnifiedAuditService] = []
     total_instances = 0
-    shutdown_timeout_s = _settings_float(
-        "AUDIT_SHUTDOWN_TIMEOUT_SECONDS",
-        10.0,
-        min_value=0.0,
-        max_value=300.0,
-    )
-    if shutdown_timeout_s <= 0:
-        shutdown_timeout_s = 0.0
+    shutdown_timeout_s = 0.0
     timeout_count = 0
     error_count = 0
     stopped_count = 0
@@ -1004,6 +997,12 @@ async def shutdown_all_audit_services(*, raise_on_error: bool = True) -> AuditSh
             storage_mode = getattr(service, "storage_mode", None)
             return f"id={id(service)} storage_mode={storage_mode}"
 
+        with _scheduled_stop_lock:
+            stops_pending = any(not future.done() for future in _scheduled_stop_futures)
+        # Settings load only when something waits on the timeout: test teardowns run an empty shutdown
+        # while a test's config-loader stub is still patched in (TASK-13400).
+        if services or stops_pending:
+            shutdown_timeout_s = _settings_float("AUDIT_SHUTDOWN_TIMEOUT_SECONDS", 10.0, min_value=0.0, max_value=300.0)
         if services:
             stop_tasks = [
                 asyncio.create_task(
@@ -1033,7 +1032,8 @@ async def shutdown_all_audit_services(*, raise_on_error: bool = True) -> AuditSh
                         first_exception = exc
 
         try:
-            await _drain_scheduled_audit_stops(timeout=shutdown_timeout_s if shutdown_timeout_s > 0 else None)
+            if services or stops_pending:
+                await _drain_scheduled_audit_stops(timeout=shutdown_timeout_s if shutdown_timeout_s > 0 else None)
         except asyncio.TimeoutError as exc:
             timeout_count += 1
             drain_message = f"TimeoutError: scheduled audit stop drain timed out after {shutdown_timeout_s:.2f}s"

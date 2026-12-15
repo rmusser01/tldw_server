@@ -27,6 +27,24 @@ persisting them. Use `POST /api/v1/media/add` with `media_type=email` to save ma
 `GET /api/v1/email/search` and `GET /api/v1/email/messages/{id}`. The existing media
 search compatibility surface is `POST /api/v1/media/search`.
 
+The first open of an older SQLite Media database rebuilds its email search index
+from the saved messages. Other writers wait during this transaction, so allow
+extra time for large mailboxes. An interrupted rebuild rolls back and the next
+open retries it. Subsequent edits, label changes and permanent deletions update
+the index in the same transaction as the message.
+
+Stop older API and connector worker processes before opening the mailbox with
+the upgraded server. Older writers manually add search entries and can duplicate
+index accounting if they write after the triggers are installed. If that has
+happened, stop the old writers and run the following on the affected Media
+database. The first statement rebuilds the derived index from the stored mail.
+The second checks it against the message rows.
+
+```sql
+INSERT INTO email_fts(email_fts) VALUES ('rebuild');
+INSERT INTO email_fts(email_fts, rank) VALUES ('integrity-check', 1);
+```
+
 Use these explicit request options for the tested path:
 
 ```text
@@ -257,6 +275,27 @@ If source state remains `retrying` or jobs report `backoff_active` or
 `retry_budget_exhausted`, inspect source state and recent connectors jobs. Correct
 the auth/provider problem before retrying. Review `EMAIL_SYNC_RETRY_MAX_ATTEMPTS`,
 `EMAIL_SYNC_RETRY_BASE_SECONDS` and `EMAIL_SYNC_RETRY_MAX_BACKOFF_SECONDS`.
+
+A failed Gmail sync exposes `result.processed`, `result.failed`, `result.total`
+and `result.reason` on `GET /api/v1/connectors/jobs/{job_id}`. A partial run
+also identifies the failed stages in `result.item_errors`. The failed count
+counts messages. A checkpoint failure can show every message processed and
+zero failed messages. A job skipped during backoff or after its retry budget
+is exhausted returns the skip reason and preserves the source's recovery state.
+
+Media, native email graphs and connector revision markers can already contain
+successful items from a failed run. Retry the same source after the recorded
+backoff. When native persistence is enabled, a full-message snapshot repairs
+missing native rows and native rows whose stored Gmail history ID differs from
+the snapshot. The cursor advances after the enumerated changes have been
+applied. The source database commits its acknowledgement separately from the
+per-user mailbox checkpoint. If that final
+source commit fails after the mailbox commit, the failed job can have a cursor
+that already covers the completed items. The next run can acknowledge that
+work without a new Gmail revision. A cancelled or superseded worker keeps the
+existing Jobs outcome. If Jobs rejects completion, the worker restores its own
+provisional checkpoint while it still owns the source. A newer mailbox write
+or source reservation takes precedence.
 
 ### Invalid cursor / replay recovery
 

@@ -752,6 +752,45 @@ def test_chat_history_import_handles_structured_content_and_roles(db):
     assert ui_history[-1][0] == "Thanks!"
 
 
+@pytest.mark.parametrize("history_format", ["messages", "internal_pairs"])
+@pytest.mark.parametrize(
+    ("blocks", "expected"),
+    [
+        pytest.param([{"text": "one"}, {"custom": "two"}], 'one\n{"custom": "two"}', id="unknown-after-text"),
+        pytest.param([{"custom": "two"}, {"text": "one"}], '{"custom": "two"}\none', id="unknown-before-text"),
+        pytest.param([{"custom": "café"}, {"other": 2}], '{"custom": "café"}\n{"other": 2}', id="two-unknown"),
+        pytest.param(
+            [{"text": None, "custom": "stamp"}] * 2,
+            '{"text": null, "custom": "stamp"}\n{"text": null, "custom": "stamp"}',
+            id="repeated-blocks-with-empty-text",
+        ),
+        pytest.param(
+            [{
+                "parts": [
+                    {"text": "start", "type": "text"},
+                    {"arguments": {"city": "Zürich"}, "name": "lookup"},
+                    {"children": [{"custom": "nested"}, {"output_text": "end"}]},
+                ],
+            }],
+            'start\n{"city": "Zürich"}\n{"custom": "nested"}\nend',
+            id="nested-tool-and-children",
+        ),
+    ],
+)
+def test_history_import_preserves_each_content_block(db, history_format, blocks, expected):
+    character_id = db.add_character_card({"name": "Archivist", "first_message": "Hello"})
+    if history_format == "messages":
+        history = {"messages": [{"role": "user", "content": blocks}]}
+    else:
+        history = {"history": {"internal": [[blocks, None]]}}
+
+    conversation_id, _ = load_chat_history_from_file_and_save_to_db(
+        db, character_id, file_content=json.dumps(history),
+    )
+    messages = db.get_messages_for_conversation(conversation_id)
+    assert [(row["sender"], row["content"]) for row in messages] == [("User", expected)]  # nosec B101
+
+
 MINIMAL_V2_DATA_NODE_UNIT = {
     "name": "TestV2",
     "description": "Desc",

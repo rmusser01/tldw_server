@@ -12,8 +12,13 @@ from tldw_Server_API.app.core.AuthNZ.api_key_manager import get_api_key_manager
 
 from tldw_Server_API.app.core.AuthNZ.account_lock import set_lock
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+from tldw_Server_API.app.core.AuthNZ.membership_writer import (
+    TrustedMembershipReason,
+    TrustedMembershipWriteContext,
+)
 from tldw_Server_API.app.core.AuthNZ.profile_version import VersionedUserWriteGateway
 from tldw_Server_API.app.core.AuthNZ.repos.api_keys_repo import AuthnzApiKeysRepo
+from tldw_Server_API.app.core.AuthNZ.repos.orgs_teams_repo import AuthnzOrgsTeamsRepo
 from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
 from tldw_Server_API.tests.AuthNZ_SQLite._account_lock_fixtures import lock_user, unlock_user
 from tldw_Server_API.tests.AuthNZ_SQLite._sessions_http_fixtures import api_key_for, bearer, login
@@ -23,6 +28,7 @@ pytestmark = pytest.mark.asyncio
 PROFILE = "/api/v1/users/me/profile"
 MCP_TOOLS = "/api/v1/mcp/tools"
 KEYS = "/api/v1/users/api-keys"
+_BOOTSTRAP = TrustedMembershipWriteContext(trusted_reason=TrustedMembershipReason.BOOTSTRAP)
 
 
 def _unsuspend(key_id: int) -> str:
@@ -99,6 +105,33 @@ async def test_api_key_of_a_locked_owner_is_invalid_and_usage_is_not_recorded(tw
     after = await _key_row(key)
     assert response.status_code == 401 and response.json()["detail"] == "Invalid API key"
     assert after["usage_count"] == before["usage_count"] and after["last_used_at"] == before["last_used_at"]
+
+
+@pytest.mark.parametrize("kind", ["org", "team"])
+async def test_org_and_team_key_of_a_locked_owner_is_invalid(two_user_client, kind) -> None:
+    """Set-up and lock run on the app's loop: on PostgreSQL a ``get_db_pool()`` on the test's loop closes the pool
+    the APIKeyManager singleton holds, and its lookup then fails into the same 401 without reading the lock."""
+    ctx = two_user_client
+
+    async def _org_or_team_key() -> str:
+        repo = AuthnzOrgsTeamsRepo(await get_db_pool())
+        org = await repo.create_organization_with_owner_membership(
+            name="Alice org", owner_user_id=ctx.alice_id, context=_BOOTSTRAP
+        )
+        team_id = None
+        if kind == "team":
+            team = await repo.create_team(org_id=org["id"], name="Alice team")
+            await repo.add_team_member(team_id=team["id"], user_id=ctx.alice_id, context=_BOOTSTRAP)
+            team_id = team["id"]
+        manager = await get_api_key_manager()
+        return (await manager.create_virtual_key(user_id=ctx.alice_id, org_id=org["id"], team_id=team_id))["key"]
+
+    key = ctx.client.portal.call(_org_or_team_key)
+    working = ctx.client.get(PROFILE, headers={"X-API-KEY": key})
+    assert working.status_code == 200 and working.json()["user"]["id"] == ctx.alice_id
+    ctx.client.portal.call(lock_user, ctx.alice_id)
+    response = ctx.client.get(PROFILE, headers={"X-API-KEY": key})
+    assert response.status_code == 401 and response.json() == {"detail": "Invalid API key"}
 
 
 async def test_mcp_http_refuses_api_key_of_locked_owner(two_user_client) -> None:

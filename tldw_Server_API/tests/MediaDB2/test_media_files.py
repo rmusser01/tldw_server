@@ -510,6 +510,7 @@ class TestMediaFileRuntimeHelperForwarding:
             file_size=123,
             mime_type="application/pdf",
             checksum="abc",
+            replace_original=False,
         )
 
     @pytest.mark.unit

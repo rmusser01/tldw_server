@@ -1,6 +1,7 @@
 import React from "react"
-import { Link, useNavigate } from "react-router-dom"
+import { Link, useLocation, useNavigate } from "react-router-dom"
 import { useTranslation } from "react-i18next"
+import { ArrowLeft, RefreshCw } from "lucide-react"
 
 import FeatureEmptyState from "@/components/Common/FeatureEmptyState"
 import { useConnectionUxState } from "@/hooks/useConnectionState"
@@ -147,12 +148,22 @@ type PendingLifecycleAction =
     }
   | null
 
+const INPUT_CLASS =
+  "w-full rounded-md border border-border bg-bg px-3 py-2 text-sm text-text outline-none placeholder:text-text-subtle focus:border-primary focus:ring-2 focus:ring-focus"
+
+const SECONDARY_BUTTON_CLASS =
+  "inline-flex items-center gap-1.5 rounded-md border border-border bg-surface px-3 py-1.5 text-xs font-medium text-text no-underline transition-colors hover:bg-surface2 disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+
+const PRIMARY_BUTTON_CLASS =
+  "inline-flex items-center gap-1.5 rounded-md !bg-primaryStrong px-3.5 py-1.5 text-xs font-medium !text-primary-strong-foreground no-underline transition-opacity hover:opacity-95 disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+
 export const CompanionPage = ({
   surface = "options",
   onCompanionEnabled
 }: CompanionPageProps) => {
   const { t } = useTranslation(["option", "common"])
   const navigate = useNavigate()
+  const location = useLocation()
   const isOnline = useServerOnline()
   const { uxState, hasCompletedFirstRun } = useConnectionUxState()
   const { capabilities, loading: capsLoading } = useServerCapabilities()
@@ -162,6 +173,14 @@ export const CompanionPage = ({
   const settingsLabel = "Settings"
   const setupActionLabel =
     surface === "options" && !hasCompletedFirstRun ? "Finish Setup" : settingsLabel
+
+  const deepLinkParams = React.useMemo(() => {
+    const params = new URLSearchParams(location.search)
+    return {
+      section: params.get("section")?.trim().toLowerCase() || null,
+      id: params.get("id")?.trim() || null
+    }
+  }, [location.search])
 
   const openSettings = () => navigate(settingsRoute)
   const openDiagnostics = () => navigate(diagnosticsRoute)
@@ -205,6 +224,8 @@ export const CompanionPage = ({
     React.useState<string | null>(null)
   const [lifecycleResult, setLifecycleResult] =
     React.useState<CompanionLifecycleResponse | null>(null)
+
+  const deepLinkHandledRef = React.useRef<string | null>(null)
 
   const updateCheckInForm = (field: keyof CheckInFormState, value: string) => {
     setCheckInForm((current) => ({
@@ -265,6 +286,84 @@ export const CompanionPage = ({
     }
   }, [capabilities?.hasPersonalization, capsLoading, isOnline, reloadToken])
 
+  const handleOpenKnowledgeProvenance = React.useCallback(async (cardId: string) => {
+    setLoadingProvenanceId(cardId)
+    setError(null)
+    try {
+      const detail = await fetchCompanionKnowledgeDetail(cardId)
+      setProvenance({ kind: "knowledge", detail })
+    } catch (nextError) {
+      setError(
+        nextError instanceof Error
+          ? nextError.message
+          : "Failed to load knowledge provenance."
+      )
+    } finally {
+      setLoadingProvenanceId(null)
+    }
+  }, [])
+
+  const handleOpenReflectionProvenance = React.useCallback(
+    async (reflectionId: string) => {
+      setLoadingProvenanceId(reflectionId)
+      setError(null)
+      try {
+        const detail = await fetchCompanionReflectionDetail(reflectionId)
+        setProvenance({ kind: "reflection", detail })
+      } catch (nextError) {
+        setError(
+          nextError instanceof Error
+            ? nextError.message
+            : "Failed to load reflection provenance."
+        )
+      } finally {
+        setLoadingProvenanceId(null)
+      }
+    },
+    []
+  )
+
+  // Deep-link handling for ?section=goals|reflections|knowledge|activity&id=<id>
+  React.useEffect(() => {
+    if (!snapshot || !deepLinkParams.section) return
+    const key = `${deepLinkParams.section}:${deepLinkParams.id ?? ""}`
+    if (deepLinkHandledRef.current === key) return
+    deepLinkHandledRef.current = key
+
+    if (
+      deepLinkParams.section === "reflections" &&
+      deepLinkParams.id &&
+      snapshot.reflections.some((r) => r.id === deepLinkParams.id)
+    ) {
+      void handleOpenReflectionProvenance(deepLinkParams.id)
+    } else if (
+      deepLinkParams.section === "knowledge" &&
+      deepLinkParams.id &&
+      snapshot.knowledge.some((k) => k.id === deepLinkParams.id)
+    ) {
+      void handleOpenKnowledgeProvenance(deepLinkParams.id)
+    }
+
+    if (typeof document !== "undefined") {
+      const target =
+        (deepLinkParams.id
+          ? document.querySelector<HTMLElement>(
+              `[data-companion-entity-id="${CSS.escape(deepLinkParams.id)}"]`
+            )
+          : null) ??
+        document.getElementById(`companion-section-${deepLinkParams.section}`)
+      if (target && typeof target.scrollIntoView === "function") {
+        target.scrollIntoView({ behavior: "smooth", block: "nearest" })
+      }
+    }
+  }, [
+    deepLinkParams.id,
+    deepLinkParams.section,
+    handleOpenKnowledgeProvenance,
+    handleOpenReflectionProvenance,
+    snapshot
+  ])
+
   const handleRefresh = () => {
     setReloadToken((current) => current + 1)
   }
@@ -305,40 +404,6 @@ export const CompanionPage = ({
       )
     } finally {
       setSavingPreferenceKey(null)
-    }
-  }
-
-  const handleOpenKnowledgeProvenance = async (cardId: string) => {
-    setLoadingProvenanceId(cardId)
-    setError(null)
-    try {
-      const detail = await fetchCompanionKnowledgeDetail(cardId)
-      setProvenance({ kind: "knowledge", detail })
-    } catch (nextError) {
-      setError(
-        nextError instanceof Error
-          ? nextError.message
-          : "Failed to load knowledge provenance."
-      )
-    } finally {
-      setLoadingProvenanceId(null)
-    }
-  }
-
-  const handleOpenReflectionProvenance = async (reflectionId: string) => {
-    setLoadingProvenanceId(reflectionId)
-    setError(null)
-    try {
-      const detail = await fetchCompanionReflectionDetail(reflectionId)
-      setProvenance({ kind: "reflection", detail })
-    } catch (nextError) {
-      setError(
-        nextError instanceof Error
-          ? nextError.message
-          : "Failed to load reflection provenance."
-      )
-    } finally {
-      setLoadingProvenanceId(null)
     }
   }
 
@@ -452,12 +517,12 @@ export const CompanionPage = ({
   if (uxState === "error_auth" || uxState === "configuring_auth") {
     return (
       <section
-        className="mx-auto max-w-5xl px-6 py-10"
+        className="mx-auto max-w-5xl px-4 py-8 sm:px-6"
         data-testid="companion-auth-required"
       >
         <FeatureEmptyState
-          title="Add your credentials to use Companion"
-          description="Companion needs a reachable tldw server plus valid credentials before it can load your activity, knowledge, goals, and reflections."
+          title="Add your credentials to use Companion Memory & Goals"
+          description="Companion Memory & Goals needs a reachable tldw server plus valid credentials before it can load your activity, knowledge cards, goals, and reflections."
           primaryActionLabel={settingsLabel}
           onPrimaryAction={openSettings}
         />
@@ -468,12 +533,12 @@ export const CompanionPage = ({
   if (uxState === "unconfigured" || uxState === "configuring_url") {
     return (
       <section
-        className="mx-auto max-w-5xl px-6 py-10"
+        className="mx-auto max-w-5xl px-4 py-8 sm:px-6"
         data-testid="companion-setup-required"
       >
         <FeatureEmptyState
-          title="Finish setup to use Companion"
-          description="Companion depends on a configured tldw server before this workspace can load."
+          title="Finish setup to use Companion Memory & Goals"
+          description="Companion Memory & Goals depends on a configured tldw server before this workspace can load."
           primaryActionLabel={setupActionLabel}
           onPrimaryAction={openSetup}
         />
@@ -484,26 +549,20 @@ export const CompanionPage = ({
   if (uxState === "error_unreachable") {
     return (
       <section
-        className="mx-auto max-w-5xl px-6 py-10"
+        className="mx-auto max-w-5xl px-4 py-8 sm:px-6"
         data-testid="companion-unreachable"
       >
         <FeatureEmptyState
           title="Can't reach your tldw server right now"
-          description="Companion depends on a reachable tldw server. Review your server status and URL before trying again."
+          description="Companion Memory & Goals depends on a reachable tldw server. Review your server status and URL before trying again."
           primaryActionLabel={
-            surface === "options"
-              ? "Health & diagnostics"
-              : settingsLabel
+            surface === "options" ? "Health & diagnostics" : settingsLabel
           }
           onPrimaryAction={
             surface === "options" ? openDiagnostics : openSettings
           }
-          secondaryActionLabel={
-            surface === "options" ? settingsLabel : undefined
-          }
-          onSecondaryAction={
-            surface === "options" ? openSettings : undefined
-          }
+          secondaryActionLabel={surface === "options" ? settingsLabel : undefined}
+          onSecondaryAction={surface === "options" ? openSettings : undefined}
         />
       </section>
     )
@@ -511,11 +570,20 @@ export const CompanionPage = ({
 
   if (!isOnline) {
     return (
-      <section className="mx-auto max-w-5xl px-6 py-10" data-testid="companion-offline">
-        <h1 className="text-3xl font-semibold text-slate-900">Companion unavailable</h1>
-        <p className="mt-3 max-w-2xl text-sm text-slate-600">
-          Connect to your server to review explicit activity, derived knowledge, and
-          companion reflections.
+      <section
+        className="mx-auto max-w-5xl px-4 py-8 sm:px-6"
+        data-testid="companion-offline"
+      >
+        <Link to="/" className={SECONDARY_BUTTON_CLASS}>
+          <ArrowLeft className="size-3.5" aria-hidden="true" />
+          <span>Back to Home</span>
+        </Link>
+        <h1 className="mt-4 text-2xl font-semibold text-text">
+          Companion Memory &amp; Goals unavailable
+        </h1>
+        <p className="mt-2 max-w-2xl text-sm text-text-muted">
+          Connect to your server to review explicit activity, derived knowledge,
+          goals, and companion reflections.
         </p>
       </section>
     )
@@ -523,9 +591,19 @@ export const CompanionPage = ({
 
   if (capsLoading || loading) {
     return (
-      <section className="mx-auto max-w-5xl px-6 py-10" data-testid="companion-loading">
-        <h1 className="text-3xl font-semibold text-slate-900">Companion</h1>
-        <p className="mt-3 text-sm text-slate-600">Loading your explicit-capture workspace.</p>
+      <section
+        className="mx-auto max-w-7xl px-4 py-6 sm:px-6"
+        data-testid="companion-loading"
+        aria-busy="true"
+      >
+        <div className="rounded-xl border border-border bg-surface p-5">
+          <h1 className="m-0 text-2xl font-semibold text-text">
+            Companion Memory &amp; Goals
+          </h1>
+          <p className="mb-0 mt-2 text-sm text-text-muted">
+            Loading your memory, goals, and reflection workspace.
+          </p>
+        </div>
       </section>
     )
   }
@@ -533,14 +611,23 @@ export const CompanionPage = ({
   if (!capabilities?.hasPersonalization) {
     return (
       <section
-        className="mx-auto max-w-5xl px-6 py-10"
+        className="mx-auto max-w-4xl px-4 py-8 sm:px-6"
         data-testid="companion-unavailable"
       >
-        <h1 className="text-3xl font-semibold text-slate-900">Companion unavailable</h1>
-        <p className="mt-3 max-w-2xl text-sm text-slate-600">
-          This workspace depends on the personalization module. Enable that backend
-          feature to view activity, knowledge cards, goals, and reflections here.
-        </p>
+        <div className="rounded-xl border border-border bg-surface p-6">
+          <Link to="/" className={SECONDARY_BUTTON_CLASS}>
+            <ArrowLeft className="size-3.5" aria-hidden="true" />
+            <span>Back to Home</span>
+          </Link>
+          <h1 className="mt-4 text-2xl font-semibold text-text">
+            Companion Memory &amp; Goals unavailable
+          </h1>
+          <p className="mt-2 max-w-2xl text-sm leading-6 text-text-muted">
+            This spoke depends on the server personalization module to derive
+            reflections, goals, and knowledge cards. Home triage, notifications,
+            reading, notes, and Personas continue to work without it.
+          </p>
+        </div>
       </section>
     )
   }
@@ -548,38 +635,42 @@ export const CompanionPage = ({
   if (!profile?.enabled) {
     return (
       <section
-        className="mx-auto max-w-4xl px-6 py-10"
+        className="mx-auto max-w-4xl px-4 py-8 sm:px-6"
         data-testid="companion-consent-required"
       >
-        <div className="rounded-3xl border border-amber-200 bg-gradient-to-br from-amber-50 via-white to-orange-50 p-8 shadow-sm">
-          <p className="text-xs font-semibold uppercase tracking-[0.2em] text-amber-700">
-            Explicit consent required
-          </p>
-          <h1 className="mt-3 text-3xl font-semibold text-slate-950">
-            {t("option:header.companion", "Companion")}
+        <div className="rounded-xl border border-warn/35 bg-surface p-6">
+          <Link to="/" className={SECONDARY_BUTTON_CLASS}>
+            <ArrowLeft className="size-3.5" aria-hidden="true" />
+            <span>Back to Home</span>
+          </Link>
+          <h1 className="mt-4 text-2xl font-semibold text-text">
+            {t("option:header.companionMemoryGoals", "Companion Memory & Goals")}
           </h1>
-          <p className="mt-4 text-base font-medium text-slate-900">
-            Enable personalization before using Companion.
+          <p className="mt-2 text-sm font-medium text-text">
+            Enable Personalization to use Companion Memory &amp; Goals.
           </p>
-          <p className="mt-3 max-w-2xl text-sm leading-6 text-slate-600">
-            Companion stores explicit captures, manual check-ins, and derived
-            knowledge in your personalization profile only after you turn it on.
-            Until then, this workspace stays read-only and extension saves should
-            not persist anything.
+          <p className="mt-2 max-w-2xl text-sm leading-6 text-text-muted">
+            Personalization is scoped to derived Companion features: Reflections,
+            Derived Goals, Knowledge Cards, and Proactive Nudges. Your Home
+            Action Center, Notifications, Automations, Reading List, Notes, and
+            Persona Roster work independently without opting in.
           </p>
           {error ? (
-            <div className="mt-5 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+            <div
+              role="alert"
+              className="mt-4 rounded-lg border border-danger/45 bg-danger/10 px-4 py-3 text-sm text-text"
+            >
               {error}
             </div>
           ) : null}
-          <div className="mt-6 flex flex-wrap gap-3">
+          <div className="mt-5 flex flex-wrap gap-2">
             <button
-              className="rounded-full border border-slate-900 bg-slate-900 px-5 py-2.5 text-sm font-medium text-white hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-60"
+              className={PRIMARY_BUTTON_CLASS}
               disabled={enablingCompanion}
               onClick={handleEnableCompanion}
               type="button"
             >
-              {enablingCompanion ? "Enabling..." : "Enable Companion"}
+              {enablingCompanion ? "Enabling..." : "Enable Personalization"}
             </button>
           </div>
         </div>
@@ -595,655 +686,143 @@ export const CompanionPage = ({
   const showLifecycleControls = surface === "options"
 
   return (
-    <section className="mx-auto max-w-7xl px-6 py-8" data-testid="companion-page">
-      <div className="rounded-3xl border border-slate-200 bg-gradient-to-br from-amber-50 via-white to-sky-50 p-6 shadow-sm">
+    <section
+      className="mx-auto flex w-full max-w-7xl flex-col gap-5 px-4 py-5 sm:px-6"
+      data-testid="companion-page"
+    >
+      <header className="rounded-xl border border-border bg-surface p-5">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
           <div className="max-w-3xl">
-            <p className="text-xs font-semibold uppercase tracking-[0.2em] text-slate-500">
-              Explicit capture workspace
-            </p>
-            <h1 className="mt-2 text-3xl font-semibold text-slate-950">
-              {t("option:header.companion", "Companion")}
+            <Link
+              to="/"
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-text-muted no-underline hover:text-text hover:underline"
+            >
+              <ArrowLeft className="size-3.5" aria-hidden="true" />
+              <span>Back to Home</span>
+            </Link>
+            <h1 className="mb-0 mt-2 text-2xl font-semibold tracking-tight text-text">
+              {t("option:header.companionMemoryGoals", "Companion Memory & Goals")}
             </h1>
-            <p className="mt-3 text-sm leading-6 text-slate-600">
-              Review the activity you captured on purpose, the knowledge derived from
-              it, the goals you are tracking, and the reflections the companion has
-              already sent into your inbox.
+            <p className="mb-0 mt-1.5 text-sm leading-6 text-text-muted">
+              Manage your explicit check-ins, goals, derived knowledge cards,
+              reflections, and provenance ledgers.
             </p>
           </div>
-          <div className="flex flex-wrap gap-3">
+          <div className="flex flex-wrap items-center gap-2">
             <button
-              className="rounded-full border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:border-slate-400"
+              className={SECONDARY_BUTTON_CLASS}
               onClick={handleRefresh}
               type="button"
             >
-              Refresh
+              <RefreshCw className="size-3.5" aria-hidden="true" />
+              <span>Refresh</span>
             </button>
             {showAdjacentLinks ? (
-              <Link
-                className="rounded-full border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:border-slate-400"
-                to="/collections"
-              >
+              <Link className={SECONDARY_BUTTON_CLASS} to="/collections">
                 Open collections
               </Link>
             ) : null}
             {showAdjacentLinks ? (
-              <Link
-                className="rounded-full border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:border-slate-400"
-                to="/watchlists"
-              >
-                Open watchlists
+              <Link className={SECONDARY_BUTTON_CLASS} to="/persona">
+                Persona Garden
               </Link>
             ) : null}
             {capabilities?.hasPersona ? (
-              <Link
-                className="rounded-full border border-slate-900 bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-700"
-                to="/companion/conversation"
-              >
+              <Link className={PRIMARY_BUTTON_CLASS} to="/companion/conversation">
                 Open conversation
               </Link>
             ) : null}
           </div>
         </div>
 
-        <div className="mt-6 grid gap-3 md:grid-cols-4">
-          <div className="rounded-2xl border border-white/70 bg-white/80 p-4">
-            <p className="text-xs font-medium uppercase tracking-wide text-slate-500">
-              Activity
-            </p>
-            <p className="mt-2 text-2xl font-semibold text-slate-950">
-              {snapshot?.activityTotal ?? 0}
-            </p>
-            <p className="mt-1 text-sm text-slate-600">Explicit events available to review.</p>
-          </div>
-          <div className="rounded-2xl border border-white/70 bg-white/80 p-4">
-            <p className="text-xs font-medium uppercase tracking-wide text-slate-500">
-              Knowledge
-            </p>
-            <p className="mt-2 text-2xl font-semibold text-slate-950">
-              {snapshot?.knowledgeTotal ?? 0}
-            </p>
-            <p className="mt-1 text-sm text-slate-600">Derived cards grounded in evidence.</p>
-          </div>
-          <div className="rounded-2xl border border-white/70 bg-white/80 p-4">
-            <p className="text-xs font-medium uppercase tracking-wide text-slate-500">
-              Active goals
-            </p>
-            <p className="mt-2 text-2xl font-semibold text-slate-950">
-              {snapshot?.activeGoalCount ?? 0}
-            </p>
-            <p className="mt-1 text-sm text-slate-600">Manual or activity-backed goals.</p>
-          </div>
-          <div className="rounded-2xl border border-white/70 bg-white/80 p-4">
-            <p className="text-xs font-medium uppercase tracking-wide text-slate-500">
-              Reflections
-            </p>
-            <p className="mt-2 text-2xl font-semibold text-slate-950">
-              {reflections.length}
-            </p>
-            <p className="mt-1 text-sm text-slate-600">
-              {snapshot?.reflectionNotifications.length ?? 0} also visible in the inbox.
-            </p>
-          </div>
+        <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {[
+            {
+              label: "Activity",
+              value: snapshot?.activityTotal ?? 0,
+              note: "Explicit events captured"
+            },
+            {
+              label: "Knowledge",
+              value: snapshot?.knowledgeTotal ?? 0,
+              note: "Derived evidence-backed cards"
+            },
+            {
+              label: "Active goals",
+              value: snapshot?.activeGoalCount ?? 0,
+              note: "Manual and derived goals"
+            },
+            {
+              label: "Reflections",
+              value: reflections.length,
+              note: `${snapshot?.reflectionNotifications.length ?? 0} linked in inbox`
+            }
+          ].map((metric) => (
+            <div
+              key={metric.label}
+              className="rounded-lg border border-border bg-bg p-3"
+            >
+              <p className="m-0 text-xs font-medium text-text-muted">
+                {metric.label}
+              </p>
+              <p className="mb-0 mt-1 text-xl font-semibold tabular-nums text-text">
+                {metric.value}
+              </p>
+              <p className="mb-0 mt-0.5 text-xs text-text-subtle">
+                {metric.note}
+              </p>
+            </div>
+          ))}
         </div>
-      </div>
+      </header>
 
       {error ? (
-        <div className="mt-6 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+        <div
+          role="alert"
+          className="rounded-xl border border-danger/45 bg-danger/10 px-4 py-3 text-sm text-text"
+        >
           {error}
         </div>
       ) : null}
 
-      <div className="mt-6 grid gap-6 xl:grid-cols-[1.1fr_0.9fr]">
-        <div className="space-y-6">
-          <section className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm">
-            <div className="flex items-center justify-between gap-4">
-              <div>
-                <h2 className="text-xl font-semibold text-slate-950">Recent activity</h2>
-                <p className="mt-1 text-sm text-slate-600">
-                  Timeline entries stay anchored to explicit captures and actions.
-                </p>
-              </div>
-            </div>
-            <div className="mt-5 space-y-4">
-              {activity.length ? (
-                activity.map((item) => (
-                  <article
-                    className="rounded-2xl border border-slate-200 bg-slate-50 p-4"
-                    key={item.id}
-                  >
-                    <div className="flex flex-wrap items-start justify-between gap-3">
-                      <div>
-                        <h3 className="text-sm font-semibold text-slate-900">
-                          {describeActivity(item)}
-                        </h3>
-                        <p className="mt-1 text-xs uppercase tracking-wide text-slate-500">
-                          {titleCase(item.event_type)} · {item.surface}
-                        </p>
-                      </div>
-                      <p className="text-xs text-slate-500">
-                        {formatTimestamp(item.created_at)}
-                      </p>
-                    </div>
-                    <p className="mt-3 text-sm text-slate-600">
-                      Source: {item.source_type} #{item.source_id}
-                    </p>
-                    <div className="mt-3 flex flex-wrap gap-2">
-                      {item.tags.map((tag) => (
-                        <span
-                          className="rounded-full bg-white px-2.5 py-1 text-xs font-medium text-slate-600"
-                          key={`${item.id}:${tag}`}
-                        >
-                          {tag}
-                        </span>
-                      ))}
-                      {typeof item.provenance.capture_mode === "string" ? (
-                        <span className="rounded-full bg-amber-100 px-2.5 py-1 text-xs font-medium text-amber-800">
-                          {String(item.provenance.capture_mode)}
-                        </span>
-                      ) : null}
-                    </div>
-                  </article>
-                ))
-              ) : (
-                <p className="rounded-2xl border border-dashed border-slate-300 px-4 py-6 text-sm text-slate-500">
-                  No activity yet. Save reading items, update notes, or complete reminder
-                  work to start building the ledger.
-                </p>
-              )}
-            </div>
-          </section>
-
-          <section className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm">
-            <h2 className="text-xl font-semibold text-slate-950">Knowledge cards</h2>
-            <p className="mt-1 text-sm text-slate-600">
-              These cards summarize themes the companion can defend with evidence.
-            </p>
-            <div className="mt-5 grid gap-4 md:grid-cols-2">
-              {knowledge.length ? (
-                knowledge.map((card) => (
-                  <article
-                    className="rounded-2xl border border-slate-200 bg-slate-50 p-4"
-                    key={card.id}
-                  >
-                    <div className="flex items-start justify-between gap-3">
-                      <div>
-                        <h3 className="text-sm font-semibold text-slate-900">{card.title}</h3>
-                        <p className="mt-1 text-xs uppercase tracking-wide text-slate-500">
-                          {titleCase(card.card_type)}
-                        </p>
-                      </div>
-                      <span className="rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-medium text-emerald-800">
-                        {card.status}
-                      </span>
-                    </div>
-                    <p className="mt-3 text-sm leading-6 text-slate-600">{card.summary}</p>
-                    <p className="mt-3 text-xs text-slate-500">
-                      Evidence: {card.evidence.length} · Updated {formatTimestamp(card.updated_at)}
-                    </p>
-                    <div className="mt-4">
-                      <button
-                        className="rounded-full border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:border-slate-400 disabled:cursor-not-allowed disabled:opacity-60"
-                        disabled={loadingProvenanceId === card.id}
-                        onClick={() => handleOpenKnowledgeProvenance(card.id)}
-                        type="button"
-                      >
-                        View knowledge provenance
-                      </button>
-                    </div>
-                  </article>
-                ))
-              ) : (
-                <p className="rounded-2xl border border-dashed border-slate-300 px-4 py-6 text-sm text-slate-500">
-                  Knowledge cards will appear here after enough explicit activity is
-                  available to derive stable themes.
-                </p>
-              )}
-            </div>
-          </section>
-        </div>
-
-        <div className="space-y-6">
-          <section className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm">
-            <h2 className="text-xl font-semibold text-slate-950">Settings</h2>
-            <p className="mt-1 text-sm text-slate-600">
-              Decide whether companion reflections are active before anything is
-              queued or surfaced back to you.
-            </p>
-            <div className="mt-5 space-y-3">
-              <label className="flex items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3">
-                <div>
-                  <p className="text-sm font-medium text-slate-900">Companion reflections</p>
-                  <p className="mt-1 text-xs text-slate-500">
-                    Master switch for daily and weekly companion reflection jobs.
-                  </p>
-                </div>
-                <input
-                  aria-label="Companion reflections"
-                  checked={profile?.companion_reflections_enabled !== false}
-                  disabled={savingPreferenceKey === "companion_reflections_enabled"}
-                  onChange={(event) =>
-                    handlePreferenceToggle(
-                      "companion_reflections_enabled",
-                      event.target.checked
-                    )
-                  }
-                  type="checkbox"
-                />
-              </label>
-              <label className="flex items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3">
-                <div>
-                  <p className="text-sm font-medium text-slate-900">Daily reflections</p>
-                  <p className="mt-1 text-xs text-slate-500">
-                    Allow the daily reflection cadence to enqueue when activity is present.
-                  </p>
-                </div>
-                <input
-                  aria-label="Daily reflections"
-                  checked={profile?.companion_daily_reflections_enabled !== false}
-                  disabled={
-                    profile?.companion_reflections_enabled === false ||
-                    savingPreferenceKey === "companion_daily_reflections_enabled"
-                  }
-                  onChange={(event) =>
-                    handlePreferenceToggle(
-                      "companion_daily_reflections_enabled",
-                      event.target.checked
-                    )
-                  }
-                  type="checkbox"
-                />
-              </label>
-              <label className="flex items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3">
-                <div>
-                  <p className="text-sm font-medium text-slate-900">Weekly reflections</p>
-                  <p className="mt-1 text-xs text-slate-500">
-                    Keep the weekly synthesis available for longer-running focus shifts.
-                  </p>
-                </div>
-                <input
-                  aria-label="Weekly reflections"
-                  checked={profile?.companion_weekly_reflections_enabled !== false}
-                  disabled={
-                    profile?.companion_reflections_enabled === false ||
-                    savingPreferenceKey === "companion_weekly_reflections_enabled"
-                  }
-                  onChange={(event) =>
-                    handlePreferenceToggle(
-                      "companion_weekly_reflections_enabled",
-                      event.target.checked
-                    )
-                  }
-                  type="checkbox"
-                />
-              </label>
-              <label className="flex items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3">
-                <div>
-                  <p className="text-sm font-medium text-slate-900">Proactive delivery</p>
-                  <p className="mt-1 text-xs text-slate-500">
-                    Control whether companion reflections can be delivered into the inbox.
-                  </p>
-                </div>
-                <input
-                  aria-label="Proactive delivery"
-                  checked={profile?.proactive_enabled !== false}
-                  disabled={savingPreferenceKey === "proactive_enabled"}
-                  onChange={(event) =>
-                    handlePreferenceToggle("proactive_enabled", event.target.checked)
-                  }
-                  type="checkbox"
-                />
-              </label>
-            </div>
-          </section>
-
+      <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)]">
+        <div className="flex min-w-0 flex-col gap-5">
+          {/* Goals section promoted near top of left column for quick action */}
           <section
-            className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm"
-            data-testid="companion-provenance"
+            id="companion-section-goals"
+            className="rounded-xl border border-border bg-surface p-5"
           >
-            <h2 className="text-xl font-semibold text-slate-950">Provenance</h2>
-            <p className="mt-1 text-sm text-slate-600">
-              Inspect the exact ids and resolved records behind a knowledge card or reflection.
+            <h2 className="m-0 text-base font-semibold text-text">Goals</h2>
+            <p className="mb-0 mt-1 text-xs text-text-muted">
+              Track intent explicitly and update progress from here or Home.
             </p>
-            <div className="mt-5">
-              {!provenance ? (
-                <p className="rounded-2xl border border-dashed border-slate-300 px-4 py-6 text-sm text-slate-500">
-                  Choose “View provenance” on a knowledge card or reflection to inspect its
-                  source event ids, linked cards, and goals.
-                </p>
-              ) : provenance.kind === "reflection" ? (
-                <div className="space-y-4">
-                  <div>
-                    <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                      Reflection detail
-                    </p>
-                    <h3 className="mt-1 text-base font-semibold text-slate-950">
-                      {provenance.detail.title}
-                    </h3>
-                    <p className="mt-2 text-sm leading-6 text-slate-600">
-                      {provenance.detail.summary}
-                    </p>
-                  </div>
-                  {normalizeFollowUpPrompts(provenance.detail.follow_up_prompts).length ? (
-                    <div>
-                      <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                        Follow-up prompts
-                      </p>
-                      <p className="mt-1 text-sm text-slate-600">
-                        These stay visible only after you open a reflection detail.
-                      </p>
-                      <div className="mt-3 flex flex-wrap gap-2">
-                        {normalizeFollowUpPrompts(provenance.detail.follow_up_prompts).map(
-                          (prompt) => (
-                            <button
-                              className="rounded-full border border-sky-200 bg-sky-50 px-3 py-1.5 text-sm font-medium text-sky-800"
-                              key={prompt.prompt_id}
-                              type="button"
-                            >
-                              {prompt.label}
-                            </button>
-                          )
-                        )}
-                      </div>
-                    </div>
-                  ) : null}
-                  <div>
-                    <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                      Source event ids
-                    </p>
-                    <div className="mt-2 flex flex-wrap gap-2">
-                      {(Array.isArray(provenance.detail.provenance.source_event_ids)
-                        ? provenance.detail.provenance.source_event_ids
-                        : []
-                      ).map((item) => (
-                        <span
-                          className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-700"
-                          key={String(item)}
-                        >
-                          {String(item)}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                  <div className="grid gap-3 md:grid-cols-2">
-                    <div>
-                      <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                        Knowledge cards
-                      </p>
-                      <div className="mt-2 space-y-2">
-                        {provenance.detail.knowledge_cards.map((card) => (
-                          <div
-                            className="rounded-2xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700"
-                            key={card.id}
-                          >
-                            <span className="font-medium">{card.id}</span>
-                            <div className="mt-1 text-xs text-slate-500">{card.title}</div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                    <div>
-                      <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                        Goals
-                      </p>
-                      <div className="mt-2 space-y-2">
-                        {provenance.detail.goals.map((goal) => (
-                          <div
-                            className="rounded-2xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700"
-                            key={goal.id}
-                          >
-                            <span className="font-medium">{goal.id}</span>
-                            <div className="mt-1 text-xs text-slate-500">{goal.title}</div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              ) : (
-                <div className="space-y-4">
-                  <div>
-                    <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                      Knowledge detail
-                    </p>
-                    <h3 className="mt-1 text-base font-semibold text-slate-950">
-                      {provenance.detail.title}
-                    </h3>
-                    <p className="mt-2 text-sm leading-6 text-slate-600">
-                      {provenance.detail.summary}
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                      Source event ids
-                    </p>
-                    <div className="mt-2 flex flex-wrap gap-2">
-                      {provenance.detail.evidence_events.map((item) => (
-                        <span
-                          className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-700"
-                          key={item.id}
-                        >
-                          {item.id}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                  <div className="grid gap-3 md:grid-cols-2">
-                    <div>
-                      <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                        Evidence events
-                      </p>
-                      <div className="mt-2 space-y-2">
-                        {provenance.detail.evidence_events.map((item) => (
-                          <div
-                            className="rounded-2xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700"
-                            key={item.id}
-                          >
-                            <span className="font-medium">{item.id}</span>
-                            <div className="mt-1 text-xs text-slate-500">
-                              {describeActivity(item)}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                    <div>
-                      <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                        Evidence goals
-                      </p>
-                      <div className="mt-2 space-y-2">
-                        {provenance.detail.evidence_goals.map((goal) => (
-                          <div
-                            className="rounded-2xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700"
-                            key={goal.id}
-                          >
-                            <span className="font-medium">{goal.id}</span>
-                            <div className="mt-1 text-xs text-slate-500">{goal.title}</div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
-          </section>
 
-          {showLifecycleControls ? (
-            <section className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm">
-              <h2 className="text-xl font-semibold text-slate-950">Lifecycle controls</h2>
-              <p className="mt-1 text-sm text-slate-600">
-                Purge or rebuild only derived companion state. Explicit activity remains intact.
-              </p>
-              <div className="mt-5 grid gap-3">
-                {(["knowledge", "reflections", "derived_goals", "goal_progress"] as CompanionLifecycleScope[]).map((scope) => (
-                  <div
-                    className="rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3"
-                    key={scope}
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div>
-                        <p className="text-sm font-medium text-slate-900">
-                          {titleCase(lifecycleScopeLabel(scope))}
-                        </p>
-                        <p className="mt-1 text-xs text-slate-500">
-                          Scoped action only for {lifecycleScopeLabel(scope)}.
-                        </p>
-                      </div>
-                      <div className="flex flex-wrap gap-2">
-                        <button
-                          className="rounded-full border border-rose-300 bg-rose-50 px-3 py-1.5 text-sm font-medium text-rose-700 hover:border-rose-400 disabled:cursor-not-allowed disabled:opacity-60"
-                          disabled={runningLifecycleAction !== null}
-                          onClick={() => handleLifecycleRequest("purge", scope)}
-                          type="button"
-                        >
-                          {`Purge ${lifecycleScopeLabel(scope)}`}
-                        </button>
-                        <button
-                          className="rounded-full border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:border-slate-400 disabled:cursor-not-allowed disabled:opacity-60"
-                          disabled={runningLifecycleAction !== null}
-                          onClick={() => handleLifecycleRequest("rebuild", scope)}
-                          type="button"
-                        >
-                          {`Rebuild ${lifecycleScopeLabel(scope)}`}
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-              {pendingLifecycleAction ? (
-                <div className="mt-4 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3">
-                  <p className="text-sm font-medium text-amber-900">
-                    Confirm {pendingLifecycleAction.mode} for{" "}
-                    {lifecycleScopeLabel(pendingLifecycleAction.scope)}?
-                  </p>
-                  <p className="mt-1 text-xs text-amber-800">
-                    This only affects derived companion data. Explicit captured activity stays intact.
-                  </p>
-                  <div className="mt-3 flex flex-wrap gap-2">
-                    <button
-                      className="rounded-full border border-amber-900 bg-amber-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-amber-800 disabled:cursor-not-allowed disabled:opacity-60"
-                      disabled={runningLifecycleAction !== null}
-                      onClick={handleConfirmLifecycleAction}
-                      type="button"
-                    >
-                      {`Confirm ${pendingLifecycleAction.mode} ${lifecycleScopeLabel(
-                        pendingLifecycleAction.scope
-                      )}`}
-                    </button>
-                    <button
-                      className="rounded-full border border-amber-300 bg-white px-3 py-1.5 text-sm font-medium text-amber-800 hover:border-amber-400"
-                      onClick={() => setPendingLifecycleAction(null)}
-                      type="button"
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                </div>
-              ) : null}
-              {lifecycleResult ? (
-                <div className="mt-4 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
-                  {lifecycleResult.status === "queued"
-                    ? `Rebuild queued for ${lifecycleScopeLabel(lifecycleResult.scope)}${lifecycleResult.job_id ? ` (job #${lifecycleResult.job_id})` : ""}.`
-                    : `${titleCase(lifecycleResult.status)} ${lifecycleScopeLabel(
-                        lifecycleResult.scope
-                      )}.`}
-                </div>
-              ) : null}
-            </section>
-          ) : null}
-
-          <section className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm">
-            <div>
-              <h2 className="text-xl font-semibold text-slate-950">Manual check-in</h2>
-              <p className="mt-1 text-sm text-slate-600">
-                Capture an intentional update in your own words so the companion has a
-                durable, explicit state change to reference later.
-              </p>
-            </div>
-
-            <form className="mt-5 space-y-3" onSubmit={handleCreateCheckIn}>
+            <form className="mt-4 space-y-3" onSubmit={handleCreateGoal}>
               <div>
-                <label className="mb-1 block text-xs font-medium uppercase tracking-wide text-slate-500">
-                  Check-in title
-                </label>
-                <input
-                  aria-label="Check-in title"
-                  className="w-full rounded-2xl border border-slate-300 px-3 py-2 text-sm text-slate-900 outline-none ring-0 placeholder:text-slate-400 focus:border-slate-500"
-                  onChange={(event) =>
-                    updateCheckInForm("title", event.target.value)
-                  }
-                  placeholder="Morning reset"
-                  value={checkInForm.title}
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium uppercase tracking-wide text-slate-500">
-                  Summary
-                </label>
-                <textarea
-                  aria-label="Summary"
-                  className="min-h-[100px] w-full rounded-2xl border border-slate-300 px-3 py-2 text-sm text-slate-900 outline-none ring-0 placeholder:text-slate-400 focus:border-slate-500"
-                  onChange={(event) =>
-                    updateCheckInForm("summary", event.target.value)
-                  }
-                  placeholder="Re-focused on the companion capture backlog before lunch."
-                  value={checkInForm.summary}
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium uppercase tracking-wide text-slate-500">
-                  Tags
-                </label>
-                <input
-                  aria-label="Tags"
-                  className="w-full rounded-2xl border border-slate-300 px-3 py-2 text-sm text-slate-900 outline-none ring-0 placeholder:text-slate-400 focus:border-slate-500"
-                  onChange={(event) =>
-                    updateCheckInForm("tags", event.target.value)
-                  }
-                  placeholder="planning, focus"
-                  value={checkInForm.tags}
-                />
-              </div>
-              <button
-                className="rounded-full border border-slate-900 bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-700 disabled:cursor-not-allowed disabled:border-slate-300 disabled:bg-slate-300"
-                disabled={savingCheckIn || !checkInForm.summary.trim()}
-                type="submit"
-              >
-                {savingCheckIn ? "Saving..." : "Save check-in"}
-              </button>
-            </form>
-          </section>
-
-          <section className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm">
-            <div className="flex items-center justify-between gap-4">
-              <div>
-                <h2 className="text-xl font-semibold text-slate-950">Goals</h2>
-                <p className="mt-1 text-sm text-slate-600">
-                  Track intent explicitly and let companion summaries show progress.
-                </p>
-              </div>
-            </div>
-
-            <form className="mt-5 space-y-3" onSubmit={handleCreateGoal}>
-              <div>
-                <label className="mb-1 block text-xs font-medium uppercase tracking-wide text-slate-500">
+                <label
+                  htmlFor="companion-goal-title"
+                  className="mb-1 block text-xs font-medium text-text-muted"
+                >
                   Goal title
                 </label>
                 <input
-                  className="w-full rounded-2xl border border-slate-300 px-3 py-2 text-sm text-slate-900 outline-none ring-0 placeholder:text-slate-400 focus:border-slate-500"
+                  id="companion-goal-title"
+                  className={INPUT_CLASS}
                   onChange={(event) => updateGoalForm("title", event.target.value)}
                   placeholder="Capture a weekly review"
                   value={goalForm.title}
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium uppercase tracking-wide text-slate-500">
+                <label
+                  htmlFor="companion-goal-desc"
+                  className="mb-1 block text-xs font-medium text-text-muted"
+                >
                   Description
                 </label>
                 <textarea
-                  className="min-h-[88px] w-full rounded-2xl border border-slate-300 px-3 py-2 text-sm text-slate-900 outline-none ring-0 placeholder:text-slate-400 focus:border-slate-500"
+                  id="companion-goal-desc"
+                  className={`${INPUT_CLASS} min-h-[76px]`}
                   onChange={(event) =>
                     updateGoalForm("description", event.target.value)
                   }
@@ -1252,7 +831,7 @@ export const CompanionPage = ({
                 />
               </div>
               <button
-                className="rounded-full border border-slate-900 bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-700 disabled:cursor-not-allowed disabled:border-slate-300 disabled:bg-slate-300"
+                className={PRIMARY_BUTTON_CLASS}
                 disabled={creatingGoal || !goalForm.title.trim()}
                 type="submit"
               >
@@ -1260,39 +839,51 @@ export const CompanionPage = ({
               </button>
             </form>
 
-            <div className="mt-5 space-y-4">
+            <div className="mt-4 space-y-3">
               {goals.length ? (
                 goals.map((goal) => {
                   const isUpdating = updatingGoalId === goal.id
                   const nextStatus = goal.status === "active" ? "paused" : "active"
                   const nextLabel = goal.status === "active" ? "Pause" : "Resume"
+                  const isSelected =
+                    deepLinkParams.section === "goals" &&
+                    deepLinkParams.id === goal.id
+
                   return (
                     <article
-                      className="rounded-2xl border border-slate-200 bg-slate-50 p-4"
                       key={goal.id}
+                      data-companion-entity-id={goal.id}
+                      data-selected={isSelected ? "true" : undefined}
+                      className={`rounded-lg border bg-bg p-3.5 ${
+                        isSelected
+                          ? "border-primary ring-1 ring-primary/30"
+                          : "border-border"
+                      }`}
                     >
                       <div className="flex items-start justify-between gap-3">
-                        <div>
-                          <h3 className="text-sm font-semibold text-slate-900">
+                        <div className="min-w-0">
+                          <h3 className="m-0 text-sm font-semibold text-text">
                             {goal.title}
                           </h3>
-                          <p className="mt-1 text-xs uppercase tracking-wide text-slate-500">
+                          <p className="mb-0 mt-0.5 text-xs text-text-subtle">
                             {titleCase(goal.goal_type)}
                           </p>
                         </div>
-                        <span className="rounded-full bg-sky-100 px-2.5 py-1 text-xs font-medium text-sky-800">
+                        <span className="shrink-0 rounded border border-primary/40 bg-primary/10 px-2 py-0.5 text-xs font-medium text-text">
                           {goal.status}
                         </span>
                       </div>
                       {goal.description ? (
-                        <p className="mt-3 text-sm leading-6 text-slate-600">
+                        <p className="mb-0 mt-2 text-xs leading-5 text-text-muted">
                           {goal.description}
                         </p>
                       ) : null}
-                      <p className="mt-3 text-xs text-slate-500">{summarizeProgress(goal)}</p>
-                      <div className="mt-4 flex flex-wrap gap-3">
+                      <p className="mb-0 mt-2 text-xs text-text-subtle">
+                        {summarizeProgress(goal)}
+                      </p>
+                      <div className="mt-3 flex flex-wrap gap-2">
                         <button
-                          className="rounded-full border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:border-slate-400 disabled:cursor-not-allowed disabled:opacity-60"
+                          className={SECONDARY_BUTTON_CLASS}
                           disabled={isUpdating}
                           onClick={() => handleGoalStatus(goal.id, nextStatus)}
                           type="button"
@@ -1301,7 +892,7 @@ export const CompanionPage = ({
                         </button>
                         {goal.status !== "completed" ? (
                           <button
-                            className="rounded-full border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-sm font-medium text-emerald-700 hover:border-emerald-400 disabled:cursor-not-allowed disabled:opacity-60"
+                            className="inline-flex items-center rounded-md border border-success/40 bg-success/15 px-3 py-1.5 text-xs font-medium text-text transition-colors hover:bg-success/20 disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                             disabled={isUpdating}
                             onClick={() => handleGoalStatus(goal.id, "completed")}
                             type="button"
@@ -1314,61 +905,212 @@ export const CompanionPage = ({
                   )
                 })
               ) : (
-                <p className="rounded-2xl border border-dashed border-slate-300 px-4 py-6 text-sm text-slate-500">
-                  No goals yet. Create one here or let future companion workflows propose
-                  them from your explicit activity patterns.
+                <p className="m-0 rounded-lg border border-dashed border-border px-4 py-5 text-xs text-text-muted">
+                  No goals yet. Create one here or let future companion workflows
+                  propose them from your explicit activity patterns.
                 </p>
               )}
             </div>
           </section>
 
-          <section className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm">
-            <h2 className="text-xl font-semibold text-slate-950">Reflections</h2>
-            <p className="mt-1 text-sm text-slate-600">
-              Daily and weekly outputs stay inspectable with provenance and inbox linkage.
+          <section
+            id="companion-section-knowledge"
+            className="rounded-xl border border-border bg-surface p-5"
+          >
+            <h2 className="m-0 text-base font-semibold text-text">
+              Knowledge cards
+            </h2>
+            <p className="mb-0 mt-1 text-xs text-text-muted">
+              Themes the companion can defend with linked evidence events.
             </p>
-            <div className="mt-5 space-y-4">
+            <div className="mt-4 grid gap-3 md:grid-cols-2">
+              {knowledge.length ? (
+                knowledge.map((card) => {
+                  const isSelected =
+                    deepLinkParams.section === "knowledge" &&
+                    deepLinkParams.id === card.id
+                  return (
+                    <article
+                      key={card.id}
+                      data-companion-entity-id={card.id}
+                      data-selected={isSelected ? "true" : undefined}
+                      className={`rounded-lg border bg-bg p-3.5 ${
+                        isSelected
+                          ? "border-primary ring-1 ring-primary/30"
+                          : "border-border"
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <h3 className="m-0 text-sm font-semibold text-text">
+                            {card.title}
+                          </h3>
+                          <p className="mb-0 mt-0.5 text-xs text-text-subtle">
+                            {titleCase(card.card_type)}
+                          </p>
+                        </div>
+                        <span className="shrink-0 rounded border border-success/40 bg-success/15 px-2 py-0.5 text-xs font-medium text-text">
+                          {card.status}
+                        </span>
+                      </div>
+                      <p className="mb-0 mt-2 text-xs leading-5 text-text-muted">
+                        {card.summary}
+                      </p>
+                      <p className="mb-0 mt-2 text-[11px] text-text-subtle">
+                        Evidence: {card.evidence.length} · Updated{" "}
+                        {formatTimestamp(card.updated_at)}
+                      </p>
+                      <div className="mt-3">
+                        <button
+                          className={SECONDARY_BUTTON_CLASS}
+                          disabled={loadingProvenanceId === card.id}
+                          onClick={() =>
+                            void handleOpenKnowledgeProvenance(card.id)
+                          }
+                          type="button"
+                        >
+                          View knowledge provenance
+                        </button>
+                      </div>
+                    </article>
+                  )
+                })
+              ) : (
+                <p className="m-0 rounded-lg border border-dashed border-border px-4 py-5 text-xs text-text-muted md:col-span-2">
+                  Knowledge cards will appear here after enough explicit activity
+                  is available to derive stable themes.
+                </p>
+              )}
+            </div>
+          </section>
+
+          <section
+            id="companion-section-activity"
+            className="rounded-xl border border-border bg-surface p-5"
+          >
+            <h2 className="m-0 text-base font-semibold text-text">
+              Recent activity
+            </h2>
+            <p className="mb-0 mt-1 text-xs text-text-muted">
+              Timeline entries anchored to explicit captures and check-ins.
+            </p>
+            <div className="mt-4 space-y-2.5">
+              {activity.length ? (
+                activity.map((item) => (
+                  <article
+                    className="rounded-lg border border-border bg-bg p-3.5"
+                    key={item.id}
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <h3 className="m-0 text-sm font-semibold text-text">
+                          {describeActivity(item)}
+                        </h3>
+                        <p className="mb-0 mt-0.5 text-xs text-text-subtle">
+                          {titleCase(item.event_type)} · {item.surface}
+                        </p>
+                      </div>
+                      <p className="m-0 text-[11px] text-text-subtle">
+                        {formatTimestamp(item.created_at)}
+                      </p>
+                    </div>
+                    <p className="mb-0 mt-2 text-xs text-text-muted">
+                      Source: {item.source_type} #{item.source_id}
+                    </p>
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {item.tags.map((tag) => (
+                        <span
+                          className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text-muted"
+                          key={`${item.id}:${tag}`}
+                        >
+                          {tag}
+                        </span>
+                      ))}
+                      {typeof item.provenance.capture_mode === "string" ? (
+                        <span className="rounded bg-warn/15 px-2 py-0.5 text-[11px] font-medium text-text">
+                          {String(item.provenance.capture_mode)}
+                        </span>
+                      ) : null}
+                    </div>
+                  </article>
+                ))
+              ) : (
+                <p className="m-0 rounded-lg border border-dashed border-border px-4 py-5 text-xs text-text-muted">
+                  No activity yet. Save reading items, update notes, or record a
+                  manual check-in to start building the ledger.
+                </p>
+              )}
+            </div>
+          </section>
+        </div>
+
+        <div className="flex min-w-0 flex-col gap-5">
+          <section
+            id="companion-section-reflections"
+            className="rounded-xl border border-border bg-surface p-5"
+          >
+            <h2 className="m-0 text-base font-semibold text-text">
+              Reflections
+            </h2>
+            <p className="mb-0 mt-1 text-xs text-text-muted">
+              Daily and weekly outputs stay inspectable with provenance and inbox
+              linkage.
+            </p>
+            <div className="mt-4 space-y-3">
               {reflections.length ? (
                 reflections.map((reflection) => {
                   const inboxLabel = snapshot
                     ? reflectionInboxLabel(reflection, snapshot)
                     : null
+                  const isSelected =
+                    deepLinkParams.section === "reflections" &&
+                    deepLinkParams.id === reflection.id
                   return (
                     <article
-                      className="rounded-2xl border border-slate-200 bg-slate-50 p-4"
                       key={reflection.id}
+                      data-companion-entity-id={reflection.id}
+                      data-selected={isSelected ? "true" : undefined}
+                      className={`rounded-lg border bg-bg p-3.5 ${
+                        isSelected
+                          ? "border-primary ring-1 ring-primary/30"
+                          : "border-border"
+                      }`}
                     >
-                      <div className="flex items-start justify-between gap-3">
-                        <div>
-                          <h3 className="text-sm font-semibold text-slate-900">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <h3 className="m-0 text-sm font-semibold text-text">
                             {reflection.title || "Companion reflection"}
                           </h3>
-                          <p className="mt-1 text-xs uppercase tracking-wide text-slate-500">
-                            {reflection.cadence ? `${reflection.cadence} cadence` : "Derived reflection"}
+                          <p className="mb-0 mt-0.5 text-xs text-text-subtle">
+                            {reflection.cadence
+                              ? `${reflection.cadence} cadence`
+                              : "Derived reflection"}
                           </p>
                         </div>
-                        <p className="text-xs text-slate-500">
+                        <p className="m-0 shrink-0 text-[11px] text-text-subtle">
                           {formatTimestamp(reflection.created_at)}
                         </p>
                       </div>
-                      <p className="mt-3 text-sm leading-6 text-slate-600">
+                      <p className="mb-0 mt-2 text-xs leading-5 text-text-muted">
                         {reflection.summary}
                       </p>
-                      <div className="mt-3 flex flex-wrap gap-2">
-                        <span className="rounded-full bg-white px-2.5 py-1 text-xs font-medium text-slate-600">
+                      <div className="mt-2.5 flex flex-wrap gap-1.5">
+                        <span className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text-muted">
                           Evidence: {reflection.evidence.length}
                         </span>
                         {inboxLabel ? (
-                          <span className="rounded-full bg-amber-100 px-2.5 py-1 text-xs font-medium text-amber-800">
+                          <span className="rounded bg-warn/15 px-2 py-0.5 text-[11px] font-medium text-text">
                             {inboxLabel}
                           </span>
                         ) : null}
                       </div>
-                      <div className="mt-4">
+                      <div className="mt-3">
                         <button
-                          className="rounded-full border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:border-slate-400 disabled:cursor-not-allowed disabled:opacity-60"
+                          className={SECONDARY_BUTTON_CLASS}
                           disabled={loadingProvenanceId === reflection.id}
-                          onClick={() => handleOpenReflectionProvenance(reflection.id)}
+                          onClick={() =>
+                            void handleOpenReflectionProvenance(reflection.id)
+                          }
                           type="button"
                         >
                           View reflection provenance
@@ -1378,13 +1120,440 @@ export const CompanionPage = ({
                   )
                 })
               ) : (
-                <p className="rounded-2xl border border-dashed border-slate-300 px-4 py-6 text-sm text-slate-500">
-                  Reflections will appear here after the Jobs-backed companion cadence has
+                <p className="m-0 rounded-lg border border-dashed border-border px-4 py-5 text-xs text-text-muted">
+                  Reflections will appear here after the companion cadence has
                   enough activity to summarize.
                 </p>
               )}
             </div>
           </section>
+
+          <section
+            className="rounded-xl border border-border bg-surface p-5"
+            data-testid="companion-provenance"
+          >
+            <h2 className="m-0 text-base font-semibold text-text">Provenance</h2>
+            <p className="mb-0 mt-1 text-xs text-text-muted">
+              Inspect the exact source IDs and linked records behind a knowledge
+              card or reflection.
+            </p>
+            <div className="mt-4">
+              {!provenance ? (
+                <p className="m-0 rounded-lg border border-dashed border-border px-4 py-5 text-xs text-text-muted">
+                  Choose “View provenance” on a knowledge card or reflection to
+                  inspect its source event IDs, linked cards, and goals.
+                </p>
+              ) : provenance.kind === "reflection" ? (
+                <div className="space-y-4">
+                  <div>
+                    <p className="m-0 text-xs font-medium text-text-subtle">
+                      Reflection detail
+                    </p>
+                    <h3 className="mb-0 mt-1 text-sm font-semibold text-text">
+                      {provenance.detail.title}
+                    </h3>
+                    <p className="mb-0 mt-1.5 text-xs leading-5 text-text-muted">
+                      {provenance.detail.summary}
+                    </p>
+                  </div>
+                  {normalizeFollowUpPrompts(provenance.detail.follow_up_prompts)
+                    .length ? (
+                    <div>
+                      <p className="m-0 text-xs font-medium text-text-subtle">
+                        Follow-up prompts
+                      </p>
+                      <div className="mt-2 flex flex-wrap gap-1.5">
+                        {normalizeFollowUpPrompts(
+                          provenance.detail.follow_up_prompts
+                        ).map((prompt) => (
+                          <button
+                            className="rounded-md border border-primary/40 bg-primary/10 px-2.5 py-1 text-xs font-medium text-text"
+                            key={prompt.prompt_id}
+                            type="button"
+                          >
+                            {prompt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
+                  <div>
+                    <p className="m-0 text-xs font-medium text-text-subtle">
+                      Source event IDs
+                    </p>
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {(Array.isArray(
+                        provenance.detail.provenance.source_event_ids
+                      )
+                        ? provenance.detail.provenance.source_event_ids
+                        : []
+                      ).map((item) => (
+                        <span
+                          className="rounded border border-border bg-bg px-2 py-0.5 text-xs text-text-muted"
+                          key={String(item)}
+                        >
+                          {String(item)}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="grid gap-3 md:grid-cols-2">
+                    <div>
+                      <p className="m-0 text-xs font-medium text-text-subtle">
+                        Knowledge cards
+                      </p>
+                      <div className="mt-2 space-y-2">
+                        {provenance.detail.knowledge_cards.map((card) => (
+                          <div
+                            className="rounded-lg border border-border bg-bg px-3 py-2 text-xs text-text"
+                            key={card.id}
+                          >
+                            <span className="font-medium">{card.id}</span>
+                            <div className="mt-0.5 text-text-muted">
+                              {card.title}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                    <div>
+                      <p className="m-0 text-xs font-medium text-text-subtle">
+                        Goals
+                      </p>
+                      <div className="mt-2 space-y-2">
+                        {provenance.detail.goals.map((goal) => (
+                          <div
+                            className="rounded-lg border border-border bg-bg px-3 py-2 text-xs text-text"
+                            key={goal.id}
+                          >
+                            <span className="font-medium">{goal.id}</span>
+                            <div className="mt-0.5 text-text-muted">
+                              {goal.title}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  <div>
+                    <p className="m-0 text-xs font-medium text-text-subtle">
+                      Knowledge detail
+                    </p>
+                    <h3 className="mb-0 mt-1 text-sm font-semibold text-text">
+                      {provenance.detail.title}
+                    </h3>
+                    <p className="mb-0 mt-1.5 text-xs leading-5 text-text-muted">
+                      {provenance.detail.summary}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="m-0 text-xs font-medium text-text-subtle">
+                      Source event IDs
+                    </p>
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {provenance.detail.evidence_events.map((item) => (
+                        <span
+                          className="rounded border border-border bg-bg px-2 py-0.5 text-xs text-text-muted"
+                          key={item.id}
+                        >
+                          {item.id}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="grid gap-3 md:grid-cols-2">
+                    <div>
+                      <p className="m-0 text-xs font-medium text-text-subtle">
+                        Evidence events
+                      </p>
+                      <div className="mt-2 space-y-2">
+                        {provenance.detail.evidence_events.map((item) => (
+                          <div
+                            className="rounded-lg border border-border bg-bg px-3 py-2 text-xs text-text"
+                            key={item.id}
+                          >
+                            <span className="font-medium">{item.id}</span>
+                            <div className="mt-0.5 text-text-muted">
+                              {describeActivity(item)}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                    <div>
+                      <p className="m-0 text-xs font-medium text-text-subtle">
+                        Evidence goals
+                      </p>
+                      <div className="mt-2 space-y-2">
+                        {provenance.detail.evidence_goals.map((goal) => (
+                          <div
+                            className="rounded-lg border border-border bg-bg px-3 py-2 text-xs text-text"
+                            key={goal.id}
+                          >
+                            <span className="font-medium">{goal.id}</span>
+                            <div className="mt-0.5 text-text-muted">
+                              {goal.title}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          </section>
+
+          <section className="rounded-xl border border-border bg-surface p-5">
+            <h2 className="m-0 text-base font-semibold text-text">
+              Manual check-in
+            </h2>
+            <p className="mb-0 mt-1 text-xs text-text-muted">
+              Capture an intentional update so the companion has a durable,
+              explicit state change to reference later.
+            </p>
+
+            <form className="mt-4 space-y-3" onSubmit={handleCreateCheckIn}>
+              <div>
+                <label
+                  htmlFor="companion-checkin-title"
+                  className="mb-1 block text-xs font-medium text-text-muted"
+                >
+                  Check-in title
+                </label>
+                <input
+                  id="companion-checkin-title"
+                  aria-label="Check-in title"
+                  className={INPUT_CLASS}
+                  onChange={(event) =>
+                    updateCheckInForm("title", event.target.value)
+                  }
+                  placeholder="Morning reset"
+                  value={checkInForm.title}
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="companion-checkin-summary"
+                  className="mb-1 block text-xs font-medium text-text-muted"
+                >
+                  Summary
+                </label>
+                <textarea
+                  id="companion-checkin-summary"
+                  aria-label="Summary"
+                  className={`${INPUT_CLASS} min-h-[88px]`}
+                  onChange={(event) =>
+                    updateCheckInForm("summary", event.target.value)
+                  }
+                  placeholder="Re-focused on the research backlog before lunch."
+                  value={checkInForm.summary}
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="companion-checkin-tags"
+                  className="mb-1 block text-xs font-medium text-text-muted"
+                >
+                  Tags
+                </label>
+                <input
+                  id="companion-checkin-tags"
+                  aria-label="Tags"
+                  className={INPUT_CLASS}
+                  onChange={(event) =>
+                    updateCheckInForm("tags", event.target.value)
+                  }
+                  placeholder="planning, focus"
+                  value={checkInForm.tags}
+                />
+              </div>
+              <button
+                className={PRIMARY_BUTTON_CLASS}
+                disabled={savingCheckIn || !checkInForm.summary.trim()}
+                type="submit"
+              >
+                {savingCheckIn ? "Saving..." : "Save check-in"}
+              </button>
+            </form>
+          </section>
+
+          <section className="rounded-xl border border-border bg-surface p-5">
+            <h2 className="m-0 text-base font-semibold text-text">
+              Reflection settings
+            </h2>
+            <p className="mb-0 mt-1 text-xs text-text-muted">
+              Decide whether companion reflections are active before anything is
+              queued or surfaced back to you.
+            </p>
+            <div className="mt-4 space-y-2.5">
+              {(
+                [
+                  {
+                    key: "companion_reflections_enabled",
+                    title: "Companion reflections",
+                    desc: "Master switch for daily and weekly companion reflection jobs.",
+                    checked: profile?.companion_reflections_enabled !== false,
+                    disabled:
+                      savingPreferenceKey === "companion_reflections_enabled"
+                  },
+                  {
+                    key: "companion_daily_reflections_enabled",
+                    title: "Daily reflections",
+                    desc: "Allow the daily reflection cadence to enqueue when activity is present.",
+                    checked:
+                      profile?.companion_daily_reflections_enabled !== false,
+                    disabled:
+                      profile?.companion_reflections_enabled === false ||
+                      savingPreferenceKey ===
+                        "companion_daily_reflections_enabled"
+                  },
+                  {
+                    key: "companion_weekly_reflections_enabled",
+                    title: "Weekly reflections",
+                    desc: "Keep weekly synthesis available for longer-running focus shifts.",
+                    checked:
+                      profile?.companion_weekly_reflections_enabled !== false,
+                    disabled:
+                      profile?.companion_reflections_enabled === false ||
+                      savingPreferenceKey ===
+                        "companion_weekly_reflections_enabled"
+                  },
+                  {
+                    key: "proactive_enabled",
+                    title: "Proactive delivery",
+                    desc: "Control whether companion reflections surface in your inbox.",
+                    checked: profile?.proactive_enabled !== false,
+                    disabled: savingPreferenceKey === "proactive_enabled"
+                  }
+                ] as const
+              ).map((pref) => (
+                <label
+                  key={pref.key}
+                  className="flex items-center justify-between gap-4 rounded-lg border border-border bg-bg px-3.5 py-2.5"
+                >
+                  <div>
+                    <p className="m-0 text-sm font-medium text-text">
+                      {pref.title}
+                    </p>
+                    <p className="mb-0 mt-0.5 text-xs text-text-muted">
+                      {pref.desc}
+                    </p>
+                  </div>
+                  <input
+                    aria-label={pref.title}
+                    checked={pref.checked}
+                    disabled={pref.disabled}
+                    onChange={(event) =>
+                      handlePreferenceToggle(pref.key, event.target.checked)
+                    }
+                    type="checkbox"
+                  />
+                </label>
+              ))}
+            </div>
+          </section>
+
+          {showLifecycleControls ? (
+            <section className="rounded-xl border border-border bg-surface p-5">
+              <h2 className="m-0 text-base font-semibold text-text">
+                Lifecycle controls
+              </h2>
+              <p className="mb-0 mt-1 text-xs text-text-muted">
+                Purge or rebuild only derived companion state. Explicit activity
+                remains intact.
+              </p>
+              <div className="mt-4 grid gap-2.5">
+                {(
+                  [
+                    "knowledge",
+                    "reflections",
+                    "derived_goals",
+                    "goal_progress"
+                  ] as CompanionLifecycleScope[]
+                ).map((scope) => (
+                  <div
+                    className="rounded-lg border border-border bg-bg px-3.5 py-2.5"
+                    key={scope}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="m-0 text-sm font-medium text-text">
+                          {titleCase(lifecycleScopeLabel(scope))}
+                        </p>
+                        <p className="mb-0 mt-0.5 text-xs text-text-muted">
+                          Scoped action only for {lifecycleScopeLabel(scope)}.
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        <button
+                          className="rounded-md border border-danger/45 bg-danger/10 px-2.5 py-1 text-xs font-medium text-text transition-colors hover:bg-danger/15 disabled:cursor-not-allowed disabled:opacity-60"
+                          disabled={runningLifecycleAction !== null}
+                          onClick={() => handleLifecycleRequest("purge", scope)}
+                          type="button"
+                        >
+                          {`Purge ${lifecycleScopeLabel(scope)}`}
+                        </button>
+                        <button
+                          className={SECONDARY_BUTTON_CLASS}
+                          disabled={runningLifecycleAction !== null}
+                          onClick={() =>
+                            handleLifecycleRequest("rebuild", scope)
+                          }
+                          type="button"
+                        >
+                          {`Rebuild ${lifecycleScopeLabel(scope)}`}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              {pendingLifecycleAction ? (
+                <div className="mt-3 rounded-lg border border-warn/35 bg-warn/10 px-3.5 py-3">
+                  <p className="m-0 text-sm font-medium text-text">
+                    Confirm {pendingLifecycleAction.mode} for{" "}
+                    {lifecycleScopeLabel(pendingLifecycleAction.scope)}?
+                  </p>
+                  <p className="mb-0 mt-1 text-xs text-text-muted">
+                    This only affects derived companion data. Explicit captured
+                    activity stays intact.
+                  </p>
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    <button
+                      className={PRIMARY_BUTTON_CLASS}
+                      disabled={runningLifecycleAction !== null}
+                      onClick={handleConfirmLifecycleAction}
+                      type="button"
+                    >
+                      {`Confirm ${pendingLifecycleAction.mode} ${lifecycleScopeLabel(
+                        pendingLifecycleAction.scope
+                      )}`}
+                    </button>
+                    <button
+                      className={SECONDARY_BUTTON_CLASS}
+                      onClick={() => setPendingLifecycleAction(null)}
+                      type="button"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+              {lifecycleResult ? (
+                <div className="mt-3 rounded-lg border border-success/35 bg-success/10 px-3.5 py-2.5 text-xs text-text">
+                  {lifecycleResult.status === "queued"
+                    ? `Rebuild queued for ${lifecycleScopeLabel(lifecycleResult.scope)}${lifecycleResult.job_id ? ` (job #${lifecycleResult.job_id})` : ""}.`
+                    : `${titleCase(lifecycleResult.status)} ${lifecycleScopeLabel(
+                        lifecycleResult.scope
+                      )}.`}
+                </div>
+              ) : null}
+            </section>
+          ) : null}
         </div>
       </div>
     </section>

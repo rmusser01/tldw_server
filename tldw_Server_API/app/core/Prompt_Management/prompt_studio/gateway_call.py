@@ -9,12 +9,19 @@ from ....core.LLM_Calls.adapter_utils import PROVIDER_CALL_CREDENTIALS_CONTEXT_K
 from ....core.LLM_Calls.gateway import perform_chat_api_call
 from ....core.LLM_Calls.provider_metadata import provider_requires_api_key
 from ....core.LLM_Calls.provider_results import raise_if_content_filtered
+from .optimization_budget import OptimizationTokenBudget
 
 # Keys a request mapping must never carry into the gateway: the surface and the provider are ours to set.
 _RESERVED_KEYS = frozenset({"llm_surface", "api_provider", "api_endpoint", "provider"})
 
 
-def call_prompt_studio_llm(provider: str, request: dict[str, Any], *, timeout: float | None = None) -> Any:
+def call_prompt_studio_llm(
+    provider: str,
+    request: dict[str, Any],
+    *,
+    timeout: float | None = None,
+    budget: OptimizationTokenBudget | None = None,
+) -> Any:
     """Call ``provider`` through the gateway with an adapter-style ``request`` (sync; run it in a worker).
 
     R10: ``request`` may come from a project, prompt or test config, so ``llm_surface`` (and the provider
@@ -31,5 +38,7 @@ def call_prompt_studio_llm(provider: str, request: dict[str, Any], *, timeout: f
     if timeout is not None:
         kwargs["timeout"] = timeout
     response = perform_chat_api_call(api_provider=provider, **kwargs, llm_surface="prompt_studio")
+    if budget is not None:
+        budget.record_response(provider, response)
     raise_if_content_filtered(response)
     return response

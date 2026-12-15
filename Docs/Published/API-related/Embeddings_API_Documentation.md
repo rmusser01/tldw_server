@@ -305,6 +305,7 @@ Manage per-user ChromaDB collections associated with embeddings.
 ### 13. Orchestrator Monitoring (admin)
 
 - SSE live summary: `GET /api/v1/embeddings/orchestrator/events` (Server-Sent Events)
+- With `STREAMS_UNIFIED=1`, disconnecting stops that request’s snapshot polling and releases its Redis connection.
 - Polling summary: `GET /api/v1/embeddings/orchestrator/summary`
 - Contents include queue depths, DLQ depths, queue ages, per-stage flags, and optional per-priority depths when enabled.
 

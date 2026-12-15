@@ -47,6 +47,7 @@ type ActivityChartPoint = {
 
 type ActivitySectionProps = {
   activityChartData: ActivityChartPoint[];
+  warnings?: string[];
   systemHealth: DashboardSystemHealth;
   activityRange: DashboardActivityRange;
   onActivityRangeChange: (range: DashboardActivityRange) => void;
@@ -105,6 +106,7 @@ const ACTIVITY_RANGE_DESCRIPTION: Record<DashboardActivityRange, string> = {
 
 export const ActivitySection = ({
   activityChartData,
+  warnings = [],
   systemHealth,
   activityRange,
   onActivityRangeChange,
@@ -134,7 +136,16 @@ export const ActivitySection = ({
               <TrendingUp className="h-5 w-5" />
               Activity Overview
             </CardTitle>
-            <CardDescription>{ACTIVITY_RANGE_DESCRIPTION[activityRange]}</CardDescription>
+            <CardDescription>{ACTIVITY_RANGE_DESCRIPTION[activityRange]} across the server.</CardDescription>
+            {warnings.includes('request_metrics_partial') && (
+              <CardDescription>Counts include only this worker’s retained request history since its last restart.</CardDescription>
+            )}
+            {warnings.includes('request_metrics_unavailable') && (
+              <CardDescription>Request counts are unavailable.</CardDescription>
+            )}
+            {warnings.includes('user_metrics_unavailable') && (
+              <CardDescription>Active user counts are unavailable.</CardDescription>
+            )}
           </div>
           <div className="flex items-center gap-2" role="group" aria-label="Activity range">
             {DASHBOARD_ACTIVITY_RANGE_OPTIONS.map((option) => (

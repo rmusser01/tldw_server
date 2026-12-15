@@ -59,6 +59,13 @@ type Props = {
   isOCREnabled?: boolean
   afterClose?: () => void
   settingsScope?: string | null
+  /**
+   * Set where this chat's instructions have their own home (/chat): the
+   * prompt box becomes a link there, and Save leaves systemPrompt alone.
+   */
+  onOpenInstructions?: () => void
+  /** The window's title; /chat calls it "Advanced model settings". */
+  title?: string
 }
 
 type ModelConfigData = {
@@ -146,9 +153,13 @@ export const CurrentChatModelSettings = ({
   useDrawer,
   isOCREnabled,
   settingsScope,
-  afterClose
+  afterClose,
+  onOpenInstructions,
+  title
 }: Props) => {
   const { t } = useTranslation("common")
+  // In /chat sampling and instructions belong to the chat (chat-level keys); the side panel keeps them per model.
+  const chatLevelSampling = useStoreChatModelSettings(state => state.chatLevelKeys.length > 0)
   const [modal, modalContextHolder] = Modal.useModal()
   const [form] = Form.useForm<CurrentChatModelFormValues>()
   const [activeTab, setActiveTab] = React.useState("model")
@@ -342,18 +353,28 @@ export const CurrentChatModelSettings = ({
       stagedOcrLanguage !== baseline.ocrLanguage
     ))
   }, [actorSettings, form, stagedOcrLanguage])
+  // Leaving for Instructions: set by the link, consumed by the next close
+  // attempt, and acted on only once the dialog has finished closing.
+  const leaveForInstructionsRef = React.useRef(false)
+  const closingForInstructionsRef = React.useRef(false)
   const requestClose = useCallback(() => {
+    const forInstructions = leaveForInstructionsRef.current
+    leaveForInstructionsRef.current = false
     if (saveAttemptRef.current || saving || conversationDraftRef.current.pending || viewRef.current !== renderedView) return
     const revision = editRevisionRef.current
     const source = loadedSourceRef.current
+    const closeNow = () => {
+      closingForInstructionsRef.current = forInstructions
+      setOpen(false)
+    }
     const close = () => {
       if (!saveAttemptRef.current && !conversationDraftRef.current.pending && mountedRef.current && viewRef.current === renderedView &&
         useStoreMessageOption.getState().selectedModelRevision === renderedModelRevision &&
         editRevisionRef.current === revision && (!source || source()))
-        setOpen(false)
+        closeNow()
     }
     if (!isDirty()) {
-      if (viewRef.current === renderedView) setOpen(false)
+      if (viewRef.current === renderedView) closeNow()
       return
     }
     if (!source?.()) return
@@ -957,6 +978,10 @@ export const CurrentChatModelSettings = ({
               selectedSystemPrompt={selectedSystemPrompt}
               onSystemPromptChange={savePrompt}
               onResetSystemPrompt={resetSystemPrompt}
+              onOpenInstructions={onOpenInstructions && (() => {
+                leaveForInstructionsRef.current = true
+                requestClose()
+              })}
               uploadedFiles={uploadedFiles}
               onRemoveFile={removeUploadedFile}
               serverChatId={serverChatId}
@@ -1126,9 +1151,24 @@ export const CurrentChatModelSettings = ({
     return (
       <>
         {modalContextHolder}
-        <p className="mb-3 text-xs text-text-subtle">
-          {sceneOnly ? t("modelSettings.localSceneHelp", "This scene is saved on this device. Verify your server account to edit model defaults.") : t("modelSettings.scopeHelp", "Model and Advanced parameters are defaults for the selected model. Save applies staged defaults and scene edits to future turns. API/model choices apply immediately; conversation controls save separately to this chat.")}
-        </p>
+        <div className="mb-3 space-y-2">
+          {!sceneOnly ? (
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-text-muted">
+              <span className="rounded border border-border bg-surface2 px-2 py-0.5 font-medium text-text">
+                {t("modelSettings.scopePillConversation", "This conversation")}
+              </span>
+              <span className="rounded border border-border bg-surface2 px-2 py-0.5 font-medium text-text">
+                {t("modelSettings.scopePillModelDefault", "Provider:model default")}
+              </span>
+              <span className="rounded border border-border bg-surface2 px-2 py-0.5 font-medium text-text">
+                {t("modelSettings.scopePillDevice", "Device preference")}
+              </span>
+            </div>
+          ) : null}
+          <p className="text-xs text-text-subtle">
+            {sceneOnly ? t("modelSettings.localSceneHelp", "This scene is saved on this device. Verify your server account to edit model defaults.") : chatLevelSampling ? t("modelSettings.scopeHelpChat", "Temperature, top-p, top-k and penalties are saved with this chat; Style in Tools sets them too. Other Model and Advanced parameters are defaults for the selected model. Save applies staged defaults and scene edits to future turns. API/model choices apply immediately; conversation controls save separately to this chat.") : t("modelSettings.scopeHelp", "Model and Advanced parameters are defaults for the selected model. Save applies staged defaults and scene edits to future turns. API/model choices apply immediately; conversation controls save separately to this chat.")}
+          </p>
+        </div>
         {profileUnavailable && !sceneUnavailable ? (
           <p role="status">{t("playground:actor.defaultUnavailable", "Character defaults are unavailable. You can still edit and save this scene.")}</p>
         ) : null}
@@ -1208,10 +1248,9 @@ export const CurrentChatModelSettings = ({
               setSaving(true)
               setSaveError(false)
               try {
-                await saveSettings({
-                  ...form.getFieldsValue(true),
-                  ...values
-                })
+                const all = { ...form.getFieldsValue(true), ...values }
+                if (onOpenInstructions) delete all.systemPrompt
+                await saveSettings(all)
               } catch {
                 if (
                   viewRef.current === renderedView &&
@@ -1289,15 +1328,22 @@ export const CurrentChatModelSettings = ({
     )
   }
 
+  const finishClose = () => {
+    afterClose?.()
+    if (!closingForInstructionsRef.current) return
+    closingForInstructionsRef.current = false
+    onOpenInstructions?.()
+  }
+
   if (useDrawer) {
     return (
       <Drawer
         placement="right"
         open={open}
         onClose={requestClose}
-        afterOpenChange={visible => { if (!visible) afterClose?.() }}
+        afterOpenChange={visible => { if (!visible) finishClose() }}
         size={500}
-        title={t("currentChatModelSettings")}>
+        title={title ?? t("currentChatModelSettings")}>
         {renderBody()}
       </Drawer>
     )
@@ -1305,11 +1351,11 @@ export const CurrentChatModelSettings = ({
 
   return (
     <Modal
-      title={t("currentChatModelSettings")}
+      title={title ?? t("currentChatModelSettings")}
       open={open}
       onOk={requestClose}
       onCancel={requestClose}
-      afterClose={afterClose}
+      afterClose={finishClose}
       style={{ top: "1rem", paddingBottom: 0 }}
       styles={{
         container: { maxHeight: "calc(100dvh - 2rem)", display: "flex", flexDirection: "column" },

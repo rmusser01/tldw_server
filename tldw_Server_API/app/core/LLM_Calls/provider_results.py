@@ -67,6 +67,7 @@ PROVIDER_STREAM_ERROR_MESSAGES = {
         "Try again shortly."
     ),
     "provider_unavailable": "The chat service provider is currently unavailable.",
+    "provider_rate_limited": "The selected provider reached a rate limit or quota.",
     "provider_output_limit": (
         "The model reached its output token limit before producing a final answer. "
         "Increase the output token limit and try again."
@@ -76,6 +77,7 @@ _PROVIDER_STREAM_ERROR_STATUS = {
     "model_not_available": 400,
     "provider_authentication_failed": 502,
     "provider_unavailable": 502,
+    "provider_rate_limited": 429,
     "provider_output_limit": 502,
     "provider_disabled": 403,
     "model_not_allowed": 403,
@@ -88,6 +90,7 @@ ADMIN_REFUSAL_STATUS = {**dict.fromkeys(ADMIN_POLICY_CODES, 403), "credential_st
 _PROVIDER_STREAM_ERROR_TYPE_CODES = {
     "chatauthenticationerror": "provider_authentication_failed",
     "chatconfigurationerror": "provider_configuration_invalid",
+    "chatratelimiterror": "provider_rate_limited",
     "chatprovidererror": "provider_unavailable",
     "chatapierror": "provider_unavailable",
 }

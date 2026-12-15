@@ -8,7 +8,6 @@ from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.settings import get_settings, reset_settings
 import tldw_Server_API.app.api.v1.endpoints.evaluations.evaluations_embeddings_abtest as abtest_endpoints
 import tldw_Server_API.app.api.v1.endpoints.evaluations.evaluations_unified as evals_endpoints
-import tldw_Server_API.app.core.Evaluations.embeddings_abtest_service as abtest_service
 
 
 @pytest.mark.integration
@@ -33,7 +32,6 @@ def test_abtest_audit_hooks_emitted(monkeypatch, tmp_path):
     monkeypatch.setattr("tldw_Server_API.app.core.Evaluations.audit_adapter.log_run_started", _bump("run"))
     monkeypatch.setattr("tldw_Server_API.app.core.Evaluations.audit_adapter.log_evaluation_deleted", _bump("delete"))
     monkeypatch.setattr("tldw_Server_API.app.core.Evaluations.audit_adapter.log_evaluation_exported", _bump("export"))
-    monkeypatch.setattr(abtest_service, "cleanup_abtest_resources", lambda *args, **kwargs: {"abtests_deleted": 0})
 
     app = FastAPI()
     app.include_router(evals_router, prefix="/api/v1")

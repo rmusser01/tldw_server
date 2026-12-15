@@ -1793,3 +1793,198 @@ def test_derive_rejects_invalid_excerpt_requests(studio_db, excerpt_text, expect
             source_note_id=str(source_note_id),
             excerpt_text=excerpt_text,
         )
+
+
+def test_new_preamble_keeps_existing_section_ids_and_accepted_diagram(studio_db):
+    source_id = studio_db.add_note(title="Trial", content="Source observation")
+    service = _service(studio_db)
+    state = _derive_note(service, source_note_id=source_id, excerpt_text="Source observation")
+    note = state["note"]
+    ready = asyncio.run(
+        service.update_diagram_manifest(note_id=note["id"], diagram_type="flowchart", source_section_ids=["notes-1"])
+    )
+    edited = note["content"].replace("\n\n## Key Questions", "\n\nIntroductory context\n\n## Key Questions")
+    for _ in range(2):
+        state = asyncio.run(
+            service.regenerate_note_markdown(
+                note_id=note["id"], expected_version=state["note"]["version"], current_markdown=edited
+            )
+        )
+        sections = state["studio_document"]["payload_json"]["sections"]
+        assert next(section for section in sections if section["title"] == "Notes")["id"] == "notes-1"  # nosec B101 - pytest assertion
+        assert state["studio_document"]["diagram_manifest_json"] == ready["studio_document"]["diagram_manifest_json"]  # nosec B101 - pytest assertion
+
+
+def test_regenerate_keeps_literal_code_under_a_cue_and_in_diagram_context(studio_db):
+    service = _service(studio_db)
+    source = studio_db.add_note(title="Trial", content="An observation")
+    note = _derive_note(service, source_note_id=source, excerpt_text="An observation")["note"]
+    block = "````text\n  ## literal  \n- literal list\n```\n# still code\n````"
+    markdown = f"# Trial\n\n## Questions\n\n- Why?\n{block}\n- Next?\n\n## Notes\n\n    ## indented  "
+    edited = asyncio.run(
+        service.regenerate_note_markdown(
+            note_id=note["id"], expected_version=note["version"], current_markdown=markdown
+        )
+    )
+    assert edited["note"]["content"] == markdown  # nosec B101 - pytest assertion
+    sections = edited["studio_document"]["payload_json"]["sections"]
+    assert sections[0]["items"] == [f"Why?\n{block}", "Next?"]  # nosec B101 - pytest assertion
+    accepted = asyncio.run(service.update_diagram_manifest(note_id=note["id"], diagram_type="flowchart"))
+    graph = accepted["studio_document"]["diagram_manifest_json"]["source_graph"]
+    assert [item["content"] for item in graph] == [f"Why?\n{block}\nNext?", "    ## indented  "]  # nosec B101 - pytest assertion
+
+
+def test_diagram_selection_keeps_exact_generated_ids_and_accepts_ordinary_padded_input(studio_db):
+    from tldw_Server_API.app.api.v1.schemas.notes_studio import NoteStudioDiagramRequest
+
+    async def generate(request, context):
+        result = await _test_generation_adapter(request, context)
+        result["payload"]["sections"][0]["id"] = " cue id "
+        result["payload"]["sections"][2]["id"] = "cue id"
+        return result
+
+    service = _service(studio_db, generation_adapter=generate)
+    source = studio_db.add_note(title="Source", content="Accepted excerpt")
+    note = _derive_note(service, source_note_id=source, excerpt_text="Accepted excerpt")["note"]
+    request = NoteStudioDiagramRequest(source_section_ids=[" cue id ", " notes-1 "])
+    result = asyncio.run(service.update_diagram_manifest(note_id=note["id"], **request.model_dump()))
+    manifest = result["studio_document"]["diagram_manifest_json"]
+    assert manifest["source_section_ids"] == [" cue id ", "notes-1"]  # nosec B101 - pytest assertion
+
+
+@pytest.mark.parametrize("invalid", [{"diagram": "   "}, {"diagram": "unfinished", "error": "generation failed"}])
+def test_rejected_adapter_result_retains_the_last_good_diagram(studio_db, invalid):
+    service = _service(studio_db)
+    source = studio_db.add_note(title="Source", content="Accepted excerpt")
+    note = _derive_note(service, source_note_id=source, excerpt_text="Accepted excerpt")["note"]
+    args = {"note_id": note["id"], "diagram_type": "flowchart"}
+    first = asyncio.run(service.update_diagram_manifest(**args))
+    before = studio_db.get_note_studio_document(note["id"])
+    assert first["studio_document"]["diagram_manifest_json"]["status"] == "ready"  # nosec B101 - pytest assertion
+
+    async def reject(_request, _context):
+        return invalid
+
+    with pytest.raises(InputError, match="no accepted diagram"):
+        asyncio.run(_service(studio_db, diagram_adapter=reject).update_diagram_manifest(**args))
+    assert studio_db.get_note_studio_document(note["id"]) == before  # nosec B101 - pytest assertion
+
+
+@pytest.mark.parametrize("later_edit", [False, True], ids=["repair-sidecar", "newer-note-wins"])
+def test_captured_regeneration_replay_respects_the_live_companion(tmp_path, monkeypatch, later_edit):
+    from uuid import uuid4
+
+    from tldw_Server_API.app.core.Notes import organization_capture
+    from tldw_Server_API.tests.Sync.notes_organization_test_support import build_ready_notes_sync_stack
+
+    db, _store, sync = build_ready_notes_sync_stack(tmp_path, user_id="1")
+    monkeypatch.setattr(
+        organization_capture.server_origin, "get_active_server_origin_sync_service_for_user", lambda _user_id: sync
+    )
+    coordinator = organization_capture.active_coordinator(db, user_id="1")
+    source_id = str(uuid4())
+    organization_capture.capture_note_upsert(
+        coordinator, note_id=source_id, title="Source", content="Trial record", source="notes-studio"
+    )
+    service = _service(db, user_id="1")
+    derived = _derive_note(service, source_note_id=source_id, excerpt_text="Trial record")
+    note = derived["note"]
+    note_id = note["id"]
+    accepted = asyncio.run(
+        service.update_diagram_manifest(note_id=note_id, diagram_type="flowchart", source_section_ids=["notes-1"])
+    )
+    original = db.get_note_studio_document(note_id)
+    markdown = note["content"] + " More in the summary."
+    args = {"note_id": note_id, "expected_version": note["version"], "current_markdown": markdown}
+    with monkeypatch.context() as fail:
+
+        def fail_sidecar(**_kwargs):
+            raise CharactersRAGDBError("interrupted publication")
+
+        fail.setattr(db, "upsert_note_studio_document", fail_sidecar)
+        with pytest.raises(CharactersRAGDBError, match="interrupted publication"):
+            asyncio.run(service.regenerate_note_markdown(**args))
+    captured = db.get_note_by_id(note_id)
+    assert captured["content"] == markdown  # nosec B101 - pytest assertion
+    assert db.get_note_studio_document(note_id) == original  # nosec B101 - pytest assertion
+    if later_edit:
+        organization_capture.capture_note_upsert(
+            coordinator,
+            note_id=note_id,
+            title="New author title",
+            content="Later author text",
+            source="notes-studio",
+            expected_version=captured["version"],
+        )
+        with pytest.raises(ConflictError):
+            asyncio.run(service.regenerate_note_markdown(**args))
+        assert db.get_note_by_id(note_id)["content"] == "Later author text"  # nosec B101 - pytest assertion
+        assert db.get_note_studio_document(note_id) == original  # nosec B101 - pytest assertion
+    else:
+        repaired = asyncio.run(service.regenerate_note_markdown(**args))
+        assert repaired["note"]["version"] == captured["version"]  # nosec B101 - pytest assertion
+        assert (  # nosec B101 - pytest assertion
+            repaired["studio_document"]["diagram_manifest_json"] == accepted["studio_document"]["diagram_manifest_json"]
+        )
+        assert repaired["is_stale"] is False  # nosec B101 - pytest assertion
+        assert asyncio.run(service.regenerate_note_markdown(**args)) == repaired  # nosec B101 - pytest assertion
+
+
+@pytest.mark.parametrize("legacy", ["accepted-legacy-manifest", "missing-graph", "trimmed-graph"])
+def test_regenerate_after_real_v62_migration_preserves_accepted_or_diagnosed_state(tmp_path, legacy):
+    import sqlite3
+
+    from tldw_Server_API.tests.ChaChaNotesDB.test_notes_moodboard_studio_sync_migration_v61 import (
+        OWNER,
+        STUDIO_NOTE_ID,
+        _legacy_diagram_manifest,
+        _prepare_v62_product_database,
+    )
+
+    path = tmp_path / "historical.db"
+    _prepare_v62_product_database(path)
+    manifest = _legacy_diagram_manifest()
+    graph = manifest["source_graph"]
+    graph[0]["title"] = "Notes"
+    manifest["render_hash"] = diagram_render_hash(
+        diagram_type="flowchart", context="Notes\nAccepted content", diagram=manifest["diagram"]
+    )
+    if legacy == "missing-graph":
+        # The first Studio writer stored canonical_source.sections without source_graph.
+        manifest["canonical_source"] = {"sections": manifest.pop("source_graph")}
+    with sqlite3.connect(path) as connection:
+        (raw,) = connection.execute(
+            "SELECT payload_json FROM note_studio_documents WHERE note_id=?", (STUDIO_NOTE_ID,)
+        ).fetchone()
+        payload = json.loads(raw)
+        payload["sections"][0]["title"] = "Notes"
+        if legacy == "trimmed-graph":
+            payload["sections"][0]["content"] = "  Accepted content  "
+        connection.execute(
+            "UPDATE note_studio_documents SET payload_json=?, diagram_manifest_json=? WHERE note_id=?",
+            (json.dumps(payload), json.dumps(manifest), STUDIO_NOTE_ID),
+        )
+    db = CharactersRAGDB(str(path), client_id=OWNER)
+    try:
+        service = _service(db, user_id="1")
+        note = db.get_note_by_id(STUDIO_NOTE_ID)
+        prior = db.get_note_studio_document(STUDIO_NOTE_ID)
+        markdown = "# Studio target\n\n## Notes\n\nAccepted content\n\n## Summary\n\nNew summary."
+        regen = service.regenerate_note_markdown(
+            note_id=STUDIO_NOTE_ID, expected_version=note["version"], current_markdown=markdown
+        )
+        if legacy != "accepted-legacy-manifest":
+            assert prior["source_diagnostic_code"] == "legacy_studio_payload_invalid"  # nosec B101 - pytest assertion
+            with pytest.raises(ConflictError, match="legacy"):
+                asyncio.run(regen)
+            assert db.get_note_by_id(STUDIO_NOTE_ID) == note  # nosec B101 - pytest assertion
+            assert db.get_note_studio_document(STUDIO_NOTE_ID) == prior  # nosec B101 - pytest assertion
+        else:
+            assert prior["source_diagnostic_code"] is None  # nosec B101 - pytest assertion
+            updated = asyncio.run(regen)
+            assert updated["note"]["content"] == markdown  # nosec B101 - pytest assertion
+            assert (  # nosec B101 - pytest assertion
+                db.get_note_studio_document(STUDIO_NOTE_ID)["diagram_manifest_json"] == prior["diagram_manifest_json"]
+            )
+    finally:
+        db.close_all_connections()

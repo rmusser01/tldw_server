@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-import inspect
 import re
-from collections.abc import Generator
+from collections.abc import Generator, Iterable
+from contextlib import ExitStack
 from pathlib import Path
 
 import numpy as np
@@ -39,31 +39,91 @@ AutoTokenizer = None  # type: ignore
 AutoModelForCausalLM = None  # type: ignore
 
 
-def _linear_overlap_add(frames: list[np.ndarray], stride: int) -> np.ndarray:
-    # original impl --> https://github.com/facebookresearch/encodec/blob/main/encodec/utils.py
-    assert len(frames)
-    dtype = frames[0].dtype
-    shape = frames[0].shape[:-1]
+def _local_asset(source: str) -> Path | None:
+    path = Path(source).expanduser()
+    if path.exists():
+        return path
+    if path.is_absolute() or str(source).startswith(("./", "../", "~")):
+        raise FileNotFoundError(f"NeuTTS model path does not exist: {path}")
+    return None
 
-    total_size = 0
-    for i, frame in enumerate(frames):
-        frame_end = stride * i + frame.shape[-1]
-        total_size = max(total_size, frame_end)
 
-    sum_weight = np.zeros(total_size, dtype=dtype)
-    out = np.zeros(*shape, total_size, dtype=dtype)
+def _cached_snapshot(repo: str) -> Path:
+    from huggingface_hub import snapshot_download
 
-    offset: int = 0
-    for frame in frames:
-        frame_length = frame.shape[-1]
-        t = np.linspace(0, 1, frame_length + 2, dtype=dtype)[1:-1]
-        weight = np.abs(0.5 - (t - 0.5))
+    # Resolve the revision already installed by the operator. No remote request is permitted.
+    snapshot = snapshot_download(repo_id=repo, local_files_only=True)  # nosec B615
+    return Path(snapshot)
 
-        out[..., offset : offset + frame_length] += weight * frame
-        sum_weight[offset : offset + frame_length] += weight
-        offset += stride
-    assert sum_weight.min() > 0
-    return out / sum_weight
+
+def _matching_files(path: Path, *patterns: str) -> list[Path]:
+    if path.is_file():
+        return [path] if any(path.match(pattern) for pattern in patterns) else []
+    return [file for pattern in patterns for file in path.rglob(pattern) if file.is_file()]
+
+
+def _local_native_codec(checkpoint: Path):
+    """Build the upstream codec using cache-only semantic weights and a local state dict."""
+    if NeuCodec is None or DistillNeuCodec is None or torch is None:
+        raise ImportError("Loading a native NeuCodec checkpoint requires neucodec and torch")
+    from neucodec import model as parts
+    from transformers import AutoFeatureExtractor, HubertModel, Wav2Vec2BertModel
+
+    state = torch.load(checkpoint, map_location="cpu", weights_only=True)
+    standard = any(name.startswith("CodecEnc.") for name in state)
+    distilled = any(name.startswith("codec_encoder.") for name in state)
+    if standard == distilled:
+        raise ValueError("Cannot identify NeuCodec encoder type from the checkpoint weights")
+
+    # neucodec.model constructors eagerly call from_pretrained without forwarding
+    # local_files_only. Initialize their checkpoint-compatible modules locally.
+    cls = DistillNeuCodec if distilled else NeuCodec
+    codec = cls.__new__(cls)
+    torch.nn.Module.__init__(codec)
+    codec.sample_rate, codec.hop_length = 24_000, 480
+    if distilled:
+        semantic, model_id, width = HubertModel, "ntu-spml/distilhubert", 768
+        codec.codec_encoder = parts.DistillCodecEncoder()
+        codec.fc_sq_prior = torch.nn.Linear(512, width)
+    else:
+        semantic, model_id, width = Wav2Vec2BertModel, "facebook/w2v-bert-2.0", 1024
+        codec.CodecEnc = parts.CodecEncoder()
+    codec.semantic_model = semantic.from_pretrained(model_id, output_hidden_states=True, local_files_only=True)
+    # Both semantic loaders must use the operator's installed cache, including the feature extractor.
+    codec.feature_extractor = AutoFeatureExtractor.from_pretrained(model_id, local_files_only=True)  # nosec B615
+    codec.SemanticEncoder_module = parts.SemanticEncoder(width, width, 1024)
+    codec.generator = parts.CodecDecoderVocos(hop_length=codec.hop_length)
+    codec.fc_prior = torch.nn.Linear(2 * width, 2048)
+    codec.fc_post_a = torch.nn.Linear(2048, 1024)
+    # Published checkpoints can also contain unused training layers.
+    codec.load_state_dict(state, strict=False)
+    return codec
+
+
+class _OverlapAdd:
+    """Retain the weighted audio and weights that can still overlap the next frame."""
+
+    def __init__(self, stride: int):
+        self.stride = stride
+        self.tail: np.ndarray | None = None
+        self.weights: np.ndarray | None = None
+
+    def emit(self, frame: np.ndarray, *, final: bool = False) -> np.ndarray:
+        t = np.linspace(0, 1, len(frame) + 2, dtype=frame.dtype)[1:-1]
+        weights = np.abs(0.5 - (t - 0.5))
+        audio = weights * frame
+        if self.tail is not None and self.weights is not None:
+            size = len(self.tail)
+            if size > len(frame):
+                padding = size - len(frame)
+                weights = np.pad(weights, (0, padding))
+                audio = np.pad(audio, (0, padding))
+            audio[:size] += self.tail
+            weights[:size] += self.weights
+        end = len(audio) if final else self.stride
+        self.tail = audio[end:].copy()
+        self.weights = weights[end:].copy()
+        return audio[:end] / weights[:end]
 
 
 class NeuTTSAir:
@@ -115,32 +175,30 @@ class NeuTTSAir:
         self.watermarker = perth.PerthImplicitWatermarker() if perth else None
 
     def _load_backbone(self, backbone_repo, backbone_device):
-        # GGUF loading
-        if backbone_repo.endswith("gguf"):
+        path = _local_asset(backbone_repo)
+        gguf = _matching_files(path, "*.gguf") if path is not None else []
+        if gguf or str(backbone_repo).lower().endswith("gguf"):
+            if path is None and not self._auto_download:
+                path = _cached_snapshot(backbone_repo)
+                gguf = _matching_files(path, "*.gguf")
+            if path is not None and len(gguf) != 1:
+                raise ValueError("Expected exactly one GGUF backbone file; configure its path explicitly")
             try:
                 from llama_cpp import Llama
             except ImportError as e:  # pragma: no cover
-                raise ImportError(
-                    "Failed to import `llama_cpp`. Please install with: pip install llama-cpp-python"
-                ) from e
-            # Require local files when auto-download is disabled
-            if not self._auto_download:
-                repo_path = Path(str(backbone_repo))
-                if not repo_path.exists():
-                    raise ImportError(
-                        "NeuTTS auto_download is disabled. Provide a local path to GGUF files for backbone_repo."
-                    )
-            self.backbone = Llama.from_pretrained(
-                repo_id=backbone_repo,
-                filename="*.gguf",
-                verbose=False,
-                n_gpu_layers=-1 if backbone_device == "gpu" else 0,
-                n_ctx=self.max_context,
-                mlock=True,
-                flash_attn=backbone_device == "gpu",
-            )
+                raise ImportError("NeuTTS GGUF backbones require llama-cpp-python") from e
+            options = {
+                "verbose": False,
+                "n_gpu_layers": -1 if backbone_device == "gpu" else 0,
+                "n_ctx": self.max_context,
+                "mlock": True,
+                "flash_attn": backbone_device == "gpu",
+            }
+            if path is None:
+                self.backbone = Llama.from_pretrained(repo_id=backbone_repo, filename="*.gguf", **options)
+            else:
+                self.backbone = Llama(model_path=str(gguf[0]), **options)
             self._is_quantized_model = True
-
         else:
             # Lazy import transformers to avoid mandatory dependency at import time
             global AutoTokenizer, AutoModelForCausalLM
@@ -153,7 +211,9 @@ class NeuTTSAir:
                     raise ImportError(
                         "transformers is required for NeuTTS torch backbone. pip install transformers"
                     ) from e
-            local_only = not self._auto_download
+            local_only = path is not None or not self._auto_download
+            if path is not None:
+                backbone_repo = str(path)
             self.tokenizer = AutoTokenizer.from_pretrained(backbone_repo, local_files_only=local_only)
             if torch is None:  # pragma: no cover
                 raise ImportError("PyTorch is required for NeuTTS torch backbone. pip install torch")
@@ -162,52 +222,38 @@ class NeuTTSAir:
             )
 
     def _load_codec(self, codec_repo, codec_device):
-        if codec_repo == "neuphonic/neucodec":
-            if NeuCodec is None:  # pragma: no cover
-                raise ImportError("neucodec is required for NeuTTS Air. pip install neucodec")
-            kwargs = {}
+        onnx_repo = "neuphonic/neucodec-onnx-decoder"
+        native = {"neuphonic/neucodec": NeuCodec, "neuphonic/distill-neucodec": DistillNeuCodec}
+        path = _local_asset(codec_repo)
+        if path is None:
+            if codec_repo not in native and codec_repo != onnx_repo:
+                raise ValueError("Expected a supported NeuCodec repository or a local codec checkpoint")
             if not self._auto_download:
-                # Try to enforce local-only mode if supported; otherwise require path
-                if "local_files_only" in inspect.signature(NeuCodec.from_pretrained).parameters:  # type: ignore[attr-defined]
-                    kwargs["local_files_only"] = True
-                else:
-                    if not Path(str(codec_repo)).exists():
-                        raise ImportError(
-                            "NeuTTS auto_download is disabled. Provide a local path for codec_repo or enable auto_download."
-                        )
-            self.codec = NeuCodec.from_pretrained(codec_repo, **kwargs)
-            self.codec.eval().to(codec_device)
-        elif codec_repo == "neuphonic/distill-neucodec":
-            if DistillNeuCodec is None:  # pragma: no cover
-                raise ImportError("neucodec>=0.0.4 is required for distill codec")
-            kwargs = {}
-            if not self._auto_download:
-                if "local_files_only" in inspect.signature(DistillNeuCodec.from_pretrained).parameters:  # type: ignore[attr-defined]
-                    kwargs["local_files_only"] = True
-                else:
-                    if not Path(str(codec_repo)).exists():
-                        raise ImportError(
-                            "NeuTTS auto_download is disabled. Provide a local path for codec_repo or enable auto_download."
-                        )
-            self.codec = DistillNeuCodec.from_pretrained(codec_repo, **kwargs)
-            self.codec.eval().to(codec_device)
-        elif codec_repo == "neuphonic/neucodec-onnx-decoder":
+                path = _cached_snapshot(codec_repo)
+        if path is not None:
+            candidates = _matching_files(path, "*.onnx", "pytorch_model.bin")
+            if len(candidates) != 1:
+                raise ValueError("Expected one ONNX or pytorch_model.bin codec file; configure its path explicitly")
+            path = candidates[0]
+            onnx = path.suffix == ".onnx"
+        else:
+            onnx = codec_repo == onnx_repo
+        if onnx:
             try:
                 from neucodec import NeuCodecOnnxDecoder
             except ImportError as e:  # pragma: no cover
-                raise ImportError(
-                    "Failed to import the onnx decoder. Install onnxruntime and neucodec>=0.0.4."
-                ) from e
-            if not self._auto_download and not Path(str(codec_repo)).exists():
-                raise ImportError(
-                    "NeuTTS auto_download is disabled. Provide a local path for codec_repo (onnx decoder) or enable auto_download."
-                )
-            self.codec = NeuCodecOnnxDecoder.from_pretrained(codec_repo)
+                raise ImportError("NeuTTS ONNX decoders require onnxruntime and neucodec>=0.0.4") from e
+            self.codec = NeuCodecOnnxDecoder(str(path)) if path is not None else NeuCodecOnnxDecoder.from_pretrained(codec_repo)
             self._is_onnx_codec = True
-        else:  # pragma: no cover
-            raise ValueError(
-                "Invalid codec repo! Must be one of: 'neuphonic/neucodec', 'neuphonic/distill-neucodec', 'neuphonic/neucodec-onnx-decoder'."
-            )
+        else:
+            if path is not None:
+                self.codec = _local_native_codec(path)
+            else:
+                loader = native[codec_repo]
+                if loader is None:
+                    raise ImportError("NeuTTS native codecs require neucodec")
+                self.codec = loader.from_pretrained(codec_repo)
+            self.codec.eval().to(codec_device)
 
     def infer(self, text: str, ref_codes: np.ndarray | torch.Tensor, ref_text: str) -> np.ndarray:
         # Generate tokens
@@ -339,71 +385,47 @@ class NeuTTSAir:
             f"<|TEXT_PROMPT_END|>\nassistant:<|SPEECH_GENERATION_START|>{codes_str}"
         )
 
-        audio_cache: list[np.ndarray] = []
-        token_cache: list[str] = [f"<|speech_{idx}|>" for idx in ref_codes]
-        n_decoded_samples: int = 0
-        n_decoded_tokens: int = len(ref_codes)
-
-        for item in self.backbone(
+        stream = self.backbone(
             prompt,
             max_tokens=self.max_context,
             temperature=1.0,
             top_k=50,
             stop=["<|SPEECH_GENERATION_END|>"],
             stream=True,
-        ):
-            output_str = item["choices"][0]["text"]
-            token_cache.append(output_str)
+        )
+        with ExitStack() as cleanup:
+            close = getattr(stream, "close", None)
+            if close is not None:
+                cleanup.callback(close)
+            yield from self._decode_stream(ref_codes, stream)
 
-            if len(token_cache[n_decoded_tokens:]) >= self.streaming_frames_per_chunk + self.streaming_lookforward:
-                # decode chunk
-                tokens_start = max(
-                    n_decoded_tokens - self.streaming_lookback - self.streaming_overlap_frames,
-                    0,
-                )
-                tokens_end = (
-                    n_decoded_tokens
-                    + self.streaming_frames_per_chunk
-                    + self.streaming_lookforward
-                    + self.streaming_overlap_frames
-                )
-                sample_start = (n_decoded_tokens - tokens_start) * self.hop_length
-                sample_end = (
-                    sample_start
-                    + (self.streaming_frames_per_chunk + 2 * self.streaming_overlap_frames) * self.hop_length
-                )
-                curr_codes = token_cache[tokens_start:tokens_end]
-                recon = self._decode("".join(curr_codes))
-                if self.watermarker:
-                    recon = self.watermarker.apply_watermark(recon, sample_rate=24_000)
-                recon = recon[sample_start:sample_end]
-                audio_cache.append(recon)
-
-                # postprocess
-                processed_recon = _linear_overlap_add(audio_cache, stride=self.streaming_stride_samples)
-                new_samples_end = len(audio_cache) * self.streaming_stride_samples
-                processed_recon = processed_recon[n_decoded_samples:new_samples_end]
-                n_decoded_samples = new_samples_end
-                n_decoded_tokens += self.streaming_frames_per_chunk
-                yield processed_recon
-
-        # final decoding handled separately as non-constant chunk size
-        remaining_tokens = len(token_cache) - n_decoded_tokens
-        if len(token_cache) > n_decoded_tokens:
-            tokens_start = max(
-                len(token_cache) - (self.streaming_lookback + self.streaming_overlap_frames + remaining_tokens),
-                0,
-            )
-            sample_start = (
-                len(token_cache) - tokens_start - remaining_tokens - self.streaming_overlap_frames
-            ) * self.hop_length
-            curr_codes = token_cache[tokens_start:]
-            recon = self._decode("".join(curr_codes))
+    def _decode_stream(self, ref_codes: torch.Tensor | list[int], stream: Iterable[dict]) -> Generator[np.ndarray, None, None]:
+        """Decode each chunk once, keeping only its codec lookback and uncommitted overlap."""
+        history = self.streaming_lookback + self.streaming_overlap_frames
+        cache = [f"<|speech_{idx}|>" for idx in ref_codes[-history:]] if history else []
+        decoded = len(cache)
+        frames = self.streaming_frames_per_chunk
+        overlap = self.streaming_overlap_frames
+        mixer = _OverlapAdd(self.streaming_stride_samples)
+        for item in stream:
+            cache.append(item["choices"][0]["text"])
+            if len(cache) - decoded < frames + self.streaming_lookforward:
+                continue
+            recon = self._decode("".join(cache))
             if self.watermarker:
                 recon = self.watermarker.apply_watermark(recon, sample_rate=24_000)
-            recon = recon[sample_start:]
-            audio_cache.append(recon)
+            start = decoded * self.hop_length
+            end = start + (frames + 2 * overlap) * self.hop_length
+            block = mixer.emit(recon[start:end])
+            decoded += frames
+            discard = max(0, decoded - history)
+            del cache[:discard]
+            decoded -= discard
+            yield block
 
-            processed_recon = _linear_overlap_add(audio_cache, stride=self.streaming_stride_samples)
-            processed_recon = processed_recon[n_decoded_samples:]
-            yield processed_recon
+        if len(cache) > decoded:
+            recon = self._decode("".join(cache))
+            if self.watermarker:
+                recon = self.watermarker.apply_watermark(recon, sample_rate=24_000)
+            start = (decoded - overlap) * self.hop_length
+            yield mixer.emit(recon[start:], final=True)

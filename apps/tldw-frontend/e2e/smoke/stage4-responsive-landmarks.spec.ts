@@ -20,7 +20,7 @@ const RESPONSIVE_ROUTE_MATRIX: ResponsiveRouteMatrixEntry[] = [
   { path: '/mcp-hub', heading: /mcp hub/i },
   { path: '/stt', heading: /speech to text/i },
   { path: '/tts', heading: /text to speech/i },
-  { path: '/chat-workspace', heading: /chat workspace/i },
+  { path: '/chat-workspace', heading: /chat/i, allowRedirect: true },
 ];
 
 // Allows minor sub-pixel and scrollbar variance while still catching real page overflow.

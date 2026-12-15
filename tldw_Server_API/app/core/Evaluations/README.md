@@ -11,6 +11,7 @@ The Evaluations module provides a unified, API- and CLI-driven system for model 
   - Persona dialogue-tree robustness recipe for defensive persona/character red-team suites
   - Datasets and runs: CRUD, pagination, idempotent create/run, run cancellation, history
   - Embeddings A/B testing: create/run tests, status/results, significance, reranker toggles
+  - Embeddings recipe launch accepts `top_k` from 1 to 1000 (default 10) and requires at least one candidate. Supply `provider` and `model`, or a `provider:model` string in `model`. Colons after the provider belong to the model name. Guided dataset validation can run before candidate selection.
   - Webhooks: registration, status, test helpers; delivery metrics
   - Rate limits and admin tools: per-user guards; idempotency key cleanup
 
@@ -40,8 +41,12 @@ The Evaluations module provides a unified, API- and CLI-driven system for model 
 - Architecture & Flow
   - Unified router aggregates CRUD, run management, evaluator-specific routes, webhooks, rate limits, admin ops
   - Service layer: `unified_evaluation_service.py` orchestrates evaluators, DB adapters, and async work
+  - Execution ownership: [ADR-135](../../../../Docs/ADR/135-evaluations-execution-ownership.md) covers in-process core API runs and Jobs-backed recipe execution. Evaluations owns the recipe run record and report.
   - Evaluation types map to dedicated evaluators (e.g., `rag_evaluator.py`, `response_quality_evaluator.py`, `ocr_evaluator.py`)
   - Persona dialogue-tree robustness runs through `recipes/persona_dialogue_tree_robustness.py` and `PersonaRobustnessEval`. It is defensive only: it tests persona drift, prompt injection, unsafe tool plans, privacy/redaction, and grounded refusal behavior.
+    - Version 2 caps `targets × sum(1 + candidate count for each scenario)` at 4,096 work units by default. Set `EVALUATIONS_PERSONA_DIALOGUE_MAX_WORK` to a positive integer to adjust the limit. Validation and launch check raw submitted or stored row counts before filtering and expansion. The worker also checks pending runs.
+    - Each target ID and each case ID must be unique after normalization. Percent and colon in case IDs are escaped when building trace artifact IDs.
+    - To score candidate selection, give every candidate a unique string `candidate_id` or `id` and set the row’s `expected_candidate_id`. Each case records its selected ID and match status, including missed labels when all candidates were pruned. The report aggregates matches across targets and scenarios. Rows with only `expected`, `expected_behavior` or `reference` use manual review. A single dataset must use one labeling mode.
   - Recipe execution must use Evaluations run records and the existing Jobs worker path. Persona modules may expose thin convenience wrappers later, but must not create a parallel eval/run/status system.
 
 - Key Components
@@ -68,12 +73,15 @@ The Evaluations module provides a unified, API- and CLI-driven system for model 
     - `GET /api/v1/evaluations/health` is public.
     - `GET /api/v1/evaluations/metrics` requires authenticated `EVALS_READ`.
     - Dataset routes use explicit permissions: create/delete require `EVALS_MANAGE`; list/get require `EVALS_READ`.
-  - Idempotency: `Idempotency-Key` header for create/run endpoints; replay indicated via `X-Idempotent-Replay`
+  - Core creation accepts an optional `Idempotency-Key` scoped to the authenticated creator and resource type. Until receipt cleanup, a matching definition, dataset or run request returns the same resource with `X-Idempotent-Replay: true`. A changed request returns HTTP 409, including a changed parent evaluation, dataset override or run configuration. Current response fields can reflect later edits to the resource. SQLite and PostgreSQL commit the fingerprint, key and resource in the same transaction, including any inline dataset. A failed local write or mandatory audit leaves no committed row or key.
+  - A keyed run records a pending local handoff. A matching retry can complete that handoff using the current request’s quota and judge credential. Competing retries schedule one evaluation. After the handoff commits, response loss or another request cannot relaunch it. Task handles and credentials are process-local under ADR-135. Process loss after that acknowledgement can interrupt execution. Replaying an already accepted run returns its stored state. The usual idempotency cleanup deadline still applies.
+  - Older mappings have no request fingerprint or handoff marker. The API checks the owner, parent, and retained creation fields. Requests with a nonempty historical run dataset override cannot be verified and return HTTP 409. A legacy run requested without an override replays when its stored fields match. Its original override was never recorded. Missing, edited or incompatible historical targets may return HTTP 409. Historical mappings never launch a run.
+  - The SQLite-to-PostgreSQL importer copies each owner’s receipts under the target’s forced row-level policy. Skipping either `idempotency_keys` or `evaluation_create_receipts` retains both destination tables together.
   - Test overrides: `EVALUATIONS_TEST_DB_PATH` to redirect DB in tests; single-user vs multi-user logic
 
 - Concurrency & Performance
   - Async evaluators; background tasks for long-running processes (A/B runs)
-  - User-visible persona dialogue-tree recipe runs should use Jobs for status, cancellation, retries, and run history rather than ad-hoc background tasks
+  - Queued recipe runs use Jobs for execution and retry scheduling. Read recipe status and reports through the Evaluations API; core run cancellation applies to core runs.
   - Batch endpoint parallel mode honors strict fail-fast when `continue_on_error=false` (cancel remaining work and stop scheduling new items)
   - Connection pooling and circuit breakers; streaming where supported
 
@@ -177,6 +185,14 @@ The unified evaluation API supports multiple evaluation modes beyond benchmarks.
 
 - label_choice: Multi-class single-label selection where the model must return one label from an allowed set. Structured JSON output is supported by setting `eval_spec.structured_output=true` (returns `{ "label": "..." }`).
 - nli_factcheck: Factual claims checking using NLI-style labels (e.g., SUPPORTED, REFUTED, NEI). Also supports structured JSON output with the same mechanism.
+
+#### Fixed-context RAG answer-quality datasets
+
+The `rag_answer_quality` recipe validates and runs each row with the first nonblank prompt in `query`, `input`, `question`, then `prompt`. For fixed-context runs, the first sample field with usable evidence wins, in the order `retrieved_contexts`, `inline_contexts`, `contexts`, `source_contexts`, `context`. The worker uses `run_config.inline_contexts` when the sample supplies no evidence.
+
+Summary and RAG reference reports map G-Eval fluency from 1–3 and coherence, consistency and relevance from 1–5 onto 0–1. A summary that already supplies grounding, coverage and usefulness keeps its unit scores, including 1.0. The summary recipe skips score sets with missing, malformed or nonfinite values. RAG reference scoring averages the available finite judge dimensions. A reference comparison with no usable dimension is reported as unavailable and its candidate is excluded from recommendations.
+
+Each context field accepts a string, an object with `text`, `content`, or `body`, or a list of these. An object may identify its source with `source` or `origin`.
 
 #### OCR (Text Extraction Quality)
 
@@ -340,9 +356,12 @@ name: my_knowledge_test
 description: Personal knowledge benchmark
 evaluation_type: qa_evaluation
 dataset_source: ./data/my_questions.json
+dataset_format: json
 evaluation_params:
   scoring_method: llm_judge
 ```
+
+Run the saved file with `tldw-evals benchmark run --config-file my_benchmark.yaml`.
 
 #### Method 3: Direct JSON
 ```json

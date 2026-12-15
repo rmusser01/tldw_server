@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Loader2, RefreshCw, Trash2, Undo2 } from 'lucide-react'
+import { ArrowLeft, Loader2, RefreshCw, Trash2, Undo2 } from 'lucide-react'
 import FeatureEmptyState from '@/components/Common/FeatureEmptyState'
 import { useDebounce } from '@/hooks/useDebounce'
 import { useServerOnline } from '@/hooks/useServerOnline'
@@ -84,8 +84,29 @@ const resolveTrashDate = (item: TrashItem): string | null =>
 
 const TrashPageContent: React.FC = () => {
   const { t } = useTranslation(['review', 'common'])
+  const navigate = useNavigate()
+  const location = useLocation()
   const message = useAntdMessage()
   const confirmDanger = useConfirmDanger()
+  const handoffContext = useMemo(() => {
+    const params = new URLSearchParams(location.search)
+    const fromParam = (params.get('from') || '').trim()
+    const rawIds = (params.get('ids') || '').trim()
+    const ids = rawIds
+      ? rawIds
+          .split(',')
+          .map((token) => Number(token.trim()))
+          .filter((id) => Number.isSafeInteger(id) && id > 0)
+      : []
+    const backPath = fromParam === 'media-multi' ? '/media?view=compare' : '/media'
+    const backLabel =
+      fromParam === 'media-multi'
+        ? t('review:trashPage.backToMultiReview', { defaultValue: 'Back to Compare & Review' })
+        : t('review:trashPage.backToMedia', { defaultValue: 'Back to Media Library' })
+    return { from: fromParam, ids: Array.from(new Set(ids)), backPath, backLabel }
+  }, [location.search, t])
+  const handoffIdSet = useMemo(() => new Set(handoffContext.ids), [handoffContext.ids])
+  const hasAppliedHandoffSelection = useRef(false)
   const [page, setPage] = useState(1)
   const [searchQuery, setSearchQuery] = useState('')
   const requestedSearch = searchQuery.trim()
@@ -177,6 +198,18 @@ const TrashPageContent: React.FC = () => {
       selectAllRef.current.indeterminate = someVisibleSelected
     }
   }, [someVisibleSelected])
+
+  // Pre-select recently trashed items passed via ?ids= once visible
+  useEffect(() => {
+    if (hasAppliedHandoffSelection.current || handoffIdSet.size === 0 || displayItems.length === 0) {
+      return
+    }
+    const matching = displayItems.filter((item) => handoffIdSet.has(item.id)).map((item) => item.id)
+    if (matching.length > 0) {
+      hasAppliedHandoffSelection.current = true
+      setSelectedIds(new Set(matching))
+    }
+  }, [displayItems, handoffIdSet])
 
   // Keep bulk actions scoped to the currently visible results.
   useEffect(() => {
@@ -469,6 +502,28 @@ const TrashPageContent: React.FC = () => {
 
   return (
     <div className="flex flex-1 flex-col px-6 pb-8 pt-6">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={() => navigate(handoffContext.backPath)}
+          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-md border border-border bg-surface px-2.5 py-1 text-xs font-medium text-text hover:bg-surface2"
+          data-testid="trash-back-button"
+        >
+          <ArrowLeft className="h-3.5 w-3.5" />
+          {handoffContext.backLabel}
+        </button>
+        {handoffContext.ids.length > 0 ? (
+          <span
+            className="rounded-full bg-primary/10 px-2.5 py-1 text-xs font-medium text-primaryStrong"
+            data-testid="trash-handoff-summary"
+          >
+            {t('review:trashPage.recentlyTrashedCount', {
+              defaultValue: 'Showing {{count}} recently trashed item(s)',
+              count: handoffContext.ids.length
+            })}
+          </span>
+        ) : null}
+      </div>
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="text-lg font-semibold text-text">
@@ -652,10 +707,16 @@ const TrashPageContent: React.FC = () => {
               const isChecked = selectedIds.has(item.id)
               const isBusy = isAnyActionBusy
               const trashedAt = formatTrashDate(resolveTrashDate(item))
+              const isHandoffItem = handoffIdSet.has(item.id)
               return (
                 <div
                   key={item.id}
-                  className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-border bg-surface px-4 py-3"
+                  data-handoff-highlight={isHandoffItem ? 'true' : undefined}
+                  className={`flex flex-wrap items-center justify-between gap-4 rounded-lg border px-4 py-3 ${
+                    isHandoffItem
+                      ? 'border-primary/50 bg-primary/5'
+                      : 'border-border bg-surface'
+                  }`}
                 >
                   <div className="flex min-w-0 flex-1 items-start gap-3">
                     <input

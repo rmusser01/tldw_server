@@ -10,9 +10,10 @@ API endpoints, ensuring proper validation and serialization.
 
 from datetime import datetime
 from enum import Enum
-from typing import Any, Optional
+from typing import Annotated, Any, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError, field_validator
+from pydantic_core import PydanticCustomError
 
 from tldw_Server_API.app.api.v1.schemas.pagination import OffsetPaginationMeta
 
@@ -44,9 +45,29 @@ class PromptConfig(BaseModel):
     max_tokens: int = Field(2000, ge=100, le=10000, description="Maximum tokens to generate")
 
 
+def _identifier_error(message: str) -> ValidationError:
+    """Keep the HTTP validation response JSON-safe even for NaN or infinity."""
+    return ValidationError.from_exception_data(
+        "Document conversation ID",
+        [{"type": PydanticCustomError("conversation_id", message), "input": None}],
+    )
+
+
+def _normalize_conversation_id(value: object) -> str:
+    """Preserve opaque string IDs and exact positive integer IDs."""
+    if isinstance(value, str) and (cleaned := value.strip()):
+        return cleaned
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return str(int(value))
+    raise _identifier_error("Conversation ID must be a non-empty string or a positive integer.")
+
+
+_DocumentConversationId = Annotated[str, BeforeValidator(_normalize_conversation_id)]
+
+
 class GenerateDocumentRequest(BaseModel):
     """Request schema for generating a document."""
-    conversation_id: str = Field(..., min_length=1, description="ID of the conversation")
+    conversation_id: _DocumentConversationId = Field(..., min_length=1, description="ID of the conversation")
     document_type: DocumentType = Field(..., description="Type of document to generate")
     provider: str = Field(..., min_length=1, description="LLM provider name")
     model: str = Field(..., min_length=1, description="Model name")
@@ -55,21 +76,6 @@ class GenerateDocumentRequest(BaseModel):
     custom_prompt: Optional[str] = Field(None, max_length=5000, description="Custom prompt override")
     stream: bool = Field(False, description="Whether to stream the response")
     async_generation: bool = Field(False, description="Whether to generate asynchronously")
-
-    @field_validator("conversation_id", mode="before")
-    @classmethod
-    def normalize_conversation_id(cls, value: Any) -> str:
-        """Accept UUID strings while continuing to tolerate historical integer IDs."""
-        if isinstance(value, (int, float)):
-            if int(value) <= 0:
-                raise ValueError("conversation_id must be positive.")
-            return str(int(value))
-        if isinstance(value, str):
-            cleaned = value.strip()
-            if not cleaned:
-                raise ValueError("conversation_id cannot be empty.")
-            return cleaned
-        raise ValueError("conversation_id must be a string or positive integer.")
 
 
 class GenerateDocumentResponse(BaseModel):
@@ -160,7 +166,9 @@ class PromptConfigResponse(BaseModel):
 
 class BulkGenerateRequest(BaseModel):
     """Request schema for bulk document generation."""
-    conversation_ids: list[str] = Field(..., min_length=1, max_length=50, description="List of conversation IDs")
+    conversation_ids: list[_DocumentConversationId] = Field(
+        ..., min_length=1, max_length=50, description="List of conversation IDs"
+    )
     document_types: list[DocumentType] = Field(..., min_length=1, description="Types of documents to generate")
     provider: str = Field(..., min_length=1, description="LLM provider name")
     model: str = Field(..., min_length=1, description="Model name")
@@ -169,24 +177,11 @@ class BulkGenerateRequest(BaseModel):
 
     @field_validator("conversation_ids", mode="before")
     @classmethod
-    def normalize_conversation_ids(cls, values: Any) -> list[str]:
-        """Normalize all conversation IDs to strings for downstream consistency."""
+    def require_id_list(cls, values: object) -> list[Any] | tuple[Any, ...]:
+        """Accept JSON arrays and the historical tuple input for Python callers."""
         if not isinstance(values, (list, tuple)):
-            raise ValueError("conversation_ids must be a list of identifiers.")
-        normalized: list[str] = []
-        for item in values:
-            if isinstance(item, (int, float)):
-                if int(item) <= 0:
-                    raise ValueError("conversation_ids must contain positive identifiers.")
-                normalized.append(str(int(item)))
-            elif isinstance(item, str):
-                cleaned = item.strip()
-                if not cleaned:
-                    raise ValueError("conversation_ids cannot contain empty strings.")
-                normalized.append(cleaned)
-            else:
-                raise ValueError("conversation_ids must only contain strings or integers.")
-        return normalized
+            raise _identifier_error("conversation_ids must be a list of identifiers.")
+        return values
 
 
 class BulkGenerateResponse(BaseModel):

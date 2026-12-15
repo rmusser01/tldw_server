@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING, Any, TypeAlias
 
 from tldw_Server_API.app.core.DB_Management.chacha import postgres_schema
@@ -969,3 +969,18 @@ class MoodboardSyncStore:
                     entity="note_studio_documents",
                 ) from exc  # noqa: TRY003
         return [dict(row) for row in rows]
+
+    def moodboard_local_collection_ids(self, sync_ids: Iterable[str]) -> dict[str, int]:
+        """Resolve this owner's portable rule references for the integer-ID product API."""
+        requested = sorted(set(sync_ids))
+        local_ids: dict[str, int] = {}
+        for offset in range(0, len(requested), 400):
+            batch = requested[offset : offset + 400]
+            placeholders = ",".join("?" for _ in batch)
+            rows = self._db.execute_query(
+                "SELECT sync_id, id FROM keyword_collections WHERE client_id = ? "
+                f"AND sync_id IN ({placeholders})",  # nosec B608 - bound values
+                (self._db.client_id, *batch),
+            ).fetchall()
+            local_ids.update((str(row["sync_id"]), int(row["id"])) for row in rows)
+        return local_ids

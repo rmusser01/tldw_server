@@ -12,6 +12,7 @@ a lightweight ``persona_profiles`` row created on first use (convention:
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
@@ -119,6 +120,8 @@ def _fetch_memory_by_id(
 
 def _row_to_response(row: dict[str, Any], character_id: str) -> CharacterMemoryResponse:
     """Convert a persona_memory_entries row dict to API response."""
+    created_at = row.get("created_at", "")
+    last_modified = row.get("last_modified", "")
     return CharacterMemoryResponse(
         id=row["id"],
         character_id=character_id,
@@ -127,8 +130,8 @@ def _row_to_response(row: dict[str, Any], character_id: str) -> CharacterMemoryR
         salience=float(row.get("salience", 0.0)),
         source_conversation_id=row.get("source_conversation_id"),
         archived=bool(row.get("archived", False)),
-        created_at=row.get("created_at", ""),
-        last_modified=row.get("last_modified", ""),
+        created_at=created_at.isoformat() if isinstance(created_at, datetime) else created_at,
+        last_modified=last_modified.isoformat() if isinstance(last_modified, datetime) else last_modified,
     )
 
 
@@ -242,6 +245,11 @@ async def create_character_memory(
     "/{character_id}/memories/extract",
     response_model=CharacterMemoryExtractResponse,
     summary="Extract memories from a chat session via LLM",
+    description="Analyze the latest live messages and save new memories together. A successful analysis may find no new memories.",
+    responses={
+        500: {"description": "Could not persist the extracted memory batch"},
+        502: {"description": "The extraction provider failed or returned invalid memory data"},
+    },
 )
 async def extract_character_memories_endpoint(
     character_id: str = Path(...),
@@ -251,7 +259,9 @@ async def extract_character_memories_endpoint(
 ):
     from tldw_Server_API.app.core.Character_Chat.modules.character_memory_extraction import (
         extract_character_memories,
+        persist_extracted_memories,
     )
+    from tldw_Server_API.app.core.exceptions import ChatProviderError
 
     card = _resolve_character(db, character_id)
     user_id = str(current_user.id)
@@ -277,8 +287,7 @@ async def extract_character_memories_endpoint(
     persona_id = get_or_create_character_persona_profile(db, character_id, char_name, user_id)
 
     # Load messages
-    messages = db.get_messages_for_conversation(body.chat_id, limit=body.message_limit, offset=0) or []
-    messages = [m for m in messages if not m.get("deleted")]
+    messages = db.get_recent_memory_messages(body.chat_id, body.message_limit, conversation_client_id=stored_client_id)
     if not messages:
         return CharacterMemoryExtractResponse(extracted=0, skipped_duplicates=0, memories=[])
 
@@ -291,49 +300,27 @@ async def extract_character_memories_endpoint(
     api_endpoint = body.provider or "openai"
     model = body.model
 
-    # Run extraction in thread — returns ExtractionResult with dedup stats
-    extraction = await asyncio.get_running_loop().run_in_executor(
-        None,
-        lambda: extract_character_memories(
-            messages=messages,
-            char_name=char_name,
-            user_name=user_name,
-            existing_memories=existing,
-            api_endpoint=api_endpoint,
-            model=model,
-        ),
-    )
+    try:
+        extraction = await asyncio.to_thread(
+            extract_character_memories, messages=messages, char_name=char_name, user_name=user_name,
+            existing_memories=existing, api_endpoint=api_endpoint, model=model,
+        )
+    except ChatProviderError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=exc.message) from exc
 
-    # Persist unique memories
-    created: list[CharacterMemoryResponse] = []
-    for mem in extraction.unique:
-        try:
-            entry_id = db.add_persona_memory_entry({
-                "persona_id": persona_id,
-                "user_id": user_id,
-                "memory_type": mem["category"],
-                "content": mem["content"],
-                "salience": mem["salience"],
-                "source_conversation_id": body.chat_id,
-            })
-            created.append(CharacterMemoryResponse(
-                id=entry_id,
-                character_id=character_id,
-                memory_type=mem["category"],
-                content=mem["content"],
-                salience=mem["salience"],
-                source_conversation_id=body.chat_id,
-                archived=False,
-                created_at="",
-                last_modified="",
-            ))
-        except Exception:
-            logger.warning("Failed to persist extracted memory")
-
+    try:
+        rows = persist_extracted_memories(
+            db, extraction.unique, user_id=user_id, persona_id=persona_id, chat_id=body.chat_id,
+        )
+    except Exception as exc:
+        logger.warning("Failed to persist extracted memories")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to persist extracted memories",
+        ) from exc
     return CharacterMemoryExtractResponse(
-        extracted=len(created),
+        extracted=len(rows),
         skipped_duplicates=extraction.duplicates_skipped,
-        memories=created,
+        memories=[_row_to_response(row, character_id) for row in rows],
     )
 
 

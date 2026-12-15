@@ -1,12 +1,16 @@
 /* @vitest-environment jsdom */
 import type { ReactNode } from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, cleanup, waitFor } from '@testing-library/react';
+import { render, screen, cleanup, waitFor, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import BudgetsPage from '../page';
 import { api } from '@/lib/api-client';
 
 const setPaginationValuesMock = vi.hoisted(() => vi.fn());
+const view = vi.hoisted(() => ({
+  selectedOrg: null as { id: number } | null,
+  page: 1,
+}));
 const clearPaginationMock = vi.hoisted(() => vi.fn());
 const promptPrivilegedActionMock = vi.hoisted(() => vi.fn());
 const toastSuccessMock = vi.hoisted(() => vi.fn());
@@ -24,7 +28,7 @@ vi.mock('@/components/ResponsiveLayout', () => ({
 }));
 
 vi.mock('@/components/OrgContextSwitcher', () => ({
-  useOrgContext: () => ({ selectedOrg: null }),
+  useOrgContext: () => ({ selectedOrg: view.selectedOrg }),
   OrgContextSwitcher: () => <div data-testid="org-switcher" />,
 }));
 
@@ -41,7 +45,7 @@ vi.mock('@/components/ui/toast', () => ({
 
 vi.mock('@/lib/use-url-state', () => ({
   useUrlMultiState: () => ([
-    { page: 1, pageSize: 20 },
+    { page: view.page, pageSize: 20 },
     setPaginationValuesMock,
     clearPaginationMock,
   ]),
@@ -81,6 +85,8 @@ const budgetRow = {
 };
 
 beforeEach(() => {
+  view.selectedOrg = null;
+  view.page = 1;
   promptPrivilegedActionMock.mockResolvedValue({ reason: 'test', adminPassword: '' });
   toastSuccessMock.mockClear();
   toastErrorMock.mockClear();
@@ -187,6 +193,78 @@ describe('BudgetsPage', () => {
         })
       );
     });
+  });
+
+  it('reads both provider caps and explicitly removes the final provider', async () => {
+    const user = userEvent.setup();
+    apiMock.getBudgets.mockResolvedValue({ items: [{
+      ...budgetRow,
+      budgets: { ...budgetRow.budgets, provider_budgets: { alpha: { month_usd: 19.25, day_usd: 2 } } },
+    }], total: 1 });
+    render(<BudgetsPage />);
+    expect(await screen.findByText('$19.25/mo · $2/day')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Edit' }));
+    const daily = screen.getByLabelText('Daily USD') as HTMLInputElement;
+    expect(daily.value).toBe('2');
+    expect((screen.getByLabelText('Monthly USD') as HTMLInputElement).value).toBe('19.25');
+    await user.clear(daily);
+    await user.type(daily, '-4');
+    await user.click(screen.getByRole('button', { name: 'Save Budget' }));
+    expect(screen.getByText(/alpha.*non.negative/i)).toBeInTheDocument();
+    expect(apiMock.updateBudget).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: 'Remove' }));
+    await user.click(screen.getByRole('button', { name: 'Save Budget' }));
+    expect(apiMock.updateBudget).toHaveBeenCalledWith('11', expect.objectContaining({
+      budgets: expect.objectContaining({ provider_budgets: { alpha: null } }),
+    }));
+  });
+
+  it('keeps the new organization visible after a later-page read finishes out of order', async () => {
+    view.selectedOrg = { id: 11 };
+    view.page = 3;
+    let finishEarlier!: (data: unknown) => void;
+    const earlier = new Promise(resolve => { finishEarlier = resolve; });
+    apiMock.getBudgets.mockImplementation((params: Record<string, string>) => {
+      if (params.org_id === '11') return earlier;
+      return Promise.resolve({ items: [{ ...budgetRow, org_id: 22, org_name: 'Beta' }], total: 1 });
+    });
+    const { rerender } = render(<BudgetsPage />);
+    await waitFor(() => expect(apiMock.getBudgets).toHaveBeenCalledTimes(1));
+    view.selectedOrg = { id: 22 };
+    rerender(<BudgetsPage />);
+    await waitFor(() => expect(setPaginationValuesMock).toHaveBeenCalledWith({ page: 1 }));
+    view.page = 1;
+    rerender(<BudgetsPage />);
+    await screen.findByText('Beta');
+    await act(async () => finishEarlier({ items: [budgetRow], total: 55 }));
+    expect(screen.getByText('Beta')).toBeInTheDocument();
+    expect(screen.queryByText('Acme Co')).not.toBeInTheDocument();
+    expect(screen.getByText('1 record found')).toBeInTheDocument();
+    expect(apiMock.getBudgets.mock.calls.map(([params]) => [params.org_id, params.page])).toEqual([
+      ['11', '3'], ['22', '1'],
+    ]);
+    expect(apiMock.getNotificationSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it('closes the old editor and ignores a save that settles in another organization', async () => {
+    const user = userEvent.setup();
+    view.selectedOrg = { id: 11 };
+    let finishSave!: (data: unknown) => void;
+    apiMock.updateBudget.mockReturnValue(new Promise(resolve => { finishSave = resolve; }));
+    apiMock.getBudgets.mockImplementation((params: Record<string, string>) => Promise.resolve({
+      items: [params.org_id === '11' ? budgetRow : { ...budgetRow, org_id: 22, org_name: 'Beta' }], total: 1,
+    }));
+    const { rerender } = render(<BudgetsPage />);
+    await user.click(await screen.findByRole('button', { name: 'Edit' }));
+    await user.click(screen.getByRole('button', { name: 'Save Budget' }));
+    view.selectedOrg = { id: 22 };
+    rerender(<BudgetsPage />);
+    await screen.findByText('Beta');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Edit' }));
+    await act(async () => finishSave({}));
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(apiMock.getBudgets.mock.calls.map(([params]) => params.org_id)).toEqual(['11', '22']);
   });
 
   it('displays empty state when no budgets exist', async () => {

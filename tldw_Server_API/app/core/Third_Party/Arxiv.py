@@ -1,12 +1,16 @@
 # Arxiv.py
 # Description: This file contains the functions for searching and ingesting arXiv papers.
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any, Optional  # Added for type hinting
 from urllib.parse import quote_plus, urlencode
 
 from bs4 import BeautifulSoup, FeatureNotFound
 
-from tldw_Server_API.app.core.http_client import fetch
+from tldw_Server_API.app.core.exceptions import NetworkError, ThirdPartyHTTPStatusError
+from tldw_Server_API.app.core.http_client import RetryPolicy, fetch
+from tldw_Server_API.app.core.Third_Party._http_helpers import ProviderHTTPError, check_provider_status
 
 _ARXIV_NONCRITICAL_EXCEPTIONS = (
     AttributeError,
@@ -30,15 +34,34 @@ _ARXIV_NONCRITICAL_EXCEPTIONS = (
 
 # Default number of results per page if not specified by the caller
 ARXIV_DEFAULT_PAGE_SIZE = 10
+_ARXIV_REQUEST_INTERVAL = 3.0
+
+
+@contextmanager
+def _arxiv_request_slot() -> Iterator[None]:
+    """Serialize export API attempts across workers sharing the application data directory."""
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+    from tldw_Server_API.app.core.Infrastructure.distributed_lock import FileLock
+
+    directory = DatabasePaths.get_user_db_base_dir() / ".provider-locks"
+    last_start = directory / "arxiv-export.last-start"
+    with FileLock(directory / "arxiv-export.lock"):
+        try:
+            elapsed = max(0.0, time.time() - last_start.stat().st_mtime)
+        except FileNotFoundError:
+            elapsed = _ARXIV_REQUEST_INTERVAL
+        if elapsed < _ARXIV_REQUEST_INTERVAL:
+            time.sleep(_ARXIV_REQUEST_INTERVAL - elapsed)
+        last_start.touch()
+        yield
 
 
 def fetch_arxiv_pdf_url(paper_id: str) -> Optional[str]:
     base_url = f"https://export.arxiv.org/api/query?id_list={paper_id}"
     try:
-        r = fetch(method="GET", url=base_url, timeout=10)
+        r = fetch(method="GET", url=base_url, timeout=10, request_slot=_arxiv_request_slot)
         if r.status_code >= 400:
             return None
-        time.sleep(1)  # Keep a small delay, 2s might be too long for an API response time
         soup = BeautifulSoup(r.content, 'xml')  # Use response.content for bytes
         pdf_link_tag = soup.find('link', attrs={'title': 'pdf', 'rel': 'related', 'type': 'application/pdf'})
         if pdf_link_tag and pdf_link_tag.has_attr('href'):
@@ -58,12 +81,9 @@ def search_arxiv_custom_api(query: Optional[str], author: Optional[str], year: O
     query_url = build_query_url(query, author, year, start_index, page_size)
 
     try:
-        r = fetch(method="GET", url=query_url, timeout=10)
+        r = fetch(method="GET", url=query_url, timeout=10, request_slot=_arxiv_request_slot)
         if r.status_code >= 400:
             return None, 0, f"arXiv API request failed: HTTP {r.status_code}"
-
-        # Brief delay after successful request
-        time.sleep(0.5)  # Reduced delay
 
         parsed_entries = parse_arxiv_feed(r.content)  # Pass response.content (bytes)
 
@@ -82,14 +102,22 @@ def search_arxiv_custom_api(query: Optional[str], author: Optional[str], year: O
         return None, 0, error_msg
 
 
-def fetch_arxiv_xml(paper_id: str) -> Optional[str]:
-    base_url = "https://export.arxiv.org/api/query?id_list="
+def _fetch_arxiv_xml(paper_id: str, *, retry: RetryPolicy | None = None) -> str:
+    """Fetch an entry feed, preserving upstream status for metadata lookups."""
+    response = fetch(
+        method="GET", url="https://export.arxiv.org/api/query?id_list=" + paper_id,
+        timeout=10, request_slot=_arxiv_request_slot, retry=retry,
+    )
     try:
-        r = fetch(method="GET", url=base_url + paper_id, timeout=10)
-        if r.status_code >= 400:
-            return None
-        time.sleep(1)  # Keep delay
-        return r.text
+        check_provider_status(response)
+        return response.text
+    finally:
+        response.close()
+
+
+def fetch_arxiv_xml(paper_id: str) -> Optional[str]:
+    try:
+        return _fetch_arxiv_xml(paper_id)
     except _ARXIV_NONCRITICAL_EXCEPTIONS:
         print("**Error fetching arXiv XML.**")
         return None
@@ -176,7 +204,7 @@ def build_query_url(query: Optional[str], author: Optional[str], year: Optional[
         year_str = str(year)  # Ensure it's a string
         search_terms.append(f'submittedDate:[{year_str}01010000 TO {year_str}12312359]')
 
-    search_query_value = "+AND+".join(search_terms) if search_terms else "all:*"
+    search_query_value = " AND ".join(search_terms) if search_terms else "all:*"
 
     # Construct URL with parameters
     # Note: requests will handle URL encoding of parameters if passed as a dict.
@@ -228,7 +256,7 @@ def convert_xml_to_markdown(xml_content: str) -> tuple[str, Optional[str], list[
     return markdown, title, authors, categories
 
 
-def get_arxiv_by_id(paper_id: str) -> tuple[Optional[dict[str, Any]], Optional[str]]:
+def get_arxiv_by_id(paper_id: str, *, retry: RetryPolicy | None = None) -> tuple[Optional[dict[str, Any]], Optional[str]]:
     """Fetch a single arXiv entry by its arXiv ID using export API and normalize to ArxivPaper shape.
 
     Returns (item_dict, error_message). item_dict keys match ArxivPaper schema: id, title, authors,
@@ -237,7 +265,7 @@ def get_arxiv_by_id(paper_id: str) -> tuple[Optional[dict[str, Any]], Optional[s
     try:
         if not paper_id or not str(paper_id).strip():
             return None, "Paper ID cannot be empty"
-        xml_text = fetch_arxiv_xml(paper_id)
+        xml_text = _fetch_arxiv_xml(paper_id, retry=retry)
         if not xml_text:
             return None, None  # treat as not found
         try:
@@ -248,7 +276,11 @@ def get_arxiv_by_id(paper_id: str) -> tuple[Optional[dict[str, Any]], Optional[s
             return None, None
         # parse_arxiv_feed already returns dict with required keys
         return parsed[0], None
-    except _ARXIV_NONCRITICAL_EXCEPTIONS:
+    except ThirdPartyHTTPStatusError as exc:
+        if exc.status_code == 404:
+            return None, None
+        return None, ProviderHTTPError("arXiv", exc)
+    except (*_ARXIV_NONCRITICAL_EXCEPTIONS, NetworkError):
         return None, "Failed to fetch arXiv paper."
 
 #

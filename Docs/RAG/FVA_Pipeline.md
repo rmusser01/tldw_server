@@ -156,7 +156,9 @@ An LLM call refused by the user's quota answers HTTP 402 with the `limit_exceede
 GET /api/v1/claims/verify/fva/settings
 ```
 
-Returns current FVA configuration from settings.
+Returns the active FVA settings, including the share of the verification budget available to FVA
+(`max_budget_ratio`, normally `0.3`) and the confidence threshold for skipping falsification
+(`min_confidence_for_skip`, normally `0.9`).
 
 ## Configuration
 

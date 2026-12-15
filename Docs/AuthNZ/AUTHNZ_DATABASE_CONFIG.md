@@ -186,6 +186,8 @@ python -m tldw_Server_API.app.core.AuthNZ.migrate_db \
 
 ### Docker Compose with PostgreSQL
 
+For an existing cluster, follow the recovery procedure before recreating the PostgreSQL container. [PostgreSQL 18 volume recovery](https://github.com/rmusser01/tldw_server/blob/dev/Dockerfiles/README.md#existing-postgresql-18-volumes)
+
 ```yaml
 version: '3.8'
 
@@ -197,7 +199,7 @@ services:
       POSTGRES_USER: tldw_user
       POSTGRES_PASSWORD: ${DB_PASSWORD}
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - postgres_data:/var/lib/postgresql
     ports:
       - "5432:5432"
 

@@ -20,7 +20,7 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
-from tldw_Server_API.app.core.LLM_Calls.provider_results import is_content_filtered
+from tldw_Server_API.app.core.LLM_Calls.provider_results import extract_response_content, is_content_filtered
 from tldw_Server_API.app.core.LLM_Calls.structured_output import (
     StructuredOutputOptions,
     StructuredOutputParseError,
@@ -78,7 +78,8 @@ Respond ONLY with a valid JSON object matching this exact schema:
 
 Classification rules:
 - skip_search=true for: greetings ("hi", "hello"), simple math ("2+2"), general knowledge \
-that doesn't need sources, meta-questions about the system itself.
+that doesn't need sources, meta-questions about the system itself. A greeting at the \
+start of a substantive query does not make the query conversational.
 - search_local_db=true for: queries about previously ingested content, notes, media, \
 specific documents the user has uploaded.
 - search_web=true for: current events, recent information, general factual questions, \
@@ -119,8 +120,10 @@ def _build_classifier_user_prompt(
 # Heuristic fallback classifier (no LLM required)
 # ---------------------------------------------------------------------------
 
-_GREETING_PATTERNS = re.compile(
-    r"^(hi|hello|hey|howdy|good\s+(morning|afternoon|evening)|greetings|sup|yo)\b",
+_GREETING_PREFIX = re.compile(
+    r"^(?:hi|hello|hey|howdy|good\s+(?:morning|afternoon|evening)|greetings|sup|yo)\b"
+    r"(?:[,\s]+(?:there|team|everyone|folks|all|friends?)\b)?"
+    r"(?:\s*[,!.?:;…—–]+\s*|$)",
     re.IGNORECASE,
 )
 _MATH_PATTERNS = re.compile(
@@ -147,11 +150,11 @@ def _heuristic_classify(
 
     Used as fallback when LLM is unavailable or for speed mode.
     """
-    q_lower = query.strip().lower()
+    q_lower = _GREETING_PREFIX.sub("", query.strip(), count=1).lower()
     words = set(q_lower.split())
 
     # Greetings / trivial
-    if _GREETING_PATTERNS.match(q_lower) or len(q_lower) < 4:
+    if len(q_lower) < 4:
         return QueryClassification(
             skip_search=True,
             search_local_db=False,
@@ -247,7 +250,65 @@ def _parse_classification_response(raw: str) -> dict[str, Any]:
     except StructuredOutputParseError:
         pass
 
-    raise ValueError(f"Could not parse classification JSON from: {text[:200]}")
+    raise ValueError("Classifier response did not contain a JSON object")
+
+
+_ROUTING_FIELDS = ("skip_search", "search_local_db", "search_web", "search_academic", "search_discussions")
+_CLASSIFIER_INTENTS = {
+    "factual", "exploratory", "comparative", "procedural", "definitional",
+    "causal", "temporal", "analytical", "conversational", "creative",
+}
+_INVALID_CLASSIFICATION = "invalid_classifier_response"
+
+
+def _routing_bool(value: Any) -> bool:
+    """Accept JSON booleans and their literal text equivalents."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        literal = value.strip().lower()
+        if literal in {"true", "false"}:
+            return literal == "true"
+    raise ValueError("Invalid classifier routing flag")
+
+
+def _decode_classification(response: Any, query: str) -> QueryClassification:
+    """Validate the complete provider decision before any of its fields are used."""
+    text = extract_response_content(response)
+    if not text and isinstance(response, dict):
+        text = response.get("content") or response.get("text")
+    elif not text:
+        text = getattr(response, "content", None)
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("Missing classifier response text")
+    parsed = _parse_classification_response(text)
+    flags = {field: _routing_bool(parsed[field]) for field in _ROUTING_FIELDS if field in parsed}
+    if not flags:
+        raise ValueError("Classifier response has no routing flags")
+
+    confidence = parsed.get("confidence", 0.7)
+    if isinstance(confidence, bool):
+        raise ValueError("Invalid classifier confidence")
+    confidence = float(confidence)
+    if not 0 <= confidence <= 1:
+        raise ValueError("Classifier confidence must be between zero and one")
+    intent = parsed.get("detected_intent", "factual")
+    if intent not in _CLASSIFIER_INTENTS:
+        raise ValueError("Unknown classifier intent")
+    standalone = parsed.get("standalone_query", query)
+    reasoning = parsed.get("reasoning", "")
+    if not isinstance(standalone, str) or not isinstance(reasoning, str):
+        raise ValueError("Invalid classifier text")
+
+    if flags.get("skip_search"):
+        flags = {field: field == "skip_search" for field in _ROUTING_FIELDS}
+    return QueryClassification(
+        **flags,
+        standalone_query=standalone.strip() or query,
+        detected_intent=intent,
+        confidence=confidence,
+        reasoning=reasoning,
+    )
 
 
 async def classify_query(
@@ -276,10 +337,9 @@ async def classify_query(
     Returns:
         QueryClassification with routing decisions and reformulated query.
     """
-    # Fast path: heuristic for obviously classifiable queries
-    q_stripped = query.strip()
-    if _GREETING_PATTERNS.match(q_stripped.lower()) or _MATH_PATTERNS.match(q_stripped):
-        return _heuristic_classify(query, chat_history)
+    substantive_query = _GREETING_PREFIX.sub("", query.strip(), count=1)
+    if not substantive_query or _MATH_PATTERNS.fullmatch(substantive_query):
+        return _heuristic_classify(substantive_query or query, chat_history)
 
     # Attempt LLM classification
     try:
@@ -290,7 +350,7 @@ async def classify_query(
         provider = (llm_provider or "openai").strip().lower()
         model = (llm_model or "").strip() or None
 
-        user_prompt = _build_classifier_user_prompt(query, chat_history)
+        user_prompt = _build_classifier_user_prompt(substantive_query, chat_history)
 
         call_kwargs: dict[str, Any] = {
             "api_provider": provider,
@@ -327,45 +387,14 @@ async def classify_query(
             logger.warning("Query classification was refused by moderation, using the heuristic")
             return _heuristic_classify(query, chat_history)
 
-        # Extract text content from response
-        response_text = ""
-        if isinstance(raw_response, str):
-            response_text = raw_response
-        elif isinstance(raw_response, dict):
-            # OpenAI-style response
-            choices = raw_response.get("choices", [])
-            if choices:
-                msg = choices[0].get("message", {})
-                response_text = msg.get("content", "")
-            if not response_text:
-                response_text = raw_response.get("content", "") or raw_response.get("text", "")
-        elif hasattr(raw_response, "content"):
-            response_text = str(raw_response.content)
-        else:
-            response_text = str(raw_response)
+        try:
+            classification = _decode_classification(raw_response, substantive_query)
+        except (ValueError, TypeError, AttributeError, LookupError, OverflowError, RecursionError):
+            logger.warning("Invalid classifier response, using local retrieval")
+            if stage_metadata is not None:
+                stage_metadata.update(failure_code=_INVALID_CLASSIFICATION, verification_available=False)
+            return QueryClassification(standalone_query=query, confidence=0.0, reasoning=_INVALID_CLASSIFICATION)
 
-        if not response_text.strip():
-            logger.warning("Empty LLM response for query classification, falling back to heuristic")
-            if credential_runtime is not None and stage_metadata is not None:
-                stage_metadata.update(
-                    failure_code="provider_unavailable",
-                    verification_available=False,
-                )
-            return _heuristic_classify(query, chat_history)
-
-        parsed = _parse_classification_response(response_text)
-
-        classification = QueryClassification(
-            skip_search=bool(parsed.get("skip_search", False)),
-            search_local_db=bool(parsed.get("search_local_db", True)),
-            search_web=bool(parsed.get("search_web", False)),
-            search_academic=bool(parsed.get("search_academic", False)),
-            search_discussions=bool(parsed.get("search_discussions", False)),
-            standalone_query=str(parsed.get("standalone_query", query)).strip() or query,
-            detected_intent=str(parsed.get("detected_intent", "factual")),
-            confidence=float(parsed.get("confidence", 0.7)),
-            reasoning=str(parsed.get("reasoning", "")),
-        )
         if credential_runtime is not None and stage_metadata is not None:
             stage_metadata.pop("failure_code", None)
             stage_metadata["verification_available"] = True
@@ -573,30 +602,27 @@ async def classify_and_reformulate(
             stage_metadata.update(update)
 
     classification_stage_metadata: dict[str, Any] = {}
-    runtime_kwargs = (
-        {
-            "credential_runtime": credential_runtime,
-            "stage_metadata": classification_stage_metadata,
-        }
-        if credential_runtime is not None
-        else {}
-    )
     classification = await classify_query(
         query=query,
         chat_history=chat_history,
         llm_provider=llm_provider,
         llm_model=llm_model,
-        **runtime_kwargs,
+        credential_runtime=credential_runtime,
+        stage_metadata=classification_stage_metadata,
     )
     _merge_stage_trust(classification_stage_metadata)
+    if classification_stage_metadata.get("failure_code") == _INVALID_CLASSIFICATION:
+        return classification
 
     # If chat history exists and the standalone_query is still the same as
     # the original (classification might not have reformulated properly),
     # attempt dedicated reformulation
-    if chat_history and classification.standalone_query.strip().lower() == query.strip().lower():
+    substantive_query = _GREETING_PREFIX.sub("", query.strip(), count=1)
+    unchanged_queries = {substantive_query.lower(), query.strip().lower()}
+    if chat_history and classification.standalone_query.strip().lower() in unchanged_queries:
         # Check if query looks like a follow-up (contains pronouns/references)
         follow_up_indicators = {"it", "they", "this", "that", "those", "these", "its", "their"}
-        query_words = set(query.lower().split())
+        query_words = set(re.findall(r"\w+", substantive_query.lower()))
         if query_words & follow_up_indicators:
             reformulation_stage_metadata: dict[str, Any] = {}
             reformulation_runtime_kwargs = (
@@ -608,7 +634,7 @@ async def classify_and_reformulate(
                 else {}
             )
             reformulated = await reformulate_query(
-                query=query,
+                query=substantive_query,
                 chat_history=chat_history,
                 llm_provider=llm_provider,
                 llm_model=llm_model,

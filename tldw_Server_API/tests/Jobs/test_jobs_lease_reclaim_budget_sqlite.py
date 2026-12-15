@@ -1419,7 +1419,7 @@ def test_sqlite_expired_terminal_recovery_close_failure_preserves_postcommit_eff
     wrapped: _CloseThenRaiseSQLite | None = None
     recovered_counts: list[int] = []
 
-    def recover_with_close_failure(**scope):
+    def recover_with_close_failure(*, conn=None, **scope):
         nonlocal wrapped
         original_connect = jm._connect
 
@@ -1432,6 +1432,8 @@ def test_sqlite_expired_terminal_recovery_close_failure_preserves_postcommit_eff
 
         jm._connect = fail_recovery_close  # type: ignore[method-assign]
         try:
+            # conn is the caller's shared tick connection here; recover its
+            # OWN connection so the close-failure wrapper applies.
             recovered = original_recover(**scope)
             recovered_counts.append(int(recovered))
             return recovered
@@ -1602,6 +1604,7 @@ def test_sqlite_concurrent_maintenance_reconciles_missed_dependent_cancellation_
         queue: str | None = None,
         owner_user_id: str | None = None,
         job_type: str | None = None,
+        conn=None,
     ) -> int:
         nonlocal reconciliation_attempts
         reconciliation_attempts += 1
@@ -1612,6 +1615,7 @@ def test_sqlite_concurrent_maintenance_reconciles_missed_dependent_cancellation_
             queue=queue,
             owner_user_id=owner_user_id,
             job_type=job_type,
+            conn=conn,
         )
 
     monkeypatch.setattr(

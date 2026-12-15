@@ -99,6 +99,9 @@ vi.mock("@/hooks/useSpeechRecognition", () => ({
 }))
 
 vi.mock("../../hooks", () => ({
+  useUndoLastReviewMutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useFlashcardStateMutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
+
   useDecksQuery: vi.fn(),
   useCramQueueQuery: vi.fn(),
   useReviewQuery: vi.fn(),
@@ -156,6 +159,7 @@ describe("ReviewTab study assistant panel", () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    assistantMutateAsync.mockReset()
     speechRecognitionState.supported = true
     speechRecognitionState.isListening = false
     speechRecognitionState.transcript = ""
@@ -331,7 +335,6 @@ describe("ReviewTab study assistant panel", () => {
 
   const openAssistantPanel = () => {
     openReviewHelp()
-    fireEvent.click(screen.getByTestId("flashcards-study-assistant-toggle"))
   }
 
   it("keeps review recall first and resets explicit help when the active card changes", async () => {
@@ -340,11 +343,12 @@ describe("ReviewTab study assistant panel", () => {
     expect(screen.getByRole("button", { name: "Show answer (Space)" })).toBeInTheDocument()
     expect(screen.queryByTestId("flashcards-review-study-assistant")).not.toBeInTheDocument()
     expect(screen.getByTestId("flashcards-review-assistant-toggle")).toHaveTextContent("Need help?")
+    expect(screen.getByTestId("flashcards-review-assistant-toggle")).toHaveAttribute("aria-expanded", "false")
 
     openReviewHelp()
 
     expect(screen.getByTestId("flashcards-review-study-assistant")).toBeInTheDocument()
-    expect(screen.getByTestId("flashcards-review-assistant-toggle")).toHaveTextContent("Hide help")
+    expect(screen.getByTestId("flashcards-review-assistant-toggle")).toHaveAttribute("aria-expanded", "true")
 
     activeReviewCard = {
       ...activeReviewCard,
@@ -365,26 +369,26 @@ describe("ReviewTab study assistant panel", () => {
     await waitFor(() => {
       expect(screen.queryByTestId("flashcards-review-study-assistant")).not.toBeInTheDocument()
     })
-    expect(screen.getByTestId("flashcards-review-assistant-toggle")).toHaveTextContent("Need help?")
+    expect(screen.getByTestId("flashcards-review-assistant-toggle")).toHaveAttribute("aria-expanded", "false")
     expect(screen.getByText("What reabsorbs glucose?")).toBeInTheDocument()
   })
 
-  it("keeps assistant actions collapsed before answer reveal and expands on demand", () => {
+  it("keeps assistant hidden before answer reveal and opens expanded in drawer on demand", () => {
     renderReviewTab()
+
+    expect(screen.queryByRole("button", { name: "Explain" })).not.toBeInTheDocument()
+    expect(screen.queryByText("Earlier explanation")).not.toBeInTheDocument()
 
     openReviewHelp()
 
     expect(screen.getByTestId("flashcards-review-study-assistant")).toBeInTheDocument()
-    expect(screen.getByText("Need help understanding this card?")).toBeInTheDocument()
-    expect(screen.queryByRole("button", { name: "Explain" })).not.toBeInTheDocument()
-    expect(screen.queryByText("Earlier explanation")).not.toBeInTheDocument()
-
-    fireEvent.click(screen.getByTestId("flashcards-study-assistant-toggle"))
-
     expect(screen.getByRole("button", { name: "Explain" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Fact-check me" })).toBeInTheDocument()
     expect(screen.getByText("Earlier explanation")).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Play reply" })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId("flashcards-study-assistant-toggle"))
+    expect(screen.queryByRole("button", { name: "Explain" })).not.toBeInTheDocument()
   })
 
   it("submits explain actions immediately", async () => {
@@ -426,7 +430,7 @@ describe("ReviewTab study assistant panel", () => {
         request: {
           action: "fact_check",
           message: "I think the glomerulus filters blood.",
-          input_modality: "voice_transcript"
+          input_modality: "text"
         }
       })
     })
@@ -437,9 +441,11 @@ describe("ReviewTab study assistant panel", () => {
 
     openAssistantPanel()
     fireEvent.click(screen.getByRole("button", { name: "Fact-check me" }))
-
-    expect(speechRecognitionState.start).toHaveBeenCalledTimes(1)
+    expect(speechRecognitionState.start).not.toHaveBeenCalled()
     expect(screen.getByText("Confirm transcript")).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole("button", { name: "Start dictation" }))
+    expect(speechRecognitionState.start).toHaveBeenCalledTimes(1)
 
     speechRecognitionState.isListening = true
     speechRecognitionState.stop.mockClear()
@@ -590,10 +596,10 @@ describe("ReviewTab study assistant panel", () => {
 
     await waitFor(() => {
       expect(screen.getByText("Conversation changed elsewhere.")).toBeInTheDocument()
-      expect(screen.getByRole("button", { name: "Retry transcript review" })).toBeInTheDocument()
+      expect(screen.getByRole("button", { name: /Retry/i })).toBeInTheDocument()
     })
 
-    fireEvent.click(screen.getByRole("button", { name: "Retry transcript review" }))
+    fireEvent.click(screen.getByRole("button", { name: /Retry/i }))
 
     await waitFor(() => {
       expect(assistantMutateAsync).toHaveBeenNthCalledWith(2, {
@@ -601,7 +607,7 @@ describe("ReviewTab study assistant panel", () => {
         request: {
           action: "fact_check",
           message: "I think the glomerulus filters blood.",
-          input_modality: "voice_transcript"
+          input_modality: "text"
         }
       })
     })

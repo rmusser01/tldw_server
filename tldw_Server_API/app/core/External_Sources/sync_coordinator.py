@@ -129,6 +129,7 @@ async def reconcile_file_change(
                 job_id=job_id,
             ),
             overwrite=False,
+            **({"initial_version_uuid": change.replay_key} if change.replay_key else {}),
         )
         if media_id is None:
             raise ValueError(f"Failed to create media for source={source_id} remote_id={change.remote_id}")  # noqa: TRY003
@@ -195,7 +196,16 @@ async def reconcile_file_change(
                 content=content,
                 job_id=job_id,
             ),
+            **({"version_uuid": change.replay_key} if change.replay_key else {}),
         )
+        bound_version = binding.get("current_version_number")
+        if change.replay_key and bound_version and update_result["document_version_number"] < bound_version:
+            # A previously published revision may appear again on a later
+            # provider page. Keep the newer binding already visible to clients.
+            return SyncReconcileResult(
+                action="", media_id=int(media_id), binding_id=int(binding["id"]),
+                current_version_number=bound_version, sync_status=binding.get("sync_status"),
+            )
         binding = await svc.upsert_external_item_binding(
             connectors_db,
             source_id=source_id,

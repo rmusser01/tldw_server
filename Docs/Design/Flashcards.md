@@ -4,17 +4,19 @@
 
 This note defines Flashcards UI consistency rules for tabs, create-entry routing, and drawer behavior.
 
-### Navigation Labels
+### Navigation Labels (ADR-144)
 
-- Use `Study`, `Manage`, `Transfer` for Flashcards top-level tabs.
-- Keep tab keys stable (`review`, `cards`, `importExport`) to avoid breaking keyboard-shortcut routing and deep state references.
+- Use `Study`, `Library`, `Create`, `Transfer` for Flashcards top-level tabs, governed by [ADR-144](../ADR/144-flashcards-study-ecosystem-ia-srs-and-lifecycle-boundaries.md).
+- Canonical tab keys are `review` (`Study`), `cards` (`Library`: Decks & Cards, Study Packs, Review Plans, Scheduler), `create` (`Create`: AI Generation, Study Packs, Image Occlusion, Templates), and `importExport` (`Transfer`: Import, Export). Legacy `?tab=templates`, `?tab=scheduler`, and `?tab=importExport` deep links remain fully supported.
+- During active review sessions (`Study` tab with a card loaded), **Focus Mode** hides the workspace banner, top-level tab strip, Source Review Plans panel, Analytics summary, and Recent Sessions list, leaving a slim focus bar (`← Decks`, card progress, Bury, Suspend, End Session) and the flashcard stage. Study Assistant opens in a slide-over drawer rather than splitting the card column.
+- Scope defaults to `All decks` (Personal + Workspace decks clearly badged with a 1-click filter for Personal or a specific Workspace).
 
 Reference: `apps/packages/ui/src/components/Flashcards/FlashcardsManager.tsx`
 
 ### Primary Create Entry Point
 
-- All secondary create actions (for example, Study empty state or top CTA) should route through the shared manager-level create entry point.
-- The manager emits `openCreateSignal` to `ManageTab`, which opens `FlashcardCreateDrawer`.
+- All secondary create actions (for example, Study empty state or the unified `+ Create ▾` menu in the tab bar) route through the shared manager-level create entry point.
+- Manual card creation emits `openCreateSignal` to `ManageTab`, which opens `FlashcardCreateDrawer`; AI generation, Study Packs, Image Occlusion, and Templates route cleanly to the `Create` tab.
 - Avoid adding isolated create flows that bypass this routed path.
 
 Reference:
@@ -23,7 +25,7 @@ Reference:
 
 ### Drawer Standards
 
-- Use shared drawer width token `FLASHCARDS_DRAWER_WIDTH_PX` for Create/Edit/Move drawers.
+- Use shared drawer width token `FLASHCARDS_DRAWER_WRAPPER_STYLE` (`width: FLASHCARDS_DRAWER_WIDTH_PX, maxWidth: "100vw"`) for Create/Edit/Move/Assistant/Plan drawers so mobile viewports never clip.
 - Keep action order aligned as: `Cancel` -> secondary action -> primary action.
 - Use consistent section rhythm (`mb-6`) and section headers for Organization/Content blocks.
 

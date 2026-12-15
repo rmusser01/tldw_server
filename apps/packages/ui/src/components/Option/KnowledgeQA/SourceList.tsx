@@ -31,6 +31,7 @@ import {
   type SourceSortMode,
 } from "./sourceListUtils"
 import { isEditableTarget } from "@/utils/editable-target"
+import { smoothScrollBehavior } from "@/utils/reduced-motion"
 
 const PAGE_SIZE = 10
 const SOURCE_LIST_FILTER_STORAGE_PREFIX = "knowledge_qa_source_filters:"
@@ -566,7 +567,7 @@ export function SourceList({ className, layout = "main" }: SourceListProps) {
         const element = document.getElementById(
           `source-card-${selectedItem.originalIndex}`
         )
-        element?.scrollIntoView({ behavior: "smooth", block: "center" })
+        element?.scrollIntoView({ behavior: smoothScrollBehavior(), block: "center" })
         return
       }
 
@@ -593,7 +594,7 @@ export function SourceList({ className, layout = "main" }: SourceListProps) {
         const nextIndex = visibleIndices[nextPosition]
         focusSource(nextIndex)
         const element = document.getElementById(`source-card-${nextIndex}`)
-        element?.scrollIntoView({ behavior: "smooth", block: "center" })
+        element?.scrollIntoView({ behavior: smoothScrollBehavior(), block: "center" })
         return
       }
 

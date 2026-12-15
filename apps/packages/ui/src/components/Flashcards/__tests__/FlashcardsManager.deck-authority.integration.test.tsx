@@ -18,6 +18,8 @@ vi.mock("@/services/background-proxy", () => ({ bgRequest: (...args: unknown[]) 
 vi.mock("@/services/prompt-studio", () => ({ getLlmProviders: async () => ({ providers: ["local"] }) }))
 vi.mock("@/hooks/useAntdMessage", () => ({ useAntdMessage: () => mocks.messages }))
 vi.mock("../hooks", async (original) => ({
+  useDeleteDeckMutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
+
   ...await original<typeof import("../hooks")>(),
   useImportLimitsQuery: () => ({ data: null })
 }))
@@ -35,7 +37,11 @@ vi.mock("../tabs", async () => ({
   TemplatesTab: () => null,
   ImportExportTab: (await import("../tabs/ImportExportTab")).ImportExportTab
 }))
-vi.mock("../components", () => ({ KeyboardShortcutsModal: () => null }))
+vi.mock("../components", () => ({
+  DeckShareModal: () => null,
+  StudyPacksLibraryPanel: () => null,
+  SourceReviewPlansPanel: () => null,
+ KeyboardShortcutsModal: () => null }))
 vi.mock("../components/StudyPackCreateDrawer", () => ({ StudyPackCreateDrawer: () => null }))
 vi.mock("../tabs/ImportExport/StudyPackPanel", () => ({ StudyPackPanel: () => null }))
 vi.mock("../tabs/ImportExport/ImportPanel", () => ({ ImportPanel: () => null }))
@@ -44,7 +50,18 @@ vi.mock("../tabs/ImageOcclusionPanel", () => ({ ImageOcclusionPanel: () => null 
 vi.mock("@/hooks/useUndoNotification", () => ({ useUndoNotification: () => ({ showUndoNotification: vi.fn() }) }))
 vi.mock("@/hooks/useServerOnline", () => ({ useServerOnline: () => true }))
 vi.mock("@/hooks/useServerCapabilities", () => ({ useServerCapabilities: () => ({ capabilities: { hasFlashcards: true }, loading: false }) }))
-vi.mock("wxt/browser", () => ({ browser: { runtime: {}, tabs: {} } }))
+vi.mock("wxt/browser", () => ({
+  browser: {
+    runtime: {},
+    tabs: {},
+    storage: {
+      onChanged: {
+        addListener: vi.fn(),
+        removeListener: vi.fn()
+      }
+    }
+  }
+}))
 vi.mock("react-i18next", () => ({ useTranslation: () => ({
   t: (key: string, options?: string | Record<string, unknown>) => typeof options === "string" ? options : String(options?.defaultValue || key).replace(/\{\{(\w+)\}\}/g, (_match, name: string) => String(options?.[name] ?? ""))
 }) }))
@@ -69,7 +86,7 @@ const QuizLocation = () => {
   const location = useLocation()
   return <output data-testid="quiz-location">{location.pathname}{location.search}</output>
 }
-const mount = (initialEntry = "/flashcards?tab=importExport") => {
+const mount = (initialEntry = "/flashcards?tab=create") => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
   clients.push(client)
   render(<QueryClientProvider client={client}><MemoryRouter initialEntries={[initialEntry]}><Navigation /><Routes>
@@ -140,7 +157,7 @@ describe("Flashcards deck authority with the actual QueryClient", () => {
     await waitFor(() => expect(reject).toBeTypeOf("function"))
     expect(screen.getByTestId("review-deck")).toHaveTextContent("7")
     await act(async () => { reject(new Error("Catalogue temporarily unavailable")) })
-    await waitFor(() => expect(client.getQueryState(["flashcards:decks", { include_workspace_items: false }])?.status).toBe("error"))
+    await waitFor(() => expect(client.getQueryState(["flashcards:decks", { include_workspace_items: true }])?.status).toBe("error"))
     expect(screen.getByTestId("flashcards-to-quiz-cta")).toBeEnabled()
     expect(screen.getByTestId("review-deck")).toHaveTextContent("7")
 
@@ -150,7 +167,7 @@ describe("Flashcards deck authority with the actual QueryClient", () => {
     await waitFor(() => expect(screen.getByTestId("flashcards-to-quiz-cta")).toBeDisabled())
     fireEvent.click(screen.getByRole("button", { name: "Select live deck" }))
     fireEvent.click(screen.getByTestId("flashcards-to-quiz-cta"))
-    expect(await screen.findByTestId("quiz-location")).toHaveTextContent(/^\/quiz\?tab=take&source=flashcards&deck_id=12$/)
+    expect(await screen.findByTestId("quiz-location")).toHaveTextContent(/^\/quiz\?tab=take&source=flashcards&deck_id=12(&include_workspace_items=1)?(&deck_name=Remaining\+deck)?$/)
   })
 
   it("checks beyond the first 100 decks before retiring a deep link from a full page", async () => {
@@ -175,7 +192,7 @@ describe("Flashcards deck authority with the actual QueryClient", () => {
 
   it("keeps the Study deck cleared when the user explicitly chooses all decks", async () => {
     const client = mount("/flashcards?tab=review&deck_id=7")
-    await waitFor(() => expect(client.getQueryData(["flashcards:decks", { include_workspace_items: false }])).toHaveLength(1))
+    await waitFor(() => expect(client.getQueryData(["flashcards:decks", { include_workspace_items: true }])).toHaveLength(1))
     fireEvent.click(screen.getByRole("button", { name: "Clear live deck" }))
     expect(screen.getByTestId("review-deck")).toHaveTextContent("all")
     expect(screen.getByTestId("flashcards-to-quiz-cta")).toBeDisabled()
@@ -183,14 +200,14 @@ describe("Flashcards deck authority with the actual QueryClient", () => {
 
   it("verifies a different incoming Study link against a new catalogue", async () => {
     const client = mount("/flashcards?tab=review&deck_id=7")
-    const firstKey = ["flashcards:decks", { include_workspace_items: false }]
+    const firstKey = ["flashcards:decks", { include_workspace_items: true }]
     await waitFor(() => expect(client.getQueryData(firstKey)).toHaveLength(1))
     mocks.decks = [...mocks.decks, { id: 15, name: "Newly available deck" }]
     fireEvent.click(screen.getByRole("button", { name: "Open new Study link" }))
     await waitFor(() => expect(client.getQueryData(firstKey)).toHaveLength(2))
     expect(screen.getByTestId("review-deck")).toHaveTextContent("15")
     fireEvent.click(screen.getByTestId("flashcards-to-quiz-cta"))
-    expect(await screen.findByTestId("quiz-location")).toHaveTextContent(/^\/quiz\?tab=take&source=flashcards&deck_id=15$/)
+    expect(await screen.findByTestId("quiz-location")).toHaveTextContent(/^\/quiz\?tab=take&source=flashcards&deck_id=15(&include_workspace_items=1)?(&deck_name=Newly\+available\+deck)?$/)
   })
 
   it("retires a pending later page when the user chooses a visible deck", async () => {
@@ -212,7 +229,7 @@ describe("Flashcards deck authority with the actual QueryClient", () => {
     await act(async () => { resolve([]) })
     expect(screen.getByTestId("review-deck")).toHaveTextContent("12")
     fireEvent.click(screen.getByTestId("flashcards-to-quiz-cta"))
-    expect(await screen.findByTestId("quiz-location")).toHaveTextContent(/^\/quiz\?tab=take&source=flashcards&deck_id=12$/)
+    expect(await screen.findByTestId("quiz-location")).toHaveTextContent(/^\/quiz\?tab=take&source=flashcards&deck_id=12(&include_workspace_items=1)?(&deck_name=Study\+deck\+12)?$/)
   })
 
   it("does not restore Alice's deck label after Settings logout, Bob login and Back", async () => {

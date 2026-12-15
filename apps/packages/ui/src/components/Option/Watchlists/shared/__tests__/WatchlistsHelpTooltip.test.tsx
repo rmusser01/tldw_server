@@ -25,10 +25,13 @@ vi.mock("antd", () => ({
       {children}
     </button>
   ),
-  Tooltip: ({ title, children }: any) => (
-    <div>
+  Popover: ({ title, content, trigger, children }: any) => (
+    <div data-trigger={Array.isArray(trigger) ? trigger.join(",") : trigger}>
       {children}
-      <div data-testid="tooltip-content">{title}</div>
+      <div data-testid="popover-content">
+        <div>{title}</div>
+        {content}
+      </div>
     </div>
   )
 }))
@@ -57,7 +60,7 @@ describe("WatchlistsHelpTooltip", () => {
     {
       topic: "ttl",
       label: "retention window",
-      title: "Control how long outputs stay available",
+      title: "Control how long reports stay available",
       description:
         "Set retention to keep briefings only as long as your review workflow needs before automatic cleanup."
     },
@@ -71,7 +74,7 @@ describe("WatchlistsHelpTooltip", () => {
     {
       topic: "claimClusters",
       label: "claim tracking",
-      title: "Track repeating claims across sources",
+      title: "Track repeating claims across feeds",
       description:
         "Subscribe to claim clusters to follow how the same claim evolves across feeds without manual tagging."
     }

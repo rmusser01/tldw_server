@@ -217,3 +217,45 @@ def test_planned_fill_blank_requires_blank_marker_and_answer(question_text, answ
             },
             {"question_type": "fill_blank"},
         )
+
+
+def test_requested_matching_question_keeps_ordinary_tags():
+    options = ["A", "B", "C", "D"]
+    [item] = quiz_generator._normalize_questions(
+        [{
+            "question_type": "matching",
+            "question_text": "Match the terms to their definitions.",
+            "options": options,
+            "correct_answer": dict(zip(options, ["One", "Two", "Three", "Four"], strict=True)),
+            "tags": ["unit", "UNIT", "best-of-five", "practice"],
+        }],
+        default_source_type="note",
+        default_source_id="sample",
+        selected_types=["matching"],
+    )
+    assert item["tags"] == ["unit", "practice"]
+
+
+@pytest.mark.parametrize(
+    "options, answer, question_type",
+    [
+        (["A", None, "C", "D"], [1], "multi_select"),
+        (["A", " ", "C", "D", "E"], [1], "multi_select"),
+        (["A", "B", "C", "D"], ["ß"], "multi_select"),
+        (["A", "B", "C", "D"], {"A": None, "B": "two", "C": "three", "D": "four"}, "matching"),
+        (["A", "B", "C", "D"], {"A": 42, "B": "two", "C": "three", "D": "four"}, "matching"),
+    ],
+)
+def test_requested_advanced_types_reject_invalid_labels_or_keys(options, answer, question_type):
+    with pytest.raises(ValueError):
+        quiz_generator._normalize_questions(
+            [{
+                "question_type": question_type,
+                "question_text": "Identify the corresponding terms.",
+                "options": options,
+                "correct_answer": answer,
+            }],
+            default_source_type="note",
+            default_source_id="sample",
+            selected_types=[question_type],
+        )

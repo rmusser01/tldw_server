@@ -1,11 +1,17 @@
 import { ChatTldw } from "./ChatTldw"
 import type { ChatScope } from "@/types/chat-scope"
+import {
+  DEFAULT_CHAT_SETTINGS,
+  MAX_TOOL_CALLS_PER_TURN_KEY,
+  normalizeMaxToolCallsPerTurn
+} from "@/types/chat-settings"
 import type { ChatResearchContext } from "@/services/tldw/TldwApiClient"
 import type { ServicePromptRequestScope } from "@/services/tldw/domains/service-prompts"
+import { createSafeStorage } from "@/utils/safe-storage"
 import {
-  getAllDefaultModelSettings,
-  getModelSettings
+  getAllDefaultModelSettings
 } from "@/services/model-settings"
+import { getSavedModelSettings } from "./chat-sampling-defaults"
 import { getDefaultApiProvider } from "@/services/tldw-server"
 import { tldwModels } from "@/services/tldw"
 import { normalizeProviderAvailabilityKey } from "@/services/tldw/model-provider-availability"
@@ -26,6 +32,7 @@ type PageAssistModelOptions = {
   model: string
   toolChoice?: ToolChoice
   tools?: Record<string, unknown>[]
+  maxToolCalls?: number
   saveToDb?: boolean
   conversationId?: string
   historyMessageLimit?: number
@@ -63,6 +70,7 @@ export const pageAssistModel = async ({
   model,
   toolChoice,
   tools,
+  maxToolCalls,
   saveToDb,
   conversationId,
   historyMessageLimit,
@@ -145,6 +153,22 @@ export const pageAssistModel = async ({
     hasMcp: mcpHealthState !== "unavailable",
     counts: !tools && hasStoredFilterCounts ? toolCounts : undefined
   })
+  let storedMaxToolCalls: number | undefined
+  if (maxToolCalls === undefined) {
+    try {
+      const chatSettingsStorage = createSafeStorage()
+      storedMaxToolCalls = normalizeMaxToolCallsPerTurn(
+        await chatSettingsStorage.get(MAX_TOOL_CALLS_PER_TURN_KEY)
+      )
+    } catch {
+      storedMaxToolCalls = undefined
+    }
+  }
+  const hasToolsAttached = Array.isArray(toolRequest.tools) && toolRequest.tools.length > 0
+  const normalizedMaxToolCalls =
+    normalizeMaxToolCallsPerTurn(maxToolCalls) ??
+    storedMaxToolCalls ??
+    (hasToolsAttached ? DEFAULT_CHAT_SETTINGS.maxToolCallsPerTurn : undefined)
   const resolvedConversationId =
     conversationId && conversationId.trim().length > 0
       ? conversationId.trim()
@@ -194,7 +218,11 @@ export const pageAssistModel = async ({
     extraBody ?? currentChatModelSettings.extraBody
   )
   const userDefaultModelSettings = await getAllDefaultModelSettings()
+  // Normal Chat previously stored these settings under the unqualified ID.
+  const modelSettings = await getSavedModelSettings(model, selectedModel.provider ? selectedModel.modelId : null)
 
+  // This chat's value wins; saved per-model settings are the starting point
+  // when the chat sets nothing, then device defaults. `??` keeps a saved 0.
   const {
     keepAlive,
     temperature,
@@ -218,71 +246,96 @@ export const pageAssistModel = async ({
   } = {
     keepAlive:
       currentChatModelSettings?.keepAlive ??
+      modelSettings?.keepAlive ??
       userDefaultModelSettings?.keepAlive,
     temperature:
       currentChatModelSettings?.temperature ??
+      modelSettings?.temperature ??
       userDefaultModelSettings?.temperature,
     frequencyPenalty:
       currentChatModelSettings?.frequencyPenalty ??
+      modelSettings?.frequencyPenalty ??
       userDefaultModelSettings?.frequencyPenalty,
     presencePenalty:
       currentChatModelSettings?.presencePenalty ??
+      modelSettings?.presencePenalty ??
       userDefaultModelSettings?.presencePenalty,
-    topK: currentChatModelSettings?.topK ?? userDefaultModelSettings?.topK,
-    topP: currentChatModelSettings?.topP ?? userDefaultModelSettings?.topP,
+    topK:
+      currentChatModelSettings?.topK ??
+      modelSettings?.topK ??
+      userDefaultModelSettings?.topK,
+    topP:
+      currentChatModelSettings?.topP ??
+      modelSettings?.topP ??
+      userDefaultModelSettings?.topP,
     numCtx:
-      currentChatModelSettings?.numCtx ?? userDefaultModelSettings?.numCtx,
+      currentChatModelSettings?.numCtx ??
+      modelSettings?.numCtx ??
+      userDefaultModelSettings?.numCtx,
     seed: currentChatModelSettings?.seed,
     numGpu:
-      currentChatModelSettings?.numGpu ?? userDefaultModelSettings?.numGpu,
+      currentChatModelSettings?.numGpu ??
+      modelSettings?.numGpu ??
+      userDefaultModelSettings?.numGpu,
     numPredict:
       currentChatModelSettings?.numPredict ??
+      modelSettings?.numPredict ??
       userDefaultModelSettings?.numPredict,
     useMMap:
-      currentChatModelSettings?.useMMap ?? userDefaultModelSettings?.useMMap,
-    minP: currentChatModelSettings?.minP ?? userDefaultModelSettings?.minP,
+      currentChatModelSettings?.useMMap ??
+      modelSettings?.useMMap ??
+      userDefaultModelSettings?.useMMap,
+    minP:
+      currentChatModelSettings?.minP ??
+      modelSettings?.minP ??
+      userDefaultModelSettings?.minP,
     repeatLastN:
       currentChatModelSettings?.repeatLastN ??
+      modelSettings?.repeatLastN ??
       userDefaultModelSettings?.repeatLastN,
     repeatPenalty:
       currentChatModelSettings?.repeatPenalty ??
+      modelSettings?.repeatPenalty ??
       userDefaultModelSettings?.repeatPenalty,
-    tfsZ: currentChatModelSettings?.tfsZ ?? userDefaultModelSettings?.tfsZ,
+    tfsZ:
+      currentChatModelSettings?.tfsZ ??
+      modelSettings?.tfsZ ??
+      userDefaultModelSettings?.tfsZ,
     numKeep:
-      currentChatModelSettings?.numKeep ?? userDefaultModelSettings?.numKeep,
+      currentChatModelSettings?.numKeep ??
+      modelSettings?.numKeep ??
+      userDefaultModelSettings?.numKeep,
     numThread:
       currentChatModelSettings?.numThread ??
+      modelSettings?.numThread ??
       userDefaultModelSettings?.numThread,
     useMlock:
-      currentChatModelSettings?.useMlock ?? userDefaultModelSettings?.useMlock,
+      currentChatModelSettings?.useMlock ??
+      modelSettings?.useMlock ??
+      userDefaultModelSettings?.useMlock,
     reasoningEffort:
       currentChatModelSettings?.reasoningEffort ??
+      modelSettings?.reasoningEffort ??
       userDefaultModelSettings?.reasoningEffort
   }
 
-  let modelSettings = await getModelSettings(model)
-  if (selectedModel.provider && Object.keys(modelSettings).length === 0) {
-    // Normal Chat previously stored these settings under the unqualified ID.
-    modelSettings = await getModelSettings(selectedModel.modelId)
-  }
-
-  const _keepAlive = modelSettings?.keepAlive || keepAlive || ""
+  const _keepAlive = keepAlive || ""
   const payload = {
     keepAlive: _keepAlive.length > 0 ? _keepAlive : undefined,
-    temperature: modelSettings?.temperature || temperature,
-    topK: modelSettings?.topK || topK,
-    topP: modelSettings?.topP || topP,
-    numCtx: modelSettings?.numCtx || numCtx,
-    numGpu: modelSettings?.numGpu || numGpu,
-    numPredict: modelSettings?.numPredict || numPredict,
-    useMMap: modelSettings?.useMMap || useMMap,
-    minP: modelSettings?.minP || minP,
-    repeatPenalty: modelSettings?.repeatPenalty || repeatPenalty,
-    repeatLastN: modelSettings?.repeatLastN || repeatLastN,
-    tfsZ: modelSettings?.tfsZ || tfsZ,
-    numKeep: modelSettings?.numKeep || numKeep,
-    numThread: modelSettings?.numThread || numThread,
-    useMlock: modelSettings?.useMlock || useMlock
+    temperature,
+    topK,
+    topP,
+    numCtx,
+    numGpu,
+    numPredict,
+    useMMap,
+    minP,
+    repeatPenalty,
+    repeatLastN,
+    tfsZ,
+    numKeep,
+    numThread,
+    useMlock
   }
 
   // Default to tldw_server chat model
@@ -291,8 +344,8 @@ export const pageAssistModel = async ({
     model: normalizedModelId,
     temperature: payload.temperature,
     topP: payload.topP,
-    frequencyPenalty: modelSettings?.frequencyPenalty ?? frequencyPenalty,
-    presencePenalty: modelSettings?.presencePenalty ?? presencePenalty,
+    frequencyPenalty,
+    presencePenalty,
     // Providers reject fields they don't support, so these go only where the
     // server says they are accepted (#3283).
     // The server takes a whole number for top_k.
@@ -303,13 +356,12 @@ export const pageAssistModel = async ({
     minP: modelSamplingFields.includes("min_p") ? payload.minP : undefined,
     maxTokens: payload.numPredict,
     streaming: true,
-    reasoningEffort: isValidReasoningEffort(modelSettings?.reasoningEffort)
-      ? modelSettings.reasoningEffort
-      : isValidReasoningEffort(reasoningEffort)
-        ? reasoningEffort
-        : undefined,
+    reasoningEffort: isValidReasoningEffort(reasoningEffort)
+      ? reasoningEffort
+      : undefined,
     toolChoice: toolRequest.toolChoice,
     tools: toolRequest.tools,
+    maxToolCalls: normalizedMaxToolCalls,
     supportsMultimodal: modelSupportsMultimodal,
     saveToDb: resolvedSaveToDb,
     conversationId: finalConversationId,

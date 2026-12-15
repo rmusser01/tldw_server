@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Iterable
+from dataclasses import dataclass, replace
 from typing import Any
 
 
@@ -83,6 +84,14 @@ class DiscoveryOACandidate:
 
 
 PHASE2A_MEDIA_HANDOFF_TYPES = frozenset({"pdf"})
+
+
+def rank_oa_candidates(candidates: Iterable[DiscoveryOACandidate]) -> tuple[DiscoveryOACandidate, ...]:
+    """Number distinct candidates in their final preference order for a single result."""
+    return tuple(
+        candidate if candidate.rank == rank else replace(candidate, rank=rank)
+        for rank, candidate in enumerate(candidates, start=1)
+    )
 
 
 def is_phase2a_media_handoff_candidate(candidate: DiscoveryOACandidate) -> bool:

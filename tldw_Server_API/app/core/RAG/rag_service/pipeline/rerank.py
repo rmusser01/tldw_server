@@ -2,8 +2,10 @@
 
 import asyncio
 import contextlib
+import contextvars
 import time
-from typing import TYPE_CHECKING, Any
+from collections.abc import Iterator
+from typing import TYPE_CHECKING, Any, TypedDict
 
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline as up
@@ -12,6 +14,67 @@ from .run_config import RagRunConfig
 
 if TYPE_CHECKING:
     from .run_state import PipelineState
+
+
+class EvaluationStageRankings(TypedDict, total=False):
+    """Request-local evidence for a retrieval recipe. Missing stages differ from empty lists."""
+
+    pre_rerank_documents: list[dict[str, Any]]
+    reranked_documents: list[dict[str, Any]]
+    final_k: int
+
+
+_EVALUATION_STAGE_RANKINGS: contextvars.ContextVar[EvaluationStageRankings | None] = (
+    contextvars.ContextVar("rag_evaluation_stage_rankings", default=None)
+)
+
+
+def get_evaluation_stage_rankings() -> EvaluationStageRankings | None:
+    """Return the active request-local evaluation stage ranking sink, if any."""
+    return _EVALUATION_STAGE_RANKINGS.get()
+
+
+@contextlib.contextmanager
+def capture_evaluation_stage_rankings() -> Iterator[EvaluationStageRankings]:
+    """Scope a request-local stage-ranking sink around a live evaluation retrieval call."""
+    rankings: EvaluationStageRankings = {}
+    token = _EVALUATION_STAGE_RANKINGS.set(rankings)
+    try:
+        yield rankings
+    finally:
+        _EVALUATION_STAGE_RANKINGS.reset(token)
+
+
+def ranking_identities(documents: list[Any], limit: int) -> list[dict[str, Any]]:
+    """Project just the bounded identifiers and offsets consumed by evaluation judgments."""
+    return [_ranking_identity(doc) for doc in documents[:limit]]
+
+
+def _ranking_identity(doc: Any) -> dict[str, Any]:
+    field = doc.get if isinstance(doc, dict) else lambda key: getattr(doc, key, None)
+    metadata = field("metadata") or {}
+    identity = {}
+    for name, aliases in (
+        ("id", ("id",)), ("source", ("source", "sql_target_id")),
+        ("chunk_id", ("chunk_id",)), ("media_id", ("media_id",)), ("note_id", ("note_id",)),
+        ("record_id", ("record_id", "source_id")),
+        ("start", ("start", "chunk_start", "start_char")), ("end", ("end", "chunk_end", "end_char")),
+    ):
+        for key in aliases:
+            value = field(key)
+            if value is None:
+                value = metadata.get(key)
+            if value is not None:
+                value = getattr(value, "value", value)
+                if isinstance(value, (str, int)):
+                    identity[name] = value
+                break
+    if "record_id" in identity:
+        if identity.get("source") == "media_db":
+            identity.setdefault("media_id", identity["record_id"])
+        elif identity.get("source") in ("notes", "notes_db"):
+            identity.setdefault("note_id", identity["record_id"])
+    return identity
 
 
 async def select_reranker(rcfg: RagRunConfig, state: "PipelineState") -> None:
@@ -158,8 +221,44 @@ async def select_reranker(rcfg: RagRunConfig, state: "PipelineState") -> None:
     state.rerank_debug_limit = max(1, int(rcfg.rerank.rerank_top_k or state.top_k or 1))
 
 
+def _rerank_input_cap(
+    rerank_top_k: Any,
+    top_k: Any,
+    candidate_count: int,
+    strategy: Any = None,
+) -> int:
+    """How many leading candidates the reranker may score.
+
+    Bounds rerank input so the reranker never scores far more candidates than
+    it can return, while allowing rank promotion when ``rerank_top_k`` is unset
+    and preserving the full stage-1 shortlist for ``TWO_TIER``. With neither
+    bound set, all ``candidate_count`` candidates are scored.
+    """
+    effective_k = int(rerank_top_k or top_k or 0)
+    if effective_k <= 0:
+        return candidate_count
+    is_two_tier = (
+        strategy == up.RerankingStrategy.TWO_TIER
+        or str(strategy or "").strip().lower() == "two_tier"
+    )
+    if is_two_tier:
+        cap = min(100, max(50, effective_k * 5))
+    else:
+        cap = max(effective_k * 2, int(top_k or 0))
+    return min(cap, candidate_count)
+
+
 async def apply_rerank(rcfg: RagRunConfig, state: "PipelineState") -> None:
     """Run the reranker (two-tier degrades to hybrid on failure) and record snapshots and timings."""
+    documents = state.result.documents or []
+    candidates = documents[
+        :_rerank_input_cap(
+            rcfg.rerank.rerank_top_k,
+            state.top_k,
+            len(documents),
+            strategy=state.selected_strategy,
+        )
+    ]
     try:
         if state.include_rerank_snapshots and isinstance(state.result.metadata, dict):
             state.result.metadata["pre_rerank_documents"] = up._serialize_rerank_debug_documents(
@@ -167,13 +266,15 @@ async def apply_rerank(rcfg: RagRunConfig, state: "PipelineState") -> None:
                 include_content=True,
                 limit=state.rerank_debug_limit,
             )
-        state.reranker = up.create_reranker(state.selected_strategy, state.rerank_config, llm_client=state.llm_client)
+        state.reranker = await asyncio.to_thread(
+            up.create_reranker, state.selected_strategy, state.rerank_config, llm_client=state.llm_client
+        )
         try:
             reranked = await state.resilient_call(
                 "reranking",
                 state.reranker.rerank,
                 state.query,
-                state.result.documents,
+                candidates,
             )
         finally:
             if (
@@ -216,12 +317,18 @@ async def apply_rerank(rcfg: RagRunConfig, state: "PipelineState") -> None:
             min_relevance_prob=rcfg.rerank.rerank_min_relevance_prob,
             sentinel_margin=rcfg.rerank.rerank_sentinel_margin,
         )
-        state.reranker = up.create_reranker(state.selected_strategy, state.rerank_config, llm_client=state.llm_client)
-        reranked = await state.resilient_call("reranking", state.reranker.rerank, state.query, state.result.documents)
+        state.reranker = await asyncio.to_thread(
+            up.create_reranker, state.selected_strategy, state.rerank_config, llm_client=state.llm_client
+        )
+        reranked = await state.resilient_call("reranking", state.reranker.rerank, state.query, candidates)
+    limit = rcfg.rerank.rerank_top_k or state.top_k
     if reranked and hasattr(reranked[0], "document"):
-        state.result.documents = [sd.document for sd in reranked[: (rcfg.rerank.rerank_top_k or state.top_k)]]
+        state.result.documents = [sd.document for sd in reranked[:limit]]
     else:
-        state.result.documents = reranked[: (rcfg.rerank.rerank_top_k or state.top_k)]
+        state.result.documents = reranked[:limit]
+    stage_rankings = _EVALUATION_STAGE_RANKINGS.get()
+    if stage_rankings is not None:
+        stage_rankings["final_k"] = limit
     if state.include_rerank_snapshots and isinstance(state.result.metadata, dict):
         state.result.metadata["reranked_documents"] = up._serialize_rerank_debug_documents(
             state.result.documents,

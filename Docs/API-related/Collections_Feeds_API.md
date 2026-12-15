@@ -12,6 +12,14 @@ This API is ingest-only. It does not publish RSS/Atom or render UI. See `Docs/Pr
 - `PATCH /api/v1/collections/feeds/{feed_id}` - update a feed subscription
 - `DELETE /api/v1/collections/feeds/{feed_id}` - delete a feed subscription
 
+## WebSub subscription status
+
+Set `WEBSUB_CALLBACK_BASE_URL` to the public API prefix before subscribing. Use `POST /api/v1/collections/feeds/{feed_id}/websub/subscribe` to subscribe and `GET /api/v1/collections/feeds/{feed_id}/websub` to read the current state. A hub challenge confirms a lease and sets `verified_at` and `expires_at`. Until then the state is `pending`, or `subscribe_failed` if the outbound request failed. Repeating a subscription request reuses the same callback.
+
+`DELETE /api/v1/collections/feeds/{feed_id}/websub` immediately stops new pushes locally. The response reports `unsubscribing` while the hub confirmation is outstanding, `unsubscribe_failed` after a failed request, and `unsubscribed` after the matching challenge. Subscribing again after cancellation creates a new callback.
+
+The renewal worker retries unconfirmed and failed requests once they are at least five minutes old. It checks every 1,800 seconds by default (`WEBSUB_RENEWAL_CHECK_INTERVAL`) and renews verified leases within 3,600 seconds of expiry (`WEBSUB_RENEWAL_BEFORE_SECONDS`). It skips blocked accounts and resumes when they become eligible. If the hub omits a lease duration, the subscriber uses the requested duration or `WEBSUB_DEFAULT_LEASE_SECONDS` (864,000 by default).
+
 ## Core object: CollectionsFeed
 
 Key fields:

@@ -35,11 +35,11 @@ from tldw_Server_API.app.core.DB_Management._vn_asset_corruption_test_support im
     delete_recipe_rows,
 )
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.vn_asset_constants import ERROR_ITEM_LIMIT_EXCEEDED
 from tldw_Server_API.app.core.exceptions import VNAssetGenerationError
 from tldw_Server_API.app.core.Image_Generation.adapters.base import ImageGenResult
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.VN_Assets.concurrency import BackendGenerationGate, BackendGenerationLease
-from tldw_Server_API.app.core.VN_Assets.constants import ERROR_ITEM_LIMIT_EXCEEDED
 from tldw_Server_API.app.core.VN_Assets.jobs import (
     enqueue_batch_idempotency_key,
     generate_variant_idempotency_key,
@@ -47,6 +47,7 @@ from tldw_Server_API.app.core.VN_Assets.jobs import (
     vn_asset_jobs_queue,
 )
 from tldw_Server_API.app.core.VN_Assets.service import VNAssetPackService
+from tldw_Server_API.tests.VN_Assets._legacy_progress import publish_legacy_item
 
 pytestmark = pytest.mark.integration
 
@@ -159,6 +160,7 @@ class RecordingVNSaver:
         self.calls.append(kwargs)
         return {
             "id": 77,
+            "tags": kwargs.get("tags", []),
             "storage_path": "vn_assets/2026/04/24/generated.png",
             "mime_type": "image/png",
         }
@@ -185,7 +187,7 @@ class StoredVNSaver:
         record = {
             "id": item_id, "user_id": kwargs["user_id"], "source_feature": "vn_assets",
             "source_ref": f"vn_asset_item:{item_id}", "is_deleted": False,
-            "storage_path": storage_path, "file_size_bytes": len(kwargs["image_bytes"]),
+            "storage_path": storage_path, "file_size_bytes": len(kwargs["image_bytes"]), "tags": kwargs.get("tags", []),
             "mime_type": "image/png",
         }
         self.records[item_id] = record
@@ -2110,12 +2112,14 @@ async def test_generation_status_matches_retry_eligibility_after_final_failure(
 
     status = service.get_generation_status(pack_with_slots.id)
     assert status.status == ("cancelled" if cancelled else "failed")
-    assert status.failed_slot_batch_ids[slot_id] == started.batch_id
-    assert status.failed_slot_recipe_available[slot_id] is (not cancelled)
     if cancelled:
+        assert slot_id not in status.failed_slot_batch_ids
+        assert service.repo.get_batch(started.batch_id)["failed_count"] == 0
         with pytest.raises(ValueError, match="vn_asset_retry_source_unavailable"):
             service.retry_slot(pack_with_slots.id, slot_id)
     else:
+        assert status.failed_slot_batch_ids[slot_id] == started.batch_id
+        assert status.failed_slot_recipe_available[slot_id] is True
         retry = service.retry_slot(pack_with_slots.id, slot_id)
         assert retry.source_batch_id == started.batch_id
 
@@ -2133,7 +2137,7 @@ def test_generation_status_rejects_non_owner_failure_source(
         pack_id=pack_with_slots.id, requested_by_user_id=2, status="queued",
         recipe=recipe, options={"slot_ids": [slot_id]},
     )
-    service.repo.record_batch_variant_failure(source["id"], slot_id=slot_id, error="foreign source")
+    service.repo.record_batch_variant_failure(source["id"], slot_id=slot_id, variant_index=0, error="foreign source")
 
     status = service.get_generation_status(pack_with_slots.id)
     assert status.failed_slot_batch_ids[slot_id] == source["id"]
@@ -2307,16 +2311,16 @@ def test_success_admission_cannot_reopen_failed_legacy_batch(
     native_success = service.repo.record_batch_variant_success
     failure_recorded = False
 
-    def complete_after_sibling_failure(batch_id: int) -> None:
+    def complete_after_sibling_failure(batch_id: int, *args: Any, **kwargs: Any) -> dict:
         """Inject the sibling outcome before native completion, exactly once."""
         nonlocal failure_recorded
         assert not failure_recorded
         failure_recorded = True
         worker._record_generation_failure(batch_id=batch_id, slot_id=slot.id, variant_index=0, error="sibling failure")
-        native_success(batch_id)
+        return native_success(batch_id, *args, **kwargs)
 
     monkeypatch.setattr(service.repo, "record_batch_variant_success", complete_after_sibling_failure)
-    worker._record_generation_success(batch_id=batch.batch_id)
+    publish_legacy_item(service.repo, batch.batch_id, slot.id, 1)
 
     stored = service.repo.get_batch(batch.batch_id)
     assert failure_recorded
@@ -4066,12 +4070,9 @@ async def test_terminal_batch_cancels_remaining_jobs_and_skips_generation(
 
 
 def test_record_generation_success_preserves_terminal_batch_state(
-    fake_jobs: FakeJobs,
     service: VNAssetPackService,
     pack_with_slots: SimpleNamespace,
 ) -> None:
-    from tldw_Server_API.app.core.VN_Assets.worker import VNAssetGenerationWorker
-
     batch = service.repo.create_batch(
         pack_id=pack_with_slots.id,
         requested_by_user_id=1,
@@ -4080,9 +4081,7 @@ def test_record_generation_success_preserves_terminal_batch_state(
         total_variants=2,
         planned_count=2,
     )
-    worker = VNAssetGenerationWorker(repo=service.repo, jobs_manager=fake_jobs)
-
-    worker._record_generation_success(batch_id=batch["id"])
+    publish_legacy_item(service.repo, batch["id"], pack_with_slots.slots[0].id, 0)
 
     updated = service.repo.get_batch(batch["id"])
     assert updated["status"] == "failed"
@@ -4331,6 +4330,45 @@ def test_zero_work_fanout_completes_and_allows_later_lazy_depth(
     assert lazy_batch["id"] != batch_id
     assert lazy_batch["planned_count"] == 1
     assert json.loads(lazy_batch["options_json"])["slot_ids"] == [depth.id]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "include_background, override, background_count, depth_count",
+    [
+        pytest.param(False, 2, 0, 2, id="depth-override"),
+        pytest.param(True, None, 1, 0, id="mixed-defaults"),
+        pytest.param(True, 2, 2, 2, id="mixed-override"),
+    ],
+)
+async def test_selected_lazy_and_mixed_slots_complete(
+    service: VNAssetPackService, pack_with_slots: SimpleNamespace, fake_jobs: FakeJobs,
+    include_background: bool, override: int | None, background_count: int, depth_count: int,
+) -> None:
+    """A selected lazy slot generates the requested variants and settles its batch."""
+    from tldw_Server_API.app.core.VN_Assets.worker import VNAssetGenerationWorker
+
+    depth = next(slot for slot in pack_with_slots.slots if slot.asset_type == "depth_companion")
+    background_id = depth.depends_on_slot_id
+    selected = [background_id, depth.id] if include_background else [depth.id]
+    admitted = service.start_generation(
+        pack_with_slots.id, VNAssetGenerationRequest(slot_ids=selected, variant_count=override),
+    )
+    worker = VNAssetGenerationWorker(
+        repo=service.repo, jobs_manager=fake_jobs, image_registry=FakeImageRegistry(FakeImageAdapter()),
+        backend_gate=FakeGenerationGate(), save_vn_asset_image=RecordingVNSaver(),
+    )
+    worker.handle_enqueue_batch(fake_jobs.created[0]["payload"])
+    children = [job["payload"] for job in fake_jobs.created if job["job_type"] == "vn_asset_generate_variant"]
+    expected = [(background_id, index) for index in range(background_count)]
+    expected.extend((depth.id, index) for index in range(depth_count))
+    assert sorted((child["slot_id"], child["variant_index"]) for child in children) == sorted(expected)
+    for payload in children:
+        await worker.handle_generate_variant(payload)
+    status = service.get_generation_status(pack_with_slots.id)
+    assert status.status == "completed"
+    assert status.batch_id == admitted.batch_id
+    assert admitted.planned_count == status.completed_count == len(expected)
 
 
 def test_lazy_depth_generation_does_not_duplicate_active_depth_batch(

@@ -206,6 +206,15 @@ def test_summarize_single_article_returns_the_model_summary_and_sends_the_text_o
 
 
 @pytest.mark.unit
+async def test_blank_full_article_uses_the_existing_feed_summary(adapter: _Adapter) -> None:
+    items = await outputs_service.summarize_items_for_output(
+        [{"content": " \n", "summary": "Feed excerpt.", "title": "Headline"}], **_LLM
+    )
+    assert items[0]["llm_summary"] == "Model summary."
+    assert adapter.sent().count("Feed excerpt.") == 1
+
+
+@pytest.mark.unit
 def test_summarize_text_block_returns_the_model_summary_and_sends_the_text_once(adapter: _Adapter) -> None:
     assert outputs_service._summarize_text_block("- Cedar story", **_LLM) == "Model summary."
     assert adapter.sent().count("- Cedar story") == 1

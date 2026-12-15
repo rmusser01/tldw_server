@@ -5,9 +5,10 @@ import { downloadBlob } from "@/utils/download-blob"
 import { formatErrorMessage } from "@/utils/format-error-message"
 import React, { useState } from "react"
 import { useTranslation } from "react-i18next"
-import { Modal, Radio, Button, Alert } from "antd"
+import { Modal, Radio, Button } from "antd"
 import type { RadioChangeEvent } from "antd"
 import { FileText, FileJson, File } from "lucide-react"
+import { Alert as DesignSystemAlert } from "@/components/ui/primitives"
 import type { Annotation, DocumentType } from "../types"
 import {
   downloadAnnotations,
@@ -129,9 +130,14 @@ export const ExportAnnotationsModal: React.FC<ExportAnnotationsModalProps> = ({
       ? [
           {
             value: "pdf" as const,
-            label: "PDF with saved annotations",
-            description:
-              "Original pages with saved highlights and notes as PDF page comments.",
+            label: t(
+              "option:documentWorkspace.exportPdfLabel",
+              "PDF with saved annotations"
+            ),
+            description: t(
+              "option:documentWorkspace.exportPdfDesc",
+              "Original pages with native text highlights and page comments."
+            ),
             icon: <File className="h-5 w-5" />
           },
           ...FORMAT_OPTIONS
@@ -163,17 +169,19 @@ export const ExportAnnotationsModal: React.FC<ExportAnnotationsModalProps> = ({
       width={420}
     >
       <div className="space-y-4">
-        {error && <Alert type="error" showIcon title={error} />}
+        {error && <DesignSystemAlert variant="error" title={error} />}
         {format === "pdf" && unsaved && (
-          <Alert
-            type="warning"
-            showIcon
-            title="Wait for annotation changes to save before exporting the saved PDF."
+          <DesignSystemAlert
+            variant="warning"
+            title={t(
+              "option:documentWorkspace.exportPdfWaitForSave",
+              "Wait for annotation changes to save before exporting the saved PDF."
+            )}
           />
         )}
 
         {/* Annotation count */}
-        <div className="rounded-lg border border-border bg-surface-hover p-3">
+        <div className="rounded-lg border border-border bg-surface2 p-3">
           <p className="text-sm">
             <span className="font-medium">{annotations.length}</span>{" "}
             {t(
@@ -181,7 +189,7 @@ export const ExportAnnotationsModal: React.FC<ExportAnnotationsModalProps> = ({
               "annotations to export"
             )}
           </p>
-          <p className="mt-1 text-xs text-text-secondary">{documentTitle}</p>
+          <p className="mt-1 text-xs text-text-muted">{documentTitle}</p>
         </div>
 
         {/* Format selection */}
@@ -206,10 +214,10 @@ export const ExportAnnotationsModal: React.FC<ExportAnnotationsModalProps> = ({
                   }`}
                 >
                   <div className="flex items-start gap-3">
-                    <span className="text-text-secondary">{option.icon}</span>
+                    <span className="text-text-muted">{option.icon}</span>
                     <div>
                       <p className="font-medium">{option.label}</p>
-                      <p className="text-xs text-text-secondary">
+                      <p className="text-xs text-text-muted">
                         {option.description}
                       </p>
                     </div>

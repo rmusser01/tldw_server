@@ -3,6 +3,8 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+from collections.abc import Iterator
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -54,30 +56,43 @@ def asset_id_for_path(path: Path, kind: str) -> str:
     return f"{normalized_kind}:{digest}"
 
 
-def scan_assets(config_state: dict[str, Any] | None = None, limit: int = 500) -> LlamaCppAssetsResponse:
+def scan_assets(
+    config_state: dict[str, Any] | None = None, limit: int = 500, *, allowed_bases: list[Path] | None = None,
+) -> LlamaCppAssetsResponse:
     """Return a bounded local llama.cpp asset inventory."""
     saved_config = _saved_config_from_state(config_state)
     models_dir = _optional_path(saved_config.get("models_dir"))
     registered_paths = _path_list(saved_config.get("registered_model_paths"))
     imported_folders = _path_list(saved_config.get("imported_asset_folders"))
-    allowed_bases = _allowed_bases_for_config(saved_config)
+    if allowed_bases is None:
+        allowed_bases = _allowed_bases_for_config(saved_config)
     warnings: list[str] = []
     assets: list[LlamaCppAsset] = []
     seen_ids: set[str] = set()
     scan_limited = False
+    walk = _InventoryWalk(limit, warnings, "Asset")
 
-    def add_asset(asset: LlamaCppAsset | None) -> bool:
+    def include(asset: LlamaCppAsset | None) -> bool:
+        """Return false only when a distinct asset would exceed the output cap."""
         if asset is None or asset.asset_id in seen_ids:
+            return True
+        if len(assets) >= limit:
             return False
         assets.append(asset)
         seen_ids.add(asset.asset_id)
         return True
 
+    def scan_folder(folder: Path, source: str) -> bool:
+        for path in walk.files(folder):
+            asset = _asset_for_path(path, source=source, allowed_bases=allowed_bases, warnings=warnings)
+            if not include(asset):
+                return False
+        return True
+
     for path in registered_paths:
-        if len(assets) >= limit:
+        if not include(_asset_for_path(path, source="registered_path", allowed_bases=allowed_bases, warnings=warnings)):
             scan_limited = True
             break
-        add_asset(_asset_for_path(path, source="registered_path", allowed_bases=allowed_bases, warnings=warnings))
 
     if models_dir is None:
         warnings.append("LlamaCpp.models_dir is not configured; only registered asset paths and imported folders were checked.")
@@ -85,35 +100,18 @@ def scan_assets(config_state: dict[str, Any] | None = None, limit: int = 500) ->
         warnings.append(f"Configured models_dir '{models_dir}' does not exist.")
     elif not models_dir.is_dir():
         warnings.append(f"Configured models_dir '{models_dir}' is not a directory.")
-    else:
-        for path in _iter_asset_files(models_dir, warnings, max(limit - len(assets), 0)):
-            if len(assets) >= limit:
-                scan_limited = True
-                break
-            add_asset(_asset_for_path(path, source="models_dir", allowed_bases=allowed_bases, warnings=warnings))
+    elif not scan_limited:
+        scan_limited = not scan_folder(models_dir, "models_dir")
 
     for folder in imported_folders:
-        if len(assets) >= limit:
-            scan_limited = True
+        if scan_limited:
             break
         folder_asset = _folder_asset_for_path(folder, allowed_bases=allowed_bases)
-        add_asset(folder_asset)
-        if len(assets) >= limit:
+        if not include(folder_asset):
             scan_limited = True
             break
         if folder_asset.resolved_path and not folder_asset.warnings:
-            for path in _iter_asset_files(Path(folder_asset.resolved_path), warnings, max(limit - len(assets), 0)):
-                if len(assets) >= limit:
-                    scan_limited = True
-                    break
-                add_asset(
-                    _asset_for_path(
-                        path,
-                        source="imported_folder",
-                        allowed_bases=allowed_bases,
-                        warnings=warnings,
-                    )
-                )
+            scan_limited = not scan_folder(Path(folder_asset.resolved_path), "imported_folder")
 
     _attach_mmproj_candidates(assets)
     assets.sort(
@@ -124,7 +122,7 @@ def scan_assets(config_state: dict[str, Any] | None = None, limit: int = 500) ->
             asset.resolved_path or asset.path,
         )
     )
-    return LlamaCppAssetsResponse(assets=assets, warnings=warnings, scan_limited=scan_limited)
+    return LlamaCppAssetsResponse(assets=assets, warnings=warnings, scan_limited=scan_limited or walk.limited)
 
 
 def scan_inventory(config_state: dict[str, Any] | None = None, limit: int = 500) -> LlamaCppInventoryResponse:
@@ -148,6 +146,7 @@ def scan_inventory(config_state: dict[str, Any] | None = None, limit: int = 500)
             items.append(item)
             seen_ids.add(item.model_id)
 
+    walk = _InventoryWalk(limit, warnings, "Model")
     if models_dir is None:
         warnings.append("LlamaCpp.models_dir is not configured; only registered model paths were checked.")
     elif not models_dir.exists():
@@ -155,24 +154,20 @@ def scan_inventory(config_state: dict[str, Any] | None = None, limit: int = 500)
     elif not models_dir.is_dir():
         warnings.append(f"Configured models_dir '{models_dir}' is not a directory.")
     else:
-        model_scan_limit = max(limit - len(items), 0)
-        if model_scan_limit <= 0:
-            scan_limited = _has_scannable_gguf(models_dir, warnings)
-        model_items_added = 0
-        for path in _iter_gguf_models(models_dir, warnings, model_scan_limit):
-            if model_items_added >= model_scan_limit:
+        for path in walk.files(models_dir):
+            if _asset_kind_for_path(path) != "gguf":
+                continue
+            item = _item_for_path(path, source="models_dir", allowed_bases=allowed_bases, warnings=warnings)
+            if item is None or item.model_id in seen_ids:
+                continue
+            if len(items) >= limit:
                 scan_limited = True
                 break
-            item = _item_for_path(path, source="models_dir", allowed_bases=allowed_bases, warnings=warnings)
-            if item is None:
-                continue
-            if item.model_id not in seen_ids:
-                items.append(item)
-                seen_ids.add(item.model_id)
-                model_items_added += 1
+            items.append(item)
+            seen_ids.add(item.model_id)
 
     items.sort(key=lambda item: (item.source != "registered_path", item.basename.lower(), item.path))
-    return LlamaCppInventoryResponse(models=items, warnings=warnings, scan_limited=scan_limited)
+    return LlamaCppInventoryResponse(models=items, warnings=warnings, scan_limited=scan_limited or walk.limited)
 
 
 def register_model_path(path: Path) -> LlamaCppInventoryItem:
@@ -319,7 +314,8 @@ def preview_import_asset_folder(path: Path, *, limit: int = 500) -> LlamaCppAsse
     asset_limit = max(limit, 0)
     folder_asset = _folder_asset_for_path(canonical, allowed_bases=allowed_bases)
 
-    for candidate in _iter_asset_files(canonical, warnings, max(asset_limit + 1, 1)):
+    walk = _InventoryWalk(asset_limit, warnings, "Asset")
+    for candidate in walk.files(canonical):
         asset = _asset_for_path(
             candidate,
             source="imported_folder",
@@ -347,7 +343,7 @@ def preview_import_asset_folder(path: Path, *, limit: int = 500) -> LlamaCppAsse
         assets=assets,
         asset_counts=_asset_counts(assets),
         warnings=warnings,
-        scan_limited=scan_limited,
+        scan_limited=scan_limited or walk.limited,
         will_persist=False,
     )
 
@@ -386,54 +382,79 @@ def resolve_model_id(model_id: str) -> Path:
     raise ModelNotFoundError(f"Model ID {wanted} was not found in the llama.cpp inventory.")
 
 
+@dataclass
+class AssetResolutionContext:
+    """Inventory IDs and validation roots for a single metadata response."""
+
+    by_id: dict[str, LlamaCppAsset] = field(default_factory=dict)
+    allowed_bases: list[Path] = field(default_factory=list)
+
+    def scan(self) -> bool:
+        """Read policy once, index the first occurrence of each ID, and return truncation."""
+        config = _read_saved_config()
+        self.allowed_bases = _allowed_bases_for_config(config)
+        result = scan_assets({"saved_config": config}, allowed_bases=self.allowed_bases)
+        for asset in result.assets:
+            self.by_id.setdefault(asset.asset_id, asset)
+        return result.scan_limited
+
+    def resolve_path(self, raw_path: str | Path, expected_kind: str, label: str) -> Path:
+        """Recheck the actual path against this response's configuration."""
+        return resolve_asset_path(raw_path, expected_kind=expected_kind, label=label, allowed_bases=self.allowed_bases)
+
+
+AssetLookup = list[LlamaCppAsset] | AssetResolutionContext
+
+
 def resolve_asset_id(
     asset_id: str,
     expected_kind: str | None = None,
-    assets: list[LlamaCppAsset] | None = None,
+    assets: AssetLookup | None = None,
 ) -> LlamaCppAsset:
     """Resolve a stable asset inventory ID to an available local asset."""
     wanted = str(asset_id or "").strip()
     if not wanted:
         raise ModelNotFoundError("Asset ID is required.")
     normalized_kind = str(expected_kind or "").strip().lower() or None
-    search_pool = assets if assets is not None else scan_assets().assets
-    saved_config = _read_saved_config()
-    allowed_bases = _allowed_bases_for_config(saved_config)
-
-    for asset in search_pool:
-        if asset.asset_id != wanted:
-            continue
-        if normalized_kind and asset.kind != normalized_kind:
-            raise ModelNotFoundError(
-                f"Asset ID {wanted} does not reference a {normalized_kind} asset."
-            )
-        if not asset.resolved_path:
-            raise ModelNotFoundError(
-                f"Asset ID {wanted} does not reference an available local asset."
-            )
-        path = _canonical_path(Path(asset.resolved_path), "Asset")
-        if not path.exists():
-            raise ModelNotFoundError(
-                f"Asset ID {wanted} does not reference an available local asset."
-            )
-        if asset.kind in {"gguf", "mmproj"} and not path.is_file():
-            raise ModelNotFoundError(
-                f"Asset ID {wanted} does not reference an available local asset."
-            )
-        if asset.kind == "folder" and not path.is_dir():
-            raise ModelNotFoundError(
-                f"Asset ID {wanted} does not reference an available local asset."
-            )
-        if (
-            normalized_kind in {"gguf", "mmproj"}
-            and _asset_kind_for_path(path) != normalized_kind
-        ):
-            raise ModelNotFoundError(
-                f"Asset ID {wanted} does not reference a {normalized_kind} asset."
-            )
-        _validate_allowed_asset_path(path, allowed_bases, "Asset path")
-        return asset.model_copy(update={"resolved_path": str(path)})
-    raise ModelNotFoundError(f"Asset ID {wanted} was not found.")
+    if isinstance(assets, AssetResolutionContext):
+        asset = assets.by_id.get(wanted)
+        allowed_bases = assets.allowed_bases
+    else:
+        search_pool = assets if assets is not None else scan_assets().assets
+        asset = next((item for item in search_pool if item.asset_id == wanted), None)
+        allowed_bases = _allowed_bases_for_config(_read_saved_config())
+    if asset is None:
+        raise ModelNotFoundError(f"Asset ID {wanted} was not found.")
+    if normalized_kind and asset.kind != normalized_kind:
+        raise ModelNotFoundError(
+            f"Asset ID {wanted} does not reference a {normalized_kind} asset."
+        )
+    if not asset.resolved_path:
+        raise ModelNotFoundError(
+            f"Asset ID {wanted} does not reference an available local asset."
+        )
+    path = _canonical_path(Path(asset.resolved_path), "Asset")
+    if not path.exists():
+        raise ModelNotFoundError(
+            f"Asset ID {wanted} does not reference an available local asset."
+        )
+    if asset.kind in {"gguf", "mmproj"} and not path.is_file():
+        raise ModelNotFoundError(
+            f"Asset ID {wanted} does not reference an available local asset."
+        )
+    if asset.kind == "folder" and not path.is_dir():
+        raise ModelNotFoundError(
+            f"Asset ID {wanted} does not reference an available local asset."
+        )
+    if (
+        normalized_kind in {"gguf", "mmproj"}
+        and _asset_kind_for_path(path) != normalized_kind
+    ):
+        raise ModelNotFoundError(
+            f"Asset ID {wanted} does not reference a {normalized_kind} asset."
+        )
+    _validate_allowed_asset_path(path, allowed_bases, "Asset path")
+    return asset.model_copy(update={"resolved_path": str(path)})
 
 
 def resolve_asset_path(
@@ -441,6 +462,7 @@ def resolve_asset_path(
     expected_kind: str,
     *,
     label: str = "Asset",
+    allowed_bases: list[Path] | None = None,
 ) -> Path:
     """Resolve and validate a local llama.cpp asset path."""
     normalized_kind = str(expected_kind or "").strip().lower()
@@ -462,7 +484,8 @@ def resolve_asset_path(
                 f"{label} path does not reference a {normalized_kind} asset."
             )
 
-    allowed_bases = _allowed_bases_for_config(_read_saved_config())
+    if allowed_bases is None:
+        allowed_bases = _allowed_bases_for_config(_read_saved_config())
     _validate_allowed_asset_path(path, allowed_bases, f"{label} path")
     return path
 
@@ -472,64 +495,47 @@ def _validate_allowed_asset_path(path: Path, allowed_bases: list[Path], label: s
         raise ServerError(f"{label} is outside allowed llama.cpp paths.")
 
 
-def _iter_gguf_models(models_dir: Path, warnings: list[str], limit: int):
-    if limit <= 0:
-        return
+class _InventoryWalk:
+    """Share one physical directory-entry budget across all roots in a response."""
 
-    visited = 0
-    max_visited = max(limit * 20, 1000)
+    def __init__(self, limit: int, warnings: list[str], label: str) -> None:
+        self.remaining = max(1000, 20 * limit)
+        self.limited = False
+        self.warnings = warnings
+        self.label = label
 
-    def _on_error(error: OSError) -> None:
-        warnings.append(f"Could not scan '{error.filename}': {error.strerror or error.__class__.__name__}.")
-
-    for root, dirs, files in os.walk(models_dir, topdown=True, onerror=_on_error):
-        dirs.sort()
-        files.sort()
-        visited += len(dirs) + len(files)
-        if visited > max_visited:
-            warnings.append("Model inventory scan reached the traversal limit.")
-            return
-        for filename in files:
-            lowered = filename.lower()
-            if not lowered.endswith(".gguf"):
-                continue
-            if _asset_kind_for_path(Path(filename)) != "gguf":
-                continue
-            yield Path(root) / filename
-
-
-def _has_scannable_gguf(models_dir: Path, warnings: list[str]) -> bool:
-    def _on_error(error: OSError) -> None:
-        warnings.append(f"Could not scan '{error.filename}': {error.strerror or error.__class__.__name__}.")
-
-    for _root, _dirs, files in os.walk(models_dir, topdown=True, onerror=_on_error):
-        for filename in files:
-            lowered = filename.lower()
-            if lowered.endswith(".gguf") and _asset_kind_for_path(Path(filename)) == "gguf":
-                return True
-    return False
-
-
-def _iter_asset_files(root_dir: Path, warnings: list[str], limit: int):
-    if limit <= 0:
-        return
-
-    visited = 0
-    max_visited = max(limit * 20, 1000)
-
-    def _on_error(error: OSError) -> None:
-        warnings.append(f"Could not scan '{error.filename}': {error.strerror or error.__class__.__name__}.")
-
-    for root, dirs, files in os.walk(root_dir, topdown=True, onerror=_on_error):
-        dirs.sort()
-        files.sort()
-        visited += len(dirs) + len(files)
-        if visited > max_visited:
-            warnings.append("Asset inventory scan reached the traversal limit.")
-            return
-        for filename in files:
-            if filename.lower().endswith(".gguf"):
-                yield Path(root) / filename
+    def files(self, root: Path) -> Iterator[Path]:
+        """Yield GGUF paths from the examined prefix, with one entry of lookahead."""
+        directories = [root]
+        while directories and not self.limited:
+            directory = directories.pop()
+            children: list[Path] = []
+            files: list[Path] = []
+            try:
+                with os.scandir(directory) as entries:
+                    for entry in entries:
+                        if self.remaining == 0:
+                            self.limited = True
+                            self.warnings.append(f"{self.label} inventory scan reached the traversal limit.")
+                            break
+                        self.remaining -= 1
+                        try:
+                            is_dir = entry.is_dir()
+                        except OSError:
+                            is_dir = False
+                        if is_dir:
+                            try:
+                                is_symlink = entry.is_symlink()
+                            except OSError:
+                                is_symlink = True
+                            if not is_symlink:
+                                children.append(Path(entry.path))
+                        elif entry.name.lower().endswith(".gguf"):
+                            files.append(Path(entry.path))
+            except OSError as exc:
+                self.warnings.append(f"Could not scan '{exc.filename}': {exc.strerror or type(exc).__name__}.")
+            yield from sorted(files, key=lambda path: path.name)
+            directories.extend(sorted(children, key=lambda path: path.name, reverse=True))
 
 
 def _asset_for_path(
@@ -664,21 +670,38 @@ def _attach_mmproj_candidates(assets: list[LlamaCppAsset]) -> None:
         if not base_assets or not projector_assets:
             continue
 
-        for base_asset in base_assets:
-            base_tokens = _pairing_tokens(base_asset.display_name)
-            candidates = [
-                projector
-                for projector in projector_assets
-                if len(projector_assets) == 1 or base_tokens.intersection(_pairing_tokens(projector.display_name))
-            ]
-            for projector in candidates:
-                if projector.asset_id not in base_asset.mmproj_asset_ids:
-                    base_asset.mmproj_asset_ids.append(projector.asset_id)
-                if base_asset.asset_id not in projector.base_model_asset_ids:
-                    projector.base_model_asset_ids.append(base_asset.asset_id)
-            if candidates:
+        # Discover edges in projector order, then emit the inverse links in model order.
+        candidates: list[list[LlamaCppAsset]] = [[] for _ in base_assets]
+        if len(projector_assets) == 1:
+            for matches in candidates:
+                matches.append(projector_assets[0])
+        else:
+            bases_by_token: dict[str, list[int]] = {}
+            for index, base in enumerate(base_assets):
+                for token in _pairing_tokens(base.display_name):
+                    bases_by_token.setdefault(token, []).append(index)
+            for projector in projector_assets:
+                matched: set[int] = set()
+                for token in _pairing_tokens(projector.display_name):
+                    matched.update(bases_by_token.get(token, ()))
+                    if len(matched) == len(base_assets):
+                        break
+                for index in matched:
+                    candidates[index].append(projector)
+
+        linked_bases = {projector.asset_id: set(projector.base_model_asset_ids) for projector in projector_assets}
+        for base, matches in zip(base_assets, candidates, strict=True):
+            linked_projectors = set(base.mmproj_asset_ids)
+            for projector in matches:
+                if projector.asset_id not in linked_projectors:
+                    base.mmproj_asset_ids.append(projector.asset_id)
+                    linked_projectors.add(projector.asset_id)
+                if base.asset_id not in linked_bases[projector.asset_id]:
+                    projector.base_model_asset_ids.append(base.asset_id)
+                    linked_bases[projector.asset_id].add(base.asset_id)
+            if matches:
                 _append_unique_warning(
-                    base_asset.warnings,
+                    base.warnings,
                     "mmproj pairing is inferred; verify the projector before launching vision profiles.",
                 )
 

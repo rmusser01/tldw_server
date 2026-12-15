@@ -9,12 +9,13 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from contextlib import asynccontextmanager, suppress
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from datetime import datetime
 from typing import Any
 
 import numpy as np
 import redis.asyncio as aioredis
+from anyio import CancelScope
 from fastapi import APIRouter, BackgroundTasks, Body, Depends, Header, HTTPException, Query, Request, Response, status
 from fastapi.responses import JSONResponse, StreamingResponse
 from loguru import logger
@@ -27,6 +28,7 @@ import tldw_Server_API.app.core.Embeddings.ChromaDB_Library as _ChromaDB_Library
 import tldw_Server_API.app.core.Embeddings.engine_execution as _engine_execution
 import tldw_Server_API.app.core.Embeddings.provider_runtime as _runtime
 import tldw_Server_API.app.core.Embeddings.request_policy as _policy
+import tldw_Server_API.app.core.Embeddings.sync_loop_thread as _sync_bridge
 import tldw_Server_API.app.core.Infrastructure.redis_factory as _redis_factory
 import tldw_Server_API.app.core.Streaming.streams as _streams
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
@@ -43,6 +45,7 @@ from tldw_Server_API.app.api.v1.schemas.embeddings_models import (
     EmbeddingsBatchRequest,
     EmbeddingsBatchResponse,
 )
+from tldw_Server_API.app.api.v1.utils.embeddings_stream import OrchestratorEventResponse
 from tldw_Server_API.app.core.Audit.unified_audit_service import AuditContext, AuditEventCategory, AuditEventType
 from tldw_Server_API.app.core.AuthNZ.permissions import EMBEDDINGS_ADMIN, SYSTEM_CONFIGURE
 from tldw_Server_API.app.core.Billing.enforcement import LimitCategory
@@ -58,7 +61,6 @@ from tldw_Server_API.app.core.Embeddings.provider_runtime import (
 )
 from tldw_Server_API.app.core.Infrastructure.circuit_breaker import registry as circuit_breaker_registry
 from tldw_Server_API.app.core.Logging.log_context import ensure_request_id, ensure_traceparent, get_ps_logger
-from tldw_Server_API.app.core.testing import env_flag_enabled
 
 # DLQ/admin metrics
 dlq_requeued_total = get_or_create_counter(
@@ -104,13 +106,17 @@ def _dlq_stream_name(stage: str) -> str:
     stage = stage.strip().lower()
     if stage not in {"chunking", "embedding", "storage", "content"}:
         raise HTTPException(status_code=400, detail="Invalid stage; must be one of chunking|embedding|storage|content")
-    return f"embeddings:{stage}:dlq"
+    from tldw_Server_API.app.core.Embeddings.redis_pipeline import load_queues
+
+    return load_queues().dlq_stream(stage)
 
 def _live_stream_name(stage: str) -> str:
     stage = stage.strip().lower()
     if stage not in {"chunking", "embedding", "storage", "content"}:
         raise HTTPException(status_code=400, detail="Invalid stage; must be one of chunking|embedding|storage|content")
-    return f"embeddings:{stage}"
+    from tldw_Server_API.app.core.Embeddings.redis_pipeline import stream_name
+
+    return stream_name(stage)
 
 
 # Provider models configuration
@@ -230,6 +236,8 @@ async def _embeddings_router_lifespan(app):
         logger.info("Shutting down embeddings service")
         await _runtime.embedding_cache.stop_cleanup_task()
         await _runtime.connection_manager.close_all()
+        # Stop, never latch: a restarted app (or an in-process worker during a graceful stop) can start it again.
+        await asyncio.to_thread(_sync_bridge.stop, timeout=10)
         logger.info("Embeddings service shutdown complete")
 
 router = APIRouter(
@@ -351,16 +359,7 @@ async def create_embedding_endpoint(
     x_provider: str | None = Header(None, alias="x-provider"),
     response: Response = None
 ):
-    if env_flag_enabled("EMBEDDINGS_ORCHESTRATOR_ENABLED"):
-        return await _requests._create_embedding_with_orchestrator(
-            request=request,
-            embedding_request=embedding_request,
-            current_user=current_user,
-            background_tasks=background_tasks,
-            x_provider=x_provider,
-            response=response,
-        )
-    return await _requests._create_embedding_legacy(
+    return await _requests._create_embedding_with_orchestrator(
         request=request,
         embedding_request=embedding_request,
         current_user=current_user,
@@ -683,6 +682,7 @@ async def create_collection(
     metadata = payload.metadata.copy() if isinstance(payload.metadata, dict) else {}
     model, provider = _policy._resolve_model_and_provider(payload.embedding_model, payload.provider)
     _runtime._refuse_unimplemented_provider(provider)
+    _runtime._refuse_admin_denied_provider(provider, model)
 
     if payload.embedding_model:
         metadata.setdefault("embedding_model", model)
@@ -870,7 +870,7 @@ async def get_circuit_breakers(
 ):
     """Get detailed circuit breaker status - requires admin privileges"""
 
-    return circuit_breaker_registry.get_all_status()
+    return await asyncio.to_thread(circuit_breaker_registry.get_all_status)
 
 @router.post(
     "/embeddings/circuit-breakers/{provider}/reset",
@@ -952,7 +952,7 @@ async def get_metrics(
     payload = {
         "cache": _runtime.embedding_cache.stats(),
         "active_requests": _safe_gauge_value(_requests.active_embedding_requests),
-        "circuit_breakers": circuit_breaker_registry.get_all_status(),
+        "circuit_breakers": await asyncio.to_thread(circuit_breaker_registry.get_all_status),
         "counters": {
             "requests_total": _sum_counter(_requests.embedding_requests_total),
             "provider_failures_total": _sum_counter(_requests.embedding_provider_failures),
@@ -1155,18 +1155,22 @@ async def requeue_dlq_item(
         except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
             pass
         # Remove DLQ-specific fields
-        for k in ["consumer_group", "worker_id", "failed_at", "error", "payload"]:
+        for k in ["consumer_group", "worker_id", "failed_at", "failed_stage", "error", "payload"]:
             requeue_fields.pop(k, None)
         if req.override_fields:
             requeue_fields.update(req.override_fields)
         # Requeue to live stream
-        await client.xadd(live_stream, requeue_fields)
+        from tldw_Server_API.app.core.Embeddings.redis_pipeline import admin_requeue
+        live_id = await admin_requeue(client, live_stream, dlq_stream, entry_id, fields, requeue_fields)
         # Optionally delete from DLQ
         if req.delete_from_dlq:
             with suppress(_EMBEDDINGS_NONCRITICAL_EXCEPTIONS):
                 await client.xdel(dlq_stream, entry_id)
         dlq_requeued_total.labels(queue_name=dlq_stream, status="success").inc()
         out = {"message": "requeued", "from": dlq_stream, "to": live_stream, "entry_id": entry_id}
+        out["live_entry_id"] = live_id
+        if fields.get("root_job_uuid"):
+            out["root_job_uuid"] = fields["root_job_uuid"]
         if warning:
             out["warning"] = warning
         # Audit: DLQ requeue single
@@ -1260,12 +1264,13 @@ async def requeue_dlq_bulk(
                                     warning = "Payload schema validation failed"
                     except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
                         pass
-                    for k in ["consumer_group", "worker_id", "failed_at", "error"]:
+                    for k in ["consumer_group", "worker_id", "failed_at", "failed_stage", "error"]:
                         requeue_fields.pop(k, None)
                     requeue_fields.pop("payload", None)
                     if req.override_fields:
                         requeue_fields.update(req.override_fields)
-                    await client.xadd(live_stream, requeue_fields)
+                    from tldw_Server_API.app.core.Embeddings.redis_pipeline import admin_requeue
+                    live_id = await admin_requeue(client, live_stream, dlq_stream, eid, fields, requeue_fields)
                     if req.delete_from_dlq:
                         with suppress(_EMBEDDINGS_NONCRITICAL_EXCEPTIONS):
                             await client.xdel(dlq_stream, eid)
@@ -1275,6 +1280,10 @@ async def requeue_dlq_bulk(
             else:
                 dlq_requeued_total.labels(queue_name=dlq_stream, status=status).inc()
             res = {"entry_id": eid, "status": status}
+            if status == "success":
+                res["live_entry_id"] = live_id
+                if fields.get("root_job_uuid"):
+                    res["root_job_uuid"] = fields["root_job_uuid"]
             if warning:
                 res["warning"] = warning
             results.append(res)
@@ -1724,6 +1733,10 @@ async def schedule_reembed(
         rid = ensure_request_id(request) if request is not None else None
         tp = ensure_traceparent(request) if request is not None else ""
         priority = max(1, min(10, int((req.priority or 50) / 10)))
+        from tldw_Server_API.app.core.DB_Management.media_vector_publication import reserve_media_generation
+        from tldw_Server_API.app.core.Embeddings.media_embeddings import _user_embedding_config, admitted_media_payload
+
+        payload["media_generation"] = reserve_media_generation(str(uid), _user_embedding_config())
         root_row = jm.create_job(
             domain="embeddings",
             queue=root_queue,
@@ -1736,7 +1749,8 @@ async def schedule_reembed(
         )
         from tldw_Server_API.app.core.Embeddings import redis_pipeline
 
-        stage_payload = dict(payload)
+        root_row = redis_pipeline.recover_dispatch_root(jm, root_row)
+        stage_payload = admitted_media_payload(root_row, payload)
         stage_payload["root_job_uuid"] = root_row.get("uuid")
         stage_payload["parent_job_uuid"] = root_row.get("uuid")
         stage_payload["user_id"] = uid
@@ -1747,20 +1761,16 @@ async def schedule_reembed(
         if idempotency_key:
             stage_payload["idempotency_key"] = f"{idempotency_key}:chunking"
         try:
-            stream_id = redis_pipeline.enqueue_chunking_job(
-                payload=stage_payload,
-                root_job_uuid=str(root_row.get("uuid") or ""),
-                force_regenerate=False,
-                require_redis=not redis_pipeline.allow_stub(),
-            )
-        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-            with suppress(_EMBEDDINGS_NONCRITICAL_EXCEPTIONS):
-                jm.fail_job(
-                    int(root_row["id"]),
-                    error="Failed to enqueue re-embed job to Redis",
-                    retryable=False,
-                    enforce=False,
+            stream_id = None
+            if root_row.get("status") not in {"completed", "cancelled", "failed", "quarantined"}:
+                stream_id = redis_pipeline.enqueue_chunking_job(
+                    payload=stage_payload,
+                    root_job_uuid=str(root_row.get("uuid") or ""),
+                    force_regenerate=False,
+                    require_redis=not redis_pipeline.allow_stub(),
                 )
+        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
+            redis_pipeline.fail_dispatch_root(jm, root_row, "Failed to enqueue re-embed job to Redis")
             raise
         get_ps_logger(request_id=rid, ps_component="endpoint", ps_job_kind="reembed", traceparent=tp).info(
             "Scheduled re-embed job: root_id=%s stream_id=%s media_id=%s",
@@ -1848,7 +1858,10 @@ async def orchestrator_events(_current_user: User = Depends(get_request_user)):
                 await _redis_factory.ensure_async_client_closed(client)
         return StreamingResponse(_gen(), media_type="text/event-stream")
 
-    # Unified path (flagged): use SSEStream with standardized heartbeats and error handling
+    # The Redis connection is established before sending response headers.
+    resources = AsyncExitStack()
+    resources.push_async_callback(_redis_factory.ensure_async_client_closed, client)
+
     async def _gen_unified():
         import random as _random
         try:
@@ -1860,51 +1873,49 @@ async def orchestrator_events(_current_user: User = Depends(get_request_user)):
                 close_on_error=False,  # do not close the stream on transient errors
                 labels={"component": "embeddings", "endpoint": "orchestrator_events"},
             )
+            consumer_finished = False
 
             async def _produce():
-                while True:
-                    try:
-                        payload = await _requests._build_orchestrator_snapshot(client)
-                        await stream.send_event("summary", payload)
-                    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-                        # Emit a non-fatal sanitized error frame and continue; log details server-side
-                        logger.exception("Provider error during orchestrator snapshot")
-                        await stream.error("provider_error", "Temporary service error", data=None, close=False)
-                    # Jittered ~5s cadence
-                    await asyncio.sleep(_random.uniform(4.5, 5.5))  # nosec B311 - non-cryptographic retry jitter
+                try:
+                    while True:
+                        try:
+                            payload = await _requests._build_orchestrator_snapshot(client)
+                            await stream.send_event("summary", payload)
+                        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
+                            logger.exception("Provider error during orchestrator snapshot")
+                            await stream.error("provider_error", "Temporary service error", data=None, close=False)
+                        await asyncio.sleep(_random.uniform(4.5, 5.5))  # nosec B311 - non-cryptographic retry jitter
+                except Exception as error:
+                    logger.error("Embeddings orchestrator SSE producer stopped ({})", type(error).__name__)
+                    raise
+                finally:
+                    if not consumer_finished:
+                        # A failed or independently cancelled producer must wake its waiting consumer.
+                        await stream.done(force=True)
 
             producer = asyncio.create_task(_produce())
             try:
                 async for line in stream.iter_sse():
                     yield line
-            except asyncio.CancelledError:
-                # Client cancelled: cancel producer promptly and re-raise
-                if not producer.done():
-                    with suppress(_EMBEDDINGS_NONCRITICAL_EXCEPTIONS):
-                        producer.cancel()
-                    with suppress(_EMBEDDINGS_NONCRITICAL_EXCEPTIONS):
-                        await asyncio.gather(producer, return_exceptions=True)
-                raise
-            else:
-                # Normal shutdown: the producer loop is long-running, so cancel before awaiting it.
-                if not producer.done():
-                    with suppress(_EMBEDDINGS_NONCRITICAL_EXCEPTIONS):
-                        producer.cancel()
-                    with suppress(_EMBEDDINGS_NONCRITICAL_EXCEPTIONS):
-                        await asyncio.gather(producer, return_exceptions=True)
+            finally:
+                consumer_finished = True
+                with CancelScope(shield=True):
+                    producer.cancel()
+                    await asyncio.gather(producer, return_exceptions=True)
         finally:
             try:
                 orchestrator_sse_connections.dec()
                 orchestrator_sse_disconnects_total.inc()
             except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
                 pass
-            await _redis_factory.ensure_async_client_closed(client)
+            with CancelScope(shield=True):
+                await resources.aclose()
 
     headers = {
         "Cache-Control": "no-cache",
         "X-Accel-Buffering": "no",
     }
-    return StreamingResponse(_gen_unified(), media_type="text/event-stream", headers=headers)
+    return OrchestratorEventResponse(_gen_unified(), resources, headers)
 
 
 @router.get(

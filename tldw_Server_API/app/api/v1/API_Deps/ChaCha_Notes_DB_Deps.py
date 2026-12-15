@@ -183,7 +183,7 @@ async def get_chacha_db_for_user(current_user: User = Depends(get_request_user))
         # If importing app or inspecting overrides fails, proceed normally
         pass
 
-    logger.info("<<<<< ACTUAL get_chacha_db_for_user CALLED >>>>>")
+    logger.debug("<<<<< ACTUAL get_chacha_db_for_user CALLED >>>>>")
     if not current_user or not isinstance(current_user.id, int):  # Ensure user_id is an int
         logger.error("get_chacha_db_for_user called without a valid User object or user.id is not int.")
         raise HTTPException(

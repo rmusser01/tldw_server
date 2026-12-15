@@ -176,6 +176,50 @@ describe("ResultsTab filters and retake workflow", () => {
     } as any)
   })
 
+  it("shows passing, failing, and incomplete attempt badges without changing scores", () => {
+    const attempt = {
+      quiz_id: 7,
+      started_at: "2026-02-18T10:00:00Z",
+      completed_at: "2026-02-18T10:03:00Z",
+      total_possible: 3,
+      time_spent_seconds: 180,
+      answers: []
+    }
+    vi.mocked(useAllAttemptsQuery).mockReturnValue({
+      data: {
+        items: [
+          { ...attempt, id: 301, score: 2 },
+          { ...attempt, id: 302, score: 1 },
+          { ...attempt, id: 303, completed_at: null, score: null }
+        ],
+        count: 3
+      },
+      isLoading: false
+    } as never)
+    vi.mocked(useQuizzesQuery).mockReturnValue({
+      data: {
+        items: [{ id: 7, name: "Biology Basics", total_questions: 3, passing_score: 67 }],
+        count: 1
+      },
+      isLoading: false
+    } as never)
+
+    render(<ResultsTab />)
+
+    const passed = screen.getByText("2/3 (67%)").closest('[data-ds-component="Badge"]')
+    expect(passed).toHaveAttribute("data-ds-variant", "success")
+    expect(passed).toHaveTextContent("Passed")
+    expect(passed?.querySelector('svg.lucide-circle-check-big[aria-hidden="true"]')).toBeInTheDocument()
+
+    const failed = screen.getByText("1/3 (33%)").closest('[data-ds-component="Badge"]')
+    expect(failed).toHaveAttribute("data-ds-variant", "danger")
+    expect(failed).toHaveTextContent("Failed")
+    expect(failed?.querySelector('svg.lucide-circle-x[aria-hidden="true"]')).toBeInTheDocument()
+
+    const incomplete = screen.getByText("Incomplete").closest('[data-ds-component="Badge"]')
+    expect(incomplete).toHaveAttribute("data-ds-variant", "info")
+  })
+
   it("refreshes a relative date window while the results stay open", () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date("2026-02-25T10:02:30Z"))

@@ -8,10 +8,6 @@ from fastapi import APIRouter, Depends, HTTPException, Response, status
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
-from tldw_Server_API.app.api.v1.utils.workspaces_rate_limit_policy import (
-    WORKSPACES_READ_RATE_LIMIT,
-    WORKSPACES_WRITE_RATE_LIMIT,
-)
 from tldw_Server_API.app.api.v1.schemas.workspace_schemas import (
     StatusResponse,
     WorkspaceMigrationChunkReceiptResponse,
@@ -22,6 +18,10 @@ from tldw_Server_API.app.api.v1.schemas.workspace_schemas import (
     WorkspaceMigrationResponse,
 )
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
+from tldw_Server_API.app.api.v1.utils.workspaces_rate_limit_policy import (
+    WORKSPACES_READ_RATE_LIMIT,
+    WORKSPACES_WRITE_RATE_LIMIT,
+)
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
@@ -69,11 +69,11 @@ def _accepted_chunks(row: dict[str, Any]) -> list[dict[str, Any]]:
     return chunks if isinstance(chunks, list) else []
 
 
-def _missing_chunk_ids(row: dict[str, Any]) -> list[str]:
-    accepted_ids = {str(chunk.get("id")) for chunk in _accepted_chunks(row)}
+def _missing_chunk_ids(declared: list[dict[str, Any]], accepted: list[dict[str, Any]]) -> list[str]:
+    accepted_ids = {str(chunk.get("id")) for chunk in accepted}
     return [
         str(chunk.get("id"))
-        for chunk in _declared_chunks(row)
+        for chunk in declared
         if str(chunk.get("id")) not in accepted_ids
     ]
 
@@ -83,8 +83,8 @@ def _default_recovery_manifest(
     *,
     missing_chunk_ids: list[str],
     accepted_chunk_count: int,
+    declared_chunk_count: int,
 ) -> dict[str, Any]:
-    declared_chunk_count = len(_declared_chunks(row))
     return {
         "migration_id": row["id"],
         "target_workspace_id": row["target_workspace_id"],
@@ -102,13 +102,15 @@ def _default_recovery_manifest(
 def _migration_to_response(row: dict[str, Any]) -> WorkspaceMigrationResponse:
     chunk_rows = _accepted_chunks(row)
     chunks = [_chunk_to_response(chunk) for chunk in chunk_rows]
-    missing = _missing_chunk_ids(row)
+    declared = _declared_chunks(row)
+    missing = _missing_chunk_ids(declared, chunk_rows)
     recovery = _loads_json(row.get("recovery_manifest_json"), None)
     if not isinstance(recovery, dict):
         recovery = _default_recovery_manifest(
             row,
             missing_chunk_ids=missing,
             accepted_chunk_count=len(chunks),
+            declared_chunk_count=len(declared),
         )
 
     return WorkspaceMigrationResponse(
@@ -119,7 +121,7 @@ def _migration_to_response(row: dict[str, Any]) -> WorkspaceMigrationResponse:
         source_product=str(row["source_product"]),
         manifest_hash=str(row["manifest_hash"]),
         status=str(row.get("status") or "created"),
-        declared_chunk_count=len(_declared_chunks(row)),
+        declared_chunk_count=len(declared),
         accepted_chunk_count=len(chunks),
         missing_chunk_ids=missing,
         client_delete_eligible=bool(row.get("client_delete_eligible", False)),
@@ -259,7 +261,7 @@ async def finalize_workspace_migration(
         row = _require_migration(db, migration_id)
         if row["manifest_hash"] != body.manifest_hash:
             raise HTTPException(status_code=409, detail="Migration manifest hash mismatch")
-        missing = _missing_chunk_ids(row)
+        missing = _missing_chunk_ids(_declared_chunks(row), _accepted_chunks(row))
         if missing:
             raise HTTPException(
                 status_code=409,

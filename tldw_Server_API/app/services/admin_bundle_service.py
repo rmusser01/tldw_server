@@ -19,7 +19,6 @@ from datetime import datetime, timedelta, timezone
 from pathlib import PurePosixPath, PureWindowsPath
 from types import MappingProxyType
 from typing import Any, Callable
-from uuid import uuid4
 
 from loguru import logger
 
@@ -47,6 +46,7 @@ from tldw_Server_API.app.services.admin_data_ops_service import (
     _backup_base_dir,
     _postgresql_database_config,
     _require_supported_backup_storage,
+    _reserve_backup_output,
     _resolve_dataset_db_path,
     _validate_backup_dataset,
     create_backup_snapshot,
@@ -320,13 +320,16 @@ def _sidecar_path(zip_path: str) -> str:
     return zip_path + ".manifest.json"
 
 
-def _write_sidecar_manifest(zip_path: str, manifest: dict[str, Any]) -> None:
-    """Write manifest data to a sidecar JSON file for fast listing."""
+def _publish_sidecar(zip_path: str, staged_manifest: str) -> None:
+    """Publish the completed ZIP's optional cache using the same manifest bytes."""
+    sidecar = _sidecar_path(zip_path)
     try:
-        with open(_sidecar_path(zip_path), "w", encoding="utf-8") as f:
-            json.dump(manifest, f, indent=2)
-    except OSError:
-        pass  # non-critical
+        os.replace(staged_manifest, sidecar)
+        # A list/download client can delete the archive as soon as it becomes visible.
+        if not os.path.exists(zip_path):
+            os.remove(sidecar)
+    except OSError as exc:
+        logger.bind(error_type=type(exc).__name__).debug("Bundle sidecar publication unavailable")
 
 
 def _read_manifest_cached(zip_path: str) -> dict[str, Any]:
@@ -494,8 +497,13 @@ def create_bundle(
     dest_dir = _bundle_base_dir()
     _check_disk_space(dest_dir, estimated * 2)
 
-    staging_dir = tempfile.mkdtemp(prefix="tldw_bundle_")
-    try:
+    scope = str(user_id) if user_id is not None else "global"
+    if database_scope:
+        scope = "postgresql"
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    stem = f"tldw-backup-bundle-{scope}-{timestamp}"
+    with _reserve_backup_output(dest_dir, stem, ".zip") as (staging_dir, final_path):
+        zip_name = os.path.basename(final_path)
         files_meta: dict[str, dict[str, str]] = {}
 
         for ds in effective_datasets:
@@ -506,14 +514,12 @@ def create_bundle(
                     user_id=ds_user_id,
                     backup_type="full",
                     max_backups=max_backups,
+                    bundle_staging_dir=staging_dir,
                 )
             except Exception as exc:
                 raise BundleExportError(f"backup_failed:{ds}: {exc}") from exc
 
-            # Copy to staging dir
             dest = os.path.join(staging_dir, backup_file.filename)
-            shutil.copy2(backup_file.path, dest)
-
             sha256 = _compute_sha256(dest)
             files_meta[backup_file.filename] = {
                 "dataset": ds,
@@ -544,28 +550,15 @@ def create_bundle(
         with open(manifest_path, "w", encoding="utf-8") as f:
             json.dump(manifest, f, indent=2)
 
-        # Build ZIP filename
-        user_label = str(user_id) if user_id else "global"
-        timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-        zip_name = (
-            f"tldw-backup-bundle-postgresql-{timestamp}-{uuid4().hex}.zip"
-            if database_scope
-            else f"tldw-backup-bundle-{user_label}-{timestamp}.zip"
-        )
-        zip_path = os.path.join(staging_dir, zip_name)
-
+        zip_path = os.path.join(staging_dir, "bundle.partial")
         with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
             zf.write(manifest_path, "manifest.json")
             for filename in files_meta:
                 zf.write(os.path.join(staging_dir, filename), filename)
 
-        # Move to final location
-        os.makedirs(dest_dir, exist_ok=True)
-        final_path = os.path.join(dest_dir, zip_name)
-        shutil.move(zip_path, final_path)
-
-        # Write sidecar manifest cache for fast listing
-        _write_sidecar_manifest(final_path, manifest)
+        stat = os.stat(zip_path)
+        os.replace(zip_path, final_path)
+        _publish_sidecar(final_path, manifest_path)
 
         if retention_hours is not None:
             try:
@@ -584,7 +577,6 @@ def create_bundle(
             except Exception as exc:
                 logger.warning("Bundle retention cleanup failed: {}", exc)
 
-        stat = os.stat(final_path)
         _record_rate_limit(admin_user_id, "export")
         return BundleMetadata(
             bundle_id=zip_name,
@@ -598,8 +590,6 @@ def create_bundle(
             notes=notes,
             recovery_scope=manifest.get("recovery_scope"),
         )
-    finally:
-        shutil.rmtree(staging_dir, ignore_errors=True)
 
 
 async def create_bundle_async(

@@ -285,6 +285,11 @@ async def run_flashcard_generate_adapter(config: dict[str, Any], context: dict[s
     )
 
     try:
+        from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
+            PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
+        )
+
+        provider_credentials = context.get("provider_credentials")
         messages = [{"role": "user", "content": f"Generate flashcards from:\n\n{text[:8000]}"}]
         response = await perform_chat_api_call_async(
             llm_surface="workflows.step",
@@ -293,7 +298,8 @@ async def run_flashcard_generate_adapter(config: dict[str, Any], context: dict[s
             model=model,
             system_message=system_prompt,
             max_tokens=4000,
-            temperature=0.7
+            temperature=0.7,
+            **({PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY: provider_credentials} if provider_credentials is not None else {}),
         )
         response_text = extract_openai_content(response) or "[]"
         try:

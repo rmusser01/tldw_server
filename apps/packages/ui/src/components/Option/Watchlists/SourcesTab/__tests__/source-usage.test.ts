@@ -51,3 +51,15 @@ describe("source usage dependency checks", () => {
     expect(usageMap.get(3)).toEqual([])
   })
 })
+
+it("counts any matching group or all requested tags and deduplicates overlapping scopes", () => {
+  const jobs = [
+    { id: 7, active: true, name: "Group", scope: { groups: [2, 5], sources: [3] } },
+    { id: 8, active: true, name: "Tags", scope: { tags: ["news", "AI"] } }
+  ]
+  const feeds = [{ id: 3, group_ids: [5], tags: ["news"] }, { id: 4, group_ids: [2], tags: ["ai", "news"] }]
+  const result = mapActiveSourceUsage(jobs, feeds)
+  expect(result.get(3)).toEqual([{ id: 7, name: "Group" }])
+  expect(result.get(4)).toEqual([{ id: 7, name: "Group" }, { id: 8, name: "Tags" }])
+  expect(findActiveSourceUsage(jobs, feeds[1])).toEqual(result.get(4))
+})

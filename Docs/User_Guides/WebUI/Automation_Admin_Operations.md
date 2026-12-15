@@ -16,6 +16,10 @@ Use these pages when you want recurring work, integrations, server operations, t
 | `/skills` | Advanced self-hosted | Inspect or manage skill-facing surfaces. | Skill discovery, capability review. |
 | `/notifications` | WebUI | View notification inbox and alert state. | Background job notices, task alerts. |
 
+### Watchlists Updates
+
+In **Updates**, use **Description rows** to show up to two, three, four, or five lines of each article description in the feed list. The choice is saved in your browser. Hover over or focus an article to preview up to 500 words of the collected text, or the feed summary if only a summary is available. Press Escape to dismiss the preview or open the article to continue reading in the reader pane.
+
 ### Recurring Question results
 
 For RAG-backed runs started with `POST /api/v1/scheduled-tasks/definitions/{id}/runs`,
@@ -64,6 +68,12 @@ When retrieval finds no matching evidence, the run completes with outcome
 | `/admin/orgs`, `/admin/rbac`, `/admin/rate-limiting` | Admin/operator | Manage organizations, permissions, and rate limits. | Multi-user administration. |
 | `/admin/usage` | Admin/operator | Inspect usage state. | Quota and usage review. |
 | `/admin/watchlists-items`, `/admin/watchlists-runs` | Admin/operator | Inspect watchlist item and run administration. | Watchlist operations. |
+
+## Recurring backups
+
+An active backup schedule that falls behind during downtime queues one catch-up backup for its recorded slot. It then resumes at the next future slot. Paused and deleted schedules stay idle.
+
+Weekly and monthly schedules use the weekday or day of the month in the configured timezone when you create the schedule or change its frequency. Later edits keep that calendar anchor. A monthly schedule set for the 31st runs on the last day of shorter months.
 
 ## Recovering an interrupted scheduled executor
 

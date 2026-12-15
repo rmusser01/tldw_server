@@ -1,6 +1,7 @@
 import types
 
 from tldw_Server_API.app.core.Web_Scraping import WebSearch_APIs as ws
+from tldw_Server_API.app.core.Web_Scraping.search_providers import searx
 
 
 def test_search_web_searx_handles_json_payload(monkeypatch):
@@ -29,9 +30,9 @@ def test_search_web_searx_handles_json_payload(monkeypatch):
         lambda url: types.SimpleNamespace(allowed=True),
     )
 
-    monkeypatch.setattr(ws, "fetch", lambda *_, **__: DummyResponse())
-    monkeypatch.setattr(ws.time, "sleep", lambda *_: None)
-    monkeypatch.setattr(ws.random, "uniform", lambda *_: 0.0)
+    monkeypatch.setattr(searx, "fetch", lambda *_, **__: DummyResponse())
+    monkeypatch.setattr(searx.time, "sleep", lambda *_: None)
+    monkeypatch.setattr(searx.random, "uniform", lambda *_: 0.0)
 
     result = ws.search_web_searx("query", searx_url="https://searx.example")
 
@@ -51,13 +52,13 @@ def test_search_web_searx_sanitizes_network_errors(monkeypatch):
         "evaluate_url_policy",
         lambda url: types.SimpleNamespace(allowed=True),
     )
-    monkeypatch.setattr(ws.time, "sleep", lambda *_: None)
-    monkeypatch.setattr(ws.random, "uniform", lambda *_: 0.0)
+    monkeypatch.setattr(searx.time, "sleep", lambda *_: None)
+    monkeypatch.setattr(searx.random, "uniform", lambda *_: 0.0)
 
     def fail_fetch(*_args, **_kwargs):
         raise NetworkError("searx backend failed at /private/searx.key")
 
-    monkeypatch.setattr(ws, "fetch", fail_fetch)
+    monkeypatch.setattr(searx, "fetch", fail_fetch)
 
     result = ws.search_web_searx("query", searx_url="https://searx.example")
 
@@ -70,7 +71,7 @@ def test_search_web_searx_sanitizes_invalid_url_configuration(monkeypatch):
     def fail_urlparse(_url):
         raise ValueError("invalid searx config at /private/searx.env")
 
-    monkeypatch.setattr(ws, "urlparse", fail_urlparse)
+    monkeypatch.setattr(searx, "urlparse", fail_urlparse)
 
     result = ws.search_web_searx("query", searx_url="https://searx.example")
 

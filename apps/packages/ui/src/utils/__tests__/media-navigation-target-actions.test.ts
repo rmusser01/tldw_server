@@ -4,6 +4,7 @@ import {
   applyMediaNavigationTarget,
   MEDIA_NAVIGATION_TARGET_EVENT
 } from "@/utils/media-navigation-target-actions"
+import { REDUCED_MOTION_QUERY, smoothScrollBehavior } from "@/utils/reduced-motion"
 
 describe("media-navigation-target-actions", () => {
   afterEach(() => {
@@ -26,6 +27,51 @@ describe("media-navigation-target-actions", () => {
 
     expect(handled).toBe(true)
     expect(scrollSpy).toHaveBeenCalledTimes(1)
+    expect(scrollSpy).toHaveBeenCalledWith({
+      behavior: smoothScrollBehavior(),
+      block: "start",
+      inline: "nearest"
+    })
+  })
+
+  // Scripted scrolls honour the OS reduced-motion setting (AX-19).
+  it.each([
+    [true, "auto"],
+    [false, "smooth"]
+  ])("jumps to href and page targets with reduced motion %s as %s", (reduceMotion, behavior) => {
+    vi.spyOn(window, "matchMedia").mockImplementation((query: string) => ({
+      matches: query === REDUCED_MOTION_QUERY && reduceMotion,
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: () => false
+    }))
+    document.body.innerHTML =
+      '<section id="section-2">Section</section><div data-page-number="3">Page 3</div>'
+    const anchor = document.getElementById("section-2") as HTMLElement
+    const page = document.querySelector("[data-page-number]") as HTMLElement
+    anchor.scrollIntoView = vi.fn()
+    page.scrollIntoView = vi.fn()
+
+    applyMediaNavigationTarget({
+      target_type: "href",
+      target_start: null,
+      target_end: null,
+      target_href: "#section-2"
+    })
+    applyMediaNavigationTarget({
+      target_type: "page",
+      target_start: 3,
+      target_end: null,
+      target_href: null
+    })
+
+    const expected = { behavior, block: "start", inline: "nearest" }
+    expect(anchor.scrollIntoView).toHaveBeenCalledWith(expected)
+    expect(page.scrollIntoView).toHaveBeenCalledWith(expected)
   })
 
   it("rejects external href targets", () => {
@@ -104,4 +150,3 @@ describe("media-navigation-target-actions", () => {
     window.removeEventListener(MEDIA_NAVIGATION_TARGET_EVENT, handler)
   })
 })
-

@@ -125,7 +125,9 @@ describe("SkillPreview test-run semantics", () => {
     expect(within(dialog).getByText("Test may call model")).toBeInTheDocument()
     expect(within(dialog).getByText("2 tools declared")).toBeInTheDocument()
     expect(within(dialog).getByText("Model override")).toBeInTheDocument()
-    expect(within(dialog).getByText("Auto invocation off")).toBeInTheDocument()
+    const warning = within(dialog).getByText("Auto invocation off")
+    expect(warning).toHaveAttribute("data-ds-component", "Badge")
+    expect(warning).toHaveAttribute("data-ds-variant", "warning")
     expect(
       within(dialog).getByText(
         "Render prompt only does not invoke fork, model, or tool execution."
@@ -393,6 +395,7 @@ describe("SkillPreview test-run semantics", () => {
     fireEvent.click(screen.getByRole("button", { name: "Run test" }))
 
     const alert = await screen.findByRole("alert")
+    expect(alert).toHaveAttribute("data-ds-component", "Alert")
     expect(alert).toHaveTextContent("POST [server-endpoint] failed at [redacted-path]")
     expect(alert).not.toHaveTextContent("/Users/me/private-key")
   })

@@ -885,7 +885,7 @@ class ManuscriptAnalysisRequest(BaseModel):
     analysis_types: list[Literal["pacing", "plot_holes", "consistency"]] = Field(
         default_factory=lambda: ["pacing"],
         min_length=1,
-        description="Analysis types to run: pacing, plot_holes, consistency",
+        description="Run each distinct analysis type once in the order first requested.",
     )
     provider: str | None = Field(None, description="LLM provider override")
     model: str | None = Field(None, description="Model override")
@@ -893,14 +893,7 @@ class ManuscriptAnalysisRequest(BaseModel):
     @field_validator("analysis_types")
     @classmethod
     def validate_analysis_types(cls, v: list[str]) -> list[str]:
-        allowed = {"pacing", "plot_holes", "consistency"}
-        invalid = set(v) - allowed
-        if invalid:
-            raise ValueError(
-                f"Unsupported analysis types: {', '.join(sorted(invalid))}. "
-                f"Allowed: {', '.join(sorted(allowed))}"
-            )
-        return v
+        return list(dict.fromkeys(v))
 
 
 class ManuscriptAnalysisResponse(BaseModel):

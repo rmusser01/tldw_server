@@ -27,7 +27,6 @@ class OnnxEmbeddingsAdapter(EngineEmbeddingsMixin, EmbeddingsProvider):
     """ONNX embeddings on the engine; there is no sync path."""
 
     name = "onnx-embeddings"
-    supports_sync_embed = False
 
     def capabilities(self) -> dict[str, Any]:
         return {"dimensions_default": None, "max_batch_size": None, "default_timeout_seconds": 60}
@@ -40,7 +39,6 @@ class LocalAPIEmbeddingsAdapter(EngineEmbeddingsMixin, EmbeddingsProvider):
     """Local OpenAI-compatible API embeddings on the engine; there is no sync path."""
 
     name = "local_api-embeddings"
-    supports_sync_embed = False
 
     def capabilities(self) -> dict[str, Any]:
         return {"dimensions_default": None, "max_batch_size": None, "default_timeout_seconds": 60}

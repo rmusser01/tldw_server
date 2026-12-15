@@ -34,8 +34,11 @@ class SqlGuard:
         self.default_limit = default_limit
         self.max_limit = max_limit
 
-    def validate_and_rewrite(self, sql: str) -> GuardedSql:
-        """Validate SQL is single-statement read-only and enforce LIMIT policy."""
+    def validate_and_rewrite(self, sql: str, *, row_budget: int | None = None) -> GuardedSql:
+        """Validate read-only SQL, allowing one lookahead row for a bounded response."""
+        if row_budget is not None and not 1 <= row_budget <= self.max_limit:
+            raise ValueError("row_budget must be between 1 and max_limit")
+        probe_limit = row_budget + 1 if row_budget is not None else None
         text = str(sql).strip()
         if not text:
             raise SqlPolicyViolation("SQL must not be empty")
@@ -57,14 +60,14 @@ class SqlGuard:
         limit_clamped = False
 
         if limit is None:
-            tree = tree.limit(self.default_limit)
+            tree = tree.limit(probe_limit or self.default_limit)
             limit_injected = True
         else:
             limit_value = _extract_literal_limit(limit)
             if limit_value is None:
                 raise SqlPolicyViolation("LIMIT must be a numeric literal")
             if limit_value > self.max_limit:
-                tree = tree.limit(self.max_limit)
+                tree = tree.limit(probe_limit or self.max_limit)
                 limit_clamped = True
 
         return GuardedSql(

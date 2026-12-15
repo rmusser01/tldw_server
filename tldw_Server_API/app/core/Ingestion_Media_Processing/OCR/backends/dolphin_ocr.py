@@ -118,20 +118,24 @@ class DolphinOCRBackend(OCRBackend):
 
     def describe(self) -> dict:
         mode = _resolve_mode()
+        remote_mode = _resolve_remote_mode()
         info: dict[str, Any] = {
             "mode": mode,
-            "remote_mode": _resolve_remote_mode(),
+            "remote_mode": remote_mode,
             "prompt": os.getenv("DOLPHIN_PROMPT"),
             "prompt_preset": os.getenv("DOLPHIN_PROMPT_PRESET"),
             "json_prompt": os.getenv("DOLPHIN_JSON_PROMPT"),
         }
-        if mode == "remote" or (mode == "auto" and os.getenv("DOLPHIN_URL")):
+        url = os.getenv("DOLPHIN_URL")
+        if mode == "remote" or (mode == "auto" and url):
             info.update(
                 {
-                    "url": os.getenv("DOLPHIN_URL"),
+                    "url": url,
                     "model": os.getenv("DOLPHIN_REMOTE_MODEL", "Dolphin"),
                     "timeout": int(os.getenv("DOLPHIN_TIMEOUT", "60")),
-                    "use_data_url": os.getenv("DOLPHIN_USE_DATA_URL", "true"),
+                    "use_data_url": (
+                        str(_openai_uses_data_url(url)).lower() if remote_mode == "openai" and url else None
+                    ),
                 }
             )
         else:
@@ -315,10 +319,7 @@ def _ocr_via_openai(image_bytes: bytes, prompt: str) -> str:
 
     model = os.getenv("DOLPHIN_REMOTE_MODEL", "Dolphin")
     timeout = int(os.getenv("DOLPHIN_TIMEOUT", "60"))
-    use_data_url = _bool_env("DOLPHIN_USE_DATA_URL", True)
-    if not use_data_url and not _is_local_url(url):
-        logging.warning("DOLPHIN_USE_DATA_URL=false with non-local URL; forcing data URL for reliability.")
-        use_data_url = True
+    use_data_url = _openai_uses_data_url(url, warn=True)
 
     with image_payload(image_bytes, use_data_url=use_data_url) as content_image:
         data = {
@@ -471,6 +472,16 @@ def _getf_optional(env: str, cast):
 
 def _bool_env(env: str, default: bool) -> bool:
     return env_bool(env, default=default)
+
+
+def _openai_uses_data_url(url: str, *, warn: bool = False) -> bool:
+    if _bool_env("DOLPHIN_USE_DATA_URL", True):
+        return True
+    if _is_local_url(url):
+        return False
+    if warn:
+        logging.warning("DOLPHIN_USE_DATA_URL=false with non-local URL; forcing data URL for reliability.")
+    return True
 
 
 def _is_local_url(url: str) -> bool:

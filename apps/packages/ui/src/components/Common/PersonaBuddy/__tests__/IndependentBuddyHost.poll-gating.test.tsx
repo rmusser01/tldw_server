@@ -53,8 +53,8 @@ import { BUDDY_POLL_MAX_IDLE_MS } from "../buddy-poll-schedule"
 
 // WP-39: the globally mounted Buddy host must not keep a request baseline
 // going while its panel is closed or the page is hidden. Mounting performs
-// two reads: the initial one, plus one more when the loaded scope is pinned
-// (the polling effect restarts on that dependency change).
+// one read, also for an attached Buddy whose first read pins the loaded
+// scope (XP-16, #3101).
 
 const setVisibility = (state: DocumentVisibilityState) => {
   vi.spyOn(document, "visibilityState", "get").mockReturnValue(state)
@@ -109,12 +109,22 @@ describe("IndependentBuddySession poll gating (WP-39)", () => {
     cleanup()
   })
 
+  it("reads an attached Buddy once on mount instead of again when its scope is pinned", async () => {
+    await act(async () => {
+      render(<IndependentBuddySession />)
+    })
+
+    expect(mocks.getBuddyAttachment).toHaveBeenCalledTimes(1)
+    expect(mocks.listBuddies).toHaveBeenCalledTimes(1)
+    expect(mocks.listBuddyConversations).toHaveBeenCalledTimes(1)
+  })
+
   it("issues no 5 s polls while the buddy panel is closed", async () => {
     await act(async () => {
       render(<IndependentBuddySession />)
     })
     const mountReads = mocks.getBuddyAttachment.mock.calls.length
-    expect(mountReads).toBe(2)
+    expect(mountReads).toBe(1)
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(30_000)
@@ -139,7 +149,7 @@ describe("IndependentBuddySession poll gating (WP-39)", () => {
       render(<IndependentBuddySession />)
     })
     const mountReads = mocks.getBuddyAttachment.mock.calls.length
-    expect(mountReads).toBe(2)
+    expect(mountReads).toBe(1)
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(15_000)
@@ -152,7 +162,7 @@ describe("IndependentBuddySession poll gating (WP-39)", () => {
       render(<IndependentBuddySession />)
     })
     const mountReads = mocks.getBuddyAttachment.mock.calls.length
-    expect(mountReads).toBe(2)
+    expect(mountReads).toBe(1)
 
     setVisibility("hidden")
     await act(async () => {

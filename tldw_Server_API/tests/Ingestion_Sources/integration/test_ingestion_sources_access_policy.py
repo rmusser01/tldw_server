@@ -21,8 +21,10 @@ class _FakeTx:
 
 
 class _FakePool:
-    def transaction(self):
+    def acquire(self):
         return _FakeTx()
+
+    transaction = acquire
 
 
 @pytest.fixture()
@@ -61,9 +63,6 @@ def ingestion_sources_policy_client(monkeypatch):
     async def _fake_get_db_pool():
         return _FakePool()
 
-    async def _fake_ensure_schema(_db):
-        return None
-
     async def _fake_create_source(_db, *, user_id, payload):
         created_payloads.append(dict(payload))
         return _source_row(id=21 + len(created_payloads), user_id=user_id, **payload)
@@ -84,7 +83,6 @@ def ingestion_sources_policy_client(monkeypatch):
         return dict(row)
 
     monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.database.get_db_pool", _fake_get_db_pool)
-    monkeypatch.setattr("tldw_Server_API.app.core.Ingestion_Sources.service.ensure_ingestion_sources_schema", _fake_ensure_schema)
     monkeypatch.setattr("tldw_Server_API.app.core.Ingestion_Sources.service.create_source", _fake_create_source)
     monkeypatch.setattr("tldw_Server_API.app.core.Ingestion_Sources.service.get_source_by_id", _fake_get_source_by_id)
     monkeypatch.setattr("tldw_Server_API.app.core.Ingestion_Sources.service.update_source", _fake_update_source)

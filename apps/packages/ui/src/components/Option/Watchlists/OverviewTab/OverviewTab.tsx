@@ -9,11 +9,10 @@ import {
 import {
   AlertTriangle,
   BellRing,
+  CalendarClock,
   CheckCircle2,
   Newspaper,
-  Play,
-  Rss,
-  Workflow
+  Sparkles
 } from "lucide-react"
 import type { TFunction } from "i18next"
 import { useTranslation } from "react-i18next"
@@ -28,7 +27,6 @@ import {
   createWatchlistJob,
   createWatchlistSource,
   fetchWatchlistRuns,
-  fetchWatchlistSources,
   getWatchlistJob,
   getWatchlistTemplate,
   getWatchlistRunBriefing,
@@ -47,6 +45,8 @@ import {
 import { describeNextRun, isOverdue } from "../shared/next-run"
 import { formatRelativeTime } from "@/utils/dateFormatters"
 import { Alert as DesignSystemAlert } from "@/components/ui"
+import { Badge } from "@/components/ui/primitives/Badge"
+import { StatusTag } from "../shared/StatusTag"
 import {
   toPipelineJobCreatePayload,
   toPipelineTestJobCreatePayload
@@ -63,7 +63,7 @@ import {
   type PipelineWizardDraft,
   waitForPipelineWizardBriefing
 } from "./pipeline-wizard-state"
-import { syncPipelineWizardSources, testPipelineWizardSources } from "./pipeline-wizard-sources"
+import { getWizardSourceLink, syncPipelineWizardSources, testPipelineWizardSources } from "./pipeline-wizard-sources"
 import {
   getFocusableActiveElement,
   restoreFocusToElement
@@ -72,6 +72,7 @@ import { normalizeLegacyBriefingContract } from "../shared/briefing-contract"
 import { isWatchlistRunSuccessful } from "../shared/runStatus"
 import { normalizeWatchlistTemplateName } from "../shared/templateNames"
 import { trackWatchlistsOnboardingTelemetry } from "@/utils/watchlists-onboarding-telemetry"
+import { useScopeSources } from "../JobsTab/useScopeSources"
 import type { WatchlistJob, WatchlistSource } from "@/types/watchlists"
 import type {
   WatchlistBriefingProjection,
@@ -84,7 +85,6 @@ import {
 } from "../shared/watchlists-announcements"
 
 const OVERVIEW_REFRESH_INTERVAL_MS = 30_000
-const EMPTY_PIPELINE_SOURCES: WatchlistSource[] = []
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   Boolean(value) && typeof value === "object" && !Array.isArray(value)
@@ -162,6 +162,15 @@ const OverviewStat: React.FC<OverviewStatProps> = ({ icon, label, value, detail,
   </button>
 )
 
+const formatPausedFeedReason = (status: string | null | undefined): string => {
+  const raw = String(status || "").trim()
+  if (!raw) return "Paused"
+  const match = raw.match(/paused[:_\s-]+(.+)$/i)
+  if (!match) return "Paused after repeated errors"
+  const detail = match[1].replace(/^http[_\s-]*/i, "").replace(/[_-]+/g, " ").trim()
+  return detail ? `Paused: ${detail}` : "Paused after repeated errors"
+}
+
 const externalDeliveryLabels = (job: WatchlistJob, t: TFunction): string[] => {
   const { delivery } = normalizeLegacyBriefingContract(job.output_prefs, {
     scheduled: Boolean(job.schedule_expr)
@@ -183,6 +192,12 @@ export const OverviewTab: React.FC = () => {
   const [politeAnnouncement, setPoliteAnnouncement] = useState("")
   const [assertiveAnnouncement, setAssertiveAnnouncement] = useState("")
   const [pipelineSetupOpen, setPipelineSetupOpen] = useState(false)
+  const [savedBriefing, setSavedBriefing] = useState<{
+    jobId: number
+    watchlistId: number | null
+    manual: boolean
+    nextRun?: string | null
+  }>()
   const [pipelineSetupSubmitting, setPipelineSetupSubmitting] = useState(false)
   const [pipelinePreviewLoading, setPipelinePreviewLoading] = useState(false)
   const [pipelinePreviewError, setPipelinePreviewError] = useState<string | null>(null)
@@ -192,8 +207,12 @@ export const OverviewTab: React.FC = () => {
   const [pipelineSetupError, setPipelineSetupError] = useState<string | null>(null)
   const [pipelineInitialDraft, setPipelineInitialDraft] = useState<Partial<PipelineWizardDraft>>()
   const [pipelineSessionKey, setPipelineSessionKey] = useState(0)
+  const [resumingSourceIds, setResumingSourceIds] = useState<number[]>([])
   const previousBriefingRef = useRef<WatchlistBriefingProjection | null>(null)
   const explicitPoliteAnnouncementRef = useRef(false)
+  const [pendingStage, setPendingStage] = useState<WatchlistBriefingRetryStage | null>(null)
+  const [startingRun, setStartingRun] = useState(false)
+  const runToken = useRef<symbol | null>(null)
   const briefingActionGenerationRef = useRef(0)
   const briefingActionControllerRef = useRef<AbortController | null>(null)
   const briefingActionKeyRef = useRef<BriefingActionKey | null>(null)
@@ -213,24 +232,16 @@ export const OverviewTab: React.FC = () => {
   const overviewQuery = useWatchlistsQuery("overview", { watchlist_id: selectedWatchlistId },
     ({ signal }) => fetchWatchlistsOverviewData({ watchlist_id: selectedWatchlistId ?? undefined }, signal), {
       enabled: hasSelectedWatchlist,
-      refetchInterval: OVERVIEW_REFRESH_INTERVAL_MS
+      refetchInterval: OVERVIEW_REFRESH_INTERVAL_MS,
+      refetchIntervalInBackground: false
     })
   const data = overviewQuery.data ?? null
   const loading = overviewQuery.isLoading
   const error = overviewQuery.isError && overviewQuery.error.name !== "AbortError"
     ? t("watchlists:overview.fetchError", "Failed to load overview")
     : null
-  const pipelineSourceParams = {
-    watchlist_id: selectedWatchlistId ?? undefined,
-    page: 1,
-    size: 200
-  }
-  const pipelineSourcesQuery = useWatchlistsQuery("sources", pipelineSourceParams,
-    ({ signal }) => fetchWatchlistSources(pipelineSourceParams, signal), {
-      enabled: pipelineSetupOpen && hasSelectedWatchlist
-    })
-  const pipelineSources = pipelineSourcesQuery.data?.items ?? EMPTY_PIPELINE_SOURCES
-  const pipelineSourcesLoading = pipelineSourcesQuery.isLoading
+  const { sources: pipelineSources, loading: pipelineSourcesLoading, isError: pipelineSourcesError } =
+    useScopeSources(selectedWatchlistId, pipelineSetupOpen && hasSelectedWatchlist)
   const setQueryData = useSetWatchlistsQueryData()
   const assertCurrentAccount = useAssertCurrentWatchlistsAccount()
   const invalidate = useInvalidateWatchlists()
@@ -240,11 +251,16 @@ export const OverviewTab: React.FC = () => {
     briefingActionControllerRef.current?.abort()
     briefingActionControllerRef.current = null
     briefingActionKeyRef.current = null
+    setPendingStage(null)
+    setStartingRun(false)
     previousBriefingRef.current = null
     explicitPoliteAnnouncementRef.current = false
     setPoliteAnnouncement("")
     setAssertiveAnnouncement("")
-    return () => { briefingActionControllerRef.current?.abort() }
+    return () => {
+      runToken.current = null
+      briefingActionControllerRef.current?.abort()
+    }
   }, [selectedWatchlistId])
 
   const announceBriefingTransition = useCallback((next: WatchlistBriefingProjection | null) => {
@@ -268,6 +284,7 @@ export const OverviewTab: React.FC = () => {
       briefingActionControllerRef.current?.abort()
       briefingActionControllerRef.current = null
       briefingActionKeyRef.current = null
+      setPendingStage(null)
     }
     const polite = transitionAnnouncement(previous, next, t)
     const assertive = blockingFailureAnnouncement(previous, next, t)
@@ -339,10 +356,6 @@ export const OverviewTab: React.FC = () => {
     setActiveTab("sources")
   }, [setActiveTab])
 
-  const handleOpenRuns = useCallback(() => {
-    setActiveTab("runs")
-  }, [setActiveTab])
-
   const handleOpenBriefingReport = useCallback((outputId: number) => {
     setActiveTab("outputs")
     openOutputPreview(outputId)
@@ -366,7 +379,8 @@ export const OverviewTab: React.FC = () => {
     const target = previousBriefingRef.current
     if (selectedWatchlistId == null || !target || target.run_id !== runId) return
 
-    briefingActionControllerRef.current?.abort()
+    if (briefingActionControllerRef.current || runToken.current) return
+    setPendingStage(stage)
     const controller = new AbortController()
     const generation = ++briefingActionGenerationRef.current
     const actionKey: BriefingActionKey = {
@@ -408,6 +422,7 @@ export const OverviewTab: React.FC = () => {
       if (generation === briefingActionGenerationRef.current) {
         briefingActionControllerRef.current = null
         briefingActionKeyRef.current = null
+        setPendingStage(null)
       }
     }
   }, [applyBriefingProjection, invalidate, selectedWatchlistId, t])
@@ -444,23 +459,45 @@ export const OverviewTab: React.FC = () => {
   }, [setActiveTab])
 
   const handleOpenFailedRuns = useCallback(() => {
-    if (typeof setRunsStatusFilter === "function" && (data?.runs.failed ?? 0) > 0) {
-      setRunsStatusFilter("failed")
+    if (
+      typeof setRunsStatusFilter === "function" &&
+      ((data?.runs.failed ?? 0) > 0 || (data?.runs.partial ?? 0) > 0 || (data?.health?.tabBadges?.runs ?? 0) > 0)
+    ) {
+      setRunsStatusFilter("failed,partial")
     }
     setActiveTab("runs")
-  }, [data?.runs.failed, setActiveTab, setRunsStatusFilter])
+  }, [data?.health?.tabBadges?.runs, data?.runs.failed, data?.runs.partial, setActiveTab, setRunsStatusFilter])
+
+  const handleResumePausedSource = useCallback(async (source: WatchlistSource) => {
+    setResumingSourceIds((prev) => (prev.includes(source.id) ? prev : [...prev, source.id]))
+    try {
+      await updateWatchlistSource(source.id, { active: true })
+      void invalidate("overview", "sources")
+      message.success(t("watchlists:sources.updated", "Feed resumed"))
+    } catch (err) {
+      console.error("Failed to resume paused watchlist feed:", err)
+      message.error(t("watchlists:sources.toggleError", "Could not resume feed"))
+    } finally {
+      setResumingSourceIds((prev) => prev.filter((id) => id !== source.id))
+    }
+  }, [invalidate, t])
+
+  const handleEditPausedSource = useCallback((sourceId: number) => {
+    setActiveTab("sources")
+    openSourceForm(sourceId)
+  }, [openSourceForm, setActiveTab])
 
   const handleOpenAttentionOutputs = useCallback(() => {
     setActiveTab("outputs")
   }, [setActiveTab])
 
   useEffect(() => {
-    if (!pipelineSetupOpen || !pipelineSourcesQuery.isError) return
+    if (!pipelineSetupOpen || !pipelineSourcesError) return
     message.error(t(
       "watchlists:overview.pipelineSetup.sourcesError",
       "Failed to load feeds for the pipeline builder."
     ))
-  }, [pipelineSetupOpen, pipelineSourcesQuery.isError, t])
+  }, [pipelineSetupOpen, pipelineSourcesError, t])
 
   const hasSources = (data?.sources.total ?? 0) > 0
   const openPipelineSetup = useCallback(() => {
@@ -478,6 +515,17 @@ export const OverviewTab: React.FC = () => {
     void trackWatchlistsOnboardingTelemetry({ type: "pipeline_setup_opened" })
   }, [hasSources])
 
+  useEffect(() => {
+    if (typeof window === "undefined") return
+    const handleOpenEvent = () => {
+      openPipelineSetup()
+    }
+    window.addEventListener("tldw-watchlists-open-briefing-setup", handleOpenEvent)
+    return () => {
+      window.removeEventListener("tldw-watchlists-open-briefing-setup", handleOpenEvent)
+    }
+  }, [openPipelineSetup])
+
   // The hook, unlike Modal.confirm, follows the theme.
   const [modal, modalHolder] = Modal.useModal()
   const handleTestLatest = useCallback(async (jobId?: number) => {
@@ -485,9 +533,22 @@ export const OverviewTab: React.FC = () => {
       openPipelineSetup()
       return
     }
+    if (runToken.current || briefingActionControllerRef.current) return
+    const token = Symbol()
+    runToken.current = token
+    setStartingRun(true)
+    const finish = () => {
+      if (runToken.current !== token) return
+      runToken.current = null
+      setStartingRun(false)
+    }
     const run = async () => {
+      if (runToken.current !== token) return
       try {
+        assertCurrentAccount()
         await triggerWatchlistRun(jobId)
+        if (runToken.current !== token) return
+        message.success(t("watchlists:jobs.runTriggered", "Run triggered"))
         explicitPoliteAnnouncementRef.current = true
         setPoliteAnnouncement(t(
           "watchlists:overview.latest.announcements.testQueued",
@@ -498,12 +559,17 @@ export const OverviewTab: React.FC = () => {
         if ((err as { name?: string } | null)?.name === "AbortError") return
         console.error("Failed to start watchlists briefing run:", err)
         message.error(t("watchlists:overview.latest.testError", "Could not start the run."))
+      } finally {
+        finish()
       }
     }
     let destinations: string[]
     try {
       destinations = externalDeliveryLabels(await getWatchlistJob(jobId), t)
+      if (runToken.current !== token) return
+      assertCurrentAccount()
     } catch (err) {
+      finish()
       console.error("Failed to check watchlists delivery settings before running:", err)
       message.error(t("watchlists:overview.latest.testError", "Could not start the run."))
       return
@@ -525,9 +591,10 @@ export const OverviewTab: React.FC = () => {
       ),
       okText: t("watchlists:overview.runNow.confirm", "Run and deliver"),
       cancelText: t("common:cancel", "Cancel"),
+      onCancel: finish,
       onOk: run
     })
-  }, [invalidate, modal, openPipelineSetup, t])
+  }, [assertCurrentAccount, invalidate, modal, openPipelineSetup, t])
 
   const closePipelineSetup = useCallback(() => {
     if (pipelineSetupSubmitting) return
@@ -674,12 +741,18 @@ export const OverviewTab: React.FC = () => {
       watchlistId: selectedWatchlistId,
       sessionKey: pipelineSessionKey,
       binding: pipelineSourceBindingRef.current,
-      create: async (payloads) => {
+      create: async (payloads, recordCreated) => {
         const ids: number[] = []
-        for (const payload of payloads) ids.push((await createWatchlistSource(payload)).id)
+        for (const [index, payload] of payloads.entries()) {
+          const created = await createWatchlistSource(payload)
+          const link = getWizardSourceLink(created)
+          recordCreated(index, created.id, selectedWatchlistId == null && link === "attached" ? "existing" : link)
+          ids.push(created.id)
+        }
         return ids
       },
-      update: updateWatchlistSource
+      update: updateWatchlistSource,
+      savePartial: (partial) => { pipelineSourceBindingRef.current = partial }
     })
     if (wizardDraft.sourceMode === "new") void invalidate("overview", "sources")
     pipelineSourceBindingRef.current = binding
@@ -697,7 +770,7 @@ export const OverviewTab: React.FC = () => {
     }
     const jobId = requestedJobId || pipelinePersistedJobIdRef.current
     if (jobId) {
-      await updateWatchlistJob(jobId, payload)
+      await updateWatchlistJob(jobId, { ...payload, schedule_expr: payload.schedule_expr ?? null })
       void invalidate("overview", "jobs")
       pipelinePersistedJobIdRef.current = jobId
       return { jobId, draft }
@@ -763,8 +836,14 @@ export const OverviewTab: React.FC = () => {
     try {
       const persisted = await persistInactivePipeline(wizardDraft, options.jobId)
       assertCurrentAccount()
-      await updateWatchlistJob(persisted.jobId, { active: true })
+      const activeJob = await updateWatchlistJob(persisted.jobId, { active: true })
       assertCurrentAccount()
+      setSavedBriefing({
+        jobId: persisted.jobId,
+        watchlistId: selectedWatchlistId,
+        manual: wizardDraft.scheduleMode === "manual",
+        nextRun: activeJob?.next_run_at
+      })
       closePipelineSetup()
       void invalidate("overview", "sources", "jobs")
       setActiveTab("overview")
@@ -772,7 +851,7 @@ export const OverviewTab: React.FC = () => {
     } finally {
       setPipelineSetupSubmitting(false)
     }
-  }, [assertCurrentAccount, closePipelineSetup, invalidate, persistInactivePipeline, setActiveTab])
+  }, [assertCurrentAccount, closePipelineSetup, invalidate, persistInactivePipeline, selectedWatchlistId, setActiveTab])
 
   const testPipelineSource = useCallback(
     (wizardDraft: PipelineWizardDraft) => testPipelineWizardSources(wizardDraft, pipelineSources),
@@ -780,9 +859,17 @@ export const OverviewTab: React.FC = () => {
   )
 
   const overviewBadges = getOverviewTabBadges(data?.health)
+  const pausedSources = Array.isArray(data?.pausedSources) ? data.pausedSources : []
+  const problemRuns = data?.runs.recentProblemRuns?.length
+    ? data.runs.recentProblemRuns
+    : data?.runs.recentFailed ?? []
   const isNewWatchlist = Boolean(data) &&
     data!.sources.total + data!.jobs.total + data!.outputs.total + data!.items.unread === 0
   const overdueRun = data?.jobs.nextRunAt && isOverdue(data.jobs.nextRunAt) ? data.jobs.nextRunAt : null
+  const needsAttention = Boolean(
+    data &&
+    (data.health.attention.total > 0 || overdueRun || pausedSources.length > 0 || problemRuns.length > 0)
+  )
   const handleAddFirstFeed = () => {
     setActiveTab("sources")
     openSourceForm()
@@ -805,7 +892,7 @@ export const OverviewTab: React.FC = () => {
           <p className="mx-auto max-w-xl text-sm text-text-muted">
             {t(
               "watchlists:overview.noWatchlist.description",
-              "Use the Watchlist setup action above to create the project container before adding sources, monitors, or reports."
+              "Use Create Watchlist above to set up a workspace before adding feeds, monitors, or reports."
             )}
           </p>
         </Empty>
@@ -824,6 +911,24 @@ export const OverviewTab: React.FC = () => {
   return (
     <div className="space-y-4">
       {modalHolder}
+      {savedBriefing && savedBriefing.watchlistId === selectedWatchlistId && (
+        <div className="flex flex-wrap items-center gap-2 rounded border border-border p-3">
+          <p role="status">
+            {savedBriefing.manual
+              ? t("watchlists:overview.manualSaved", "Saved for manual use. No automatic checks. Choose Run now in Monitors to create a report.")
+              : savedBriefing.nextRun
+                ? t("watchlists:overview.scheduledNext", "Briefing scheduled. Next local check {{date}}. Find editions in Reports.", { date: new Date(savedBriefing.nextRun).toLocaleString() })
+                : t("watchlists:overview.scheduledSaved", "Briefing scheduled. Check Monitors for the next run and Reports for editions.")}
+          </p>
+          <Button onClick={() => handleReviewDeliverySettings(savedBriefing.jobId)}>
+            {t("watchlists:overview.editFuture", "Edit future briefings")}
+          </Button>
+          {savedBriefing.manual && (
+            <Button onClick={handleOpenJobs}>{t("watchlists:overview.openMonitors", "Open Monitors")}</Button>
+          )}
+          <Button onClick={() => setSavedBriefing(undefined)}>{t("watchlists:overview.dismissReceipt", "Dismiss")}</Button>
+        </div>
+      )}
       <div
         className="sr-only"
         role="status"
@@ -855,6 +960,8 @@ export const OverviewTab: React.FC = () => {
           onInspectRun={handleOpenRun}
           onRetryStage={handleRetryBriefingStage}
           onRegenerate={handleRegenerateBriefing}
+          startingRun={startingRun}
+          pendingStage={pendingStage}
           onTestNow={handleTestLatest}
           onViewReports={handleOpenAttentionOutputs}
           onReviewDeliverySettings={handleReviewDeliverySettings}
@@ -862,7 +969,14 @@ export const OverviewTab: React.FC = () => {
       )}
 
       {error && (
-        <DesignSystemAlert variant="error" title={error} />
+        <DesignSystemAlert
+          variant="error"
+          title={error}
+          action={{
+            label: t("watchlists:errors.retry", "Retry"),
+            onClick: () => void overviewQuery.refetch()
+          }}
+        />
       )}
 
       {data && isNewWatchlist && (
@@ -884,7 +998,7 @@ export const OverviewTab: React.FC = () => {
 
       {data && !isNewWatchlist && (
         <>
-          {data.health.attention.total > 0 || overdueRun ? (
+          {needsAttention ? (
             <section
               className="rounded-xl border border-border bg-surface p-4"
               aria-labelledby="watchlists-overview-attention-heading"
@@ -929,27 +1043,73 @@ export const OverviewTab: React.FC = () => {
                   </Button>
                 )}
               </div>
-              {data.runs.recentFailed.length > 0 && (
+
+              {pausedSources.length > 0 && (
+                <ul
+                  className="m-0 mt-3 list-none divide-y divide-border p-0"
+                  aria-label={t("watchlists:overview.attention.sources", "Feeds need review ({{count}})", { count: pausedSources.length })}
+                  data-testid="watchlists-overview-paused-sources"
+                >
+                  {pausedSources.map((source) => {
+                    const reason = formatPausedFeedReason(source.status)
+                    const resuming = resumingSourceIds.includes(source.id)
+                    return (
+                      <li key={source.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
+                        <span className="min-w-0 flex flex-wrap items-center gap-2">
+                          <span className="font-medium text-text">{source.name}</span>
+                          <Badge variant="warning" size="sm">{reason}</Badge>
+                        </span>
+                        <span className="flex items-center gap-1.5">
+                          <Button
+                            size="small"
+                            type="primary"
+                            loading={resuming}
+                            aria-label={`${t("common:resume", "Resume")}: ${source.name}`}
+                            data-testid={`watchlists-overview-resume-source-${source.id}`}
+                            onClick={() => void handleResumePausedSource(source)}
+                          >
+                            {t("common:resume", "Resume")}
+                          </Button>
+                          <Button
+                            size="small"
+                            aria-label={`${t("common:edit", "Edit")}: ${source.name}`}
+                            data-testid={`watchlists-overview-edit-source-${source.id}`}
+                            onClick={() => handleEditPausedSource(source.id)}
+                          >
+                            {t("common:edit", "Edit")}
+                          </Button>
+                        </span>
+                      </li>
+                    )
+                  })}
+                </ul>
+              )}
+
+              {problemRuns.length > 0 && (
                 <ul className="m-0 mt-3 list-none divide-y divide-border p-0" aria-label={t("watchlists:overview.failedRuns.title", "Recent failed runs")}>
-                  {data.runs.recentFailed.map((run) => {
+                  {problemRuns.map((run) => {
                     const monitor = run.job_name ||
                       t("watchlists:overview.failedRuns.jobFallback", "Monitor #{{id}}", { id: run.job_id })
                     return (
                       <li key={run.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
                         <span className="min-w-0">
-                          <span className="font-medium text-text">{monitor}</span>
-                          {run.finished_at && (
-                            <span className="ms-2 text-xs text-text-muted">{formatRelativeTime(run.finished_at, t)}</span>
-                          )}
+                          <span className="inline-flex flex-wrap items-center gap-2">
+                            <StatusTag status={run.status} size="small" />
+                            <span className="font-medium text-text">{monitor}</span>
+                            {run.finished_at && (
+                              <span className="text-xs text-text-muted">{formatRelativeTime(run.finished_at, t)}</span>
+                            )}
+                          </span>
                           {run.error_msg && <span className="block text-text-muted">{run.error_msg}</span>}
                         </span>
                         <Button
                           size="small"
                           type="link"
+                          className="!text-primaryStrong dark:!text-primary"
                           aria-label={t("watchlists:overview.failedRuns.viewRunAria", "View run: {{monitor}}", { monitor })}
                           onClick={() => handleOpenRun(run.id)}
                         >
-                          {t("watchlists:overview.failedRuns.viewRun", "View run")}
+                          {t("watchlists:overview.latest.actions.inspect", "Inspect")}
                         </Button>
                       </li>
                     )
@@ -972,57 +1132,53 @@ export const OverviewTab: React.FC = () => {
             </p>
           )}
 
-          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5" data-testid="watchlists-overview-stats">
-            <OverviewStat
-              icon={<Rss className="h-4 w-4" aria-hidden />}
-              label={t("watchlists:overview.cards.sources.title", "Feeds")}
-              value={String(data.sources.total)}
-              detail={data.sources.degraded > 0
-                ? t("watchlists:overview.stats.feedProblems", "{{count}} with problems", { count: data.sources.degraded })
-                : undefined}
-              onClick={handleOpenSources}
-            />
-            <OverviewStat
-              icon={<Workflow className="h-4 w-4" aria-hidden />}
-              label={t("watchlists:overview.cards.jobs.title", "Monitors")}
-              value={t("watchlists:overview.stats.monitorsActive", "{{active}} of {{total}} active", {
-                active: data.jobs.active,
-                total: data.jobs.total
-              })}
-              detail={data.jobs.nextRunAt
-                ? describeNextRun(data.jobs.nextRunAt, t, { compact: true })
-                : t("watchlists:overview.cards.jobs.noNextRun", "No upcoming schedules")}
-              onClick={handleOpenJobs}
-            />
+          <div className="grid gap-3 sm:grid-cols-3" data-testid="watchlists-overview-stats">
             <OverviewStat
               icon={<Newspaper className="h-4 w-4" aria-hidden />}
-              label={t("watchlists:overview.cards.items.title", "Updates")}
+              label={t("watchlists:overview.cards.items.title", "Unread Updates")}
               value={t("watchlists:overview.stats.unread", "{{count}} unread", { count: data.items.unread })}
               onClick={handleOpenItems}
             />
             <OverviewStat
               icon={<BellRing className="h-4 w-4" aria-hidden />}
-              label={t("watchlists:overview.alertHealth.contentTitle", "Content alerts")}
+              label={t("watchlists:overview.alertHealth.contentTitle", "Open Alerts")}
               value={t("watchlists:overview.stats.unread", "{{count}} unread", { count: data.alerts?.unread || 0 })}
               onClick={handleOpenAlerts}
               testId="watchlists-overview-content-alerts"
             />
             <OverviewStat
-              icon={<Play className="h-4 w-4" aria-hidden />}
-              label={t("watchlists:overview.cards.runs.title", "Activity")}
-              value={t("watchlists:overview.stats.running", "{{count}} running", { count: data.runs.running })}
-              detail={data.runs.pending > 0
-                ? t("watchlists:overview.cards.runs.pending", "Pending {{count}}", { count: data.runs.pending })
-                : undefined}
-              onClick={handleOpenRuns}
+              icon={<CalendarClock className="h-4 w-4" aria-hidden />}
+              label={t("watchlists:overview.cards.jobs.title", "Next Scheduled Check")}
+              value={data.jobs.nextRunAt
+                ? describeNextRun(data.jobs.nextRunAt, t, { compact: true })
+                : t("watchlists:overview.cards.jobs.noNextRun", "No upcoming schedules")}
+              detail={t("watchlists:overview.stats.monitorsActive", "{{active}} of {{total}} active", {
+                active: data.jobs.active,
+                total: data.jobs.total
+              })}
+              onClick={handleOpenJobs}
             />
           </div>
+
+          {(data.jobs.nextActiveJob || data.latestBriefing) && (
+            <div className="flex justify-end">
+              <Button
+                className="min-h-11"
+                icon={<Sparkles className="h-4 w-4" aria-hidden />}
+                onClick={openPipelineSetup}
+                data-testid="watchlists-overview-setup-briefing"
+              >
+                {t("watchlists:overview.pipelineSetup.open", "Set up briefing")}
+              </Button>
+            </div>
+          )}
         </>
       )}
 
 
       <PipelineWizard
         open={pipelineSetupOpen}
+        watchlistId={selectedWatchlistId}
         sessionKey={pipelineSessionKey}
         initialDraft={pipelineInitialDraft}
         sources={pipelineSources}

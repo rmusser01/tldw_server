@@ -1,0 +1,692 @@
+{
+  "controls_back": {
+    "message": "Zurück"
+  },
+  "controls_close": {
+    "message": "Schließen"
+  },
+  "controls_finish": {
+    "message": "Fertig"
+  },
+  "controls_next": {
+    "message": "Weiter"
+  },
+  "controls_skip": {
+    "message": "Tour überspringen"
+  },
+  "controls_open": {
+    "message": "Dialog öffnen"
+  },
+  "status_completed": {
+    "message": "Abgeschlossen"
+  },
+  "status_inProgress": {
+    "message": "In Bearbeitung"
+  },
+  "status_notStarted": {
+    "message": "Nicht begonnen"
+  },
+  "actions_start": {
+    "message": "Starten"
+  },
+  "actions_replay": {
+    "message": "Wiederholen"
+  },
+  "actions_locked": {
+    "message": "Gesperrt"
+  },
+  "actions_resetProgress": {
+    "message": "Fortschritt zurücksetzen"
+  },
+  "actions_resetProgressConfirm": {
+    "message": "Dadurch wird der Abschlussstatus aller Tutorials gelöscht. Die Hinweise beim ersten Besuch werden Ihnen erneut angezeigt."
+  },
+  "steps": {
+    "message": "{count, plural, one {# Schritt} other {# Schritte}}"
+  },
+  "empty_noTutorials": {
+    "message": "Für diese Seite sind keine Tutorials verfügbar."
+  },
+  "empty_noTutorialsDescription": {
+    "message": "Tutorials werden hier angezeigt, wenn Sie Seiten mit geführten Touren aufrufen."
+  },
+  "prompt_title": {
+    "message": "Neu auf dieser Seite?"
+  },
+  "prompt_description": {
+    "message": "Machen Sie eine kurze Tour, um die wichtigsten Funktionen kennenzulernen."
+  },
+  "prompt_dismiss": {
+    "message": "Nicht jetzt"
+  },
+  "prompt_startTour": {
+    "message": "Tour starten"
+  },
+  "playground_basics_label": {
+    "message": "Chat-Grundlagen"
+  },
+  "playground_basics_description": {
+    "message": "Erfahren Sie, wie Sie Modelle auswählen und Ihre erste Nachricht senden"
+  },
+  "playground_basics_modelTitle": {
+    "message": "Modell auswählen"
+  },
+  "playground_basics_modelContent": {
+    "message": "Wählen Sie ein KI-Modell zum Chatten aus. Verschiedene Modelle haben unterschiedliche Fähigkeiten – achten Sie auf Tags wie „Vision“ oder „Schnell“. Markieren Sie Ihre Favoriten mit einem Stern für den schnellen Zugriff."
+  },
+  "playground_basics_inputTitle": {
+    "message": "Unterhaltung beginnen"
+  },
+  "playground_basics_inputContent": {
+    "message": "Geben Sie hier Ihre Nachricht ein und drücken Sie Enter zum Senden. Sie können Fragen stellen, um Hilfe bei Aufgaben bitten oder sich einfach unterhalten."
+  },
+  "playground_basics_slashTitle": {
+    "message": "Slash-Befehle"
+  },
+  "playground_basics_slashContent": {
+    "message": "Geben Sie / ein, um die verfügbaren Befehle zu sehen. Probieren Sie /search, um Inhalte in Ihrer Wissensbasis zu finden, oder /web, um im Internet zu suchen."
+  },
+  "playground_basics_promptTitle": {
+    "message": "System-Prompts"
+  },
+  "playground_basics_promptContent": {
+    "message": "Wählen Sie einen System-Prompt aus, der steuert, wie die KI antwortet. Eigene Prompts können Sie im Prompts-Arbeitsbereich erstellen."
+  },
+  "playground_basics_newChatTitle": {
+    "message": "Neu anfangen"
+  },
+  "playground_basics_newChatContent": {
+    "message": "Klicken Sie hier, um eine neue Unterhaltung zu beginnen. Ihre bisherigen Chats werden für den schnellen Zugriff in der Seitenleiste gespeichert."
+  },
+  "playground_basics_customizeTitle": {
+    "message": "Antworten anpassen"
+  },
+  "playground_basics_customizeContent": {
+    "message": "Ein System-Prompt steuert, wie der Assistent antwortet. Mit den Steuerelementen zur Chat-Anpassung können Sie einen auswählen oder die Antwort anpassen; wiederverwendbare Prompts erstellen Sie im Prompts-Arbeitsbereich."
+  },
+  "playground_basics_newChatContentV2": {
+    "message": "Beginnen Sie eine neue Unterhaltung über die Seitenleiste oder mit dem Tastenkürzel „Neuer Chat“, das in der Tastaturhilfe aufgeführt ist. Gespeicherte Unterhaltungen können Sie über „Unterhaltungen finden“ wieder öffnen. Bei einer temporären Unterhaltung werden Sie vor dem Verwerfen gefragt."
+  },
+  "playground_tools_label": {
+    "message": "Tools & Anhänge"
+  },
+  "playground_tools_description": {
+    "message": "Entdecken Sie Suche & Kontext, Datei-Uploads und erweiterte Tools"
+  },
+  "playground_tools_toolsButtonTitle": {
+    "message": "Tools & Anhänge"
+  },
+  "playground_tools_toolsButtonContent": {
+    "message": "Öffnen Sie hier Suche & Kontext, laden Sie Dateien hoch, konfigurieren Sie MCP-Tools und nutzen Sie weitere erweiterte Funktionen."
+  },
+  "playground_tools_knowledgeTitle": {
+    "message": "Suche & Kontext"
+  },
+  "playground_tools_knowledgeContent": {
+    "message": "Durchsuchen Sie Ihre Dokumente, Notizen und Medien und fügen Sie die Funde dem Chat als Kontext hinzu. Ideal für Recherche und Faktenprüfung."
+  },
+  "playground_tools_webSearchTitle": {
+    "message": "Websuche"
+  },
+  "playground_tools_webSearchContent": {
+    "message": "Schalten Sie die Websuche ein, damit die KI im Internet nach aktuellen Informationen sucht. Ideal für aktuelle Nachrichten oder Themen, die nicht in Ihrer Wissensbasis enthalten sind."
+  },
+  "playground_tools_uploadTitle": {
+    "message": "Dateien anhängen"
+  },
+  "playground_tools_uploadContent": {
+    "message": "Laden Sie Bilder oder Dokumente hoch, um sie mit der KI zu besprechen. Modelle mit Bildverarbeitung können Bilder direkt analysieren."
+  },
+  "playground_tools_ingestTitle": {
+    "message": "Quick Ingest"
+  },
+  "playground_tools_ingestContent": {
+    "message": "Verwenden Sie Quick Ingest, um Webseiten, PDFs oder andere Inhalte zur späteren Verwendung in Ihre Wissensbasis aufzunehmen."
+  },
+  "playground_tools_mcpTitle": {
+    "message": "MCP-Tools"
+  },
+  "playground_tools_mcpContent": {
+    "message": "Mit MCP-Tools (Model Context Protocol) kann die KI mit externen Diensten interagieren und in Ihrem Auftrag Aktionen ausführen."
+  },
+  "playground_voice_label": {
+    "message": "Sprachchat"
+  },
+  "playground_voice_description": {
+    "message": "Lernen Sie, die Spracheingabe zu nutzen und gesprochene Unterhaltungen zu führen"
+  },
+  "playground_voice_voiceChatTitle": {
+    "message": "Sprachchat"
+  },
+  "playground_voice_voiceChatContent": {
+    "message": "Starten Sie eine freihändige Sprachunterhaltung. Sprechen Sie ganz natürlich und hören Sie die Antworten der KI laut."
+  },
+  "playground_voice_dictationTitle": {
+    "message": "Diktat"
+  },
+  "playground_voice_dictationContent": {
+    "message": "Nutzen Sie das Diktat, um Ihre Nachrichten zu sprechen statt zu tippen. Ideal für längere Eingaben oder wenn Sie die Hände nicht frei haben."
+  },
+  "playground_voice_ttsTitle": {
+    "message": "Text-zu-Sprache"
+  },
+  "playground_voice_ttsContent": {
+    "message": "Klicken Sie auf eine beliebige KI-Antwort, um sie vorlesen zu lassen. Stimme und Geschwindigkeit passen Sie in den Einstellungen an."
+  },
+  "playground_voice_settingsTitle": {
+    "message": "Spracheinstellungen"
+  },
+  "playground_voice_settingsContent": {
+    "message": "Konfigurieren Sie die Einstellungen für den Sprachchat, darunter das Sprachmodell, die Zeit bis zum automatischen Senden und Auslösephrasen."
+  },
+  "researchWorkspace_basics_label": {
+    "message": "Grundlagen des Recherche-Arbeitsbereichs"
+  },
+  "researchWorkspace_basics_description": {
+    "message": "Lernen Sie den Ablauf im dreiteiligen Arbeitsbereich kennen: Quellen, Chat und Studio-Ergebnisse"
+  },
+  "researchWorkspace_basics_headerTitle": {
+    "message": "Kopfzeile des Arbeitsbereichs"
+  },
+  "researchWorkspace_basics_headerContent": {
+    "message": "Über die Kopfzeile können Sie Arbeitsbereiche umbenennen, wechseln, importieren und verwalten und dabei den Systemstatus im Blick behalten."
+  },
+  "researchWorkspace_basics_sourcesTitle": {
+    "message": "Quellenbereich"
+  },
+  "researchWorkspace_basics_sourcesContent": {
+    "message": "Fügen Sie hier Quellen hinzu und wählen Sie sie aus. Ihre ausgewählten Quellen bestimmen, was Chat und Studio verwenden."
+  },
+  "researchWorkspace_basics_chatTitle": {
+    "message": "Chat-Arbeitsbereich"
+  },
+  "researchWorkspace_basics_chatContent": {
+    "message": "Stellen Sie Fragen zu Ihren ausgewählten Quellen und prüfen Sie belegte Antworten, bevor Sie Ergebnisse generieren."
+  },
+  "researchWorkspace_basics_studioTitle": {
+    "message": "Studio-Ergebnisse"
+  },
+  "researchWorkspace_basics_studioContent": {
+    "message": "Verwandeln Sie den Quellenkontext in Zusammenfassungen, Berichte, Quizze, Karteikarten und andere Artefakte."
+  },
+  "researchWorkspace_basics_switcherTitle": {
+    "message": "Arbeitsbereichswechsler"
+  },
+  "researchWorkspace_basics_switcherContent": {
+    "message": "Öffnen Sie den Arbeitsbereichswechsler, um zwischen gespeicherten Arbeitsbereichen zu springen und verschiedene Projekte fortzusetzen."
+  },
+  "media_basics_label": {
+    "message": "Medien-Grundlagen"
+  },
+  "media_basics_description": {
+    "message": "Öffnen Sie ein gespeichertes Element und sehen Sie sich seinen Inhalt an."
+  },
+  "media_basics_searchTitle": {
+    "message": "Medien durchsuchen"
+  },
+  "media_basics_searchContent": {
+    "message": "Beginnen Sie hier mit einer Suchanfrage, um Elemente nach Titel oder Inhalt zu finden."
+  },
+  "media_basics_filtersTitle": {
+    "message": "Filtern und eingrenzen"
+  },
+  "media_basics_filtersContent": {
+    "message": "Grenzen Sie vor der Suche nach Medientypen, Metadaten, Schlüsselwörtern und Sammlungsfiltern ein."
+  },
+  "media_basics_submitTitle": {
+    "message": "Suche ausführen"
+  },
+  "media_basics_submitContent": {
+    "message": "Senden Sie Ihre Suchanfrage nach dem Anpassen der Filter ab, um die Ergebnisliste zu aktualisieren."
+  },
+  "media_basics_resultsTitle": {
+    "message": "Ergebnisliste"
+  },
+  "media_basics_resultsContent": {
+    "message": "Wählen Sie ein Element aus, um es anzusehen. Ist diese Liste leer, fügen Sie über „Medien hinzufügen“ eine Datei oder URL hinzu."
+  },
+  "media_basics_viewerTitle": {
+    "message": "Inhaltsanzeige"
+  },
+  "media_basics_viewerContent": {
+    "message": "Sehen Sie sich ausgewählte Inhalte, Metadaten und Navigationsdetails im Hauptanzeigebereich an."
+  },
+  "media_basics_toolsTitle": {
+    "message": "Bibliothekswerkzeuge"
+  },
+  "media_basics_toolsContent": {
+    "message": "Öffnen Sie die Bibliothekswerkzeuge, um Ingest-Aufträge zu überwachen und Speicher- und Nutzungsstatistiken anzuzeigen."
+  },
+  "knowledge_basics_label": {
+    "message": "Wissens-Grundlagen"
+  },
+  "knowledge_basics_description": {
+    "message": "Durchsuchen Sie Ihre indizierten Quellen und prüfen Sie belegte Antworten mit Zitaten"
+  },
+  "knowledge_basics_searchTitle": {
+    "message": "Frage stellen"
+  },
+  "knowledge_basics_searchContent": {
+    "message": "Stellen Sie eine Frage, die Ihre gespeicherten Quellen beantworten können, etwa „Welche Entscheidungen wurden im letzten Meeting getroffen?“"
+  },
+  "knowledge_basics_sourcesTitle": {
+    "message": "Quellen auswählen"
+  },
+  "knowledge_basics_sourcesContent": {
+    "message": "Wählen Sie aus, welche Quellengruppen abgefragt werden, damit die Antworten auf das beschränkt bleiben, was Ihnen wichtig ist."
+  },
+  "knowledge_basics_contextTitle": {
+    "message": "Suchkontextleiste"
+  },
+  "knowledge_basics_contextContent": {
+    "message": "Passen Sie das Abruf-Preset und die Kontextoptionen an, bevor Sie Ihre Suche ausführen."
+  },
+  "knowledge_basics_historyTitle": {
+    "message": "Verlauf und Wiederherstellung"
+  },
+  "knowledge_basics_historyContent": {
+    "message": "Verwenden Sie frühere Threads und Suchanfragen aus dem Verlauf erneut, um Ihre Recherchen schnell fortzusetzen."
+  },
+  "knowledge_basics_resultsTitle": {
+    "message": "Ergebnisbereich"
+  },
+  "knowledge_basics_resultsContent": {
+    "message": "Prüfen Sie nach Abschluss einer Suche die Antwort, die zitierten Quellen und die Belege."
+  },
+  "characters_basics_label": {
+    "message": "Charakter-Grundlagen"
+  },
+  "characters_basics_description": {
+    "message": "Erstellen, filtern und verwalten Sie wiederverwendbare Charakter-Assistenten für Chat-Abläufe"
+  },
+  "characters_basics_newTitle": {
+    "message": "Charakter erstellen"
+  },
+  "characters_basics_newContent": {
+    "message": "Beginnen Sie hier, um einen neuen Charakter mit Persona, Prompt, Begrüßung und Metadaten zu erstellen."
+  },
+  "characters_basics_searchTitle": {
+    "message": "Charaktere durchsuchen"
+  },
+  "characters_basics_searchContent": {
+    "message": "Filtern Sie Ihre Charakterbibliothek nach Name, Beschreibung, Tags oder Prompt-Inhalt."
+  },
+  "characters_basics_scopeTitle": {
+    "message": "Aktiv oder gelöscht"
+  },
+  "characters_basics_scopeContent": {
+    "message": "Wechseln Sie zwischen aktiven und gelöschten Charakteren, um Einträge wiederherzustellen oder endgültig zu entfernen."
+  },
+  "characters_basics_viewTitle": {
+    "message": "Tabellen- und Galerieansicht"
+  },
+  "characters_basics_viewContent": {
+    "message": "Wechseln Sie zwischen Tabellen- und Galerielayout, je nachdem, ob Sie kompakte Steuerelemente oder visuelles Stöbern benötigen."
+  },
+  "characters_basics_libraryTitle": {
+    "message": "Charakterbibliothek"
+  },
+  "characters_basics_libraryContent": {
+    "message": "Öffnen Sie die Charakteraktionen, um zu chatten, einen Schnellchat zu starten, zu bearbeiten, zu duplizieren, zu exportieren oder den Versionsverlauf anzusehen."
+  },
+  "prompts_basics_label": {
+    "message": "Prompt-Grundlagen"
+  },
+  "prompts_basics_description": {
+    "message": "Speichern Sie Anweisungen, die Sie im Chat wiederverwenden können."
+  },
+  "prompts_basics_segmentedTitle": {
+    "message": "Prompt-Arbeitsbereiche"
+  },
+  "prompts_basics_segmentedContent": {
+    "message": "Wechseln Sie zwischen Benutzerdefiniert, Copilot, Studio und Papierkorb, um verschiedene Prompt-Quellen zu verwalten."
+  },
+  "prompts_basics_createTitle": {
+    "message": "Prompt erstellen"
+  },
+  "prompts_basics_createContent": {
+    "message": "Wählen Sie „Neuer Prompt“ und speichern Sie Anweisungen, die Sie häufig verwenden. Fügen Sie den gespeicherten Prompt im Chat ein, wenn Sie ihn brauchen."
+  },
+  "prompts_basics_searchTitle": {
+    "message": "Prompts durchsuchen"
+  },
+  "prompts_basics_searchContent": {
+    "message": "Durchsuchen Sie Prompt-Namen, Inhalte und Schlüsselwörter, um schnell die passende Vorlage zu finden."
+  },
+  "prompts_basics_filtersTitle": {
+    "message": "Filtern und eingrenzen"
+  },
+  "prompts_basics_filtersContent": {
+    "message": "Grenzen Sie Ihre Prompt-Liste mit Typ- und Tag-Filtern ein, bevor Sie Prompts bearbeiten oder ausführen."
+  },
+  "prompts_basics_transferTitle": {
+    "message": "Import und Export"
+  },
+  "prompts_basics_transferContent": {
+    "message": "Exportieren Sie Prompts zur Sicherung oder zum Teilen und importieren Sie Prompt-Sammlungen, um neue Abläufe schnell einzurichten."
+  },
+  "evaluations_basics_label": {
+    "message": "Grundlagen der Bewertungen"
+  },
+  "evaluations_basics_description": {
+    "message": "Erstellen Sie Bewertungen, prüfen Sie aktuelle Läufe und navigieren Sie zwischen den Bewertungs-Tabs"
+  },
+  "evaluations_basics_headerTitle": {
+    "message": "Bewertungs-Arbeitsbereich"
+  },
+  "evaluations_basics_headerContent": {
+    "message": "Definieren Sie in diesem Arbeitsbereich Bewertungsspezifikationen und überwachen Sie die Qualität im Zeitverlauf."
+  },
+  "evaluations_basics_tabsTitle": {
+    "message": "Tab-Navigation"
+  },
+  "evaluations_basics_tabsContent": {
+    "message": "Wechseln Sie je nach Arbeitsschritt zwischen Bewertungen, Läufen, Datensätzen, Webhooks und Verlauf."
+  },
+  "evaluations_basics_createTitle": {
+    "message": "Bewertung erstellen"
+  },
+  "evaluations_basics_createContent": {
+    "message": "Beginnen Sie hier, um eine neue Bewertung zu definieren und einen Datensatz oder Inline-Beispiele anzuhängen."
+  },
+  "evaluations_basics_listTitle": {
+    "message": "Aktuelle Bewertungen"
+  },
+  "evaluations_basics_listContent": {
+    "message": "Wählen Sie eine Bewertung aus dieser Liste aus, um Details anzusehen, sie zu bearbeiten oder auszuführen."
+  },
+  "evaluations_basics_detailTitle": {
+    "message": "Bewertungsdetails"
+  },
+  "evaluations_basics_detailContent": {
+    "message": "Prüfen Sie die Metadaten der ausgewählten Bewertung und kopieren Sie IDs, die Sie für Automatisierung und Fehlersuche benötigen."
+  },
+  "notes_basics_label": {
+    "message": "Notizen-Grundlagen"
+  },
+  "notes_basics_quickStartDescription": {
+    "message": "Lernen Sie, eine Notiz zu erstellen, zu bearbeiten und zu speichern."
+  },
+  "notes_basics_createTitle": {
+    "message": "Notiz erstellen"
+  },
+  "notes_basics_quickStartCreate": {
+    "message": "Wählen Sie + oder „Notiz erstellen“. Ist die Notizenliste geschlossen, öffnen Sie sie zuerst. Fügen Sie einen Titel und Text hinzu und wählen Sie dann „Speichern“."
+  },
+  "notes_basics_quickStartEditTitle": {
+    "message": "Titel und Text hinzufügen"
+  },
+  "notes_basics_quickStartEdit": {
+    "message": "Geben Sie Ihrer Notiz einen Titel, an dem Sie sie später wiedererkennen, und fügen Sie dann Ihren Text im Editor darunter hinzu."
+  },
+  "notes_basics_quickStartSaveTitle": {
+    "message": "Notiz speichern"
+  },
+  "notes_basics_quickStartSave": {
+    "message": "Wählen Sie „Speichern“, um Ihre Notiz zu behalten. Sie können auch Ctrl+S oder ⌘S verwenden."
+  },
+  "flashcards_basics_label": {
+    "message": "Karteikarten-Grundlagen"
+  },
+  "flashcards_basics_description": {
+    "message": "Nutzen Sie die Bereiche Lernen, Verwalten und Übertragen, um Kartenstapel mit verteilter Wiederholung zu pflegen"
+  },
+  "flashcards_basics_tabsTitle": {
+    "message": "Lernen, Verwalten, Übertragen"
+  },
+  "flashcards_basics_tabsContent": {
+    "message": "Wechseln Sie die Tabs, um Karten zu lernen, Stapelinhalte zu verwalten und Kartendaten zu importieren oder zu exportieren."
+  },
+  "flashcards_basics_reviewTitle": {
+    "message": "Tab „Lernen“"
+  },
+  "flashcards_basics_reviewContent": {
+    "message": "Führen Sie hier Wiederholungssitzungen durch und bewerten Sie, wie gut Sie sich erinnern, um die Wiederholungspläne zu aktualisieren."
+  },
+  "flashcards_basics_manageTitle": {
+    "message": "Tab „Verwalten“"
+  },
+  "flashcards_basics_manageContent": {
+    "message": "Öffnen Sie den Tab „Verwalten“, um Karten zu durchsuchen, nach Stapel/Tags zu filtern und Massenänderungen vorzunehmen."
+  },
+  "flashcards_basics_transferTitle": {
+    "message": "Tab „Übertragen“"
+  },
+  "flashcards_basics_transferContent": {
+    "message": "Verwenden Sie „Übertragen“ für den Import und Export von CSV/JSON/APKG."
+  },
+  "flashcards_basics_quizTitle": {
+    "message": "Weiter zum Quiz"
+  },
+  "flashcards_basics_quizContent": {
+    "message": "Wechseln Sie aus Ihrem ausgewählten Stapel in den Quiz-Modus, um Ihr Wissen mit Tests zu überprüfen."
+  },
+  "moderation_basics_label": {
+    "message": "Grundlagen der Inhaltsregeln"
+  },
+  "moderation_basics_description": {
+    "message": "Erfahren Sie, wie Sie Moderationsrichtlinien, Sperrlisten, Ausnahmen und Tests einrichten."
+  },
+  "moderation_basics_heroTitle": {
+    "message": "Inhaltsregeln"
+  },
+  "moderation_basics_heroContent": {
+    "message": "Dies ist Ihre zentrale Stelle für die Regelkonfiguration. Das Status-Badge zeigt, ob Ihr Server verbunden ist."
+  },
+  "moderation_basics_policyTitle": {
+    "message": "Richtlinie & Einstellungen"
+  },
+  "moderation_basics_policyContent": {
+    "message": "Beginnen Sie hier. Legen Sie Ihre grundlegende Richtlinie zur Inhaltssicherheit fest – welche Kategorien gefiltert werden und wie streng."
+  },
+  "moderation_basics_blocklistTitle": {
+    "message": "Sperrlisten-Studio"
+  },
+  "moderation_basics_blocklistContent": {
+    "message": "Fügen Sie bestimmte Wörter, Phrasen oder Muster hinzu, die immer blockiert oder markiert werden sollen."
+  },
+  "moderation_basics_testTitle": {
+    "message": "Test-Sandbox"
+  },
+  "moderation_basics_testContent": {
+    "message": "Probieren Sie Ihre Regeln in Echtzeit aus. Geben Sie eine Nachricht ein und sehen Sie, ob sie zugelassen oder blockiert würde."
+  },
+  "worldBooks_basics_label": {
+    "message": "Weltbücher-Grundlagen"
+  },
+  "worldBooks_basics_description": {
+    "message": "Erstellen Sie Weltbücher, filtern Sie nach Status und verwalten Sie wiederverwendbare Lore-Einträge"
+  },
+  "worldBooks_basics_headerTitle": {
+    "message": "Weltbücher-Arbeitsbereich"
+  },
+  "worldBooks_basics_headerContent": {
+    "message": "Weltbücher enthalten wiederverwendbare Lore und strukturierten Kontext, die an Charaktere und Chat-Sitzungen angehängt werden können."
+  },
+  "worldBooks_basics_searchTitle": {
+    "message": "Weltbücher durchsuchen"
+  },
+  "worldBooks_basics_searchContent": {
+    "message": "Suchen Sie nach Titel, Metadaten und Inhalt, um schnell das richtige Weltbuch zu finden."
+  },
+  "worldBooks_basics_filtersTitle": {
+    "message": "Statusfilter"
+  },
+  "worldBooks_basics_filtersContent": {
+    "message": "Filtern Sie vor dem Bearbeiten oder Exportieren nach Status und Verknüpfung. Auf kleineren Bildschirmen öffnen Sie „Filter“, um diese Steuerelemente anzuzeigen."
+  },
+  "worldBooks_basics_tableTitle": {
+    "message": "Weltbücher-Bibliothek"
+  },
+  "worldBooks_basics_tableContent": {
+    "message": "Wählen Sie ein gespeichertes Weltbuch aus, um Einträge und Verknüpfungen zu verwalten. Ist die Bibliothek leer, erstellen oder importieren Sie Ihr erstes Weltbuch."
+  },
+  "worldBooks_basics_actionsTitle": {
+    "message": "Erstellen und importieren"
+  },
+  "worldBooks_basics_actionsContent": {
+    "message": "Erstellen Sie ein neues Weltbuch oder importieren Sie ein vorhandenes JSON-Paket, um Ihre Wissensbasis zu befüllen."
+  },
+  "mcpHub_basics_label": {
+    "message": "MCP-Hub-Grundlagen"
+  },
+  "mcpHub_basics_description": {
+    "message": "Erfahren Sie, wie Sie Tools durchsuchen, Server verbinden und Berechtigungen verwalten."
+  },
+  "mcpHub_basics_welcomeTitle": {
+    "message": "Willkommen im MCP Hub"
+  },
+  "mcpHub_basics_welcomeContent": {
+    "message": "Der MCP Hub verwaltet externe KI-Tools. Beginnen Sie hier, um zu sehen, welche Tools verfügbar sind, und neue Server zu verbinden."
+  },
+  "mcpHub_basics_catalogTitle": {
+    "message": "Tool-Katalog"
+  },
+  "mcpHub_basics_catalogContent": {
+    "message": "Durchsuchen Sie hier alle registrierten Tools. Für jedes Tool werden seine Fähigkeiten und seine Risikostufe angezeigt."
+  },
+  "mcpHub_basics_credentialsTitle": {
+    "message": "Server & Zugangsdaten"
+  },
+  "mcpHub_basics_credentialsContent": {
+    "message": "Verbinden Sie hier externe MCP-Server. Jeder Server stellt Ihrem KI-Assistenten zusätzliche Tools bereit."
+  },
+  "mcpHub_basics_profilesTitle": {
+    "message": "Zugriffsverwaltung"
+  },
+  "mcpHub_basics_profilesContent": {
+    "message": "Erstellen Sie unter „Zugriff“ Profile und legen Sie fest, welche Tools jeder Benutzer und jede Persona nutzen kann."
+  },
+  "mcpHub_basics_auditTitle": {
+    "message": "Governance-Prüfung"
+  },
+  "mcpHub_basics_auditContent": {
+    "message": "Prüfen Sie Richtlinienbefunde und Konfigurationsprobleme in allen Ihren MCP-Hub-Einstellungen."
+  },
+  "quiz_basics_label": {
+    "message": "Quiz-Grundlagen"
+  },
+  "quiz_basics_description": {
+    "message": "Erfahren Sie, wie Sie Quizze aus Ihren Medieninhalten generieren, absolvieren und auswerten."
+  },
+  "quiz_basics_tabsTitle": {
+    "message": "Quiz-Spielwiese"
+  },
+  "quiz_basics_tabsContent": {
+    "message": "Die Quiz-Spielwiese hat fünf Tabs. Generieren Sie Quizze aus Ihren Medien, erstellen Sie sie manuell, absolvieren Sie Quizze, verwalten Sie Ihre Bibliothek und prüfen Sie Ergebnisse."
+  },
+  "quiz_basics_generateTitle": {
+    "message": "Aus Medien generieren"
+  },
+  "quiz_basics_generateContent": {
+    "message": "Beginnen Sie hier. Wählen Sie ein Video, einen Artikel oder ein Dokument aus Ihrer Medienbibliothek aus, und die KI generiert Quizfragen für Sie."
+  },
+  "quiz_basics_createTitle": {
+    "message": "Manuell erstellen"
+  },
+  "quiz_basics_createContent": {
+    "message": "Möchten Sie lieber selbst schreiben? Erstellen Sie Quizze mit Multiple-Choice-, Wahr/Falsch-, Lückentext- und Zuordnungsfragen."
+  },
+  "quiz_basics_takeTitle": {
+    "message": "Quiz absolvieren"
+  },
+  "quiz_basics_takeContent": {
+    "message": "Sobald Sie Quizze haben, können Sie sie hier absolvieren. Ihre Antworten werden automatisch gespeichert und bewertet."
+  },
+  "quiz_basics_resultsTitle": {
+    "message": "Ergebnisse prüfen"
+  },
+  "quiz_basics_resultsContent": {
+    "message": "Sehen Sie Ihre Punktzahlen, prüfen Sie falsche Antworten und verfolgen Sie Ihren Fortschritt im Zeitverlauf."
+  },
+  "watchlists_basics_label": {
+    "message": "Watchlist-Grundlagen"
+  },
+  "watchlists_basics_description": {
+    "message": "Erfahren Sie, wie Sie Feeds hinzufügen, Monitore erstellen und gesammelte Aktualisierungen prüfen"
+  },
+  "watchlists_basics_setupTitle": {
+    "message": "Ihre Watchlist"
+  },
+  "watchlists_basics_setupContent": {
+    "message": "Wählen Sie hier eine Watchlist aus. „Watchlist erstellen“ führt Sie durch Quellen, Zeitplan, Format und Zustellung."
+  },
+  "watchlists_basics_feedsTitle": {
+    "message": "Feeds hinzufügen"
+  },
+  "watchlists_basics_feedsContent": {
+    "message": "Feeds sind Quellen wie RSS-Feeds oder Websites, die Ihre Monitore auf neue Inhalte prüfen."
+  },
+  "watchlists_basics_monitorsTitle": {
+    "message": "Monitore erstellen"
+  },
+  "watchlists_basics_monitorsContent": {
+    "message": "Monitore laufen nach Zeitplan, um Inhalte aus Ihren Feeds abzurufen und zu verarbeiten. Sie finden sie neben Ihren Feeds; wählen Sie einen vordefinierten Zeitplan wie täglich oder stündlich."
+  },
+  "watchlists_basics_articlesTitle": {
+    "message": "Aktualisierungen prüfen"
+  },
+  "watchlists_basics_articlesContent": {
+    "message": "Aktualisierungen sind das, was Ihre Monitore gesammelt haben. Öffnen Sie „Aktualisierungen“, um sie zu lesen und zu sichten."
+  },
+  "monitoring_basics_label": {
+    "message": "Überwachungs-Grundlagen"
+  },
+  "monitoring_basics_description": {
+    "message": "Erfahren Sie, wie Sie den Serverzustand überwachen und Warnregeln einrichten"
+  },
+  "monitoring_basics_overviewTitle": {
+    "message": "Systemübersicht"
+  },
+  "monitoring_basics_overviewContent": {
+    "message": "Dieser Bereich zeigt die aktuellen Zustandsmetriken und den Sicherheitsstatus Ihres Servers. Verwenden Sie die Schaltfläche „Aktualisieren“ oder aktivieren Sie die automatische Aktualisierung, um ihn aktuell zu halten."
+  },
+  "monitoring_basics_createRuleTitle": {
+    "message": "Warnregeln erstellen"
+  },
+  "monitoring_basics_createRuleContent": {
+    "message": "Richten Sie Regeln ein, um benachrichtigt zu werden, wenn Metriken Schwellenwerte überschreiten. Wählen Sie einen Metriknamen, legen Sie Schwellenwert und Dauer fest und wählen Sie dann einen Schweregrad."
+  },
+  "monitoring_basics_historyTitle": {
+    "message": "Warnungsverlauf"
+  },
+  "monitoring_basics_historyContent": {
+    "message": "Ausgelöste Warnungen werden hier angezeigt. Sie können Warnungen sich selbst zuweisen, sie zurückstellen oder auf „kritisch“ eskalieren."
+  },
+  "settings_basics_label": {
+    "message": "Einstellungs-Grundlagen"
+  },
+  "settings_basics_description": {
+    "message": "Finden Sie die benötigten Einstellungen und sehen Sie, was jeder Bereich steuert."
+  },
+  "settings_basics_overviewTitle": {
+    "message": "Einstellungen nach Bereich"
+  },
+  "settings_basics_overviewContent": {
+    "message": "Prüfen Sie nach dem Wechsel des Bereichs die Überschrift, damit Sie wissen, welche Einstellungen Ihre Änderungen betreffen."
+  },
+  "settings_basics_navigationTitle": {
+    "message": "Einstellung finden"
+  },
+  "settings_basics_navigationContent": {
+    "message": "Suchen Sie auf dem Desktop nach einem Bereich oder wählen Sie auf Mobilgeräten einen Bereich im Einstellungsmenü aus."
+  },
+  "collections_basics_label": {
+    "message": "Sammlungen-Grundlagen"
+  },
+  "collections_basics_description": {
+    "message": "Organisieren Sie gespeicherte Artikel, Markierungen und Lese-Digests."
+  },
+  "collections_basics_overviewTitle": {
+    "message": "Ihre gespeicherte Lektüre"
+  },
+  "collections_basics_overviewContent": {
+    "message": "In „Sammlungen“ sind Ihre Leseliste, Markierungen, Vorlagen und Digest-Zeitpläne an einem Ort."
+  },
+  "collections_basics_tabsTitle": {
+    "message": "Werkzeug auswählen"
+  },
+  "collections_basics_tabsContent": {
+    "message": "Verwenden Sie „Leseliste“, um Artikel zu verwalten, „Hervorhebungen“, um Passagen erneut anzusehen, oder „Import/Export“, um Ihre Leseliste zu übertragen."
+  }
+}

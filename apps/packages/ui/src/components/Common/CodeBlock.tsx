@@ -13,6 +13,7 @@ import { useStorage } from "@plasmohq/storage/hook"
 import { Highlight } from "prism-react-renderer"
 import DOMPurify from "dompurify"
 import { useUiModeStore } from "@/store/ui-mode"
+import { useChatDeveloperTools } from "@/hooks/useChatDeveloperTools"
 import { useArtifactsStore } from "@/store/artifacts"
 import { normalizeLanguage, resolveTheme, safeLanguage } from "@/utils/code-theme"
 import { CodeCopyButton } from "./CodeCopyButton"
@@ -68,7 +69,8 @@ export const CodeBlock: FC<Props> = ({
   const artifactAutoThreshold = 10
   const [codeTheme] = useStorage("codeTheme", "auto")
   const uiMode = useUiModeStore((state) => state.mode)
-  const isProMode = uiMode === "pro"
+  const [developerToolsEnabled] = useChatDeveloperTools()
+  const isProMode = uiMode === "pro" || developerToolsEnabled
   const { openArtifact, isPinned } = useArtifactsStore()
   const { t } = useTranslation("common")
 

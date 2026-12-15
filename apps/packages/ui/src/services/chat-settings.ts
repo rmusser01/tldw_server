@@ -55,6 +55,8 @@ const CHAT_SETTINGS_OPTIONAL_KEYS = [
   "autoSummaryEnabled",
   "autoSummaryThresholdMessages",
   "autoSummaryWindowMessages",
+  "auxiliaryCompactionModel",
+  "compactionBoundary",
   "pinnedMessageIds",
   "greetingSelectionId",
   "greetingsVersion",
@@ -711,7 +713,15 @@ const requirePlainForkSettings = (raw: unknown) => {
       ((value === null || value === undefined) ||
         (isRecord(value) &&
           Object.keys(value).every((k) =>
-            ["enabled", "content", "sourceRange", "updatedAt"].includes(k)
+            [
+              "enabled",
+              "content",
+              "sourceRange",
+              "updatedAt",
+              "auxiliaryModel",
+              "boundaryMessageId",
+              "archivedCount"
+            ].includes(k)
           ) &&
           (value.enabled === undefined || value.enabled === false)))
     )
@@ -743,7 +753,9 @@ const requirePlainForkSettings = (raw: unknown) => {
         "deepResearchAttachment",
         "deepResearchPinnedAttachment",
         "autoSummaryThresholdMessages",
-        "autoSummaryWindowMessages"
+        "autoSummaryWindowMessages",
+        "auxiliaryCompactionModel",
+        "compactionBoundary"
       ].includes(key) && (value === null || value === undefined)
     if (
       emptyArray ||

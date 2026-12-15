@@ -40,6 +40,7 @@ vi.mock("react-i18next", () => ({
 vi.mock("@/services/prompt-studio", () => ({
   hasPromptStudio: api.capability,
   getPromptStudioStatus: async () => ({ data: { data: {} } }),
+  getProjectStats: async () => ({ data: { data: {} } }),
   listProjects: api.projects,
   archiveProject: vi.fn(),
   unarchiveProject: vi.fn(),
@@ -140,6 +141,13 @@ vi.mock("antd", () => ({
       {children}
       {content}
     </>
+  ),
+  Drawer: ({
+    open,
+    children,
+  }: React.PropsWithChildren<{ open?: boolean }>) => (open ? <div>{children}</div> : null),
+  InputNumber: ({ value, onChange }: { value?: number; onChange?: (v: number) => void }) => (
+    <input type="number" value={value ?? ""} onChange={(e) => onChange?.(Number(e.target.value))} />
   ),
   Switch: () => null,
   Badge: () => null,
@@ -279,6 +287,7 @@ describe("Studio private workspace ownership", () => {
     api.save.mockReturnValue(pending.promise);
     const view = render(tree());
     await screen.findByRole("button", { name: "Bob private project" });
+    fireEvent.click(screen.getByTestId("studio-settings-button"));
     fireEvent.change(screen.getByTestId("studio-settings-default-project"), {
       target: { value: "1" },
     });
@@ -296,6 +305,7 @@ describe("Studio private workspace ownership", () => {
         name: /Prompts \(Select a project first\)/,
       }),
     ).toBeDisabled();
+    fireEvent.click(screen.getByTestId("studio-settings-button"));
     expect(screen.getByTestId("studio-settings-default-project")).toHaveValue(
       "none",
     );
@@ -332,6 +342,7 @@ describe("Studio private workspace ownership", () => {
     await act(async () =>
       pending.resolve({ ...defaults, defaultProjectId: 1 }),
     );
+    fireEvent.click(screen.getByTestId("studio-settings-button"));
     expect(screen.getByTestId("studio-settings-default-project")).toHaveValue(
       "none",
     );

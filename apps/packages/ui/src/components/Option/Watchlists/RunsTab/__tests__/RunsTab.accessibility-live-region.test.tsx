@@ -55,6 +55,9 @@ vi.mock("antd", () => {
     Select,
     Button,
     Dropdown: ({ children }: any) => <>{children}</>,
+    Popconfirm: ({ onConfirm, children }: any) => (
+      <span onClick={() => onConfirm?.()}>{children}</span>
+    ),
     Table,
     Progress: () => <div />,
     Tooltip: ({ children }: any) => <>{children}</>,

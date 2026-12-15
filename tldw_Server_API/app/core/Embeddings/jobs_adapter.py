@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import contextlib
 import os
 from datetime import datetime, timezone
 from typing import Any
@@ -181,6 +180,10 @@ class EmbeddingsJobsAdapter:
             payload["config_version"] = version
         stage_queue = _jobs_queue()
         root_queue = _root_jobs_queue(stage_queue)
+        from tldw_Server_API.app.core.DB_Management.media_vector_publication import reserve_media_generation
+        from tldw_Server_API.app.core.Embeddings.media_embeddings import _user_embedding_config, admitted_media_payload
+
+        payload["media_generation"] = reserve_media_generation(str(user_id), _user_embedding_config())
         root_job = self._jm.create_job(
             domain=_EMBEDDINGS_DOMAIN,
             queue=root_queue,
@@ -194,7 +197,10 @@ class EmbeddingsJobsAdapter:
             trace_id=trace_id,
         )
 
-        stage_payload = dict(payload)
+        root_job = redis_pipeline.recover_dispatch_root(self._jm, root_job)
+        if root_job.get("status") in {"completed", "cancelled", "failed", "quarantined"}:
+            return root_job
+        stage_payload = admitted_media_payload(root_job, payload)
         stage_payload["root_job_uuid"] = root_job.get("uuid")
         stage_payload["parent_job_uuid"] = root_job.get("uuid")
         stage_payload["user_id"] = str(user_id) if user_id is not None else None
@@ -216,17 +222,13 @@ class EmbeddingsJobsAdapter:
             else:
                 redis_pipeline.enqueue_stage(
                     stage=stage_name,
+                    root_job_uuid=str(root_job["uuid"]),
+                    force_regenerate=force_regenerate,
                     payload=stage_payload,
                     require_redis=not redis_pipeline.allow_stub(),
                 )
         except Exception:
-            with contextlib.suppress(Exception):
-                self._jm.fail_job(
-                    int(root_job["id"]),
-                    error="Failed to enqueue embeddings job to Redis",
-                    retryable=False,
-                    enforce=False,
-                )
+            redis_pipeline.fail_dispatch_root(self._jm, root_job, "Failed to enqueue embeddings job to Redis")
             raise
         return root_job
 

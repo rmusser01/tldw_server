@@ -13,8 +13,7 @@ async def test_get_generation_statistics_sanitizes_unexpected_service_error():
         def __init__(self, db):
             self._db = db
 
-        def get_generated_documents(self, *args, **kwargs):
-            _ = (args, kwargs)
+        def get_generation_statistics(self):
             raise RuntimeError("stats backend unavailable")
 
     with pytest.raises(HTTPException) as excinfo:

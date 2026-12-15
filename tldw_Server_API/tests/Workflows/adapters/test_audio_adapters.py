@@ -24,6 +24,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from tldw_Server_API.app.core.TTS.tts_exceptions import TTSProviderUnavailableError
+
 pytestmark = pytest.mark.unit
 
 
@@ -44,7 +46,7 @@ async def test_tts_adapter_valid_config(monkeypatch, tmp_path):
     # Mock the TTS service
     mock_tts_service = AsyncMock()
 
-    async def mock_generate_speech(req, provider=None):
+    async def mock_generate_speech(req, provider=None, **_kwargs):
         yield b"fake_audio_bytes_chunk_1"
         yield b"fake_audio_bytes_chunk_2"
 
@@ -82,7 +84,7 @@ async def test_tts_adapter_cleans_input_text_before_synthesis(monkeypatch, tmp_p
     observed_inputs: list[str] = []
     mock_tts_service = AsyncMock()
 
-    async def mock_generate_speech(req, provider=None):
+    async def mock_generate_speech(req, provider=None, **_kwargs):
         observed_inputs.append(req.input)
         yield b"fake_audio_bytes"
 
@@ -136,7 +138,7 @@ async def test_tts_adapter_with_input_from_context(monkeypatch, tmp_path):
 
     mock_tts_service = AsyncMock()
 
-    async def mock_generate_speech(req, provider=None):
+    async def mock_generate_speech(req, provider=None, **_kwargs):
         yield b"fake_audio_bytes"
 
     mock_tts_service.generate_speech = mock_generate_speech
@@ -172,7 +174,7 @@ async def test_tts_adapter_cancellation_check(monkeypatch, tmp_path):
     mock_tts_service = AsyncMock()
     call_count = 0
 
-    async def mock_generate_speech(req, provider=None):
+    async def mock_generate_speech(req, provider=None, **_kwargs):
         nonlocal call_count
         call_count += 1
         yield b"chunk1"
@@ -238,7 +240,7 @@ async def test_tts_adapter_sanitizes_generation_errors(monkeypatch, tmp_path):
 
     mock_tts_service = AsyncMock()
 
-    async def mock_generate_speech(req, provider=None):
+    async def mock_generate_speech(req, provider=None, **_kwargs):
         raise RuntimeError("TTS backend failed at /private/tts-model.bin")
         yield b"unreachable"
 
@@ -269,7 +271,7 @@ async def test_tts_adapter_merges_watchlist_and_config_artifact_metadata(monkeyp
 
     mock_tts_service = AsyncMock()
 
-    async def mock_generate_speech(req, provider=None):
+    async def mock_generate_speech(req, provider=None, **_kwargs):
         yield b"fake_audio_bytes"
 
     mock_tts_service.generate_speech = mock_generate_speech
@@ -1900,11 +1902,11 @@ class TestMultiVoiceTTSAdapter:
 
         calls = []
 
-        async def mock_synthesize(text, model, voice, fmt, speed, output_path, provider=None):
+        async def mock_synthesize(text, model, voice, fmt, speed, output_path, provider=None, user_id=None):
             calls.append({"text": text, "voice": voice, "model": model})
             output_path.parent.mkdir(parents=True, exist_ok=True)
             output_path.write_bytes(b"fake_audio_" + voice.encode())
-            return len(b"fake_audio_" + voice.encode())
+            return {"model": model, "voice": voice, "provider": provider or "kokoro"}
 
         async def mock_silence(dur, path, fmt="mp3"):
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -1989,10 +1991,10 @@ class TestMultiVoiceTTSAdapter:
         artifacts: list[dict[str, Any]] = []
         base_context["add_artifact"] = lambda **kwargs: artifacts.append(kwargs)
 
-        async def mock_synthesize(text, model, voice, fmt, speed, output_path, provider=None):
+        async def mock_synthesize(text, model, voice, fmt, speed, output_path, provider=None, user_id=None):
             output_path.parent.mkdir(parents=True, exist_ok=True)
             output_path.write_bytes(f"audio-{voice}".encode("utf-8"))
-            return output_path.stat().st_size
+            return {"model": model, "voice": voice, "provider": provider or "kokoro"}
 
         config = {
             "sections": [
@@ -2033,7 +2035,7 @@ class TestMultiVoiceTTSAdapter:
 
         monkeypatch.setenv("WORKFLOWS_ARTIFACTS_DIR", str(tmp_path / "artifacts"))
 
-        async def mock_synthesize(text, model, voice, fmt, speed, output_path, provider=None):
+        async def mock_synthesize(text, model, voice, fmt, speed, output_path, provider=None, user_id=None):
             raise RuntimeError("TTS failed")
 
         async def mock_silence(dur, path, fmt="mp3"):
@@ -2077,11 +2079,11 @@ class TestMultiVoiceTTSAdapter:
         monkeypatch.setenv("WORKFLOWS_ARTIFACTS_DIR", str(tmp_path / "artifacts"))
         providers: list[str | None] = []
 
-        async def mock_synthesize(text, model, voice, fmt, speed, output_path, provider=None):
+        async def mock_synthesize(text, model, voice, fmt, speed, output_path, provider=None, user_id=None):
             providers.append(provider)
             output_path.parent.mkdir(parents=True, exist_ok=True)
             output_path.write_bytes(b"audio")
-            return output_path.stat().st_size
+            return {"model": model, "voice": voice, "provider": provider or "kokoro"}
 
         config = {
             "sections": [{"voice": "HOST", "text": "Welcome to the briefing."}],
@@ -2110,10 +2112,10 @@ class TestMultiVoiceTTSAdapter:
 
         monkeypatch.setenv("WORKFLOWS_ARTIFACTS_DIR", str(tmp_path / "artifacts"))
 
-        async def mock_synthesize(text, model, voice, fmt, speed, output_path, provider=None):
+        async def mock_synthesize(text, model, voice, fmt, speed, output_path, provider=None, user_id=None):
             output_path.parent.mkdir(parents=True, exist_ok=True)
             output_path.write_bytes(b"audio")
-            return 5
+            return {"model": model, "voice": voice, "provider": provider or "kokoro"}
 
         async def mock_concat(files, output, fmt="mp3"):
             output.parent.mkdir(parents=True, exist_ok=True)
@@ -2164,15 +2166,15 @@ class TestMultiVoiceTTSAdapter:
 
         call_count = 0
 
-        async def mock_synthesize(text, model, voice, fmt, speed, output_path, provider=None):
+        async def mock_synthesize(text, model, voice, fmt, speed, output_path, provider=None, user_id=None):
             nonlocal call_count
             call_count += 1
             if call_count == 1:
-                raise RuntimeError("Primary TTS failed")
+                raise TTSProviderUnavailableError("Primary TTS failed")
             # Fallback succeeds
             output_path.parent.mkdir(parents=True, exist_ok=True)
             output_path.write_bytes(b"fallback_audio")
-            return len(b"fallback_audio")
+            return {"model": model, "voice": voice, "provider": provider or "kokoro"}
 
         config = {
             "sections": [{"voice": "HOST", "text": "Hello world"}],
@@ -2202,7 +2204,7 @@ class TestMultiVoiceTTSAdapter:
         monkeypatch.setenv("WORKFLOWS_ARTIFACTS_DIR", str(tmp_path / "artifacts"))
 
         async def provider_unavailable(
-            _text, _model, _voice, _fmt, _speed, _output_path, provider=None
+            _text, _model, _voice, _fmt, _speed, _output_path, provider=None, user_id=None
         ):
             raise RuntimeError("provider unavailable")
 
@@ -2267,7 +2269,7 @@ class TestMultiVoiceTTSAdapter:
         monkeypatch.setenv("WORKFLOWS_ARTIFACTS_DIR", str(tmp_path / "artifacts"))
 
         async def provider_initialization_failed(
-            _text, _model, _voice, _fmt, _speed, _output_path, provider=None
+            _text, _model, _voice, _fmt, _speed, _output_path, provider=None, user_id=None
         ):
             raise ProviderInitializationFailed("provider initialization failed")
 
@@ -2312,7 +2314,7 @@ class TestMultiVoiceTTSAdapter:
         provider_attempted = False
 
         async def provider_writes_empty_file(
-            _text, _model, _voice, _fmt, _speed, output_path, provider=None
+            _text, _model, _voice, _fmt, _speed, output_path, provider=None, user_id=None
         ):
             nonlocal provider_attempted
             provider_attempted = True
@@ -2361,7 +2363,7 @@ class TestMultiVoiceTTSAdapter:
         monkeypatch.setenv("WORKFLOWS_ARTIFACTS_DIR", str(tmp_path / "artifacts"))
 
         async def provider_unavailable(
-            _text, _model, _voice, _fmt, _speed, _output_path, provider=None
+            _text, _model, _voice, _fmt, _speed, _output_path, provider=None, user_id=None
         ):
             raise RuntimeError("provider unavailable")
 
@@ -2412,7 +2414,7 @@ class TestMultiVoiceTTSAdapter:
         monkeypatch.setenv("WORKFLOWS_ARTIFACTS_DIR", str(tmp_path / "artifacts"))
 
         async def provider_unavailable(
-            _text, _model, _voice, _fmt, _speed, _output_path, provider=None
+            _text, _model, _voice, _fmt, _speed, _output_path, provider=None, user_id=None
         ):
             raise RuntimeError("provider unavailable")
 
@@ -2457,7 +2459,7 @@ class TestMultiVoiceTTSAdapter:
         monkeypatch.setenv("WORKFLOWS_ARTIFACTS_DIR", str(tmp_path / "artifacts"))
 
         async def provider_unavailable(
-            _text, _model, _voice, _fmt, _speed, _output_path, provider=None
+            _text, _model, _voice, _fmt, _speed, _output_path, provider=None, user_id=None
         ):
             raise RuntimeError("provider unavailable")
 
@@ -2523,10 +2525,10 @@ class TestMultiVoiceTTSAdapter:
 
         monkeypatch.setenv("WORKFLOWS_ARTIFACTS_DIR", str(tmp_path / "artifacts"))
 
-        async def mock_synthesize(text, model, voice, fmt, speed, output_path, provider=None):
+        async def mock_synthesize(text, model, voice, fmt, speed, output_path, provider=None, user_id=None):
             if model == "kokoro":
-                raise RuntimeError("primary TTS token at /private/mvtts-primary-cache")
-            raise RuntimeError("fallback TTS token at /private/mvtts-fallback-cache")
+                raise TTSProviderUnavailableError("primary TTS token at /private/mvtts-primary-cache")
+            raise TTSProviderUnavailableError("fallback TTS token at /private/mvtts-fallback-cache")
 
         config = {
             "sections": [{"voice": "HOST", "text": "Hello world"}],
@@ -2582,10 +2584,10 @@ class TestMultiVoiceTTSAdapter:
         def mock_add_artifact(**kwargs):
             artifacts.append(kwargs)
 
-        async def mock_synthesize(text, model, voice, fmt, speed, output_path, provider=None):
+        async def mock_synthesize(text, model, voice, fmt, speed, output_path, provider=None, user_id=None):
             output_path.parent.mkdir(parents=True, exist_ok=True)
             output_path.write_bytes(b"audio_data")
-            return 10
+            return {"model": model, "voice": voice, "provider": provider or "kokoro"}
 
         async def mock_concat(files, output, fmt="mp3"):
             output.parent.mkdir(parents=True, exist_ok=True)
@@ -2659,10 +2661,10 @@ class TestMultiVoiceTTSAdapter:
             {"voice": "HOST", "text": "That wraps up the briefing."},
         ]
 
-        async def mock_synthesize(text, model, voice, fmt, speed, output_path, provider=None):
+        async def mock_synthesize(text, model, voice, fmt, speed, output_path, provider=None, user_id=None):
             output_path.parent.mkdir(parents=True, exist_ok=True)
             output_path.write_bytes(f"audio-{voice}".encode("utf-8"))
-            return output_path.stat().st_size
+            return {"model": model, "voice": voice, "provider": provider or "kokoro"}
 
         async def mock_concat(files, output, fmt="mp3"):
             output.parent.mkdir(parents=True, exist_ok=True)
@@ -2704,8 +2706,8 @@ class TestMultiVoiceTTSAdapter:
         ]
         assert speaker_artifacts[0]["metadata"]["sections_count"] == 2
         assert speaker_artifacts[0]["metadata"]["sections"] == [
-            {"section_index": 0, "voice": "af_bella", "model": "kokoro", "fallback": False},
-            {"section_index": 2, "voice": "af_bella", "model": "kokoro", "fallback": False},
+            {"section_index": 0, "voice": "af_bella", "model": "kokoro", "provider": "kokoro", "fallback": False},
+            {"section_index": 2, "voice": "af_bella", "model": "kokoro", "provider": "kokoro", "fallback": False},
         ]
         assert speaker_artifacts[1]["metadata"]["sections_count"] == 1
         assert all(Path(artifact["uri"].removeprefix("file://")).exists() for artifact in speaker_artifacts)
@@ -2728,11 +2730,11 @@ class TestMultiVoiceTTSAdapter:
 
         calls = []
 
-        async def mock_synthesize(text, model, voice, fmt, speed, output_path, provider=None):
+        async def mock_synthesize(text, model, voice, fmt, speed, output_path, provider=None, user_id=None):
             calls.append(voice)
             output_path.parent.mkdir(parents=True, exist_ok=True)
             output_path.write_bytes(b"audio")
-            return 5
+            return {"model": model, "voice": voice, "provider": provider or "kokoro"}
 
         config = {
             "sections": [{"voice": "UNKNOWN_VOICE", "text": "Some text"}],
@@ -2760,11 +2762,11 @@ class TestMultiVoiceTTSAdapter:
 
         observed_texts = []
 
-        async def mock_synthesize(text, model, voice, fmt, speed, output_path, provider=None):
+        async def mock_synthesize(text, model, voice, fmt, speed, output_path, provider=None, user_id=None):
             observed_texts.append(text)
             output_path.parent.mkdir(parents=True, exist_ok=True)
             output_path.write_bytes(b"audio")
-            return 5
+            return {"model": model, "voice": voice, "provider": provider or "kokoro"}
 
         config = {
             "sections": [
@@ -2798,10 +2800,10 @@ class TestMultiVoiceTTSAdapter:
 
         monkeypatch.setenv("WORKFLOWS_ARTIFACTS_DIR", str(tmp_path / "artifacts"))
 
-        async def mock_synthesize(text, model, voice, fmt, speed, output_path, provider=None):
+        async def mock_synthesize(text, model, voice, fmt, speed, output_path, provider=None, user_id=None):
             output_path.parent.mkdir(parents=True, exist_ok=True)
             output_path.write_bytes(b"speech_audio")
-            return len(b"speech_audio")
+            return {"model": model, "voice": voice, "provider": provider or "kokoro"}
 
         async def mock_mix_background_track(**kwargs):
             output_path = kwargs["output_path"]
@@ -2845,10 +2847,10 @@ class TestMultiVoiceTTSAdapter:
 
         monkeypatch.setenv("WORKFLOWS_ARTIFACTS_DIR", str(tmp_path / "artifacts"))
 
-        async def mock_synthesize(text, model, voice, fmt, speed, output_path, provider=None):
+        async def mock_synthesize(text, model, voice, fmt, speed, output_path, provider=None, user_id=None):
             output_path.parent.mkdir(parents=True, exist_ok=True)
             output_path.write_bytes(b"speech_audio")
-            return len(b"speech_audio")
+            return {"model": model, "voice": voice, "provider": provider or "kokoro"}
 
         config = {
             "sections": [{"voice": "HOST", "text": "Top stories for today."}],

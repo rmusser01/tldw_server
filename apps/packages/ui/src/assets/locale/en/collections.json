@@ -1,9 +1,9 @@
 {
-  "title": "Collections",
+  "title": "Reading List",
   "description": "Save articles, create highlights, manage templates, and import/export your reading list.",
-  "offline": "Server is offline. Please connect to use Collections.",
+  "offline": "Server is offline. Please connect to use the Reading List.",
   "betaNotice": "Beta Feature",
-  "betaDescription": "Collections is currently in beta. Some features may require backend support.",
+  "betaDescription": "The Reading List is currently in beta. Some features may require backend support.",
 
   "tabs": {
     "reading": "Reading List",

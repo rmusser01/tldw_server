@@ -250,6 +250,8 @@ Enforcement model:
 
 Pruning order when over limits:
 - Co-membership cliques (if enabled) → low-weight tag/source edges → older wikilinks → manual links last.
+- Each page reports degree, tag count and primary source from its retained edges. A page with `max_edges=0` contains nodes with degree zero. Tag count and primary source are absent or null when the page contains no corresponding membership.
+- A focused page repeats the center. Its cursor advances from the first neighbor that did not fit the page's note limit. If only the center fits, the response reports truncation and has no continuation. Each page contains edges between nodes present on that page.
 
 Cursor semantics:
 - Always return truncation metadata and a `cursor` when pruning occurs. The cursor encodes the last expanded layer and position, supporting stable continuation with the ordering above.

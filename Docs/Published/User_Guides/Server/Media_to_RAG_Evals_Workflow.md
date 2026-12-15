@@ -235,12 +235,14 @@ curl -X POST http://127.0.0.1:8000/api/v1/evaluations/rag/pipeline/presets \
       }'
 ```
 
-Optional: clean up expired ephemeral collections created during pipeline runs:
+Set `EPHEMERAL_CLEANUP_ENABLED=true` to have the worker visit owners in batches and remove expired pipeline collections from each owner’s vector store. To run cleanup immediately for the authenticated owner, use the following command.
 
 ```bash
 curl -X POST http://127.0.0.1:8000/api/v1/evaluations/rag/pipeline/cleanup \
   -H "X-API-KEY: $SINGLE_USER_API_KEY"
 ```
+
+Each build gets its own collection, including retries that use the same `index_namespace`. The registry keeps the requested namespace and run ID. If a run already removed its collection, cleanup marks the expired entry complete. A storage failure leaves that entry available for retry while cleanup continues with the other collections. On a shared PostgreSQL registry, historical entries with no identifiable owner are retained.
 
 ## Practical Presets and Tips
 

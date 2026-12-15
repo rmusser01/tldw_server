@@ -16,16 +16,24 @@ const setFlag = (key: string) => {
   try { localStorage.setItem(key, "true") } catch { /* noop */ }
 }
 
+export const TIPS_RESET_EVENT = "dw-tips-reset"
+
 export const resetAllTips = () => {
   try {
     localStorage.removeItem(TOUR_KEY)
     localStorage.removeItem(TIP_HIGHLIGHT_KEY)
     localStorage.removeItem(TIP_MULTIDOC_KEY)
   } catch { /* noop */ }
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(TIPS_RESET_EVENT, { detail: { scope: "all" } }))
+  }
 }
 
 export const resetTour = () => {
   try { localStorage.removeItem(TOUR_KEY) } catch { /* noop */ }
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(TIPS_RESET_EVENT, { detail: { scope: "tour" } }))
+  }
 }
 
 /**
@@ -37,6 +45,13 @@ export const resetTour = () => {
 export const WorkspaceTour: React.FC<{ paused?: boolean }> = ({ paused = false }) => {
   const { t } = useTranslation(["option", "common"])
   const [open, setOpen] = useState(false)
+  const [resetTick, setResetTick] = useState(0)
+
+  useEffect(() => {
+    const onReset = () => setResetTick((prev) => prev + 1)
+    window.addEventListener(TIPS_RESET_EVENT, onReset)
+    return () => window.removeEventListener(TIPS_RESET_EVENT, onReset)
+  }, [])
 
   useEffect(() => {
     if (!paused && !open && !getFlag(TOUR_KEY)) {
@@ -44,7 +59,7 @@ export const WorkspaceTour: React.FC<{ paused?: boolean }> = ({ paused = false }
       const timer = setTimeout(() => setOpen(true), 500)
       return () => clearTimeout(timer)
     }
-  }, [paused, open])
+  }, [paused, open, resetTick])
 
   const handleClose = useCallback(() => {
     setOpen(false)
@@ -56,7 +71,7 @@ export const WorkspaceTour: React.FC<{ paused?: boolean }> = ({ paused = false }
       title: t("option:documentWorkspace.tourWelcome", "Welcome to Document Workspace"),
       description: t(
         "option:documentWorkspace.tourWelcomeDesc",
-        "Read, annotate, and interact with your PDF and EPUB documents. Let's take a quick look around."
+        "Read, annotate, and study your PDF and EPUB documents. Let's take a quick look around."
       ),
       target: null
     },
@@ -64,33 +79,33 @@ export const WorkspaceTour: React.FC<{ paused?: boolean }> = ({ paused = false }
       title: t("option:documentWorkspace.tourOpen", "Open a document"),
       description: t(
         "option:documentWorkspace.tourOpenDesc",
-        "Click here to open a document from your library or upload a new one."
+        "Open a PDF or EPUB from your library, upload a new file, or draft a PDF from the Open menu."
       ),
-      target: () => document.querySelector<HTMLElement>('[aria-label="Open document"]')
+      target: () => document.querySelector<HTMLElement>('[data-testid="document-open-picker-button"]')
     },
     {
-      title: t("option:documentWorkspace.tourSidebar", "Explore your tools"),
+      title: t("option:documentWorkspace.tourSidebar", "Explore the document"),
       description: t(
         "option:documentWorkspace.tourSidebarDesc",
-        "The sidebar has tabs for table of contents, AI insights, document info, and more. Use the \"More\" button to see additional tabs."
+        "Use the left Explore rail for Contents, Pages, Figures, References, and document Info."
       ),
       target: () => document.querySelector<HTMLElement>('[data-testid="document-workspace-toggle-left"]'),
       placement: "right"
     },
     {
-      title: t("option:documentWorkspace.tourChat", "Chat with your document"),
+      title: t("option:documentWorkspace.tourChat", "Study & comprehension tools"),
       description: t(
         "option:documentWorkspace.tourChatDesc",
-        "Ask AI questions and get answers based on your document's content. Enable \"Use document content\" for the best results."
+        "Use the right Tools rail for document Chat, Highlights & Notes, AI Insights, Citations, and Study Quizzes."
       ),
       target: () => document.querySelector<HTMLElement>('[data-testid="document-workspace-toggle-right"]'),
       placement: "left"
     },
     {
-      title: t("option:documentWorkspace.tourHelp", "Help menu"),
+      title: t("option:documentWorkspace.tourHelp", "Help & shortcuts"),
       description: t(
         "option:documentWorkspace.tourHelpDesc",
-        "Find keyboard shortcuts, feature tips, and this tour again in the Help menu. Press ? anytime for shortcuts."
+        "Press Z for distraction-free Focus Mode, or ? anytime for keyboard shortcuts."
       ),
       target: () => document.querySelector<HTMLElement>('[aria-label="Help"]')
     }
@@ -117,13 +132,25 @@ export const HighlightTip: React.FC = () => {
   const { t } = useTranslation(["option", "common"])
   const activeDocumentId = useDocumentWorkspaceStore((s) => s.activeDocumentId)
   const [visible, setVisible] = useState(false)
+  const [resetTick, setResetTick] = useState(0)
+
+  useEffect(() => {
+    const onReset = (e: Event) => {
+      const detail = (e as CustomEvent<{ scope?: string }>).detail
+      if (!detail?.scope || detail.scope === "all") {
+        setResetTick((prev) => prev + 1)
+      }
+    }
+    window.addEventListener(TIPS_RESET_EVENT, onReset)
+    return () => window.removeEventListener(TIPS_RESET_EVENT, onReset)
+  }, [])
 
   useEffect(() => {
     if (activeDocumentId && !getFlag(TIP_HIGHLIGHT_KEY)) {
       const timer = setTimeout(() => setVisible(true), 1500)
       return () => clearTimeout(timer)
     }
-  }, [activeDocumentId])
+  }, [activeDocumentId, resetTick])
 
   useEffect(() => {
     if (visible) {
@@ -143,7 +170,7 @@ export const HighlightTip: React.FC = () => {
   if (!visible) return null
 
   return (
-    <div className="absolute top-2 left-1/2 -translate-x-1/2 z-10 flex items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2 shadow-md animate-in fade-in slide-in-from-top-2">
+    <div className="absolute top-14 left-1/2 -translate-x-1/2 z-10 flex items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2 shadow-md animate-in fade-in slide-in-from-top-2">
       <span className="text-xs text-text-muted">
         {t(
           "option:documentWorkspace.tipHighlight",
@@ -168,13 +195,25 @@ export const MultiDocTip: React.FC = () => {
   const { t } = useTranslation(["option", "common"])
   const openDocuments = useDocumentWorkspaceStore((s) => s.openDocuments)
   const [visible, setVisible] = useState(false)
+  const [resetTick, setResetTick] = useState(0)
 
   useEffect(() => {
-    if (openDocuments.length === 1 && !getFlag(TIP_MULTIDOC_KEY)) {
-      const timer = setTimeout(() => setVisible(true), 2000)
+    const onReset = (e: Event) => {
+      const detail = (e as CustomEvent<{ scope?: string }>).detail
+      if (!detail?.scope || detail.scope === "all") {
+        setResetTick((prev) => prev + 1)
+      }
+    }
+    window.addEventListener(TIPS_RESET_EVENT, onReset)
+    return () => window.removeEventListener(TIPS_RESET_EVENT, onReset)
+  }, [])
+
+  useEffect(() => {
+    if (openDocuments.length >= 2 && !getFlag(TIP_MULTIDOC_KEY)) {
+      const timer = setTimeout(() => setVisible(true), 1200)
       return () => clearTimeout(timer)
     }
-  }, [openDocuments.length])
+  }, [openDocuments.length, resetTick])
 
   useEffect(() => {
     if (visible) {

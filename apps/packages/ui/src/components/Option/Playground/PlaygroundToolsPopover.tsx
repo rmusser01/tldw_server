@@ -2,7 +2,7 @@ import { COMPOSER_TOOLBAR_TOKENS } from "@/components/Chat/composer/composer-too
 import { Popover, Radio, Switch, Tooltip } from "antd"
 import {
   ArrowRight,
-  ChevronDown,
+  ArrowUpRight,
   ChevronRight,
   EraserIcon,
   FileText,
@@ -32,10 +32,6 @@ export interface PlaygroundToolsPopoverProps {
 
   // Web search settings (its on/off toggle lives in the Tools tray, CC-08)
   hasWebSearch: boolean
-  simpleInternetSearch: boolean
-  onSimpleInternetSearchChange: (checked: boolean) => void
-  defaultInternetSearchOn: boolean
-  onDefaultInternetSearchOnChange: (checked: boolean) => void
   onNavigateWebSearchSettings: () => void
 
   // Advanced section
@@ -83,10 +79,6 @@ export const PlaygroundToolsPopover: React.FC<PlaygroundToolsPopoverProps> =
       useOCR,
       onUseOCRChange,
       hasWebSearch,
-      simpleInternetSearch,
-      onSimpleInternetSearchChange,
-      defaultInternetSearchOn,
-      onDefaultInternetSearchOnChange,
       onNavigateWebSearchSettings,
       advancedToolsExpanded,
       onAdvancedToolsExpandedChange,
@@ -144,9 +136,12 @@ export const PlaygroundToolsPopover: React.FC<PlaygroundToolsPopoverProps> =
             </span>
             <WandSparkles className="h-4 w-4" />
           </button>
-          <div className="flex items-center justify-between px-2">
-            <span className="text-sm text-text">
-              {t("playground:tools.useOCR", "Use OCR")}
+          <div className="flex items-center justify-between gap-2 px-2">
+            <span className="flex items-center gap-1.5 text-sm text-text">
+              <span>{t("playground:tools.useOCR", "Use OCR")}</span>
+              <span className="rounded bg-surface2 px-1.5 py-0.5 text-[10px] font-medium text-text-muted">
+                {t("playground:tools.scopeThisChat", "This chat")}
+              </span>
             </span>
             <Switch
               size="small"
@@ -165,34 +160,6 @@ export const PlaygroundToolsPopover: React.FC<PlaygroundToolsPopoverProps> =
           </span>
           {hasWebSearch ? (
             <>
-              <div className="flex items-center justify-between gap-2 px-2">
-                <span className="text-sm text-text">
-                  {t(
-                    "playground:tools.webSearchSimpleMode",
-                    "Simple search mode"
-                  )}
-                </span>
-                <Switch
-                  size="small"
-                  checked={simpleInternetSearch}
-                  onChange={(checked) => onSimpleInternetSearchChange(checked)}
-                />
-              </div>
-              <div className="flex items-center justify-between gap-2 px-2">
-                <span className="text-sm text-text">
-                  {t(
-                    "playground:tools.webSearchDefaultOn",
-                    "Default on for new chats"
-                  )}
-                </span>
-                <Switch
-                  size="small"
-                  checked={defaultInternetSearchOn}
-                  onChange={(checked) =>
-                    onDefaultInternetSearchOnChange(checked)
-                  }
-                />
-              </div>
               <button
                 type="button"
                 onClick={() => {
@@ -224,6 +191,7 @@ export const PlaygroundToolsPopover: React.FC<PlaygroundToolsPopoverProps> =
         {/* ADVANCED Section (collapsible) */}
         <button
           type="button"
+          aria-expanded={advancedToolsExpanded}
           onClick={() => onAdvancedToolsExpandedChange(!advancedToolsExpanded)}
           className="flex items-center justify-between px-2 py-1 text-[10px] font-semibold uppercase text-text-muted tracking-wider hover:text-text transition">
           <span>{t("playground:tools.advanced", "Advanced")}</span>
@@ -373,13 +341,15 @@ export const PlaygroundToolsPopover: React.FC<PlaygroundToolsPopoverProps> =
           to="/model-playground"
           title={
             t(
-              "playground:actions.workspacePlayground",
-              "Compare models"
+              "playground:actions.openModelPlayground",
+              "Open Model Playground"
             ) as string
           }
           className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-sm text-text transition hover:bg-surface2">
-          <span>{t("playground:actions.compareModels", "Compare models")}</span>
-          <GitBranch className="h-4 w-4" />
+          <span>
+            {t("playground:actions.openModelPlayground", "Open Model Playground")} ↗
+          </span>
+          <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
         </Link>
         <button
           type="button"
@@ -408,20 +378,16 @@ export const PlaygroundToolsPopover: React.FC<PlaygroundToolsPopoverProps> =
           ref={triggerRef}
           type="button"
           onKeyDown={toolsPopoverOpen ? handleEscape : undefined}
+          aria-haspopup="dialog"
+          aria-expanded={toolsPopoverOpen}
           aria-label={t("playground:composer.moreTools", "More tools") as string}
           title={t("playground:composer.moreTools", "More tools") as string}
           data-testid="tools-button"
-          className={`${isProMode ? COMPOSER_TOOLBAR_TOKENS.textControl : COMPOSER_TOOLBAR_TOKENS.iconButton} border border-border bg-transparent text-text transition-colors hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus`}>
-          {isProMode ? (
-            <span>{t("playground:composer.toolsButton", "+Tools")}</span>
-          ) : (
-            <>
-              <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
-              <span className="sr-only">
-                {t("playground:composer.moreTools", "More tools")}
-              </span>
-            </>
-          )}
+          className={`${COMPOSER_TOOLBAR_TOKENS.iconButton} border border-border bg-transparent text-text transition-colors hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus`}>
+          <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
+          <span className="sr-only">
+            {t("playground:composer.moreTools", "More tools")}
+          </span>
         </button>
       </Popover>
     )

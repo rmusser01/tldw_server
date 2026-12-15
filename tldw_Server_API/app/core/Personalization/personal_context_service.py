@@ -15,6 +15,7 @@ from loguru import logger
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 from tldw_profile_core import (
     ActorType,
+    AgentVisibility,
     ProfileControls,
     ProfileManifest,
     ProfilePayload,
@@ -986,6 +987,108 @@ class PersonalContextService:
                     break
         return tuple(matches)
 
+    def build_agent_visible_snapshot(
+        self,
+        *,
+        workspace_id: str | None = None,
+        limit: int = 20,
+    ) -> dict[str, Any]:
+        """Build a bounded, version-fenced snapshot of agent-visible records (X07)."""
+
+        if not 1 <= limit <= 50:
+            raise ValueError("snapshot limit must be between 1 and 50")
+
+        status_info = self.status()
+        state = status_info.state
+        if state in {
+            ProfileOperationalState.ABSENT,
+            ProfileOperationalState.LOCKED,
+            ProfileOperationalState.PURGE_PENDING,
+        }:
+            return {
+                "state": state.value,
+                "runtime_enabled": False,
+                "runtime_policy_version": None,
+                "manifest_version": None,
+                "snapshot_version": "",
+                "workspace_id": workspace_id,
+                "pending_proposal_count": 0,
+                "excluded_counts": {
+                    "user_only": 0,
+                    "expired": 0,
+                    "inactive_or_deleted": 0,
+                    "other_scope": 0,
+                    "runtime_disabled": 0,
+                },
+                "items": (),
+            }
+
+        profile_id = self._profile_id()
+        manifest = self._repository.get_manifest(profile_id)
+        manifest_version = manifest.current_version_id if manifest is not None else None
+        runtime = self.get_runtime_policy()
+        scopes = self.list_scopes()
+
+        eligible_scope_ids: set[str] = set()
+        for scope in scopes:
+            if scope.kind is not ScopeKind.WORKSPACE:
+                eligible_scope_ids.add(scope.scope_id)
+            elif workspace_id and getattr(scope, "workspace_id", None) == workspace_id:
+                eligible_scope_ids.add(scope.scope_id)
+
+        excluded_counts = {
+            "user_only": 0,
+            "expired": 0,
+            "inactive_or_deleted": 0,
+            "other_scope": 0,
+            "runtime_disabled": 0,
+        }
+        visible: list[ProfileRecord] = []
+        for record in self._repository.list_records(profile_id):
+            if record.state is not RecordState.ACTIVE:
+                excluded_counts["inactive_or_deleted"] += 1
+                continue
+            if self._is_expired(record):
+                excluded_counts["expired"] += 1
+                continue
+            if record.scope_id not in eligible_scope_ids:
+                excluded_counts["other_scope"] += 1
+                continue
+            if record.controls.agent_visibility is not AgentVisibility.AGENT_VISIBLE:
+                excluded_counts["user_only"] += 1
+                continue
+            if not runtime.enabled:
+                excluded_counts["runtime_disabled"] += 1
+                continue
+            visible.append(record)
+
+        bounded_items = tuple(visible[:limit])
+        digest_input = json.dumps(
+            {
+                "manifest_version": manifest_version,
+                "runtime_policy_version": runtime.version_id,
+                "runtime_enabled": runtime.enabled,
+                "workspace_id": workspace_id,
+                "record_versions": sorted(r.version_id for r in bounded_items),
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        snapshot_version = hashlib.sha256(digest_input).hexdigest()[:24]
+        pending_proposals = self.list_proposals(pending_only=True, limit=200, offset=0)
+
+        return {
+            "state": state.value,
+            "runtime_enabled": runtime.enabled,
+            "runtime_policy_version": runtime.version_id,
+            "manifest_version": manifest_version,
+            "snapshot_version": snapshot_version,
+            "workspace_id": workspace_id,
+            "pending_proposal_count": len(pending_proposals),
+            "excluded_counts": excluded_counts,
+            "items": bounded_items,
+        }
+
     def _replacement_record(
         self,
         current: ProfileRecord,
@@ -1219,8 +1322,9 @@ class PersonalContextService:
         proposal_id: str,
         *,
         action: str,
+        edited_payload: ProfilePayload | None = None,
     ) -> tuple[ProfileProposal, ProfileRecord | None]:
-        """Accept or reject a pending proposal and shred its proposal body."""
+        """Accept or reject a pending proposal (with optional user edits on accept) and shred its body."""
 
         manifest = self._writable_manifest()
         profile_id = manifest.profile_id
@@ -1229,6 +1333,8 @@ class PersonalContextService:
             raise KeyError("Personal context proposal not found")
         if action not in {"accept", "reject"}:
             raise ValueError("proposal action must be accept or reject")
+        if action == "reject" and edited_payload is not None:
+            raise ValueError("edited payload is only allowed when accepting a proposal")
         if proposal.state is not ProposalState.PENDING:
             raise ValueError("only pending proposals may be reviewed")
         if proposal.expires_at <= self._now():
@@ -1270,6 +1376,8 @@ class PersonalContextService:
                 if record.controls != current.controls:
                     raise ProfileConflictError("Proposal cannot change user controls")
             elif proposal.operation is ProposalOperation.ARCHIVE:
+                if edited_payload is not None:
+                    raise ValueError("edited payload is not supported for archive proposals")
                 if current.state is not RecordState.ACTIVE:
                     raise ProfileConflictError("Proposal target is not active")
                 record = self._replacement_record(
@@ -1279,6 +1387,23 @@ class PersonalContextService:
                 )
             else:
                 raise ProfileUnsupportedOperationError("server_proposal_operation_unsupported")
+        if edited_payload is not None:
+            validated_payload = _PayloadAdapter.validate_python(edited_payload)
+            if RecordKind(validated_payload.kind) is not record.kind:
+                raise ValueError("edited proposal payload cannot change record kind")
+            record = ProfileRecord.model_validate(
+                {
+                    **record.model_dump(mode="python"),
+                    "payload": validated_payload,
+                    "provenance": ProfileProvenance(
+                        source=ProvenanceSource.MANUAL,
+                        actor=ActorType.USER,
+                        reason_code="review_edited_accept",
+                        derived_from_record_id=current.record_id if current is not None else None,
+                    ),
+                    "updated_at": self._now(),
+                }
+            )
         self._validate_server_controls(record.controls)
         self._ensure_semantic_key_available(
             record,

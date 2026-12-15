@@ -4,11 +4,11 @@ import json
 from typing import Any
 
 from fastapi import Form, Request, status
-from loguru import logger
 from pydantic import ValidationError
 
 from tldw_Server_API.app.api.v1.API_Deps.form_coercion import (
     chunking_contract_kwargs,
+    resolve_form_transcription_model,
 )
 from tldw_Server_API.app.api.v1.schemas.media_request_models import (
     TRANSCRIPTION_MODEL_ENUM,
@@ -20,9 +20,6 @@ from tldw_Server_API.app.api.v1.schemas.media_request_models import (
     ProcessVideosForm,
 )
 from tldw_Server_API.app.core.exceptions import APIValidationError
-from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_provider_adapter import (
-    resolve_default_transcription_model,
-)
 from tldw_Server_API.app.core.Ingestion_Media_Processing.media_request_models import media_analysis_requested
 
 try:
@@ -67,26 +64,6 @@ def _coerce_urls(urls: list[str] | None) -> list[str] | None:
         except Exception:
             return [urls]
     return [str(urls)]
-
-
-def _resolve_transcription_model_or_default(
-    transcription_model: str | None,
-    *,
-    fallback_whisper_model: str,
-    context: str,
-) -> str:
-    """Return a validated transcription model or the configured default."""
-    model = (transcription_model or "").strip()
-    default_model = resolve_default_transcription_model(fallback_whisper_model)
-    if model and model not in TRANSCRIPTION_MODEL_ENUM:
-        logger.warning(
-            "Invalid transcription_model '{}' for {}; defaulting to {}",
-            model,
-            context,
-            default_model,
-        )
-        return default_model
-    return model or default_model
 
 
 def _raise_422(exc: ValidationError) -> None:
@@ -226,7 +203,7 @@ async def get_process_videos_form(
     Used by /media/process-videos (no DB persistence). Explicit empty prompts
     remain distinct from omission; the canonical provider wins over its alias.
     """
-    transcription_model = _resolve_transcription_model_or_default(
+    transcription_model = resolve_form_transcription_model(
         transcription_model,
         fallback_whisper_model="deepdml/faster-distil-whisper-large-v3.5",
         context="process-videos",
@@ -328,7 +305,7 @@ async def get_process_audios_form(
     Canonical api_provider takes precedence over the legacy api_name alias.
     Returns validated audio options; invalid fields raise HTTP 422.
     """
-    transcription_model = _resolve_transcription_model_or_default(
+    transcription_model = resolve_form_transcription_model(
         transcription_model,
         fallback_whisper_model="deepdml/faster-distil-whisper-large-v3.5",
         context="process-audios",

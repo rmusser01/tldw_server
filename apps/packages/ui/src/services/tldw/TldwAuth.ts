@@ -13,7 +13,15 @@ import { clearSourceReviewHandoffs } from "@/services/tldw/source-review-handoff
 import { clearFlashcardsGenerateHandoffs } from "@/services/tldw/flashcards-generate-handoff"
 import { createServicePromptScopeChangedError, isRequestConfigScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 import { clearStandaloneHtmlSessionRecords } from "@/services/tldw/standalone-html-session-records"
+import {
+  beginPrincipalVerification,
+  forgetVerifiedPrincipal,
+  rememberVerifiedPrincipal,
+  takeVerifiedPrincipal,
+  verifiedPrincipalKey
+} from "@/services/tldw/verified-principal-reuse"
 import { deriveScopedUserId, deriveTokenOrgId } from "@/utils/media-navigation-scope"
+import { captureTtsPreferenceScope, removeCurrentTtsBackendPreferences } from "@/services/settings/tts-backend-preferences"
 
 export interface LoginCredentials {
   username: string
@@ -29,6 +37,7 @@ export interface TokenResponse {
 }
 
 type PasswordChallengeResponse = { mfa_required: true; session_token: string }
+type LogoutOutcome = void | "unconfirmed" | { speechPreferencesCleared: false; remoteLogoutConfirmed: boolean }
 
 export interface PendingMfaLogin {
   mfa_required: true
@@ -366,34 +375,53 @@ export class TldwAuthService {
   /**
    * Logout and clear tokens
    */
-  async logout(): Promise<void | "unconfirmed"> {
+  async logout(): Promise<LogoutOutcome> {
+    // A principal verified before the sign-out is never handed out after it.
+    forgetVerifiedPrincipal()
     try {
       return await this.performLogout()
     } finally {
+      forgetVerifiedPrincipal()
       // An explicit sign-out supersedes any "signed in elsewhere" notice, including
       // one a 401-triggered refresh set while the remote logout was in flight.
       clearSessionReplacedNotice()
     }
   }
 
-  private async performLogout(): Promise<void | "unconfirmed"> {
+  private async performLogout(): Promise<LogoutOutcome> {
+    const revision = getAuthConnectionRevision()
     const config = await tldwClient.getConfig()
     if (!config) {
       return
     }
+    const outgoing = await captureTtsPreferenceScope().catch(() => null)
+    if (revision !== getAuthConnectionRevision()) return
+    // An unverified self-hosted owner can still have durable preferences.
+    const speechPreferencesCleared = outgoing
+      ? await removeCurrentTtsBackendPreferences(outgoing).then(
+          () => outgoing[1] !== null || this.isHostedMode(),
+          () => false
+        )
+      : false
+    const outcome = (remoteLogoutConfirmed: boolean): LogoutOutcome => {
+      if (!speechPreferencesCleared) return { speechPreferencesCleared: false, remoteLogoutConfirmed }
+      if (!remoteLogoutConfirmed) return "unconfirmed"
+    }
+    if (revision !== getAuthConnectionRevision()) return
     if (config.authMode === 'single-user') {
       if (config.authSource === 'cookie-session') {
         await bgRequest<any>({
           path: '/api/v1/auth/single-user/session',
           method: 'DELETE'
         })
+        if (revision !== getAuthConnectionRevision()) return
         await tldwClient.clearCookieSingleUserSession()
         emitLogoutPrincipalBoundary()
-        return
+        return outcome(true)
       }
       await tldwClient.clearManualSingleUserCredentials()
       emitLogoutPrincipalBoundary()
-      return
+      return outcome(true)
     }
 
     let remoteLogoutConfirmed = true
@@ -407,6 +435,7 @@ export class TldwAuthService {
       console.warn('Server logout unavailable; continuing local sign-out without confirmed remote revocation.')
     }
 
+    if (revision !== getAuthConnectionRevision()) return
     clearSourceReviewHandoffs()
 
     // Clear local tokens
@@ -423,7 +452,7 @@ export class TldwAuthService {
 
     clearStandaloneHtmlSessionRecords()
     emitLogoutPrincipalBoundary()
-    if (!remoteLogoutConfirmed) return "unconfirmed"
+    return outcome(remoteLogoutConfirmed)
   }
 
   /**
@@ -535,10 +564,20 @@ export class TldwAuthService {
   }
 
   /**
-   * Get current user information
+   * Get current user information.
+   *
+   * With `reuseRecentVerification`, a principal that auth/me verified moments
+   * earlier for the same credential and stored-auth generation is returned
+   * without another request (owner decision 25, XP-16). Callers that must
+   * observe a token rotation leave it off.
    */
-  async getCurrentUser(): Promise<UserInfo> {
+  async getCurrentUser(
+    options: { reuseRecentVerification?: boolean } = {}
+  ): Promise<UserInfo> {
     const hostedMode = this.isHostedMode()
+    // Read before the config: an auth change or a forget (a logout) from here
+    // on retires this check.
+    const verification = beginPrincipalVerification()
     const config = await tldwClient.getConfig()
     if (!config && !hostedMode) {
       throw new Error('tldw server not configured')
@@ -562,7 +601,22 @@ export class TldwAuthService {
       return session.user
     }
 
-    const me = await bgRequest<UserInfo>({ path: '/api/v1/auth/me', method: 'GET' })
+    const reuseKey = verifiedPrincipalKey(config)
+    if (options.reuseRecentVerification && reuseKey) {
+      const reused = takeVerifiedPrincipal<UserInfo>(reuseKey)
+      if (reused) return reused
+    }
+    let me: UserInfo
+    try {
+      me = await bgRequest<UserInfo>({ path: '/api/v1/auth/me', method: 'GET' })
+    } catch (error) {
+      // A check that fails (401, 403 or any other error) retires the last one.
+      forgetVerifiedPrincipal()
+      throw error
+    }
+    if (reuseKey && verification && me) {
+      rememberVerifiedPrincipal(reuseKey, verification, me)
+    }
     return me
   }
 

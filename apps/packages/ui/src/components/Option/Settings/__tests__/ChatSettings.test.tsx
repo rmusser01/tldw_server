@@ -161,7 +161,9 @@ const buildChatSettingsState = () => ({
   userTextSize: "md" as const,
   setUserTextSize: vi.fn(),
   assistantTextSize: "md" as const,
-  setAssistantTextSize: vi.fn()
+  setAssistantTextSize: vi.fn(),
+  maxToolCallsPerTurn: 250,
+  setMaxToolCallsPerTurn: vi.fn()
 })
 
 describe("ChatSettings background image controls", () => {
@@ -504,5 +506,44 @@ describe("ChatSettings side panel pinned composer (XS-09)", () => {
       .closest(".group") as HTMLElement
     fireEvent.click(within(row).getByRole("button", { name: "Reset to default" }))
     expect(setSidepanelSticky).toHaveBeenCalledWith(true)
+  })
+})
+
+describe("ChatSettings max tool calls per turn", () => {
+  beforeEach(() => {
+    useStorageMock.mockImplementation((_key: string, defaultValue: unknown) => [
+      defaultValue,
+      vi.fn(),
+      { isLoading: false }
+    ])
+    useSettingMock.mockReturnValue([undefined, vi.fn(), { isLoading: false }])
+  })
+
+  it("renders default 250 and persists positive integer updates", () => {
+    const state = buildChatSettingsState()
+    useChatSettingsMock.mockReturnValue(state)
+    render(<ChatSettings />)
+
+    const input = screen.getByRole("spinbutton", { name: "Max tool calls per turn" })
+    expect(input).toHaveValue(250)
+
+    fireEvent.change(input, { target: { value: "400" } })
+    expect(state.setMaxToolCallsPerTurn).toHaveBeenCalledWith(400)
+
+    fireEvent.change(input, { target: { value: "0" } })
+    expect(state.setMaxToolCallsPerTurn).toHaveBeenCalledTimes(1)
+  })
+
+  it("resets a custom tool call limit back to 250", () => {
+    const state = buildChatSettingsState()
+    state.maxToolCallsPerTurn = 500
+    useChatSettingsMock.mockReturnValue(state)
+    render(<ChatSettings />)
+
+    const row = screen
+      .getByRole("spinbutton", { name: "Max tool calls per turn" })
+      .closest(".group") as HTMLElement
+    fireEvent.click(within(row).getByRole("button", { name: "Reset to default" }))
+    expect(state.setMaxToolCallsPerTurn).toHaveBeenCalledWith(250)
   })
 })

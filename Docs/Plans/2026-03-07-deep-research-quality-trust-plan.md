@@ -57,6 +57,19 @@ This workstream does not cover:
 
 Claims become first-class verified outputs rather than loose synthesis byproducts.
 
+Each generated claim retains the IDs of its supporting evidence notes. The deterministic writer
+cites the note that produced each observation. The provider supplies `supporting_note_ids` from
+the notes shown in its prompt, within the claim's focus area and cited sources. An explicit
+empty list records an unsupported claim. Trust labels and snapshot policies come only from
+sources represented by supporting notes. Multiple notes from one metadata-only paper remain
+visible as evidence from one source. Corroboration requires distinct supporting sources.
+
+Older provider responses may omit the note list. A unique quotation within the cited sources
+and focus area identifies its note, with whitespace normalized and case preserved. A paraphrase
+can inherit one note when there is one cited source, one claim for that source and focus area,
+and exactly one note bound to it by the outline. Other source-only citations remain unsupported.
+Previously saved reports and packages retain their recorded claims.
+
 ### Deliverables
 
 - stricter validation that every major claim references existing source IDs

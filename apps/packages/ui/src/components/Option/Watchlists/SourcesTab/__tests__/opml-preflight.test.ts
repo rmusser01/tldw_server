@@ -50,4 +50,50 @@ describe("opml preflight", () => {
     expect(summary.total).toBe(0)
     expect(summary.parseError).toBe(true)
   })
+
+  it("recognizes nested category outlines as folders rather than missing_url errors", () => {
+    const opml = `
+      <opml version="2.0">
+        <body>
+          <outline text="Security" title="Security">
+            <outline text="Krebs on Security" xmlUrl="https://krebsonsecurity.com/feed/" />
+            <outline text="BleepingComputer" xmlUrl="https://www.bleepingcomputer.com/feed/" />
+          </outline>
+          <outline text="AI &amp; ML">
+            <outline text="OpenAI Blog" xmlUrl="https://openai.com/blog/rss.xml" />
+          </outline>
+        </body>
+      </opml>
+    `
+
+    const summary = buildOpmlPreflightSummary(opml)
+
+    expect(summary.parseError).toBe(false)
+    expect(summary.missingUrl).toBe(0)
+    expect(summary.total).toBe(3)
+    expect(summary.ready).toBe(3)
+    expect(summary.folderCount).toBe(2)
+    expect(summary.folders).toEqual(["Security", "AI & ML"])
+    expect(summary.items.map((item) => item.folder)).toEqual(["Security", "Security", "AI & ML"])
+  })
+
+  it("recovers gracefully when OPML contains unescaped ampersands", () => {
+    const opml = `
+      <opml version="2.0">
+        <body>
+          <outline text="News & Media">
+            <outline text="R&D Weekly" xmlUrl="https://example.com/rss?a=1&b=2" />
+          </outline>
+        </body>
+      </opml>
+    `
+
+    const summary = buildOpmlPreflightSummary(opml)
+
+    expect(summary.parseError).toBe(false)
+    expect(summary.missingUrl).toBe(0)
+    expect(summary.ready).toBe(1)
+    expect(summary.folderCount).toBe(1)
+    expect(summary.folders).toEqual(["News & Media"])
+  })
 })

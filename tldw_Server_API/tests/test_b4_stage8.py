@@ -1,0 +1,196 @@
+"""Tests for Batch 4 Stage 8 (TASK-13516): jobs aggregation pushdown.
+
+1. Metrics reconcile computes per-group counters with ONE aggregate query
+   (was three COUNT scans per group).
+2. ingest batch detail is served by the indexed batch_group filter; the
+   compatibility scan for jobs that carry their batch only in the payload
+   (created before that column existed) reads just those rows instead of
+   paging through every ingest job.
+3. Audio owner-strict selection counts per-owner processing jobs with one
+   aggregate (was one COUNT + connection per candidate).
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+
+pytestmark = [pytest.mark.unit, pytest.mark.performance]
+
+
+def test_reconcile_single_aggregate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The SQLite reconcile branch issues one COUNT-less aggregate for groups."""
+    from datetime import datetime, timedelta, timezone
+
+    from tldw_Server_API.app.core.Jobs.manager import JobManager
+    from tldw_Server_API.app.services import jobs_metrics_service as svc
+
+    monkeypatch.setenv("JOBS_BACKEND", "sqlite")
+    monkeypatch.setenv("JOBS_DB_PATH", str(tmp_path / "jobs.db"))
+    monkeypatch.delenv("JOBS_DB_URL", raising=False)
+    manager = JobManager()
+    future = datetime.now(timezone.utc) + timedelta(days=365)
+    seeded = [
+        ("media_ingest", "ingest", None),
+        ("media_ingest", "ingest", future),
+        ("media_ingest", "ingest", None),
+        ("chatbooks", "build", None),
+    ]
+    job_ids = [
+        manager.create_job(
+            domain=domain, queue="default", job_type=job_type, payload={},
+            owner_user_id="u1", available_at=available_at,
+        )["id"]
+        for domain, job_type, available_at in seeded
+    ]
+    conn = manager._connect()
+    try:
+        for job_id in (job_ids[2], job_ids[3]):
+            conn.execute("UPDATE jobs SET status='processing' WHERE id = ?", (job_id,))
+        conn.commit()
+    finally:
+        conn.close()
+
+    service = svc.JobsMetricsService()
+    assert service.jm.backend == "sqlite"
+    statements: list[str] = []
+    real_connect = service.jm._connect
+
+    def traced_connect() -> sqlite3.Connection:
+        traced = real_connect()
+        traced.set_trace_callback(statements.append)
+        return traced
+
+    monkeypatch.setattr(service.jm, "_connect", traced_connect)
+    reconciled = service.reconcile_once(limit_groups=100)
+    assert reconciled == 2
+
+    aggregate_selects = [
+        s for s in statements
+        if "SUM(CASE WHEN" in s and "GROUP BY domain, queue, job_type" in s
+    ]
+    assert len(aggregate_selects) == 1, "one aggregate for all groups"
+    assert not any("COUNT(*) FROM jobs WHERE domain=" in s for s in statements), "no per-group COUNT scans"
+
+    conn = sqlite3.connect(tmp_path / "jobs.db")
+    try:
+        counters = {
+            (r[0], r[1], r[2]): (r[3], r[4], r[5])
+            for r in conn.execute(
+                "SELECT domain, queue, job_type, ready_count, scheduled_count, processing_count FROM job_counters"
+            ).fetchall()
+        }
+    finally:
+        conn.close()
+    assert counters.get(("media_ingest", "default", "ingest")) == (1, 1, 1)
+    assert counters.get(("chatbooks", "default", "build")) == (0, 0, 1)
+
+
+def _recording_jm(indexed: list[dict[str, Any]], legacy_pages: list[list[dict[str, Any]]]):
+    """A JobManager stand-in: the indexed query answers ``indexed``; each scan for jobs
+    without a batch group answers the next page of ``legacy_pages``."""
+    from tldw_Server_API.app.api.v1.endpoints.media import ingest_jobs
+
+    calls: list[dict[str, Any]] = []
+
+    class _FakeJM:
+        def list_jobs(self, **kwargs: Any) -> list[dict[str, Any]]:
+            calls.append(kwargs)
+            if kwargs.get("missing_batch_group"):
+                return legacy_pages.pop(0) if legacy_pages else []
+            return indexed
+
+    return ingest_jobs, _FakeJM(), calls
+
+
+def test_ingest_batch_is_served_by_the_index() -> None:
+    """A batch with a full page of indexed jobs is answered by that one query."""
+    ingest_jobs, jm, calls = _recording_jm(indexed=[{"id": i} for i in range(500)], legacy_pages=[])
+
+    jobs = ingest_jobs._collect_jobs_for_batch(jm=jm, batch_id="b-1", owner_filter=None, limit=500)
+
+    assert [job["id"] for job in jobs] == list(range(500))
+    assert len(calls) == 1 and calls[0]["batch_group"] == "b-1"
+
+
+def test_ingest_batch_scan_reads_only_jobs_without_a_batch_group() -> None:
+    """Below the limit, one further query looks for jobs the index cannot reach.
+
+    It must be restricted to rows with no batch group: an unfiltered page would
+    walk the whole ingest table for every small batch.
+    """
+    ingest_jobs, jm, calls = _recording_jm(indexed=[{"id": 1}], legacy_pages=[])
+
+    jobs = ingest_jobs._collect_jobs_for_batch(jm=jm, batch_id="b-1", owner_filter=None, limit=500)
+
+    assert jobs == [{"id": 1}]
+    assert len(calls) == 2, calls
+    assert calls[1]["missing_batch_group"] is True
+    assert not calls[1].get("batch_group"), calls[1]
+    assert calls[1]["limit"] <= 500
+
+
+def test_ingest_batch_finds_jobs_that_carry_their_batch_only_in_the_payload() -> None:
+    """Jobs created before the batch_group column exist for the batch and are still cancelled with it."""
+    ingest_jobs, jm, calls = _recording_jm(
+        indexed=[],
+        legacy_pages=[
+            # One page holds every job the index cannot reach; a page shorter than
+            # its limit ends the scan.
+            [
+                {"id": 10, "payload": {"batch_id": "other"}},
+                {"id": 11, "payload": {"batch_id": "b-1"}},
+                {"id": 12, "payload": {"batch_id": "b-1"}},
+                {"id": 13, "payload": {}},
+            ],
+        ],
+    )
+
+    jobs = ingest_jobs._collect_jobs_for_batch(jm=jm, batch_id="b-1", owner_filter="7", limit=500)
+
+    assert [job["id"] for job in jobs] == [11, 12]
+    assert all(call["owner_user_id"] == "7" for call in calls)
+    assert all(call["domain"] == "media_ingest" for call in calls)
+
+
+def test_ingest_batch_stops_at_the_limit() -> None:
+    ingest_jobs, jm, _calls = _recording_jm(
+        indexed=[{"id": 1}], legacy_pages=[[{"id": n, "payload": {"batch_id": "b-1"}} for n in range(2, 30)]]
+    )
+
+    jobs = ingest_jobs._collect_jobs_for_batch(jm=jm, batch_id="b-1", owner_filter=None, limit=3)
+
+    assert [job["id"] for job in jobs] == [1, 2, 3]
+
+
+
+def test_listing_jobs_without_a_batch_group_returns_only_those(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The manager filter behind the compatibility scan, on a real SQLite job table."""
+    from tldw_Server_API.app.core.Jobs.manager import JobManager
+
+    monkeypatch.setenv("JOBS_BACKEND", "sqlite")
+    monkeypatch.setenv("JOBS_DB_PATH", str(tmp_path / "jobs.db"))
+    manager = JobManager(db_path=str(tmp_path / "jobs.db"))
+    indexed = manager.create_job(domain="media_ingest", queue="default", job_type="media_ingest_item",
+                                 payload={"batch_id": "b-1"}, batch_group="b-1", owner_user_id="1")
+    legacy = manager.create_job(domain="media_ingest", queue="default", job_type="media_ingest_item",
+                                payload={"batch_id": "b-1"}, owner_user_id="1")
+    blank = manager.create_job(domain="media_ingest", queue="default", job_type="media_ingest_item",
+                               payload={"batch_id": "b-1"}, batch_group="", owner_user_id="1")
+    other_domain = manager.create_job(domain="chatbooks", queue="default", job_type="build", payload={}, owner_user_id="1")
+
+    def ids(rows: list[dict[str, Any]]) -> set[int]:
+        return {int(row["id"]) for row in rows}
+
+    assert ids(manager.list_jobs(domain="media_ingest", batch_group="b-1")) == {int(indexed["id"])}
+    ungrouped = manager.list_jobs(domain="media_ingest", missing_batch_group=True)
+    assert ids(ungrouped) == {int(legacy["id"]), int(blank["id"])}
+    # A domain filter still applies, and the two batch filters never both match a row.
+    assert ids(manager.list_jobs(missing_batch_group=True)) == {
+        int(legacy["id"]), int(blank["id"]), int(other_domain["id"])
+    }
+    assert manager.list_jobs(domain="media_ingest", batch_group="b-1", missing_batch_group=True) == []

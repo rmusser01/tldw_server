@@ -20,6 +20,7 @@ import pytest
 
 from tldw_Server_API.app.core.AuthNZ import settings as authnz_settings
 from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncDatabase, SyncStoreError
+from tldw_Server_API.app.core.Sync.v2.errors import SyncStoreConfigurationError
 
 pytestmark = pytest.mark.unit
 
@@ -63,6 +64,22 @@ def test_the_refusal_names_the_variables_to_unset(monkeypatch, multi_user):
         SyncDatabase(user_id=7)
 
 
+@pytest.mark.parametrize("variable", ["SYNC_V2_DATABASE_URL", "SYNC_V2_SQLITE_PATH"])
+def test_the_refusal_is_a_configuration_refusal(monkeypatch, multi_user, tmp_path, variable):
+    """It fails every owner until the configuration changes, so callers must tell it from a store down for now.
+
+    The Sync v2 outbox arms a completion save after a lookup that failed for now,
+    and the sweep publishes the rows later; after this refusal nothing ever would.
+    """
+    target = "postgresql://db.example/sync_v2" if variable == "SYNC_V2_DATABASE_URL" else str(tmp_path / "all.db")
+    monkeypatch.setenv(variable, target)
+
+    with pytest.raises(SyncStoreConfigurationError) as refused:
+        SyncDatabase(user_id=7)
+
+    assert refused.value.error_code == "sync_store_configuration_refused"
+
+
 def test_single_user_mode_may_share_a_store(monkeypatch, single_user, tmp_path):
     """One account cannot collide with another; the override stays usable."""
     monkeypatch.setenv("SYNC_V2_SQLITE_PATH", str(tmp_path / "only-user.db"))
@@ -79,3 +96,17 @@ def test_the_per_user_default_is_untouched(multi_user, tmp_path, monkeypatch):
     db = SyncDatabase(user_id=7)
 
     assert db is not None
+
+
+@pytest.mark.parametrize("variable", ["SYNC_V2_DATABASE_URL", "SYNC_V2_SQLITE_PATH"])
+def test_a_refused_store_creates_no_directory_for_the_owner(monkeypatch, multi_user, tmp_path, variable):
+    """The outbox sweep looks every owner up; a refusal must not leave an empty database directory for each."""
+    base = tmp_path / "user_databases"
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(base))
+    target = "postgresql://db.example/sync_v2" if variable == "SYNC_V2_DATABASE_URL" else str(tmp_path / "all.db")
+    monkeypatch.setenv(variable, target)
+
+    with pytest.raises(SyncStoreConfigurationError):
+        SyncDatabase(user_id=4242)
+
+    assert not (base / "4242").exists()

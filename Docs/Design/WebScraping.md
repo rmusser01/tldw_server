@@ -10,8 +10,9 @@
 
 Phase 4 made the single-page path canonical without removing the Phase 3
 pre-scrape analyzer or the legacy compatibility surface. Phase 5 composes crawl
-and process-local job ownership around that same page route. Web search remains
-distinct; provider decomposition and broad compatibility cleanup are deferred.
+and process-local job ownership around that same page route. Phase 6 split the
+live web search providers, dispatch, and workflows into dedicated modules while
+preserving `WebSearch_APIs.py` as a compatibility facade.
 
 ## Package Ownership
 
@@ -27,7 +28,11 @@ distinct; provider decomposition and broad compatibility cleanup are deferred.
 | `crawl` | Immutable profiles/limits, bounded discovery/frontier, traversal, and versioned continuation; injected acquisition/policy ports, never service or wrapper imports. |
 | `jobs` | Bounded process-local admission, retries, cancellation, physical drain and safe polling/history; injected page executor, never orchestration or service imports. |
 | `enhanced_web_scraping.py` | Public compatibility adapters, cookie/session capabilities, deduplication and instance/service composition. |
-| `WebSearch_APIs.py` | Search-provider dispatch, normalization, review, relevance analysis, and aggregation. |
+| [`search_providers/`](../../tldw_Server_API/app/core/Web_Scraping/search_providers/) | Ten provider modules, each owning its requests and matching result parsers. |
+| [`search/dispatch.py`](../../tldw_Server_API/app/core/Web_Scraping/search/dispatch.py) | Provider selection, result normalization, per-query limits, and existing provider stubs. |
+| [`search/workflow.py`](../../tldw_Server_API/app/core/Web_Scraping/search/workflow.py) | Subquery and discussion search, optional callback-based review, relevance and selection, and aggregation. |
+| [`search_support.py`](../../tldw_Server_API/app/core/Web_Scraping/search_support.py) | Shared lazy configuration cache, outbound-policy helpers, and log redaction. |
+| [`WebSearch_APIs.py`](../../tldw_Server_API/app/core/Web_Scraping/WebSearch_APIs.py) | Compatibility re-exports for existing callers. |
 | `Article_Extractor_Lib.py` | Compatibility exports and legacy crawl/sitemap/URL-level adapters; bookmark, source-file and ingestion conveniences remain supported. |
 
 Internal consumers should import moved single-page responsibilities from
@@ -38,8 +43,8 @@ moved.
 ## Integration Surfaces
 
 Application code should use the canonical Python facades documented in
-`tldw_Server_API/app/core/Web_Scraping/README.md`. The HTTP integration points
-are:
+the [package README](../../tldw_Server_API/app/core/Web_Scraping/README.md). The
+HTTP integration points are:
 
 - `POST /api/v1/research/websearch` for provider search, optional subqueries,
   relevance analysis, and aggregation;
@@ -360,10 +365,26 @@ through actual page/file drain. These remain best-effort, not crash-proof recove
 Quiesce admission and drain owned work before rollback; an older binary is not
 assumed to read Phase 5 checkpoints, and deleting data is not recovery.
 
-`WebSearch_APIs.py` retains provider adapters, subquery generation, normalized
-results, optional callback-based review, relevance analysis, and final
-aggregation. Provider calls use raw egress policy without synthesizing robots
-checks for provider API endpoints.
+### Web Search Architecture
+
+The ten modules in `search_providers/` cover Brave, DuckDuckGo, Exa, Firecrawl,
+4chan, Google, Kagi, Searx, Serper, and Tavily. `search/dispatch.py` calls those
+adapters and parsers: `perform_websearch` returns normalized results, while
+`process_web_search_results` takes provider-shaped input. `search/workflow.py`
+uses dispatch to compose search and analysis; existing caller imports through
+`WebSearch_APIs.py` remain supported.
+
+Provider requests use the shared raw-egress precheck without robots checks for
+provider APIs, and the actual requests use checked transport. For both JSON and
+HTML, Searx passes the same exact-origin scope from current server configuration
+to the precheck and transport when the origin matches. Result URLs do not
+inherit that scope. See [ADR-090](../ADR/090-configured-searx-egress-policy.md).
+
+Raw search only discovers results. When relevance selects a result for capture,
+the workflow calls `orchestration.scrape_article` with the result URL. Article
+orchestration owns admission and optional preflight; search neither invokes the
+analyzer separately nor exposes its metadata. Failed, denied, or empty captures
+keep the existing snippet fallback, and task cancellation propagates.
 
 ### Web Search Provider Configuration
 
@@ -381,14 +402,17 @@ To add or extend a provider:
 
 1. Add its `[Search-Engines]` settings and normalized loader entries when the
    provider needs configuration.
-2. Implement `search_web_<provider>` and `parse_<provider>_results`, returning
-   the existing normalized result shape.
+2. Implement `search_web_<provider>` and `parse_<provider>_results` in
+   `search_providers/`, keeping provider response handling there and preserving
+   the existing normalized result shape at dispatch.
 3. Immediately before every provider network request, call
    `_enforce_provider_outbound_policy(url, source="websearch_<provider>")`.
-   This is required; it delegates to the shared outbound-policy adapter with
-   `respect_robots=False` for provider APIs.
-4. Register the provider in `perform_websearch`,
-   `process_web_search_results`, and `SUPPORTED_WEBSEARCH_ENGINES`.
+   Use the helper from `search_support.py`, which delegates with
+   `respect_robots=False` for provider APIs, and send the actual request through
+   the existing checked transport.
+4. Update `perform_websearch` and `process_web_search_results` in
+   `search/dispatch.py`, and `SUPPORTED_WEBSEARCH_ENGINES` in
+   [`websearch_schemas.py`](../../tldw_Server_API/app/api/v1/schemas/websearch_schemas.py).
 5. Add provider, parser, endpoint-routing, policy-denial, and sanitization tests.
 
 ### Enhanced Scraper Extension Point
@@ -407,11 +431,11 @@ bookmark, source-file and ingestion conveniences remain supported. Do not remove
 these exports or migrate mixed consumers solely to reduce inventory counts.
 
 Phase 5 does not migrate to central Jobs or claim recursive throughput parity;
-direct recursive traversal remains sequential. Phase 6 WebSearch migration is
-explicitly deferred: it will move
-WebSearch workflows, provider adapters, and provider result parsers. Phase 7
-compatibility-wrapper and proven dead-code removal is also deferred until its
-inventory-backed migration and deprecation gates are satisfied.
+direct recursive traversal remains sequential. The Phase 6 split applies only
+to live search in `Web_Scraping`; migration of the parallel legacy `WebSearch`
+package remains deferred. Phase 7 compatibility-wrapper and proven dead-code
+removal remains deferred until the inventory-backed migration and deprecation
+gates are satisfied.
 
 ## Inventory And Verification
 

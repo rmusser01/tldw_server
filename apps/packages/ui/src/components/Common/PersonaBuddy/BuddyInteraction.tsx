@@ -53,6 +53,7 @@ export const BuddyInteraction = ({
   onSelectConversation,
   onAttentionChange,
   onVisualStateChange,
+  onBuddyBusyChange,
   draftState,
   conversationPages = 1
 }: {
@@ -64,6 +65,7 @@ export const BuddyInteraction = ({
   onSelectConversation?: (id: string) => void
   onAttentionChange?: (count: number) => void
   onVisualStateChange?: (state: PersonaVisualStateId) => void
+  onBuddyBusyChange?: (busy: boolean) => void
   draftState?: BuddyDraftState
   conversationPages?: number
 }) => {
@@ -445,20 +447,38 @@ export const BuddyInteraction = ({
       if (mounted.current) setSending(false)
     }
   }
+  const mainChatThinking = useStoreMessageOption((state) =>
+    Boolean(state.streaming || state.isProcessing)
+  )
+  const isListening = Boolean(dictation.isServerDictating)
   const pending = turns.filter(
     (turn) => turn.status === "queued" || turn.status === "running"
   )
   React.useEffect(() => {
+    // Only main chat thinking may defer a cue. A Buddy turn owns the artwork.
+    onBuddyBusyChange?.(sending || pending.length > 0)
     onVisualStateChange?.(
       error || loadError
         ? "error"
         : isSpeaking
           ? "speaking"
-          : pending.length
-            ? "thinking"
-            : "idle"
+          : isListening
+            ? "listening"
+            : pending.length || mainChatThinking
+              ? "thinking"
+              : "idle"
     )
-  }, [error, loadError, isSpeaking, pending.length, onVisualStateChange])
+  }, [
+    error,
+    loadError,
+    isSpeaking,
+    isListening,
+    pending.length,
+    mainChatThinking,
+    sending,
+    onBuddyBusyChange,
+    onVisualStateChange
+  ])
   return (
     <section
       className="space-y-3 text-sm text-text"

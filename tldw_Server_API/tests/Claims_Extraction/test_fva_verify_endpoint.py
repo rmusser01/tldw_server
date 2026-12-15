@@ -29,6 +29,7 @@ from tldw_Server_API.app.core.Claims_Extraction import claims_engine, claims_ser
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context, set_scope
+from tldw_Server_API.app.core.Embeddings import provider_runtime
 from tldw_Server_API.app.core.Embeddings.Embeddings_Server import Embeddings_Create
 from tldw_Server_API.app.core.RAG.rag_service import database_retrievers
 from tldw_Server_API.app.core.RAG.rag_service.vector_stores.base import VectorSearchResult
@@ -242,7 +243,7 @@ def fva(request, monkeypatch, tmp_path: Path):
         spies.vector_store_users.append(str(user_id))
         return _UserVectorStore(int(user_id)) if spies.with_vectors else None  # None: FTS alone
 
-    def _embed(texts, *args, **kwargs):
+    async def _embed(texts, *args, **kwargs):  # the embeddings runtime's batch function
         return [[1.0 if any(word in text.lower() for word in _ANTI_QUERY_WORDS) else 0.0] for text in texts]
 
     monkeypatch.setenv("USAGE_QUOTAS_ENABLED", "1")
@@ -252,7 +253,7 @@ def fva(request, monkeypatch, tmp_path: Path):
     monkeypatch.setattr(usage_tracker, "log_llm_usage", _log_llm_usage)
     monkeypatch.setattr(database_retrievers, "create_from_settings_for_user", _vector_store)
     monkeypatch.setattr(Embeddings_Create, "get_embedding_config", lambda: {})
-    monkeypatch.setattr(Embeddings_Create, "create_embeddings_batch", _embed)
+    monkeypatch.setattr(provider_runtime, "create_embeddings_batch_async", _embed)
     monkeypatch.setattr(claims_engine, "_claims_local_nli_enabled", lambda: False)
     # The real _claims_user_override_db opens the admin's target: their file, or the shared backend.
     monkeypatch.setattr(claims_service, "get_user_media_db_path", lambda uid: str(tmp_path / f"user_{int(uid)}.db"))

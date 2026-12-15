@@ -46,6 +46,7 @@ _NONCRITICAL = (
     *_REDIS_ERRORS,
 )
 _governor: ResourceGovernor | None = None
+_pending_cleanup: set[asyncio.Task] = set()
 
 
 class ConcurrencyQuotaExceeded(Exception):
@@ -79,6 +80,30 @@ def _lease_governor() -> ResourceGovernor:
     return _governor
 
 
+async def _release_lease(governor: ResourceGovernor, handle_id: str) -> None:
+    """Release an owned handle, retaining the TTL backstop on store failure."""
+    try:
+        await governor.release(handle_id)
+    except _NONCRITICAL as exc:
+        logger.warning("Concurrency lease release failed; it lapses within {} s: {!r}", LEASE_TTL_SEC, exc)
+
+
+def _track_cleanup(task: asyncio.Task) -> None:
+    """Keep unfinished cleanup alive when its request has already exited."""
+    _pending_cleanup.add(task)
+    task.add_done_callback(_pending_cleanup.discard)
+
+
+async def _release_after_reservation(governor: ResourceGovernor, reservation: asyncio.Task) -> None:
+    """Reconcile a reserve whose reply was still in flight when its caller left."""
+    try:
+        decision, handle_id = await reservation
+    except _NONCRITICAL:
+        return
+    if decision.allowed and handle_id:
+        await _release_lease(governor, handle_id)
+
+
 class ConcurrencySlot:
     """One held lease, or nothing for an unlimited user. ``release()`` is idempotent."""
 
@@ -108,10 +133,9 @@ class ConcurrencySlot:
         if self._keepalive is not None:
             self._keepalive.cancel()
         with CancelScope(shield=True):
-            try:
-                await self._governor.release(handle_id)
-            except _NONCRITICAL as exc:
-                logger.warning("Concurrency lease release failed; it lapses within {} s: {!r}", LEASE_TTL_SEC, exc)
+            cleanup = asyncio.create_task(_release_lease(self._governor, handle_id))
+            _track_cleanup(cleanup)
+            await asyncio.shield(cleanup)
 
 
 async def acquire_slot(user_id: Any, key: str, category: str) -> ConcurrencySlot:
@@ -128,14 +152,17 @@ async def acquire_slot(user_id: Any, key: str, category: str) -> ConcurrencySlot
     if int(limit) < 1:
         raise ConcurrencyQuotaExceeded(0, retry_after=None)
     governor = _lease_governor()
+    request = RGRequest(
+        entity=f"user:{uid}",
+        categories={category: {"units": 1, "max_concurrent": int(limit), "ttl_sec": LEASE_TTL_SEC}},
+        tags={"policy_id": key, "endpoint": key},
+    )
+    reservation = asyncio.create_task(governor.reserve(request))
     try:
-        decision, handle_id = await governor.reserve(
-            RGRequest(
-                entity=f"user:{uid}",
-                categories={category: {"units": 1, "max_concurrent": int(limit), "ttl_sec": LEASE_TTL_SEC}},
-                tags={"policy_id": key, "endpoint": key},
-            )
-        )
+        decision, handle_id = await asyncio.shield(reservation)
+    except asyncio.CancelledError:
+        _track_cleanup(asyncio.create_task(_release_after_reservation(governor, reservation)))
+        raise
     except _NONCRITICAL as exc:
         logger.warning("Concurrency quota {} unavailable for user {}; admitting: {!r}", key, uid, exc)
         return ConcurrencySlot()

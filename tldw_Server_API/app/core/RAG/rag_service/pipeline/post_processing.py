@@ -72,6 +72,17 @@ async def finish_answer(rcfg: RagRunConfig, state: "PipelineState") -> None:
                     ),
                 }
 
+                if rcfg.citations.enable_citations and evidence_chain_result.chains:
+                    from ..citations import evidence_context_by_chunk
+
+                    contexts = evidence_context_by_chunk(evidence_chain_result.chains)
+                    for citation in [*state.result.metadata.get("chunk_citations", []), *state.result.citations]:
+                        key = (citation.get("source_document_id"), citation.get("chunk_id"))
+                        context = contexts.get(key)
+                        original = citation.get("usage_context") or ""
+                        if context and not original.endswith(context):
+                            citation["usage_context"] = f"{original}. {context}" if original else context
+
                 # Optionally include full chain data for debugging
                 if rcfg.observability.debug_mode:
                     state.result.metadata["evidence_chains_full"] = evidence_chain_result.to_dict()

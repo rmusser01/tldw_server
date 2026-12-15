@@ -70,7 +70,15 @@ const optionStoreState = vi.hoisted(() => ({
 
 const capabilityProbe = vi.hoisted(() => ({
   actualDrawer: false,
-  paletteProps: null as { onToggleSidebar?: () => void; onSwitchModel?: () => void } | null,
+  paletteProps: null as {
+    onToggleSidebar?: () => void;
+    onSwitchModel?: () => void;
+    additionalCommands?: unknown[];
+  } | null,
+  promptCommands: [{ id: 'prompt-probe', label: 'Prompt probe' }] as Array<{
+    id: string;
+    label: string;
+  }>,
 }));
 
 const connectionState = vi.hoisted(() => ({
@@ -444,6 +452,10 @@ vi.mock('@/components/Common/CommandPaletteHost', () => ({
     capabilityProbe.paletteProps = commandPaletteProps;
     return null;
   },
+}));
+
+vi.mock('@/components/Option/Prompt/usePromptPaletteCommands', () => ({
+  usePromptPaletteCommands: () => capabilityProbe.promptCommands,
 }));
 
 vi.mock('@/components/Common/TutorialRunner', () => ({
@@ -1349,6 +1361,87 @@ describe('WebLayout /chat scroll contract', () => {
 
     expect(mediaQueryModule.useTablet).toEqual(expect.any(Function));
     expect(mediaQueryModule.useMediaQuery).toEqual(expect.any(Function));
+  });
+
+  it('preserves desktop sidebar collapsed preference across route changes', () => {
+    featureFlagState.showChatSidebar = true;
+    layoutUiState.value.chatSidebarCollapsed = false;
+    const view = render(
+      <OptionLayout>
+        <div>Chat route</div>
+      </OptionLayout>
+    );
+    layoutUiState.value.setChatSidebarCollapsed.mockClear();
+
+    routerState.location.pathname = '/notes';
+    view.rerender(
+      <OptionLayout>
+        <div>Notes route</div>
+      </OptionLayout>
+    );
+
+    expect(layoutUiState.value.setChatSidebarCollapsed).not.toHaveBeenCalledWith(true);
+  });
+
+  it('uses h-dvh on viewport-constrained /chat, wires prompt palette commands, and dispatches model settings on /chat', () => {
+    const onOpenModelSettings = vi.fn();
+    window.addEventListener('tldw:open-model-settings', onOpenModelSettings);
+    try {
+      const html = renderToStaticMarkup(
+        <OptionLayout>
+          <div>Chat route</div>
+        </OptionLayout>
+      );
+      expect(html).toContain('h-dvh min-h-0');
+
+      render(
+        <OptionLayout>
+          <div>Chat route</div>
+        </OptionLayout>
+      );
+      expect(capabilityProbe.paletteProps?.additionalCommands).toEqual(
+        capabilityProbe.promptCommands
+      );
+      capabilityProbe.paletteProps?.onSwitchModel?.();
+      expect(onOpenModelSettings).toHaveBeenCalledTimes(1);
+
+      const source = readFileSync(webLayoutSourcePath, 'utf8');
+      expect(source).toContain('will reload the page when finished.');
+      expect(source).not.toContain('will reload the extension when finished.');
+      expect(source).toContain('import(\'@/components/Common/Settings/CurrentChatModelSettings\')');
+      expect(source).not.toContain(
+        "import { CurrentChatModelSettings } from '@/components/Common/Settings/CurrentChatModelSettings'"
+      );
+    } finally {
+      window.removeEventListener('tldw:open-model-settings', onOpenModelSettings);
+    }
+  });
+
+  it('keeps the root shell mounted across /chat -> /workspace -> /chat without remounting route shell state', () => {
+    routerState.location.pathname = '/chat';
+    const view = render(
+      <OptionLayout>
+        <div>Route body</div>
+      </OptionLayout>
+    );
+    const initialMain = view.container.querySelector('main#main-content');
+    expect(initialMain).not.toBeNull();
+
+    routerState.location.pathname = '/workspace';
+    view.rerender(
+      <OptionLayout>
+        <div>Workspace body</div>
+      </OptionLayout>
+    );
+    expect(view.container.querySelector('main#main-content')).toBe(initialMain);
+
+    routerState.location.pathname = '/chat';
+    view.rerender(
+      <OptionLayout>
+        <div>Chat body again</div>
+      </OptionLayout>
+    );
+    expect(view.container.querySelector('main#main-content')).toBe(initialMain);
   });
 });
 

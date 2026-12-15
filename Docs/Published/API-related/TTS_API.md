@@ -293,6 +293,9 @@ Streaming variant (Python):
 
   1.b Provider and Voice Catalog Shapes
 
+  IndexTTS reports `evicted` and `initialized: false` after its local engine leaves the model cache.
+  Active synthesis continues with its selected engine. The next request reloads the model when resources permit.
+
   `GET /api/v1/audio/providers` returns capabilities and voice catalog:
 
 ```json
@@ -349,6 +352,28 @@ Streaming variant (Python):
     ]
   }
 ```
+
+  **Kokoro voice mixes.** When Kokoro is enabled, mixes are listed alongside regular voices, each with extra fields:
+
+```json
+  {
+    "kokoro": [
+      {
+        "id": "mix:starter-grace", "name": "Grace", "language": "en-us",
+        "description": "Mix of Nicole, Aoede", "kind": "mix", "starter": true,
+        "recipe": "af_nicole+af_aoede(0.2)", "speed": 0.9
+      }
+    ]
+  }
+```
+
+  `starter` is `false` for saved mixes (`id` is `mix:<preset_id>`). The same entries appear under `voices.kokoro` in `/audio/providers`. Clients can send an ID, or a recipe directly in `voice` on `POST /api/v1/audio/speech`:
+
+```json
+  { "model": "kokoro", "input": "Hello", "voice": "af_nicole+af_aoede(0.2)" }
+```
+
+  Recipe grammar: `voice[(weight)]` terms joined by `+`, 1 to 5 terms, no duplicates, weights above 0, English voices only; the first term decides language. Mixes are saved with `POST /api/v1/audio/presets` using `kind: "voice_mix"` and `config: {"provider": "kokoro", "voices": [{"id": "af_nicole", "weight": 1}, {"id": "af_aoede", "weight": 0.2}], "speed": 0.9}` (422 if invalid; `is_default` is not allowed). A bad recipe or unknown `mix:` ID returns 400 without echoing the voice; a recipe sent to a non-Kokoro provider fails that provider's validation. A deleted mix still resolves for screens that already chose it but leaves the catalog. Setup details are in the TTS Setup Guide (Kokoro Setup, "Voice mixes"). Credit: [soundglade/kokoro-voice-mixer](https://github.com/soundglade/kokoro-voice-mixer) (MIT).
 
   These shapes are approximate but match the real fields produced by `TTSServiceV2.get_capabilities()` and `TTSServiceV2.list_voices()`.
 

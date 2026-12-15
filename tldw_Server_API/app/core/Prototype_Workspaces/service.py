@@ -160,13 +160,16 @@ class PrototypeWorkspaceService:
         )
         updated = await self._repo.update_session_state(
             session["id"],
+            require_active=True,
             runtime_status=PrototypeRuntimeStatus.QUEUED.value,
             last_activity_at=_utc_now(),
         )
+        if updated is None:
+            raise PrototypeTerminalRuntimeError("prototype session is missing or inactive")
         return {
             "created": True,
             "request_nonce": request_nonce,
-            "session": updated or session,
+            "session": updated,
         }
 
     async def boot_preview(
@@ -217,17 +220,7 @@ class PrototypeWorkspaceService:
                     or existing_snapshot.get("created_from_session_id") != prototype_session_id
                 ):
                     raise ValueError("snapshot_id already belongs to a different prototype save")
-                if session.get("last_saved_snapshot_id") != existing_snapshot.get("snapshot_id"):
-                    updated_session = await repo.update_session_state(
-                        prototype_session_id,
-                        last_saved_snapshot_id=existing_snapshot["snapshot_id"],
-                        last_activity_at=_utc_now(),
-                    )
-                    if (
-                        not updated_session
-                        or updated_session.get("last_saved_snapshot_id") != existing_snapshot.get("snapshot_id")
-                    ):
-                        raise RuntimeError("failed to persist session snapshot state")
+                # A completed save can be redelivered after the branch has advanced or closed.
                 return existing_snapshot
 
             if workspace.get("is_archived"):
@@ -253,10 +246,15 @@ class PrototypeWorkspaceService:
             )
             updated_session = await repo.update_session_state(
                 prototype_session_id,
+                require_active=True,
                 last_saved_snapshot_id=snapshot["snapshot_id"],
                 last_activity_at=_utc_now(),
             )
-            if not updated_session or updated_session.get("last_saved_snapshot_id") != snapshot["snapshot_id"]:
+            if updated_session is None:
+                raise PrototypeTerminalRuntimeError(
+                    "failed to persist session snapshot state: session is missing or inactive"
+                )
+            if updated_session.get("last_saved_snapshot_id") != snapshot["snapshot_id"]:
                 raise RuntimeError("failed to persist session snapshot state")
             return snapshot
 

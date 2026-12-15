@@ -1178,3 +1178,94 @@ def test_pipeline_entry_points_expose_optional_runtime_keyword() -> None:
     assert agentic_parameter.default is None  # nosec B101
     assert rag_parameter.default is None  # nosec B101
     assert batch_parameter.default is None  # nosec B101
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["exception", "source_error", "empty", "partial", "fallback"])
+async def test_agentic_endpoint_requires_real_scoped_retrieval(monkeypatch, outcome):
+    from unittest.mock import AsyncMock, Mock
+
+    from tldw_Server_API.app.core.RAG.rag_service import agentic_chunker, database_retrievers, generation
+    from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
+
+    owned = Document(
+        id="owned-hit", content="Owner's retrieved evidence.", metadata={}, source=DataSource.NOTES, score=0.9
+    )
+    seen = {}
+    fallback_selected = outcome == "fallback"
+
+    class Retriever:
+        retrievers = {DataSource.NOTES: True, DataSource.MEDIA_DB: True}
+
+        def __init__(self, *args, user_id, **kwargs):
+            seen["owner"] = user_id
+
+        async def retrieve_from_plan(self, plan, *, source_failures=None, **kwargs):
+            seen["note_scope"] = kwargs.get("allowed_note_ids")
+            if outcome in {"exception", "fallback"}:
+                raise RuntimeError("private retrieval details")
+            if outcome != "empty" and source_failures is not None:
+                source_failures.add(DataSource.MEDIA_DB if outcome == "partial" else DataSource.NOTES)
+            return [owned] if outcome == "partial" else []
+
+    class MediaFallback:
+        def __init__(self, **kwargs):
+            seen["fallback_owner"] = kwargs["user_id"]
+
+        async def retrieve(self, *, allowed_media_ids, **kwargs):
+            seen["media_scope"] = allowed_media_ids
+            return [Document(id="owned-media", content="Owner's library.", source=DataSource.MEDIA_DB, metadata={})]
+
+    _install_runtime(monkeypatch)
+    monkeypatch.setattr(agentic_chunker, "MultiDatabaseRetriever", Retriever)
+    monkeypatch.setattr(database_retrievers, "MediaDBRetriever", MediaFallback)
+    answer = owned.content if outcome == "partial" else "Answer from the returned source."
+    generate = AsyncMock(return_value={"answer": answer})
+    if outcome == "partial":
+        from tldw_Server_API.app.core.RAG.rag_service import guardrails
+        monkeypatch.setattr(guardrails, "build_hard_citations", Mock(side_effect=RuntimeError("private verifier detail")))
+    monkeypatch.setattr(generation, "AnswerGenerator", Mock(return_value=SimpleNamespace(generate=generate)))
+    monkeypatch.setattr(rag_endpoint, "_log_rag_queries_for_org", AsyncMock())
+    sources = ["notes", "media_db"] if outcome in {"partial", "fallback"} else ["notes"]
+    request = rag_endpoint.UnifiedRAGRequest(
+        query="owner evidence", strategy="agentic", sources=sources, search_mode="fts",
+        enable_generation=True, include_note_ids=["requested-note"], include_media_ids=[12],
+        agentic_enable_tools=False, agentic_cache_ttl_sec=1,
+    )
+    search = rag_endpoint.unified_search_endpoint(
+        request_raw=_request(), request=request, background_tasks=BackgroundTasks(),
+        current_user=_user(), media_db=_db("media.db"), chacha_db=_db("notes.db"),
+        prompts_db=_db("prompts.db"), collections_db=SimpleNamespace(),
+    )
+    if outcome in {"exception", "source_error"}:
+        with pytest.raises(HTTPException) as caught:
+            await search
+        assert caught.value.status_code == 503
+        assert caught.value.detail["error_code"] == "document_retrieval_failed"
+        assert "private retrieval details" not in str(caught.value.detail)
+        generate.assert_not_awaited()
+    else:
+        result = await search
+        if outcome == "empty":
+            assert result.documents == result.citations == result.chunk_citations == []
+            assert result.generated_answer is None
+            assert result.metadata["knowledge_trust"]["state"] == "no_results"
+            generate.assert_not_awaited()
+        else:
+            assert result.metadata["derived_from_document_ids"] == ["owned-media" if fallback_selected else "owned-hit"]
+            assert result.generated_answer == answer
+            if outcome == "partial":
+                assert result.metadata["source_status"]["media_db"]["status"] == "error"
+                assert result.chunk_citations[0]["doc_id"] == result.documents[0]["id"]
+                assert "hard_citations_failed" in result.errors
+                assert "private verifier detail" not in str(result)
+            else:
+                assert result.chunk_citations == []
+                assert result.metadata["source_status"]["notes"]["status"] == "error"
+            generate.assert_awaited_once()
+    assert seen["owner"] == "42"
+    assert seen["note_scope"] == ["requested-note"]
+    assert ("fallback_owner" in seen) == fallback_selected
+    if fallback_selected:
+        assert seen["fallback_owner"] == "42"
+        assert seen["media_scope"] == [12]

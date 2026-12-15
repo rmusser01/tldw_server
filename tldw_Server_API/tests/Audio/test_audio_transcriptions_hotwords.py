@@ -157,15 +157,10 @@ def _setup_stubbed_audio_app(
 
     reset_settings()
 
-    from types import SimpleNamespace
-
     import tldw_Server_API.app.api.v1.endpoints.audio.audio as audio_ep
     import tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Lib as atlib
     import tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_provider_adapter as stt_adapter
-    from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
-        get_auth_principal,
-        get_db_transaction,
-    )
+    from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
     from tldw_Server_API.app.api.v1.API_Deps.billing_deps import get_billing_org_id
     from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
     from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
@@ -191,9 +186,6 @@ def _setup_stubbed_audio_app(
             org_ids=[],
             team_ids=[],
         )
-
-    async def _fake_get_db_transaction():
-        yield SimpleNamespace()
 
     async def _allow_job(*_args, **_kwargs):
         return True, None
@@ -247,7 +239,6 @@ def _setup_stubbed_audio_app(
     app = FastAPI()
     app.dependency_overrides[get_request_user] = _fake_get_request_user
     app.dependency_overrides[get_auth_principal] = _fake_get_auth_principal
-    app.dependency_overrides[get_db_transaction] = _fake_get_db_transaction
     app.dependency_overrides[get_billing_org_id] = lambda: None
     app.include_router(audio_router, prefix="/api/v1/audio")
     return app, captured
@@ -473,6 +464,36 @@ def test_audio_transcriptions_sanitizes_auto_segmentation_failure_log(
         if msg.startswith("Auto-segmentation failed")
     ]
     assert segmentation_logs == ["Auto-segmentation failed; continuing without it"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("status_code", [403, 503])
+def test_audio_transcriptions_auto_segmentation_degrades_on_an_embeddings_refusal(
+    monkeypatch,
+    bypass_api_limits,
+    status_code,
+):
+    app, _captured = _setup_stubbed_audio_app(monkeypatch)
+    from fastapi import HTTPException
+
+    async def _refused(*_args, **_kwargs):
+        raise HTTPException(status_code=status_code, detail={"error_code": "model_denied", "message": "denied"})
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Transcript_TreeSegmentation.TreeSegmenter.create_async",
+        _refused,
+    )
+
+    with bypass_api_limits(app), TestClient(app) as client:
+        files = {"file": ("sample.wav", io.BytesIO(_make_wav_bytes()), "audio/wav")}
+        data = {"model": "vibevoice-asr", "response_format": "json", "segment": "true"}
+        resp = client.post(
+            "/api/v1/audio/transcriptions", headers={"X-API-KEY": TEST_API_KEY}, files=files, data=data
+        )
+        if resp.status_code == 404:
+            pytest.skip("audio/transcriptions endpoint not mounted in this build")
+        assert resp.status_code == 200, resp.text
+        assert "segmentation" not in resp.json()
 
 
 @pytest.mark.unit
@@ -1107,7 +1128,6 @@ async def test_create_translation_sanitizes_usage_log_failure(monkeypatch):
         temperature=0.0,
         current_user=object(),
         principal=object(),
-        db=object(),
         usage_log=_FailingUsageLog(),
         billing_org_id=None,
     )

@@ -1,3 +1,4 @@
+import { useSavedChatFileIndex } from "@/services/saved-chat-files"
 import { WORKSPACE_RAG_SOURCES_KEY, restoreWorkspaceRagSources } from "@/utils/workspace-rag-sources"
 import { serverChatActivePath } from "@/utils/newest-leaf-path"
 import { readSavedRoleplayPresentation } from "@/services/tldw/roleplay-resume"
@@ -366,6 +367,7 @@ export const resolveServerChatAssistantIdentity = (
 }
 
 type MapServerMessagesArgs = {
+  fileOwnerKey?: string
   serverMessages: ServerChatMessage[]
   assistantName: string
   characterId: string | number | null
@@ -374,7 +376,7 @@ type MapServerMessagesArgs = {
 export const mapServerChatMessagesToPlaygroundMessages = ({
   serverMessages,
   assistantName,
-  characterId
+  characterId, fileOwnerKey
 }: MapServerMessagesArgs): Message[] => {
   let encounteredUserMessage = false
   return serverMessages.map((m) => {
@@ -469,6 +471,7 @@ export const mapServerChatMessagesToPlaygroundMessages = ({
         metadataExtra?.content_placeholder_reason === "image_attachment" && m.images?.length &&
         m.content === `<Image attachment x${m.images.length}>`) ? "" : m.content,
       sources: m.role === "assistant" ? restoreWorkspaceRagSources(metadataExtra?.[WORKSPACE_RAG_SOURCES_KEY]) : [],
+      ...(m.attachments?.length && fileOwnerKey ? { savedChatFiles: { ownerKey: fileOwnerKey, files: m.attachments } } : {}),
       images: mirroredImageDataUrl ? [mirroredImageDataUrl] : m.images || [],
       generationInfo,
       id: String(m.id),
@@ -1170,9 +1173,6 @@ export const useServerChatLoader = ({
             }
           )
 
-          if (list.some(message => message.role === "user" && (message.images?.length ?? 0) > 1)) {
-            throw new Error("This conversation has multiple images in one user message. Chat currently supports one image per turn. Your local work has been kept; open a new conversation to continue.")
-          }
           if (!canCommitCurrentLoad()) return
           const currentSelection = selectionRef.current?.getCurrent()
           if (selectionRef.current && !temporaryChat && !(currentSelection?.owner?.kind === "native" && currentSelection.owner.conversation_id === serverChatId && currentSelection.capture)) {
@@ -1182,7 +1182,11 @@ export const useServerChatLoader = ({
           }
           const hasSelectedHistory = selectionRef.current?.getCurrent().capture?.status === "captured"
           // CM-N2: without a selected history, show the newest path, not every alternative reply.
+          const fileOwnerKey = serverChatMirrorOwnerKey(snapshot!)
+          useSavedChatFileIndex.setState({ ownerKey: fileOwnerKey, chatId: serverChatId,
+            files: Object.fromEntries(list.filter(row => row.attachments?.length).map(row => [row.id, row.attachments!])) })
           const mappedMessages = mapServerChatMessagesToPlaygroundMessages({
+            fileOwnerKey,
             serverMessages: serverChatActivePath(list).messages,
             assistantName,
             characterId
@@ -1204,7 +1208,7 @@ export const useServerChatLoader = ({
             : streamingRef.current || processingRef.current
           if (!hasSelectedHistory && !active) {
             const merged = reconcileServerChatMessages(useStoreMessageOption.getState().messages, mappedMessages)
-            setHistory(excludeLocalRagDiagnostics(merged).map(message => ({ role: message.role, content: message.message, image: message.images?.[0], messageType: message.messageType })))
+            setHistory(excludeLocalRagDiagnostics(merged).map(message => ({ role: message.role, content: message.message, image: message.images?.[0], images: message.images, messageType: message.messageType })))
             setMessages(merged)
           }
           const shouldApplyDeferredAssistantPresentation = !hasSelectedHistory && !active
@@ -1278,7 +1282,7 @@ export const useServerChatLoader = ({
                   const id = message.serverMessageId ? mirror.localIds.get(message.serverMessageId) : undefined
                   return id && message.id !== id ? { ...message, id } : message
                 })
-                setHistory(excludeLocalRagDiagnostics(merged).map(message => ({ role: message.role, content: message.message, image: message.images?.[0], messageType: message.messageType })))
+                setHistory(excludeLocalRagDiagnostics(merged).map(message => ({ role: message.role, content: message.message, image: message.images?.[0], images: message.images, messageType: message.messageType })))
                 setMessages(merged)
               }
             } catch {

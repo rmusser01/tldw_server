@@ -14,11 +14,13 @@ import {
   useSetBuddyShellRenderContext
 } from "../BuddyShellRenderContext"
 import { BuddyShellHost } from "../BuddyShellHost"
+import { useGuideSlot } from "../guide-slot"
 
 const mocks = vi.hoisted(() => ({
   reducedMotion: false,
   visualPack: null as Record<string, unknown> | null,
   acquireAsset: vi.fn(),
+  waitForVideoFrame: vi.fn(),
   engineReactions: [] as Array<{
     trigger: string
     personaId: string | null
@@ -87,7 +89,13 @@ vi.mock("@/services/persona-buddy", () => ({
 }))
 
 vi.mock("@/services/persona-visual-assets", () => ({
-  acquirePersonaVisualAsset: mocks.acquireAsset
+  acquirePersonaVisualAsset: mocks.acquireAsset,
+  PERSONA_VIDEO_MAX_BYTES: 64 * 1024 * 1024
+}))
+
+vi.mock("../personaVideoPlayback", () => ({
+  probePersonaVideoAlpha: async () => true,
+  waitForPersonaVideoFrame: mocks.waitForVideoFrame
 }))
 
 vi.mock("@/services/persona-visuals", () => ({
@@ -253,7 +261,6 @@ const renderControllableRealHost = () => {
 }
 
 describe("BuddyShellHost real companion integration", () => {
-  let rectSpy: ReturnType<typeof vi.spyOn>
   let originalWidth: number
 
   beforeEach(() => {
@@ -269,6 +276,7 @@ describe("BuddyShellHost real companion integration", () => {
         release: vi.fn()
       })
     )
+    mocks.waitForVideoFrame.mockReset()
     document.body.innerHTML = '<div id="tldw-portal-root"></div>'
     usePersonaBuddyShellStore.setState({
       isOpen: false,
@@ -284,7 +292,7 @@ describe("BuddyShellHost real companion integration", () => {
       override: null,
       runtimeDiagnostics: null
     })
-    rectSpy = vi.spyOn(HTMLDivElement.prototype, "getBoundingClientRect").mockReturnValue({
+    vi.spyOn(HTMLDivElement.prototype, "getBoundingClientRect").mockReturnValue({
       x: 0,
       y: 0,
       left: 20,
@@ -306,6 +314,47 @@ describe("BuddyShellHost real companion integration", () => {
       value: originalWidth
     })
   })
+
+  it.each(["sprite_frames", "video_clips"])(
+    "temporarily presents the active %s pack without changing the dock anchor",
+    async (renderer) => {
+      if (renderer === "video_clips") {
+        const raster = buildPack()
+        mocks.visualPack = {
+          ...raster,
+          renderer_type: "video_clips",
+          manifest_version: 1,
+          manifest: {
+            renderer_type: "video_clips",
+            manifest_version: 1,
+            states: { idle: { animation_id: "idle" } },
+            animations: {
+              idle: { asset_id: "idle-video", loop: true, alignment: { baseline: 1 } }
+            },
+            fallback_manifest: raster.manifest
+          },
+          assets_by_id: {
+            ...raster.assets_by_id,
+            "idle-video": { id: "idle-video", url: "/assets/idle.webm", mime_type: "video/webm" }
+          }
+        }
+        mocks.reducedMotion = true
+      }
+      renderRealHost()
+      await screen.findByTestId("persona-visual-frame")
+      const slot = document.createElement("span")
+      const before = usePersonaBuddyShellStore.getState().positions
+      try {
+        act(() => useGuideSlot.setState({ slot }))
+        await waitFor(() => expect(slot.querySelector('[data-testid="persona-visual-frame"]')).toBeTruthy())
+        expect(screen.getByTestId("persona-buddy-dock")).not.toBeVisible()
+      } finally {
+        act(() => useGuideSlot.setState({ slot: null }))
+      }
+      expect(screen.getByTestId("persona-buddy-dock")).toBeVisible()
+      expect(usePersonaBuddyShellStore.getState().positions).toEqual(before)
+    }
+  )
 
   it("selects an authored Space reaction after real focus suspension is active", async () => {
     renderRealHost()
@@ -456,6 +505,53 @@ describe("BuddyShellHost real companion integration", () => {
       x: 20,
       y: 100
     })
+  })
+
+  it("starts the dock’s native movement only after its current video frame presents", async () => {
+    const sprite = buildPack(true)
+    mocks.visualPack = {
+      ...sprite,
+      renderer_type: "video_clips",
+      manifest_version: 1,
+      manifest: {
+        renderer_type: "video_clips",
+        manifest_version: 1,
+        states: { [walkState]: { animation_id: "walk" } },
+        animations: { walk: { asset_id: "walk-clip", loop: true, alignment: { baseline: 1 } } },
+        fallback_manifest: sprite.manifest
+      },
+      assets_by_id: {
+        ...sprite.assets_by_id,
+        "walk-clip": { id: "walk-clip", url: "/assets/walk.webm", mime_type: "video/webm", duration_ms: 1_000 }
+      }
+    }
+    vi.spyOn(Math, "random").mockReturnValue(0.75)
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined)
+    vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => undefined)
+    vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => undefined)
+    let present!: () => void
+    mocks.waitForVideoFrame.mockImplementation(() => new Promise<void>((resolve) => { present = resolve }))
+    renderRealHost()
+    const buddy = await screen.findByRole("button", { name: "Avatar for Persona One" })
+    vi.useFakeTimers()
+    await act(async () => fireEvent.keyDown(buddy, { key: " " }))
+    const video = screen.getByTestId("persona-buddy-video")
+    const dock = screen.getByTestId("persona-buddy-dock")
+    expect(video).not.toBeVisible()
+    expect(dock).toHaveStyle({ left: "20px" })
+    act(() => vi.advanceTimersByTime(1_500))
+    expect(dock).toHaveAttribute("data-companion-requested-state", walkState)
+    expect(dock).toHaveStyle({ left: "20px" })
+
+    Object.defineProperty(video, "duration", { value: 1 })
+    await act(async () => present())
+    expect(video).toBeVisible()
+    act(() => vi.advanceTimersByTime(400))
+    expect(Number(dock.getAttribute("data-companion-transient-offset-x"))).toBeGreaterThan(0)
+    await act(async () => { fireEvent.ended(video) })
+    expect(dock).toHaveAttribute("data-companion-requested-state", "idle")
+    expect(dock).toHaveStyle({ left: "68px" })
+    expect(usePersonaBuddyShellStore.getState().positions["web-desktop"]).toEqual({ x: 20, y: 100 })
   })
 
   it("rebases a roaming offset when drag begins and releases at the persisted anchor", async () => {

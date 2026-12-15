@@ -5,6 +5,7 @@ import { patchStaticAntdNotificationCompat } from "@/utils/antd-notification-com
 import { AppShell } from "./AppShell"
 import { OptionsRouteShell } from "@/routes/options-route-shell"
 import { IndependentBuddyHost } from "@/components/Common/PersonaBuddy/IndependentBuddyHost"
+import { BrowserExecutionHost } from "@/components/Common/BrowserExecutionHost"
 import { resolveRouter } from "./router-utils"
 
 const WorkflowIntegrationHost = React.lazy(() =>
@@ -37,7 +38,12 @@ export const OptionsApp: React.FC = () => {
       emptyDescription={t("common:noData", { defaultValue: "No data" })}
       suspendWhenHidden={platformConfig.features.suspendOptionsWhenHidden}
       includeAntdApp={platformConfig.features.includeAntdApp}
-      extras={<IndependentBuddyHost />}
+      extras={
+        <>
+          <IndependentBuddyHost />
+          <BrowserExecutionHost />
+        </>
+      }
     >
       <OptionsRouteShell />
       <React.Suspense fallback={null}>

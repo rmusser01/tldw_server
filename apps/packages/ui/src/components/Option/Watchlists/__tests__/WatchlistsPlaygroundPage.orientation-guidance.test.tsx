@@ -156,8 +156,21 @@ vi.mock("antd", async () => {
       ))}
     </select>
   )
+  const Popover = ({ open, onOpenChange, content, children }: any) => (
+    <div>
+      {React.isValidElement(children)
+        ? React.cloneElement(children as React.ReactElement<any>, {
+            onClick: (...args: any[]) => {
+              ;(children as any).props?.onClick?.(...args)
+              onOpenChange?.(!open)
+            }
+          })
+        : children}
+      {open ? <div>{content}</div> : null}
+    </div>
+  )
   const Tag = ({ children }: any) => <span>{children}</span>
-  return { ...actual, Alert, Tabs, Empty, Button, Modal, Drawer, Tooltip, Switch, Select, Tag }
+  return { ...actual, Alert, Tabs, Empty, Button, Modal, Drawer, Popover, Tooltip, Switch, Select, Tag }
 })
 
 vi.mock("@/components/Common/WorkspaceConnectionGate", () => ({
@@ -331,15 +344,13 @@ describe("WatchlistsPlaygroundPage orientation guidance", () => {
     })
   })
 
-  it("uses the canonical alert for tab teach points", () => {
+  it("keeps tab help focused on contextual orientation without legacy teach-point alerts", () => {
     mocks.state.activeTab = "jobs"
     render(<WatchlistsPlaygroundPage />)
     fireEvent.click(screen.getByTestId("watchlists-help-icon"))
 
-    expect(screen.getByText("Monitor setup tip")).toBeInTheDocument()
-    expect(screen.getByTestId("watchlists-help-panel")).toContainElement(
-      screen.getByText("Monitor setup tip")
-    )
+    expect(screen.getByTestId("watchlists-orientation-title")).toHaveTextContent("Monitors")
+    expect(screen.queryByText("Monitor setup tip")).not.toBeInTheDocument()
   })
 
   it("supports the primary workflow journey from overview through reports", () => {
@@ -380,12 +391,12 @@ describe("WatchlistsPlaygroundPage orientation guidance", () => {
     expect(mocks.state.setActiveTab).toHaveBeenCalledWith("outputs")
   })
 
-  it("keeps command palette reachable through Help without duplicate jump strips", async () => {
+  it("keeps command palette reachable through workspace actions menu without duplicate jump strips", async () => {
     renderPage()
 
     await screen.findByTestId("watchlists-container-shell")
     expect(screen.queryByTestId("watchlists-repeat-actions")).not.toBeInTheDocument()
-    fireEvent.click(screen.getByTestId("watchlists-help-icon"))
+    fireEvent.click(screen.getByTestId("watchlists-more-actions"))
     fireEvent.click(screen.getByTestId("watchlists-open-command-palette"))
     expect(screen.getByTestId("watchlists-command-palette-input")).toBeInTheDocument()
   })

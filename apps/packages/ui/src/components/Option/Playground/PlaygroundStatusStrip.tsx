@@ -314,17 +314,17 @@ export const PlaygroundStatusStrip = ({
         <span
           className={`${pillClass} gap-1.5 ${
             runtimeState === "error" || runtimeState === "server-blocked"
-              ? "border-error/40 bg-error/10 text-error"
+              ? "border-danger/40 bg-danger/10 text-danger"
               : runtimeState === "degraded" ||
                   runtimeState === "missing-model" ||
                   runtimeState === "provider-unconfigured" ||
                   runtimeState === "model-unavailable"
-                ? "border-warning/40 bg-warning/10 text-warning"
+                ? "border-warn/40 bg-warn/10 text-warn"
                 : runtimeState === "streaming" ||
                     runtimeState === "web-searching" ||
                     runtimeState === "loading" ||
                     runtimeState === "model-loading"
-                  ? "border-info/40 bg-info/10 text-info"
+                  ? "border-primary/40 bg-primary/10 text-primary"
                   : "border-success/40 bg-success/10 text-success"
           }`}
         >
@@ -355,7 +355,7 @@ export const PlaygroundStatusStrip = ({
           <span
             className={`${pillClass} ${
               index > 0 ? "hidden sm:inline-flex" : ""
-            } gap-1 border-info/40 bg-info/10 text-info`}
+            } gap-1 border-primary/40 bg-primary/10 text-primary`}
             key={`context-summary-${index}-${summary}`}
           >
             {index === 0 ? (
@@ -366,7 +366,7 @@ export const PlaygroundStatusStrip = ({
         ))}
         {hiddenContextSummaryLabel ? (
           <span
-            className={`${pillClass} hidden border-info/40 bg-info/10 text-info sm:inline-flex`}
+            className={`${pillClass} hidden border-primary/40 bg-primary/10 text-primary sm:inline-flex`}
           >
             {hiddenContextSummaryLabel}
           </span>
@@ -384,7 +384,7 @@ export const PlaygroundStatusStrip = ({
               <span
                 className={`${pillClass} ${
                   normalizedSessionError
-                    ? "border-error/40 bg-error/10 text-error"
+                    ? "border-danger/40 bg-danger/10 text-danger"
                     : ""
                 }`}
               >

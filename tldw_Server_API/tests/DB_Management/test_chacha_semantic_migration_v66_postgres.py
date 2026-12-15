@@ -63,7 +63,7 @@ def _fake_postgres_initializer(
         if name.startswith("_ensure_"):
             monkeypatch.setattr(db, name, lambda *_args, **_kwargs: None)
     is_current_calls: list[object] = []
-    monkeypatch.setattr(schema_bootstrap, "_postgres_schema_is_current", lambda _ctx, conn: is_current_calls.append(conn) or False)
+    monkeypatch.setattr(schema_bootstrap, "_postgres_schema_is_current", lambda _ctx, conn, **_kwargs: is_current_calls.append(conn) or False)
     db.is_current_calls = is_current_calls  # a positive anchor: the patch was reached, so the stub is not inert
     monkeypatch.setattr(db, "repair_conversation_assistant_identity", lambda _conn: None)
     monkeypatch.setattr(

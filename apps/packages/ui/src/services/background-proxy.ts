@@ -2,6 +2,7 @@ import { browser } from "wxt/browser"
 import { isAccountLockedError, noteAccountLocked, noteSessionReplaced } from "@/services/tldw/session-identity"
 import { captureDocumentGetSignal } from "./document-get-scope"
 import { createSafeStorage } from "@/utils/safe-storage"
+import { toBase64 } from "@/libs/to-base64"
 import { formatErrorMessage } from "@/utils/format-error-message"
 import { sanitizeServerErrorMessage } from "@/utils/server-error-message"
 import { sanitizeResponseData } from "./sanitize-response-data"
@@ -25,8 +26,8 @@ import {
   type DirectRuntimeStorage
 } from "@/services/tldw/direct-browser-config"
 import {
-  hasInvalidatedRefreshSession,
   hasNewerCurrentAccessToken,
+  hasInvalidatedRefreshSession,
   invalidateRefreshSessionIfCurrent,
   storeRefreshRotationIfCurrent,
   waitForNewerCurrentAccessToken
@@ -66,7 +67,10 @@ import {
   servicePromptTargetsMatch
 } from "@/services/tldw/service-prompt-scope-error"
 import { deriveScopedUserId } from "@/utils/media-navigation-scope"
-import { deriveConnectionAuthorityId } from "@/services/chat-surface-scope"
+import {
+  deriveConnectionAuthorityId,
+  deriveSingleUserApiKeyCredentialScope
+} from "@/services/chat-surface-scope"
 import { watchChatAccountChanges } from "@/services/chat-account-boundary"
 
 const ERROR_LOG_THROTTLE_MS = 15_000
@@ -423,6 +427,8 @@ export interface BgRequestInit<
   servicePromptConfig?: ServicePromptTargetConfig
   configSnapshot?: TldwConfig | null
   onDispatch?: () => void
+  /** A local observer for successful responses, never forwarded to the worker. */
+  onResponseHeaders?: (headers: Record<string, string>) => void
 }
 
 const resolveCurrentServicePromptConfig = async (
@@ -503,6 +509,21 @@ const normalizeGetScopeServer = (value: string): string | null => {
 
 type DirectConfigSnapshot = Awaited<ReturnType<typeof resolveDirectConfig>>
 
+/**
+ * The API key a direct GET sends, as a one-way digest and never the key
+ * itself, so reads made with different keys share neither a request nor a 429
+ * cooldown. request-core sends a runtime key ahead of the configured one. A
+ * multi-user bearer is already told apart by its principal.
+ */
+const directGetApiKeyScope = (
+  config: NonNullable<DirectConfigSnapshot>
+): string | null => {
+  const runtimeApiKey = String(getRuntimeSingleUserApiKeyOverride() || "").trim()
+  return runtimeApiKey
+    ? deriveSingleUserApiKeyCredentialScope("single-user", runtimeApiKey)
+    : deriveSingleUserApiKeyCredentialScope(config.authMode, config.apiKey)
+}
+
 interface DirectRequestContext {
   config: DirectConfigSnapshot
   scope: string
@@ -539,9 +560,11 @@ const resolveDirectGetRequestContext = async (
     authMode: config.authMode
   })
   if (principal === "user:anonymous") return null
+  const apiKeyScope = directGetApiKeyScope(config)
   return {
     config,
-    scope: `${server}:auth:${authMode}:org:${org}:${principal}`,
+    scope: `${server}:auth:${authMode}:org:${org}:${principal}` +
+      (apiKeyScope ? `:${apiKeyScope}` : ""),
     storage
   }
 }
@@ -736,6 +759,8 @@ export const createDirectRuntime = (
 ) => {
   let originalConfig: TldwConfig | undefined = initialConfig ? { ...initialConfig } : undefined
   let hasInitialConfig = typeof initialConfig !== "undefined"
+  // The config the request was last handed: the one it began with, then the rotated one after a refresh.
+  let lastConfig: TldwConfig | undefined = originalConfig
   const account = new AbortController()
   const releaseAccount = watchChatAccountChanges(invalidated => {
     if (invalidated) account.abort(createServicePromptScopeChangedError())
@@ -759,6 +784,7 @@ export const createDirectRuntime = (
           : await resolveDirectConfig(storage)
       hasInitialConfig = false
       originalConfig ??= current ?? undefined
+      lastConfig = current ?? lastConfig
       return current
     },
     refreshAuth: async (signal?: AbortSignal) => {
@@ -778,9 +804,14 @@ export const createDirectRuntime = (
     },
     // Signs this browser out: the marker drops the tokens at config resolution
     // and its config-updated event sends the shell to /login.
+    // It ends the session whose tokens the refused attempt was sent with: after a refresh
+    // those are the rotated ones, not the ones this request began with. The marker is
+    // written only while exactly those tokens are still the stored ones, so another
+    // user's sign-in, another server's, or a newer sign-in of this account is left alone.
     onAccountLocked: async () => {
-      if (!originalConfig || await hasInvalidatedRefreshSession(storage, originalConfig)) return
-      if (await invalidateRefreshSessionIfCurrent(storage, originalConfig, assertCurrent)) noteAccountLocked()
+      const used = lastConfig
+      if (!used || await hasInvalidatedRefreshSession(storage, used)) return
+      if (await invalidateRefreshSessionIfCurrent(storage, used, assertCurrent)) noteAccountLocked()
     }
   }
 }
@@ -807,6 +838,7 @@ export async function bgRequest<
     !init.servicePromptConfig &&
     init.configSnapshot === undefined &&
     !init.onDispatch &&
+    !init.onResponseHeaders &&
     !hasRuntimeMessage
   if (!coalescable) {
     const value = await bgRequestImpl<T, P, M>(init, undefined, undefined, documentSignal)
@@ -1192,11 +1224,15 @@ async function bgRequestImpl<
       createDirectRuntime(storage, servicePromptConfig, configSnapshot, notifyDispatch, documentSignal)
     )
   }
+  const successfulResult = (resp: RuntimeResponsePayload): T => {
+    if (resp.ok) init.onResponseHeaders?.(resp.headers ?? {})
+    return (returnResponse ? resp : resp.data) as T
+  }
   const resolveArrayBufferResponse = async (
     resp: RuntimeResponsePayload
   ): Promise<T> => {
     if (!resp?.ok || responseType !== "arrayBuffer" || isArrayBufferLike(resp.data)) {
-      return (returnResponse ? resp : resp.data) as T
+      return successfulResult(resp)
     }
 
     const fallback = await requestDirectArrayBufferFallback()
@@ -1212,7 +1248,7 @@ async function bgRequestImpl<
       const error = buildRequestError(msg, fallback.status, fallback.data)
       throw error
     }
-    return (returnResponse ? fallback : fallback.data) as T
+    return successfulResult(fallback)
   }
   const hasRuntimeMessage =
     !directContext &&
@@ -1253,7 +1289,7 @@ async function bgRequestImpl<
       }
       return failure.response as T
     }
-    return (returnResponse ? resp : resp.data) as T
+    return successfulResult(resp)
   }
 
   // Validate the captured target before the worker handoff as well as inside it.
@@ -1465,7 +1501,7 @@ async function bgRequestImpl<
     }
     return failure.response as T
   }
-  return (returnResponse ? resp : resp.data) as T
+  return successfulResult(resp)
 }
 
 export interface BgStreamInit<
@@ -2315,6 +2351,18 @@ export type BgUploadFile = {
   data: ArrayBuffer | Uint8Array | number[]
 }
 
+// Chrome passes extension messages as JSON, which turns bytes into an object
+// the worker cannot read. A base64 data: URL survives, and the worker reads it.
+const toMessageFile = async <F extends Omit<BgUploadFile, "fieldName">>(item: F) => {
+  const { data } = item
+  if (!(data instanceof ArrayBuffer) && !ArrayBuffer.isView(data)) return item
+  const bytes = data instanceof ArrayBuffer ? data : data.slice().buffer
+  const encoded = await toBase64(
+    new File([bytes], item.name || "file", { type: item.type || "application/octet-stream" })
+  )
+  return { ...item, data: encoded }
+}
+
 export interface BgUploadInit<P extends AllowedPath = AllowedPath, M extends AllowedMethodFor<P> = AllowedMethodFor<P>> {
   path: P
   method?: UpperLower<M>
@@ -2381,6 +2429,11 @@ export async function bgUpload<T = any, P extends AllowedPath = AllowedPath, M e
         servicePromptConfig && abortSignal
           ? createRuntimeRequestId()
           : undefined
+      const messageFile = file ? await toMessageFile(file) : file
+      const messageFiles = Array.isArray(files) ? await Promise.all(files.map(toMessageFile)) : files
+      if (abortSignal?.aborted) {
+        throw markNoFallbackError(createAbortError())
+      }
       const uploadPromise = browser.runtime.sendMessage({
         type: 'tldw:upload',
         payload: {
@@ -2388,8 +2441,8 @@ export async function bgUpload<T = any, P extends AllowedPath = AllowedPath, M e
           method,
           headers,
           fields,
-          file,
-          files,
+          file: messageFile,
+          files: messageFiles,
           fileFieldName,
           timeoutMs: resolvedTimeout,
           responseType,

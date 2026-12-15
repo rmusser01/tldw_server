@@ -67,6 +67,8 @@ class DoclingVLMBackend(VLMBackend):
         # Parse PDF via docling
         result = self._converter.convert(pdf_path)
         doc = getattr(result, "document", None)
+        status = getattr(result, "status", None)
+        complete = doc is not None and (status is None or getattr(status, "value", status) == "success")
 
         # Best-effort extraction strategy:
         # 1) Structured: try to read tables and figures/images from document attributes.
@@ -117,6 +119,7 @@ class DoclingVLMBackend(VLMBackend):
                 for p, dets in page_map.items():
                     by_page.append({"page": (None if p < 0 else p), "detections": dets})
         except Exception:
+            complete = False
             structured_any = False
 
         # Markdown fallback: detect tables and images if structured info was not available
@@ -127,7 +130,7 @@ class DoclingVLMBackend(VLMBackend):
                 try:
                     md_text = doc.export_to_markdown()
                 except Exception:
-                    md_text = None
+                    complete = False
 
             if isinstance(md_text, str):
                 # Detect markdown tables
@@ -155,7 +158,7 @@ class DoclingVLMBackend(VLMBackend):
                         "page": None,
                         "detections": [{"label": d.label, "score": d.score, "bbox": d.bbox} for d in local_imgs],
                     })
-        except Exception as grouping_error:
-            _ = grouping_error  # keep partial detections even if page grouping fails
+        except Exception:
+            complete = False  # Keep partial detections available to processing-only callers.
 
-        return VLMResult(detections=detections, texts=None, extra={"by_page": by_page})
+        return VLMResult(detections=detections, texts=None, extra={"by_page": by_page, "complete": complete})

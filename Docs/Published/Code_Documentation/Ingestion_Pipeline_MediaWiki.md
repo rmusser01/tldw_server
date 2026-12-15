@@ -24,13 +24,15 @@ Module: `tldw_Server_API.app.core.Ingestion_Media_Processing.MediaWiki.Media_Wik
 
 The iterator yields dicts with the following `type` fields:
 
-- `progress_total`: `{ "type": "progress_total", "total_pages": int, "message": str }`
-- `progress_item`: `{ "type": "progress_item", "status": str, "title": str, "page_id": int, "progress_percent": float }`
-- `item_result`: `{ "type": "item_result", "data": { title, content, chunks, media_id?, message, status, ... } }`
-- `summary`: `{ "type": "summary", "message": str }`
+- `progress_total`: `{ "type": "progress_total", "total_pages": int | None, "message": str }` (`None` while streaming single-pass; integer total when no revision items are emitted)
+- `progress_item`: `{ "type": "progress_item", "status": str, "title": str, "page_id": int, "progress_percent": float | None }`
+- `item_result`: `{ "type": "item_result", "data": { title, content, chunks, media_id?, message, status, ... }, "progress_percent": float | None }`
+- `summary`: `{ "type": "summary", "total_pages": int, "message": str }`
 - `error`: `{ "type": "error", "message": str }`
 
 Note: The ephemeral endpoint validates `item_result.data` against `ProcessedMediaWikiPage`. Validation failures are streamed as `{ "type": "validation_error", ... }` lines.
+
+A historical page produces one item per revision. The importer streams in a single pass, emitting indeterminate progress (`total_pages: None`, `progress_percent: None`) while streaming and reporting the exact eligible page count after namespace and redirect filtering in the final `summary`. A page increments the completed page count only on its last revision. An eligible page with no revisions counts toward the summary and emits no item. Ingest checkpoints record the consecutive completed revision count scoped to the import key so resume restarts strictly from the first unfinished revision.
 
 ## Example (Ephemeral)
 
@@ -54,6 +56,8 @@ for ev in events:
 
 - `POST /api/v1/media/mediawiki/ingest-dump`: saves upload to temp, streams iterator with `store_to_db=True`, `store_to_vector_db=True` as NDJSON.
 - `POST /api/v1/media/mediawiki/process-dump`: ephemeral processing; streams validated `ProcessedMediaWikiPage` items as NDJSON (plus `progress_*`, `summary`, `error`, `validation_error`).
+
+Each stream parses the dump in a single pass and pulls one NDJSON result per network send on a dedicated worker. A disconnect prevents further reads or storage stages. An in-flight filesystem or provider call can finish before cleanup removes the staged file.
 
 Accepted form fields for both endpoints:
 - `wiki_name` (str, required)
@@ -101,7 +105,9 @@ curl -N -s \
 
 - Requires `mwxml` (dump parsing) and `mwparserfromhell` (wikitext to plain text).
 - Configuration: `tldw_Server_API/Config_Files/mediawiki_import_config.yaml` (e.g., `chunking.default_size` is used as the fallback for `max_size`).
-- Checkpoint files saved to `./checkpoints/` (atomic writes and safe cleanup).
+- Persistent imports save a revision count under `./checkpoints/`. The key includes the owner and tenant scope, upload bytes, wiki name, selected namespaces, redirect filter and requested vector target. Reuploading the same bytes under a different filename resumes the same import. A changed dump, including a recompressed upload, starts from the beginning.
+- A matching import holds a local cross-process file lock. A simultaneous request for the same work receives a retryable stream error. Separate imports can run together. Native locks release when their process exits. The empty `.lock` file stays available for later owners.
+- Direct callers that inject a custom writer can pass `checkpoint_identity_scope` to identify its destination. Native Media writers expose their owner. An opaque custom writer without an identity reprocesses each submission. Ephemeral processing uses no checkpoint storage.
 - Filename/path validation and sanitization are built into the module (see `validate_file_path`, `sanitize_wiki_name`, `get_safe_checkpoint_path`).
 
 ## Security & Validation
@@ -113,7 +119,8 @@ curl -N -s \
 
 ## Error Handling & Notes
 
-- Skips pages via checkpointing when resuming; removes checkpoint on success.
+- Resumption skips only the consecutive revisions already stored with all requested outputs. If a primary or vector write fails, later revisions can still run. The final `summary` reports `status` as `partial` or `failed` and includes `failed_revisions`. Retrying begins at the first incomplete revision, so subsequent successful writes may be repeated. A successful import removes its revision cursor.
+- Older page-ID checkpoints cannot identify a dump, its filters or the last completed revision. The importer preserves those files and safely replays the dump from the start. Media keeps its existing page-URL and non-overwrite behavior on replay. An unchanged primary record emits no timestamp-only version or sync event.
 - Vector store integration generates embeddings via the configured provider/model and writes chunk vectors to ChromaDB.
 - Streaming responses use `application/x-ndjson` with one JSON object per line.
 - Security hardening is covered by tests: see `tldw_Server_API/tests/test_mediawiki_security.py`.

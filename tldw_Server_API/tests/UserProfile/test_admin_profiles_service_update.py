@@ -252,7 +252,7 @@ def test_bulk_membership_update_locks_actor_and_target_canonically(
             return False
 
     class _Pool:
-        def transaction(self, *, acquire_timeout_seconds=None):
+        def transaction(self, *, acquire_timeout_seconds=None, read_only=False):
             transaction_acquire_timeouts.append(acquire_timeout_seconds)
             return _Transaction()
 
@@ -284,6 +284,7 @@ def test_bulk_membership_update_locks_actor_and_target_canonically(
             events.append(("apply", kwargs["db_conn"]))
             return SimpleNamespace(
                 applied=["memberships.orgs.role"],
+                entries=[],
                 skipped=[],
             )
 
@@ -307,7 +308,7 @@ def test_bulk_membership_update_locks_actor_and_target_canonically(
         return object()
 
     async def _before_values(**_kwargs):
-        return {}
+        return admin_profiles_service.BulkProfileSnapshot()
 
     monkeypatch.setattr(admin_profiles_service, "_load_bulk_user_candidates", _candidates)
     monkeypatch.setattr(
@@ -377,7 +378,7 @@ def test_bulk_nonmembership_update_preserves_target_only_authoritative_lock(
             return False
 
     class _Pool:
-        def transaction(self, *, acquire_timeout_seconds=None):
+        def transaction(self, *, acquire_timeout_seconds=None, read_only=False):
             return _Transaction()
 
     class _ProfileService:
@@ -406,7 +407,8 @@ def test_bulk_nonmembership_update_preserves_target_only_authoritative_lock(
 
         async def apply_updates(self, **kwargs):
             events.append(("apply", kwargs["db_conn"]))
-            return SimpleNamespace(applied=["preferences.ui.theme"], skipped=[])
+            return SimpleNamespace(applied=["preferences.ui.theme"],
+                entries=[], skipped=[])
 
     class _BulkCommandService:
         def requires_confirmation(self, **_kwargs):
@@ -428,7 +430,7 @@ def test_bulk_nonmembership_update_preserves_target_only_authoritative_lock(
         return object()
 
     async def _before_values(**_kwargs):
-        return {}
+        return admin_profiles_service.BulkProfileSnapshot()
 
     monkeypatch.setattr(admin_profiles_service, "_load_bulk_user_candidates", _candidates)
     monkeypatch.setattr(

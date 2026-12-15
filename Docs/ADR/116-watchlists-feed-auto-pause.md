@@ -3,8 +3,8 @@
 **Status:** Proposed
 **Date:** 2026-11-29
 **Decision owner:** Repository maintainer
-**Related task:** TASK-15721
-**Related plan:** None; stages are recorded in TASK-15721
+**Related task:** TASK-15886
+**Related plan:** None; stages are recorded in TASK-15886
 
 ## Decision
 

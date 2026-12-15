@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 import re
+import unicodedata
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
-
-from tldw_Server_API.app.core.Utils.Utils import normalize_title
 
 from .reference_manager_types import NormalizedReferenceItem
 
@@ -16,8 +16,24 @@ class ReferenceItemMatch:
     metadata_patch: dict[str, Any] | None = None
 
 
+def _normalize_metadata_text(value: str) -> str:
+    """Fold case, Latin accents and separators while retaining script-specific marks."""
+    chars: list[str] = []
+    latin = False
+    for char in unicodedata.normalize("NFKD", value).casefold():
+        if char.isalnum():
+            chars.append(char)
+            latin = unicodedata.name(char, "").startswith("LATIN ")
+        elif unicodedata.category(char).startswith("M"):
+            if not latin and chars and chars[-1] != "_":
+                chars.append(char)
+        elif chars and chars[-1] != "_":
+            chars.append("_")
+    return unicodedata.normalize("NFC", "".join(chars).rstrip("_"))
+
+
 def normalize_first_author(authors: str | None) -> str | None:
-    raw_authors = str(authors or "").strip()
+    raw_authors = unicodedata.normalize("NFKC", str(authors or "")).strip()
     if not raw_authors:
         return None
     normalized_authors = re.sub(r"\s+(and|&)\s+", ", ", raw_authors, flags=re.IGNORECASE)
@@ -25,7 +41,7 @@ def normalize_first_author(authors: str | None) -> str | None:
     first_author = normalized_authors.split(",", 1)[0].strip()
     if not first_author:
         return None
-    normalized = normalize_title(first_author).lower()
+    normalized = _normalize_metadata_text(first_author)
     return normalized or None
 
 
@@ -35,7 +51,7 @@ def build_metadata_fingerprint(
     authors: str | None,
     year: str | None,
 ) -> str | None:
-    normalized_title = normalize_title(str(title or "").strip()).lower()
+    normalized_title = _normalize_metadata_text(str(title or ""))
     first_author = normalize_first_author(authors)
     normalized_year = str(year or "").strip()
     if not normalized_title or not first_author or not normalized_year:
@@ -75,16 +91,17 @@ def rank_reference_item_match(
     *,
     same_provider_item: dict[str, Any] | None,
     doi_match: dict[str, Any] | None,
-    hash_match: dict[str, Any] | None,
-    metadata_match: dict[str, Any] | None,
+    hash_match: dict[str, Any] | None | Callable[[], dict[str, Any] | None],
+    metadata_match: dict[str, Any] | None | Callable[[], dict[str, Any] | None],
 ) -> ReferenceItemMatch:
+    """Resolve candidates in priority order, evaluating deferred reads only as needed."""
     for reason, candidate in (
         ("same_provider_item", same_provider_item),
         ("doi", doi_match),
         ("file_hash", hash_match),
         ("metadata_fingerprint", metadata_match),
     ):
-        media_id = _coerce_media_id(candidate)
+        media_id = _coerce_media_id(candidate() if callable(candidate) else candidate)
         if media_id is not None:
             return ReferenceItemMatch(
                 reason=reason,

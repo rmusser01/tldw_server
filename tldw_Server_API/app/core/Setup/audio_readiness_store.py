@@ -245,11 +245,14 @@ class AudioReadinessStore:
             raise
         return data
 
-    def update(self, **fields: Any) -> dict[str, Any]:
+    def update(self, *, append_imported_pack: dict[str, Any] | None = None, **fields: Any) -> dict[str, Any]:
+        """Persist fields and any new pack receipt under the same file lock."""
         with self._lock:
             with _readiness_file_lock(self.path):
                 current = self.load()
                 current.update(fields)
+                if append_imported_pack is not None:
+                    current["imported_packs"].append(append_imported_pack)
                 return self._save_locked(current)
 
     def reset(self) -> dict[str, Any]:

@@ -72,6 +72,12 @@ When a web crawl ends in failure before saving any article, the planned web endp
     - `snapshot` event containing current job statuses
     - `job` events containing incremental `event_id`, `job_id`, `event_type`, and `attrs`
 
+## Ingestion outcomes
+
+A completed single-item ingestion job returns a saved `result.media_id`. A duplicate returns the existing media ID and resolves its collection item as `skipped_existing`. Optional analysis warnings can accompany a saved media ID. An email archive that saves only its children returns their ordered `child_db_results` and a null parent `media_id`. Its collection item completes without a parent link.
+
+When conversion fails or returns no saved item, the job records a failure. A temporary processor or storage failure can return the job to the queue while retries remain. Its collection item stays in progress during those retries. On terminal failure the collection records the sanitized error. Replaying an already saved input uses the normal ingestion duplicate policy, including the submitted overwrite setting.
+
 ## Cancellation Semantics
 
 - Cancellation is cooperative and best-effort.
@@ -91,4 +97,4 @@ When a web crawl ends in failure before saving any article, the planned web endp
 ## Staging
 
 - Uploads are staged into a per-file temp directory.
-- The temp dir is stored in the job payload and cleaned up by the worker on completion/cancel.
+- The worker retains the staged upload across automatic retries and releases it after acknowledged completion, terminal failure, or cancellation.

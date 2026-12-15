@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import platform
 import re
+import stat
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.config_sections.audio import audio_pack_asset_roots_env
 from tldw_Server_API.app.core.Setup import setup_manager
 from tldw_Server_API.app.core.Setup.audio_readiness_store import AudioReadinessStore
 from tldw_Server_API.app.core.Setup.audio_bundle_catalog import (
@@ -29,6 +33,8 @@ _AUDIO_PACK_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\.json$")
 
 PACK_ISSUE_UNKNOWN_BUNDLE = "unknown_bundle"
 PACK_ISSUE_MANIFEST_CHECKSUM = "manifest_checksum_mismatch"
+PACK_ISSUE_ASSET_CHECKSUM = "asset_checksum_mismatch"
+PACK_ISSUE_ASSET_UNVERIFIABLE = "asset_checksum_unverifiable"
 PACK_ISSUE_PLATFORM_MISMATCH = "platform_mismatch"
 PACK_ISSUE_ARCH_MISMATCH = "arch_mismatch"
 PACK_ISSUE_PYTHON_MISMATCH = "python_version_mismatch"
@@ -109,6 +115,30 @@ def _sha256_file_hexdigest(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _audio_asset_roots() -> tuple[Path, ...]:
+    """Use installation-owned model locations and any explicit operator-configured roots."""
+    roots = [
+        Path(setup_manager.get_project_root()) / "models",
+        CONFIG_ROOT / AUDIO_PACKS_DIRNAME / "assets",
+    ]
+    try:
+        from huggingface_hub.constants import HF_HUB_CACHE
+    except ImportError:
+        pass  # The optional hub installer is unavailable.
+    else:
+        roots.append(Path(HF_HUB_CACHE))
+    roots.extend(Path(entry) for entry in audio_pack_asset_roots_env())
+    return tuple(root.expanduser().resolve() for root in roots)
+
+
+def _approved_asset_file(path: Path, roots: tuple[Path, ...]) -> Path:
+    """Resolve symlinks before opening an operator-approved local model asset."""
+    candidate = path.resolve(strict=True)
+    if not any(candidate.is_relative_to(root) for root in roots):
+        raise ValueError("Audio asset is outside the approved model directories.")
+    return candidate
+
+
 def _copy_asset_manifest(installed_assets: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
     return [dict(entry) for entry in (installed_assets or []) if isinstance(entry, dict)]
 
@@ -120,6 +150,7 @@ def _append_issue(issues: list[str], issue_codes: list[str], code: str, message:
 
 def _calculate_asset_checksums(assets: list[dict[str, Any]]) -> dict[str, str]:
     checksums: dict[str, str] = {}
+    roots = _audio_asset_roots()
     for asset in assets:
         path_value = asset.get("path") or asset.get("asset_path")
         if not path_value:
@@ -127,7 +158,7 @@ def _calculate_asset_checksums(assets: list[dict[str, Any]]) -> dict[str, str]:
         asset_path = Path(path_value)
         if not asset_path.is_file():
             continue
-        checksums[str(asset_path)] = _sha256_file_hexdigest(asset_path)
+        checksums[str(asset_path)] = _sha256_file_hexdigest(_approved_asset_file(asset_path, roots))
     return checksums
 
 
@@ -170,11 +201,13 @@ def build_audio_pack_manifest(
         "checksums": {},
     }
 
+    asset_checksums = _calculate_asset_checksums(assets)
+    manifest["asset_checksums_sha256"] = _sha256_hexdigest(_canonical_manifest_payload(asset_checksums))
     manifest_without_checksums = dict(manifest)
     manifest_without_checksums["checksums"] = {}
     manifest["checksums"] = {
         "manifest_sha256": _sha256_hexdigest(_canonical_manifest_payload(manifest_without_checksums)),
-        "assets": _calculate_asset_checksums(assets),
+        "assets": asset_checksums,
     }
     return manifest
 
@@ -200,7 +233,18 @@ def write_audio_pack_manifest(
         installed_assets=installed_assets,
     )
     destination = resolve_audio_pack_path(pack_name)
-    destination.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    # Concurrent readers of this pack name must see one complete manifest.
+    with tempfile.TemporaryDirectory(dir=destination.parent) as staging:
+        temporary = Path(staging) / "manifest.json"
+        with temporary.open("x", encoding="utf-8") as handle:
+            json.dump(manifest, handle, indent=2)
+        try:
+            previous_mode = destination.stat().st_mode
+        except FileNotFoundError:
+            pass  # The staged file has the creating process's normal umask.
+        else:
+            temporary.chmod(stat.S_IMODE(previous_mode))
+        temporary.replace(destination)
     return manifest
 
 
@@ -227,6 +271,7 @@ def validate_audio_pack_manifest(
         return {
             "compatible": False,
             "issues": ["Audio pack manifest must be a JSON object."],
+            "issue_codes": ["invalid_manifest"],
             "warnings": warnings,
             "manifest": {},
             "selection_key": None,
@@ -262,7 +307,7 @@ def validate_audio_pack_manifest(
     if checksums is None:
         checksums = {}
     elif not isinstance(checksums, dict):
-        issues.append("Manifest checksums entry must be an object.")
+        _append_issue(issues, issue_codes, "invalid_checksums", "Manifest checksums entry must be an object.")
         checksums = {}
     actual_manifest_checksum = checksums.get("manifest_sha256")
     if actual_manifest_checksum != expected_manifest_checksum:
@@ -278,7 +323,7 @@ def validate_audio_pack_manifest(
     if compatibility is None:
         compatibility = {}
     elif not isinstance(compatibility, dict):
-        issues.append("Manifest compatibility entry must be an object.")
+        _append_issue(issues, issue_codes, "invalid_compatibility", "Manifest compatibility entry must be an object.")
         compatibility = {}
     if compatibility.get("platform") and compatibility["platform"] != local_profile.get("platform"):
         _append_issue(
@@ -337,19 +382,62 @@ def validate_audio_pack_manifest(
     if manifest_assets is None:
         manifest_assets = []
     elif not isinstance(manifest_assets, list):
-        issues.append("Manifest assets entry must be a list.")
+        _append_issue(issues, issue_codes, "invalid_assets", "Manifest assets entry must be a list.")
         manifest_assets = []
 
+    asset_digests = checksums.get("assets", {})
+    if not isinstance(asset_digests, dict):
+        _append_issue(issues, issue_codes, PACK_ISSUE_ASSET_UNVERIFIABLE, "Invalid asset checksum map.")
+        asset_digests = {}
+    asset_map_matches = "asset_checksums_sha256" not in manifest or manifest["asset_checksums_sha256"] == (
+        _sha256_hexdigest(_canonical_manifest_payload(asset_digests))
+    )
+    if not asset_map_matches:
+        _append_issue(issues, issue_codes, PACK_ISSUE_ASSET_CHECKSUM, "Audio asset checksum map mismatch.")
+    roots = _audio_asset_roots()
+    visited: set[str] = set()
     for asset in manifest_assets:
         if not isinstance(asset, dict):
-            issues.append("Manifest assets entries must be objects.")
+            _append_issue(issues, issue_codes, "invalid_asset", "Manifest assets entries must be objects.")
             continue
         path_value = asset.get("path") or asset.get("asset_path")
         if not path_value:
             continue
+        if not isinstance(path_value, str):
+            _append_issue(issues, issue_codes, PACK_ISSUE_ASSET_UNVERIFIABLE, "Invalid audio asset path.")
+            continue
         asset_path = Path(path_value)
-        if not asset_path.exists():
-            warnings.append(f"Referenced asset is not present locally: {asset_path}")
+        key = str(asset_path)
+        if key in visited:
+            continue
+        visited.add(key)
+        try:
+            mode = asset_path.stat().st_mode
+            if not stat.S_ISREG(mode) and key not in asset_digests:
+                continue
+            if not stat.S_ISREG(mode):
+                _append_issue(issues, issue_codes, PACK_ISSUE_ASSET_UNVERIFIABLE, "Expected a regular audio asset file.")
+                continue
+            local_file = _approved_asset_file(asset_path, roots)
+            if key not in asset_digests:
+                warnings.append(f"No checksum supplied for local asset: {asset_path}")
+                continue
+            expected = asset_digests[key]
+            if not isinstance(expected, str) or not re.fullmatch("[0-9a-fA-F]{64}", expected):
+                _append_issue(issues, issue_codes, PACK_ISSUE_ASSET_UNVERIFIABLE, "Invalid audio asset checksum.")
+            elif (
+                actual_manifest_checksum == expected_manifest_checksum
+                and asset_map_matches
+                and _sha256_file_hexdigest(local_file) != expected.lower()
+            ):
+                _append_issue(issues, issue_codes, PACK_ISSUE_ASSET_CHECKSUM, "Audio asset checksum mismatch.")
+        except OSError as exc:
+            if exc.errno in {errno.ENOENT, errno.ENOTDIR, errno.ELOOP}:
+                warnings.append(f"Referenced asset is not present locally: {asset_path}")
+            else:
+                _append_issue(issues, issue_codes, PACK_ISSUE_ASSET_UNVERIFIABLE, "Could not verify local audio asset.")
+        except ValueError:
+            _append_issue(issues, issue_codes, PACK_ISSUE_ASSET_UNVERIFIABLE, "Invalid or unapproved audio asset path.")
 
     selection_key = manifest.get("selection_key") if isinstance(manifest.get("selection_key"), str) else None
     if not selection_key and isinstance(bundle_id, str) and isinstance(resource_profile, str):
@@ -381,12 +469,14 @@ def register_imported_audio_pack(
         machine_profile=machine_profile,
         python_version=python_version,
     )
-    readiness = readiness_store.load()
     manifest = validation["manifest"]
     blocking_codes = {
+        "invalid_manifest",
         PACK_ISSUE_INVALID_TTS_CHOICE,
         PACK_ISSUE_SELECTION_KEY_MISMATCH,
         PACK_ISSUE_MANIFEST_CHECKSUM,
+        PACK_ISSUE_ASSET_CHECKSUM,
+        PACK_ISSUE_ASSET_UNVERIFIABLE,
         PACK_ISSUE_UNKNOWN_BUNDLE,
     }
     blocking_issue = next(
@@ -399,24 +489,21 @@ def register_imported_audio_pack(
     )
     if blocking_issue is not None:
         raise ValueError(blocking_issue)
-    imported_packs = list(readiness.get("imported_packs") or [])
-    imported_packs.append(
-        {
-            "pack_path": _display_audio_pack_path(pack_name),
-            "bundle_id": manifest.get("bundle_id"),
-            "resource_profile": manifest.get("resource_profile"),
-            "tts_choice": validation["tts_choice"],
-            "catalog_version": manifest.get("catalog_version"),
-            "selection_key": validation["selection_key"],
-            "compatible": validation["compatible"],
-            "issues": list(validation["issues"]),
-            "warnings": list(validation["warnings"]),
-            "imported_at": _utc_now(),
-            "manifest_sha256": (manifest.get("checksums") if isinstance(manifest.get("checksums"), dict) else {}).get(
-                "manifest_sha256"
-            ),
-        }
-    )
+    imported_pack = {
+        "pack_path": _display_audio_pack_path(pack_name),
+        "bundle_id": manifest.get("bundle_id"),
+        "resource_profile": manifest.get("resource_profile"),
+        "tts_choice": validation["tts_choice"],
+        "catalog_version": manifest.get("catalog_version"),
+        "selection_key": validation["selection_key"],
+        "compatible": validation["compatible"],
+        "issues": list(validation["issues"]),
+        "warnings": list(validation["warnings"]),
+        "imported_at": _utc_now(),
+        "manifest_sha256": (manifest.get("checksums") if isinstance(manifest.get("checksums"), dict) else {}).get(
+            "manifest_sha256"
+        ),
+    }
 
     updated = readiness_store.update(
         selected_bundle_id=manifest.get("bundle_id"),
@@ -424,9 +511,9 @@ def register_imported_audio_pack(
         tts_choice=validation["tts_choice"],
         catalog_version=manifest.get("catalog_version") or AUDIO_BUNDLE_CATALOG_VERSION,
         selection_key=validation["selection_key"],
-        machine_profile=machine_profile or readiness.get("machine_profile"),
+        **({"machine_profile": machine_profile} if machine_profile else {}),
         installed_asset_manifests=manifest.get("assets", []),
-        imported_packs=imported_packs,
+        append_imported_pack=imported_pack,
     )
     return {
         **validation,

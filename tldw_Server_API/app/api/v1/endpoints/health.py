@@ -12,6 +12,7 @@ from tldw_Server_API.app.api.v1.schemas.health_schemas import ReadinessResponse
 from tldw_Server_API.app.core.AuthNZ.permissions import SYSTEM_LOGS
 from tldw_Server_API.app.core.DB_Management.DB_Manager import create_workflows_database
 from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
+from tldw_Server_API.app.core.Metrics.system_resources import sample_system_resources
 from tldw_Server_API.app.core.testing import env_flag_enabled, is_test_mode
 from tldw_Server_API.app.core.Workflows.engine import WorkflowScheduler
 from tldw_Server_API.app.services import readiness_service
@@ -108,7 +109,7 @@ async def api_health():
     from datetime import datetime as _dt
 
     checks: dict[str, dict] = {}
-    overall = "ok"
+    severities: set[str] = set()
 
     # Database health (AuthNZ pool)
     try:
@@ -118,10 +119,10 @@ async def api_health():
         dbh = await pool.health_check()
         checks["database"] = dbh
         if dbh.get("status") != "healthy":
-            overall = "degraded"
+            severities.add("degraded")
     except _HEALTH_NONCRITICAL_EXCEPTIONS:
         checks["database"] = {"status": "unhealthy", "error": "Database health check failed"}
-        overall = "unhealthy"
+        severities.add("unhealthy")
 
     # Metrics registry presence
     try:
@@ -130,11 +131,11 @@ async def api_health():
         reg = _get_reg()
         metrics_ok = bool(reg)
         checks["metrics"] = {"status": "healthy" if metrics_ok else "unhealthy"}
-        if not metrics_ok and overall == "ok":
-            overall = "degraded"
+        if not metrics_ok:
+            severities.add("degraded")
     except _HEALTH_NONCRITICAL_EXCEPTIONS:
         checks["metrics"] = {"status": "unhealthy", "error": "Metrics health check failed"}
-        overall = "unhealthy"
+        severities.add("unhealthy")
 
     # ChaChaNotes health snapshot
     try:
@@ -142,12 +143,12 @@ async def api_health():
 
         chacha = get_chacha_health_snapshot()
         checks["chacha_notes"] = chacha
-        if chacha.get("status") not in {"healthy", "ok"} and overall == "ok":
-            overall = "degraded"
+        if chacha.get("status") not in {"healthy", "ok"}:
+            severities.add("degraded")
     except _HEALTH_NONCRITICAL_EXCEPTIONS:
         logger.warning("ChaChaNotes health snapshot failed")
         checks["chacha_notes"] = {"status": "unhealthy", "error": "ChaChaNotes health check failed"}
-        overall = "degraded"
+        severities.add("degraded")
 
     # The admin provider-override store, informational only (TASK-15581): every LLM call is refused while it is
     # unavailable. It never changes the overall status or code, so a probe on this route cannot restart a process
@@ -156,6 +157,12 @@ async def api_health():
 
     checks["llm_provider_overrides"] = {"status": llm_provider_overrides_status()}
 
+    if "unhealthy" in severities:
+        overall, code = "unhealthy", status.HTTP_503_SERVICE_UNAVAILABLE
+    elif severities:
+        overall, code = "degraded", status.HTTP_206_PARTIAL_CONTENT
+    else:
+        overall, code = "ok", status.HTTP_200_OK
     body = {
         "status": overall,
         "checks": checks,
@@ -204,7 +211,6 @@ async def api_health():
                     logger.debug("Failed to read RG policy file for /health")
     except _HEALTH_NONCRITICAL_EXCEPTIONS:
         pass
-    code = status.HTTP_200_OK if overall == "ok" else (206 if overall == "degraded" else 503)
     return JSONResponse(body, status_code=code, headers=_NO_STORE_HEADERS)
 
 
@@ -247,13 +253,8 @@ async def api_readiness(request: Request) -> JSONResponse:
 async def api_health_metrics():
     """Return basic system metrics for tests/diagnostics."""
     try:
-        import psutil
-
-        cpu = {
-            "percent": float(psutil.cpu_percent(interval=0.1)),
-        }
-        vm = psutil.virtual_memory()
-        du = psutil.disk_usage("/")
+        cpu_percent, vm, du = await sample_system_resources()
+        cpu = {"percent": float(cpu_percent)}
         mem = {
             "total": int(vm.total),
             "available": int(vm.available),

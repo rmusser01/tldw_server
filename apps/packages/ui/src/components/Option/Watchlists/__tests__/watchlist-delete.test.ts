@@ -1,6 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { WatchlistContainer } from "@/types/watchlists"
-import { deleteWatchlistAndPauseMonitors, undoDeleteWatchlist } from "../watchlist-delete"
+import {
+  DEFAULT_WATCHLIST_RESTORE_WINDOW_SECONDS,
+  deleteWatchlistAndPauseMonitors,
+  deleteWatchlistWithUndoInfo,
+  undoDeleteWatchlist
+} from "../watchlist-delete"
 
 const api = vi.hoisted(() => ({
   fetchWatchlistJobs: vi.fn(),
@@ -70,5 +75,30 @@ describe("deleting a Watchlist", () => {
       [1, { active: true }],
       [3, { active: true }]
     ])
+  })
+
+  it("aligns restoreWindowSeconds with the backend response and defaults to 10s", async () => {
+    const defaultResult = await deleteWatchlistAndPauseMonitors(7)
+    expect(defaultResult.restoreWindowSeconds).toBe(DEFAULT_WATCHLIST_RESTORE_WINDOW_SECONDS)
+    expect(defaultResult.restoreWindowSeconds).toBe(10)
+    expect(defaultResult.pausedMonitorIds).toEqual([1, 3])
+    expect(defaultResult.restoreExpiresAt).toBeNull()
+
+    api.deleteWatchlist.mockResolvedValueOnce({
+      success: true,
+      watchlist_id: 7,
+      restore_window_seconds: 12,
+      restore_expires_at: "2026-12-05T12:00:12Z"
+    })
+    const custom = await deleteWatchlistWithUndoInfo(7)
+    expect(custom).toEqual({
+      pausedMonitorIds: [1, 3],
+      restoreWindowSeconds: 12,
+      restoreExpiresAt: "2026-12-05T12:00:12Z"
+    })
+
+    api.restoreWatchlist.mockResolvedValue({ ...watchlist, status: "archived" })
+    api.updateWatchlist.mockResolvedValue(watchlist)
+    expect(await undoDeleteWatchlist(watchlist, custom)).toBe(watchlist)
   })
 })

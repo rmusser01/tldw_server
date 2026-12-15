@@ -31,8 +31,8 @@ describe('UnifiedApiKeysTable', () => {
             lastUsedAt: '2026-02-17T01:00:00Z',
             expiresAt: null,
             status: 'active',
-            requestCount24h: 10,
-            errorRate24h: 0.1,
+            requestCount24h: null,
+            errorRate24h: null,
           },
           {
             keyId: '102',

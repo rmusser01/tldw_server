@@ -9,53 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.core.Utils.fastapi_routes import iter_served_routes
-
-
-class _FakeJobManager:
-    def __init__(self) -> None:
-        self.completed: dict[str, object] | None = None
-        self.failed: dict[str, object] | None = None
-
-    def renew_job_lease(self, *args, **kwargs) -> None:
-        return None
-
-    def complete_job(
-        self,
-        jid: int,
-        *,
-        result: dict[str, object] | None = None,
-        worker_id: str | None = None,
-        lease_id: str | None = None,
-        completion_token: str | None = None,
-    ) -> None:
-        self.completed = {
-            "jid": jid,
-            "result": result or {},
-            "worker_id": worker_id,
-            "lease_id": lease_id,
-            "completion_token": completion_token,
-        }
-
-    def fail_job(
-        self,
-        jid: int,
-        *,
-        error: str,
-        retryable: bool,
-        worker_id: str | None = None,
-        lease_id: str | None = None,
-        completion_token: str | None = None,
-        backoff_seconds: int | None = None,
-    ) -> None:
-        self.failed = {
-            "jid": jid,
-            "error": error,
-            "retryable": retryable,
-            "worker_id": worker_id,
-            "lease_id": lease_id,
-            "completion_token": completion_token,
-            "backoff_seconds": backoff_seconds,
-        }
+from tldw_Server_API.tests.Ingestion_Sources.test_ingestion_sources_worker import _FakeJobManager
 
 
 class _SQLitePool:

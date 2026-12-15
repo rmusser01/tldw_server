@@ -2,6 +2,7 @@ import email
 from email.message import EmailMessage
 from typing import Any
 
+import pytest
 from _pytest.monkeypatch import MonkeyPatch
 
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Email.Email_Processing_Lib import (
@@ -145,3 +146,41 @@ def test_process_email_task_with_nested_children():
     assert len(children) == 1
     child_meta = children[0].get("metadata", {})
     assert child_meta.get("email", {}).get("subject") == "Inner"
+
+
+@pytest.mark.parametrize("subtype", ["plain", "html"])
+@pytest.mark.parametrize(
+    ("encoding", "declared", "body"),
+    [
+        ("utf-8", "utf-8", "Café à 東京."),
+        ("utf-8", None, "Café à 東京."),
+        ("iso-8859-1", "iso-8859-1", "Le café est réservé."),
+        ("windows-1252", "windows-1252", "Café à 3 €."),
+        ("iso-2022-jp", "iso-2022-jp", "Meet in 東京."),
+        ("iso-8859-1", None, "Le café est réservé."),
+        ("iso-8859-1", "utf-8", "Le café est réservé."),
+        ("iso-8859-1", "x-no-such-charset", "Le café est réservé."),
+        ("utf-8", "us-ascii", "Café à 東京."),
+    ],
+)
+def test_email_body_and_chunks_follow_charset_fallback(
+    subtype: str, encoding: str, declared: str | None, body: str,
+) -> None:
+    """Transfer-decoded body bytes should survive charset handling and chunking."""
+    msg = EmailMessage()
+    msg.set_content(
+        f"<p>{body}</p>" if subtype == "html" else body,
+        subtype=subtype,
+        charset=encoding,
+        cte="quoted-printable",
+    )
+    if declared is None:
+        msg.del_param("charset")
+    else:
+        msg.set_param("charset", declared)
+    result = process_email_task(
+        file_bytes=msg.as_bytes(), filename="meeting.eml", perform_chunking=True,
+        chunk_options={"method": "sentences", "max_size": 1000, "overlap": 0},
+    )
+    assert result["content"] == body
+    assert [chunk["text"] for chunk in result["chunks"]] == [body]

@@ -15,6 +15,10 @@ on:
         description: Whether the primary web frontend paths changed.
         type: string
         required: true
+      outbound_browser_changed:
+        description: Whether browser outbound privacy check inputs changed.
+        type: string
+        required: true
       family_guardrails_changed:
         description: Whether family guardrails browser-gate paths changed.
         type: string
@@ -623,13 +627,30 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  outbound-browser:
+    name: Browser outbound privacy
+    runs-on: ubuntu-latest
+    if: >-
+      github.base_ref != 'dev' &&
+      inputs.outbound_browser_changed == 'true'
+    timeout-minutes: 38
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/outbound-privacy
+        with:
+          profile: browser
+
   frontend-required:
     # A dispatch publishes a diagnostic name, so it can never satisfy the protected check (D2 of the
     # 2026-10-11 merge-queue redesign: the queue no longer dispatches this gate, so no actor is exempt).
     name: ${{ github.event_name == 'workflow_dispatch' && 'frontend-required-diagnostic' || 'frontend-required' }}
     runs-on: ubuntu-latest
-    needs: [frontend-unit-tests]
-    # always(): it judges the unit shards' result below, so it must run when they failed.
+    needs: [frontend-unit-tests, outbound-browser]
+    # always(): it judges the main-only unit shards and outbound privacy job below, so it must run when they failed.
     if: always() && !cancelled()
     timeout-minutes: 120
     env:
@@ -658,6 +679,21 @@ jobs:
           echo "Unexpected frontend unit shard result: tldw_frontend_changed=${TLDW_FRONTEND_CHANGED}, result=${UNIT_SHARDS_RESULT}" >&2
           exit 1
 
+      - name: Require outbound privacy to have passed
+        if: github.base_ref != 'dev'
+        shell: bash
+        env:
+          OUTBOUND_DUE: ${{ inputs.outbound_browser_changed }}
+          OUTBOUND_RESULT: ${{ needs.outbound-browser.result }}
+        run: |
+          case "$OUTBOUND_DUE:$OUTBOUND_RESULT" in
+            true:success|false:skipped) ;;
+            *)
+              echo "::error::Browser outbound privacy ended as '$OUTBOUND_RESULT' with outbound_browser_changed='$OUTBOUND_DUE'."
+              exit 1
+              ;;
+          esac
+
       - name: No-op pass (frontend unchanged)
         if: inputs.frontend_changed != 'true'
         run: echo "No frontend paths changed; frontend-required passed by policy."
@@ -675,6 +711,14 @@ jobs:
         uses: actions/setup-node@v6
         with:
           node-version: "20"
+
+      # Dev PRs check out the merge commit. Its first parent is the base used to build it.
+      - name: Lint new English Chat and Notes copy
+        if: github.event_name == 'pull_request' && github.base_ref == 'dev' && inputs.tldw_frontend_changed == 'true'
+        shell: bash
+        run: |
+          node --test apps/packages/ui/scripts/check-chat-notes-copy.test.mjs
+          node apps/packages/ui/scripts/check-chat-notes-copy.mjs HEAD^1
 
       - name: Setup Bun
         if: inputs.frontend_changed == 'true'

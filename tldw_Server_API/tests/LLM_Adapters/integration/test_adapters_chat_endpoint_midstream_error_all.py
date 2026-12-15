@@ -8,6 +8,8 @@ terminal [DONE], with earlier normal chunks preserved.
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 # Ensure chat fixtures (client/auth) are registered
@@ -110,3 +112,35 @@ def test_endpoint_midstream_error_single_sse_and_done(monkeypatch, authenticated
         assert len(done_indexes) == 1
         assert content_index < continuation_index < error_indexes[0] < done_indexes[0]
         assert done_indexes[0] == len(lines) - 1
+
+
+@pytest.mark.integration
+def test_rate_limit_after_content_preserves_answer_and_single_terminal_event(monkeypatch, authenticated_client):
+    from tldw_Server_API.app.core.exceptions import ChatRateLimitError
+    from tldw_Server_API.app.core.LLM_Calls.providers.groq_adapter import GroqAdapter
+
+    monkeypatch.setenv("GROQ_API_KEY", "sk-groq-test")
+
+    def stream(*args, **kwargs):
+        yield 'data: {"choices":[{"delta":{"content":"first answer"}}]}\n\n'
+        raise ChatRateLimitError(provider="groq", message="private upstream quota detail", quota_exhausted=True)
+
+    monkeypatch.setattr(GroqAdapter, "stream", stream)
+    with authenticated_client.stream("POST", "/api/v1/chat/completions", json=_payload("groq")) as response:
+        assert response.status_code == 200
+        frames = [line.removeprefix("data: ") for line in response.iter_lines() if line.startswith("data: ")]
+
+    assert frames[-1] == "[DONE]"
+    payloads = [json.loads(frame) for frame in frames[:-1]]
+    error_indexes = [i for i, frame in enumerate(payloads) if "error" in frame]
+    assert len(error_indexes) == 1
+    error_index = error_indexes[0]
+    assert any(
+        choice["delta"].get("content") == "first answer"
+        for frame in payloads[:error_index]
+        for choice in frame.get("choices", [])
+    )
+    error = payloads[error_index]["error"]
+    assert error["code"] == "provider_rate_limited"
+    assert "rate limit" in error["message"].lower()
+    assert "private upstream quota detail" not in "".join(frames)

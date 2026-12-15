@@ -9,7 +9,7 @@ workflow jobs.
 
 ## Prerequisites
 
-- Back up all SQLite databases (`<USER_DB_BASE_DIR>/<user_id>/<content-db>.db`, `Databases/workflows.db`, `<USER_DB_BASE_DIR>/<user_id>/ChaChaNotes.db`, `Databases/Analytics.db`). If you have multiple users, repeat for each `<user_id>`.
+- Back up each user's content and ChaChaNotes databases, the configured workflows database, and `Databases/Analytics.db`.
 - Install PostgreSQL and ensure the target database is accessible (local host or remote).
 - Install the Python dependency `psycopg` (listed under pyproject extras, e.g., `.[multiplayer]`). For convenience use the binary extra:
   - pip install "psycopg[binary]"
@@ -35,10 +35,9 @@ export PGPASSWORD=super-secret
 
 ## Step 2 - Run the migration utility
 
-Invoke the migration module with paths to your existing SQLite databases. Provide `--content-sqlite`
-for the main media database and optionally pass `--chacha-sqlite`, `--analytics-sqlite`, and
-`--workflows-sqlite` if you want to migrate user notes, analytics data, and workflow runs in the
-same pass.
+Provide `--content-sqlite` for the main media database and optionally pass `--chacha-sqlite`
+and `--analytics-sqlite` for notes and analytics. Run the shared workflow import once, after
+the per-user loop. It replaces workflow data for all owners in the destination.
 
 ```bash
 # Repeat per user_id (single-user installs typically use the fixed default user_id).
@@ -65,8 +64,8 @@ for user_path in "${USER_DB_BASE_DIR}"/*; do
 
   migration_args=(
     --content-sqlite "${content_db}"
+    --user-id "${user_id}"
     --analytics-sqlite Databases/Analytics.db
-    --workflows-sqlite Databases/workflows.db
     --pg-host "$PGHOST"
     --pg-port "$PGPORT"
     --pg-database "$PGDATABASE"
@@ -85,16 +84,34 @@ for user_path in "${USER_DB_BASE_DIR}"/*; do
 done
 ```
 
-The script performs the following actions for each supplied database:
+Set `WORKFLOWS_SQLITE` to the source file containing the workflow history for every owner you
+intend to keep. Check `[Database] workflows_path` in the source installation. Its default is
+`<USER_DB_BASE_DIR>/<single-user-id>/workflows/workflows.db`. Each import replaces the previous one,
+so multiple per-user workflow files cannot be merged by running this command successively.
+The CLI rejects `--user-id` together with `--workflows-sqlite` before writing to any destination,
+including other databases selected in the same command.
 
-1. Reads table definitions from SQLite, respecting foreign-key dependencies.
-2. Deletes existing rows in PostgreSQL (in dependency order) so the migration is idempotent.
-3. Copies data in batches using the backend abstraction layer.
-4. Resyncs sequences so future inserts continue from the correct IDs.
-5. Emits a row-count summary for each migrated table (including workflow definitions, runs, steps,
-   events, and artifacts) so you can compare the SQLite and Postgres totals at a glance.
+```bash
+python -m tldw_Server_API.app.core.DB_Management.migration_tools \
+  --workflows-sqlite "${WORKFLOWS_SQLITE:?set WORKFLOWS_SQLITE to the verified workflow source}" \
+  --pg-host "$PGHOST" --pg-port "$PGPORT" --pg-database "$PGDATABASE" \
+  --pg-user "$PGUSER" --pg-password "$PGPASSWORD"
+```
 
-Use `--skip-table <table_name>` to omit auxiliary tables (for example, to skip large log tables).
+The workflow importer replaces all owners’ workflow data from one SQLite snapshot. It copies
+definitions, runs, step runs, events, artifacts, step attempts, research waits, and the webhook
+dead-letter queue. A source that predates the attempt, wait, or delivery tables supplies empty
+history for those tables. The importer preserves recorded per-run event counters and raises them
+to cover retained events. It also advances PostgreSQL’s workflow, event, and delivery ID sequences
+past imported IDs and preserves higher destination allocations.
+
+The replacement and sequence updates commit together. A failed import rolls back both. After a
+successful copy the CLI reports the definition and run counts. Repeating it restores the SQLite
+snapshot, including the original wait and delivery statuses.
+
+The generic importer for content, notes, and analytics discovers SQLite tables, copies rows in
+dependency order, and synchronizes PostgreSQL sequences. Use its `--skip-table <table_name>`
+option to omit auxiliary tables such as large logs.
 
 ## Step 3 - Validate the migration
 
@@ -105,7 +122,7 @@ Use `--skip-table <table_name>` to omit auxiliary tables (for example, to skip l
   SELECT COUNT(*) FROM media;
   SELECT COUNT(*) FROM claims;
   SELECT COUNT(*) FROM workflow_runs;
-  SELECT COUNT(*) FROM workflow_steps;
+  SELECT COUNT(*) FROM workflow_step_runs;
   ```
 
   ```bash
@@ -114,7 +131,7 @@ Use `--skip-table <table_name>` to omit auxiliary tables (for example, to skip l
     echo "User $user_id:"
     sqlite3 "${USER_DB_BASE_DIR}/${user_id}/${CONTENT_DB_NAME}" 'SELECT COUNT(*) FROM media;'
   done
-  sqlite3 Databases/workflows.db 'SELECT COUNT(*) FROM workflow_runs;'
+  sqlite3 "$WORKFLOWS_SQLITE" 'SELECT COUNT(*) FROM workflow_runs;'
   ```
 
 - Run the dual-backend regression tests to ensure the application-level routines behave correctly (requires a Postgres instance with `POSTGRES_TEST_*` env vars):
@@ -164,17 +181,44 @@ Use `--skip-table <table_name>` to omit auxiliary tables (for example, to skip l
    Media, ChaChaNotes, Analytics, and Workflows. Monitor `/api/v1/workflows/status` to ensure the
    runtime heartbeat updates and that queue depth drops as pending runs are processed.
 
+### Upgrading a shared Media database
+
+When schema migration and serving use separate PostgreSQL roles, stop the old Media API and
+workers before applying this update. Open the Media database once with the updated server code
+and its content schema-owner role. This installs the `media_tombstone_update` policy alongside
+`media_visibility_access`. Then restart the API and workers with their regular serving role.
+The serving role checks the policy catalog on open. It can now soft-delete an authorized source
+while ordinary reads continue to hide deleted sources.
+
 ## Troubleshooting
 
 - **Foreign-key errors during copy** - ensure the PostgreSQL schema was created by running the API
   once before migrating. The script expects tables and constraints to exist.
-- **Sequence mismatch** - rerun the migration with `--batch-size 1` for the affected database to
-  recompute the sequence state, or run the generated `SELECT setval(...)` statements manually.
+- **Sequence mismatch** - the workflow importer synchronizes the owned sequences for `workflows.id`,
+  `workflow_events.event_id`, and `workflow_webhook_dlq.id` in the import transaction. If a custom
+  sequence limit prevents the next allocation, correct the limit and retry the import.
 - **Large datasets** - increase `--batch-size` (default 500) to improve throughput, or run per
   database to isolate issues.
 - **Workflow runtime lag** - confirm the connection pool overrides above are applied and check
   `pg_stat_activity` for sessions waiting on locks. Enable the stress suite with reduced batch size
   (set `TLDW_WORKFLOW_STRESS_BATCH=25`) to reproduce issues under controlled load.
+
+## Migrating evaluations
+
+Run the CLI with `--evaluations-sqlite /path/to/evaluations.db` and the PostgreSQL connection
+options above. Supply one complete source for the destination tables. Each run replaces the
+selected evaluation tables, so running it once per user against a shared destination would
+replace the preceding user's import. The CLI rejects `--user-id` with evaluations because
+runs, datasets, and other evaluation tables have no ownership column that scopes every row.
+
+The migration copies one SQLite snapshot, including unified parent links, soft-delete timestamps,
+rate-limit settings, and webhook delivery history. Internally generated v5 rows that lack a
+storage ID use their existing public evaluation ID. The SQLite schema-version ledger stays in
+the source. Unknown tables, columns, or newer ledger versions produce a diagnostic, and a
+failed import rolls back changes to the destination. Optional SQLite-only service tables
+such as `rate_limit_tracking` and `daily_usage` must be retained separately if present.
+Use `--skip-table` to explicitly omit a table and leave its destination rows in place.
+A referenced row must still be available to satisfy destination constraints.
 
 ## Next steps
 

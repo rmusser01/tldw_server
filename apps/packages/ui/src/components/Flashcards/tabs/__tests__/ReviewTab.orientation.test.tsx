@@ -94,6 +94,9 @@ vi.mock("@/hooks/useSpeechRecognition", () => ({
 }))
 
 vi.mock("../../hooks", () => ({
+  useUndoLastReviewMutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useFlashcardStateMutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
+
   useDecksQuery: vi.fn(),
   useCramQueueQuery: vi.fn(),
   useReviewQuery: vi.fn(),

@@ -354,3 +354,42 @@ def test_warmup_and_download_refuse_unimplemented_providers(restore_embedding_se
         app.dependency_overrides.pop(get_request_user, None)
         app.dependency_overrides.pop(auth_deps.get_auth_principal, None)
         os.environ.pop("TESTING", None)
+
+
+@pytest.mark.parametrize("action", ["warmup", "download"])
+def test_warmup_and_download_refuse_an_admin_denied_model(restore_embedding_settings, monkeypatch, action):
+    import tldw_Server_API.app.core.Embeddings.engine_execution as engine_execution
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
+        LLMProviderOverride,
+        set_llm_provider_overrides_cache_for_tests,
+    )
+
+    model = "sentence-transformers/all-MiniLM-L6-v2"
+
+    async def _engine(*_args, **_kwargs):
+        raise AssertionError("denied model ran")
+
+    monkeypatch.setattr(engine_execution, "run_engine_embeddings", _engine)
+    monkeypatch.setenv("TESTING", "true")
+    settings["ALLOWED_EMBEDDING_PROVIDERS"] = None  # restore_embedding_settings puts them back
+    settings["ALLOWED_EMBEDDING_MODELS"] = None
+    app.dependency_overrides[get_request_user] = _override_admin_user
+    app.dependency_overrides[auth_deps.get_auth_principal] = _principal_override(2, True)
+    try:
+        client = _client()
+        set_llm_provider_overrides_cache_for_tests(
+            {"huggingface": LLMProviderOverride(provider="huggingface", denied_models=[model])}
+        )
+        r = client.post(
+            f"/api/v1/embeddings/models/{action}",
+            json={"model": model, "provider": "huggingface"},
+            headers=_csrf_headers(),
+        )
+        assert r.status_code == 403
+        assert r.json()["detail"] == {
+            "error_code": "model_denied",
+            "message": "The selected model is disabled by administrator policy.",
+        }
+    finally:
+        app.dependency_overrides.pop(get_request_user, None)
+        app.dependency_overrides.pop(auth_deps.get_auth_principal, None)

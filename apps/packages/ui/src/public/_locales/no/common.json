@@ -1339,5 +1339,1094 @@
   },
   "relativeTime_inDays_other": {
     "message": "om {{count}} dager"
+  },
+  "temporaryChatDiscardConfirmation": {
+    "message": "Forkaste denne midlertidige samtalen?\n\nAvbryt beholder den på denne enheten, slik at du kan kopiere meldinger før du fortsetter. OK forkaster meldingene."
+  },
+  "modelSelect_saveFailed": {
+    "message": "Denne modellen er valgt for denne fanen. Innstillingen din kunne ikke lagres."
+  },
+  "modelSelect_retrySave": {
+    "message": "Prøv å lagre modellen igjen"
+  },
+  "modelSelect_change": {
+    "message": "Bytt modell"
+  },
+  "modelSelect_choose": {
+    "message": "Velg modell"
+  },
+  "modelSelect_group_default": {
+    "message": "Standard"
+  },
+  "modelSelect_group_local": {
+    "message": "Lokale"
+  },
+  "modelSelect_readiness_notChecked": {
+    "message": "Ikke sjekket"
+  },
+  "modelSelect_readiness_working": {
+    "message": "Fungerer"
+  },
+  "modelSelect_readiness_unreachable": {
+    "message": "Utilgjengelig"
+  },
+  "requestDetails": {
+    "message": "Forespørselsdetaljer"
+  },
+  "diagnostics": {
+    "message": "Diagnostikk"
+  },
+  "storageQuota_exceededTitle": {
+    "message": "Lagringsplassen er nesten full"
+  },
+  "storageQuota_exceededDescription": {
+    "message": "Lagringsplassen for arbeidsområder er {{pct}} % full ({{usedMB}}/{{budgetMB}} MB). Nye data blir kanskje ikke lagret. Arkiver eller slett gamle arbeidsområder for å frigjøre plass."
+  },
+  "storageQuota_warningTitle": {
+    "message": "Lagringsplassen begynner å bli full"
+  },
+  "storageQuota_warningDescription": {
+    "message": "Lagringsplassen for arbeidsområder er {{pct}} % full ({{usedMB}}/{{budgetMB}} MB). Vurder å arkivere gamle arbeidsområder."
+  },
+  "copyCode": {
+    "message": "Kopier kode"
+  },
+  "codeCopied": {
+    "message": "Kopiert"
+  },
+  "copyFailed": {
+    "message": "Kunne ikke kopiere"
+  },
+  "copyFailedHint": {
+    "message": "Merk teksten og kopier den med Ctrl+C (⌘C på Mac)."
+  },
+  "table_scrollForMore": {
+    "message": "Rull for flere kolonner →"
+  },
+  "table_label": {
+    "message": "Tabell"
+  },
+  "table_labelWithColumns": {
+    "message": "Tabell: {{columns}}"
+  },
+  "deleteMessage_failed": {
+    "message": "Vi kunne ikke bekrefte slettingen. Last inn denne samtalen på nytt for å sjekke den lagrede meldingen før du prøver igjen."
+  },
+  "deleteMessage_descendants": {
+    "message": "Denne meldingen har svar. Slett disse svarene først, inkludert eventuelle andre grener, og prøv deretter igjen."
+  },
+  "deleteMessage_changed": {
+    "message": "Den lagrede meldingen er endret. Last inn denne samtalen på nytt og se gjennom den nyeste meldingen før du sletter den."
+  },
+  "deleteMessage_busy": {
+    "message": "Et svar pågår fortsatt. Vent til det er ferdig før du sletter en lagret melding."
+  },
+  "deleteMessage_scope": {
+    "message": "Serveren eller den innloggede kontoen er endret. Gå tilbake til riktig server og konto, og last deretter inn denne samtalen på nytt."
+  },
+  "deleteMessage_unsupported": {
+    "message": "Denne samtalen støtter ennå ikke sletting av lagrede meldinger fra denne visningen."
+  },
+  "deleteMessage_sync": {
+    "message": "Synkroniseringsoppsettet ditt støtter ennå ikke sletting av lagrede meldinger fra denne visningen."
+  },
+  "deleteMessage_unavailable": {
+    "message": "Denne lagrede meldingen er utilgjengelig. Last inn samtalen på nytt for å se gjennom de gjeldende meldingene."
+  },
+  "deleteMessage_refreshFailed": {
+    "message": "Meldingen ble slettet, men denne visningen eller den lagrede kopien kunne ikke oppdateres. Last inn samtalen på nytt før du fortsetter."
+  },
+  "editMessage_label": {
+    "message": "Rediger melding"
+  },
+  "editMessage_failed": {
+    "message": "Vi kunne ikke bekrefte om endringen ble lagret. Den redigerte teksten er beholdt. Kopier den, avbryt og last inn samtalen på nytt for å sjekke den lagrede meldingen før du lagrer igjen."
+  },
+  "editMessage_changed": {
+    "message": "Den lagrede meldingen er endret. Den redigerte teksten er beholdt. Kopier den, avbryt og last inn samtalen på nytt for å se gjennom den nyeste versjonen."
+  },
+  "editMessage_busy": {
+    "message": "Et svar pågår fortsatt. Den redigerte teksten er beholdt. Vent til det er ferdig, og lagre deretter endringen."
+  },
+  "editMessage_scope": {
+    "message": "Serveren eller den innloggede kontoen er endret. Den redigerte teksten er beholdt. Kopier den, gå tilbake til riktig server og konto, og last inn samtalen på nytt."
+  },
+  "editMessage_unsupported": {
+    "message": "Denne samtalen støtter ennå ikke denne redigeringshandlingen. Den redigerte teksten er beholdt. Kopier den før du avbryter."
+  },
+  "editMessage_payload": {
+    "message": "Bare meldinger med ren tekst som ikke er tomme, kan lagres her. Den redigerte teksten er beholdt. Kopier den før du avbryter."
+  },
+  "editMessage_sync": {
+    "message": "Synkroniseringsoppsettet ditt støtter ennå ikke redigering av lagrede meldinger. Den redigerte teksten er beholdt. Kopier den før du avbryter."
+  },
+  "editMessage_retired": {
+    "message": "Samtalen eller den redigerte teksten ble endret under lagringen. Den redigerte teksten er beholdt. Se gjennom den gjeldende meldingen før du lagrer igjen."
+  },
+  "editMessage_setup": {
+    "message": "Den redigerte teksten er beholdt. Se gjennom samtaleoppsettet, og prøv «Lagre & Send inn» igjen."
+  },
+  "editMessage_unavailable": {
+    "message": "Den lagrede meldingen er utilgjengelig i denne samtalen. Den redigerte teksten er beholdt. Kopier den, avbryt og last inn samtalen på nytt for å se gjennom de gjeldende meldingene."
+  },
+  "editMessage_access": {
+    "message": "Denne kontoen eller tilkoblingen har ikke tilgang til den lagrede meldingen. Den redigerte teksten er beholdt. Kopier den, sjekk servertilkoblingen og innloggingen, og last inn samtalen på nytt."
+  },
+  "editMessage_copy": {
+    "message": "Kopier endring"
+  },
+  "editMessage_copied": {
+    "message": "Endring kopiert"
+  },
+  "editMessage_copying": {
+    "message": "Kopierer endring..."
+  },
+  "editMessage_copyFailed": {
+    "message": "Kopiering mislyktes. Merk den redigerte teksten og bruk nettleserens Kopier-kommando."
+  },
+  "artifactsActions": {
+    "message": "Artefakthandlinger"
+  },
+  "modelSettings_samplingNotSupported": {
+    "message": "Støttes ikke av {{provider}}"
+  },
+  "modelSettings_samplingThisProvider": {
+    "message": "denne leverandøren"
+  },
+  "modelSettings_samplingSupportUnknown": {
+    "message": "Ikke sendt: serveren oppgir ikke om denne modellen godtar den"
+  },
+  "reasoning_edit": {
+    "message": "Rediger tenking"
+  },
+  "reasoning_invalidEdit": {
+    "message": "Skriv inn tenketekst og hold eventuelle tenke-tagger balansert."
+  },
+  "error_providerUnavailableSummary": {
+    "message": "Fikk ikke kontakt med {{model}}."
+  },
+  "error_providerUnavailableSummaryGeneric": {
+    "message": "Fikk ikke kontakt med leverandøren til denne modellen."
+  },
+  "error_providerUnavailableHint": {
+    "message": "tldw-serveren din fungerer, men leverandøren til denne modellen svarte ikke. Start leverandøren eller bytt modell."
+  },
+  "error_gatewayUnavailableHint": {
+    "message": "Modellens leverandør, eller en proxy foran tldw-serveren din, svarte ikke. Sjekk at begge kjører, eller bytt modell."
+  },
+  "error_switchModel": {
+    "message": "Bytt modell"
+  },
+  "error_imageArtifactsUnsupportedSummary": {
+    "message": "tldw-serveren din støtter ennå ikke bildegenerering."
+  },
+  "error_imageArtifactsUnsupportedHint": {
+    "message": "Oppdater til en tldw_server2-versjon med filartefakter aktivert, og prøv igjen."
+  },
+  "error_imageBackendUnavailableSummary": {
+    "message": "Bildegenerering er ikke tilgjengelig på serveren din."
+  },
+  "error_imageBackendUnavailableHint": {
+    "message": "Aktiver en bildebackend (f.eks. Flux-Klein eller ZTurbo) i tldw-serverkonfigurasjonen, og prøv igjen."
+  },
+  "commandPalette_loading": {
+    "message": "Laster kommandoer…"
+  },
+  "commandPalette_loadFailed": {
+    "message": "Kommandoene kunne ikke lastes. Koble til på nytt, lagre eventuelle endringer, og last deretter inn siden på nytt."
+  },
+  "commandPalette_goToKnowledge": {
+    "message": "Gå til Kunnskap"
+  },
+  "commandPalette_goToPrompts": {
+    "message": "Gå til Prompter"
+  },
+  "commandPalette_goToDocumentation": {
+    "message": "Gå til Dokumentasjon"
+  },
+  "commandPalette_toggleChatWithPage": {
+    "message": "Slå chat med gjeldende side av/på"
+  },
+  "commandPalette_toggleChatWithPageDesc": {
+    "message": "Svar ved hjelp av siden som er åpen i denne nettleserfanen"
+  },
+  "commandPalette_categoryChats": {
+    "message": "Chatter"
+  },
+  "commandPalette_categoryNotes": {
+    "message": "Notater"
+  },
+  "commandPalette_searchingContent": {
+    "message": "Søker i chatter og notater…"
+  },
+  "commandPalette_contentSearchFailed": {
+    "message": "Kunne ikke søke i chatter og notater."
+  },
+  "commandPalette_newNote": {
+    "message": "Nytt notat"
+  },
+  "commandPalette_untitledChat": {
+    "message": "Chat uten tittel"
+  },
+  "commandPalette_untitledNote": {
+    "message": "Notat uten tittel"
+  },
+  "commandPalette_searchCommands": {
+    "message": "Søk i kommandoer"
+  },
+  "commandPalette_open": {
+    "message": "Søk i kommandoer"
+  },
+  "commandPalette_searchHistory": {
+    "message": "Finn samtaler"
+  },
+  "commandPalette_searchHistoryDesc": {
+    "message": "Fokuser søk i samtalehistorikken"
+  },
+  "undo_action": {
+    "message": "Angre"
+  },
+  "undo_dismiss": {
+    "message": "Lukk"
+  },
+  "undo_failed": {
+    "message": "Kunne ikke gjenopprette. Prøv igjen."
+  },
+  "undo_restoredStatus": {
+    "message": "Gjenopprettet."
+  },
+  "chatSidebar_historyLandmark": {
+    "message": "Chathistorikk"
+  },
+  "chatSidebar_menuTitle": {
+    "message": "Meny"
+  },
+  "chatSidebar_tabs_all": {
+    "message": "Alle"
+  },
+  "chatSidebar_tabs_serverTotal": {
+    "message": "Server ({{count}} totalt)"
+  },
+  "chatSidebar_tabs_foldersChats": {
+    "message": "Mapper ({count, plural, one {# chat} other {# chatter}})"
+  },
+  "chatSidebar_local_search": {
+    "message": "Søk i chatter på enheten…"
+  },
+  "chatSidebar_local_help": {
+    "message": "Chatter lagret på denne enheten. Kontobundne chatter vises for den gjeldende kontoen."
+  },
+  "chatSidebar_local_temporaryHelp": {
+    "message": "Den midlertidige chatten din forblir åpen. Velg en chat for å forhåndsvise de lagrede meldingene."
+  },
+  "chatSidebar_local_readError": {
+    "message": "Kunne ikke laste chatter på denne enheten."
+  },
+  "chatSidebar_local_noMatches": {
+    "message": "Ingen samsvarende chatter på denne enheten."
+  },
+  "chatSidebar_local_empty": {
+    "message": "Ingen tilgjengelige chatter på denne enheten."
+  },
+  "chatSidebar_local_previewAction": {
+    "message": "Forhåndsvis chat: {{title}}"
+  },
+  "chatSidebar_local_moreError": {
+    "message": "Kunne ikke laste flere chatter. Chatter som allerede er lastet, er fortsatt tilgjengelige."
+  },
+  "chatSidebar_local_previewError": {
+    "message": "Forhåndsvisning av meldinger er utilgjengelig. Du kan fortsatt åpne en chat."
+  },
+  "chatSidebar_local_openError": {
+    "message": "Kunne ikke åpne denne chatten. Velg den igjen for å prøve på nytt."
+  },
+  "chatSidebar_local_previewTitle": {
+    "message": "{{title}} — skrivebeskyttet forhåndsvisning"
+  },
+  "chatSidebar_local_closePreview": {
+    "message": "Lukk forhåndsvisning"
+  },
+  "chatSidebar_local_previewHelp": {
+    "message": "Den midlertidige chatten din forblir åpen. Dette er lagrede meldinger i tidsrekkefølge; alternativer og sammenligningsresultater kan være inkludert."
+  },
+  "chatSidebar_local_previewReadError": {
+    "message": "Kunne ikke lese denne chatten."
+  },
+  "chatSidebar_local_unavailable": {
+    "message": "Denne chatten er ikke lenger tilgjengelig i denne visningen."
+  },
+  "chatSidebar_local_storedMessages": {
+    "message": "Lagrede meldinger"
+  },
+  "chatSidebar_local_noMessages": {
+    "message": "Ingen lagrede meldinger i denne chatten."
+  },
+  "chatSidebar_local_alternative": {
+    "message": "Alternativt svar {{index}} av {{count}}"
+  },
+  "chatSidebar_local_comparison": {
+    "message": "Sammenligningsresultat"
+  },
+  "chatSidebar_local_comparisonPrompt": {
+    "message": "Sammenligningsprompt"
+  },
+  "chatSidebar_local_image": {
+    "message": "Bilde {{index}} fra {{speaker}}"
+  },
+  "chatSidebar_local_roles_user": {
+    "message": "Du"
+  },
+  "chatSidebar_local_roles_assistant": {
+    "message": "Assistent"
+  },
+  "chatSidebar_local_roles_system": {
+    "message": "System"
+  },
+  "chatSidebar_local_roles_tool": {
+    "message": "Verktøy"
+  },
+  "chatSidebar_local_cachedPreviewAction": {
+    "message": "Forhåndsvis bufret serverchat: {{title}} · {{id}}"
+  },
+  "chatSidebar_local_cachedOrigin": {
+    "message": "Bufret serverkopi · Skrivebeskyttet"
+  },
+  "chatSidebar_local_cachedWorkspace": {
+    "message": "Arbeidsområde {{id}}"
+  },
+  "chatSidebar_local_cachedUnknownScope": {
+    "message": "Ukjent chatomfang"
+  },
+  "chatSidebar_local_chatReference": {
+    "message": "Chat {{id}}"
+  },
+  "chatSidebar_local_cachedPreviewHelp": {
+    "message": "Dette er meldinger lagret på denne enheten. Kopien kan være ufullstendig eller inneholde lokale endringer. Den åpne chatten din forblir uendret; koble til på nytt og åpne Server-historikken for å fortsette."
+  },
+  "chatSidebar_local_cachedVerifyError": {
+    "message": "Kunne ikke bekrefte kontoen for bufrede serverkopier. Chatter som eies av profilen, er fortsatt tilgjengelige."
+  },
+  "chatSidebar_local_cachedVerifying": {
+    "message": "Bekrefter kontoen for bufrede serverkopier. Chatter som eies av profilen, er fortsatt tilgjengelige."
+  },
+  "chatSidebar_local_retryAccount": {
+    "message": "Prøv kontobekreftelsen igjen"
+  },
+  "chatSidebar_findConversations": {
+    "message": "Finn samtaler"
+  },
+  "chatSidebar_searchScope": {
+    "message": "Søk i historikken ({{source}})."
+  },
+  "chatSidebar_searchFromFolders": {
+    "message": "Når du skriver, søkes det i historikken under «Server» og «På denne enheten»."
+  },
+  "chatSidebar_discovery_allScope": {
+    "message": "Søk i historikken under «Server» og «På denne enheten»."
+  },
+  "chatSidebar_discovery_serverGroup": {
+    "message": "Serverresultater"
+  },
+  "chatSidebar_discovery_deviceGroup": {
+    "message": "Resultater fra denne enheten"
+  },
+  "chatSidebar_discovery_verifyError": {
+    "message": "Kunne ikke bekrefte kontoen for Server-historikken."
+  },
+  "chatSidebar_discovery_verifying": {
+    "message": "Bekrefter kontoen for Server-historikken…"
+  },
+  "chatSidebar_discovery_offline": {
+    "message": "Server-historikken er frakoblet. Egne bufrede kopier er fortsatt tilgjengelige under «På denne enheten»."
+  },
+  "chatSidebar_discovery_refreshError": {
+    "message": "Kunne ikke oppdatere Server-historikken. Prøv igjen; bufrede kopier ligger fortsatt under «På denne enheten»."
+  },
+  "chatSidebar_discovery_noServerMatches": {
+    "message": "Ingen samsvarende chatter på denne serversiden."
+  },
+  "chatSidebar_discovery_foreignScope": {
+    "message": "Noen serverresultater ble utelatt fordi de tilhører et annet chatomfang."
+  },
+  "chatSidebar_discovery_page": {
+    "message": "Side {{page}}"
+  },
+  "chatSidebar_folderConversationFallback": {
+    "message": "Samtale {{id}}"
+  },
+  "chatSidebar_folderAccountError": {
+    "message": "Kan ikke bekrefte denne kontoen."
+  },
+  "chatSidebar_foldersUnavailable": {
+    "message": "Mapper er ikke tilgjengelige på denne serveren."
+  },
+  "chatSidebar_folderLoadError": {
+    "message": "Kan ikke laste mapper for denne kontoen."
+  },
+  "chatSidebar_folderReadOnly": {
+    "message": "Midlertidig chat kan forhåndsvise historikk. Bytt til Historikk for å organisere den."
+  },
+  "chatSidebar_folderTitlesLoading": {
+    "message": "Laster samtaledetaljer…"
+  },
+  "chatSidebar_folderTitlesPartial": {
+    "message": "Noen samtaledetaljer er utilgjengelige. Mappelenkene er fortsatt synlige."
+  },
+  "chatSidebar_foldersEmpty": {
+    "message": "Ingen mapper ennå. Opprett en mappe for å organisere chattene dine."
+  },
+  "chatSidebar_folderCreated": {
+    "message": "Mappen ble opprettet"
+  },
+  "chatSidebar_deletedDeviceCopyRetained": {
+    "message": "Fjernet fra serverhistorikken. En bufret kopi ligger igjen på denne enheten fordi den ikke kunne fjernes."
+  },
+  "chatSidebar_navigation": {
+    "message": "Navigasjon"
+  },
+  "chatSidebar_state_inProgress": {
+    "message": "Pågår"
+  },
+  "chatSidebar_state_resolved": {
+    "message": "Løst"
+  },
+  "chatSidebar_state_backlog": {
+    "message": "Etterslep"
+  },
+  "chatSidebar_state_nonViable": {
+    "message": "Ikke gjennomførbar"
+  },
+  "chatSidebar_groups_today": {
+    "message": "I dag"
+  },
+  "chatSidebar_groups_thisWeek": {
+    "message": "Denne uken"
+  },
+  "chatSidebar_groups_older": {
+    "message": "Eldre"
+  },
+  "chatSidebar_movedChatToTrash": {
+    "message": "Flyttet «{{title}}» til papirkurven."
+  },
+  "chatSidebar_movedChatsToTrash_one": {
+    "message": "Flyttet {{count}} chat til papirkurven."
+  },
+  "chatSidebar_movedChatsToTrash_other": {
+    "message": "Flyttet {{count}} chatter til papirkurven."
+  },
+  "chatSidebar_undoPartialRestored": {
+    "message": "Gjenopprettet {{restored}} av {{total}} chatter."
+  },
+  "chatSidebar_stillInTrashNamed": {
+    "message": "«{{title}}» ligger fortsatt i papirkurven."
+  },
+  "chatSidebar_stillInTrash_one": {
+    "message": "{{count}} chat ligger fortsatt i papirkurven."
+  },
+  "chatSidebar_stillInTrash_other": {
+    "message": "{{count}} chatter ligger fortsatt i papirkurven."
+  },
+  "chatSidebar_viewTrash": {
+    "message": "Vis papirkurven"
+  },
+  "chatSidebar_permanentlyDeleted": {
+    "message": "Chatten er slettet permanent."
+  },
+  "chatSidebar_noSearchMatches": {
+    "message": "Ingen chatter samsvarer med «{{query}}»"
+  },
+  "chatSidebar_clearSearch": {
+    "message": "Tøm søk"
+  },
+  "chatSidebar_chatSettings": {
+    "message": "Chatinnstillinger"
+  },
+  "chatSidebar_addToFolder": {
+    "message": "Legg til i mappe…"
+  },
+  "chatSidebar_exportMarkdown": {
+    "message": "Markdown"
+  },
+  "chatSidebar_exportJson": {
+    "message": "JSON"
+  },
+  "chatSidebar_exportSuccess": {
+    "message": "Chatten er eksportert."
+  },
+  "chatSidebar_exportFailed": {
+    "message": "Kunne ikke eksportere denne chatten. Prøv igjen."
+  },
+  "chatSidebar_exporting": {
+    "message": "Eksporterer chat…"
+  },
+  "chatSidebar_exportTooLarge": {
+    "message": "Denne chatten er for stor til å eksporteres her. Bruk Chatbøker for å eksportere den."
+  },
+  "knowledgeSidebar_title": {
+    "message": "Kunnskapshistorikk"
+  },
+  "contextCopilotPopup": {
+    "message": "Kontekstuell handling"
+  },
+  "contextCopilotPopupNoSelection": {
+    "message": "Merk tekst først for å bruke kontekstuell handling."
+  },
+  "contextCopilotPopupNoTab": {
+    "message": "Fant ingen aktiv fane for kontekstuell handling."
+  },
+  "contextCopilotPopupDeliveryFailed": {
+    "message": "Kunne ikke åpne det kontekstuelle hurtigvinduet. Sjekk at tldw er tillatt på dette nettstedet, og prøv igjen."
+  },
+  "popupStop": {
+    "message": "Stopp"
+  },
+  "popupOpenSidepanel": {
+    "message": "Åpne sidepanelet"
+  },
+  "popupCopy": {
+    "message": "Kopier"
+  },
+  "popupReplace": {
+    "message": "Erstatt markering"
+  },
+  "popupCancel": {
+    "message": "Avbryt"
+  },
+  "popupClose": {
+    "message": "Lukk"
+  },
+  "popupNoSelection": {
+    "message": "Ingen markering funnet."
+  },
+  "popupNoModel": {
+    "message": "Velg en modell for å fortsette."
+  },
+  "popupStreaming": {
+    "message": "Strømmer…"
+  },
+  "popupError": {
+    "message": "Noe gikk galt. Prøv igjen."
+  },
+  "popupPreviewLabel": {
+    "message": "Forhåndsvisning"
+  },
+  "popupResponseLabel": {
+    "message": "Svar"
+  },
+  "help_pageHelp": {
+    "message": "Hjelp for siden"
+  },
+  "help_tutorials": {
+    "message": "Veiledninger"
+  },
+  "help_shortcuts": {
+    "message": "Snarveier"
+  },
+  "help_tutorialsHint": {
+    "message": "Fullfør veiledningene for å lære grensesnittet"
+  },
+  "help_tutorialList": {
+    "message": "Liste over veiledninger"
+  },
+  "help_shortcutList": {
+    "message": "Liste over snarveier"
+  },
+  "shortcuts_title": {
+    "message": "Hurtigtaster"
+  },
+  "shortcuts_showHelp": {
+    "message": "Vis hjelp og veiledninger"
+  },
+  "shortcuts_groups_general": {
+    "message": "Generelt"
+  },
+  "shortcuts_groups_chat": {
+    "message": "Chat"
+  },
+  "shortcuts_groups_navigation": {
+    "message": "Navigasjon"
+  },
+  "shortcuts_groups_messageCards": {
+    "message": "Meldingskort"
+  },
+  "shortcuts_openCommandPalette": {
+    "message": "Åpne kommandopaletten"
+  },
+  "shortcuts_showKeyboardShortcuts": {
+    "message": "Vis hurtigtaster"
+  },
+  "shortcuts_focusTextarea": {
+    "message": "Fokuser meldingsfeltet"
+  },
+  "shortcuts_newChat": {
+    "message": "Start ny chat"
+  },
+  "shortcuts_toggleChatMode": {
+    "message": "Slå chat med gjeldende side av/på"
+  },
+  "shortcuts_toggleWebSearch": {
+    "message": "Slå websøk av/på"
+  },
+  "shortcuts_toggleQuickChat": {
+    "message": "Slå hurtigchat-hjelperen av/på"
+  },
+  "shortcuts_toggleSidebar": {
+    "message": "Vis/skjul sidestolpen"
+  },
+  "shortcuts_goToPlayground": {
+    "message": "Gå til lekeplassen"
+  },
+  "shortcuts_goToMedia": {
+    "message": "Gå til Medier"
+  },
+  "shortcuts_goToKnowledge": {
+    "message": "Gå til Kunnskap"
+  },
+  "shortcuts_goToNotes": {
+    "message": "Gå til Notater"
+  },
+  "shortcuts_goToPrompts": {
+    "message": "Gå til Prompter"
+  },
+  "shortcuts_goToFlashcards": {
+    "message": "Gå til Flashkort"
+  },
+  "shortcuts_customizeHint": {
+    "message": "Snarveier kan tilpasses i Innstillinger"
+  },
+  "shortcuts_forCommands": {
+    "message": "for kommandoer"
+  },
+  "shortcuts_goToChat": {
+    "message": "Gå til Chat"
+  },
+  "shortcuts_goToWorldBooks": {
+    "message": "Gå til Verdensbøker"
+  },
+  "shortcuts_goToDictionaries": {
+    "message": "Gå til Ordbøker"
+  },
+  "shortcuts_goToCharacters": {
+    "message": "Gå til Karakterer"
+  },
+  "shortcuts_toggleChatWithPage": {
+    "message": "Slå chat med gjeldende side av/på"
+  },
+  "shortcuts_searchThread": {
+    "message": "Søk i denne samtalen"
+  },
+  "shortcuts_switchModel": {
+    "message": "Bytt modell"
+  },
+  "shortcuts_toggleArtifacts": {
+    "message": "Vis/skjul artefaktpanelet (når tilgjengelig)"
+  },
+  "shortcuts_toggleCompare": {
+    "message": "Slå sammenligningsmodus av/på (når aktivert)"
+  },
+  "shortcuts_toggleModes": {
+    "message": "Åpne modusvelgeren"
+  },
+  "shortcuts_variantSwitch": {
+    "message": "Forrige / neste svarvariant (fokuser et svar)"
+  },
+  "shortcuts_branchMessage": {
+    "message": "Forgren fra den fokuserte meldingen"
+  },
+  "shortcuts_regenerateLast": {
+    "message": "Generer det siste svaret på nytt (fokuser et svar)"
+  },
+  "promptAssist_trigger": {
+    "message": "Forbedre prompt"
+  },
+  "promptAssist_label": {
+    "message": "Forbedre prompten min"
+  },
+  "promptAssist_menuLabel": {
+    "message": "Handlinger for promptforbedring"
+  },
+  "promptAssist_autoModel": {
+    "message": "Auto"
+  },
+  "promptAssist_activeModel": {
+    "message": "Aktiv modell: {{model}}"
+  },
+  "promptAssist_emptyDraft": {
+    "message": "Skriv et utkast for å aktivere promptforbedring."
+  },
+  "promptAssist_unsupported": {
+    "message": "Promptforbedring krever en nyere serverversjon."
+  },
+  "promptAssist_unknownCapability": {
+    "message": "Koble til på nytt for å sjekke om promptforbedring er tilgjengelig."
+  },
+  "promptAssist_selectModelRecovery": {
+    "message": "Velg en chatmodell for å forbedre dette utkastet."
+  },
+  "promptAssist_selectModel": {
+    "message": "Velg modell"
+  },
+  "promptAssist_improveNow": {
+    "message": "Forbedre nå"
+  },
+  "promptAssist_improveNowHelp": {
+    "message": "Erstatt dette utkastet når kontrollene er bestått."
+  },
+  "promptAssist_reviewChanges": {
+    "message": "Se gjennom endringer"
+  },
+  "promptAssist_reviewChangesHelp": {
+    "message": "Rediger og sammenlign før du bruker."
+  },
+  "promptAssist_buildFromRecipe": {
+    "message": "Bygg fra oppskrift"
+  },
+  "promptAssist_buildFromRecipeHelp": {
+    "message": "Kompiler en strukturert oppskrift lokalt inn i dette utkastet."
+  },
+  "promptAssist_recipeRegion": {
+    "message": "Oppskriftsbygger"
+  },
+  "promptAssist_recipeLoading": {
+    "message": "Laster oppskriftsbyggeren…"
+  },
+  "promptAssist_recipeTitle": {
+    "message": "Bygg fra oppskrift"
+  },
+  "promptAssist_recipeDescription": {
+    "message": "Kompiler lokalt, og erstatt deretter bare det gjeldende utkastet når du bruker det."
+  },
+  "promptAssist_recipeApplied": {
+    "message": "Oppskriften er brukt."
+  },
+  "promptAssist_undoRecipe": {
+    "message": "Angre oppskrift"
+  },
+  "promptAssist_untitledRecipe": {
+    "message": "Oppskrift uten tittel"
+  },
+  "promptAssist_recipeOffline": {
+    "message": "Lagring av oppskrifter er ikke tilgjengelig uten nett. Du kan fortsatt redigere, forhåndsvise og bruke dette lokale utkastet."
+  },
+  "promptAssist_recipeChecking": {
+    "message": "Sjekker om denne serveren støtter lagring av oppskrifter. Du kan fortsatt redigere, forhåndsvise og bruke."
+  },
+  "promptAssist_recipeUnsupported": {
+    "message": "Denne serveren støtter ennå ikke lagring av oppskrifter. Du kan fortsatt redigere, forhåndsvise og bruke."
+  },
+  "promptAssist_recipeUnknown": {
+    "message": "Lagring av oppskrifter er ikke tilgjengelig fordi serverens funksjoner ikke kunne bekreftes. Du kan fortsatt redigere, forhåndsvise og bruke."
+  },
+  "promptAssist_recipePrivateMode": {
+    "message": "Lagring av oppskrifter er ikke tilgjengelig i privat nettlesing. Du kan fortsatt redigere, forhåndsvise og bruke."
+  },
+  "promptAssist_recipeAuthorizationDenied": {
+    "message": "Lagring eller oppdatering av oppskrifter er ikke tilgjengelig fordi denne kontoen ikke har tillatelse. Du kan fortsatt redigere, forhåndsvise og bruke."
+  },
+  "promptAssist_recipeAuthorizationUnavailable": {
+    "message": "Lagring eller oppdatering av oppskrifter er ikke tilgjengelig fordi autorisasjonen ikke kunne bekreftes. Du kan fortsatt redigere, forhåndsvise og bruke."
+  },
+  "promptAssist_recipeSaveRollbackFailed": {
+    "message": "Kunne ikke lagre oppskriften, og den lokale tilbakerullingen mislyktes også. Oppdater promptbiblioteket før du prøver igjen."
+  },
+  "promptAssist_recipeUpdateRollbackFailed": {
+    "message": "Kunne ikke oppdatere oppskriften, og den lokale tilbakerullingen mislyktes også. Oppdater promptbiblioteket før du prøver igjen."
+  },
+  "promptAssist_recipeSaveUnverified": {
+    "message": "Oppskriften ble lagret lokalt, men resultatet på serveren kunne ikke bekreftes. Avstem denne oppskriften før du lagrer eller oppdaterer igjen."
+  },
+  "promptAssist_recipeUpdateUnverified": {
+    "message": "Oppskriften ble oppdatert lokalt, men resultatet på serveren kunne ikke bekreftes. Avstem denne oppskriften før du lagrer eller oppdaterer igjen."
+  },
+  "promptAssist_recipePersistenceUnverified": {
+    "message": "Denne oppskriften finnes lokalt, men resultatet på serveren er ubekreftet. Avstem den før du lagrer eller oppdaterer igjen."
+  },
+  "promptAssist_recipeOwnerUnknown": {
+    "message": "Resultatet på serveren og den ansvarlige tilkoblingen er ukjent. Lagring og oppdatering er låst på tvers av tilkoblinger. Du kan fortsatt redigere, forhåndsvise og bruke."
+  },
+  "promptAssist_recipeForgetOperation": {
+    "message": "Glem uløst operasjon"
+  },
+  "promptAssist_recipeForgetRisk": {
+    "message": "Serveren kan allerede ha lagret denne oppskriften. Å glemme fjerner bare denne lokale advarselen; et nytt forsøk kan opprette et duplikat. Ingen serverdata blir slettet."
+  },
+  "promptAssist_recipeConfirmForget": {
+    "message": "Bekreft glemming"
+  },
+  "promptAssist_recipeForgotten": {
+    "message": "Den uløste operasjonen er glemt. Ingen serverdata ble endret."
+  },
+  "promptAssist_recipeForgetFailed": {
+    "message": "Kunne ikke glemme denne operasjonen. Den forblir låst; prøv igjen."
+  },
+  "promptAssist_recipeSavedPending": {
+    "message": "Oppskriften er lagret lokalt og synkroniseres når serveren er tilgjengelig."
+  },
+  "promptAssist_reviewTitle": {
+    "message": "Se gjennom forbedret prompt"
+  },
+  "promptAssist_appliedChanges": {
+    "message": "Brukte endringer"
+  },
+  "promptAssist_usedModel": {
+    "message": "Brukte {{model}} ({{provider}})"
+  },
+  "promptAssist_notice_draft_changed": {
+    "message": "Utkastet ble endret mens dette resultatet var åpent. Vanlig bruk vil ikke overskrive det."
+  },
+  "promptAssist_notice_route_changed": {
+    "message": "Den aktive modellen ble endret mens dette resultatet var åpent. Se gjennom før du bruker."
+  },
+  "promptAssist_notice_review_required": {
+    "message": "Se gjennom sikkerhetsmerknadene før du bruker."
+  },
+  "promptAssist_reviewSafety": {
+    "message": "Se gjennom sikkerhetsmerknadene før du bruker."
+  },
+  "promptAssist_safetyNotices": {
+    "message": "Sikkerhetsmerknader"
+  },
+  "promptAssist_observations": {
+    "message": "Modellobservasjoner"
+  },
+  "promptAssist_reviewViews": {
+    "message": "Gjennomgangsvisninger"
+  },
+  "promptAssist_editTab": {
+    "message": "Rediger"
+  },
+  "promptAssist_changesTab": {
+    "message": "Endringer"
+  },
+  "promptAssist_candidateLabel": {
+    "message": "Kandidat for forbedret prompt"
+  },
+  "promptAssist_plainCandidateLabel": {
+    "message": "Kandidat for forbedret prompt (ren tekst)"
+  },
+  "promptAssist_changesLabel": {
+    "message": "Promptendringer"
+  },
+  "promptAssist_removed": {
+    "message": "Fjernet"
+  },
+  "promptAssist_added": {
+    "message": "Lagt til"
+  },
+  "promptAssist_diffTooLarge": {
+    "message": "Denne sammenligningen er for stor til å markeres trygt. Viser kandidaten som ren tekst."
+  },
+  "promptAssist_copy": {
+    "message": "Kopier"
+  },
+  "promptAssist_copied": {
+    "message": "Kandidaten er kopiert."
+  },
+  "promptAssist_copyFailed": {
+    "message": "Kunne ikke kopiere kandidaten."
+  },
+  "promptAssist_apply": {
+    "message": "Bruk i utkastet"
+  },
+  "promptAssist_replaceCurrent": {
+    "message": "Erstatt gjeldende utkast"
+  },
+  "promptAssist_confirmReplaceQuestion": {
+    "message": "Erstatte det gjeldende utkastet med denne kandidaten?"
+  },
+  "promptAssist_confirmReplace": {
+    "message": "Bekreft erstatning"
+  },
+  "promptAssist_undo": {
+    "message": "Angre forbedring"
+  },
+  "promptAssist_viewChanges": {
+    "message": "Vis endringer"
+  },
+  "promptAssist_region": {
+    "message": "Promptforbedring"
+  },
+  "promptAssist_analyzing": {
+    "message": "Analyserer med {{model}}"
+  },
+  "promptAssist_analyzingHelp": {
+    "message": "Sjekker klarhet, struktur og beskyttet innhold."
+  },
+  "promptAssist_applied": {
+    "message": "Forbedringen er brukt."
+  },
+  "promptAssist_undone": {
+    "message": "Forbedringen er angret."
+  },
+  "promptAssist_noChange": {
+    "message": "Fant ingen nyttig forbedring."
+  },
+  "promptAssist_modelRecovery": {
+    "message": "Velg en chatmodell og prøv igjen."
+  },
+  "promptAssist_retryCountdown": {
+    "message": "Nytt forsøk tilgjengelig om {{count}} sekunder."
+  },
+  "promptAssist_errors_invalid_input": {
+    "message": "Sjekk utkastet og prøv igjen."
+  },
+  "promptAssist_errors_missing_model": {
+    "message": "Velg en chatmodell og prøv igjen."
+  },
+  "promptAssist_errors_unsupported_model": {
+    "message": "Velg en støttet chatmodell og prøv igjen."
+  },
+  "promptAssist_errors_provider_not_configured": {
+    "message": "Konfigurer den valgte leverandøren og prøv igjen."
+  },
+  "promptAssist_errors_draft_too_large": {
+    "message": "Forkort utkastet og prøv igjen."
+  },
+  "promptAssist_errors_provider_rate_limited": {
+    "message": "Den aktive leverandøren har midlertidig begrenset antall forespørsler."
+  },
+  "promptAssist_errors_provider_timeout": {
+    "message": "Forespørselen om promptforbedring fikk tidsavbrudd."
+  },
+  "promptAssist_errors_provider_unavailable": {
+    "message": "Tjenesten for promptforbedring er utilgjengelig."
+  },
+  "promptAssist_errors_model_refusal": {
+    "message": "Den aktive modellen avslo å forbedre denne prompten."
+  },
+  "promptAssist_errors_invalid_model_output": {
+    "message": "Modellen returnerte et ugyldig forbedringsresultat."
+  },
+  "promptAssist_errors_preservation_failed": {
+    "message": "Kandidaten kunne ikke bevare beskyttet innhold på en trygg måte."
+  },
+  "promptAssist_errors_internal_error": {
+    "message": "Promptforbedringen mislyktes."
+  },
+  "promptAssist_warnings_unstructured_output": {
+    "message": "Modellen returnerte en ustrukturert kandidat."
+  },
+  "promptAssist_warnings_target_mismatch": {
+    "message": "Svarmålet samsvarte ikke med dette utkastet."
+  },
+  "promptAssist_warnings_placeholder_mismatch": {
+    "message": "Én eller flere plassholdere ble endret."
+  },
+  "promptAssist_warnings_url_mismatch": {
+    "message": "Én eller flere URL-er ble endret."
+  },
+  "promptAssist_warnings_protected_token_mismatch": {
+    "message": "Beskyttet promptinnhold ble endret."
+  },
+  "promptAssist_warnings_code_fence_mismatch": {
+    "message": "Én eller flere kodeblokkavgrensninger ble endret eller er ikke lenger balansert."
+  },
+  "promptAssist_warnings_wrapper_mismatch": {
+    "message": "Én eller flere strukturerte seksjonsgrenser ble endret."
+  },
+  "promptAssist_warnings_large_rewrite": {
+    "message": "Omskrivingen er omfattende og må gjennomgås."
+  },
+  "promptAssist_warnings_unknown": {
+    "message": "Sikkerhetsmerknad for prompt."
+  },
+  "regenerateMessage_settings": {
+    "message": "Samtaleinnstillingene kunne ikke bekreftes. Det ble ikke bedt om noe nytt svar. Last inn denne lagrede chatten på nytt eller prøv igjen; den opprinnelige utvekslingen og utkastet ditt er beholdt."
+  },
+  "regenerateMessage_context": {
+    "message": "Serveren avviste ny generering fordi denne lagrede chatten bruker kontekst som ikke støttes. Se gjennom det lagrede oppsettet eller start en kompatibel chat; den opprinnelige utvekslingen og utkastet ditt er beholdt."
+  },
+  "regenerateMessage_changed": {
+    "message": "Den lagrede meldingen eller samtalen er endret. Den opprinnelige utvekslingen og utkastet ditt er beholdt. Last inn riktig chat på nytt før du genererer igjen."
+  },
+  "regenerateMessage_scope": {
+    "message": "Serveren eller den innloggede kontoen er endret. Den opprinnelige utvekslingen og utkastet ditt er beholdt. Gå tilbake til riktig server og konto, og last inn denne chatten på nytt."
+  },
+  "regenerateMessage_unsupported": {
+    "message": "Dette svaret eller det aktive oppsettet støtter ennå ikke ny generering. Den opprinnelige utvekslingen og utkastet ditt er beholdt. Se gjennom samtale- og svarinnstillingene eller start en kompatibel lagret chat."
+  },
+  "regenerateMessage_failed": {
+    "message": "Vi kunne ikke bekrefte det nye svaret. Den opprinnelige utvekslingen og utkastet ditt er beholdt. Last inn denne chatten på nytt og se gjennom gjenopprettingen før du genererer igjen."
+  },
+  "continueMessage_settings": {
+    "message": "Samtaleinnstillingene kunne ikke bekreftes, så svaret ble ikke videreført. Last inn denne lagrede chatten på nytt eller prøv igjen; den opprinnelige utvekslingen og utkastet ditt er beholdt."
+  },
+  "continueMessage_context": {
+    "message": "Serveren kunne ikke fortsette dette svaret fordi denne lagrede chatten bruker kontekst som ikke støttes. Se gjennom det lagrede oppsettet eller start en kompatibel chat; den opprinnelige utvekslingen og utkastet ditt er beholdt."
+  },
+  "continueMessage_changed": {
+    "message": "Den lagrede meldingen eller samtalen er endret. Den opprinnelige utvekslingen og utkastet ditt er beholdt. Last inn chatten på nytt før du fortsetter svaret."
+  },
+  "continueMessage_scope": {
+    "message": "Serveren eller den innloggede kontoen er endret. Den opprinnelige utvekslingen og utkastet ditt er beholdt. Gå tilbake til riktig server og konto, og last inn denne chatten på nytt."
+  },
+  "continueMessage_unsupported": {
+    "message": "Dette svaret kan ikke fortsettes her. Den opprinnelige utvekslingen og utkastet ditt er beholdt. For å fortsette kan du bruke «Ny gren» på dette svaret eller sende en oppfølgingsmelding."
+  },
+  "continueMessage_failed": {
+    "message": "Vi kunne ikke bekrefte det videreførte svaret. Den opprinnelige utvekslingen og utkastet ditt er beholdt. Last inn denne chatten på nytt og se etter det lagrede svaret før du prøver igjen."
+  },
+  "saveToNotesUnavailable": {
+    "message": "Notater er ikke tilgjengelig på denne serveren."
+  },
+  "openNote": {
+    "message": "Åpne notat"
+  },
+  "help_glossary": {
+    "message": "Ordliste"
+  },
+  "help_glossaryTerms_chat_label": {
+    "message": "Chat"
+  },
+  "help_glossaryTerms_chat_definition": {
+    "message": "En rekke meldinger mellom deg og en modell."
+  },
+  "help_glossaryTerms_temporaryChat_label": {
+    "message": "Midlertidig chat"
+  },
+  "help_glossaryTerms_temporaryChat_definition": {
+    "message": "En chat som ikke lagres i chatloggen din."
+  },
+  "help_glossaryTerms_saved_label": {
+    "message": "Lagret"
+  },
+  "help_glossaryTerms_saved_definition": {
+    "message": "Appen har lagret de siste endringene dine på denne enheten eller på serveren."
+  },
+  "help_glossaryTerms_tag_label": {
+    "message": "Etikett"
+  },
+  "help_glossaryTerms_tag_definition": {
+    "message": "En etikett du legger til for å gjøre relaterte notater eller chatter lettere å finne."
+  },
+  "help_glossaryTerms_character_label": {
+    "message": "Karakter"
+  },
+  "help_glossaryTerms_character_definition": {
+    "message": "En rolle med instruksjoner som former hvordan modellen svarer."
+  },
+  "help_glossaryTerms_avatar_label": {
+    "message": "Profilbilde"
+  },
+  "help_glossaryTerms_avatar_definition": {
+    "message": "Bildet som vises for en karakter."
+  },
+  "help_glossaryTerms_knowledge_label": {
+    "message": "Kunnskap"
+  },
+  "help_glossaryTerms_knowledge_definition": {
+    "message": "Kilder du kan søke i og bruke til å underbygge svar."
+  },
+  "help_glossaryTerms_searchContext_label": {
+    "message": "Søk og kontekst"
+  },
+  "help_glossaryTerms_searchContext_definition": {
+    "message": "Panelet der du finner kilder og velger hva modellen kan lese i en chat."
+  },
+  "help_glossaryTerms_compareModels_label": {
+    "message": "Sammenlign modeller"
+  },
+  "help_glossaryTerms_compareModels_definition": {
+    "message": "På den fullstendige chatsiden kan du sende den samme meldingen til flere modeller og sammenligne svarene."
   }
 }

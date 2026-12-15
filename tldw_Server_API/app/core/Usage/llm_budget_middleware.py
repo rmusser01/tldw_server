@@ -10,6 +10,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from tldw_Server_API.app.core.AuthNZ.auth_governor import get_auth_governor
+from tldw_Server_API.app.core.AuthNZ.bearer_only_ingress import bearer_only_ingress_path
 from tldw_Server_API.app.core.AuthNZ.ip_allowlist import resolve_client_ip
 from tldw_Server_API.app.core.AuthNZ.key_resolution import resolve_api_key_by_hash
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPrincipal
@@ -152,7 +153,7 @@ class LLMBudgetMiddleware(BaseHTTPMiddleware):
             Response: An HTTP response. May be a 403 JSONResponse when the key is forbidden, a 402 JSONResponse when the virtual key is over budget, or the downstream handler's Response when the request is allowed or enforcement is skipped.
         """
         path = request.url.path
-        if not self._should_check(path):
+        if bearer_only_ingress_path(request) is not None or not self._should_check(path):
             return await call_next(request)
 
         # Optional debug toggle for diagnosis. Enabled automatically in pytest contexts.

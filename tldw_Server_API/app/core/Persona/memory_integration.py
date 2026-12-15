@@ -14,6 +14,7 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.core.config import settings
+from tldw_Server_API.app.core.DB_Management.backends.base import UniqueConstraintError
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
@@ -62,7 +63,7 @@ class PersonaMemoryBackfillResult:
     processed_usage_events: int
     inserted_usage_events: int
     skipped_usage_events: int
-    next_checkpoint: dict[str, int]
+    next_checkpoint: dict[str, int | list[str]]
     completed: bool
 
 
@@ -556,7 +557,13 @@ def _deterministic_backfill_entry_id(*parts: str) -> str:
     return f"persona_mem_{digest[:24]}"
 
 
+class _PersonaMemoryBackfillError(RuntimeError):
+    """Domain error with a safe, explicit backfill failure message."""
+
+
 def _is_unique_entry_conflict(exc: Exception) -> bool:
+    if isinstance(exc, UniqueConstraintError) or isinstance(exc.__cause__, UniqueConstraintError):
+        return True
     message = str(exc).strip().lower()
     if "unique constraint failed" in message:
         return True
@@ -565,18 +572,47 @@ def _is_unique_entry_conflict(exc: Exception) -> bool:
     return False
 
 
-def _coerce_backfill_checkpoint(checkpoint: dict[str, Any] | None) -> tuple[int, int]:
-    if not isinstance(checkpoint, dict):
-        return 0, 0
+def _reconcile_existing_backfill(
+    db: CharactersRAGDB, entry_id: str, user_id: str, persona_id: str, *, hidden: bool
+) -> bool:
+    """Confirm the owned copy and apply a legacy hide without disturbing other edits."""
+    scope = {"entry_id": entry_id, "user_id": user_id, "persona_id": persona_id}
+    existing = db.get_persona_memory_entry_by_id(**scope, include_deleted=True)
+    if existing is None:
+        return False
+    if hidden and not existing["archived"] and not existing["deleted"]:
+        if not db.set_persona_memory_archived(**scope, archived=True):
+            raise _PersonaMemoryBackfillError("Could not archive the existing destination memory for backfill")
+    return True
+
+
+def _insert_backfill_entry(db: CharactersRAGDB, entry: dict[str, Any]) -> bool:
+    """Return whether this batch created the row, verifying identity on replay."""
     try:
-        semantic_offset = max(0, int(checkpoint.get("semantic_offset", 0)))
-    except (TypeError, ValueError):
-        semantic_offset = 0
+        db.add_persona_memory_entry(entry)
+    except Exception as exc:
+        if not _is_unique_entry_conflict(exc) or not _reconcile_existing_backfill(
+            db,
+            entry["id"],
+            entry["user_id"],
+            entry["persona_id"],
+            hidden=entry["memory_type"] == "legacy_semantic" and entry["archived"],
+        ):
+            raise
+        return False
+    return True
+
+
+def _backfill_position(checkpoint: dict[str, Any], stream: str) -> tuple[int, tuple[str, str]]:
+    """Offset-only checkpoints predate stable ordering and must replay from the beginning."""
+    after = checkpoint.get(f"{stream}_after")
+    if not isinstance(after, (list, tuple)) or len(after) != 2 or not all(isinstance(v, str) for v in after):
+        return 0, ("", "")
     try:
-        events_offset = max(0, int(checkpoint.get("events_offset", 0)))
-    except (TypeError, ValueError):
-        events_offset = 0
-    return semantic_offset, events_offset
+        count = max(0, int(checkpoint.get(f"{stream}_offset", 0)))
+    except (TypeError, ValueError, OverflowError):
+        count = 0
+    return count, (after[0], after[1])
 
 
 def retrieve_top_memories(
@@ -745,8 +781,9 @@ def backfill_persona_memory_from_legacy(
     """
     Backfill legacy personalization data to ChaCha persona memory entries.
 
-    The operation is idempotent (deterministic IDs), resumable (checkpoint offsets),
-    and opt-in gated (uses legacy personalization profile enabled state).
+    Hidden source memories remain archived. A failed batch raises and can be
+    retried from the last successful checkpoint using the same deterministic IDs.
+    Users who opted out are skipped.
     """
     empty_result = PersonaMemoryBackfillResult(
         processed_semantic=0,
@@ -762,27 +799,26 @@ def backfill_persona_memory_from_legacy(
         return empty_result
 
     safe_batch = max(1, min(int(batch_size), 1000))
-    semantic_offset, events_offset = _coerce_backfill_checkpoint(checkpoint)
+    saved = checkpoint if isinstance(checkpoint, dict) else {}
+    semantic_offset, semantic_after = _backfill_position(saved, "semantic")
+    events_offset, events_after = _backfill_position(saved, "events")
 
     chacha_db = None
+    normalized_user_id: str | None = None
     try:
         legacy_db, normalized_user_id = _get_db_for_user(user_id)
         if not _is_profile_opted_in(legacy_db, normalized_user_id):
             return empty_result
         chacha_db, _ = _open_chacha_db_for_user(user_id)
         if not _ensure_persona_profile_for_memory(chacha_db, user_id=normalized_user_id, persona_id=persona_id):
-            return empty_result
+            raise _PersonaMemoryBackfillError("Destination persona profile is unavailable for backfill")
 
         processed_semantic = 0
         inserted_semantic = 0
         skipped_semantic = 0
 
-        semantic_items, _ = legacy_db.list_semantic_memories(
-            user_id=normalized_user_id,
-            q=None,
-            limit=safe_batch,
-            offset=semantic_offset,
-            include_hidden=True,
+        semantic_items = legacy_db.list_persona_backfill_page(
+            normalized_user_id, "semantic", after=semantic_after, limit=safe_batch
         )
         for item in semantic_items:
             processed_semantic += 1
@@ -793,37 +829,34 @@ def backfill_persona_memory_from_legacy(
                 persona_id,
                 legacy_memory_id,
             )
+            hidden = bool(item.get("hidden"))
             content = str(item.get("content") or "").strip()
             if not content:
+                if hidden:
+                    _reconcile_existing_backfill(chacha_db, entry_id, normalized_user_id, persona_id, hidden=True)
                 skipped_semantic += 1
                 continue
-            try:
-                _ = chacha_db.add_persona_memory_entry(
-                    {
-                        "id": entry_id,
-                        "persona_id": str(persona_id),
-                        "user_id": str(normalized_user_id),
-                        "memory_type": "legacy_semantic",
-                        "content": content[:1024],
-                        "salience": 0.8 if bool(item.get("pinned")) else 0.4,
-                    }
-                )
+            entry = {
+                "id": entry_id,
+                "persona_id": str(persona_id),
+                "user_id": normalized_user_id,
+                "memory_type": "legacy_semantic",
+                "content": content[:1024],
+                "salience": 0.8 if bool(item.get("pinned")) else 0.4,
+                "archived": hidden,
+            }
+            if _insert_backfill_entry(chacha_db, entry):
                 inserted_semantic += 1
-            except Exception as exc:
-                if _is_unique_entry_conflict(exc):
-                    skipped_semantic += 1
-                    continue
-                raise
+            else:
+                skipped_semantic += 1
 
         processed_usage_events = 0
         inserted_usage_events = 0
         skipped_usage_events = 0
         usage_batch: list[dict[str, Any]] = []
         if include_usage_events and len(semantic_items) < safe_batch:
-            usage_batch = legacy_db.list_recent_events(
-                user_id=normalized_user_id,
-                limit=safe_batch,
-                offset=events_offset,
+            usage_batch = legacy_db.list_persona_backfill_page(
+                normalized_user_id, "events", after=events_after, limit=safe_batch
             )
             for event in usage_batch:
                 processed_usage_events += 1
@@ -841,29 +874,29 @@ def backfill_persona_memory_from_legacy(
                     "resource_id": event.get("resource_id"),
                     "tags": event.get("tags") or [],
                 }
-                try:
-                    _ = chacha_db.add_persona_memory_entry(
-                        {
-                            "id": entry_id,
-                            "persona_id": str(persona_id),
-                            "user_id": str(normalized_user_id),
-                            "memory_type": "legacy_usage_event",
-                            "content": json.dumps(payload, ensure_ascii=True, sort_keys=True),
-                            "salience": 0.0,
-                            "archived": True,
-                        }
-                    )
+                entry = {
+                    "id": entry_id,
+                    "persona_id": str(persona_id),
+                    "user_id": normalized_user_id,
+                    "memory_type": "legacy_usage_event",
+                    "content": json.dumps(payload, ensure_ascii=True, sort_keys=True),
+                    "salience": 0.0,
+                    "archived": True,
+                }
+                if _insert_backfill_entry(chacha_db, entry):
                     inserted_usage_events += 1
-                except Exception as exc:
-                    if _is_unique_entry_conflict(exc):
-                        skipped_usage_events += 1
-                        continue
-                    raise
+                else:
+                    skipped_usage_events += 1
 
-        next_semantic_offset = semantic_offset + len(semantic_items)
-        next_events_offset = events_offset
-        if include_usage_events and len(semantic_items) < safe_batch:
-            next_events_offset = events_offset + len(usage_batch)
+        next_checkpoint: dict[str, int | list[str]] = {
+            "semantic_offset": semantic_offset + processed_semantic,
+            "events_offset": events_offset + processed_usage_events,
+        }
+        for stream, rows, prior in (("semantic", semantic_items, semantic_after), ("events", usage_batch, events_after)):
+            if rows:
+                next_checkpoint[f"{stream}_after"] = [rows[-1]["timestamp"], rows[-1]["id"]]
+            elif prior != ("", ""):
+                next_checkpoint[f"{stream}_after"] = list(prior)
         completed = (
             len(semantic_items) < safe_batch
             and (
@@ -878,15 +911,20 @@ def backfill_persona_memory_from_legacy(
             processed_usage_events=processed_usage_events,
             inserted_usage_events=inserted_usage_events,
             skipped_usage_events=skipped_usage_events,
-            next_checkpoint={
-                "semantic_offset": next_semantic_offset,
-                "events_offset": next_events_offset,
-            },
+            next_checkpoint=next_checkpoint,
             completed=completed,
         )
     except Exception as exc:
-        logger.debug("persona memory backfill skipped: {}", exc)
-        return empty_result
+        logger.bind(
+            exception_type=type(exc).__name__,
+            user_id=normalized_user_id,
+            persona_id=persona_id,
+        ).warning("Persona memory backfill failed")
+        if isinstance(exc, _PersonaMemoryBackfillError):
+            raise
+        raise RuntimeError(
+            f"Persona memory backfill failed ({type(exc).__name__}). Retry from the last successful checkpoint."
+        ) from None
     finally:
         if chacha_db is not None:
             try:

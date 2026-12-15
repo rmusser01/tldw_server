@@ -1783,7 +1783,27 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Run a minimal stdio MCP server for workspace live certification.",
     )
+    parser.add_argument(
+        "--macro-runtime-proof",
+        action="store_true",
+        help="Run the isolated Chat Macros ACP runtime proof.",
+    )
+    parser.add_argument("--evidence-output", type=Path, help="Output file for the macro runtime proof.")
     args = parser.parse_args(argv)
+
+    if args.macro_runtime_proof:
+        if not (args.run and args.agent_profile and args.evidence_output):
+            parser.error("--macro-runtime-proof requires --run, --agent-profile, and --evidence-output")
+        if args.backend_live_e2e or args.backend_workspace_live_e2e or args.mcp_certification_server:
+            parser.error("--macro-runtime-proof cannot be combined with another live mode")
+        from tldw_Server_API.app.core.Agent_Client_Protocol.macro_runtime_eligibility import REQUIRED_CHECKS
+        from tldw_Server_API.tests.Chat_Macros.acp_proof_helpers import run_runtime_proof
+
+        checks = run_runtime_proof(args.agent_profile, args.evidence_output)
+        return 0 if all(checks.get(check) is True for check in REQUIRED_CHECKS) else 1
+
+    if args.evidence_output is not None:
+        parser.error("--evidence-output requires --macro-runtime-proof")
 
     if args.mcp_certification_server:
         return _run_mcp_certification_server()

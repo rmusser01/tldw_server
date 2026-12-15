@@ -497,7 +497,7 @@ describe("NotesManagerPage stage 23 responsive mobile layout", () => {
       expect(screen.getByTestId("notes-mobile-open-list-button")).toBeInTheDocument()
     })
 
-    expect(screen.queryByTestId("notes-create-study-pack-button")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("notes-study-menu-button")).not.toBeInTheDocument()
     expect(screen.getByTestId("notes-list-region").className).toContain(
       "motion-reduce:transition-none"
     )

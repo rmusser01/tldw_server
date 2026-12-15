@@ -17,6 +17,7 @@ from tldw_Server_API.app.api.v1.schemas.personal_context import (
     ExpectedVersionRequest,
     ExportRequest,
     ExportResponse,
+    PersonalContextSnapshotResponse,
     ProfileCreateRequest,
     ProposalListResponse,
     ProposalReviewRequest,
@@ -307,16 +308,37 @@ def create_proposal(
         return service.create_proposal(proposal)
 
 
+@router.get("/snapshot", response_model=PersonalContextSnapshotResponse)
+def get_agent_visible_snapshot(
+    workspace_id: str | None = Query(default=None, max_length=128),
+    limit: int = Query(default=20, ge=1, le=50),
+    service: PersonalContextService = Depends(get_personal_context_service),
+) -> PersonalContextSnapshotResponse:
+    """Return a bounded, version-fenced snapshot of agent-visible personal context."""
+
+    with _profile_api_errors():
+        return PersonalContextSnapshotResponse.model_validate(
+            service.build_agent_visible_snapshot(
+                workspace_id=workspace_id,
+                limit=limit,
+            )
+        )
+
+
 @router.post("/proposals/{proposal_id}/review", response_model=ProposalReviewResponse)
 def review_proposal(
     proposal_id: OpaquePath,
     request: ProposalReviewRequest,
     service: PersonalContextService = Depends(get_personal_context_service),
 ) -> ProposalReviewResponse:
-    """Accept or reject one proposal and shred its content body."""
+    """Accept or reject one proposal (with optional user payload edit) and shred its body."""
 
     with _profile_api_errors("Personal context proposal not found"):
-        receipt, record = service.review_proposal(proposal_id, action=request.action)
+        receipt, record = service.review_proposal(
+            proposal_id,
+            action=request.action,
+            edited_payload=request.payload,
+        )
         return ProposalReviewResponse(receipt=receipt, record=record)
 
 

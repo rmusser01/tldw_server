@@ -1069,6 +1069,8 @@ def test_media_postgres_migration_v25_adds_owned_media_schema_and_preserves_rows
                 "ck_media_system_operation_ownership",
                 connection=conn,
             )
+            # The pre-clone catalog had neither policy that references its marker.
+            backend.execute("DROP POLICY IF EXISTS media_tombstone_update ON Media", connection=conn)
             backend.execute(
                 "DROP POLICY IF EXISTS media_visibility_access ON Media",
                 connection=conn,
@@ -1108,6 +1110,7 @@ def test_media_postgres_migration_v25_adds_owned_media_schema_and_preserves_rows
                 connection=conn,
             ).rows[0]
 
+            assert db._postgres_policy_exists(conn, "media", "media_tombstone_update")  # nosec B101
             assert int(version) == 27
             assert all(
                 _column_definition(backend, conn, "media", column_name)

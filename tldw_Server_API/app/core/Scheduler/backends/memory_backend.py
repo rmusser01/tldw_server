@@ -7,6 +7,7 @@ import asyncio
 import uuid
 from collections import defaultdict
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
@@ -36,7 +37,7 @@ class MemoryBackend(QueueBackend):
         self.config = config
         self.tasks: dict[str, Task] = {}
         self.queues: dict[str, list[str]] = defaultdict(list)
-        self.idempotency_keys: dict[str, str] = {}
+        self.idempotency_keys: dict[tuple[str, str], str] = {}
         self.leaders: dict[str, dict[str, Any]] = {}
         self.dead_letter_queue: list[Task] = []
         self._schema_version = 1
@@ -63,15 +64,17 @@ class MemoryBackend(QueueBackend):
     async def enqueue(self, task: Task) -> str:
         """Add task to queue."""
         async with self._lock:
-            # Check idempotency
-            if task.idempotency_key:
-                if task.idempotency_key in self.idempotency_keys:
-                    # Return existing task ID
-                    return self.idempotency_keys[task.idempotency_key]
-                self.idempotency_keys[task.idempotency_key] = task.id
+            # Replaying one physical task must not reset its state or queue it twice.
+            if task.id in self.tasks:
+                return task.id
 
-            # Store task
-            self.tasks[task.id] = task
+            # Check idempotency
+            if task.idempotency_key is not None:
+                identity = (task.idempotency_key, task.idempotency_owner)
+                if identity in self.idempotency_keys:
+                    # Return existing task ID
+                    return self.idempotency_keys[identity]
+                self.idempotency_keys[identity] = task.id
 
             # Add to queue if ready
             if task.status == TaskStatus.PENDING:
@@ -81,6 +84,7 @@ class MemoryBackend(QueueBackend):
                 queue_name = task.queue_name or self.config.default_queue_name
                 self.queues[queue_name].append(task.id)
 
+            self.tasks[task.id] = replace(task)
             return task.id
 
     async def bulk_enqueue(self, tasks: list[Task]) -> list[str]:
@@ -90,6 +94,10 @@ class MemoryBackend(QueueBackend):
             task_id = await self.enqueue(task)
             task_ids.append(task_id)
         return task_ids
+
+    async def enqueue_occurrence(self, task: Task, occurrence_key: str) -> str:
+        task.idempotency_key = occurrence_key
+        return await self.enqueue(task)
 
     async def dequeue_atomic(self, queue_name: str, worker_id: str) -> Optional[Task]:
         """Atomically dequeue next task."""
@@ -129,7 +137,8 @@ class MemoryBackend(QueueBackend):
                 task.started_at = datetime.now(timezone.utc).replace(tzinfo=None)
                 task.retry_count += 1
 
-                return task
+                # Each claimant keeps its own lease ID when this task is reclaimed.
+                return replace(task)
 
             return None
 
@@ -149,7 +158,7 @@ class MemoryBackend(QueueBackend):
             task = self.tasks[task_id]
             if task.status != TaskStatus.RUNNING:
                 return False
-            if lease_id is not None and task.lease_id != lease_id:
+            if lease_id is None or task.lease_id != lease_id:
                 return False
             if worker_id is not None and task.worker_id != worker_id:
                 return False
@@ -180,14 +189,15 @@ class MemoryBackend(QueueBackend):
             task = self.tasks[task_id]
             if task.status != TaskStatus.RUNNING:
                 return False
-            if lease_id is not None and task.lease_id != lease_id:
+            if lease_id is None or task.lease_id != lease_id:
                 return False
             if worker_id is not None and task.worker_id != worker_id:
                 return False
 
             task.error = error
 
-            if not retry or task.retry_count >= task.max_retries:
+            # This backend counts claims, including the initial attempt.
+            if not retry or task.retry_count > task.max_retries:
                 task.status = TaskStatus.FAILED
             else:
                 task.status = TaskStatus.QUEUED
@@ -278,18 +288,27 @@ class MemoryBackend(QueueBackend):
 
     async def get_task(self, task_id: str) -> Optional[Task]:
         """Get task by ID."""
-        return self.tasks.get(task_id)
+        task = self.tasks.get(task_id)
+        return replace(task) if task else None
 
-    async def get_task_by_idempotency_key(self, idempotency_key: str) -> Optional[str]:
+    async def get_task_by_idempotency_key(self, idempotency_key: str, owner_id: Optional[str] = None) -> Optional[str]:
         """Lookup task ID for a given idempotency key."""
-        return self.idempotency_keys.get(idempotency_key)
+        if owner_id is not None:
+            return self.idempotency_keys.get((idempotency_key, owner_id))
+        matches = [task_id for (key, _), task_id in self.idempotency_keys.items() if key == idempotency_key]
+        return matches[0] if len(matches) == 1 else None
 
     async def update_task(self, task: Task) -> bool:
         """Update task state."""
         async with self._lock:
-            if task.id not in self.tasks:
+            previous = self.tasks.get(task.id)
+            if not previous:
                 return False
-            self.tasks[task.id] = task
+            if previous.status == TaskStatus.QUEUED and task.status != TaskStatus.QUEUED:
+                queued = self.queues[previous.queue_name or self.config.default_queue_name]
+                if task.id in queued:
+                    queued.remove(task.id)
+            self.tasks[task.id] = replace(task)
             return True
 
     async def get_queue_size(self, queue_name: str) -> int:
@@ -304,8 +323,8 @@ class MemoryBackend(QueueBackend):
             for task_id in queue_ids:
                 task = self.tasks.get(task_id)
                 if task and task.status == TaskStatus.QUEUED:
-                    if task.idempotency_key:
-                        self.idempotency_keys.pop(task.idempotency_key, None)
+                    if task.idempotency_key is not None:
+                        self.idempotency_keys.pop((task.idempotency_key, task.idempotency_owner), None)
                     self.tasks.pop(task_id, None)
                     removed += 1
             self.queues[queue_name] = []

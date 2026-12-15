@@ -33,6 +33,10 @@ from tldw_Server_API.app.core.LLM_Calls.adapter_utils import (
 )
 from tldw_Server_API.app.core.LLM_Calls.provider_results import raise_if_content_filtered
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.gateway_call import call_prompt_studio_llm
+from tldw_Server_API.app.core.Prompt_Management.prompt_studio.optimization_budget import (
+    check_provider_budget,
+    reported_tokens,
+)
 from tldw_Server_API.app.core.Prompt_Management.structured_prompts import (
     StructuredPromptAssemblyError,
     assemble_prompt_definition,
@@ -496,6 +500,7 @@ class PromptExecutor:
                 return
             await on_provider_success()
 
+        budget = check_provider_budget()
         provider_dispatched = False
         try:
             request = self._build_adapter_request(
@@ -542,12 +547,14 @@ class PromptExecutor:
                         else None
                     ),
                 )
+                if budget is not None:
+                    budget.record_response(api_endpoint, response)
                 raise_if_content_filtered(response)  # the legacy path gets the same refusal rule
             else:
                 provider_dispatched = True
                 response = await await_bounded_sync_call(
                     lambda request=request: call_prompt_studio_llm(
-                        normalize_provider(api_endpoint), request, timeout=timeout_seconds
+                        normalize_provider(api_endpoint), request, timeout=timeout_seconds, budget=budget
                     ),
                     pool=SYNC_ADAPTER_CALL_POOL,
                     exhaustion_message="Prompt Studio adapter capacity is exhausted",
@@ -558,6 +565,8 @@ class PromptExecutor:
                     ),
                 )
             content, tokens = self._coerce_llm_response(response)
+            if budget is not None:
+                budget.estimate_unreported(reported_tokens(api_endpoint, response), content)
             if on_provider_success is not None:
                 await await_owned_worker(on_provider_success())
             return {"content": content, "tokens": tokens}
@@ -591,18 +600,19 @@ class PromptExecutor:
             return None
         return signature
 
+    @classmethod
     def _build_prompt_request(
-        self,
+        cls,
         prompt: dict[str, Any],
         signature: Optional[dict[str, Any]],
         inputs: dict[str, Any],
     ) -> dict[str, Any]:
-        prepared_inputs = self._prepare_prompt_inputs(inputs)
+        prepared_inputs = cls._prepare_prompt_inputs(inputs)
         if prompt.get("prompt_format") == "structured" and prompt.get("prompt_definition"):
-            return self._build_structured_prompt_request(prompt, signature, prepared_inputs)
+            return cls._build_structured_prompt_request(prompt, signature, prepared_inputs)
 
         # Check original tokens before rendering so replacement text stays literal.
-        for match in self._PLACEHOLDER_PATTERN.finditer(prompt.get("user_prompt") or ""):
+        for match in cls._PLACEHOLDER_PATTERN.finditer(prompt.get("user_prompt") or ""):
             name = next(value for value in match.groupdict().values() if value is not None)
             if name not in prepared_inputs or not prepared_inputs[name].strip():
                 raise StructuredPromptAssemblyError(
@@ -611,18 +621,29 @@ class PromptExecutor:
                     variable_name=name,
                 )
 
-        final_prompt = self._build_prompt(prompt, signature, prepared_inputs)
+        final_prompt = cls._build_prompt(prompt, signature, prepared_inputs)
+        examples = prompt.get("few_shot_examples")
+        if isinstance(examples, list):
+            # Earlier legacy versions ignored this field. Only render captured demonstrations.
+            from ..structured_prompts.assembler import render_example_messages
+
+            demos = render_example_messages([item for item in examples if isinstance(item, dict) and item.get("source_case_id")])
+            if demos:
+                assembled = cls._build_legacy_assembled_messages(final_prompt, prompt.get("system_prompt"))
+                messages = cls._enforce_messages_length([*assembled[:-1], *demos, assembled[-1]])
+                return {"prompt": None, "messages": messages, "system_prompt": None, "assembled_messages": messages}
         return {
             "prompt": final_prompt,
             "messages": None,
             "system_prompt": prompt.get("system_prompt"),
-            "assembled_messages": self._build_legacy_assembled_messages(
+            "assembled_messages": cls._build_legacy_assembled_messages(
                 final_prompt,
                 prompt.get("system_prompt"),
             ),
         }
 
-    def _build_prompt(self, prompt: dict[str, Any], signature: Optional[dict[str, Any]],
+    @classmethod
+    def _build_prompt(cls, prompt: dict[str, Any], signature: Optional[dict[str, Any]],
                      inputs: dict[str, Any]) -> str:
         """
         Build the final prompt by substituting variables.
@@ -646,17 +667,17 @@ class PromptExecutor:
             if not key or not isinstance(key, str):
                 logger.warning(f"Skipping invalid variable key: {key!r}")
                 continue
-            if not self._VALID_TEMPLATE_KEY.fullmatch(key):
+            if not cls._VALID_TEMPLATE_KEY.fullmatch(key):
                 logger.warning(f"Skipping invalid variable key: {key!r}")
                 continue
 
             # Convert to string and validate length
             str_value = str(value) if value is not None else ""
-            if len(str_value) > self.MAX_VARIABLE_VALUE_LENGTH:
+            if len(str_value) > cls.MAX_VARIABLE_VALUE_LENGTH:
                 logger.warning(
-                    f"Variable '{key}' value truncated from {len(str_value)} to {self.MAX_VARIABLE_VALUE_LENGTH} chars"
+                    f"Variable '{key}' value truncated from {len(str_value)} to {cls.MAX_VARIABLE_VALUE_LENGTH} chars"
                 )
-                str_value = str_value[:self.MAX_VARIABLE_VALUE_LENGTH] + "... [truncated]"
+                str_value = str_value[:cls.MAX_VARIABLE_VALUE_LENGTH] + "... [truncated]"
             rendered_inputs[key] = str_value
 
         def _replace_placeholder(match: re.Match[str]) -> str:
@@ -665,23 +686,24 @@ class PromptExecutor:
                 return rendered_inputs[key]
             return match.group(0)
 
-        template = self._PLACEHOLDER_PATTERN.sub(_replace_placeholder, template)
+        template = cls._PLACEHOLDER_PATTERN.sub(_replace_placeholder, template)
 
         # Validate total prompt length
-        if len(template) > self.MAX_TOTAL_PROMPT_LENGTH:
+        if len(template) > cls.MAX_TOTAL_PROMPT_LENGTH:
             logger.warning(
-                f"Final prompt truncated from {len(template)} to {self.MAX_TOTAL_PROMPT_LENGTH} chars"
+                f"Final prompt truncated from {len(template)} to {cls.MAX_TOTAL_PROMPT_LENGTH} chars"
             )
-            template = template[:self.MAX_TOTAL_PROMPT_LENGTH] + "\n... [prompt truncated due to length]"
+            template = template[:cls.MAX_TOTAL_PROMPT_LENGTH] + "\n... [prompt truncated due to length]"
 
         # Add signature instructions if present
         if signature:
-            template = self._apply_signature_to_text(template, signature)
+            template = cls._apply_signature_to_text(template, signature)
 
         return template
 
+    @classmethod
     def _build_structured_prompt_request(
-        self,
+        cls,
         prompt: dict[str, Any],
         signature: Optional[dict[str, Any]],
         inputs: dict[str, Any],
@@ -709,8 +731,8 @@ class PromptExecutor:
                 "Single-text recipe must be rendered/applied first.",
             )
 
-        messages = self._apply_signature_to_messages(assembly.messages, signature)
-        messages = self._enforce_messages_length(messages)
+        messages = cls._apply_signature_to_messages(assembly.messages, signature)
+        messages = cls._enforce_messages_length(messages)
         return {
             "prompt": None,
             "messages": messages,
@@ -718,8 +740,9 @@ class PromptExecutor:
             "assembled_messages": [message.copy() for message in messages],
         }
 
+    @classmethod
     def _build_legacy_assembled_messages(
-        self,
+        cls,
         final_prompt: str,
         system_prompt: Optional[str],
     ) -> list[dict[str, str]]:
@@ -729,7 +752,8 @@ class PromptExecutor:
         messages.append({"role": "user", "content": final_prompt})
         return messages
 
-    def _prepare_prompt_inputs(self, inputs: dict[str, Any]) -> dict[str, str]:
+    @classmethod
+    def _prepare_prompt_inputs(cls, inputs: dict[str, Any]) -> dict[str, str]:
         prepared_inputs: dict[str, str] = {}
         for key, value in inputs.items():
             if not key or not isinstance(key, str):
@@ -737,11 +761,11 @@ class PromptExecutor:
                 continue
 
             str_value = str(value) if value is not None else ""
-            if len(str_value) > self.MAX_VARIABLE_VALUE_LENGTH:
+            if len(str_value) > cls.MAX_VARIABLE_VALUE_LENGTH:
                 logger.warning(
-                    f"Variable '{key}' value truncated from {len(str_value)} to {self.MAX_VARIABLE_VALUE_LENGTH} chars"
+                    f"Variable '{key}' value truncated from {len(str_value)} to {cls.MAX_VARIABLE_VALUE_LENGTH} chars"
                 )
-                str_value = str_value[:self.MAX_VARIABLE_VALUE_LENGTH] + "... [truncated]"
+                str_value = str_value[:cls.MAX_VARIABLE_VALUE_LENGTH] + "... [truncated]"
 
             prepared_inputs[key] = str_value
 
@@ -817,14 +841,15 @@ class PromptExecutor:
             + json.dumps(schema_shape, indent=2)
         )
 
-    def _enforce_messages_length(self, messages: list[dict[str, str]]) -> list[dict[str, str]]:
+    @classmethod
+    def _enforce_messages_length(cls, messages: list[dict[str, str]]) -> list[dict[str, str]]:
         rendered_messages = [message.copy() for message in messages]
         total_length = sum(len(message.get("content", "")) for message in rendered_messages)
-        if total_length <= self.MAX_TOTAL_PROMPT_LENGTH or not rendered_messages:
+        if total_length <= cls.MAX_TOTAL_PROMPT_LENGTH or not rendered_messages:
             return rendered_messages
 
         logger.warning(
-            f"Structured prompt truncated from {total_length} to {self.MAX_TOTAL_PROMPT_LENGTH} chars"
+            f"Structured prompt truncated from {total_length} to {cls.MAX_TOTAL_PROMPT_LENGTH} chars"
         )
 
         target_index = next(
@@ -833,7 +858,7 @@ class PromptExecutor:
             len(rendered_messages) - 1,
         )
         preserved_length = total_length - len(rendered_messages[target_index].get("content", ""))
-        remaining_budget = max(self.MAX_TOTAL_PROMPT_LENGTH - preserved_length, 0)
+        remaining_budget = max(cls.MAX_TOTAL_PROMPT_LENGTH - preserved_length, 0)
         notice = "\n... [prompt truncated due to length]"
 
         if remaining_budget <= 0:

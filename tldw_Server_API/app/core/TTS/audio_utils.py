@@ -8,16 +8,17 @@ import binascii
 import importlib.util
 import math
 import os
-import re
 import shutil
 import subprocess  # nosec B404
 import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Optional
 
 #
 # Third-party Imports
 import numpy as np
+import regex
 from loguru import logger
 
 _AUDIO_PROCESS_EXCEPTIONS = (
@@ -585,31 +586,59 @@ async def process_voice_reference_async(
         logger.error("Failed to process voice reference (async) ({})", type(e).__name__)
         return None, str(e)
 
+
+def _split_sentences(text: str) -> Iterator[str]:
+    """End a sentence after the entire punctuation grapheme, including any marks."""
+    start = 0
+    for punctuation in regex.finditer(r"(?=[.!?。！？])\X", text):
+        yield text[start:punctuation.end()].strip()
+        start = punctuation.end()
+    if tail := text[start:].strip():
+        yield tail
+
+
+def _split_long_word(word: str, limit: int) -> Iterator[str]:
+    """Keep graphemes intact unless one grapheme alone exceeds the provider limit."""
+    start = 0
+    for grapheme in regex.finditer(r"\X", word):
+        if grapheme.end() - start <= limit:
+            continue
+        if grapheme.start() > start:
+            yield word[start:grapheme.start()]
+            start = grapheme.start()
+        while grapheme.end() - start > limit:
+            yield word[start:start + limit]
+            start += limit
+    yield word[start:]
+
+
 def split_text_into_chunks(
     text: str,
     target_chars: int = 120,
     max_chars: int = 150,
     min_chars: int = 50,
 ) -> list[str]:
-    """Split text into sentence-based chunks with soft length targets."""
+    """Split at sentences and words within a hard code-point limit.
+
+    Oversize sentences collapse word separators to a space. Long tokens retain
+    their text, including clusters that require multiple code points.
+    """
     if not isinstance(text, str):
         text = str(text or "")
     text = text.strip()
     if not text:
         return []
 
+    if max_chars <= 0:
+        raise ValueError("max_chars must be positive")
+    target_chars = min(target_chars, max_chars)
     if len(text) <= max_chars:
-        return [text]
-
-    sentences = re.split(r"(?<=[.!?。！？])\s*", text)
-    sentences = [s.strip() for s in sentences if s and s.strip()]
-    if not sentences:
         return [text]
 
     chunks: list[str] = []
     current = ""
 
-    for sentence in sentences:
+    for sentence in _split_sentences(text):
         if len(sentence) > max_chars:
             if current:
                 chunks.append(current.strip())
@@ -617,7 +646,13 @@ def split_text_into_chunks(
             words = sentence.split()
             buf = ""
             for word in words:
-                if len(buf) + len(word) + 1 <= target_chars:
+                if len(word) > max_chars:
+                    if buf:
+                        chunks.append(buf)
+                    pieces = list(_split_long_word(word, max_chars))
+                    chunks.extend(pieces[:-1])
+                    buf = pieces[-1]
+                elif len(buf) + len(word) + 1 <= target_chars:
                     buf = f"{buf} {word}".strip()
                 else:
                     if buf:
@@ -637,11 +672,19 @@ def split_text_into_chunks(
     if current:
         chunks.append(current.strip())
 
-    if len(chunks) >= 2 and len(chunks[-1]) < min_chars:
+    if len(chunks) >= 2 and len(chunks[-1]) < min_chars and len(chunks[-2]) + 1 + len(chunks[-1]) <= max_chars:
         chunks[-2] = f"{chunks[-2]} {chunks[-1]}".strip()
         chunks.pop()
 
     return chunks
+
+
+def _fade_sample_count(sample_rate: int, crossfade_ms: int) -> int:
+    """Return the requested number of overlapping samples, or zero for no fade."""
+    try:
+        return max(0, int(sample_rate * (crossfade_ms / 1000.0)))
+    except _AUDIO_INT_PARSE_EXCEPTIONS:
+        return 0
 
 
 def crossfade_audio(
@@ -656,10 +699,7 @@ def crossfade_audio(
     if right is None or right.size == 0:
         return left
 
-    try:
-        fade_samples = int(sample_rate * (crossfade_ms / 1000.0))
-    except _AUDIO_INT_PARSE_EXCEPTIONS:
-        fade_samples = 0
+    fade_samples = _fade_sample_count(sample_rate, crossfade_ms)
     if fade_samples <= 0:
         return np.concatenate([left, right])
 
@@ -684,6 +724,48 @@ def crossfade_audio(
         merged = np.clip(merged, -1.0, 1.0) * max_val
         return merged.astype(left.dtype)
     return merged.astype(np.float32)
+
+
+def crossfade_audio_parts(parts: list[np.ndarray], sample_rate: int, crossfade_ms: int = 50) -> np.ndarray:
+    """Join mono segments with the sample values and dtype of successive two-part fades."""
+    audio = [part for part in parts if part.size]
+    if not audio:
+        return parts[-1] if parts else np.empty(0, dtype=np.float32)
+    if len(audio) == 1:
+        return audio[0]
+
+    fade = _fade_sample_count(sample_rate, crossfade_ms)
+    if not fade:
+        # Pairwise promotion can differ from taking a common dtype across all inputs.
+        dtype = audio[0].dtype
+        pending = [audio[0]]
+        for part in audio[1:]:
+            promoted = np.promote_types(dtype, part.dtype)
+            if promoted != dtype and len(pending) > 1:
+                pending = [np.concatenate(pending, dtype=dtype)]
+            pending.append(part)
+            dtype = promoted
+        return np.concatenate(pending, dtype=dtype)
+
+    first = audio[0]
+    size = first.size
+    for part in audio[1:]:
+        size += part.size - min(fade, size, part.size)
+    output_dtype = first.dtype if np.issubdtype(first.dtype, np.integer) else np.float32
+    output = np.empty(size, dtype=output_dtype)
+    used = first.size
+    output[:used] = first
+    pending_start = 0
+    for part in audio[1:]:
+        overlap_start = used - min(fade, used, part.size)
+        # The previous join's new samples must go through left-side quantization
+        # on this fade. Earlier finalized samples can stay in the output buffer.
+        start = min(pending_start, overlap_start)
+        joined = crossfade_audio(output[start:used], part, sample_rate, crossfade_ms)
+        used = start + joined.size
+        output[start:used] = joined
+        pending_start = overlap_start
+    return output
 
 
 def _to_float_mono(audio: np.ndarray) -> np.ndarray:

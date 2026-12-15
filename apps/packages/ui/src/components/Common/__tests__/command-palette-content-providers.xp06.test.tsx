@@ -52,7 +52,12 @@ describe("useCommandPaletteContentProviders (XP-06)", () => {
     vi.clearAllMocks()
     mocks.searchConversationsWithMeta.mockResolvedValue({
       chats: [
-        { id: "c1", title: "Explain LoRA", created_at: "2026-01-01T00:00:00Z" },
+        {
+          id: "c1",
+          title: "Explain LoRA",
+          created_at: "2026-01-01T00:00:00Z",
+          match_snippet: "…fine-tune with **LoRA** `adapters`."
+        },
         { id: "c2", title: "", created_at: "2026-01-02T00:00:00Z" }
       ],
       total: 2
@@ -64,9 +69,9 @@ describe("useCommandPaletteContentProviders (XP-06)", () => {
           title: "LoRA notes",
           content: "Low-rank adapters",
           snippet: [
-            { text: "Fine-tune with ", match: false },
+            { text: "…Fine-tune with **", match: false },
             { text: "LoRA", match: true },
-            { text: " adapters", match: false }
+            { text: "** `adapters`", match: false }
           ]
         }
       ]
@@ -95,6 +100,10 @@ describe("useCommandPaletteContentProviders (XP-06)", () => {
       ["chat", "Explain LoRA", "/chat?chat=c1"],
       ["chat", "Untitled chat", "/chat?chat=c2"]
     ])
+    expect(items.map((entry) => entry.description)).toEqual([
+      "…fine-tune with LoRA adapters.",
+      undefined
+    ])
 
     act(() => items[0].action())
     expect(location.current).toBe("/chat?chat=c1")
@@ -116,10 +125,40 @@ describe("useCommandPaletteContentProviders (XP-06)", () => {
     expect(items.map((entry) => [entry.category, entry.label, entry.targetPath])).toEqual([
       ["note", "LoRA notes", "/notes?note=n1"]
     ])
-    // The match in context, as plain text.
-    expect(items[0].description).toBe("Fine-tune with LoRA adapters")
+    expect(items[0].description).toBe("…Fine-tune with LoRA adapters")
 
     act(() => items[0].action())
     expect(location.current).toBe("/notes?note=n1")
+  })
+
+  it.each([
+    {
+      scenario: "keeps a matched link destination visible",
+      snippet: [
+        { text: "Read the [manual](https://", match: false },
+        { text: "example.com", match: true },
+        { text: "/guide)", match: false }
+      ],
+      expected: "Read the [manual](https://example.com/guide)"
+    },
+    {
+      scenario: "keeps usable text when the excerpt includes an invalid segment",
+      snippet: [
+        null,
+        { text: "Read **", match: false },
+        { text: "manual", match: true },
+        { text: "**", match: false },
+        { text: 12 }
+      ],
+      expected: "Read manual"
+    }
+  ])("$scenario", async ({ snippet, expected }) => {
+    mocks.searchNotes.mockResolvedValue({ items: [{ id: "n1", snippet }] })
+    const { hook } = renderProviders()
+    const notes = hook.result.current.find((provider) => provider.id === "notes")!
+
+    const [item] = await notes.search("manual", new AbortController().signal)
+
+    expect(item.description).toBe(expected)
   })
 })

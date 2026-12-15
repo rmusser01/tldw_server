@@ -99,7 +99,8 @@ Notes:
 ### Prompts / Prompt Studio DB
 - Purpose: Prompt library, keyword FTS, projects, signatures, test cases, evaluations, optimizations.
 - Per-user file: `<USER_DB_BASE_DIR>/<user_id>/prompts_user_dbs/user_prompts_v2.sqlite`
-- FTS5 enabled for prompts/keywords; Prompt Studio migrations under `.../migrations`.
+- Prompt library schema v7 rebuilds both FTS5 indexes on the first open of an older library. Close older server processes before upgrading so their existing connections cannot reintroduce stale search terms. Allow write access and time proportional to the stored prompt text. A failed upgrade rolls back, and the next open retries. Subsequent opens reuse the indexes.
+- Prompt Studio migrations are under `.../migrations`.
 - DI: `get_prompts_db_for_user`
 - Code: tldw_Server_API/app/core/DB_Management/Prompts_DB.py:180, PromptStudioDatabase.py:1
 

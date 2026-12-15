@@ -11,17 +11,22 @@ from tldw_Server_API.app.core.AuthNZ.profile_version import (
     VersionedUserWriteGateway,
 )
 
-# SET right-hand sides read the old row on both backends.
+# SET right-hand sides read the old row on both backends. email_changed_at keeps its time while previous_email
+# is kept: it is when the stored previous address stopped being the account's (TASK-15685).
 _UPDATE_EMAIL_SQLITE = (
     "UPDATE users SET email = ?, previous_email = CASE WHEN previous_email IS NOT NULL"
     " AND email_changed_at > datetime('now', '-7 days') THEN previous_email ELSE NULLIF(email, '') END,"
-    " email_changed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP"
+    " email_changed_at = CASE WHEN previous_email IS NOT NULL"
+    " AND email_changed_at > datetime('now', '-7 days') THEN email_changed_at ELSE CURRENT_TIMESTAMP END,"
+    " updated_at = CURRENT_TIMESTAMP"
     " WHERE id = ? AND LOWER(email) <> LOWER(?)"
 )
 _UPDATE_EMAIL_POSTGRES = (
     "UPDATE users SET email = $1, previous_email = CASE WHEN previous_email IS NOT NULL"
     " AND email_changed_at > CURRENT_TIMESTAMP - INTERVAL '7 days' THEN previous_email ELSE NULLIF(email, '') END,"
-    " email_changed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP"
+    " email_changed_at = CASE WHEN previous_email IS NOT NULL"
+    " AND email_changed_at > CURRENT_TIMESTAMP - INTERVAL '7 days' THEN email_changed_at ELSE CURRENT_TIMESTAMP END,"
+    " updated_at = CURRENT_TIMESTAMP"
     " WHERE id = $2 AND LOWER(email) <> LOWER($3)"
 )
 
@@ -74,8 +79,9 @@ async def update_user_email(
     """Change one user's email and record the previous address.
 
     An address equal in any letter case is no change (empty ``affected_user_ids``).
-    Within 7 days of the last change the original previous address is kept, so
-    repeated changes cannot push the owner's address out (PR 3 sends lock mail to it).
+    Within 7 days of a chain's first change the original previous address is kept, with
+    ``email_changed_at`` still that first change's time, so repeated changes cannot push
+    the owner's address out (lock mail goes to it). A later change does not extend the 7 days.
     """
     statement = _UPDATE_EMAIL_POSTGRES if backend == "postgres" else _UPDATE_EMAIL_SQLITE
     return await (gateway or VersionedUserWriteGateway(backend)).execute_update(
@@ -93,9 +99,9 @@ async def read_lock_state_for_identity_write(connection: Any, *, backend: str, u
 
     On PostgreSQL the row stays locked until that transaction ends, so an account lock or take-back (whose
     first write updates this row) waits for it. ``FOR NO KEY UPDATE``, not ``FOR UPDATE``: the latter also
-    blocks the ``KEY SHARE`` of a foreign-key insert on another connection, and the password reset revokes
-    sessions (blacklist rows) on one while it holds this lock. On SQLite the request transaction already holds
-    the write lock. None when there is no row (TASK-15679).
+    blocks the ``KEY SHARE`` of a foreign-key insert on another connection (the password reset revoked sessions,
+    blacklist rows, on one until TASK-15682 moved them onto the request's connection; other writers may still).
+    On SQLite the request transaction already holds the write lock. None when there is no row (TASK-15679).
     """
     if backend == "postgres":
         row = await connection.fetchrow(

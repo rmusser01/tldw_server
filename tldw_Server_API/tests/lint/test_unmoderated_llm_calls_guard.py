@@ -57,7 +57,7 @@ EXEMPT_ID_MODULES: dict[str, tuple[str, ...]] = {
         "core/Evaluations/rag_evaluator.py",
         "core/Evaluations/response_quality_evaluator.py",
     ),
-    "moderation.classifier": ("core/Moderation/classification.py", "core/Moderation/semantic_matcher.py"),
+    "moderation.classifier": ("core/Moderation/classification.py",),
 }
 
 RATCHET = _ceilings.Ratchet(

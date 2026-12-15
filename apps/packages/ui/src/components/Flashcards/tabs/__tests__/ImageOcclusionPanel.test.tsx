@@ -101,7 +101,7 @@ describe("ImageOcclusionPanel", () => {
     render(<ImageOcclusionPanel />)
 
     const awaitingImageNotice = screen.getByText(
-      "Choose an image to begin authoring occlusions."
+      "Choose or paste an image to begin authoring occlusions."
     )
     expect(awaitingImageNotice.closest('[data-ds-component="Alert"]')).toBeInTheDocument()
 

@@ -643,7 +643,7 @@ export function HeaderShortcuts({
               type="button"
               onClick={handleDisplayModeToggle}
               aria-pressed={displayMode === "legacy"}
-              className="rounded border border-border bg-surface2 px-2 py-1 text-xs text-text hover:bg-surface3"
+              className="rounded border border-border bg-surface2 px-2 py-1 text-xs text-text hover:bg-elevated"
             >
               {displayMode === "current"
                 ? t("option:header.launcherLegacySheetView", "Legacy sheet view")

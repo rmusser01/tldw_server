@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -134,13 +135,14 @@ def resolve_call_sites(
     file_path: str,
     language_id: str,
     provenance: str,
+    target_visible: Callable[[JvmCallSite, CodeGraphNode], bool] | None = None,
 ) -> tuple[tuple[CodeGraphEdge, ...], tuple[CodeGraphUnresolvedRef, ...]]:
     """Resolve deferred same-file calls into edges or unresolved references."""
     edges: list[CodeGraphEdge] = []
     unresolved_refs: list[CodeGraphUnresolvedRef] = []
     for call in call_sites:
         target = callable_by_name.get(call.reference_name)
-        if target is None:
+        if target is None or (target_visible is not None and not target_visible(call, target)):
             unresolved_refs.append(
                 CodeGraphUnresolvedRef(
                     from_node_id=call.source_node_id,

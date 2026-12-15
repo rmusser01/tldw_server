@@ -880,3 +880,134 @@ def test_mlx_loader_cache_keys_on_resolved_config_model_id(monkeypatch):
     model_b = mlx_mod.load_parakeet_mlx_model()
 
     assert model_a is not model_b
+
+
+@pytest.mark.parametrize(
+    ("attributes", "expected"),
+    [({"confidence": 0}, 0.0), ({"confidence": 0.5}, 0.5), ({"confidence": 1}, 1.0),
+     ({}, 1.0), ({"confidence": None}, 1.0), ({"confidence": "unknown"}, 1.0)],
+)
+def test_mlx_structured_confidence_matches_normalized_dictionary(monkeypatch, attributes, expected):
+    mlx_mod, _ = _fake_mlx_loader(monkeypatch, {})
+    token = types.SimpleNamespace(text="word", **attributes)
+    sentence = types.SimpleNamespace(text="word", tokens=[token], **attributes)
+    object_result = mlx_mod._as_structured_artifact(types.SimpleNamespace(text="word", sentences=[sentence]))
+    reference = mlx_mod._as_structured_artifact({
+        "text": "word",
+        "sentences": [{"text": "word", "confidence": expected, "tokens": [{"text": "word", "confidence": expected}]}],
+    })
+    for result in (object_result, reference):
+        assert result["sentences"][0]["confidence"] == expected  # nosec B101
+        assert result["sentences"][0]["tokens"][0]["confidence"] == expected  # nosec B101
+        assert result["tokens"][0]["confidence"] == expected  # nosec B101
+
+
+def test_mlx_file_and_live_sessions_retain_their_requested_models(monkeypatch, tmp_path):
+    from contextlib import ExitStack, closing
+
+    settings = {"mlx_model_id": "model-A"}
+    mlx_mod, factory = _fake_mlx_loader(monkeypatch, settings)
+    core = sys.modules["mlx.core"]
+    monkeypatch.setattr(core, "array", np.asarray, raising=False)
+    monkeypatch.setattr(core, "float32", np.float32, raising=False)
+
+    def build(model_id, **_kwargs):
+        word = types.SimpleNamespace(text=model_id, confidence=0)
+        sentence = types.SimpleNamespace(text=model_id, confidence=0, tokens=[word])
+        result = types.SimpleNamespace(text=model_id, sentences=[sentence])
+        return types.SimpleNamespace(
+            transcribe=lambda *args, **kwargs: result,
+            transcribe_stream=lambda **kwargs: types.SimpleNamespace(result=result, add_audio=lambda _samples: None,
+                                                                      __exit__=lambda *_exc: None),
+        )
+
+    factory.side_effect = build
+    samples = np.zeros(64, dtype=np.float32)
+    wav = tmp_path / "short.wav"
+    sf.write(wav, samples, 16000)
+
+    with ExitStack() as sessions:
+        a = sessions.enter_context(closing(mlx_mod.create_parakeet_mlx_streaming_session(model_path="model-A")))
+        first = mlx_mod.transcribe_with_parakeet_mlx(wav, model_path="model-A", return_structured=True)
+        b = sessions.enter_context(closing(mlx_mod.create_parakeet_mlx_streaming_session(model_path="model-B")))
+        second = mlx_mod.transcribe_with_parakeet_mlx(wav, model_path="model-B", return_structured=True)
+        settings["mlx_model_id"] = "model-B"
+        assert factory.call_count == 2  # nosec B101
+        assert mlx_mod.load_parakeet_mlx_model() is b.model  # nosec B101
+        assert mlx_mod.load_parakeet_mlx_model(force_reload=True) is not b.model  # nosec B101
+        settings["mlx_model_id"] = "configured-C"
+        assert mlx_mod.transcribe_with_parakeet_mlx(wav) == "configured-C"  # nosec B101
+        mlx_mod.unload_parakeet_mlx_model()
+        for artifact, model_id in ((first, "model-A"), (second, "model-B"),
+                                   (a.add_audio(samples), "model-A"), (b.add_audio(samples), "model-B")):
+            assert artifact["text"] == model_id  # nosec B101
+            assert artifact["sentences"][0]["confidence"] == 0  # nosec B101
+            assert artifact["tokens"][0]["confidence"] == 0  # nosec B101
+
+
+def test_mlx_unload_and_overlapping_load_retire_only_the_old_model(monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    mlx_mod, factory = _fake_mlx_loader(monkeypatch, {})
+    old = mlx_mod.load_parakeet_mlx_model(model_path="A")
+    order = []
+
+    def new_model(model_id, **_kwargs):
+        order.append(model_id)
+        return object()
+
+    factory.side_effect = new_model
+    metal = types.SimpleNamespace(clear_cache=lambda: order.append("clear"))
+    monkeypatch.setattr(sys.modules["mlx.core"], "metal", metal, raising=False)
+    detached = threading.Event()
+    request_started = threading.Event()
+    real_lock = mlx_mod._mlx_model_cache_lock
+    retire_thread = None
+
+    class PauseAfterUnlock:
+        def __enter__(self):
+            real_lock.acquire()
+
+        def __exit__(self, *_exc):
+            real_lock.release()
+            if threading.current_thread() is retire_thread:
+                detached.set()
+                assert request_started.wait(5)  # nosec B101
+
+    def retire():
+        nonlocal retire_thread
+        retire_thread = threading.current_thread()
+        mlx_mod.unload_parakeet_mlx_model()
+
+    def request_b():
+        try:
+            return mlx_mod.load_parakeet_mlx_model(model_path="B")
+        finally:
+            request_started.set()
+
+    monkeypatch.setattr(mlx_mod, "_mlx_model_cache_lock", PauseAfterUnlock())
+    def runtime_available():
+        request_started.set()
+        return True
+
+    monkeypatch.setattr(mlx_mod, "check_mlx_available", runtime_available)
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        retiring = workers.submit(retire)
+        assert detached.wait(5)  # nosec B101
+        replacement = workers.submit(request_b).result(timeout=5)
+        retiring.result(timeout=5)
+
+    assert replacement is not old  # nosec B101
+    assert order == ["clear", "B"]  # nosec B101
+    assert mlx_mod.load_parakeet_mlx_model(model_path="B") is replacement  # nosec B101
+    assert factory.call_count == 2  # nosec B101
+
+
+def test_mlx_direct_injected_cache_needs_no_runtime(monkeypatch):
+    mlx_mod, factory = _fake_mlx_loader(monkeypatch, {})
+    injected = object()
+    monkeypatch.setattr(mlx_mod, "_mlx_model_cache", injected)
+    monkeypatch.setattr(mlx_mod, "check_mlx_available", lambda: False)
+    assert mlx_mod.load_parakeet_mlx_model(model_path="requested") is injected  # nosec B101
+    assert factory.call_count == 0  # nosec B101

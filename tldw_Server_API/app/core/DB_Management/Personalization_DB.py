@@ -17,11 +17,11 @@ import json
 import sqlite3
 import threading
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from loguru import logger
 
@@ -29,8 +29,343 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import (
     DatabasePaths,
     require_trusted_database_parent_exists,
 )
+from tldw_Server_API.app.core.DB_Management.sql_utils import split_sql_statements
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import configure_sqlite_connection
 from tldw_Server_API.app.core.exceptions import InvalidStoragePathError
+
+_SCHEMA_REVISION = 1
+
+_SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS profiles (
+    user_id TEXT PRIMARY KEY,
+    enabled INTEGER NOT NULL DEFAULT 0,
+    alpha REAL NOT NULL DEFAULT 0.2,
+    beta REAL NOT NULL DEFAULT 0.6,
+    gamma REAL NOT NULL DEFAULT 0.2,
+    recency_half_life_days INTEGER NOT NULL DEFAULT 14,
+    proactive_enabled INTEGER NOT NULL DEFAULT 1,
+    proactive_frequency TEXT NOT NULL DEFAULT 'normal',
+    proactive_types TEXT,
+    quiet_hours_start TEXT,
+    quiet_hours_end TEXT,
+    response_style TEXT NOT NULL DEFAULT 'balanced',
+    preferred_format TEXT NOT NULL DEFAULT 'auto',
+    session_continuity_enabled INTEGER NOT NULL DEFAULT 1,
+    session_summaries_enabled INTEGER NOT NULL DEFAULT 1,
+    companion_reflections_enabled INTEGER NOT NULL DEFAULT 1,
+    companion_daily_reflections_enabled INTEGER NOT NULL DEFAULT 1,
+    companion_weekly_reflections_enabled INTEGER NOT NULL DEFAULT 1,
+    purged_at TEXT,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS usage_events (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    timestamp TEXT NOT NULL,
+    type TEXT NOT NULL,
+    resource_id TEXT,
+    tags TEXT,
+    metadata TEXT,
+    FOREIGN KEY (user_id) REFERENCES profiles(user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_usage_user_ts ON usage_events(user_id, timestamp DESC);
+
+CREATE TABLE IF NOT EXISTS semantic_memories (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    content TEXT NOT NULL,
+    tags TEXT,
+    pinned INTEGER NOT NULL DEFAULT 0,
+    hidden INTEGER NOT NULL DEFAULT 0,
+    last_validated TEXT,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES profiles(user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_semantic_user ON semantic_memories(user_id);
+CREATE INDEX IF NOT EXISTS idx_semantic_user_created_id
+    ON semantic_memories(user_id, created_at DESC, id);
+
+CREATE TABLE IF NOT EXISTS episodic_memories (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    event_id TEXT,
+    timestamp TEXT NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES profiles(user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_episodic_user_ts ON episodic_memories(user_id, timestamp DESC);
+
+CREATE TABLE IF NOT EXISTS topic_profiles (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    label TEXT NOT NULL,
+    score REAL NOT NULL DEFAULT 0,
+    centroid_embedding BLOB,
+    last_seen TEXT NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES profiles(user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_topics_user ON topic_profiles(user_id);
+CREATE INDEX IF NOT EXISTS idx_topics_score ON topic_profiles(user_id, score DESC);
+
+CREATE TABLE IF NOT EXISTS companion_activity_events (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    source_type TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    surface TEXT NOT NULL,
+    dedupe_key TEXT NOT NULL,
+    tags TEXT,
+    provenance_json TEXT NOT NULL,
+    metadata_json TEXT,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES profiles(user_id),
+    UNIQUE(user_id, dedupe_key)
+);
+CREATE INDEX IF NOT EXISTS idx_companion_activity_user_created
+    ON companion_activity_events(user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS companion_knowledge_cards (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    card_type TEXT NOT NULL,
+    title TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    evidence_json TEXT NOT NULL,
+    score REAL NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'active',
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES profiles(user_id),
+    UNIQUE(user_id, card_type, title)
+);
+CREATE INDEX IF NOT EXISTS idx_companion_knowledge_user_score
+    ON companion_knowledge_cards(user_id, score DESC, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS companion_goals (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT,
+    goal_type TEXT NOT NULL,
+    config_json TEXT NOT NULL,
+    progress_json TEXT NOT NULL,
+    origin_kind TEXT NOT NULL DEFAULT 'manual',
+    progress_mode TEXT NOT NULL DEFAULT 'manual',
+    derivation_key TEXT,
+    evidence_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'active',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES profiles(user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_companion_goals_user_updated
+    ON companion_goals(user_id, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS personal_context_profile_keys (
+    profile_id TEXT PRIMARY KEY,
+    key_version INTEGER NOT NULL,
+    integrity_key_version INTEGER NOT NULL,
+    wrapped_profile_key BLOB NOT NULL,
+    wrap_nonce BLOB NOT NULL,
+    wrapped_integrity_key BLOB NOT NULL,
+    integrity_wrap_nonce BLOB NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS personal_context_object_versions (
+    profile_id TEXT NOT NULL,
+    object_type TEXT NOT NULL,
+    object_id TEXT NOT NULL,
+    version_id TEXT NOT NULL,
+    parent_version_id TEXT,
+    schema_version INTEGER NOT NULL,
+    algorithm TEXT NOT NULL,
+    key_version INTEGER NOT NULL,
+    nonce BLOB NOT NULL,
+    wrapped_dek BLOB NOT NULL,
+    wrapped_dek_nonce BLOB NOT NULL,
+    ciphertext BLOB NOT NULL,
+    integrity_tag TEXT NOT NULL,
+    payload_size_bytes INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (profile_id, object_type, object_id, version_id)
+);
+
+CREATE TABLE IF NOT EXISTS personal_context_object_heads (
+    profile_id TEXT NOT NULL,
+    object_type TEXT NOT NULL,
+    object_id TEXT NOT NULL,
+    current_version_id TEXT NOT NULL,
+    PRIMARY KEY (profile_id, object_type, object_id)
+);
+
+CREATE TABLE IF NOT EXISTS personal_context_runtime_heads (
+    profile_id TEXT NOT NULL,
+    scope_id TEXT NOT NULL,
+    current_version_id TEXT NOT NULL,
+    PRIMARY KEY (profile_id, scope_id)
+);
+
+CREATE TABLE IF NOT EXISTS personal_context_receipts (
+    profile_id TEXT NOT NULL,
+    receipt_id TEXT NOT NULL,
+    version_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (profile_id, receipt_id)
+);
+
+CREATE TABLE IF NOT EXISTS personal_context_publication_profiles (
+    profile_id TEXT PRIMARY KEY,
+    next_sequence INTEGER NOT NULL CHECK (next_sequence >= 1),
+    activation_covered_through_sequence INTEGER NOT NULL DEFAULT 0,
+    purge_generation INTEGER NOT NULL CHECK (purge_generation >= 0),
+    activation_epoch TEXT,
+    continuity_token TEXT,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS personal_context_publication_relay_leases (
+    profile_id TEXT PRIMARY KEY,
+    owner_token TEXT NOT NULL,
+    expires_at_ns INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS personal_context_activations (
+    activation_id TEXT PRIMARY KEY,
+    profile_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    baseline_digest TEXT NOT NULL,
+    purge_generation INTEGER NOT NULL CHECK (purge_generation >= 0),
+    publication_watermark INTEGER NOT NULL CHECK (publication_watermark >= 0),
+    state TEXT NOT NULL CHECK (state IN ('prepared','installed','active','expired')),
+    sync_receipt_id TEXT,
+    home_server_cursor INTEGER,
+    activation_epoch TEXT,
+    continuity_token TEXT,
+    algorithm TEXT NOT NULL,
+    key_version INTEGER NOT NULL,
+    nonce BLOB NOT NULL,
+    wrapped_dek BLOB NOT NULL,
+    wrapped_dek_nonce BLOB NOT NULL,
+    ciphertext BLOB NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_personal_context_activation_device
+    ON personal_context_activations(profile_id, device_id, created_at);
+CREATE TABLE IF NOT EXISTS personal_context_activation_devices (
+    activation_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    dataset_id TEXT NOT NULL,
+    baseline_digest TEXT NOT NULL,
+    local_receipt_id TEXT NOT NULL,
+    sync_ack_receipt_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (activation_id, device_id)
+);
+
+CREATE TABLE IF NOT EXISTS personal_context_publication_relay_attention (
+    profile_id TEXT NOT NULL,
+    profile_publication_sequence INTEGER NOT NULL,
+    error_code TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (profile_id, profile_publication_sequence)
+);
+
+CREATE TABLE IF NOT EXISTS personal_context_purge_cleanup_intents (
+    intent_id TEXT PRIMARY KEY,
+    profile_id TEXT NOT NULL,
+    old_generation_through INTEGER NOT NULL CHECK (old_generation_through >= 0),
+    purge_generation INTEGER NOT NULL CHECK (purge_generation = old_generation_through + 1),
+    origin TEXT NOT NULL CHECK (origin = 'direct_confirmed_full_profile_purge'),
+    state TEXT NOT NULL CHECK (state IN ('pending','claimed','complete')),
+    owner_token TEXT,
+    claim_expires_at_ns INTEGER,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    completed_at TEXT,
+    CHECK (
+        (state = 'pending' AND owner_token IS NULL AND claim_expires_at_ns IS NULL AND completed_at IS NULL)
+        OR (state = 'claimed' AND owner_token IS NOT NULL AND claim_expires_at_ns IS NOT NULL AND completed_at IS NULL)
+        OR (state = 'complete' AND owner_token IS NOT NULL AND claim_expires_at_ns IS NULL AND completed_at IS NOT NULL)
+    ),
+    UNIQUE (profile_id, purge_generation)
+);
+
+CREATE TABLE IF NOT EXISTS personal_context_publication_batches (
+    profile_id TEXT NOT NULL,
+    profile_publication_sequence INTEGER NOT NULL,
+    publication_batch_id TEXT NOT NULL,
+    purge_generation INTEGER NOT NULL,
+    batch_size INTEGER NOT NULL CHECK (batch_size >= 1),
+    status TEXT NOT NULL CHECK (status IN ('pending','relaying','complete','covered_by_activation','purge_terminal')),
+    activation_id TEXT,
+    baseline_digest TEXT,
+    sync_receipt_id TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (profile_id, profile_publication_sequence),
+    UNIQUE (profile_id, publication_batch_id)
+);
+
+CREATE TABLE IF NOT EXISTS personal_context_publication_rows (
+    profile_id TEXT NOT NULL,
+    profile_publication_sequence INTEGER NOT NULL,
+    publication_batch_id TEXT NOT NULL,
+    batch_ordinal INTEGER NOT NULL CHECK (batch_ordinal >= 0),
+    batch_size INTEGER NOT NULL CHECK (batch_size >= 1),
+    purge_generation INTEGER NOT NULL CHECK (purge_generation >= 0),
+    role TEXT NOT NULL CHECK (role IN ('semantic','manifest','purge_barrier')),
+    opaque_object_id TEXT NOT NULL,
+    opaque_version_id TEXT NOT NULL,
+    operation TEXT NOT NULL CHECK (operation IN ('upsert','tombstone')),
+    algorithm TEXT NOT NULL,
+    key_version INTEGER NOT NULL,
+    nonce BLOB NOT NULL,
+    wrapped_dek BLOB NOT NULL,
+    wrapped_dek_nonce BLOB NOT NULL,
+    ciphertext BLOB NOT NULL,
+    integrity_tag TEXT NOT NULL,
+    payload_size_bytes INTEGER NOT NULL CHECK (payload_size_bytes >= 0),
+    deterministic_envelope_id TEXT NOT NULL,
+    sync_server_cursor INTEGER,
+    row_state TEXT NOT NULL CHECK (row_state IN ('pending','staged','acknowledged','shredded')),
+    PRIMARY KEY (profile_id, profile_publication_sequence, batch_ordinal),
+    UNIQUE (profile_id, deterministic_envelope_id),
+    FOREIGN KEY (profile_id, profile_publication_sequence)
+        REFERENCES personal_context_publication_batches(profile_id, profile_publication_sequence)
+);
+
+CREATE TABLE IF NOT EXISTS personal_context_ingress_receipts (
+    dataset_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    client_envelope_id TEXT NOT NULL,
+    canonical_payload_digest TEXT NOT NULL,
+    purge_generation INTEGER NOT NULL CHECK (purge_generation >= 0),
+    wire_entity_version TEXT NOT NULL,
+    resulting_object_id TEXT NOT NULL,
+    resulting_version_id TEXT NOT NULL,
+    resulting_manifest_revision INTEGER NOT NULL CHECK (resulting_manifest_revision >= 0),
+    resulting_manifest_version_id TEXT NOT NULL,
+    publication_batch_id TEXT NOT NULL,
+    profile_publication_sequence INTEGER NOT NULL CHECK (profile_publication_sequence >= 1),
+    receipt_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (dataset_id, device_id, client_envelope_id),
+    UNIQUE (receipt_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_personal_context_heads_type
+    ON personal_context_object_heads(profile_id, object_type, object_id);
+CREATE INDEX IF NOT EXISTS idx_personal_context_publication_rows_state
+    ON personal_context_publication_rows(profile_id, row_state, profile_publication_sequence, batch_ordinal);
+CREATE INDEX IF NOT EXISTS idx_personal_context_publication_batches_status
+    ON personal_context_publication_batches(profile_id, status, profile_publication_sequence);
+CREATE INDEX IF NOT EXISTS idx_personal_context_purge_cleanup_state
+    ON personal_context_purge_cleanup_intents(state, created_at, intent_id);
+"""
 
 
 def _utcnow_iso() -> str:
@@ -102,341 +437,30 @@ class PersonalizationDB:
         with self._lock:
             conn = self._connect()
             try:
-                conn.executescript(
-                    """
-                    CREATE TABLE IF NOT EXISTS profiles (
-                        user_id TEXT PRIMARY KEY,
-                        enabled INTEGER NOT NULL DEFAULT 0,
-                        alpha REAL NOT NULL DEFAULT 0.2,
-                        beta REAL NOT NULL DEFAULT 0.6,
-                        gamma REAL NOT NULL DEFAULT 0.2,
-                        recency_half_life_days INTEGER NOT NULL DEFAULT 14,
-                        proactive_enabled INTEGER NOT NULL DEFAULT 1,
-                        proactive_frequency TEXT NOT NULL DEFAULT 'normal',
-                        proactive_types TEXT,
-                        quiet_hours_start TEXT,
-                        quiet_hours_end TEXT,
-                        response_style TEXT NOT NULL DEFAULT 'balanced',
-                        preferred_format TEXT NOT NULL DEFAULT 'auto',
-                        session_continuity_enabled INTEGER NOT NULL DEFAULT 1,
-                        session_summaries_enabled INTEGER NOT NULL DEFAULT 1,
-                        companion_reflections_enabled INTEGER NOT NULL DEFAULT 1,
-                        companion_daily_reflections_enabled INTEGER NOT NULL DEFAULT 1,
-                        companion_weekly_reflections_enabled INTEGER NOT NULL DEFAULT 1,
-                        purged_at TEXT,
-                        updated_at TEXT NOT NULL
-                    );
-
-                    CREATE TABLE IF NOT EXISTS usage_events (
-                        id TEXT PRIMARY KEY,
-                        user_id TEXT NOT NULL,
-                        timestamp TEXT NOT NULL,
-                        type TEXT NOT NULL,
-                        resource_id TEXT,
-                        tags TEXT,
-                        metadata TEXT,
-                        FOREIGN KEY (user_id) REFERENCES profiles(user_id)
-                    );
-                    CREATE INDEX IF NOT EXISTS idx_usage_user_ts ON usage_events(user_id, timestamp DESC);
-
-                    CREATE TABLE IF NOT EXISTS semantic_memories (
-                        id TEXT PRIMARY KEY,
-                        user_id TEXT NOT NULL,
-                        content TEXT NOT NULL,
-                        tags TEXT,
-                        pinned INTEGER NOT NULL DEFAULT 0,
-                        hidden INTEGER NOT NULL DEFAULT 0,
-                        last_validated TEXT,
-                        created_at TEXT NOT NULL,
-                        FOREIGN KEY (user_id) REFERENCES profiles(user_id)
-                    );
-                    CREATE INDEX IF NOT EXISTS idx_semantic_user ON semantic_memories(user_id);
-
-                    CREATE TABLE IF NOT EXISTS episodic_memories (
-                        id TEXT PRIMARY KEY,
-                        user_id TEXT NOT NULL,
-                        summary TEXT NOT NULL,
-                        event_id TEXT,
-                        timestamp TEXT NOT NULL,
-                        FOREIGN KEY (user_id) REFERENCES profiles(user_id)
-                    );
-                    CREATE INDEX IF NOT EXISTS idx_episodic_user_ts ON episodic_memories(user_id, timestamp DESC);
-
-                    CREATE TABLE IF NOT EXISTS topic_profiles (
-                        id TEXT PRIMARY KEY,
-                        user_id TEXT NOT NULL,
-                        label TEXT NOT NULL,
-                        score REAL NOT NULL DEFAULT 0,
-                        centroid_embedding BLOB,
-                        last_seen TEXT NOT NULL,
-                        FOREIGN KEY (user_id) REFERENCES profiles(user_id)
-                    );
-                    CREATE INDEX IF NOT EXISTS idx_topics_user ON topic_profiles(user_id);
-                    CREATE INDEX IF NOT EXISTS idx_topics_score ON topic_profiles(user_id, score DESC);
-
-                    CREATE TABLE IF NOT EXISTS companion_activity_events (
-                        id TEXT PRIMARY KEY,
-                        user_id TEXT NOT NULL,
-                        event_type TEXT NOT NULL,
-                        source_type TEXT NOT NULL,
-                        source_id TEXT NOT NULL,
-                        surface TEXT NOT NULL,
-                        dedupe_key TEXT NOT NULL,
-                        tags TEXT,
-                        provenance_json TEXT NOT NULL,
-                        metadata_json TEXT,
-                        created_at TEXT NOT NULL,
-                        FOREIGN KEY (user_id) REFERENCES profiles(user_id),
-                        UNIQUE(user_id, dedupe_key)
-                    );
-                    CREATE INDEX IF NOT EXISTS idx_companion_activity_user_created
-                        ON companion_activity_events(user_id, created_at DESC);
-
-                    CREATE TABLE IF NOT EXISTS companion_knowledge_cards (
-                        id TEXT PRIMARY KEY,
-                        user_id TEXT NOT NULL,
-                        card_type TEXT NOT NULL,
-                        title TEXT NOT NULL,
-                        summary TEXT NOT NULL,
-                        evidence_json TEXT NOT NULL,
-                        score REAL NOT NULL DEFAULT 0,
-                        status TEXT NOT NULL DEFAULT 'active',
-                        updated_at TEXT NOT NULL,
-                        FOREIGN KEY (user_id) REFERENCES profiles(user_id),
-                        UNIQUE(user_id, card_type, title)
-                    );
-                    CREATE INDEX IF NOT EXISTS idx_companion_knowledge_user_score
-                        ON companion_knowledge_cards(user_id, score DESC, updated_at DESC);
-
-                    CREATE TABLE IF NOT EXISTS companion_goals (
-                        id TEXT PRIMARY KEY,
-                        user_id TEXT NOT NULL,
-                        title TEXT NOT NULL,
-                        description TEXT,
-                        goal_type TEXT NOT NULL,
-                        config_json TEXT NOT NULL,
-                        progress_json TEXT NOT NULL,
-                        origin_kind TEXT NOT NULL DEFAULT 'manual',
-                        progress_mode TEXT NOT NULL DEFAULT 'manual',
-                        derivation_key TEXT,
-                        evidence_json TEXT NOT NULL DEFAULT '[]',
-                        status TEXT NOT NULL DEFAULT 'active',
-                        created_at TEXT NOT NULL,
-                        updated_at TEXT NOT NULL,
-                        FOREIGN KEY (user_id) REFERENCES profiles(user_id)
-                    );
-                    CREATE INDEX IF NOT EXISTS idx_companion_goals_user_updated
-                        ON companion_goals(user_id, updated_at DESC);
-
-                    CREATE TABLE IF NOT EXISTS personal_context_profile_keys (
-                        profile_id TEXT PRIMARY KEY,
-                        key_version INTEGER NOT NULL,
-                        integrity_key_version INTEGER NOT NULL,
-                        wrapped_profile_key BLOB NOT NULL,
-                        wrap_nonce BLOB NOT NULL,
-                        wrapped_integrity_key BLOB NOT NULL,
-                        integrity_wrap_nonce BLOB NOT NULL,
-                        created_at TEXT NOT NULL,
-                        updated_at TEXT NOT NULL
-                    );
-
-                    CREATE TABLE IF NOT EXISTS personal_context_object_versions (
-                        profile_id TEXT NOT NULL,
-                        object_type TEXT NOT NULL,
-                        object_id TEXT NOT NULL,
-                        version_id TEXT NOT NULL,
-                        parent_version_id TEXT,
-                        schema_version INTEGER NOT NULL,
-                        algorithm TEXT NOT NULL,
-                        key_version INTEGER NOT NULL,
-                        nonce BLOB NOT NULL,
-                        wrapped_dek BLOB NOT NULL,
-                        wrapped_dek_nonce BLOB NOT NULL,
-                        ciphertext BLOB NOT NULL,
-                        integrity_tag TEXT NOT NULL,
-                        payload_size_bytes INTEGER NOT NULL,
-                        created_at TEXT NOT NULL,
-                        PRIMARY KEY (profile_id, object_type, object_id, version_id)
-                    );
-
-                    CREATE TABLE IF NOT EXISTS personal_context_object_heads (
-                        profile_id TEXT NOT NULL,
-                        object_type TEXT NOT NULL,
-                        object_id TEXT NOT NULL,
-                        current_version_id TEXT NOT NULL,
-                        PRIMARY KEY (profile_id, object_type, object_id)
-                    );
-
-                    CREATE TABLE IF NOT EXISTS personal_context_runtime_heads (
-                        profile_id TEXT NOT NULL,
-                        scope_id TEXT NOT NULL,
-                        current_version_id TEXT NOT NULL,
-                        PRIMARY KEY (profile_id, scope_id)
-                    );
-
-                    CREATE TABLE IF NOT EXISTS personal_context_receipts (
-                        profile_id TEXT NOT NULL,
-                        receipt_id TEXT NOT NULL,
-                        version_id TEXT NOT NULL,
-                        created_at TEXT NOT NULL,
-                        PRIMARY KEY (profile_id, receipt_id)
-                    );
-
-                    CREATE TABLE IF NOT EXISTS personal_context_publication_profiles (
-                        profile_id TEXT PRIMARY KEY,
-                        next_sequence INTEGER NOT NULL CHECK (next_sequence >= 1),
-                        activation_covered_through_sequence INTEGER NOT NULL DEFAULT 0,
-                        purge_generation INTEGER NOT NULL CHECK (purge_generation >= 0),
-                        activation_epoch TEXT,
-                        continuity_token TEXT,
-                        updated_at TEXT NOT NULL
-                    );
-
-                    CREATE TABLE IF NOT EXISTS personal_context_publication_relay_leases (
-                        profile_id TEXT PRIMARY KEY,
-                        owner_token TEXT NOT NULL,
-                        expires_at_ns INTEGER NOT NULL
-                    );
-
-                    CREATE TABLE IF NOT EXISTS personal_context_activations (
-                        activation_id TEXT PRIMARY KEY,
-                        profile_id TEXT NOT NULL,
-                        device_id TEXT NOT NULL,
-                        baseline_digest TEXT NOT NULL,
-                        purge_generation INTEGER NOT NULL CHECK (purge_generation >= 0),
-                        publication_watermark INTEGER NOT NULL CHECK (publication_watermark >= 0),
-                        state TEXT NOT NULL CHECK (state IN ('prepared','installed','active','expired')),
-                        sync_receipt_id TEXT,
-                        home_server_cursor INTEGER,
-                        activation_epoch TEXT,
-                        continuity_token TEXT,
-                        algorithm TEXT NOT NULL,
-                        key_version INTEGER NOT NULL,
-                        nonce BLOB NOT NULL,
-                        wrapped_dek BLOB NOT NULL,
-                        wrapped_dek_nonce BLOB NOT NULL,
-                        ciphertext BLOB NOT NULL,
-                        created_at TEXT NOT NULL,
-                        updated_at TEXT NOT NULL
-                    );
-                    CREATE INDEX IF NOT EXISTS idx_personal_context_activation_device
-                        ON personal_context_activations(profile_id, device_id, created_at);
-                    CREATE TABLE IF NOT EXISTS personal_context_activation_devices (
-                        activation_id TEXT NOT NULL,
-                        device_id TEXT NOT NULL,
-                        dataset_id TEXT NOT NULL,
-                        baseline_digest TEXT NOT NULL,
-                        local_receipt_id TEXT NOT NULL,
-                        sync_ack_receipt_id TEXT NOT NULL,
-                        created_at TEXT NOT NULL,
-                        PRIMARY KEY (activation_id, device_id)
-                    );
-
-                    CREATE TABLE IF NOT EXISTS personal_context_publication_relay_attention (
-                        profile_id TEXT NOT NULL,
-                        profile_publication_sequence INTEGER NOT NULL,
-                        error_code TEXT NOT NULL,
-                        created_at TEXT NOT NULL,
-                        PRIMARY KEY (profile_id, profile_publication_sequence)
-                    );
-
-                    CREATE TABLE IF NOT EXISTS personal_context_purge_cleanup_intents (
-                        intent_id TEXT PRIMARY KEY,
-                        profile_id TEXT NOT NULL,
-                        old_generation_through INTEGER NOT NULL CHECK (old_generation_through >= 0),
-                        purge_generation INTEGER NOT NULL CHECK (purge_generation = old_generation_through + 1),
-                        origin TEXT NOT NULL CHECK (origin = 'direct_confirmed_full_profile_purge'),
-                        state TEXT NOT NULL CHECK (state IN ('pending','claimed','complete')),
-                        owner_token TEXT,
-                        claim_expires_at_ns INTEGER,
-                        created_at TEXT NOT NULL,
-                        updated_at TEXT NOT NULL,
-                        completed_at TEXT,
-                        CHECK (
-                            (state = 'pending' AND owner_token IS NULL AND claim_expires_at_ns IS NULL AND completed_at IS NULL)
-                            OR (state = 'claimed' AND owner_token IS NOT NULL AND claim_expires_at_ns IS NOT NULL AND completed_at IS NULL)
-                            OR (state = 'complete' AND owner_token IS NOT NULL AND claim_expires_at_ns IS NULL AND completed_at IS NOT NULL)
-                        ),
-                        UNIQUE (profile_id, purge_generation)
-                    );
-
-                    CREATE TABLE IF NOT EXISTS personal_context_publication_batches (
-                        profile_id TEXT NOT NULL,
-                        profile_publication_sequence INTEGER NOT NULL,
-                        publication_batch_id TEXT NOT NULL,
-                        purge_generation INTEGER NOT NULL,
-                        batch_size INTEGER NOT NULL CHECK (batch_size >= 1),
-                        status TEXT NOT NULL CHECK (status IN ('pending','relaying','complete','covered_by_activation','purge_terminal')),
-                        activation_id TEXT,
-                        baseline_digest TEXT,
-                        sync_receipt_id TEXT,
-                        created_at TEXT NOT NULL,
-                        updated_at TEXT NOT NULL,
-                        PRIMARY KEY (profile_id, profile_publication_sequence),
-                        UNIQUE (profile_id, publication_batch_id)
-                    );
-
-                    CREATE TABLE IF NOT EXISTS personal_context_publication_rows (
-                        profile_id TEXT NOT NULL,
-                        profile_publication_sequence INTEGER NOT NULL,
-                        publication_batch_id TEXT NOT NULL,
-                        batch_ordinal INTEGER NOT NULL CHECK (batch_ordinal >= 0),
-                        batch_size INTEGER NOT NULL CHECK (batch_size >= 1),
-                        purge_generation INTEGER NOT NULL CHECK (purge_generation >= 0),
-                        role TEXT NOT NULL CHECK (role IN ('semantic','manifest','purge_barrier')),
-                        opaque_object_id TEXT NOT NULL,
-                        opaque_version_id TEXT NOT NULL,
-                        operation TEXT NOT NULL CHECK (operation IN ('upsert','tombstone')),
-                        algorithm TEXT NOT NULL,
-                        key_version INTEGER NOT NULL,
-                        nonce BLOB NOT NULL,
-                        wrapped_dek BLOB NOT NULL,
-                        wrapped_dek_nonce BLOB NOT NULL,
-                        ciphertext BLOB NOT NULL,
-                        integrity_tag TEXT NOT NULL,
-                        payload_size_bytes INTEGER NOT NULL CHECK (payload_size_bytes >= 0),
-                        deterministic_envelope_id TEXT NOT NULL,
-                        sync_server_cursor INTEGER,
-                        row_state TEXT NOT NULL CHECK (row_state IN ('pending','staged','acknowledged','shredded')),
-                        PRIMARY KEY (profile_id, profile_publication_sequence, batch_ordinal),
-                        UNIQUE (profile_id, deterministic_envelope_id),
-                        FOREIGN KEY (profile_id, profile_publication_sequence)
-                            REFERENCES personal_context_publication_batches(profile_id, profile_publication_sequence)
-                    );
-
-                    CREATE TABLE IF NOT EXISTS personal_context_ingress_receipts (
-                        dataset_id TEXT NOT NULL,
-                        device_id TEXT NOT NULL,
-                        client_envelope_id TEXT NOT NULL,
-                        canonical_payload_digest TEXT NOT NULL,
-                        purge_generation INTEGER NOT NULL CHECK (purge_generation >= 0),
-                        wire_entity_version TEXT NOT NULL,
-                        resulting_object_id TEXT NOT NULL,
-                        resulting_version_id TEXT NOT NULL,
-                        resulting_manifest_revision INTEGER NOT NULL CHECK (resulting_manifest_revision >= 0),
-                        resulting_manifest_version_id TEXT NOT NULL,
-                        publication_batch_id TEXT NOT NULL,
-                        profile_publication_sequence INTEGER NOT NULL CHECK (profile_publication_sequence >= 1),
-                        receipt_id TEXT NOT NULL,
-                        created_at TEXT NOT NULL,
-                        PRIMARY KEY (dataset_id, device_id, client_envelope_id),
-                        UNIQUE (receipt_id)
-                    );
-
-                    CREATE INDEX IF NOT EXISTS idx_personal_context_heads_type
-                        ON personal_context_object_heads(profile_id, object_type, object_id);
-                    CREATE INDEX IF NOT EXISTS idx_personal_context_publication_rows_state
-                        ON personal_context_publication_rows(profile_id, row_state, profile_publication_sequence, batch_ordinal);
-                    CREATE INDEX IF NOT EXISTS idx_personal_context_publication_batches_status
-                        ON personal_context_publication_batches(profile_id, status, profile_publication_sequence);
-                    CREATE INDEX IF NOT EXISTS idx_personal_context_purge_cleanup_state
-                        ON personal_context_purge_cleanup_intents(state, created_at, intent_id);
-                    """
-                )
+                if self._schema_is_current(conn):
+                    return
+                conn.execute("BEGIN IMMEDIATE")
+                if self._schema_is_current(conn):
+                    return
+                # Execute statements individually so the schema and its revision commit together.
+                for statement in split_sql_statements(_SCHEMA_SQL):
+                    conn.execute(statement)
+                self._migrate_schema(conn)
+                conn.execute("CREATE TABLE IF NOT EXISTS personalization_schema_migrations (revision INTEGER PRIMARY KEY)")
+                conn.execute("INSERT INTO personalization_schema_migrations (revision) VALUES (?)", (_SCHEMA_REVISION,))
                 conn.commit()
             finally:
                 conn.close()
-        self._migrate_schema()
+
+    @staticmethod
+    def _schema_is_current(conn: sqlite3.Connection) -> bool:
+        """Check this file's revision without claiming SQLite's shared user_version field."""
+        table = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='personalization_schema_migrations'"
+        ).fetchone()
+        return table is not None and conn.execute(
+            "SELECT 1 FROM personalization_schema_migrations WHERE revision = ?", (_SCHEMA_REVISION,)
+        ).fetchone() is not None
 
     @contextmanager
     def transaction(self, *, immediate: bool = False) -> Iterator[sqlite3.Connection]:
@@ -526,7 +550,8 @@ class PersonalizationDB:
         except (sqlite3.Error, TypeError, ValueError):
             return False
 
-    def _migrate_schema(self) -> None:
+    @staticmethod
+    def _migrate_schema(conn: sqlite3.Connection) -> None:
         """Add columns that may be missing in databases created before schema updates."""
         migrations: list[tuple[str, str, str]] = [
             # (table, column, column_def)
@@ -556,16 +581,13 @@ class PersonalizationDB:
                 "TEXT NOT NULL DEFAULT ''",
             ),
         ]
-        with self._lock:
-            conn = self._connect()
-            try:
-                for table, column, col_def in migrations:
-                    existing = {row[1] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
-                    if column not in existing:
-                        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {col_def}")
-                conn.commit()
-            finally:
-                conn.close()
+        existing = {
+            table: {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+            for table in dict.fromkeys(table for table, _, _ in migrations)
+        }
+        for table, column, col_def in migrations:
+            if column not in existing[table]:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {col_def}")
 
     # Profiles
     def list_profile_user_ids(self) -> list[str]:
@@ -577,36 +599,29 @@ class PersonalizationDB:
             finally:
                 conn.close()
 
+    @staticmethod
+    def _ensure_profile(conn: sqlite3.Connection, user_id: str) -> None:
+        """Create the default opt-out profile inside the caller's transaction."""
+        conn.execute(
+            """
+            INSERT INTO profiles (user_id, enabled, alpha, beta, gamma, recency_half_life_days, updated_at)
+            VALUES (?, 0, 0.2, 0.6, 0.2, 14, ?)
+            ON CONFLICT(user_id) DO NOTHING
+            """,
+            (str(user_id), _utcnow_iso()),
+        )
+
     def get_or_create_profile(self, user_id: str) -> dict[str, Any]:
         with self._lock:
             conn = self._connect()
             try:
-                cur = conn.execute("SELECT * FROM profiles WHERE user_id = ?", (str(user_id),))
-                row = cur.fetchone()
-                if row:
-                    # sqlite3.Row iteration yields values, unlike dict iteration.
-                    return {key: row[key] for key in row.keys()}  # noqa: SIM118
-                now = _utcnow_iso()
-                conn.execute(
-                    """
-                    INSERT INTO profiles (user_id, enabled, alpha, beta, gamma, recency_half_life_days, updated_at)
-                    VALUES (?, 0, 0.2, 0.6, 0.2, 14, ?)
-                    """,
-                    (str(user_id), now),
-                )
-                conn.commit()
-                return {
-                    "user_id": str(user_id),
-                    "enabled": 0,
-                    "alpha": 0.2,
-                    "beta": 0.6,
-                    "gamma": 0.2,
-                    "recency_half_life_days": 14,
-                    "companion_reflections_enabled": 1,
-                    "companion_daily_reflections_enabled": 1,
-                    "companion_weekly_reflections_enabled": 1,
-                    "updated_at": now,
-                }
+                query = "SELECT * FROM profiles WHERE user_id = ?"
+                params = (str(user_id),)
+                row = conn.execute(query, params).fetchone()
+                if row is None:
+                    self._ensure_profile(conn, user_id)
+                    row = conn.execute(query, params).fetchone()
+                return dict(row)
             finally:
                 conn.close()
 
@@ -850,7 +865,7 @@ class PersonalizationDB:
         where = " WHERE " + " AND ".join(clauses)
         select_memories_sql_template = (
             "SELECT id, content, tags, pinned, hidden, created_at "
-            "FROM semantic_memories{where} ORDER BY created_at DESC LIMIT ? OFFSET ?"
+            "FROM semantic_memories{where} ORDER BY created_at DESC, id LIMIT ? OFFSET ?"
         )
         sql = select_memories_sql_template.format_map(locals())  # nosec B608
         params_page = params + [int(limit), int(offset)]
@@ -861,80 +876,89 @@ class PersonalizationDB:
             try:
                 cur = conn.execute(sql, params_page)
                 rows = cur.fetchall()
-                items: list[dict[str, Any]] = []
-                for r in rows:
-                    items.append(
-                        {
-                            "id": r["id"],
-                            "type": "semantic",
-                            "content": r["content"],
-                            "pinned": bool(r["pinned"]),
-                            "hidden": bool(r["hidden"]),
-                            "tags": (json.loads(r["tags"]) if r["tags"] else None),
-                            "timestamp": datetime.fromisoformat(r["created_at"]) if r["created_at"] else None,
-                        }
-                    )
+                items = [self._memory_item(row) for row in rows]
                 total = int(conn.execute(count_sql, params).fetchone()[0])
                 return items, total
             finally:
                 conn.close()
 
+    @staticmethod
+    def _memory_item(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "type": "semantic",
+            "content": row["content"],
+            "pinned": bool(row["pinned"]),
+            "hidden": bool(row["hidden"]),
+            "tags": json.loads(row["tags"]) if row["tags"] else None,
+            "timestamp": datetime.fromisoformat(row["created_at"]) if row["created_at"] else None,
+        }
+
     def export_all_memories(self, user_id: str) -> list[dict[str, Any]]:
-        """Return all semantic memories for a user (for export)."""
-        items, _ = self.list_semantic_memories(user_id, limit=10000, include_hidden=True)
+        """Read visible and hidden memories from a single owner-scoped SQLite snapshot."""
+        items: list[dict[str, Any]] = []
+        with self.transaction() as conn:
+            cursor = conn.execute(
+                """
+                SELECT id, content, tags, pinned, hidden, created_at
+                FROM semantic_memories WHERE user_id = ? ORDER BY created_at DESC, id
+                """,
+                (str(user_id),),
+            )
+            while rows := cursor.fetchmany(256):
+                items.extend(self._memory_item(row) for row in rows)
         return items
 
     def bulk_add_memories(self, user_id: str, memories: list[dict[str, Any]]) -> int:
         """Bulk-insert semantic memories from import data. Returns count inserted."""
         import uuid
 
-        self.get_or_create_profile(user_id)
-        count = 0
-        with self._lock:
-            conn = self._connect()
-            try:
-                for mem in memories:
-                    mid = uuid.uuid4().hex
-                    tags_json = json.dumps(mem.get("tags")) if mem.get("tags") else None
-                    conn.execute(
-                        "INSERT INTO semantic_memories (id, user_id, content, tags, pinned, hidden, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                        (
-                            mid,
-                            str(user_id),
-                            str(mem.get("content", "")),
-                            tags_json,
-                            int(bool(mem.get("pinned", False))),
-                            int(bool(mem.get("hidden", False))),
-                            _utcnow_iso(),
-                        ),
-                    )
-                    count += 1
-                conn.commit()
-                return count
-            finally:
-                conn.close()
+        with self.transaction(immediate=True) as conn:
+            self._ensure_profile(conn, user_id)
+            for mem in memories:
+                mid = uuid.uuid4().hex
+                tags_json = json.dumps(mem.get("tags")) if mem.get("tags") else None
+                conn.execute(
+                    "INSERT INTO semantic_memories (id, user_id, content, tags, pinned, hidden, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        mid,
+                        str(user_id),
+                        str(mem.get("content", "")),
+                        tags_json,
+                        int(bool(mem.get("pinned", False))),
+                        int(bool(mem.get("hidden", False))),
+                        _utcnow_iso(),
+                    ),
+                )
+        return len(memories)
 
     # Topics
     def upsert_topic(self, user_id: str, label: str, score: float, last_seen: str | None = None) -> None:
+        with self.transaction(immediate=True) as conn:
+            self.write_topic_scores(conn, user_id=user_id, scores={label: score}, last_seen=last_seen)
+
+    @staticmethod
+    def write_topic_scores(
+        conn: sqlite3.Connection,
+        *,
+        user_id: str,
+        scores: dict[str, float],
+        last_seen: str | None = None,
+    ) -> None:
+        """Write topic scores on the owning profile's transaction."""
         import uuid
 
         last = last_seen or _utcnow_iso()
-        with self._lock:
-            conn = self._connect()
-            try:
-                # Try update first
-                cur = conn.execute(
-                    "UPDATE topic_profiles SET score = ?, last_seen = ? WHERE user_id = ? AND label = ?",
-                    (float(score), last, str(user_id), label),
+        for label, score in scores.items():
+            updated = conn.execute(
+                "UPDATE topic_profiles SET score = ?, last_seen = ? WHERE user_id = ? AND label = ?",
+                (float(score), last, str(user_id), label),
+            )
+            if not updated.rowcount:
+                conn.execute(
+                    "INSERT INTO topic_profiles (id, user_id, label, score, last_seen) VALUES (?, ?, ?, ?, ?)",
+                    (uuid.uuid4().hex, str(user_id), label, float(score), last),
                 )
-                if cur.rowcount == 0:
-                    conn.execute(
-                        "INSERT INTO topic_profiles (id, user_id, label, score, last_seen) VALUES (?, ?, ?, ?, ?)",
-                        (uuid.uuid4().hex, str(user_id), label, float(score), last),
-                    )
-                conn.commit()
-            finally:
-                conn.close()
 
     def topic_counts(self, user_id: str) -> int:
         with self._lock:
@@ -967,6 +991,33 @@ class PersonalizationDB:
             finally:
                 conn.close()
 
+    @staticmethod
+    def _usage_event_row(row: sqlite3.Row) -> dict[str, Any]:
+        event = dict(row)
+        try:
+            event["tags"] = (json.loads(row["tags"]) if row["tags"] else None) or []
+        except (TypeError, ValueError, RecursionError):
+            event["tags"] = []
+        return event
+
+    def list_persona_backfill_page(
+        self, user_id: str, stream: Literal["semantic", "events"], *, after: tuple[str, str], limit: int
+    ) -> list[dict[str, Any]]:
+        """Seek by the stored timestamp and immutable ID, including hidden memories for cutover."""
+        if stream == "semantic":
+            sql = """SELECT id, created_at AS timestamp, content, pinned, hidden FROM semantic_memories
+                     WHERE user_id = ? AND (created_at, id) > (?, ?) ORDER BY created_at, id LIMIT ?"""
+        elif stream == "events":
+            sql = """SELECT id, timestamp, type, resource_id, tags FROM usage_events
+                     WHERE user_id = ? AND (timestamp, id) > (?, ?) ORDER BY timestamp, id LIMIT ?"""
+        else:
+            raise ValueError("Unknown Persona backfill stream")
+        with self._lock, closing(self._connect()) as conn:
+            rows = conn.execute(sql, (str(user_id), *after, int(limit))).fetchall()
+        if stream == "events":
+            return [self._usage_event_row(row) for row in rows]
+        return [dict(row) for row in rows]
+
     def list_recent_events(self, user_id: str, limit: int = 500, offset: int = 0) -> list[dict[str, Any]]:
         """Return recent usage events, thread-safe."""
         with self._lock:
@@ -980,24 +1031,7 @@ class PersonalizationDB:
                     ),
                     (str(user_id), int(limit), int(offset)),
                 )
-                rows = cur.fetchall()
-                out: list[dict[str, Any]] = []
-                for r in rows:
-                    tags = None
-                    try:
-                        tags = json.loads(r["tags"]) if r["tags"] else None
-                    except Exception:
-                        tags = None
-                    out.append(
-                        {
-                            "id": r["id"],
-                            "timestamp": r["timestamp"],
-                            "type": r["type"],
-                            "resource_id": r["resource_id"],
-                            "tags": tags or [],
-                        }
-                    )
-                return out
+                return [self._usage_event_row(row) for row in cur]
             finally:
                 conn.close()
 
@@ -1070,71 +1104,40 @@ class PersonalizationDB:
 
         import uuid
 
-        self.get_or_create_profile(user_id)
-        with self._lock:
-            conn = self._connect()
-            try:
-                existing_dedupe_keys: set[str] = set()
-                dedupe_keys = [
-                    str(event.get("dedupe_key")) for event in events if str(event.get("dedupe_key", "")).strip()
-                ]
-                if dedupe_keys:
-                    placeholders = ", ".join(["?"] * len(dedupe_keys))
-                    existing_rows = conn.execute(
-                        f"""
-                        SELECT dedupe_key
-                        FROM companion_activity_events
-                        WHERE user_id = ? AND dedupe_key IN ({placeholders})
-                        """,  # nosec B608
-                        (str(user_id), *dedupe_keys),
-                    ).fetchall()
-                    existing_dedupe_keys = {str(row["dedupe_key"]) for row in existing_rows}
-
-                rows: list[tuple[Any, ...]] = []
-                seen_dedupe_keys: set[str] = set(existing_dedupe_keys)
-                for event in events:
-                    dedupe_key = str(event["dedupe_key"])
-                    if dedupe_key in seen_dedupe_keys:
-                        continue
-                    seen_dedupe_keys.add(dedupe_key)
-                    event_id = uuid.uuid4().hex
-                    rows.append(
-                        (
-                            event_id,
-                            str(user_id),
-                            str(event["event_type"]),
-                            str(event["source_type"]),
-                            str(event["source_id"]),
-                            str(event["surface"]),
-                            dedupe_key,
-                            json.dumps(event.get("tags")) if event.get("tags") is not None else None,
-                            json.dumps(event.get("provenance") or {}),
-                            json.dumps(event.get("metadata")) if event.get("metadata") is not None else None,
-                            _utcnow_iso(),
-                        )
-                    )
-
-                if not rows:
-                    return []
-
-                event_ids: list[str] = []
-                for row in rows:
-                    cursor = conn.execute(
-                        """
-                        INSERT OR IGNORE INTO companion_activity_events (
-                            id, user_id, event_type, source_type, source_id, surface,
-                            dedupe_key, tags, provenance_json, metadata_json, created_at
-                        )
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        row,
-                    )
-                    if cursor.rowcount == 1:
-                        event_ids.append(str(row[0]))
-                conn.commit()
-                return event_ids
-            finally:
-                conn.close()
+        inserted: list[str] = []
+        with self.transaction(immediate=True) as conn:
+            self._ensure_profile(conn, user_id)
+            for event in events:
+                dedupe_key = str(event["dedupe_key"])
+                if conn.execute(
+                    "SELECT 1 FROM companion_activity_events WHERE user_id = ? AND dedupe_key = ?",
+                    (str(user_id), dedupe_key),
+                ).fetchone() is not None:
+                    continue
+                event_id = uuid.uuid4().hex
+                conn.execute(
+                    """
+                    INSERT INTO companion_activity_events (
+                        id, user_id, event_type, source_type, source_id, surface,
+                        dedupe_key, tags, provenance_json, metadata_json, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        event_id,
+                        str(user_id),
+                        str(event["event_type"]),
+                        str(event["source_type"]),
+                        str(event["source_id"]),
+                        str(event["surface"]),
+                        dedupe_key,
+                        json.dumps(event["tags"]) if event.get("tags") is not None else None,
+                        json.dumps(event.get("provenance") or {}),
+                        json.dumps(event["metadata"]) if event.get("metadata") is not None else None,
+                        _utcnow_iso(),
+                    ),
+                )
+                inserted.append(event_id)
+        return inserted
 
     def get_companion_activity_event_id_by_dedupe_key(
         self,
@@ -1277,57 +1280,90 @@ class PersonalizationDB:
         score: float = 0.0,
         status: str = "active",
     ) -> str:
+        self.get_or_create_profile(user_id)
+        with self.transaction(immediate=True) as conn:
+            return self._write_companion_knowledge_card(
+                conn,
+                user_id=user_id,
+                card_type=card_type,
+                title=title,
+                summary=summary,
+                evidence=evidence,
+                score=score,
+                status=status,
+            )
+
+    @staticmethod
+    def _write_companion_knowledge_card(
+        conn: sqlite3.Connection,
+        *,
+        user_id: str,
+        card_type: str,
+        title: str,
+        summary: str,
+        evidence: list[dict[str, Any]] | None = None,
+        score: float = 0.0,
+        status: str = "active",
+    ) -> str:
+        """Insert or update a card without changing an existing identity."""
         import uuid
 
-        self.get_or_create_profile(user_id)
-        updated_at = _utcnow_iso()
-        evidence_json = json.dumps(evidence or [])
-
-        with self._lock:
-            conn = self._connect()
-            try:
-                existing = conn.execute(
+        identity = (str(user_id), str(card_type), str(title))
+        content = (str(summary), json.dumps(evidence or []), float(score), str(status))
+        existing = conn.execute(
+            """
+            SELECT id, summary, evidence_json, score, status FROM companion_knowledge_cards
+            WHERE user_id = ? AND card_type = ? AND title = ?
+            """,
+            identity,
+        ).fetchone()
+        if existing:
+            card_id = str(existing["id"])
+            if tuple(existing)[1:] != content:
+                conn.execute(
                     """
-                    SELECT id FROM companion_knowledge_cards
-                    WHERE user_id = ? AND card_type = ? AND title = ?
+                    UPDATE companion_knowledge_cards
+                    SET summary = ?, evidence_json = ?, score = ?, status = ?, updated_at = ?
+                    WHERE id = ?
                     """,
-                    (str(user_id), str(card_type), str(title)),
-                ).fetchone()
-                if existing:
-                    card_id = str(existing["id"])
-                    conn.execute(
-                        """
-                        UPDATE companion_knowledge_cards
-                        SET summary = ?, evidence_json = ?, score = ?, status = ?, updated_at = ?
-                        WHERE id = ?
-                        """,
-                        (str(summary), evidence_json, float(score), str(status), updated_at, card_id),
-                    )
-                else:
-                    card_id = uuid.uuid4().hex
-                    conn.execute(
-                        """
-                        INSERT INTO companion_knowledge_cards (
-                            id, user_id, card_type, title, summary, evidence_json, score, status, updated_at
-                        )
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (
-                            card_id,
-                            str(user_id),
-                            str(card_type),
-                            str(title),
-                            str(summary),
-                            evidence_json,
-                            float(score),
-                            str(status),
-                            updated_at,
-                        ),
-                    )
-                conn.commit()
-                return card_id
-            finally:
-                conn.close()
+                    (*content, _utcnow_iso(), card_id),
+                )
+            return card_id
+
+        card_id = uuid.uuid4().hex
+        conn.execute(
+            """
+            INSERT INTO companion_knowledge_cards
+                (id, user_id, card_type, title, summary, evidence_json, score, status, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (card_id, *identity, *content, _utcnow_iso()),
+        )
+        return card_id
+
+    @staticmethod
+    def profile_is_enabled(conn: sqlite3.Connection, user_id: str) -> bool:
+        """Read existing consent inside the transaction that publishes derived data."""
+        row = conn.execute("SELECT enabled FROM profiles WHERE user_id = ?", (str(user_id),)).fetchone()
+        return bool(row and row["enabled"])
+
+    def reconcile_companion_knowledge_cards(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        user_id: str,
+        cards: list[dict[str, Any]],
+    ) -> int:
+        """Publish one owner's staged cards on the refresh transaction and count obsolete rows."""
+        kept_ids = [self._write_companion_knowledge_card(conn, user_id=user_id, **card) for card in cards]
+        deleted = conn.execute(
+            """
+            DELETE FROM companion_knowledge_cards
+            WHERE user_id = ? AND id NOT IN (SELECT value FROM json_each(?))
+            """,
+            (str(user_id), json.dumps(kept_ids)),
+        )
+        return deleted.rowcount
 
     def list_companion_knowledge_cards(self, user_id: str, status: str | None = "active") -> list[dict[str, Any]]:
         if status is None:
@@ -1669,31 +1705,25 @@ class PersonalizationDB:
                 conn.close()
 
     def purge_user(self, user_id: str) -> dict[str, int]:
-        with self._lock:
-            conn = self._connect()
-            try:
-                counts: dict[str, int] = {}
-                for table in (
-                    "usage_events",
-                    "semantic_memories",
-                    "episodic_memories",
-                    "topic_profiles",
-                    "companion_activity_events",
-                    "companion_knowledge_cards",
-                    "companion_goals",
-                ):
-                    delete_table_sql_template = "DELETE FROM {table} WHERE user_id = ?"
-                    delete_table_sql = delete_table_sql_template.format_map(locals())  # nosec B608
-                    cur = conn.execute(delete_table_sql, (str(user_id),))
-                    counts[table] = cur.rowcount or 0
-                conn.commit()
-                # Reset profile to disabled and stamp purged_at
-                now = _utcnow_iso()
-                conn.execute(
-                    "UPDATE profiles SET enabled = 0, purged_at = ?, updated_at = ? WHERE user_id = ?",
-                    (now, now, str(user_id)),
-                )
-                conn.commit()
-                return counts
-            finally:
-                conn.close()
+        with self.transaction(immediate=True) as conn:
+            counts: dict[str, int] = {}
+            for table in (
+                "usage_events",
+                "semantic_memories",
+                "episodic_memories",
+                "topic_profiles",
+                "companion_activity_events",
+                "companion_knowledge_cards",
+                "companion_goals",
+            ):
+                delete_table_sql_template = "DELETE FROM {table} WHERE user_id = ?"
+                delete_table_sql = delete_table_sql_template.format_map(locals())  # nosec B608
+                cur = conn.execute(delete_table_sql, (str(user_id),))
+                counts[table] = cur.rowcount or 0
+            # Reset profile to disabled and stamp purged_at
+            now = _utcnow_iso()
+            conn.execute(
+                "UPDATE profiles SET enabled = 0, purged_at = ?, updated_at = ? WHERE user_id = ?",
+                (now, now, str(user_id)),
+            )
+            return counts

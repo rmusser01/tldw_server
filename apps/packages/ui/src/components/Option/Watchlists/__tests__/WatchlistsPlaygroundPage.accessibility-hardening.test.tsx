@@ -32,8 +32,10 @@ describe("WatchlistsPlaygroundPage accessibility hardening", () => {
     }
   })
 
-  it("uses the existing caption scale for attention badges", () => {
+  it("uses the existing caption scale and semantic tokens for attention badges", () => {
     expect(pageSource).not.toContain("text-[10px]")
-    expect(pageSource).toContain("rounded-full bg-red-500 px-1.5 text-xs")
+    expect(pageSource).not.toContain("bg-red-500")
+    expect(pageSource).toContain("bg-danger")
+    expect(pageSource).toContain("px-1.5 text-xs")
   })
 })

@@ -10,6 +10,24 @@ from tldw_Server_API.app.services.audiobook_jobs_worker import (
 pytestmark = pytest.mark.unit
 
 
+def test_worker_plan_uses_only_valid_inline_speeds_and_clock_times():
+    raw = (
+        "[[chapter:id=first]]\n[[speed=.25]]\n[[speed=-1]]\n[[ts=0:00:00.1]]\nA\n"
+        "[[chapter:id=next]]\n[[speed=4]]\n[[speed=NaN]]\n[[speed=-inf]]\n"
+        "[[ts=99:59:59.01]]\n[[ts=01:60:00.1]]\n[[ts=12:34:60.9]]\nB"
+    )
+    tags = parse_tagged_text(raw)
+    plan = _build_chapter_plan(tags.clean_text, None, tag_result=tags)
+
+    assert [item.speed for item in plan] == [0.25, 4.0]
+    assert [[a.time_ms for a in item.alignment_anchors] for item in plan] == [[100], [359999010]]
+    assert tags.warnings == [
+        "invalid_speed:-1", "invalid_speed:NaN", "invalid_speed:-inf",
+        "invalid_ts:01:60:00.1", "invalid_ts:12:34:60.9",
+    ]
+
+
+
 def test_build_chapter_plan_applies_voice_speed_markers():
     raw = (
         "[[chapter:title=One]]\n"

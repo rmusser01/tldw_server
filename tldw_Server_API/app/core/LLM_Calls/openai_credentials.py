@@ -48,6 +48,21 @@ def openai_credential_base_url(app_config: Mapping[str, Any] | None) -> str | No
     return None
 
 
+def provider_credential_base_url(handle: Any) -> str | None:
+    """Read the authorized endpoint from a redacted provider credential handle, for any provider."""
+    # Lazy: importing adapter_utils at module level would pull the chat gateway into the embeddings runtime.
+    from tldw_Server_API.app.core.LLM_Calls.adapter_utils import resolve_provider_section
+
+    app_config = getattr(handle, "app_config", None) or {}
+    provider = str(getattr(handle, "provider", "") or "")
+    provider_config = app_config.get(resolve_provider_section(provider)) or {}
+    for key in ("base_url", "api_base_url", "api_url", "endpoint"):
+        value = provider_config.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
 def openai_credential_headers(
     api_key: str | None,
     app_config: Mapping[str, Any] | None,

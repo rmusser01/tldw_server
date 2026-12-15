@@ -1,66 +1,214 @@
+"""Deliver signed Jobs outbox events in order and persist each confirmed handoff."""
+
 from __future__ import annotations
 
 import asyncio
+import errno
 import hashlib
 import hmac
 import json
 import os
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
 
 from loguru import logger
 
-from tldw_Server_API.app.core.http_client import afetch
+from tldw_Server_API.app.core.exceptions import EgressPolicyError, NetworkError, RetryExhaustedError
+from tldw_Server_API.app.core.http_client import RetryPolicy, afetch
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Metrics import get_metrics_registry
 from tldw_Server_API.app.core.testing import env_flag_enabled, is_test_mode
+from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
 
-_JOBS_WEBHOOKS_NONCRITICAL_EXCEPTIONS = (
-    AssertionError,
-    AttributeError,
-    ConnectionError,
-    FileNotFoundError,
-    ImportError,
-    IndexError,
-    KeyError,
-    LookupError,
-    OSError,
-    PermissionError,
-    RuntimeError,
-    TimeoutError,
-    TypeError,
-    UnicodeDecodeError,
-    ValueError,
-)
+_EVENT_TYPES = ("job.completed", "job.failed")
+_MAX_ATTEMPTS = 4
+_MAX_BACKOFF_SECONDS = 30.0
 
-def _sign(secret: bytes, payload: bytes) -> str:
-    return hmac.new(secret, payload, hashlib.sha256).hexdigest()
 
-async def _close_response(resp: object) -> None:
-    close = getattr(resp, "aclose", None)
-    if callable(close):
+def _record_failure(event: str, *, metric: str = "app_warning_events_total") -> None:
+    """Keep a metrics failure from obscuring the delivery outcome."""
+    try:
+        get_metrics_registry().increment(metric, labels={"component": "jobs_webhooks", "event": event})
+    except (AssertionError, AttributeError, LookupError, OSError, RuntimeError, TypeError, ValueError) as exc:
+        logger.debug("Jobs webhook metric {} failed ({})", event, type(exc).__name__)
+
+
+def _cursor_path() -> Path:
+    """Resolve the existing integer cursor or its project-local default."""
+    if configured := os.environ.get("JOBS_WEBHOOKS_CURSOR_PATH"):
+        return Path(configured)
+    from tldw_Server_API.app.core.Utils.Utils import get_project_root
+
+    return Path(get_project_root()) / "Databases" / "jobs_webhooks_cursor.txt"
+
+
+def _load_cursor(path: Path) -> int:
+    """Honor an explicit start ID and the existing test-mode cursor isolation."""
+    try:
+        override = int(os.environ.get("JOBS_WEBHOOKS_AFTER_ID") or "0")
+    except ValueError:
+        logger.warning("Jobs webhooks ignored an invalid JOBS_WEBHOOKS_AFTER_ID")
+        override = 0
+    if override:
+        return max(0, override)
+    if is_test_mode() and not os.environ.get("JOBS_WEBHOOKS_CURSOR_PATH"):
+        return 0
+    try:
+        return max(0, int(path.read_text(encoding="utf-8").strip() or "0"))
+    except FileNotFoundError:
+        return 0
+    except (OSError, ValueError) as exc:
+        _record_failure("read_cursor_failed")
+        logger.warning("Jobs webhook cursor read failed ({}), replaying from the start", type(exc).__name__)
+        return 0
+
+
+def _write_cursor(path: Path, event_id: int) -> None:
+    """Publish a complete, fsynced cursor in the same directory as the previous one."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", prefix=f".{path.name}.", dir=path.parent, delete=False
+    )
+    try:
+        with temporary:
+            temporary.write(str(event_id))
+            temporary.flush()
+            os.fsync(temporary.fileno())
+        os.replace(temporary.name, path)
+        if os.name != "nt":
+            directory = os.open(path.parent, os.O_RDONLY)
+            try:
+                os.fsync(directory)
+            except OSError as exc:
+                if exc.errno not in {errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP}:
+                    raise
+            finally:
+                os.close(directory)
+    finally:
+        Path(temporary.name).unlink(missing_ok=True)
+
+
+async def _checkpoint(path: Path, event_id: int) -> None:
+    """Drain an in-flight replacement before cancellation can hand the cursor to a new worker."""
+    task = asyncio.create_task(asyncio.to_thread(_write_cursor, path, event_id))
+    cancellation = None
+    try:
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError as exc:
+                cancellation = exc
+        task.result()
+    except OSError as exc:
+        _record_failure("persist_cursor_failed")
+        logger.error("Jobs webhook checkpoint failed for event {} ({})", event_id, type(exc).__name__)
+        raise
+    finally:
+        if cancellation is not None:
+            raise cancellation
+
+
+def _read_batch(manager: JobManager, after_id: int) -> list[dict[str, Any]]:
+    """Read and detach the next batch with administrator scope confined to the database call."""
+    with manager.scoped_rls_context(is_admin=True, domain_allowlist=None, owner_user_id=None):
+        return manager.list_job_events_after(after_id=after_id, limit=200, event_types=_EVENT_TYPES)
+
+
+def _event_body(row: dict[str, Any]) -> bytes:
+    """Serialize only the public event envelope, consistently for TEXT and JSONB storage."""
+    attrs = row["attrs_json"]
+    if isinstance(attrs, str):
+        try:
+            attrs = json.loads(attrs)
+        except ValueError:
+            attrs = {}
+    timestamp = parse_iso_utc(row["created_at"])
+    body = {
+        "event": row["event_type"],
+        "attrs": attrs if attrs is not None else {},
+        "job": {"id": row["job_id"], "domain": row["domain"], "queue": row["queue"], "job_type": row["job_type"]},
+        "created_at": timestamp.isoformat() if timestamp else str(row["created_at"]),
+    }
+    return json.dumps(body, sort_keys=True).encode("utf-8")
+
+
+async def _close_response(response: Any) -> None:
+    if callable(close := getattr(response, "aclose", None)):
         await close()
-        return
-    close = getattr(resp, "close", None)
-    if callable(close):
+    elif callable(close := getattr(response, "close", None)):
         close()
 
 
-async def run_jobs_webhooks_worker(stop_event: asyncio.Event | None = None) -> None:
-    """Emit signed webhooks on job.completed/job.failed from job_events outbox.
+async def _wait(stop: asyncio.Event, seconds: float) -> None:
+    """Allow a shutdown signal to interrupt an idle poll or backoff."""
+    try:
+        await asyncio.wait_for(stop.wait(), timeout=seconds)
+    except TimeoutError:
+        pass
 
-    Env:
-      - JOBS_EVENTS_OUTBOX=true
-      - JOBS_WEBHOOKS_ENABLED=true
-      - JOBS_WEBHOOKS_URL=https://...
-      - JOBS_WEBHOOKS_SECRET_KEYS=key1,key2 (rotating; first used for signing)
-      - JOBS_WEBHOOKS_INTERVAL_SEC=1.0
-      - JOBS_WEBHOOKS_TIMEOUT_SEC=5
-    Headers:
-      - X-Jobs-Event: job.completed|job.failed
-      - X-Jobs-Event-Id: outbox id
-      - X-Jobs-Timestamp: epoch seconds
-      - X-Jobs-Signature: v1=<hex>
-    Body: JSON of {event, attrs, job}
-    """
+
+async def _handoff(
+    row: dict[str, Any], *, url: str, secret: bytes, timeout: float, interval: float, stop: asyncio.Event
+) -> bool:
+    """Deliver this event or stop with the last confirmed cursor intact."""
+    event_id = row["id"]
+    body = _event_body(row)
+    for attempt in range(1, _MAX_ATTEMPTS + 1):
+        if stop.is_set():
+            return False
+        stamp = str(int(time.time()))
+        signature = hmac.new(secret, stamp.encode() + b"." + body, hashlib.sha256).hexdigest()
+        headers = {
+            "X-Jobs-Event": row["event_type"],
+            "X-Jobs-Event-Id": str(event_id),
+            "X-Jobs-Timestamp": stamp,
+            "X-Jobs-Signature": f"v1={signature}",
+            "Content-Type": "application/json",
+        }
+        try:
+            response = await afetch(
+                method="POST",
+                url=url,
+                headers=headers,
+                data=body,
+                timeout=timeout,
+                allow_redirects=False,
+                retry=RetryPolicy(attempts=1),
+            )
+            try:
+                status = int(response.status_code)
+            finally:
+                await _close_response(response)
+            if 200 <= status < 300:
+                return True
+            _record_failure("delivery_failed")
+            reason = f"HTTP {status}"
+        except EgressPolicyError:
+            _record_failure("egress_policy_denied")
+            message = f"Jobs webhook blocked at event {event_id} by the egress policy"
+            logger.error(message)
+            raise RuntimeError(message) from None
+        except (NetworkError, RetryExhaustedError, OSError) as exc:
+            _record_failure("send_error", metric="app_exception_events_total")
+            status = getattr(exc, "status_code", None)
+            reason = f"HTTP {status}" if status else type(exc).__name__
+        if stop.is_set():
+            return False
+        transient = status is None or status in (408, 425, 429) or 500 <= status < 600
+        if not transient or attempt == _MAX_ATTEMPTS:
+            message = f"Jobs webhook blocked at event {event_id} after {attempt} attempt(s) ({reason})"
+            logger.error(message)
+            raise RuntimeError(message)
+        delay = min(_MAX_BACKOFF_SECONDS, interval * 2 ** (attempt - 1))
+        logger.warning("Jobs webhook event {} failed ({}), retrying in {}s", event_id, reason, delay)
+        await _wait(stop, delay)
+    return False
+
+
+async def run_jobs_webhooks_worker(stop_event: asyncio.Event | None = None) -> None:
+    """Send signed job.completed and job.failed events and resume after the last confirmed ID."""
     url = os.getenv("JOBS_WEBHOOKS_URL")
     if not (env_flag_enabled("JOBS_WEBHOOKS_ENABLED") and url):
         logger.info("Jobs webhooks worker disabled")
@@ -68,223 +216,39 @@ async def run_jobs_webhooks_worker(stop_event: asyncio.Event | None = None) -> N
     if not env_flag_enabled("JOBS_EVENTS_OUTBOX"):
         logger.warning("Jobs webhooks require JOBS_EVENTS_OUTBOX=true; refusing to start")
         return
-    secrets = [(s.strip()).encode("utf-8") for s in (os.getenv("JOBS_WEBHOOKS_SECRET_KEYS", "").split(",")) if s.strip()]
+    secrets = [key.strip().encode() for key in os.getenv("JOBS_WEBHOOKS_SECRET_KEYS", "").split(",") if key.strip()]
     if not secrets:
         logger.warning("Jobs webhooks enabled but no secrets configured; refusing to start")
         return
-    interval = float(os.getenv("JOBS_WEBHOOKS_INTERVAL_SEC", "1.0") or "1.0")
-    timeout_s = float(os.getenv("JOBS_WEBHOOKS_TIMEOUT_SEC", "5") or "5")
-    # Admin context for reading outbox across domains
-    try:
-        JobManager.set_rls_context(is_admin=True, domain_allowlist=None, owner_user_id=None)
-    except _JOBS_WEBHOOKS_NONCRITICAL_EXCEPTIONS as e:
-        logger.debug(f"Jobs webhooks: failed to set RLS admin context: {e}")
-        try:
-            get_metrics_registry().increment(
-                "app_warning_events_total",
-                labels={"component": "jobs_webhooks", "event": "set_rls_context_failed"},
-            )
-        except _JOBS_WEBHOOKS_NONCRITICAL_EXCEPTIONS:
-            logger.debug("metrics increment failed for set_rls_context_failed")
-    try:
-        jm = JobManager()
-        after_id = 0
-        # Persistent cursor path (opt-in via env, defaults under project Databases/)
-        cp = os.getenv("JOBS_WEBHOOKS_CURSOR_PATH")
-        if cp:
-            cursor_path = cp
-        else:
-            try:
-                from pathlib import Path as _Path
+    from tldw_Server_API.app.core.Security.egress import evaluate_url_policy
 
-                from tldw_Server_API.app.core.Utils.Utils import get_project_root as _gpr
-                cursor_path = str(_Path(_gpr()) / "Databases" / "jobs_webhooks_cursor.txt")
-            except _JOBS_WEBHOOKS_NONCRITICAL_EXCEPTIONS:
-                # Last resort: relative to this module's package root
-                from pathlib import Path as _Path
-                cursor_path = str(_Path(__file__).resolve().parents[3] / "Databases" / "jobs_webhooks_cursor.txt")
-        # Resume from persisted cursor if present, unless explicitly overridden by env.
-        # In TEST_MODE: allow resume only when an explicit JOBS_WEBHOOKS_CURSOR_PATH is provided,
-        # to avoid cross-test interference with a shared global file.
-        persisted_after = None
-        try:
-            _is_test = is_test_mode()
-            allow_resume = True
-            if _is_test and not os.getenv("JOBS_WEBHOOKS_CURSOR_PATH"):
-                allow_resume = False
-            if cursor_path and os.path.exists(cursor_path) and allow_resume:
-                with open(cursor_path, encoding="utf-8") as f:
-                    persisted_after = int((f.read() or "0").strip() or 0)
-        except _JOBS_WEBHOOKS_NONCRITICAL_EXCEPTIONS as e:
-            logger.debug(f"Jobs webhooks: failed to read cursor file: {e}")
-            try:
-                get_metrics_registry().increment(
-                    "app_warning_events_total",
-                    labels={"component": "jobs_webhooks", "event": "read_cursor_failed"},
-                )
-            except _JOBS_WEBHOOKS_NONCRITICAL_EXCEPTIONS:
-                logger.debug("metrics increment failed for read_cursor_failed")
-            persisted_after = None
-        try:
-            env_after = int(os.getenv("JOBS_WEBHOOKS_AFTER_ID", "0") or 0)
-        except (TypeError, ValueError) as e:
-            logger.debug(f"Jobs webhooks: invalid JOBS_WEBHOOKS_AFTER_ID; using 0: {e}")
-            env_after = 0
-        if env_after:
-            after_id = env_after
-        elif persisted_after:
-            after_id = persisted_after
-        logger.info("Starting Jobs webhooks worker")
-        # Enforce egress policy per URL
-        try:
-            from tldw_Server_API.app.core.Security.egress import evaluate_url_policy as _eval_policy
-            pol = _eval_policy(url)
-            if not getattr(pol, "allowed", False):
-                logger.warning(f"Jobs webhooks disabled: URL not allowed by egress policy ({getattr(pol, 'reason', 'denied')})")
-                try:
-                    get_metrics_registry().increment(
-                        "app_warning_events_total",
-                        labels={"component": "jobs_webhooks", "event": "egress_policy_denied"},
-                    )
-                except _JOBS_WEBHOOKS_NONCRITICAL_EXCEPTIONS:
-                    logger.debug("metrics increment failed for egress_policy_denied")
-                return
-        except _JOBS_WEBHOOKS_NONCRITICAL_EXCEPTIONS as e:
-            logger.warning(f"Jobs webhooks: egress policy check failed; refusing to start for safety: {e}")
-            try:
-                get_metrics_registry().increment(
-                    "app_exception_events_total",
-                    labels={"component": "jobs_webhooks", "event": "egress_policy_check_failed"},
-                )
-            except _JOBS_WEBHOOKS_NONCRITICAL_EXCEPTIONS:
-                logger.debug("metrics increment failed for egress_policy_check_failed")
-            return
+    try:
+        policy = await asyncio.to_thread(evaluate_url_policy, url)
+    except (EgressPolicyError, OSError, RuntimeError, ValueError) as exc:
+        _record_failure("egress_policy_check_failed", metric="app_exception_events_total")
+        logger.warning("Jobs webhooks egress policy check failed ({}), refusing to start", type(exc).__name__)
+        return
+    if not policy.allowed:
+        _record_failure("egress_policy_denied")
+        logger.warning("Jobs webhooks disabled: URL not allowed by egress policy ({})", policy.reason)
+        return
 
-        while True:
-            if stop_event and stop_event.is_set():
-                logger.info("Stopping Jobs webhooks worker on shutdown signal")
+    stop = stop_event if stop_event is not None else asyncio.Event()
+    interval = max(0.01, float(os.getenv("JOBS_WEBHOOKS_INTERVAL_SEC") or "1"))
+    timeout = float(os.getenv("JOBS_WEBHOOKS_TIMEOUT_SEC") or "5")
+    cursor = _cursor_path()
+    after_id = await asyncio.to_thread(_load_cursor, cursor)
+    with JobManager.scoped_rls_context(is_admin=True, domain_allowlist=None, owner_user_id=None):
+        manager = await asyncio.to_thread(JobManager)
+    logger.info("Starting Jobs webhooks worker")
+    while not stop.is_set():
+        rows = await asyncio.to_thread(_read_batch, manager, after_id)
+        if not rows:
+            await _wait(stop, interval)
+            continue
+        for row in rows:
+            if not await _handoff(row, url=url, secret=secrets[0], timeout=timeout, interval=interval, stop=stop):
                 return
-            conn = jm._connect()
-            try:
-                rows = []
-                if jm.backend == "postgres":
-                    with jm._pg_cursor(conn) as cur:
-                        cur.execute(
-                            "SELECT id, event_type, attrs_json, job_id, domain, queue, job_type, created_at FROM job_events WHERE id > %s AND event_type IN ('job.completed','job.failed') ORDER BY id ASC LIMIT 200",
-                            (int(after_id),),
-                        )
-                        rows = cur.fetchall() or []
-                else:
-                    rows = conn.execute(
-                        "SELECT id, event_type, attrs_json, job_id, domain, queue, job_type, created_at FROM job_events WHERE id > ? AND event_type IN ('job.completed','job.failed') ORDER BY id ASC LIMIT 200",
-                        (int(after_id),),
-                    ).fetchall() or []
-                if not rows:
-                    await asyncio.sleep(interval)
-                    continue
-                for r in rows:
-                    try:
-                        if isinstance(r, dict):
-                            eid = int(r.get("id"))
-                            et = str(r.get("event_type"))
-                            attrs = r.get("attrs_json")
-                            job_id = r.get("job_id")
-                            dom=r.get("domain")
-                            que=r.get("queue")
-                            jt=r.get("job_type")
-                            ts=str(r.get("created_at"))
-                        else:
-                            eid = int(r[0])
-                            et = str(r[1])
-                            attrs = r[2]
-                            job_id = r[3]
-                            dom=r[4]
-                            que=r[5]
-                            jt=r[6]
-                            ts=str(r[7])
-                        # Construct payload
-                        job_stub = {"id": job_id, "domain": dom, "queue": que, "job_type": jt}
-                        try:
-                            attrs_obj = json.loads(attrs) if isinstance(attrs, str) else (attrs or {})
-                        except (json.JSONDecodeError, TypeError):
-                            attrs_obj = {}
-                        body = json.dumps({"event": et, "attrs": attrs_obj, "job": job_stub, "created_at": ts}).encode("utf-8")
-                        # Sign
-                        import time
-                        ts_epoch = int(time.time())
-                        sig = _sign(secrets[0], str(ts_epoch).encode("utf-8") + b"." + body)
-                        headers = {
-                            "X-Jobs-Event": et,
-                            "X-Jobs-Event-Id": str(eid),
-                            "X-Jobs-Timestamp": str(ts_epoch),
-                            "X-Jobs-Signature": f"v1={sig}",
-                            "Content-Type": "application/json",
-                        }
-                        resp = await afetch(
-                            method="POST",
-                            url=url,
-                            headers=headers,
-                            data=body,
-                            timeout=timeout_s,
-                        )
-                        try:
-                            if resp.status_code >= 400:
-                                logger.debug(f"Jobs webhook delivery failed {resp.status_code}: {resp.text}")
-                                try:
-                                    get_metrics_registry().increment(
-                                        "app_warning_events_total",
-                                        labels={"component": "jobs_webhooks", "event": "delivery_failed"},
-                                    )
-                                except _JOBS_WEBHOOKS_NONCRITICAL_EXCEPTIONS:
-                                    logger.debug("metrics increment failed for delivery_failed")
-                        finally:
-                            await _close_response(resp)
-                        after_id = eid
-                    except _JOBS_WEBHOOKS_NONCRITICAL_EXCEPTIONS as e:
-                        logger.debug(f"Jobs webhook send error: {e}")
-                        try:
-                            get_metrics_registry().increment(
-                                "app_exception_events_total",
-                                labels={"component": "jobs_webhooks", "event": "send_error"},
-                            )
-                        except _JOBS_WEBHOOKS_NONCRITICAL_EXCEPTIONS:
-                            logger.debug("metrics increment failed for send_error")
-                # Persist latest cursor for resume across restarts
-                try:
-                    if cursor_path:
-                        os.makedirs(os.path.dirname(cursor_path), exist_ok=True)
-                        with open(cursor_path, "w", encoding="utf-8") as f:
-                            f.write(str(after_id))
-                except _JOBS_WEBHOOKS_NONCRITICAL_EXCEPTIONS as e:
-                    logger.debug(f"Jobs webhooks: failed to persist cursor: {e}")
-                    try:
-                        get_metrics_registry().increment(
-                            "app_warning_events_total",
-                            labels={"component": "jobs_webhooks", "event": "persist_cursor_failed"},
-                        )
-                    except _JOBS_WEBHOOKS_NONCRITICAL_EXCEPTIONS:
-                        logger.debug("metrics increment failed for persist_cursor_failed")
-            finally:
-                try:
-                    conn.close()
-                except _JOBS_WEBHOOKS_NONCRITICAL_EXCEPTIONS as e:
-                    logger.debug(f"Jobs webhooks: failed to close connection: {e}")
-                    try:
-                        get_metrics_registry().increment(
-                            "app_warning_events_total",
-                            labels={"component": "jobs_webhooks", "event": "conn_close_failed"},
-                        )
-                    except _JOBS_WEBHOOKS_NONCRITICAL_EXCEPTIONS:
-                        logger.debug("metrics increment failed for conn_close_failed")
-    finally:
-        try:
-            JobManager.clear_rls_context()
-        except _JOBS_WEBHOOKS_NONCRITICAL_EXCEPTIONS as e:
-            logger.debug(f"Jobs webhooks: failed to clear RLS context: {e}")
-            try:
-                get_metrics_registry().increment(
-                    "app_warning_events_total",
-                    labels={"component": "jobs_webhooks", "event": "clear_rls_context_failed"},
-                )
-            except _JOBS_WEBHOOKS_NONCRITICAL_EXCEPTIONS:
-                logger.debug("metrics increment failed for clear_rls_context_failed")
+            event_id = int(row["id"])
+            await _checkpoint(cursor, event_id)
+            after_id = event_id

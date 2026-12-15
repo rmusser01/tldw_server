@@ -1,12 +1,13 @@
 import React from "react"
-import { act, fireEvent, render, screen } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { createPortal } from "react-dom"
+import { MemoryRouter, useLocation } from "react-router-dom"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { TextSelectionPopover } from "../TextSelectionPopover"
 import { useDocumentWorkspaceStore } from "@/store/document-workspace"
 
-const { rafState, messageApi, tooltip, translate, touch } = vi.hoisted(() => ({
+const { rafState, messageApi, tooltip, translate, touch, transferFlashcards } = vi.hoisted(() => ({
   rafState: {
     callbacks: new Map<number, FrameRequestCallback>(),
     nextId: 1
@@ -17,7 +18,15 @@ const { rafState, messageApi, tooltip, translate, touch } = vi.hoisted(() => ({
   },
   tooltip: vi.fn(),
   translate: vi.fn(),
-  touch: { coarse: false }
+  touch: { coarse: false },
+  transferFlashcards: vi.fn(async (_build: unknown, target: { navigate?: (route: string) => void }) => {
+    target.navigate?.("/flashcards?generate=1")
+  })
+}))
+
+vi.mock("@/services/tldw/flashcards-generate-transfer", () => ({
+  transferFlashcardsSource: transferFlashcards,
+  transferStudyPackSource: vi.fn()
 }))
 
 vi.mock("react-i18next", () => ({
@@ -251,5 +260,26 @@ describe("TextSelectionPopover", () => {
     act(() => useDocumentWorkspaceStore.setState({ workspaceAuthority: "bob" }))
     fireEvent.click(screen.getByRole("button", { name: "Explain" }))
     expect(useDocumentWorkspaceStore.getState().pendingSelectionPrompt).toBeNull()
+  })
+
+  it("navigates via React Router useNavigate when inside a Router context", async () => {
+    useDocumentWorkspaceStore.setState({ workspaceAuthority: "fixture-owner", activeDocumentId: 81 })
+    const onClose = vi.fn()
+    const LocationProbe = () => {
+      const loc = useLocation()
+      return <div data-testid="router-location">{loc.pathname}{loc.search}</div>
+    }
+    render(
+      <MemoryRouter initialEntries={["/document-workspace"]}>
+        <LocationProbe />
+        <TextSelectionPopover documentId={81} text="Mitochondria produce ATP" position={{ x: 120, y: 80 }} onClose={onClose} />
+      </MemoryRouter>
+    )
+    fireEvent.click(screen.getByRole("button", { name: "Flashcard" }))
+    await waitFor(() => {
+      expect(screen.getByTestId("router-location").textContent).toBe("/flashcards?generate=1")
+    })
+    expect(transferFlashcards).toHaveBeenCalledTimes(1)
+    expect(onClose).toHaveBeenCalledTimes(1)
   })
 })

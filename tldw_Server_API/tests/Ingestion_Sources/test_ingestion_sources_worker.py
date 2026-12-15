@@ -10,12 +10,24 @@ import pytest
 
 
 class _FakeJobManager:
+    """An always-owned delivery for tests focused on sink and catalog behavior."""
+
+    def get_job(self, jid):
+        return {"uuid": f"job-{jid}", "status": "processing"}
+
+    def owns_live_lease(self, jid, lease):
+        return bool(lease)
+
+    def lock_live_lease(self, jid, lease):
+        from contextlib import nullcontext
+        return nullcontext(bool(lease))
+
     def __init__(self) -> None:
         self.completed: dict[str, object] | None = None
         self.failed: dict[str, object] | None = None
 
-    def renew_job_lease(self, *args, **kwargs) -> None:
-        return None
+    def renew_live_lease(self, *args, **kwargs) -> bool:
+        return True
 
     def complete_job(
         self,
@@ -25,6 +37,7 @@ class _FakeJobManager:
         worker_id: str | None = None,
         lease_id: str | None = None,
         completion_token: str | None = None,
+        enforce: bool = False,
     ) -> None:
         self.completed = {
             "jid": jid,
@@ -43,6 +56,7 @@ class _FakeJobManager:
         worker_id: str | None = None,
         lease_id: str | None = None,
         completion_token: str | None = None,
+        enforce: bool = False,
         backoff_seconds: int | None = None,
     ) -> None:
         self.failed = {
@@ -63,6 +77,8 @@ class _SQLitePool:
     @asynccontextmanager
     async def transaction(self):
         yield self._db
+
+    acquire = transaction
 
 
 @pytest.mark.unit

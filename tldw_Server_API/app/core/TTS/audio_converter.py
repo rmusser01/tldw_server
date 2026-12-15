@@ -15,6 +15,7 @@ from typing import Any, Optional
 
 #
 # Third-party Imports
+import anyio
 from loguru import logger
 
 #
@@ -46,6 +47,17 @@ _AUDIO_CONVERSION_EXCEPTIONS = (
 class AudioConversionError(TTSError):
     """Error during audio conversion"""
     pass
+
+
+class AudioConversionLimitError(AudioConversionError):
+    """Converted PCM exceeded its reservation."""
+
+
+def _pcm_options(sample_rate: int, channels: int, codec: str) -> list[str]:
+    return ['-ar', str(sample_rate), '-ac', str(channels), '-c:a', codec]
+
+
+_FFMETADATA_ESCAPES = str.maketrans({char: "\\" + char for char in "=;#\\\r\n"})
 
 
 class AudioConverter:
@@ -175,7 +187,10 @@ class AudioConverter:
                 duration = await AudioConverter.get_duration(path)
                 durations_ms.append(max(1, int(round(duration * 1000))))
 
-            meta_text = AudioConverter._build_ffmetadata(chapter_titles, durations_ms, metadata)
+            metadata_options: list[str] = []
+            meta_text = AudioConverter._build_ffmetadata(
+                chapter_titles, durations_ms, metadata, metadata_options=metadata_options,
+            )
             with meta_file:
                 meta_file.write(meta_text.encode())
 
@@ -185,6 +200,7 @@ class AudioConverter:
                 '-i', meta_file.name,
                 '-map_metadata', '1',
                 '-map_chapters', '1',
+                *metadata_options,
                 '-c:a', 'aac',
                 str(output_path),
             ]
@@ -208,15 +224,23 @@ class AudioConverter:
         chapter_titles: list[str],
         chapter_durations_ms: list[int],
         metadata: Optional[dict[str, str]] = None,
+        *,
+        metadata_options: Optional[list[str]] = None,
     ) -> str:
+        """Serialize chapter timings and tags, optionally collecting FFmpeg output options."""
         lines = [";FFMETADATA1"]
+
+        def add_tag(key: str, value: str, scope: str = "") -> None:
+            # FFmpeg 8 treats even a doubled terminal backslash as a line continuation.
+            if metadata_options is not None and value.endswith("\\"):
+                metadata_options.extend([f"-metadata{scope}", f"{key}={value}"])
+            else:
+                lines.append(f"{key}={value.translate(_FFMETADATA_ESCAPES)}")
+
         if metadata:
-            title = metadata.get("title")
-            artist = metadata.get("artist")
-            if title:
-                lines.append(f"title={title}")
-            if artist:
-                lines.append(f"artist={artist}")
+            for key in ("title", "artist"):
+                if value := metadata.get(key):
+                    add_tag(key, str(value))
 
         current_ms = 0
         for idx, duration_ms in enumerate(chapter_durations_ms):
@@ -231,9 +255,9 @@ class AudioConverter:
                     "TIMEBASE=1/1000",
                     f"START={start}",
                     f"END={end}",
-                    f"title={chapter_title}",
                 ]
             )
+            add_tag("title", str(chapter_title), f":c:{idx}")
 
         return "\n".join(lines) + "\n"
 
@@ -265,13 +289,11 @@ class AudioConverter:
             # Ensure output directory exists
             output_path.parent.mkdir(parents=True, exist_ok=True)
 
-            # Determine codec/sample format based on requested bit depth
+            # The packed PCM codec selects its supported internal sample format.
             if bit_depth == 16:
                 codec = 'pcm_s16le'
-                sample_fmt = 's16'
             elif bit_depth == 24:
                 codec = 'pcm_s24le'
-                sample_fmt = 's24'
             else:
                 raise AudioConversionError(f"Unsupported bit depth: {bit_depth}. Supported values: 16, 24.")
 
@@ -279,10 +301,7 @@ class AudioConverter:
             cmd = [
                 'ffmpeg', '-y',  # Overwrite output
                 '-i', str(input_path),  # Input file
-                '-ar', str(sample_rate),  # Sample rate
-                '-ac', str(channels),  # Audio channels
-                '-sample_fmt', sample_fmt,  # Bit depth
-                '-c:a', codec,  # PCM codec for WAV
+                *_pcm_options(sample_rate, channels, codec),
                 str(output_path)  # Output file
             ]
 
@@ -305,6 +324,53 @@ class AudioConverter:
         except _AUDIO_CONVERSION_EXCEPTIONS:
             logger.error("Audio conversion error")
             return False
+
+    @staticmethod
+    async def convert_to_bounded_pcm16(
+        input_path: Path,
+        output_path: Path,
+        *,
+        sample_rate: int,
+        channels: int,
+        max_output_bytes: int,
+        timeout_seconds: Any = None,
+    ) -> int:
+        """Stream WAV input to a reserved file as bounded little-endian PCM."""
+        timeout = AudioConverter._coerce_timeout(timeout_seconds)
+        async with await anyio.open_file(output_path, "xb") as output:
+            try:
+                process = await asyncio.create_subprocess_exec(
+                    "ffmpeg", "-nostdin", "-v", "error", "-xerror",
+                    "-protocol_whitelist", "file,pipe", "-f", "wav", "-i", str(input_path),
+                    "-map", "0:a:0", *_pcm_options(sample_rate, channels, "pcm_s16le"),
+                    "-f", "s16le", "pipe:1",
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.DEVNULL,
+                )
+            except FileNotFoundError:
+                raise AudioConversionError("pcm_converter_unavailable") from None
+            written = 0
+            try:
+                async with asyncio.timeout(timeout):
+                    while chunk := await process.stdout.read(64 * 1024):
+                        if written + len(chunk) > max_output_bytes:
+                            raise AudioConversionLimitError("pcm_output_limit")
+                        await output.write(chunk)
+                        written += len(chunk)
+                    if await process.wait() != 0:
+                        raise AudioConversionError("pcm_conversion_failed")
+            except TimeoutError:
+                raise AudioConversionError("pcm_conversion_timeout") from None
+            finally:
+                if process.returncode is None:
+                    with contextlib.suppress(ProcessLookupError):
+                        process.kill()
+                # Drain the bounded pipe after a failure so the subprocess can exit.
+                await process.communicate()
+
+        if not written or written % (channels * 2):
+            raise AudioConversionError("pcm_output_invalid")
+        return written
 
     @staticmethod
     async def convert_format(

@@ -34,6 +34,8 @@ export const linkConnection = async (): Promise<AuthConnectionAttempt | undefine
   const serverUrl = await deploymentServerUrl()
   if (!serverUrl) return undefined
   const target = { serverUrl, authMode: "multi-user" as const }
+  // Two tabs can open mailed links at once: the other one may have connected while the address was resolved.
+  if (await tldwClient.getConfig()) return undefined
   await tldwClient.updateConfig(target)
   return { target }
 }

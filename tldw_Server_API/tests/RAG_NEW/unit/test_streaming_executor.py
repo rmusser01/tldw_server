@@ -1081,49 +1081,57 @@ async def test_stream_reports_empty_failed_retrieval_result(error_code, with_pro
 
 
 @pytest.mark.asyncio
-async def test_stream_rag_events_continues_with_empty_contexts_when_agentic_prefetch_fails():
-    async def standard_pipeline(**kwargs: Any) -> UnifiedSearchResult:
-        return UnifiedSearchResult(
-            documents=[
-                Document(
-                    id="standard-doc",
-                    content="Standard context",
-                    metadata={"title": "Standard"},
-                    source=DataSource.MEDIA_DB,
-                    score=0.7,
-                )
-            ],
-            query=str(kwargs.get("query", "")),
-        )
+@pytest.mark.parametrize("failure", [True, False])
+async def test_agentic_stream_without_retrieved_evidence_never_starts_generation(failure):
+    from unittest.mock import AsyncMock
 
-    async def failing_agentic_pipeline(**kwargs: Any) -> UnifiedSearchResult:  # noqa: ARG001
-        raise RuntimeError("agentic backend unavailable")
+    async def retrieve(**kwargs):
+        if failure:
+            raise RuntimeError("private retrieval details")
+        return UnifiedSearchResult(documents=[], query=kwargs["query"])
 
+    generate = AsyncMock(side_effect=AssertionError("Generation requires evidence"))
     events = [
         event
         async for event in stream_rag_events(
             resolved_request=_resolved_request("agentic"),
             retrieval_plan=_retrieval_plan(),
-            standard_pipeline=standard_pipeline,
-            agentic_pipeline=failing_agentic_pipeline,
-            extra_context={"generate_streaming_response": _fake_generate_streaming_response},
+            agentic_pipeline=retrieve,
+            extra_context={"generate_streaming_response": generate},
         )
     ]
 
-    assert [event["type"] for event in events] == [  # nosec B101
-        "contexts",
-        "reasoning",
-        "delta",
-        "complete",
+    generate.assert_not_awaited()
+    assert events[-1]["type"] == ("error" if failure else "complete")
+    assert events[-1]["output_emitted"] is False
+    if failure:
+        assert len(events) == 1
+        assert events[0]["code"] == "stream_internal_error"
+        assert "private retrieval details" not in str(events)
+    else:
+        assert [event["contexts"] for event in events if event["type"] == "contexts"] == [[]]
+
+
+@pytest.mark.asyncio
+async def test_agentic_stream_reports_partial_retrieval_alongside_real_contexts():
+    source_status = {"notes": {"status": "error", "reason": "retrieval_failed", "count": 0}}
+
+    async def partial(**kwargs):
+        return UnifiedSearchResult(
+            documents=[Document(id="real-hit", content="Owner evidence", metadata={})],
+            query=kwargs["query"], errors=["document_retrieval_failed"], metadata={"source_status": source_status},
+        )
+
+    events = [
+        event async for event in stream_rag_events(
+            resolved_request=_resolved_request("agentic"), retrieval_plan=_retrieval_plan(), agentic_pipeline=partial,
+            extra_context={"generate_streaming_response": _fake_generate_streaming_response},
+        )
     ]
-    contexts_event = events[0]
-    assert contexts_event["type"] == "contexts"
-    contexts = contexts_event.get("contexts")
-    assert isinstance(contexts, list)
-    assert contexts == []  # nosec B101
-    delta_event = events[-2]
-    assert delta_event["type"] == "delta"
-    assert delta_event.get("text") == "answer text"  # nosec B101
+    contexts = next(event for event in events if event["type"] == "contexts")
+    assert [doc["id"] for doc in contexts["contexts"]] == ["real-hit"]
+    assert contexts["source_status"] == source_status
+    assert events[-1]["type"] == "complete"
 
 
 @pytest.mark.asyncio

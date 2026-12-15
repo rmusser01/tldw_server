@@ -67,6 +67,7 @@ export type MessageVariant = {
 }
 
 export type Message = {
+  savedChatFiles?: import("@/services/saved-chat-files").SavedChatFileSet
   isBot: boolean
   name: string
   role?: "user" | "assistant" | "system"
@@ -179,7 +180,7 @@ export type State = {
   isSearchingInternet: boolean
   setIsSearchingInternet: (isSearchingInternet: boolean) => void
   selectedSystemPrompt: string | null
-  setSelectedSystemPrompt: (selectedSystemPrompt: string) => void
+  setSelectedSystemPrompt: (selectedSystemPrompt: string | null) => void
   selectedQuickPrompt: string | null
   quickPromptRevision: number
   setSelectedQuickPrompt: (

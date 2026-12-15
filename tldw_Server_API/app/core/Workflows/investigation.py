@@ -2,11 +2,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
+from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowEventSummary, WorkflowsDatabase
 from tldw_Server_API.app.core.Workflows.failures import build_failure_envelope
 
 _SCHEMA_VERSION = 1
-_MAX_EVENTS = 1000
 
 
 def build_run_investigation(
@@ -21,7 +20,7 @@ def build_run_investigation(
 
     step_runs = db.list_step_runs(run_id=run_id)
     attempts = db.list_step_attempts(run_id=run_id)
-    events = db.get_events(run_id, limit=_MAX_EVENTS)
+    events = db.get_event_summary(run_id)
     artifacts = db.list_artifacts_for_run(run_id)
 
     failed_step = _select_failed_step(
@@ -50,7 +49,7 @@ def build_run_investigation(
         "run_id": run_id,
         "status": run.status,
         "schema_version": _SCHEMA_VERSION,
-        "derived_from_event_seq": max((int(event.get("event_seq") or 0) for event in events), default=0),
+        "derived_from_event_seq": events.latest_event_seq,
         "failed_step": _serialize_step(
             failed_step,
             attempts=failed_attempts,
@@ -62,9 +61,9 @@ def build_run_investigation(
             for attempt in failed_attempts
         ],
         "evidence": {
-            "event_count": len(events),
+            "event_count": events.event_count,
             "artifact_count": len(artifacts),
-            "webhook_delivery_count": sum(1 for event in events if event.get("event_type") == "webhook_delivery"),
+            "webhook_delivery_count": events.webhook_delivery_count,
             "artifact_types": [artifact.get("type") for artifact in artifacts],
         },
         "recommended_actions": _recommended_actions(primary_failure, artifacts),
@@ -153,7 +152,7 @@ def _build_primary_failure(
     run: Any,
     failed_step: dict[str, Any] | None,
     failed_attempts: list[dict[str, Any]],
-    events: list[dict[str, Any]],
+    events: WorkflowEventSummary,
     artifacts: list[dict[str, Any]],
     include_operator_detail: bool,
 ) -> dict[str, Any] | None:
@@ -189,9 +188,9 @@ def _build_primary_failure(
     if include_operator_detail:
         failure["internal_detail"] = {
             "run_error": getattr(run, "error", None),
-            "event_count": len(events),
+            "event_count": events.event_count,
             "artifact_count": len(artifacts),
-            "latest_event_types": [event.get("event_type") for event in events[-5:]],
+            "latest_event_types": events.latest_event_types,
         }
     return failure
 

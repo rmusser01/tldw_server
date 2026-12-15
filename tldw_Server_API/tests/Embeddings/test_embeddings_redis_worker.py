@@ -1,3 +1,6 @@
+import asyncio
+import sys
+
 import pytest
 
 from tldw_Server_API.app.core.Embeddings import redis_pipeline
@@ -119,9 +122,8 @@ async def test_embeddings_redis_worker_storage_marks_media_complete_after_root(m
     ]
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("stage", ["embedding", "content"], ids=["redis-embedding", "redis-content"])
-async def test_worker_fails_an_unimplemented_provider_without_the_fallback(monkeypatch, stage):
+async def _run_a_refused_stage(monkeypatch, stage: str, model: str, provider: str):
+    """Run one stage message whose provider or model is refused; no embedding work may start."""
     client = InMemoryAsyncRedis(decode_responses=True)
     streams = redis_pipeline.RedisEmbeddingsQueues(
         streams={
@@ -147,11 +149,11 @@ async def test_worker_fails_an_unimplemented_provider_without_the_fallback(monke
     monkeypatch.setattr(client, "xadd", fake_xadd)
 
     def _must_not_run(*_a, **_kw):
-        raise AssertionError("an unimplemented provider must be refused before any embedding work")
+        raise AssertionError("a refused provider or model must be refused before any embedding work")
 
     for name in ("generate_embeddings_for_media", "_handle_custom_content_job", "_artifact_dir"):
         monkeypatch.setattr(redis_worker.jobs_worker, name, _must_not_run)
-    monkeypatch.setattr(redis_worker.jobs_worker, "_resolve_model_provider", lambda *_a: ("voyage-3", "voyage"))
+    monkeypatch.setattr(redis_worker.jobs_worker, "_resolve_model_provider", lambda *_a: (model, provider))
     monkeypatch.setattr(
         redis_worker.jobs_worker,
         "_update_root_job",
@@ -166,8 +168,8 @@ async def test_worker_fails_an_unimplemented_provider_without_the_fallback(monke
             "root_job_uuid": "root-9",
             "media_id": "9",
             "user_id": "user9",
-            "embedding_model": "voyage-3",
-            "embedding_provider": "voyage",
+            "embedding_model": model,
+            "embedding_provider": provider,
             "content": "text",
             "collection_name": "coll",
             "document_id": "doc-1",
@@ -175,7 +177,142 @@ async def test_worker_fails_an_unimplemented_provider_without_the_fallback(monke
         client=client,
         streams=streams,
     )
+    return root_calls, sent
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["embedding", "content"], ids=["redis-embedding", "redis-content"])
+async def test_worker_fails_an_unimplemented_provider_without_the_fallback(monkeypatch, stage):
+    root_calls, sent = await _run_a_refused_stage(monkeypatch, stage, "voyage-3", "voyage")
 
     assert root_calls == [("root-9", "failed", "Provider 'voyage' not implemented")]
     assert [stream for stream, _ in sent] == [f"embeddings:dlq:{stage}"]
     assert sent[0][1]["error"] == "Provider 'voyage' not implemented"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["embedding", "content"], ids=["redis-embedding", "redis-content"])
+async def test_worker_fails_an_admin_denied_model_without_the_fallback(monkeypatch, stage):
+    import tldw_Server_API.app.core.Embeddings.engine_execution as engine_execution
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
+        LLMProviderOverride,
+        set_llm_provider_overrides_cache_for_tests,
+    )
+
+    model = "sentence-transformers/all-MiniLM-L6-v2"
+    message = "model_denied: The selected model is disabled by administrator policy."
+
+    async def _engine(*_args, **_kwargs):
+        raise AssertionError("denied model ran")
+
+    monkeypatch.setattr(engine_execution, "run_engine_embeddings", _engine)
+    set_llm_provider_overrides_cache_for_tests(
+        {"huggingface": LLMProviderOverride(provider="huggingface", denied_models=[model])}
+    )
+
+    root_calls, sent = await _run_a_refused_stage(monkeypatch, stage, model, "huggingface")
+
+    assert root_calls == [("root-9", "failed", message)]
+    assert [stream for stream, _ in sent] == [f"embeddings:dlq:{stage}"]  # one DLQ send, no retry
+    assert sent[0][1]["error"] == message
+
+
+class _StartupRecorder:
+    """Records the store context and the stage loops in the order they run.
+
+    The store yields to the loop before it is entered, as the real forced refresh does, so a stage task created
+    before the store is entered runs first.
+    """
+
+    def __init__(self) -> None:
+        self.events: list[str] = []
+
+    def store(self) -> "_StartupRecorder":
+        return self
+
+    async def __aenter__(self) -> None:
+        await asyncio.sleep(0)
+        self.events.append("store-enter")
+
+    async def __aexit__(self, *_exc: object) -> None:
+        self.events.append("store-exit")
+
+    async def worker_loop(self, stage: str, _worker_id: str, _stop_event: asyncio.Event) -> None:
+        self.events.append(f"run:{stage}")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stage", "expected"),
+    [
+        ("embedding", ["store-enter", "run:embedding", "store-exit"]),
+        ("content", ["store-enter", "run:content", "store-exit"]),
+        (
+            "all",
+            [
+                "store-enter",
+                "run:chunking",
+                "run:embedding",
+                "run:storage",
+                "run:content",
+                "store-exit",
+            ],
+        ),
+        ("chunking", ["run:chunking"]),
+    ],
+    ids=["embedding", "content", "all", "chunking"],
+)
+async def test_main_loads_the_override_store_before_starting_stages(authnz_users_db, monkeypatch, stage, expected):
+    authnz_users_db.touch()
+    import tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides as overrides
+
+    recorder = _StartupRecorder()
+    monkeypatch.setattr(overrides, "standalone_llm_provider_overrides", recorder.store)
+    monkeypatch.setattr(redis_worker, "_worker_loop", recorder.worker_loop)
+    monkeypatch.setattr(sys, "argv", ["redis_worker", "--stage", stage])
+    monkeypatch.delenv(f"EMBEDDINGS_REDIS_WORKERS_{stage.upper()}", raising=False)
+
+    await redis_worker.main()
+
+    assert recorder.events == expected
+
+
+@pytest.mark.asyncio
+async def test_main_stops_before_any_stage_when_the_api_users_db_is_missing(authnz_users_db, monkeypatch):
+    import tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides as overrides
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import LLMProviderOverridesRefreshError
+
+    recorder = _StartupRecorder()
+    monkeypatch.setattr(overrides, "standalone_llm_provider_overrides", recorder.store)
+    monkeypatch.setattr(redis_worker, "_worker_loop", recorder.worker_loop)
+    monkeypatch.setattr(sys, "argv", ["redis_worker", "--stage", "all"])
+
+    with pytest.raises(LLMProviderOverridesRefreshError):
+        await redis_worker.main()
+
+    assert recorder.events == []
+    assert not authnz_users_db.exists()
+
+
+@pytest.mark.asyncio
+async def test_main_fails_closed_when_the_store_raises(authnz_users_db, monkeypatch):
+    import tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides as overrides
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import LLMProviderOverridesRefreshError
+
+    class _Unreadable:
+        async def __aenter__(self):
+            raise LLMProviderOverridesRefreshError()
+
+        async def __aexit__(self, *_exc):
+            return False
+
+    recorder = _StartupRecorder()
+    authnz_users_db.touch()
+    monkeypatch.setattr(overrides, "standalone_llm_provider_overrides", _Unreadable)
+    monkeypatch.setattr(redis_worker, "_worker_loop", recorder.worker_loop)
+    monkeypatch.setattr(sys, "argv", ["redis_worker", "--stage", "embedding"])
+
+    with pytest.raises(LLMProviderOverridesRefreshError):
+        await redis_worker.main()
+
+    assert recorder.events == []

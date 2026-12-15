@@ -1,5 +1,5 @@
 import React from "react"
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react"
+import { act, cleanup, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { SpriteFrameRenderer } from "../SpriteFrameRenderer"
@@ -405,6 +405,47 @@ describe("SpriteFrameRenderer", () => {
     )
     expect(currentFrame()).toHaveAttribute("src", "blob:idle-2")
     expect(setTimeoutSpy).not.toHaveBeenCalled()
+  })
+
+  it("resolves nested fallback states in declared order and breaks a fallback cycle", async () => {
+    render(<SpriteFrameRenderer manifest={baseManifest({
+      states: { idle: { animation_id: "idle" }, tool_running: { animation_id: "run" } },
+      animations: {
+        idle: { frames: [{ asset_id: "idle-1" }] },
+        run: { frames: [{ asset_id: "idle-2" }] }
+      },
+      fallbacks: { speaking: ["thinking", "idle"], thinking: ["speaking", "tool_running"] }
+    })} assets={assets} requestedState="speaking" generation={1} reducedMotion fallbackLabel="Buddy" />)
+    expect(await screen.findByTestId("persona-visual-frame")).toHaveAttribute("src", "blob:idle-2")
+  })
+
+  it("selects the declared preview frame when reduced motion is enabled during another frame", async () => {
+    vi.useFakeTimers()
+    const releaseAnimated = vi.fn()
+    const animatedAssets = { ...assets, "idle-2": buildAsset("idle-2", { mime_type: "image/gif" }) }
+    let finishStatic!: (handle: { url: string; mimeType: string; release: () => void }) => void
+    assetLoader.acquire
+      .mockResolvedValueOnce({ url: "blob:declared", mimeType: "image/png", release: vi.fn() })
+      .mockResolvedValueOnce({ url: "blob:animated", mimeType: "image/gif", release: releaseAnimated })
+      .mockImplementationOnce(() => new Promise((resolve) => { finishStatic = resolve }))
+    const manifest = baseManifest({
+      animations: { idle: {
+        preview_frame: 0, preview_asset_id: "idle-2",
+        frames: [{ asset_id: "idle-1", duration_ms: 20 }, { asset_id: "idle-2", duration_ms: 20 }]
+      } }
+    })
+    const view = render(<SpriteFrameRenderer manifest={manifest} assets={animatedAssets} requestedState="idle"
+      generation={1} fallbackLabel="Buddy" />)
+    await act(async () => {})
+    await act(async () => vi.advanceTimersByTime(20))
+    expect(currentFrame()).toHaveAttribute("src", "blob:animated")
+    view.rerender(<SpriteFrameRenderer manifest={manifest} assets={animatedAssets} requestedState="idle"
+      generation={2} reducedMotion fallbackLabel="Buddy" />)
+    expect(screen.queryByTestId("persona-visual-frame")).not.toBeInTheDocument()
+    await act(async () => finishStatic({ url: "blob:static", mimeType: "image/png", release: vi.fn() }))
+    expect(currentFrame()).toHaveAttribute("src", "blob:static")
+    expect(releaseAnimated).toHaveBeenCalledTimes(1)
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   it("rejects an animated static fallback under reduced motion", async () => {

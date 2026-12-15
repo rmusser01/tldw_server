@@ -41,7 +41,7 @@ type CommandPaletteHostProps = {
 export const CommandPaletteHost = ({
   enabled = true,
   commandPaletteProps,
-  includePromptCommands = false,
+  includePromptCommands = true,
   loadPalette = loadCommandPalette,
   reloadPage = reloadCurrentPage
 }: CommandPaletteHostProps) => {
@@ -62,7 +62,12 @@ export const CommandPaletteHost = ({
   const [loadFailed, setLoadFailed] = useState(false);
   const route = JSON.stringify([location.key, location.pathname, location.search, location.hash]);
   const previousRoute = useRef(route);
-  const shortcutEnabled = enabled && location.pathname !== RESEARCH_WORKSPACE_PATH;
+  const isSharedWorkspaceRoute =
+    location.pathname === RESEARCH_WORKSPACE_PATH &&
+    new URLSearchParams(location.search).has("shared")
+  const shortcutEnabled =
+    enabled &&
+    (location.pathname !== RESEARCH_WORKSPACE_PATH || isSharedWorkspaceRoute);
   const [hasMountedPalette, setHasMountedPalette] = useState(false);
   const [openSignal, setOpenSignal] = useState(0);
   const [promptQuery, setPromptQuery] = useState('');

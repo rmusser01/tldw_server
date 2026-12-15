@@ -73,6 +73,20 @@ export const getIsMobileReviewViewport = (): boolean => {
   return window.matchMedia(MOBILE_REVIEW_MEDIA_QUERY).matches
 }
 
+export interface MediaReviewInitialFilters {
+  query?: string
+  types?: string[]
+  keywordTokens?: string[]
+  excludeKeywordTokens?: string[]
+  sortBy?: MediaSortBy
+  dateRange?: MediaDateRange
+  collectionId?: number | null
+  favoritesOnly?: boolean
+  favoriteIds?: string[]
+  page?: number
+  pageSize?: number
+}
+
 // ── State shape returned by useMediaReviewState ─────────────────
 export interface MediaReviewState {
   // i18n & routing
@@ -98,6 +112,8 @@ export interface MediaReviewState {
   setTypes: React.Dispatch<React.SetStateAction<string[]>>
   keywordTokens: string[]
   setKeywordTokens: React.Dispatch<React.SetStateAction<string[]>>
+  excludeKeywordTokens: string[]
+  setExcludeKeywordTokens: React.Dispatch<React.SetStateAction<string[]>>
   keywordOptions: string[]
   setKeywordOptions: React.Dispatch<React.SetStateAction<string[]>>
   includeContent: boolean
@@ -106,6 +122,11 @@ export interface MediaReviewState {
   setSortBy: React.Dispatch<React.SetStateAction<MediaSortBy>>
   dateRange: MediaDateRange
   setDateRange: React.Dispatch<React.SetStateAction<MediaDateRange>>
+  collectionId: number | null
+  setCollectionId: React.Dispatch<React.SetStateAction<number | null>>
+  favoritesOnly: boolean
+  setFavoritesOnly: React.Dispatch<React.SetStateAction<boolean>>
+  favoriteIds: string[]
   availableTypes: string[]
   setAvailableTypes: React.Dispatch<React.SetStateAction<string[]>>
 
@@ -237,7 +258,6 @@ export interface MediaReviewState {
   previewedDetail: MediaDetail | null
   previewIndex: number
   cardCls: string
-  prefersReducedMotion: boolean
   isOnline: boolean
 
   // Selection status

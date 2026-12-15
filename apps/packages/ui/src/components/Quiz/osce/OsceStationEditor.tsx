@@ -1,6 +1,5 @@
 import React from "react"
 import {
-  Alert,
   Button,
   Input,
   InputNumber,
@@ -17,6 +16,7 @@ import {
   SaveOutlined
 } from "@ant-design/icons"
 import { useTranslation } from "react-i18next"
+import { Alert } from "@/components/ui/primitives"
 import type { SourceCitation } from "@/services/quizzes"
 
 import { QuizMarkdown } from "../components/QuizMarkdown"
@@ -572,79 +572,77 @@ export const OsceStationEditor: React.FC<OsceStationEditorProps> = ({
     <section className="w-full min-w-0 space-y-6" aria-label="Station authoring">
       {contextHolder}
       <Alert
-        type="warning"
-        showIcon
+        variant="warning"
         title="Use fictional or deidentified scenarios"
-        description="Do not enter real patient information. Keep expected answers out of candidate-facing text."
-      />
+      >
+        Do not enter real patient information. Keep expected answers out of candidate-facing text.
+      </Alert>
 
       {conflictServer ? (
         <Alert
-          type="warning"
-          showIcon
+          variant="warning"
           title="This station changed on the server."
-          description={`Server version ${conflictServer.version} was loaded for conflict recovery. Your local draft is unchanged.`}
-          action={(
-            <div className="flex flex-wrap gap-2">
-              <Button
-                onClick={() => {
-                  const next = cloneDraft(conflictServer.content)
-                  setDraft(next)
-                  setAcknowledged(next)
-                  setCurrentVersion(conflictServer.version)
-                  setConflictServer(null)
-                  setOverwriteVersion(null)
-                }}
-              >
-                Reload server version
-              </Button>
-              <Button
-                type="primary"
-                onClick={() => {
-                  setAcknowledged(cloneDraft(conflictServer.content))
-                  setCurrentVersion(conflictServer.version)
-                  setOverwriteVersion(conflictServer.version)
-                  setConflictServer(null)
-                }}
-              >
-                Keep local draft
-              </Button>
-            </div>
-          )}
-        />
+        >
+          <p>
+            {`Server version ${conflictServer.version} was loaded for conflict recovery. Your local draft is unchanged.`}
+          </p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <Button
+              onClick={() => {
+                const next = cloneDraft(conflictServer.content)
+                setDraft(next)
+                setAcknowledged(next)
+                setCurrentVersion(conflictServer.version)
+                setConflictServer(null)
+                setOverwriteVersion(null)
+              }}
+            >
+              Reload server version
+            </Button>
+            <Button
+              type="primary"
+              onClick={() => {
+                setAcknowledged(cloneDraft(conflictServer.content))
+                setCurrentVersion(conflictServer.version)
+                setOverwriteVersion(conflictServer.version)
+                setConflictServer(null)
+              }}
+            >
+              Keep local draft
+            </Button>
+          </div>
+        </Alert>
       ) : null}
 
       {confirmOverwrite ? (
         <Alert
-          type="warning"
-          showIcon
+          variant="warning"
           title="Confirm overwrite"
-          description={`Save the local draft against server version ${overwriteVersion}?`}
-          action={(
-            <div className="flex flex-wrap gap-2">
-              <Button onClick={() => setConfirmOverwrite(false)}>Cancel</Button>
-              <Button
-                type="primary"
-                danger
-                onClick={() => {
-                  setConfirmOverwrite(false)
-                  void performSave(overwriteVersion ?? undefined)
-                }}
-              >
-                Confirm overwrite
-              </Button>
-            </div>
-          )}
-        />
+        >
+          <p>{`Save the local draft against server version ${overwriteVersion}?`}</p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <Button onClick={() => setConfirmOverwrite(false)}>Cancel</Button>
+            <Button
+              type="primary"
+              danger
+              onClick={() => {
+                setConfirmOverwrite(false)
+                void performSave(overwriteVersion ?? undefined)
+              }}
+            >
+              Confirm overwrite
+            </Button>
+          </div>
+        </Alert>
       ) : null}
 
       {createStatusUncertain && controlledCreateStatusUncertain === undefined ? (
         <Alert
-          type="warning"
-          showIcon
+          variant="warning"
           title="Station creation status is unknown."
-          description="Your draft is preserved. Inspect Manage or reload the station list before creating another station to avoid a duplicate."
-        />
+        >
+          Your draft is preserved. Inspect Manage or reload the station list before creating another station to avoid a duplicate.
+        </Alert>
       ) : null}
 
       <div className="grid min-w-0 grid-cols-1 gap-4 md:grid-cols-[minmax(0,1fr)_14rem]">
@@ -962,11 +960,11 @@ export const OsceStationEditor: React.FC<OsceStationEditorProps> = ({
 
       {validationErrors.length > 0 && dirty ? (
         <Alert
-          type="error"
-          showIcon
+          variant="error"
           title="Complete required station fields"
-          description={<ul className="list-disc pl-5">{validationErrors.map((error) => <li key={error}>{error}</li>)}</ul>}
-        />
+        >
+          <ul className="list-disc pl-5">{validationErrors.map((error) => <li key={error}>{error}</li>)}</ul>
+        </Alert>
       ) : null}
 
       <div className="sticky bottom-0 z-10 flex min-h-16 flex-wrap items-center justify-between gap-3 border-t border-border bg-surface py-3">

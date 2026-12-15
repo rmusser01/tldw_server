@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 
@@ -74,3 +75,17 @@ def safe_join(
     else:
         return _fail()
     return validated_path
+
+
+@contextmanager
+def staged_output_path(path: Path) -> Iterator[None]:
+    """Reserve a new output file and remove it if the producer cannot hand it off."""
+    path.touch(exist_ok=False)
+    try:
+        yield
+    except BaseException as error:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as cleanup_error:
+            error.add_note(f"Could not remove staged output: {cleanup_error}")
+        raise

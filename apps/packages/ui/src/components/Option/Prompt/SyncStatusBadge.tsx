@@ -1,6 +1,6 @@
 import React from "react"
 import { Tooltip } from "antd"
-import { Cloud, AlertTriangle, RefreshCw, HardDrive } from "lucide-react"
+import { Cloud, AlertTriangle, AlertCircle, RefreshCw, HardDrive } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { getDesignSystemState, type DesignSystemStateKey } from "@/design-system"
 import { Badge, getBadgeVariantForDesignSystemSeverity } from "@/components/ui/primitives"
@@ -75,6 +75,13 @@ export const SyncStatusBadge: React.FC<SyncStatusBadgeProps> = ({
           label: t("settings:managePrompts.sync.conflict", "Conflict"),
           tooltip: t("settings:managePrompts.sync.conflictTooltip", "Local and server versions differ")
         }
+      case "error":
+        return {
+          icon: <AlertCircle className="size-3" />,
+          stateKey: "error",
+          label: t("settings:managePrompts.sync.error", "Sync error"),
+          tooltip: t("settings:managePrompts.sync.errorTooltip", "Last sync failed. Retry sync to recover.")
+        }
       case "local":
       default:
         return {
@@ -96,7 +103,7 @@ export const SyncStatusBadge: React.FC<SyncStatusBadgeProps> = ({
       case "copilot":
         return {
           label: t("settings:managePrompts.source.copilot", "Copilot"),
-          tooltip: t("settings:managePrompts.source.copilotTooltip", "From server Copilot prompts")
+          tooltip: t("settings:managePrompts.source.copilotTooltip", "From browser Copilot prompts")
         }
       case "workspace":
       default:
@@ -109,7 +116,9 @@ export const SyncStatusBadge: React.FC<SyncStatusBadgeProps> = ({
 
   const statusConfig = getStatusConfig()
   const sourceConfig = getSourceConfig()
-  const showRetry = syncStatus === "pending" && typeof onRetry === "function"
+  const showRetry =
+    (syncStatus === "pending" || syncStatus === "error") &&
+    typeof onRetry === "function"
 
   const retryButton = showRetry ? (
     <Tooltip title={t("settings:managePrompts.sync.retryTooltip", { defaultValue: "Retry sync" })}>
@@ -119,7 +128,7 @@ export const SyncStatusBadge: React.FC<SyncStatusBadgeProps> = ({
           event.stopPropagation()
           onRetry?.()
         }}
-        className="inline-flex items-center text-primary hover:underline focus:outline-none"
+        className="inline-flex min-h-6 min-w-6 items-center justify-center rounded p-1 text-primary-text hover:bg-primary/10 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
         aria-label={t("settings:managePrompts.sync.retry", { defaultValue: "Retry sync" })}
         data-testid="sync-retry-button"
       >
@@ -139,7 +148,7 @@ export const SyncStatusBadge: React.FC<SyncStatusBadgeProps> = ({
                 event.stopPropagation()
                 onClick?.()
               }}
-              className="inline-flex items-center gap-1 rounded p-0.5 text-text-muted hover:text-text focus:outline-none focus:ring-2 focus:ring-primary"
+              className="inline-flex min-h-6 min-w-6 items-center justify-center gap-1 rounded p-1 text-text-muted hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
               aria-label={t("settings:managePrompts.sync.resolveConflict", {
                 defaultValue: "Resolve conflict"
               })}

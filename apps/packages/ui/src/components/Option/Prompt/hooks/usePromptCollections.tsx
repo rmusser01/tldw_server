@@ -5,12 +5,14 @@ import {
   listPromptCollectionsServer,
   createPromptCollectionServer,
   updatePromptCollectionServer,
+  deletePromptCollectionServer,
   type PromptCollection
 } from "@/services/prompts-api"
 import {
-  isPromptInCollection,
+  getPromptCollectionMembershipId,
   mergePromptIdsForCollection
 } from "../prompt-collections-utils"
+import { syncPromptToLibraryDb } from "@/services/prompt-sync"
 
 export interface UsePromptCollectionsDeps {
   queryClient: QueryClient
@@ -102,9 +104,36 @@ export function usePromptCollections(deps: UsePromptCollectionsDeps) {
       collection: PromptCollection
       prompts: any[]
     }) => {
+      // Ensure local-only Personal Library prompts are synced to Prompts_DB first (ADR-147)
+      const enrichedPrompts = await Promise.all(
+        prompts.map(async (prompt) => {
+          if (getPromptCollectionMembershipId(prompt) !== null) {
+            return prompt
+          }
+          if (
+            prompt?.id &&
+            typeof syncPromptToLibraryDb === "function" &&
+            isOnline
+          ) {
+            try {
+              const synced = await syncPromptToLibraryDb(String(prompt.id))
+              if (synced?.success && typeof synced.serverLibraryId === "number") {
+                return {
+                  ...prompt,
+                  serverLibraryId: synced.serverLibraryId,
+                  serverLibraryUuid: synced.serverLibraryUuid
+                }
+              }
+            } catch {
+              // Fall through to skipped counter if library sync fails
+            }
+          }
+          return prompt
+        })
+      )
       const merged = mergePromptIdsForCollection(
         collection.prompt_ids || [],
-        prompts
+        enrichedPrompts
       )
       if (merged.added === 0) {
         return {
@@ -117,6 +146,7 @@ export function usePromptCollections(deps: UsePromptCollectionsDeps) {
         collection.collection_id,
         { prompt_ids: merged.promptIds }
       )
+      queryClient.invalidateQueries({ queryKey: ["fetchAllPrompts"] })
       return {
         added: merged.added,
         skipped: merged.skipped,
@@ -172,6 +202,107 @@ export function usePromptCollections(deps: UsePromptCollectionsDeps) {
     }
   })
 
+  const {
+    mutate: renamePromptCollectionMutation,
+    isPending: isRenamingPromptCollection
+  } = useMutation({
+    mutationFn: async ({
+      collectionId,
+      name,
+      description
+    }: {
+      collectionId: number
+      name: string
+      description?: string
+    }) =>
+      updatePromptCollectionServer(collectionId, {
+        name: name.trim(),
+        ...(description !== undefined ? { description: description.trim() } : {})
+      }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["promptCollections"] })
+      notification.success({
+        message: t("managePrompts.collections.renameSuccess", {
+          defaultValue: "Collection renamed"
+        })
+      })
+    },
+    onError: (error: any) => {
+      notification.error({
+        message: t("managePrompts.notification.error"),
+        description:
+          error?.message || t("managePrompts.notification.someError")
+      })
+    }
+  })
+
+  const {
+    mutate: removePromptsFromCollectionMutation,
+    isPending: isRemovingFromCollection
+  } = useMutation({
+    mutationFn: async ({
+      collection,
+      prompts
+    }: {
+      collection: PromptCollection
+      prompts: any[]
+    }) => {
+      const toRemove = new Set<number>()
+      for (const prompt of prompts) {
+        const id = getPromptCollectionMembershipId(prompt)
+        if (id) toRemove.add(id)
+      }
+      const nextIds = (collection.prompt_ids || []).filter(
+        (id) => !toRemove.has(id)
+      )
+      return updatePromptCollectionServer(collection.collection_id, {
+        prompt_ids: nextIds
+      })
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["promptCollections"] })
+      setSelectedRowKeys([])
+      notification.success({
+        message: t("managePrompts.collections.removeSuccess", {
+          defaultValue: "Removed from collection"
+        })
+      })
+    },
+    onError: (error: any) => {
+      notification.error({
+        message: t("managePrompts.notification.error"),
+        description:
+          error?.message || t("managePrompts.notification.someError")
+      })
+    }
+  })
+
+  const {
+    mutate: deletePromptCollectionMutation,
+    isPending: isDeletingPromptCollection
+  } = useMutation({
+    mutationFn: async (collectionId: number) =>
+      deletePromptCollectionServer(collectionId),
+    onSuccess: (_data, collectionId) => {
+      queryClient.invalidateQueries({ queryKey: ["promptCollections"] })
+      if (collectionFilter === collectionId) {
+        setCollectionFilter("all")
+      }
+      notification.success({
+        message: t("managePrompts.collections.deleteSuccess", {
+          defaultValue: "Collection deleted"
+        })
+      })
+    },
+    onError: (error: any) => {
+      notification.error({
+        message: t("managePrompts.notification.error"),
+        description:
+          error?.message || t("managePrompts.notification.someError")
+      })
+    }
+  })
+
   return {
     // state
     collectionFilter,
@@ -190,6 +321,12 @@ export function usePromptCollections(deps: UsePromptCollectionsDeps) {
     createPromptCollectionMutation,
     isCreatingPromptCollection,
     addPromptsToCollectionMutation,
-    isAssigningPromptCollection
+    isAssigningPromptCollection,
+    renamePromptCollectionMutation,
+    isRenamingPromptCollection,
+    removePromptsFromCollectionMutation,
+    isRemovingFromCollection,
+    deletePromptCollectionMutation,
+    isDeletingPromptCollection
   }
 }

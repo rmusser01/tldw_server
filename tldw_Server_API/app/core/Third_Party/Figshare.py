@@ -12,7 +12,6 @@ Docs:
 """
 from __future__ import annotations
 
-import contextlib
 from typing import Any
 
 from tldw_Server_API.app.core.exceptions import (
@@ -20,8 +19,10 @@ from tldw_Server_API.app.core.exceptions import (
     JSONDecodeError,
     NetworkError,
     RetryExhaustedError,
+    ThirdPartyHTTPStatusError,
 )
 from tldw_Server_API.app.core.http_client import fetch, fetch_json
+from tldw_Server_API.app.core.Third_Party._http_helpers import fetch_json_checked
 
 BASE_URL = "https://api.figshare.com/v2"
 OAI_BASE = f"{BASE_URL}/oai"
@@ -101,7 +102,7 @@ def search_articles(
     order: str | None = None,
     order_direction: str | None = None,
     search_for: str | None = None,
-) -> tuple[list[dict[str, Any]] | None, int, str | None]:
+) -> tuple[list[dict[str, Any]] | None, int | None, str | None]:
     """Search Figshare records. Uses POST /articles/search with JSON body.
 
     Returns normalized GenericPaper-like records (without expensive file lookups).
@@ -122,7 +123,7 @@ def search_articles(
         if order_direction:
             body["order_direction"] = order_direction
 
-        data = fetch_json(
+        data = fetch_json_checked(
             method="POST",
             url=f"{BASE_URL}/articles/search",
             params=params,
@@ -130,15 +131,21 @@ def search_articles(
             headers={"Accept": "application/json"},
             timeout=20,
         )
-        # Some deployments may wrap the results; handle minimally
-        items_raw = data.get("items") or data.get("results") or data or []
-        items = []
-        for it in items_raw:
-            if isinstance(it, dict):
-                items.append(_normalize_article(it))
-        # Figshare search response does not return a total count directly; approximate from length
-        total = len(items)
-        return items, total, None
+        if isinstance(data, list):
+            rows, total = data, None
+        else:
+            rows = data.get("items", data.get("results"))
+            total = data["total"] if "total" in data else data.get("count")
+        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+            raise ValueError("Invalid Figshare search results")
+        if total is not None and (type(total) is not int or total < 0):
+            raise ValueError("Invalid Figshare result count")
+        # A partial page fixes the total; an empty page beyond the first only bounds it.
+        if total is None and len(rows) < params["page_size"] and (rows or params["page"] == 1):
+            total = (params["page"] - 1) * params["page_size"] + len(rows)
+        return [_normalize_article(row) for row in rows], total, None
+    except ThirdPartyHTTPStatusError as exc:
+        return None, 0, f"Figshare HTTP Error: {exc.status_code}"
     except TimeoutError:
         return None, 0, "Figshare request timed out."
     except _FIGSHARE_NONCRITICAL_EXCEPTIONS:
@@ -147,13 +154,18 @@ def search_articles(
 
 def get_article_by_id(article_id: str) -> tuple[dict[str, Any] | None, str | None]:
     try:
-        r = fetch(method="GET", url=f"{BASE_URL}/articles/{article_id}", headers={"Accept": "application/json"}, timeout=20)
-        if r.status_code == 404:
-            with contextlib.suppress(_FIGSHARE_NONCRITICAL_EXCEPTIONS):
-                r.close()
-            return None, None
-        data = r.json() or {}
+        data = fetch_json_checked(
+            method="GET",
+            url=f"{BASE_URL}/articles/{article_id}",
+            headers={"Accept": "application/json"},
+            timeout=20,
+            require_json_ct=False,
+        )
         return _normalize_article(data), None
+    except ThirdPartyHTTPStatusError as exc:
+        if exc.status_code == 404:
+            return None, None
+        return None, f"Figshare HTTP Error: {exc.status_code}"
     except TimeoutError:
         return None, "Figshare article request timed out."
     except _FIGSHARE_NONCRITICAL_EXCEPTIONS:

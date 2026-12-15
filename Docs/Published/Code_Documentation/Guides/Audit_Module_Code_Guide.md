@@ -179,14 +179,14 @@ Tips:
 ## Programmatic API (service methods)
 
 - `await initialize()` → prepares schema, opens pool (unless `inline_io`), starts background tasks (unless `inline_io`).
-- `await log_event(...)` → append to buffer; applies PII detection and risk scoring; high‑risk triggers ad‑hoc flush.
+- `await log_event(...)` buffers the event and applies PII detection and risk scoring. A full buffer or high-risk event requests a flush. One worker handles those requests, including requests that arrive during a write.
 - `await log_login(user_id, username, ip, user_agent, success, session_id)` → convenience wrapper.
 - `await flush()` → batch insert buffered events.
 - `await query_events(...)` → returns list of dicts; decode JSON fields via `decode_row_fields(row)` if desired.
 - `await count_events(...)` → integer count for UI pagination.
 - `await export_events(...)` → JSON/JSONL/CSV content, or streaming generator, or writes to file.
 - `await cleanup_old_logs()` → deletes older than `retention_days`; prunes stats.
-- `await stop()` → cancels background tasks, flushes pending buffers, closes pool.
+- `await stop()` waits for the requested flush, flushes the remaining events, and closes the pool. A cancelled flush restores its events for retry. When a write fails, overflow stays in memory until its fallback write succeeds.
 - `get_statistics()` → in-memory counters and configuration snapshot.
 - `get_security_summary(hours=24)` → aggregated security stats (high-risk counts, failures, unique users, top failing IPs).
 
@@ -225,11 +225,12 @@ async with audit_operation(service, AuditEventType.DATA_READ, ctx,
 - The service enforces owner‑loop shutdown; DI helpers schedule safe cross‑loop shutdown.
 - `UnifiedAuditService.stop()` attempts a final durable spill of buffered events to the fallback queue before raising
   if the last flush still cannot be persisted cleanly.
+- After a successful shutdown, events accepted during the drain are in SQLite or the durable fallback queue. Subsequent writes raise `AuditShutdownError` until the service is initialized again.
 
 ## Performance & Scaling
 
 - Batch insert with `executemany()`; WAL mode; indexed queries for common filters.
-- High‑risk events and buffer thresholds trigger ad‑hoc flushes (tracked futures are awaited during shutdown).
+- High-risk events and buffer thresholds share a single flush worker per service. Shutdown waits for that worker before closing the database.
 - Export supports streaming JSON/JSONL and chunked CSV writes for large datasets.
 - Tests validate throughput (e.g., 1k events under a few seconds) and indexed query times.
 

@@ -10,12 +10,18 @@ export interface CompanionHomeParityContext {
   optionsUrl?: string
 }
 
+const WEB_CONTROL_CENTER_ZONES = [
+  { id: "action-center", title: "Action Center" },
+  { id: "companions", title: "Companions" },
+  { id: "continue-working", title: "Continue Working" },
+  { id: "workspace-hub", title: "Workspace Hub" },
+  { id: "system-health", title: "System Health" }
+] as const
+
 export class CompanionHomeParityPage {
   readonly page: Page
   readonly shell: Locator
   readonly pageRoot: Locator
-  readonly summary: Locator
-  readonly summaryValues: Locator
   readonly customizeHomeButton: Locator
   readonly refreshButton: Locator
 
@@ -23,8 +29,6 @@ export class CompanionHomeParityPage {
     this.page = page
     this.shell = page.getByTestId("companion-home-shell")
     this.pageRoot = page.getByTestId("companion-home-page")
-    this.summary = page.getByTestId("companion-home-summary")
-    this.summaryValues = this.summary.locator("p.text-2xl")
     this.customizeHomeButton = page.getByRole("button", { name: "Customize Home" })
     this.refreshButton = page.getByRole("button", { name: "Refresh" })
   }
@@ -50,36 +54,26 @@ export class CompanionHomeParityPage {
     await expect(this.pageRoot).toBeVisible({ timeout: 30_000 })
     await expect(this.customizeHomeButton).toBeVisible({ timeout: 30_000 })
     await expect(this.refreshButton).toBeVisible({ timeout: 30_000 })
-    await expect(this.summary).toBeVisible({ timeout: 30_000 })
   }
 
   async assertDashboardVisible(): Promise<void> {
-    await expect(this.pageRoot.getByText("Companion Home", { exact: true })).toBeVisible()
-    await expect(this.page.getByRole("heading", { name: "Companion" })).toBeVisible()
-    await expect(this.page.getByRole("heading", { name: "Inbox Preview" })).toBeVisible()
-    await expect(this.page.getByRole("heading", { name: "Needs Attention" })).toBeVisible()
-    await expect(this.page.getByRole("heading", { name: "Resume Work" })).toBeVisible()
-    await expect(this.page.getByRole("heading", { name: "Goals / Focus" })).toBeVisible()
-    await expect(this.page.getByRole("heading", { name: "Recent Activity" })).toBeVisible()
-    await expect(this.page.getByRole("heading", { name: "Reading Queue" })).toBeVisible()
+    await expect(this.page.getByRole("heading", { level: 1, name: "Home" })).toBeVisible()
+    await expect(this.page.getByRole("heading", { name: "Action Center" })).toBeVisible()
+    await expect(this.page.getByRole("heading", { name: "Continue Working" })).toBeVisible()
+    await expect(this.page.getByRole("heading", { name: "Companions" })).toBeVisible()
+    await expect(this.page.getByRole("heading", { name: "Workspace Hub" })).toBeVisible()
+    await expect(this.page.getByRole("heading", { name: "System Health" })).toBeVisible()
   }
 
   async assertSummaryCounts(): Promise<void> {
-    await expect(this.summary.getByText("Inbox", { exact: true })).toBeVisible()
-    await expect(this.summary.getByText("Goals", { exact: true })).toBeVisible()
-    await expect(this.summary.getByText("Reading", { exact: true })).toBeVisible()
-    await expect(this.summary.getByText("Resume", { exact: true })).toBeVisible()
-    await expect(this.summaryValues).toHaveText(["1", "1", "1", "3"])
+    await expect(this.page.getByTestId("home-action-center-count")).toBeVisible()
+    await expect(this.page.getByTestId("home-status-summary")).toBeVisible()
   }
 
   async assertFixtureContent(): Promise<void> {
     await expect(this.page.getByText("Inbox capture").first()).toBeVisible()
     await expect(this.page.getByText("Queue article").first()).toBeVisible()
     await expect(this.page.getByText("Draft outline").first()).toBeVisible()
-    await expect(this.page.getByText("Review the saved queue.").first()).toBeVisible()
-    await expect(
-      this.page.getByText("Turn the queue review into a checklist.").first()
-    ).toBeVisible()
   }
 
   async openCustomizeDrawer(): Promise<void> {
@@ -87,15 +81,12 @@ export class CompanionHomeParityPage {
     await expect(this.page.getByRole("dialog", { name: "Customize Home" })).toBeVisible()
   }
 
-  async assertCustomizeDrawerVisible(): Promise<void> {
+  async assertCustomizeDrawerVisible(platform: CompanionHomeParityPlatform = "web"): Promise<void> {
     const dialog = this.page.getByRole("dialog", { name: "Customize Home" })
     await expect(dialog).toBeVisible()
-    await expect(
-      this.page.getByText(
-        "Keep system cards fixed, then hide or reorder the rest for this surface."
-      )
-    ).toBeVisible()
-    for (const card of COMPANION_HOME_PARITY_CARD_ROWS) {
+    const rows =
+      platform === "web" ? WEB_CONTROL_CENTER_ZONES : COMPANION_HOME_PARITY_CARD_ROWS
+    for (const card of rows) {
       const row = this.page.getByTestId(`companion-home-layout-row-${card.id}`)
       await expect(row).toBeVisible()
       await expect(row.getByText(card.title, { exact: true })).toBeVisible()

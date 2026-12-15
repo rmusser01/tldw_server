@@ -73,12 +73,14 @@ def test_rebuild_full_text_indexes_postgres_calls_backend():
             source_table="character_cards",
             columns=["name"],
             connection=None,
+            rebuild=True,
         ),
         call(
             table_name="messages_fts",
             source_table="messages",
             columns=["content"],
             connection=None,
+            rebuild=True,
         ),
     ]
 
@@ -146,7 +148,7 @@ def test_list_flashcards_postgres_translates_fts(monkeypatch: pytest.MonkeyPatch
     assert result == []
     sql, params = db.execute_query.call_args[0]
     assert "flashcards_fts_tsv @@ to_tsquery('english', ?)" in sql
-    assert "alchemy" in params
+    assert "('alchemy':*)" in params  # plain text: the last word is a prefix
 
 
 @pytest.mark.unit
@@ -229,13 +231,13 @@ def test_set_flashcard_tags_postgres_uses_on_conflict():
         def execute(self, sql: str, params: Any = None) -> _Cursor:
             self.calls.append(sql)
             sql_upper = sql.strip().upper()
-            if sql_upper.startswith("SELECT ID FROM FLASHCARDS"):
-                return _Cursor(rows=[{"id": 1}])
+            if sql_upper.startswith(("SELECT ID FROM FLASHCARDS", "SELECT ID, VERSION")) and "FROM FLASHCARDS" in sql_upper:
+                return _Cursor(rows=[{"id": 1, "version": 1, "deleted": False}])
             if sql_upper.startswith("SELECT KEYWORD_ID FROM FLASHCARD_KEYWORDS"):
                 return _Cursor(rows=[])
-            if sql_upper.startswith("SELECT ID, DELETED FROM CHACHA_KEYWORDS"):
+            if sql_upper.startswith(("SELECT ID, DELETED FROM CHACHA_KEYWORDS", "SELECT ID, KEYWORD, DELETED FROM CHACHA_KEYWORDS")):
                 assert params == ("pg-test", "Alpha")
-                return _Cursor(rows=[{"id": 7, "deleted": False}])
+                return _Cursor(rows=[{"id": 7, "keyword": "Alpha", "deleted": False}])
             if "INSERT INTO FLASHCARD_KEYWORDS" in sql_upper:
                 return _Cursor(rowcount=1)
             if sql_upper.startswith("UPDATE FLASHCARDS SET"):
@@ -245,7 +247,7 @@ def test_set_flashcard_tags_postgres_uses_on_conflict():
     conn = _Conn()
 
     @contextmanager
-    def fake_transaction():
+    def fake_transaction(*, preserve_existing: bool = False):  # the signature of CharactersRAGDB.transaction
         yield conn
 
     db.transaction = fake_transaction  # type: ignore[assignment]
@@ -299,7 +301,7 @@ def test_postgres_notes_search_uses_selected_owner_predicates(monkeypatch, mode)
     monkeypatch.setattr(db.ctx, "map_table", lambda name: name)
     if mode == "fallback":
         monkeypatch.setattr(
-            "tldw_Server_API.app.core.DB_Management.chacha.note_store.FTSQueryTranslator.normalize_query",
+            "tldw_Server_API.app.core.DB_Management.chacha.note_store.postgres_note_search_tsquery",
             lambda *args: "",
         )
     if mode in ("fts", "fallback"):
@@ -343,7 +345,7 @@ def test_postgres_notes_relevance_order_breaks_ties_by_id(monkeypatch, mode):
     monkeypatch.setattr(db.ctx, "map_table", lambda name: name)
     if mode == "fallback":
         monkeypatch.setattr(
-            "tldw_Server_API.app.core.DB_Management.chacha.note_store.FTSQueryTranslator.normalize_query",
+            "tldw_Server_API.app.core.DB_Management.chacha.note_store.postgres_note_search_tsquery",
             lambda *args: "",
         )
     if mode in ("fts", "fallback"):

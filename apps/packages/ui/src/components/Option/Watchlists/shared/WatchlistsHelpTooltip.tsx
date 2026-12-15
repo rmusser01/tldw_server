@@ -1,5 +1,5 @@
 import React from "react"
-import { Button, Tooltip } from "antd"
+import { Button, Popover } from "antd"
 import { CircleHelp, ExternalLink } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { WATCHLISTS_HELP_DOCS, type WatchlistsHelpTopic } from "./help-docs"
@@ -28,7 +28,7 @@ const TOPIC_FALLBACKS: Record<
   },
   ttl: {
     label: "retention window",
-    title: "Control how long outputs stay available",
+    title: "Control how long reports stay available",
     description:
       "Set retention to keep briefings only as long as your review workflow needs before automatic cleanup."
   },
@@ -40,7 +40,7 @@ const TOPIC_FALLBACKS: Record<
   },
   claimClusters: {
     label: "claim tracking",
-    title: "Track repeating claims across sources",
+    title: "Track repeating claims across feeds",
     description:
       "Subscribe to claim clusters to follow how the same claim evolves across feeds without manual tagging."
   }
@@ -71,20 +71,20 @@ export const WatchlistsHelpTooltip: React.FC<WatchlistsHelpTooltipProps> = ({
   })
 
   return (
-    <Tooltip
-      trigger={["hover", "focus"]}
-      title={
+    <Popover
+      trigger="click"
+      title={<span className="text-sm font-medium text-text">{title}</span>}
+      content={
         <div className="max-w-[280px] space-y-2">
-          <div className="text-sm font-medium">{title}</div>
           <div className="text-xs text-text-muted">{description}</div>
           <a
             href={docsHref}
             target="_blank"
             rel="noreferrer"
-            className="inline-flex items-center gap-1 text-xs text-primary hover:underline"
+            className="inline-flex min-h-8 items-center gap-1 text-xs font-medium text-primary hover:underline"
           >
             {t("watchlists:help.learnMore", "Learn more")}
-            <ExternalLink className="h-3 w-3" />
+            <ExternalLink className="h-3 w-3" aria-hidden />
           </a>
         </div>
       }
@@ -92,11 +92,11 @@ export const WatchlistsHelpTooltip: React.FC<WatchlistsHelpTooltipProps> = ({
       <Button
         type="text"
         size="small"
-        icon={<CircleHelp className="h-3.5 w-3.5" />}
+        icon={<CircleHelp className="h-4 w-4" aria-hidden />}
         aria-label={ariaLabel}
         data-testid={testId || `watchlists-help-${topic}`}
-        className={`!h-6 !w-6 !p-0 text-text-muted ${className || ""}`}
+        className={`min-h-8 min-w-8 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 !p-0 text-text-muted ${className || ""}`}
       />
-    </Tooltip>
+    </Popover>
   )
 }

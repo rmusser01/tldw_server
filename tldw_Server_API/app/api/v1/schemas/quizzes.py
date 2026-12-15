@@ -310,7 +310,7 @@ class AttemptResponse(BaseModel):
     total_possible: int
     time_spent_seconds: Optional[int] = None
     answers: list[AttemptAnswer] = Field(default_factory=list)
-    questions: Optional[list[QuestionPublicResponse]] = None
+    questions: Optional[list[QuestionPublicResponse | QuestionAdminResponse]] = None
 
 
 class AttemptListResponse(BaseModel):

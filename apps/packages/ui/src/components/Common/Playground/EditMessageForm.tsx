@@ -20,6 +20,8 @@ type Props = {
   onClose: () => void
   isBot: boolean
   reasoningRange?: { start: number; end: number }
+  saveDisabledReason?: string | null
+  saveAndSubmitDisabledReason?: string | null
 }
 
 export const EditMessageForm = (props: Props) => {
@@ -235,17 +237,40 @@ export const EditMessageForm = (props: Props) => {
     }
   }
 
+  const saveOnlyDisabledReason = props.saveDisabledReason ?? null
+  const submitDisabledReason = props.isBot
+    ? saveOnlyDisabledReason
+    : (props.saveAndSubmitDisabledReason ?? saveOnlyDisabledReason)
+  const upfrontNotice =
+    saveOnlyDisabledReason ?? props.saveAndSubmitDisabledReason ?? null
   const alert =
     !pending && source.current.revision !== baseline.current
       ? changedMessage
       : feedback
+  const describedByIds = [
+    upfrontNotice ? `${feedbackId}-limitation` : null,
+    alert ? feedbackId : null
+  ]
+    .filter(Boolean)
+    .join(" ") || undefined
 
   return (
     <form
       data-chat-message-editor
       aria-busy={pending}
-      onSubmit={form.onSubmit(() => save(!props.isBot))}
+      onSubmit={form.onSubmit(() => {
+        if (submitDisabledReason) return
+        void save(!props.isBot)
+      })}
       className="flex flex-col gap-2">
+      {upfrontNotice && (
+        <p
+          id={`${feedbackId}-limitation`}
+          role="note"
+          className="rounded-md border border-warn/35 bg-warn/10 px-2.5 py-1.5 text-xs text-text">
+          {upfrontNotice}
+        </p>
+      )}
       <textarea
         {...form.getInputProps("message")}
         onKeyDown={(event) => {
@@ -263,7 +288,7 @@ export const EditMessageForm = (props: Props) => {
         aria-label={reasoningRange
           ? t("reasoning.edit", "Edit thinking")
           : t("editMessage.label", "Edit message")}
-        aria-describedby={alert ? feedbackId : undefined}
+        aria-describedby={describedByIds}
         required
         autoFocus
         rows={1}
@@ -301,15 +326,17 @@ export const EditMessageForm = (props: Props) => {
         {!props.isBot && (
           <Button
             variant="outline"
-            disabled={pending}
+            disabled={pending || Boolean(saveOnlyDisabledReason)}
+            title={saveOnlyDisabledReason || undefined}
             onClick={() => {
+              if (saveOnlyDisabledReason) return
               void save(false)
             }}
             ariaLabel={t("save")}>
             {t("save")}
           </Button>
         )}
-        {alert && !pending && (
+        {(alert || upfrontNotice) && !pending && (
           <Button
             variant="outline"
             disabled={copying}
@@ -320,11 +347,30 @@ export const EditMessageForm = (props: Props) => {
             {t("editMessage.copy", "Copy edit")}
           </Button>
         )}
+        {alert === changedMessage &&
+          !pending &&
+          selection?.status === "ready" &&
+          selection.view && (
+            <Button
+              variant="outline"
+              data-testid="edit-message-load-latest"
+              onClick={() => {
+                if (selection.sendConflict && selection.view) {
+                  void selection.loadLatest(selection.view, copySource.isCurrent)
+                  return
+                }
+                void selection.refresh?.()
+              }}
+              ariaLabel={t("editMessage.loadLatest", "Load latest messages")}>
+              {t("editMessage.loadLatest", "Load latest messages")}
+            </Button>
+          )}
         <div className="flex gap-2">
           <Button
             variant="primary"
             htmlType="submit"
-            disabled={pending}
+            disabled={pending || Boolean(submitDisabledReason)}
+            title={submitDisabledReason || undefined}
             ariaLabel={props.isBot ? t("save") : t("saveAndSubmit")}>
             {props.isBot ? t("save") : t("saveAndSubmit")}
           </Button>

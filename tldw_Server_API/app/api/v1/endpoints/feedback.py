@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+import sqlite3
 from dataclasses import dataclass
+from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from loguru import logger
@@ -19,15 +23,18 @@ from tldw_Server_API.app.api.v1.schemas.feedback_schemas import (
     FeedbackRecord,
     FeedbackUpdateRequest,
 )
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
-from tldw_Server_API.app.core.RAG.rag_service.analytics_system import UserFeedbackStore
+from tldw_Server_API.app.core.RAG.rag_service.analytics_system import FeedbackOwnershipError, UserFeedbackStore
 import tldw_Server_API.app.core.RAG.rag_service.analytics_system as _analytics_system
+from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
 
 router = APIRouter()
 
 # Feedback idempotency is persisted in the user ChaCha DB so dedupe is shared
 # across workers/processes.
 _IDEMPOTENCY_WINDOW_SECONDS = 300
+_STORAGE_ERRORS = (CharactersRAGDBError, BackendDatabaseError, sqlite3.Error)
 
 
 @dataclass
@@ -36,6 +43,7 @@ class _IdempotencyRecord:
     issues: list[str]
     user_notes: str | None
     pending: bool = False
+    created_at: str | datetime | None = None
 
 
 def _normalize_text_list(values: list[str] | None) -> list[str]:
@@ -52,70 +60,64 @@ def _normalize_text_list(values: list[str] | None) -> list[str]:
     return normalized
 
 
-def _merge_issues(existing: list[str], incoming: list[str]) -> list[str]:
-    merged: list[str] = []
-    seen = set()
-    for item in existing + incoming:
-        if item in seen:
-            continue
-        seen.add(item)
-        merged.append(item)
-    return merged
-
-
-def _get_feedback_store(db: CharactersRAGDB) -> UserFeedbackStore:
-    return UserFeedbackStore(db)
-
-
 async def _reserve_idempotency_record(
-    db: CharactersRAGDB,
+    store: UserFeedbackStore,
     key: str,
     issues: list[str],
     user_notes: str | None,
+    *,
+    owner_id: str | None = None,
 ) -> tuple[bool, _IdempotencyRecord]:
-    store = _get_feedback_store(db)
     reserved, record = await store.claim_idempotency(
         key,
         issues,
         user_notes,
         ttl_seconds=_IDEMPOTENCY_WINDOW_SECONDS,
+        owner_id=owner_id,
     )
     return reserved, _IdempotencyRecord(
         feedback_id=record.get("feedback_id"),
         issues=_normalize_text_list(record.get("issues")),
         user_notes=record.get("user_notes"),
         pending=bool(record.get("pending")),
+        created_at=record.get("created_at"),
     )
 
 
 async def _finalize_idempotency_record(
-    db: CharactersRAGDB,
+    store: UserFeedbackStore,
     key: str,
     feedback_id: str | None,
     fallback_issues: list[str],
     fallback_user_notes: str | None,
+    created_at: str | datetime | None = None,
 ) -> tuple[list[str], str | None, bool]:
-    store = _get_feedback_store(db)
     return await store.finalize_idempotency(
         key,
         feedback_id,
         fallback_issues,
         fallback_user_notes,
+        created_at=created_at,
     )
 
 
-async def _clear_idempotency_record(db: CharactersRAGDB, key: str) -> None:
-    store = _get_feedback_store(db)
-    await store.clear_idempotency(key)
+async def _clear_idempotency_record(
+    store: UserFeedbackStore,
+    key: str,
+    created_at: str | datetime | None = None,
+) -> None:
+    try:
+        await store.clear_idempotency(key, created_at=created_at)
+    except _STORAGE_ERRORS:
+        logger.warning("Failed to clear feedback idempotency reservation")
 
 
 async def _update_idempotency_record(
-    db: CharactersRAGDB,
+    store: UserFeedbackStore,
     key: str,
     issues: list[str],
     user_notes: str | None,
 ) -> None:
-    store = _get_feedback_store(db)
     await store.update_idempotency(key, issues, user_notes)
 
 
@@ -141,13 +143,19 @@ def _build_dedupe_key(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="query is required when message_id is not provided",
         )
-    doc_key = ",".join(sorted(document_ids)) if document_ids else ""
-    chunk_key = ",".join(sorted(chunk_ids)) if chunk_ids else ""
-    corpus = request.corpus or ""
-    return (
-        f"rag:{user_key}:{normalized_query}:{request.feedback_type}:"
-        f"{request.helpful}:{request.relevance_score}:{doc_key}:{chunk_key}:{corpus}"
-    )
+    identity = {
+        "user": user_key,
+        "conversation": conversation_id or "",
+        "query": normalized_query,
+        "feedback_type": request.feedback_type,
+        "helpful": request.helpful,
+        "relevance_score": request.relevance_score,
+        "documents": sorted(document_ids),
+        "chunks": sorted(chunk_ids),
+        "corpus": request.corpus or "",
+    }
+    encoded = json.dumps(identity, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return f"rag:v2:{hashlib.sha256(encoded).hexdigest()}"
 
 
 def _ensure_conversation_owner(conversation: dict, current_user: User) -> None:
@@ -224,31 +232,23 @@ async def submit_explicit_feedback(
         chunk_ids=chunk_ids,
     )
 
-    reserved, existing = await _reserve_idempotency_record(db, dedupe_key, issues, payload.user_notes)
+    store = UserFeedbackStore(db)
+    try:
+        reserved, existing = await _reserve_idempotency_record(
+            store, dedupe_key, issues, payload.user_notes, owner_id=user_key
+        )
+    except FeedbackOwnershipError as exc:
+        raise HTTPException(status_code=403, detail="Forbidden for this conversation") from exc
+    except NotFoundError as exc:
+        raise map_db_error_to_http(exc, default_detail="Feedback record not found") from exc
+    except _STORAGE_ERRORS as exc:
+        logger.exception("Failed to merge feedback update")
+        raise map_db_error_to_http(exc, default_detail="merge_feedback_update_failed", log_error=False) from exc
     if not reserved:
-        if issues or payload.user_notes is not None:
-            merged_issues = _merge_issues(existing.issues, issues)
-            updated_notes = existing.user_notes if payload.user_notes is None else payload.user_notes
-            if existing.feedback_id and not existing.pending:
-                collector = _analytics_system.UnifiedFeedbackSystem(chacha_db=db)
-                if collector.user_feedback:
-                    try:
-                        await collector.user_feedback.merge_feedback_update(
-                            existing.feedback_id,
-                            issues=merged_issues or None,
-                            user_notes=updated_notes,
-                        )
-                    except (CharactersRAGDBError, HTTPException, ValueError) as e:
-                        logger.exception("Failed to merge feedback update")
-                        raise HTTPException(
-                            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                            detail="merge_feedback_update_failed",
-                        ) from e
-            await _update_idempotency_record(db, dedupe_key, merged_issues, updated_notes)
         return ExplicitFeedbackResponse(ok=True, feedback_id=existing.feedback_id)
 
-    collector = _analytics_system.UnifiedFeedbackSystem(chacha_db=db)
     try:
+        collector = _analytics_system.UnifiedFeedbackSystem(chacha_db=db, user_feedback_store=store)
         result = await collector.submit_feedback(
             conversation_id=resolved_conversation_id or "",
             query=resolved_query,
@@ -262,12 +262,21 @@ async def submit_explicit_feedback(
             session_id=payload.session_id,
             _user_id=current_user.username if current_user else None,
             message_id=payload.message_id,
+            reservation=(dedupe_key, existing.created_at, user_key),
         )
+    except (FeedbackOwnershipError, NotFoundError) as exc:
+        await _clear_idempotency_record(store, dedupe_key, existing.created_at)
+        if isinstance(exc, FeedbackOwnershipError):
+            raise HTTPException(status_code=403, detail="Forbidden for this conversation") from exc
+        raise map_db_error_to_http(exc, default_detail="Conversation not found") from exc
+    except _STORAGE_ERRORS as exc:
+        await _clear_idempotency_record(store, dedupe_key, existing.created_at)
+        raise map_db_error_to_http(exc, default_detail="Failed to record feedback") from exc
     except (HTTPException, ValueError, RuntimeError):
-        await _clear_idempotency_record(db, dedupe_key)
+        await _clear_idempotency_record(store, dedupe_key, existing.created_at)
         raise
     except Exception as exc:
-        await _clear_idempotency_record(db, dedupe_key)
+        await _clear_idempotency_record(store, dedupe_key, existing.created_at)
         logger.exception("Unexpected error in submit_feedback")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -279,32 +288,17 @@ async def submit_explicit_feedback(
 
     feedback_id = result.get("feedback_id")
     if resolved_conversation_id and not feedback_id:
-        await _clear_idempotency_record(db, dedupe_key)
+        await _clear_idempotency_record(store, dedupe_key, existing.created_at)
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Could not record feedback")
 
-    final_issues, final_user_notes, has_pending_merge = await _finalize_idempotency_record(
-        db,
-        dedupe_key,
-        feedback_id,
-        issues,
-        payload.user_notes,
-    )
-
-    # If duplicates arrived while the record was pending, merge those updates now
-    # so the persisted row reflects the final idempotent payload.
-    if feedback_id and has_pending_merge and collector.user_feedback:
+    if not resolved_conversation_id:
         try:
-            await collector.user_feedback.merge_feedback_update(
-                feedback_id,
-                issues=final_issues or None,
-                user_notes=final_user_notes,
+            await _finalize_idempotency_record(
+                store, dedupe_key, feedback_id, issues, payload.user_notes, existing.created_at
             )
-        except (CharactersRAGDBError, HTTPException, ValueError) as e:
+        except _STORAGE_ERRORS as exc:
             logger.exception("Failed to finalize idempotency merge")
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="merge_feedback_update_failed",
-            ) from e
+            raise map_db_error_to_http(exc, default_detail="merge_feedback_update_failed", log_error=False) from exc
 
     return ExplicitFeedbackResponse(ok=True, feedback_id=feedback_id)
 
@@ -343,7 +337,7 @@ async def list_feedback(
         return FeedbackListResponse(ok=True, feedback=records)
     except HTTPException:
         raise
-    except CharactersRAGDBError as exc:
+    except _STORAGE_ERRORS as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to list feedback") from exc
 
 
@@ -366,22 +360,22 @@ async def get_feedback(
     current_user: User = Depends(get_request_user),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> FeedbackRecord:
-    store = _analytics_system.UnifiedFeedbackSystem(chacha_db=db)
-    if not store.user_feedback:
+    try:
+        store = _analytics_system.UnifiedFeedbackSystem(chacha_db=db)
+        return FeedbackRecord(**await _visible_feedback(store.user_feedback, feedback_id, db, current_user))
+    except _STORAGE_ERRORS as exc:
+        raise map_db_error_to_http(exc, default_detail="Failed to get feedback") from exc
+
+
+async def _visible_feedback(store: UserFeedbackStore | None, feedback_id: str, db: CharactersRAGDB, user: User) -> dict:
+    record = await store.get_feedback_by_id(feedback_id) if store else None
+    conversation = (
+        db.get_conversation_by_id(record["conversation_id"]) if record and record.get("conversation_id") else None
+    )
+    if not conversation or conversation.get("deleted"):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Feedback record not found")
-
-    record = await store.user_feedback.get_feedback_by_id(feedback_id)
-    if not record:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Feedback record not found")
-
-    conv_id = record.get("conversation_id")
-    if conv_id:
-        conversation = db.get_conversation_by_id(conv_id)
-        if not conversation or conversation.get("deleted"):
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Feedback record not found")
-        _ensure_conversation_owner(conversation, current_user)
-
-    return FeedbackRecord(**record)
+    _ensure_conversation_owner(conversation, user)
+    return record
 
 
 # ---------------------------------------------------------------------------
@@ -405,25 +399,16 @@ async def delete_feedback(
 ) -> FeedbackDeleteResponse:
     try:
         store = _analytics_system.UnifiedFeedbackSystem(chacha_db=db)
-        if not store.user_feedback:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Feedback record not found")
-
-        record = await store.user_feedback.get_feedback_by_id(feedback_id)
-        if not record:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Feedback record not found")
-
-        # Validate ownership via conversation
-        conv_id = record.get("conversation_id")
-        if conv_id:
-            conversation = db.get_conversation_by_id(conv_id)
-            if conversation:
-                _ensure_conversation_owner(conversation, current_user)
-
-        deleted = await store.user_feedback.delete_feedback(feedback_id)
+        await _visible_feedback(store.user_feedback, feedback_id, db, current_user)
+        deleted = await store.user_feedback.delete_feedback(feedback_id, owner_id=str(current_user.id))
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Feedback record not found")
         return FeedbackDeleteResponse(ok=True, deleted=deleted)
     except HTTPException:
         raise
-    except CharactersRAGDBError as exc:
+    except FeedbackOwnershipError as exc:
+        raise HTTPException(status_code=403, detail="Forbidden for this conversation") from exc
+    except _STORAGE_ERRORS as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to delete feedback") from exc
 
 
@@ -449,27 +434,19 @@ async def update_feedback(
 ) -> ExplicitFeedbackResponse:
     try:
         store = _analytics_system.UnifiedFeedbackSystem(chacha_db=db)
-        if not store.user_feedback:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Feedback record not found")
-
-        record = await store.user_feedback.get_feedback_by_id(feedback_id)
-        if not record:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Feedback record not found")
-
-        # Validate ownership via conversation
-        conv_id = record.get("conversation_id")
-        if conv_id:
-            conversation = db.get_conversation_by_id(conv_id)
-            if conversation:
-                _ensure_conversation_owner(conversation, current_user)
-
-        await store.user_feedback.merge_feedback_update(
+        await _visible_feedback(store.user_feedback, feedback_id, db, current_user)
+        updated = await store.user_feedback.merge_feedback_update(
             feedback_id,
             issues=payload.issues,
             user_notes=payload.user_notes,
+            owner_id=str(current_user.id),
         )
+        if updated is None:
+            raise HTTPException(status_code=404, detail="Feedback record not found")
         return ExplicitFeedbackResponse(ok=True, feedback_id=feedback_id)
     except HTTPException:
         raise
-    except CharactersRAGDBError as exc:
+    except FeedbackOwnershipError as exc:
+        raise HTTPException(status_code=403, detail="Forbidden for this conversation") from exc
+    except _STORAGE_ERRORS as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to update feedback") from exc

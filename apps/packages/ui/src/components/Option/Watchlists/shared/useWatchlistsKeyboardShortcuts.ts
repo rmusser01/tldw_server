@@ -10,7 +10,7 @@ interface KeyboardShortcutActions {
   onShowHelp: () => void
 }
 
-const TAB_KEYS = ["1", "2", "3", "4", "5"]
+const ALL_TAB_KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9"]
 
 /** antd keeps closed dialogs in the page, hidden on an ancestor. */
 export const isDialogOpen = (): boolean =>
@@ -24,7 +24,8 @@ export const isDialogOpen = (): boolean =>
  */
 export const useWatchlistsKeyboardShortcuts = (
   actions: KeyboardShortcutActions,
-  enabled: boolean = true
+  enabled: boolean = true,
+  maxTabCount: number = 5
 ): void => {
   const handleKeyDown = useCallback(
     (event: KeyboardEvent) => {
@@ -36,14 +37,15 @@ export const useWatchlistsKeyboardShortcuts = (
         action()
       }
 
-      if (TAB_KEYS.includes(event.key)) run(() => actions.onSwitchTab(Number(event.key) - 1))
+      const activeTabKeys = ALL_TAB_KEYS.slice(0, Math.max(0, Math.min(ALL_TAB_KEYS.length, maxTabCount)))
+      if (activeTabKeys.includes(event.key)) run(() => actions.onSwitchTab(Number(event.key) - 1))
       else if (event.key === ".") run(actions.onOpenCommandPalette)
       else if (event.key === "n") run(actions.onNewEntity)
       else if (event.key === "r") run(actions.onRefresh)
       else if (event.key === "?" || (event.shiftKey && event.key === "/")) run(actions.onShowHelp)
       else if (event.key === "/") run(actions.onFocusSearch)
     },
-    [actions]
+    [actions, maxTabCount]
   )
 
   useEffect(() => {

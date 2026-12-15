@@ -4,7 +4,10 @@ Analytics database schema and management for server-side QA metrics.
 
 This module handles the creation and management of the Analytics database
 for storing anonymized metrics and quality assurance data across both
-SQLite and PostgreSQL backends.
+SQLite and PostgreSQL backends. The search dashboard counts each structured
+search or monitored SEARCH event once. The separate performance event remains
+available to its existing consumers. Event retention uses the same UTC cutoff
+as the older analytics tables and keeps records exactly on that boundary.
 """
 
 from __future__ import annotations
@@ -14,7 +17,7 @@ import json
 import threading
 from configparser import ConfigParser
 from contextlib import contextmanager
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -87,6 +90,16 @@ class AnalyticsDatabase:
     ensure all large-scale deployments avoid SQLite.
     """
 
+    # Compare historic SQLite ISO and SQL timestamps as Unix seconds plus the
+    # original fraction. Passing only whole seconds to SQLite's clock functions
+    # avoids their millisecond rounding at the retention boundary.
+    _SQLITE_TIMESTAMP_US = (
+        "(CASE WHEN timestamp GLOB '[0-9][0-9][0-9][0-9]-*' THEN "
+        "CAST(strftime('%s', substr(timestamp, 1, 19) || "
+        "ltrim(substr(timestamp, 20), '.0123456789')) AS INTEGER) * 1000000 + "
+        "CAST(round(CAST('0' || substr(timestamp, 20) AS REAL) * 1000000) AS INTEGER) END)"
+    )
+
     _bootstrapped_backend_targets: set[str] = set()
     _REQUIRED_BOOTSTRAP_TABLES: tuple[str, ...] = (
         "search_analytics",
@@ -94,6 +107,31 @@ class AnalyticsDatabase:
         "feedback_analytics",
         "analytics_events",
     )
+
+    # Leave room for the shared metric parameters under SQLite's 999-variable limit.
+    _DOCUMENT_BATCH_SIZE = 250
+    _DOCUMENT_UPSERT = """
+        WITH hashes(document_hash) AS (VALUES {hash_rows})
+        INSERT INTO document_performance (
+            document_hash, document_type, chunk_size, retrieval_count, citation_count,
+            feedback_positive, feedback_negative, avg_relevance_score,
+            relevance_score_sum, relevance_score_count, last_accessed
+        )
+        SELECT document_hash, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP
+          FROM hashes
+         WHERE TRUE
+         ORDER BY document_hash
+        ON CONFLICT(document_hash) DO UPDATE SET
+            retrieval_count = COALESCE(document_performance.retrieval_count, 0) + excluded.retrieval_count,
+            citation_count = COALESCE(document_performance.citation_count, 0) + excluded.citation_count,
+            feedback_positive = COALESCE(document_performance.feedback_positive, 0) + excluded.feedback_positive,
+            feedback_negative = COALESCE(document_performance.feedback_negative, 0) + excluded.feedback_negative,
+            relevance_score_sum = document_performance.relevance_score_sum + excluded.relevance_score_sum,
+            relevance_score_count = document_performance.relevance_score_count + excluded.relevance_score_count,
+            avg_relevance_score = (document_performance.relevance_score_sum + excluded.relevance_score_sum)
+                / NULLIF(document_performance.relevance_score_count + excluded.relevance_score_count, 0),
+            last_accessed = CURRENT_TIMESTAMP
+    """
 
     _SCHEMA_SQLITE = """
     CREATE TABLE IF NOT EXISTS search_analytics (
@@ -123,6 +161,8 @@ class AnalyticsDatabase:
         chunk_size INTEGER,
         retrieval_count INTEGER DEFAULT 0,
         avg_relevance_score REAL,
+        relevance_score_sum REAL NOT NULL DEFAULT 0,
+        relevance_score_count INTEGER NOT NULL DEFAULT 0,
         citation_count INTEGER DEFAULT 0,
         feedback_positive INTEGER DEFAULT 0,
         feedback_negative INTEGER DEFAULT 0,
@@ -220,7 +260,7 @@ class AnalyticsDatabase:
         query_hash TEXT,
         metrics TEXT
     );
-    """
+    """ + f"CREATE INDEX IF NOT EXISTS idx_events_time ON analytics_events({_SQLITE_TIMESTAMP_US});"
 
     _SCHEMA_POSTGRES = """
     CREATE TABLE IF NOT EXISTS search_analytics (
@@ -250,6 +290,8 @@ class AnalyticsDatabase:
         chunk_size INTEGER,
         retrieval_count INTEGER DEFAULT 0,
         avg_relevance_score DOUBLE PRECISION,
+        relevance_score_sum DOUBLE PRECISION NOT NULL DEFAULT 0,
+        relevance_score_count BIGINT NOT NULL DEFAULT 0,
         citation_count INTEGER DEFAULT 0,
         feedback_positive INTEGER DEFAULT 0,
         feedback_negative INTEGER DEFAULT 0,
@@ -347,11 +389,30 @@ class AnalyticsDatabase:
         query_hash TEXT,
         metrics TEXT
     );
+
+    CREATE INDEX IF NOT EXISTS idx_events_time ON analytics_events(timestamp);
+
+    -- This application-owned decoder works on PostgreSQL 14 and later. Leave
+    -- an existing function intact when a runtime role reopens a provisioned DB.
+    DO $install$
+    BEGIN
+        IF to_regprocedure('tldw_rag_search_metrics(text)') IS NULL THEN
+            CREATE FUNCTION tldw_rag_search_metrics(value TEXT) RETURNS JSONB
+            LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $decode$
+            BEGIN
+                RETURN value::jsonb;
+            EXCEPTION WHEN data_exception OR program_limit_exceeded THEN
+                RETURN NULL;
+            END;
+            $decode$;
+        END IF;
+    END;
+    $install$;
     """
 
     _INDEX_STATEMENTS: tuple[str, ...] = (
         "CREATE INDEX IF NOT EXISTS idx_search_timestamp ON search_analytics(timestamp DESC)",
-        "CREATE INDEX IF NOT EXISTS idx_document_hash ON document_performance(document_hash)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_document_performance_unique_hash ON document_performance(document_hash)",
         "CREATE INDEX IF NOT EXISTS idx_feedback_session ON feedback_analytics(session_hash)",
         "CREATE INDEX IF NOT EXISTS idx_error_type ON error_tracking(error_type, timestamp DESC)",
         "CREATE INDEX IF NOT EXISTS idx_feature_name ON feature_usage(feature_name, timestamp DESC)",
@@ -493,13 +554,57 @@ class AnalyticsDatabase:
         schema = self._SCHEMA_SQLITE if backend.backend_type == BackendType.SQLITE else self._SCHEMA_POSTGRES
         try:
             with backend.transaction() as conn:
+                if backend.backend_type == BackendType.POSTGRESQL:
+                    # Catalog creation and legacy-column detection must serialize across processes.
+                    self._execute_on_backend(
+                        backend, conn, "SELECT pg_advisory_xact_lock(hashtext('rag_analytics_bootstrap'))"
+                    )
+                had_documents = backend.table_exists("document_performance", connection=conn)
                 backend.create_tables(schema, connection=conn)
+                if had_documents:
+                    self._migrate_document_scores(backend, conn)
                 for statement in self._INDEX_STATEMENTS:
                     self._execute_on_backend(backend, conn, statement)
             logger.info("Analytics database initialized at {}", target_identifier)
         except Exception as exc:
             logger.error("Failed to initialize analytics database: {}", exc)
             raise
+
+    def _migrate_document_scores(self, backend: DatabaseBackend, conn) -> None:
+        """Keep one sample per known historical mean and combine duplicate hash rows."""
+        columns = backend.get_table_info("document_performance", connection=conn)
+        if any(column["name"] == "relevance_score_count" for column in columns):
+            return
+
+        # PostgreSQL takes an exclusive table lock at the first ALTER; SQLite's
+        # BEGIN IMMEDIATE already holds the write lock through unique-index creation.
+        backend.create_tables(
+            """
+            ALTER TABLE document_performance ADD COLUMN relevance_score_sum DOUBLE PRECISION NOT NULL DEFAULT 0;
+            ALTER TABLE document_performance ADD COLUMN relevance_score_count BIGINT NOT NULL DEFAULT 0;
+            UPDATE document_performance
+               SET relevance_score_sum = avg_relevance_score, relevance_score_count = 1
+             WHERE avg_relevance_score IS NOT NULL;
+            UPDATE document_performance
+               SET retrieval_count = totals.retrievals, citation_count = totals.citations,
+                   feedback_positive = totals.positive, feedback_negative = totals.negative,
+                   relevance_score_sum = totals.score_sum, relevance_score_count = totals.samples,
+                   avg_relevance_score = totals.mean, last_accessed = totals.latest
+              FROM (
+                  SELECT MIN(id) AS keep_id, SUM(retrieval_count) AS retrievals,
+                         SUM(citation_count) AS citations, SUM(feedback_positive) AS positive,
+                         SUM(feedback_negative) AS negative, SUM(relevance_score_sum) AS score_sum,
+                         SUM(relevance_score_count) AS samples, AVG(avg_relevance_score) AS mean,
+                         MAX(last_accessed) AS latest
+                    FROM document_performance GROUP BY document_hash HAVING COUNT(*) > 1
+              ) AS totals
+             WHERE document_performance.id = totals.keep_id;
+            DELETE FROM document_performance
+             WHERE id NOT IN (SELECT MIN(id) FROM document_performance GROUP BY document_hash);
+            DROP INDEX IF EXISTS idx_document_hash;
+            """,
+            connection=conn,
+        )
 
     def _prepare_backend_statement(
         self,
@@ -629,68 +734,30 @@ class AnalyticsDatabase:
             logger.error("Failed to record search analytics: {}", exc)
 
     def record_document_performance(self, doc_data: dict[str, Any]) -> None:
+        """Record one document observation for existing callers."""
         try:
-            with self.transaction() as conn:
-                doc_hash = hashlib.sha256(str(doc_data.get('document_id', '')).encode()).hexdigest()[:16]
-                existing = self._fetchone(
-                    conn,
-                    """
-                    SELECT id, retrieval_count, citation_count,
-                           feedback_positive, feedback_negative
-                      FROM document_performance
-                     WHERE document_hash = ?
-                    """,
-                    (doc_hash,),
-                )
+            self.record_document_performance_batch([doc_data.get("document_id", "")], doc_data)
+        except Exception:  # noqa: BLE001 - single-document analytics are best effort
+            logger.error("Failed to record document performance")
 
-                if existing:
-                    self._execute(
-                        conn,
-                        """
-                        UPDATE document_performance
-                           SET retrieval_count = retrieval_count + ?,
-                               citation_count = citation_count + ?,
-                               feedback_positive = feedback_positive + ?,
-                               feedback_negative = feedback_negative + ?,
-                               avg_relevance_score =
-                                   (avg_relevance_score * retrieval_count + ?) /
-                                   (retrieval_count + 1),
-                               last_accessed = CURRENT_TIMESTAMP
-                         WHERE document_hash = ?
-                        """,
-                        (
-                            1 if doc_data.get('retrieved') else 0,
-                            1 if doc_data.get('cited') else 0,
-                            1 if doc_data.get('feedback') == 'positive' else 0,
-                            1 if doc_data.get('feedback') == 'negative' else 0,
-                            doc_data.get('relevance_score', 0),
-                            doc_hash,
-                        ),
-                    )
-                else:
-                    self._execute(
-                        conn,
-                        """
-                        INSERT INTO document_performance (
-                            document_hash, document_type, chunk_size,
-                            retrieval_count, avg_relevance_score, citation_count,
-                            feedback_positive, feedback_negative, last_accessed
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-                        """,
-                        (
-                            doc_hash,
-                            doc_data.get('document_type'),
-                            doc_data.get('chunk_size'),
-                            1 if doc_data.get('retrieved') else 0,
-                            doc_data.get('relevance_score', 0),
-                            1 if doc_data.get('cited') else 0,
-                            1 if doc_data.get('feedback') == 'positive' else 0,
-                            1 if doc_data.get('feedback') == 'negative' else 0,
-                        ),
-                    )
-                logger.debug("Recorded document performance for hash: {}", doc_hash)
-        except Exception as exc:  # noqa: BLE001 - analytics should not break request flow
-            logger.error("Failed to record document performance: {}", exc)
+    def record_document_performance_batch(self, document_ids: list[str], doc_data: dict[str, Any]) -> None:
+        """Apply one submission to its distinct documents atomically, in bounded statements."""
+        # Use the same lock acquisition order across chunk boundaries on PostgreSQL.
+        hashes = sorted({hashlib.sha256(str(doc).encode()).hexdigest()[:16] for doc in document_ids})
+        if not hashes:
+            return
+        score = doc_data.get("relevance_score")
+        metrics = (
+            doc_data.get("document_type"), doc_data.get("chunk_size"),
+            int(bool(doc_data.get("retrieved"))), int(bool(doc_data.get("cited"))),
+            int(doc_data.get("feedback") == "positive"), int(doc_data.get("feedback") == "negative"),
+            score, score if score is not None else 0.0, int(score is not None),
+        )
+        with self.transaction() as conn:
+            for offset in range(0, len(hashes), self._DOCUMENT_BATCH_SIZE):
+                chunk = hashes[offset:offset + self._DOCUMENT_BATCH_SIZE]
+                statement = self._DOCUMENT_UPSERT.format(hash_rows=", ".join(["(?)"] * len(chunk)))
+                self._execute(conn, statement, (*chunk, *metrics))
 
     def record_feedback(self, feedback_data: dict[str, Any]) -> None:
         try:
@@ -732,6 +799,16 @@ class AnalyticsDatabase:
                     metrics = json.dumps(metrics)
 
                 timestamp = event_data.get("timestamp")
+                if isinstance(timestamp, str):
+                    try:
+                        parsed = datetime.fromisoformat(timestamp)
+                    except ValueError:
+                        parsed = None
+                else:
+                    parsed = timestamp
+                if isinstance(parsed, datetime) and parsed.utcoffset() is not None:
+                    # PostgreSQL's timestamp column otherwise discards the offset.
+                    timestamp = parsed.astimezone(timezone.utc).replace(tzinfo=None).isoformat()
                 raw_params: tuple[Any, ...]
                 if timestamp:
                     raw_query = """
@@ -867,36 +944,73 @@ class AnalyticsDatabase:
         except Exception as exc:  # noqa: BLE001 - analytics should not break request flow
             logger.error("Failed to record feature usage: {}", exc)
 
+    def _timestamp_window(self, threshold: datetime) -> tuple[str, int | datetime]:
+        """Return the indexed UTC timestamp expression and a matching bound."""
+        if self.backend_type != BackendType.SQLITE:
+            return "timestamp", threshold
+        elapsed = threshold - datetime(1970, 1, 1)
+        return self._SQLITE_TIMESTAMP_US, elapsed // timedelta(microseconds=1)
+
+    def _search_stats(self, conn, threshold: datetime) -> dict[str, Any]:
+        """Count the two existing search producers, reading only SEARCH journal records."""
+        event_time, event_cutoff = self._timestamp_window(threshold)
+        if self.backend_type == BackendType.SQLITE:
+            payload = "CASE WHEN json_valid(metrics) THEN metrics END"
+            latency = ("CASE WHEN json_type(payload, '$.latency_ms') IN ('integer', 'real') "
+                       "THEN json_extract(payload, '$.latency_ms') END")
+            results = ("CASE WHEN json_type(payload, '$.results_count') IN ('integer', 'real') "
+                       "THEN json_extract(payload, '$.results_count') END")
+            hit = "json_type(payload, '$.cache_hit') = 'true'"
+        else:
+            payload = "tldw_rag_search_metrics(metrics)"
+            latency = ("CASE WHEN jsonb_typeof(payload->'latency_ms') = 'number' "
+                       "THEN (payload->>'latency_ms')::numeric END")
+            results = ("CASE WHEN jsonb_typeof(payload->'results_count') = 'number' "
+                       "THEN (payload->>'results_count')::numeric END")
+            hit = "(payload->'cache_hit') = 'true'::jsonb"
+
+        def average(column: str) -> str:
+            if self.backend_type != BackendType.SQLITE:
+                return f"AVG({column})"
+            # SQLite accumulates doubles. Scaling by an exact power of two lets
+            # even its maximum row count (2**63 - 1) sum finite samples safely.
+            # Preserve the unscaled mean for ordinary and subnormal values.
+            scale = float(2**63)
+            return (f"CASE WHEN AVG({column}) <= 1.7976931348623157e308 THEN AVG({column}) "
+                    f"ELSE MIN(MAX({column}), AVG({column} / {scale}) * {scale}) END")
+
+        query = f"""
+            WITH events AS (
+                SELECT {payload} AS payload FROM analytics_events
+                 WHERE event_type = 'search' AND {event_time} > ?
+            ), samples AS (
+                SELECT {latency} AS latency, {results} AS result_count, {hit} AS hit FROM events
+            ), searches AS (
+                SELECT response_time_ms, results_count, cache_hit, error_occurred
+                  FROM search_analytics WHERE timestamp >= ? AND {event_time} > ?
+                UNION ALL
+                SELECT CASE WHEN latency BETWEEN 0 AND 1.7976931348623157e308 THEN latency END,
+                       CASE WHEN result_count BETWEEN 0 AND 1.7976931348623157e308 THEN result_count END,
+                       hit, FALSE FROM samples
+            )
+            SELECT COUNT(*) AS total_searches, {average("response_time_ms")} AS avg_response_time,
+                   {average("results_count")} AS avg_results,
+                   COALESCE(AVG(CASE WHEN cache_hit THEN 100.0 ELSE 0 END), 0) AS cache_hit_rate,
+                   COALESCE(AVG(CASE WHEN error_occurred THEN 100.0 ELSE 0 END), 0) AS error_rate
+              FROM searches
+            """  # nosec B608 - fixed backend expressions; values are bound.
+        # The cheap lower bound lets legacy rows use their ordinary timestamp index;
+        # the exact check also understands historic SQLite ISO strings and UTC offsets.
+        first_day = (threshold - timedelta(days=1)).date().isoformat()
+        return self._fetchone(conn, query, (event_cutoff, first_day, event_cutoff)) or {}
+
     def get_analytics_summary(self, days: int = 7) -> dict[str, Any]:
         try:
             with self._lock:
                 threshold = datetime.utcnow() - timedelta(days=days)
                 threshold_iso = threshold.isoformat()
                 with self.transaction() as conn:
-                    search_stats = self._fetchone(
-                        conn,
-                        """
-                        SELECT
-                            COUNT(*) AS total_searches,
-                            AVG(response_time_ms) AS avg_response_time,
-                            AVG(results_count) AS avg_results,
-                            CASE WHEN COUNT(*) = 0 THEN 0
-                                 ELSE SUM(CASE WHEN cache_hit THEN 1 ELSE 0 END) * 100.0 / COUNT(*)
-                            END AS cache_hit_rate,
-                            CASE WHEN COUNT(*) = 0 THEN 0
-                                 ELSE SUM(CASE WHEN error_occurred THEN 1 ELSE 0 END) * 100.0 / COUNT(*)
-                            END AS error_rate
-                          FROM search_analytics
-                         WHERE timestamp > ?
-                        """,
-                        (threshold_iso,),
-                    ) or {
-                        'total_searches': 0,
-                        'avg_response_time': 0,
-                        'avg_results': 0,
-                        'cache_hit_rate': 0,
-                        'error_rate': 0,
-                    }
+                    search_stats = self._search_stats(conn, threshold)
 
                     doc_stats = self._fetchone(
                         conn,
@@ -970,7 +1084,9 @@ class AnalyticsDatabase:
     def cleanup_old_data(self, days_to_keep: int = 90) -> int:
         try:
             threshold = datetime.utcnow() - timedelta(days=days_to_keep)
-            threshold_iso = threshold.isoformat()
+            timestamp, cutoff = self._timestamp_window(threshold)
+            # A raw date bound can use existing indexes on the older analytics tables.
+            last_day = (threshold + timedelta(days=2)).date().isoformat()
             total_deleted = 0
 
             with self.transaction() as conn:
@@ -983,11 +1099,12 @@ class AnalyticsDatabase:
                     'system_performance',
                     'feature_usage',
                     'ab_testing',
+                    'analytics_events',
                 ):
                     cursor = self._execute(
                         conn,
-                        f"DELETE FROM {table} WHERE timestamp < ?",  # nosec B608
-                        (threshold_iso,),
+                        f"DELETE FROM {table} WHERE timestamp < ? AND {timestamp} < ?",  # nosec B608 - fixed identifiers
+                        (last_day, cutoff),
                     )
                     total_deleted += cursor.rowcount or 0
 

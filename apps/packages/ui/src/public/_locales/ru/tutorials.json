@@ -1,0 +1,692 @@
+{
+  "controls_back": {
+    "message": "Назад"
+  },
+  "controls_close": {
+    "message": "Закрыть"
+  },
+  "controls_finish": {
+    "message": "Готово"
+  },
+  "controls_next": {
+    "message": "Далее"
+  },
+  "controls_skip": {
+    "message": "Пропустить тур"
+  },
+  "controls_open": {
+    "message": "Открыть диалог"
+  },
+  "status_completed": {
+    "message": "Пройдено"
+  },
+  "status_inProgress": {
+    "message": "В процессе"
+  },
+  "status_notStarted": {
+    "message": "Не начато"
+  },
+  "actions_start": {
+    "message": "Начать"
+  },
+  "actions_replay": {
+    "message": "Пройти снова"
+  },
+  "actions_locked": {
+    "message": "Заблокировано"
+  },
+  "actions_resetProgress": {
+    "message": "Сбросить прогресс"
+  },
+  "actions_resetProgressConfirm": {
+    "message": "Все отметки о прохождении руководств будут сброшены. Подсказки при первом посещении снова будут появляться."
+  },
+  "steps": {
+    "message": "{count, plural, one {# шаг} few {# шага} many {# шагов} other {# шага}}"
+  },
+  "empty_noTutorials": {
+    "message": "Для этой страницы нет руководств."
+  },
+  "empty_noTutorialsDescription": {
+    "message": "Руководства появятся здесь, когда вы перейдёте на страницы с обучающими турами."
+  },
+  "prompt_title": {
+    "message": "Впервые на этой странице?"
+  },
+  "prompt_description": {
+    "message": "Пройдите короткий тур, чтобы познакомиться с основными функциями."
+  },
+  "prompt_dismiss": {
+    "message": "Не сейчас"
+  },
+  "prompt_startTour": {
+    "message": "Начать тур"
+  },
+  "playground_basics_label": {
+    "message": "Основы чата"
+  },
+  "playground_basics_description": {
+    "message": "Узнайте, как выбирать модели и отправить первое сообщение"
+  },
+  "playground_basics_modelTitle": {
+    "message": "Выберите модель"
+  },
+  "playground_basics_modelContent": {
+    "message": "Выберите ИИ-модель для чата. У разных моделей разные возможности — обращайте внимание на метки вроде «Визуальный анализ» или «Быстрая». Отмечайте избранные модели звёздочкой для быстрого доступа."
+  },
+  "playground_basics_inputTitle": {
+    "message": "Начните беседу"
+  },
+  "playground_basics_inputContent": {
+    "message": "Введите сообщение здесь и нажмите Enter, чтобы отправить. Можно задавать вопросы, просить помощи с задачами или просто беседовать."
+  },
+  "playground_basics_slashTitle": {
+    "message": "Команды с косой чертой"
+  },
+  "playground_basics_slashContent": {
+    "message": "Введите /, чтобы увидеть доступные команды. Попробуйте /search для поиска в вашей базе знаний или /web для поиска в интернете."
+  },
+  "playground_basics_promptTitle": {
+    "message": "Системные промпты"
+  },
+  "playground_basics_promptContent": {
+    "message": "Выберите системный промпт, чтобы задать, как ИИ будет отвечать. Собственные промпты можно создавать в рабочем пространстве «Промпты»."
+  },
+  "playground_basics_newChatTitle": {
+    "message": "Начать заново"
+  },
+  "playground_basics_newChatContent": {
+    "message": "Нажмите здесь, чтобы начать новую беседу. Предыдущие чаты сохраняются на боковой панели для быстрого доступа."
+  },
+  "playground_basics_customizeTitle": {
+    "message": "Настройка ответов"
+  },
+  "playground_basics_customizeContent": {
+    "message": "Системный промпт определяет, как отвечает ассистент. С помощью элементов настройки чата выберите промпт или скорректируйте ответ; многоразовые промпты создавайте в рабочем пространстве «Промпты»."
+  },
+  "playground_basics_newChatContentV2": {
+    "message": "Начните новую беседу с боковой панели или с помощью сочетания клавиш «Новый чат», указанного в справке по клавишам. Сохранённые беседы можно снова открыть через «Найти беседы». Временная беседа запросит подтверждение перед удалением."
+  },
+  "playground_tools_label": {
+    "message": "Инструменты и вложения"
+  },
+  "playground_tools_description": {
+    "message": "Познакомьтесь с поиском и контекстом, загрузкой файлов и расширенными инструментами"
+  },
+  "playground_tools_toolsButtonTitle": {
+    "message": "Инструменты и вложения"
+  },
+  "playground_tools_toolsButtonContent": {
+    "message": "Здесь можно открыть «Поиск и контекст», загрузить файлы, настроить инструменты MCP и воспользоваться другими расширенными функциями."
+  },
+  "playground_tools_knowledgeTitle": {
+    "message": "Поиск и контекст"
+  },
+  "playground_tools_knowledgeContent": {
+    "message": "Ищите в своих документах, заметках и медиа и добавляйте найденное в чат как контекст. Отлично подходит для исследований и проверки фактов."
+  },
+  "playground_tools_webSearchTitle": {
+    "message": "Веб-поиск"
+  },
+  "playground_tools_webSearchContent": {
+    "message": "Включите веб-поиск, чтобы ИИ мог искать актуальную информацию в интернете. Идеально для свежих новостей и тем, которых нет в вашей базе знаний."
+  },
+  "playground_tools_uploadTitle": {
+    "message": "Прикрепить файлы"
+  },
+  "playground_tools_uploadContent": {
+    "message": "Загружайте изображения или документы, чтобы обсудить их с ИИ. Модели с поддержкой зрения могут анализировать изображения напрямую."
+  },
+  "playground_tools_ingestTitle": {
+    "message": "Быстрый импорт"
+  },
+  "playground_tools_ingestContent": {
+    "message": "С помощью быстрого импорта добавляйте веб-страницы, PDF-файлы и другие материалы в базу знаний, чтобы использовать их позже."
+  },
+  "playground_tools_mcpTitle": {
+    "message": "Инструменты MCP"
+  },
+  "playground_tools_mcpContent": {
+    "message": "Инструменты MCP (Model Context Protocol) позволяют ИИ взаимодействовать с внешними сервисами и выполнять действия от вашего имени."
+  },
+  "playground_voice_label": {
+    "message": "Голосовой чат"
+  },
+  "playground_voice_description": {
+    "message": "Научитесь пользоваться голосовым вводом и вести устные беседы"
+  },
+  "playground_voice_voiceChatTitle": {
+    "message": "Голосовой чат"
+  },
+  "playground_voice_voiceChatContent": {
+    "message": "Начните голосовую беседу без помощи рук. Говорите естественно и слушайте ответы ИИ вслух."
+  },
+  "playground_voice_dictationTitle": {
+    "message": "Диктовка"
+  },
+  "playground_voice_dictationContent": {
+    "message": "Используйте диктовку, чтобы произносить сообщения, а не печатать их. Удобно для длинных сообщений или когда руки заняты."
+  },
+  "playground_voice_ttsTitle": {
+    "message": "Синтез речи"
+  },
+  "playground_voice_ttsContent": {
+    "message": "Нажмите на любой ответ ИИ, чтобы прослушать его. Голос и скорость можно настроить в настройках."
+  },
+  "playground_voice_settingsTitle": {
+    "message": "Настройки голоса"
+  },
+  "playground_voice_settingsContent": {
+    "message": "Настройте голосовой чат: голосовую модель, время автоотправки и фразы-триггеры."
+  },
+  "researchWorkspace_basics_label": {
+    "message": "Основы исследовательского пространства"
+  },
+  "researchWorkspace_basics_description": {
+    "message": "Освойте работу в пространстве из трёх панелей: источники, чат и результаты студии"
+  },
+  "researchWorkspace_basics_headerTitle": {
+    "message": "Заголовок рабочего пространства"
+  },
+  "researchWorkspace_basics_headerContent": {
+    "message": "В заголовке можно переименовывать, переключать, импортировать рабочие пространства и управлять ими, а также следить за состоянием системы."
+  },
+  "researchWorkspace_basics_sourcesTitle": {
+    "message": "Панель источников"
+  },
+  "researchWorkspace_basics_sourcesContent": {
+    "message": "Добавляйте и выбирайте источники здесь. Выбранный набор источников определяет, с чем работают чат и студия."
+  },
+  "researchWorkspace_basics_chatTitle": {
+    "message": "Рабочая область чата"
+  },
+  "researchWorkspace_basics_chatContent": {
+    "message": "Задавайте вопросы по выбранным источникам и проверяйте обоснованные ответы, прежде чем создавать результаты."
+  },
+  "researchWorkspace_basics_studioTitle": {
+    "message": "Результаты студии"
+  },
+  "researchWorkspace_basics_studioContent": {
+    "message": "Превращайте контекст источников в сводки, отчёты, викторины, карточки и другие артефакты."
+  },
+  "researchWorkspace_basics_switcherTitle": {
+    "message": "Переключатель рабочих пространств"
+  },
+  "researchWorkspace_basics_switcherContent": {
+    "message": "Откройте переключатель, чтобы переходить между сохранёнными рабочими пространствами и продолжать разные проекты."
+  },
+  "media_basics_label": {
+    "message": "Основы медиа"
+  },
+  "media_basics_description": {
+    "message": "Откройте сохранённый элемент и изучите его содержимое."
+  },
+  "media_basics_searchTitle": {
+    "message": "Поиск медиа"
+  },
+  "media_basics_searchContent": {
+    "message": "Начните с запроса здесь, чтобы найти элементы по названию или содержимому."
+  },
+  "media_basics_filtersTitle": {
+    "message": "Фильтры и область поиска"
+  },
+  "media_basics_filtersContent": {
+    "message": "Перед поиском уточните его по типам медиа, метаданным, ключевым словам и фильтрам коллекций."
+  },
+  "media_basics_submitTitle": {
+    "message": "Запустить поиск"
+  },
+  "media_basics_submitContent": {
+    "message": "Отправьте запрос после настройки фильтров, чтобы обновить результаты."
+  },
+  "media_basics_resultsTitle": {
+    "message": "Список результатов"
+  },
+  "media_basics_resultsContent": {
+    "message": "Выберите элемент, чтобы изучить его. Если список пуст, добавьте файл или URL с помощью «Добавить медиа»."
+  },
+  "media_basics_viewerTitle": {
+    "message": "Просмотр содержимого"
+  },
+  "media_basics_viewerContent": {
+    "message": "Изучайте выбранное содержимое, метаданные и навигацию в основной панели просмотра."
+  },
+  "media_basics_toolsTitle": {
+    "message": "Инструменты библиотеки"
+  },
+  "media_basics_toolsContent": {
+    "message": "Откройте инструменты библиотеки, чтобы отслеживать задания импорта и смотреть статистику хранения и использования."
+  },
+  "knowledge_basics_label": {
+    "message": "Основы знаний"
+  },
+  "knowledge_basics_description": {
+    "message": "Ищите по проиндексированным источникам и проверяйте обоснованные ответы со ссылками на источники"
+  },
+  "knowledge_basics_searchTitle": {
+    "message": "Задайте вопрос"
+  },
+  "knowledge_basics_searchContent": {
+    "message": "Задайте вопрос, на который могут ответить ваши сохранённые источники, например: «Какие решения были приняты на последней встрече?»"
+  },
+  "knowledge_basics_sourcesTitle": {
+    "message": "Выберите источники"
+  },
+  "knowledge_basics_sourcesContent": {
+    "message": "Выберите группы источников для запроса, чтобы ответы касались только того, что вам важно."
+  },
+  "knowledge_basics_contextTitle": {
+    "message": "Панель контекста поиска"
+  },
+  "knowledge_basics_contextContent": {
+    "message": "Перед поиском настройте пресет извлечения и параметры контекста."
+  },
+  "knowledge_basics_historyTitle": {
+    "message": "История и восстановление"
+  },
+  "knowledge_basics_historyContent": {
+    "message": "Повторно используйте прежние ветки и запросы из истории, чтобы быстро продолжить исследование."
+  },
+  "knowledge_basics_resultsTitle": {
+    "message": "Область результатов"
+  },
+  "knowledge_basics_resultsContent": {
+    "message": "После завершения поиска просмотрите ответ, процитированные источники и подтверждающие данные."
+  },
+  "characters_basics_label": {
+    "message": "Основы персонажей"
+  },
+  "characters_basics_description": {
+    "message": "Создавайте, фильтруйте и управляйте многоразовыми персонажами-ассистентами для чатов"
+  },
+  "characters_basics_newTitle": {
+    "message": "Создать персонажа"
+  },
+  "characters_basics_newContent": {
+    "message": "Начните здесь, чтобы создать нового персонажа с образом, промптом, приветствием и метаданными."
+  },
+  "characters_basics_searchTitle": {
+    "message": "Поиск персонажей"
+  },
+  "characters_basics_searchContent": {
+    "message": "Фильтруйте библиотеку персонажей по имени, описанию, тегам или содержимому промпта."
+  },
+  "characters_basics_scopeTitle": {
+    "message": "Активные и удалённые"
+  },
+  "characters_basics_scopeContent": {
+    "message": "Переключайтесь между активными и удалёнными персонажами, чтобы восстанавливать записи или удалять их безвозвратно."
+  },
+  "characters_basics_viewTitle": {
+    "message": "Таблица и галерея"
+  },
+  "characters_basics_viewContent": {
+    "message": "Переключайтесь между табличным видом и галереей в зависимости от того, нужны ли вам компактные элементы управления или визуальный просмотр."
+  },
+  "characters_basics_libraryTitle": {
+    "message": "Библиотека персонажей"
+  },
+  "characters_basics_libraryContent": {
+    "message": "Откройте действия персонажа, чтобы начать чат или быстрый чат, редактировать, дублировать, экспортировать или просмотреть историю версий."
+  },
+  "prompts_basics_label": {
+    "message": "Основы промптов"
+  },
+  "prompts_basics_description": {
+    "message": "Сохраняйте инструкции, которые можно повторно использовать в чате."
+  },
+  "prompts_basics_segmentedTitle": {
+    "message": "Рабочие пространства промптов"
+  },
+  "prompts_basics_segmentedContent": {
+    "message": "Переключайтесь между разделами «Пользовательские», «Copilot», «Студия» и «Корзина», чтобы управлять разными источниками промптов."
+  },
+  "prompts_basics_createTitle": {
+    "message": "Создать промпт"
+  },
+  "prompts_basics_createContent": {
+    "message": "Выберите «Новый промпт» и сохраните часто используемый набор инструкций. Вставляйте сохранённый промпт в чат, когда он понадобится."
+  },
+  "prompts_basics_searchTitle": {
+    "message": "Поиск промптов"
+  },
+  "prompts_basics_searchContent": {
+    "message": "Ищите по названиям, содержимому и ключевым словам промптов, чтобы быстро найти нужный шаблон."
+  },
+  "prompts_basics_filtersTitle": {
+    "message": "Фильтры и область поиска"
+  },
+  "prompts_basics_filtersContent": {
+    "message": "Используйте фильтры по типу и тегам, чтобы сузить список промптов перед их редактированием или запуском."
+  },
+  "prompts_basics_transferTitle": {
+    "message": "Импорт и экспорт"
+  },
+  "prompts_basics_transferContent": {
+    "message": "Экспортируйте промпты для резервного копирования или обмена и импортируйте наборы промптов, чтобы быстро запускать новые рабочие процессы."
+  },
+  "evaluations_basics_label": {
+    "message": "Основы оценок"
+  },
+  "evaluations_basics_description": {
+    "message": "Создавайте оценки, изучайте последние запуски и переходите между вкладками оценок"
+  },
+  "evaluations_basics_headerTitle": {
+    "message": "Рабочее пространство оценок"
+  },
+  "evaluations_basics_headerContent": {
+    "message": "В этом рабочем пространстве можно задавать спецификации оценок и отслеживать качество со временем."
+  },
+  "evaluations_basics_tabsTitle": {
+    "message": "Навигация по вкладкам"
+  },
+  "evaluations_basics_tabsContent": {
+    "message": "Переключайтесь между вкладками «Оценки», «Запуски», «Наборы данных», «Вебхуки» и «История» в зависимости от этапа работы."
+  },
+  "evaluations_basics_createTitle": {
+    "message": "Создать оценку"
+  },
+  "evaluations_basics_createContent": {
+    "message": "Начните здесь, чтобы задать новую оценку и прикрепить набор данных или встроенные примеры."
+  },
+  "evaluations_basics_listTitle": {
+    "message": "Последние оценки"
+  },
+  "evaluations_basics_listContent": {
+    "message": "Выберите оценку в этом списке, чтобы просмотреть сведения, отредактировать или запустить её."
+  },
+  "evaluations_basics_detailTitle": {
+    "message": "Сведения об оценке"
+  },
+  "evaluations_basics_detailContent": {
+    "message": "Просматривайте метаданные выбранной оценки и копируйте идентификаторы, нужные для автоматизации и отладки."
+  },
+  "notes_basics_label": {
+    "message": "Основы заметок"
+  },
+  "notes_basics_quickStartDescription": {
+    "message": "Узнайте, как создать, отредактировать и сохранить заметку."
+  },
+  "notes_basics_createTitle": {
+    "message": "Создайте заметку"
+  },
+  "notes_basics_quickStartCreate": {
+    "message": "Выберите + или «Создать заметку». Если список заметок закрыт, сначала откройте его. Добавьте заголовок и текст, затем выберите «Сохранить»."
+  },
+  "notes_basics_quickStartEditTitle": {
+    "message": "Добавьте заголовок и текст"
+  },
+  "notes_basics_quickStartEdit": {
+    "message": "Дайте заметке заголовок, по которому вы её потом узнаете, а затем введите текст в редакторе ниже."
+  },
+  "notes_basics_quickStartSaveTitle": {
+    "message": "Сохраните заметку"
+  },
+  "notes_basics_quickStartSave": {
+    "message": "Выберите «Сохранить», чтобы сохранить заметку. Также можно нажать Ctrl+S или ⌘S."
+  },
+  "flashcards_basics_label": {
+    "message": "Основы карточек"
+  },
+  "flashcards_basics_description": {
+    "message": "Изучайте, управляйте и переносите колоды для интервального повторения"
+  },
+  "flashcards_basics_tabsTitle": {
+    "message": "Изучение, управление, перенос"
+  },
+  "flashcards_basics_tabsContent": {
+    "message": "Переключайте вкладки, чтобы изучать карточки, управлять содержимым колод и импортировать или экспортировать данные карточек."
+  },
+  "flashcards_basics_reviewTitle": {
+    "message": "Вкладка «Изучение»"
+  },
+  "flashcards_basics_reviewContent": {
+    "message": "Проводите здесь сеансы повторения и оценивайте, насколько хорошо вы помните, чтобы обновлять расписание интервального повторения."
+  },
+  "flashcards_basics_manageTitle": {
+    "message": "Вкладка «Управление»"
+  },
+  "flashcards_basics_manageContent": {
+    "message": "Откройте вкладку «Управление», чтобы искать карточки, фильтровать их по колоде или тегам и выполнять массовые изменения."
+  },
+  "flashcards_basics_transferTitle": {
+    "message": "Вкладка «Перенос»"
+  },
+  "flashcards_basics_transferContent": {
+    "message": "Используйте «Перенос» для импорта и экспорта в форматах CSV/JSON/APKG."
+  },
+  "flashcards_basics_quizTitle": {
+    "message": "Переход к викторине"
+  },
+  "flashcards_basics_quizContent": {
+    "message": "Перейдите в режим викторины из выбранной колоды, чтобы проверить, насколько хорошо вы запомнили материал."
+  },
+  "moderation_basics_label": {
+    "message": "Основы правил контента"
+  },
+  "moderation_basics_description": {
+    "message": "Узнайте, как настраивать политики модерации, списки блокировки, переопределения и тесты."
+  },
+  "moderation_basics_heroTitle": {
+    "message": "Правила контента"
+  },
+  "moderation_basics_heroContent": {
+    "message": "Это центр настройки правил. Значок статуса показывает, подключён ли ваш сервер."
+  },
+  "moderation_basics_policyTitle": {
+    "message": "Политика и настройки"
+  },
+  "moderation_basics_policyContent": {
+    "message": "Начните здесь. Задайте базовую политику безопасности контента — какие категории фильтровать и насколько строго."
+  },
+  "moderation_basics_blocklistTitle": {
+    "message": "Студия списков блокировки"
+  },
+  "moderation_basics_blocklistContent": {
+    "message": "Добавьте слова, фразы или шаблоны, которые нужно всегда блокировать или помечать."
+  },
+  "moderation_basics_testTitle": {
+    "message": "Тестовая песочница"
+  },
+  "moderation_basics_testContent": {
+    "message": "Проверяйте правила в реальном времени. Введите сообщение и посмотрите, будет ли оно разрешено или заблокировано."
+  },
+  "worldBooks_basics_label": {
+    "message": "Основы книг миров"
+  },
+  "worldBooks_basics_description": {
+    "message": "Создавайте книги миров, фильтруйте их по состоянию и управляйте многоразовыми записями о мире"
+  },
+  "worldBooks_basics_headerTitle": {
+    "message": "Рабочее пространство книг миров"
+  },
+  "worldBooks_basics_headerContent": {
+    "message": "Книги миров хранят многоразовые сведения о мире и структурированный контекст, которые можно прикреплять к персонажам и сеансам чата."
+  },
+  "worldBooks_basics_searchTitle": {
+    "message": "Поиск книг миров"
+  },
+  "worldBooks_basics_searchContent": {
+    "message": "Ищите по названию, метаданным и содержимому, чтобы быстро найти нужную книгу мира."
+  },
+  "worldBooks_basics_filtersTitle": {
+    "message": "Фильтры по статусу"
+  },
+  "worldBooks_basics_filtersContent": {
+    "message": "Перед редактированием или экспортом отфильтруйте по статусу и привязке. На небольших экранах откройте «Фильтры», чтобы показать эти элементы управления."
+  },
+  "worldBooks_basics_tableTitle": {
+    "message": "Библиотека книг миров"
+  },
+  "worldBooks_basics_tableContent": {
+    "message": "Выберите сохранённую книгу мира, чтобы управлять записями и привязками. Если библиотека пуста, создайте или импортируйте свою первую книгу мира."
+  },
+  "worldBooks_basics_actionsTitle": {
+    "message": "Создание и импорт"
+  },
+  "worldBooks_basics_actionsContent": {
+    "message": "Создайте новую книгу мира или импортируйте существующий пакет JSON, чтобы наполнить свою базу знаний."
+  },
+  "mcpHub_basics_label": {
+    "message": "Основы MCP Hub"
+  },
+  "mcpHub_basics_description": {
+    "message": "Узнайте, как просматривать инструменты, подключать серверы и управлять разрешениями."
+  },
+  "mcpHub_basics_welcomeTitle": {
+    "message": "Добро пожаловать в MCP Hub"
+  },
+  "mcpHub_basics_welcomeContent": {
+    "message": "MCP Hub управляет внешними инструментами ИИ. Начните здесь, чтобы увидеть доступные инструменты и подключить новые серверы."
+  },
+  "mcpHub_basics_catalogTitle": {
+    "message": "Каталог инструментов"
+  },
+  "mcpHub_basics_catalogContent": {
+    "message": "Здесь можно просмотреть все зарегистрированные инструменты. Для каждого инструмента указаны его возможности и уровень риска."
+  },
+  "mcpHub_basics_credentialsTitle": {
+    "message": "Серверы и учётные данные"
+  },
+  "mcpHub_basics_credentialsContent": {
+    "message": "Подключайте здесь внешние серверы MCP. Каждый сервер добавляет вашему ИИ-ассистенту новые инструменты."
+  },
+  "mcpHub_basics_profilesTitle": {
+    "message": "Управление доступом"
+  },
+  "mcpHub_basics_profilesContent": {
+    "message": "В разделе «Доступ» создавайте профили и указывайте, какие инструменты доступны каждому пользователю или образу."
+  },
+  "mcpHub_basics_auditTitle": {
+    "message": "Аудит управления"
+  },
+  "mcpHub_basics_auditContent": {
+    "message": "Просматривайте замечания по политикам и проблемы конфигурации во всех настройках MCP Hub."
+  },
+  "quiz_basics_label": {
+    "message": "Основы викторин"
+  },
+  "quiz_basics_description": {
+    "message": "Узнайте, как создавать, проходить и разбирать викторины по вашим медиаматериалам."
+  },
+  "quiz_basics_tabsTitle": {
+    "message": "Песочница викторин"
+  },
+  "quiz_basics_tabsContent": {
+    "message": "В песочнице викторин пять вкладок. Генерируйте викторины из своих медиа, создавайте их вручную, проходите викторины, управляйте библиотекой и просматривайте результаты."
+  },
+  "quiz_basics_generateTitle": {
+    "message": "Генерация из медиа"
+  },
+  "quiz_basics_generateContent": {
+    "message": "Начните здесь. Выберите видео, статью или документ из медиатеки, и ИИ сгенерирует для вас вопросы викторины."
+  },
+  "quiz_basics_createTitle": {
+    "message": "Создать вручную"
+  },
+  "quiz_basics_createContent": {
+    "message": "Предпочитаете писать сами? Создавайте викторины с вопросами с выбором ответа, «верно/неверно», с заполнением пропусков и на сопоставление."
+  },
+  "quiz_basics_takeTitle": {
+    "message": "Пройти викторину"
+  },
+  "quiz_basics_takeContent": {
+    "message": "Когда у вас появятся викторины, проходите их здесь. Ваши ответы сохраняются и оцениваются автоматически."
+  },
+  "quiz_basics_resultsTitle": {
+    "message": "Просмотр результатов"
+  },
+  "quiz_basics_resultsContent": {
+    "message": "Смотрите свои баллы, разбирайте неверные ответы и следите за прогрессом."
+  },
+  "watchlists_basics_label": {
+    "message": "Основы списков наблюдения"
+  },
+  "watchlists_basics_description": {
+    "message": "Узнайте, как добавлять ленты, создавать мониторы и просматривать собранные обновления"
+  },
+  "watchlists_basics_setupTitle": {
+    "message": "Ваш список наблюдения"
+  },
+  "watchlists_basics_setupContent": {
+    "message": "Выберите список наблюдения здесь. «Создать список наблюдения» проведёт вас через настройку источников, расписания, формата и доставки."
+  },
+  "watchlists_basics_feedsTitle": {
+    "message": "Добавьте ленты"
+  },
+  "watchlists_basics_feedsContent": {
+    "message": "Ленты — это источники, например RSS-ленты или сайты, которые ваши мониторы проверяют на наличие нового контента."
+  },
+  "watchlists_basics_monitorsTitle": {
+    "message": "Создайте мониторы"
+  },
+  "watchlists_basics_monitorsContent": {
+    "message": "Мониторы работают по расписанию: получают и обрабатывают контент из ваших лент. Они находятся рядом с лентами; выберите готовое расписание, например ежедневно или ежечасно."
+  },
+  "watchlists_basics_articlesTitle": {
+    "message": "Просмотр обновлений"
+  },
+  "watchlists_basics_articlesContent": {
+    "message": "Обновления — это то, что собрали ваши мониторы. Откройте «Обновления», чтобы читать и сортировать их."
+  },
+  "monitoring_basics_label": {
+    "message": "Основы мониторинга"
+  },
+  "monitoring_basics_description": {
+    "message": "Узнайте, как следить за состоянием сервера и настраивать правила оповещений"
+  },
+  "monitoring_basics_overviewTitle": {
+    "message": "Обзор системы"
+  },
+  "monitoring_basics_overviewContent": {
+    "message": "В этом разделе показаны текущие показатели состояния сервера и статус безопасности. Используйте кнопку обновления или включите автообновление, чтобы данные оставались актуальными."
+  },
+  "monitoring_basics_createRuleTitle": {
+    "message": "Создание правил оповещений"
+  },
+  "monitoring_basics_createRuleContent": {
+    "message": "Настройте правила, чтобы получать уведомления, когда метрики выходят за пороговые значения. Выберите название метрики, задайте порог и длительность, а затем выберите уровень важности."
+  },
+  "monitoring_basics_historyTitle": {
+    "message": "История оповещений"
+  },
+  "monitoring_basics_historyContent": {
+    "message": "Сработавшие оповещения появляются здесь. Вы можете назначать их себе, откладывать или повышать до критических."
+  },
+  "settings_basics_label": {
+    "message": "Основы настроек"
+  },
+  "settings_basics_description": {
+    "message": "Найдите нужные настройки и узнайте, за что отвечает каждый раздел."
+  },
+  "settings_basics_overviewTitle": {
+    "message": "Настройки по разделам"
+  },
+  "settings_basics_overviewContent": {
+    "message": "После переключения раздела проверьте заголовок, чтобы знать, на какие настройки повлияют ваши изменения."
+  },
+  "settings_basics_navigationTitle": {
+    "message": "Поиск настройки"
+  },
+  "settings_basics_navigationContent": {
+    "message": "На компьютере найдите раздел через поиск, а на мобильном устройстве выберите его в меню «Настройки»."
+  },
+  "collections_basics_label": {
+    "message": "Основы коллекций"
+  },
+  "collections_basics_description": {
+    "message": "Упорядочивайте сохранённые статьи, выделения и дайджесты для чтения."
+  },
+  "collections_basics_overviewTitle": {
+    "message": "Ваши материалы для чтения"
+  },
+  "collections_basics_overviewContent": {
+    "message": "В коллекциях собраны ваш список чтения, выделения, шаблоны и расписания дайджестов."
+  },
+  "collections_basics_tabsTitle": {
+    "message": "Выберите инструмент"
+  },
+  "collections_basics_tabsContent": {
+    "message": "Используйте «Список чтения» для управления статьями, «Выделения» — чтобы вернуться к фрагментам, или «Импорт/Экспорт» — чтобы перенести свой список чтения."
+  }
+}

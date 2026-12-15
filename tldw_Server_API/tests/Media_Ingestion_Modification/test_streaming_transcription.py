@@ -299,10 +299,13 @@ class TestStreamingTranscription:
             json.dumps({'type': 'stop'})
         ]
         ws = _UnifiedDummyWebSocket(messages)
+        legacy_transcriber = unified.ParakeetStreamingTranscriber
 
         with patch.object(unified, "_ParakeetCoreAdapter", None):
             with patch.object(unified, 'ParakeetStreamingTranscriber') as mock_transcriber_class:
-                mock_transcriber = AsyncMock()
+                # Spec'd on the legacy class: an unspec'd mock would grow iter_audio_frames, which the
+                # handler's frame iterator (db5df6d3e4) prefers over process_audio_chunk.
+                mock_transcriber = AsyncMock(spec=legacy_transcriber)
                 mock_transcriber.initialize = MagicMock()
                 mock_transcriber.process_audio_chunk = AsyncMock(return_value={
                     'type': 'transcription',

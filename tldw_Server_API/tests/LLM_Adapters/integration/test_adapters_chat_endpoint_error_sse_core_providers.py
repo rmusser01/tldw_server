@@ -122,8 +122,11 @@ def test_chat_endpoint_streaming_error_groq(monkeypatch, authenticated_client):
         json=_payload("groq"),
     )
 
-    assert response.status_code == 502, response.text
-    assert response.json()["detail"]["error_code"] == "provider_unavailable"
+    assert response.status_code == 429, response.text
+    detail = response.json()["detail"]
+    assert detail["error_code"] == "provider_rate_limited"
+    assert "rate limit" in detail["message"].lower()
+    assert "Retry-After" not in response.headers
     assert "too many requests" not in response.text
     assert adapter_called.is_set()
 

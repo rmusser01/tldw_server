@@ -20,6 +20,8 @@ type ContentViewerActionModalsProps = {
     handleScheduleSourceRefresh: () => Promise<void>
     REINGEST_CRON_BY_PRESET: Record<ReingestSchedulePreset, string>
   }
+  isPdf?: boolean
+  onDownloadAnnotatedPdf?: () => void
   t: (key: string, opts?: Record<string, any>) => string
 }
 
@@ -34,6 +36,8 @@ const REINGEST_PRESETS: ReingestSchedulePreset[] = ['hourly', 'daily', 'weekly']
 
 export function ContentViewerActionModals({
   modals,
+  isPdf = false,
+  onDownloadAnnotatedPdf,
   t
 }: ContentViewerActionModalsProps) {
   return (
@@ -79,7 +83,7 @@ export function ContentViewerActionModals({
                   type="button"
                   className={`rounded border px-2 py-1 text-xs transition-colors ${
                     isActive
-                      ? 'border-primary bg-primary text-white'
+                      ? 'border-primary bg-primary text-primary-foreground'
                       : 'border-border bg-surface2 text-text hover:bg-surface'
                   }`}
                   onClick={() => modals.setScheduleRefreshPreset(preset)}
@@ -108,7 +112,7 @@ export function ContentViewerActionModals({
             </button>
             <button
               type="button"
-              className="rounded border border-primary bg-primary px-3 py-1.5 text-xs text-white hover:bg-primaryStrong disabled:opacity-60"
+              className="rounded border border-primary bg-primary px-3 py-1.5 text-xs text-primary-foreground hover:bg-primaryStrong disabled:opacity-60"
               onClick={() => {
                 void modals.handleScheduleSourceRefresh()
               }}
@@ -146,7 +150,7 @@ export function ContentViewerActionModals({
                   type="button"
                   className={`rounded border px-2 py-1 text-xs transition-colors ${
                     isActive
-                      ? 'border-primary bg-primary text-white'
+                      ? 'border-primary bg-primary text-primary-foreground'
                       : 'border-border bg-surface2 text-text hover:bg-surface'
                   }`}
                   onClick={() => modals.setExportFormat(format)}
@@ -163,22 +167,38 @@ export function ContentViewerActionModals({
               defaultValue: 'Exports content, analysis, and key metadata for this item.'
             })}
           </div>
-          <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              className="rounded border border-border px-3 py-1.5 text-xs text-text hover:bg-surface2"
-              onClick={() => modals.setExportModalOpen(false)}
-            >
-              {t('common:cancel', { defaultValue: 'Cancel' })}
-            </button>
-            <button
-              type="button"
-              className="rounded border border-primary bg-primary px-3 py-1.5 text-xs text-white hover:bg-primaryStrong"
-              onClick={modals.confirmExportMedia}
-              data-testid="media-export-confirm"
-            >
-              {t('review:mediaPage.exportNow', { defaultValue: 'Export' })}
-            </button>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              {isPdf && onDownloadAnnotatedPdf ? (
+                <button
+                  type="button"
+                  className="rounded border border-border bg-surface2 px-3 py-1.5 text-xs text-text hover:bg-surface"
+                  onClick={onDownloadAnnotatedPdf}
+                  data-testid="media-export-annotated-pdf"
+                >
+                  {t('review:mediaPage.exportAnnotatedPdf', {
+                    defaultValue: 'Download annotated PDF'
+                  })}
+                </button>
+              ) : null}
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                className="rounded border border-border px-3 py-1.5 text-xs text-text hover:bg-surface2"
+                onClick={() => modals.setExportModalOpen(false)}
+              >
+                {t('common:cancel', { defaultValue: 'Cancel' })}
+              </button>
+              <button
+                type="button"
+                className="rounded border border-primary bg-primary px-3 py-1.5 text-xs text-primary-foreground hover:bg-primaryStrong"
+                onClick={modals.confirmExportMedia}
+                data-testid="media-export-confirm"
+              >
+                {t('review:mediaPage.exportNow', { defaultValue: 'Export' })}
+              </button>
+            </div>
           </div>
         </div>
       </Modal>

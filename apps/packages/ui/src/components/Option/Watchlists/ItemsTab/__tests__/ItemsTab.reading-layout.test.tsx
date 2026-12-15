@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import React from "react"
+import { ConfigProvider } from "antd"
 import i18next from "i18next"
 import { beforeAll, beforeEach, describe, expect, it, vi, type Mock } from "vitest"
 import { fireEvent, screen, waitFor, within } from "@testing-library/react"
@@ -180,7 +181,8 @@ describe("ItemsTab reading layout", () => {
             source_id: 1,
             url: "https://example.com/one",
             title: "BBC title",
-            summary: "Summary one",
+            summary: `Summary one. ${"Additional description text. ".repeat(7)}End of feed description.`,
+            content: `<p>Article opening ${"word ".repeat(497)}limit overflow</p>`,
             tags: ["tech"],
             status: "ingested",
             reviewed: reviewedItemIds.has(101),
@@ -266,16 +268,25 @@ describe("ItemsTab reading layout", () => {
     await waitFor(() => expect(scrolled).toContain(screen.getByTestId("watchlists-item-row-101")))
   })
 
-  it("brings the article into view when one is opened on a narrow screen", async () => {
+  it("opens the article in a slide-over drawer with Prev/Next and Close on a narrow screen", async () => {
     setNarrow(true)
     render(<ItemsTab />)
 
-    fireEvent.click(within(await screen.findByTestId("watchlists-item-row-102")).getByRole("button", { name: "Open update: NPR title" }))
-    await waitFor(() => expect(scrolled).toContain(screen.getByTestId("watchlists-items-reader-pane")))
+    fireEvent.click(
+      within(await screen.findByTestId("watchlists-item-row-102")).getByRole("button", {
+        name: "Open update: NPR title"
+      })
+    )
+    expect(
+      await screen.findByTestId("watchlists-items-mobile-reader-drawer")
+    ).toBeInTheDocument()
+    expect(screen.getByTestId("watchlists-items-mobile-reader-prev")).toBeInTheDocument()
+    expect(screen.getByTestId("watchlists-items-mobile-reader-next")).toBeInTheDocument()
 
-    scrolled.length = 0
-    fireEvent.click(screen.getByRole("button", { name: "Back to list" }))
-    expect(scrolled).toContain(screen.getByTestId("watchlists-item-row-102"))
+    fireEvent.click(screen.getByTestId("watchlists-items-mobile-reader-close"))
+    await waitFor(() =>
+      expect(screen.queryByTestId("watchlists-items-mobile-reader-drawer")).not.toBeInTheDocument()
+    )
   })
 
   it("does not scroll the page when an article is opened beside the list", async () => {
@@ -283,6 +294,55 @@ describe("ItemsTab reading layout", () => {
     fireEvent.click(within(await screen.findByTestId("watchlists-item-row-102")).getByRole("button", { name: "Open update: NPR title" }))
     await screen.findByRole("heading", { name: "NPR title", level: 3 })
     expect(scrolled).not.toContain(screen.getByTestId("watchlists-items-reader-pane"))
+  })
+
+  it("remembers how many description rows the reader wants to see", async () => {
+    const user = userEvent.setup()
+    const view = render(<ItemsTab />)
+    const row = await screen.findByTestId("watchlists-item-row-101")
+    const description = within(row).getByText(/^Summary one/)
+    expect(description.style.getPropertyValue("-webkit-line-clamp")).toBe("2")
+
+    await user.click(screen.getByRole("combobox", { name: "Description rows" }))
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(["2", "3", "4", "5"])
+    await user.click(screen.getByRole("option", { name: "5" }))
+    expect(description.style.getPropertyValue("-webkit-line-clamp")).toBe("5")
+    expect(description).toHaveTextContent("End of feed description.")
+
+    view.unmount()
+    render(<ItemsTab />)
+    const restoredRow = await screen.findByTestId("watchlists-item-row-101")
+    expect(within(restoredRow).getByText(/^Summary one/).style.getPropertyValue("-webkit-line-clamp")).toBe("5")
+  })
+
+  it("shows the first 500 words of a hovered article while keeping the current update selected", async () => {
+    const user = userEvent.setup()
+    render(<ConfigProvider theme={{ token: { motion: false } }}><ItemsTab /></ConfigProvider>)
+    const current = await screen.findByRole("button", { name: "Open update: Guardian title" })
+    fireEvent.click(current)
+    const article = await screen.findByRole("button", { name: "Open update: BBC title" })
+    await user.hover(article)
+
+    const preview = await screen.findByRole("tooltip")
+    expect(preview.textContent?.trim().split(/\s+/)).toHaveLength(500)
+    expect(preview).toHaveTextContent(/Article opening .* limit…$/)
+    expect(article).toHaveAttribute("aria-pressed", "false")
+    expect(current).toHaveAttribute("aria-pressed", "true")
+    expect(serviceMocks.updateScrapedItem).not.toHaveBeenCalled()
+
+    await user.unhover(article)
+    await waitFor(() => expect(screen.queryByRole("tooltip")).not.toBeInTheDocument())
+  })
+
+  it("previews the whole available summary on keyboard focus and dismisses it with Escape", async () => {
+    render(<ConfigProvider theme={{ token: { motion: false } }}><ItemsTab /></ConfigProvider>)
+    const article = await screen.findByRole("button", { name: "Open update: NPR title" })
+    fireEvent.focus(article)
+
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(/^Summary two$/)
+
+    fireEvent.keyDown(article, { key: "Escape" })
+    await waitFor(() => expect(screen.queryByRole("tooltip")).not.toBeInTheDocument())
   })
 
   it("keeps views and bulk actions folded until something is selected", async () => {
@@ -309,9 +369,13 @@ describe("ItemsTab reading layout", () => {
     await waitFor(() => expect(serviceMocks.checkWatchlistSourcesNow).toHaveBeenCalledWith([2]))
   })
 
-  it("filters by how much of an article was collected", async () => {
+  it("tucks pipeline filters behind a toggle and filters by collected text when opened", async () => {
     render(<ItemsTab />)
     await screen.findByTestId("watchlists-item-row-101")
+
+    expect(screen.queryByTestId("watchlists-items-pipeline-filters")).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("watchlists-items-pipeline-filters-toggle"))
+    expect(screen.getByTestId("watchlists-items-pipeline-filters")).toBeInTheDocument()
 
     fireEvent.click(screen.getByText("Summary"))
     await waitFor(() =>
@@ -321,6 +385,7 @@ describe("ItemsTab reading layout", () => {
       )
     )
     expect(screen.getByText("Full text")).toBeInTheDocument()
+    expect(screen.getByText("Duplicates")).toBeInTheDocument()
   })
 
   it("shows feeds by site, not by full feed address", async () => {

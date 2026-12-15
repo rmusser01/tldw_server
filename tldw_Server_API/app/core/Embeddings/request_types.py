@@ -32,7 +32,6 @@ class EmbeddingRequestContext:
     request_id: str | None = None
     endpoint_path: str = "/api/v1/embeddings"
     testing: bool = False
-    adapters_enabled: bool = False
 
 
 @dataclass(frozen=True, slots=True)

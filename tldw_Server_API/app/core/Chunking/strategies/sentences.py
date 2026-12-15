@@ -68,32 +68,24 @@ class SentenceChunkingStrategy(BaseChunkingStrategy):
 
         logger.debug(f"SentenceChunkingStrategy initialized for language: {language}")
 
-        # Optional Thai sentence tokenizer (PyThaiNLP)
-        self.pythainlp_available = False
-        self._th_sent_tokenize = None
-        if self.language == 'th':
-            try:
-                from pythainlp.tokenize import sent_tokenize as _th_sent_tokenize  # type: ignore
-                self._th_sent_tokenize = _th_sent_tokenize
-                self.pythainlp_available = True
-                logger.debug("PyThaiNLP available for Thai sentence segmentation")
-            except ImportError:
-                logger.debug("PyThaiNLP not available; using regex fallback for Thai")
+        self._configure_thai_tokenizer()
 
     def set_language(self, language: str) -> None:
-        if language == self.language:
-            return
-        self.language = language
+        if language != self.language:
+            self.language = language
+            self._configure_thai_tokenizer()
+
+    def _configure_thai_tokenizer(self) -> None:
+        """Load the optional Thai tokenizer for the current language."""
         self.pythainlp_available = False
         self._th_sent_tokenize = None
         if self.language == 'th':
             try:
-                from pythainlp.tokenize import sent_tokenize as _th_sent_tokenize  # type: ignore
-                self._th_sent_tokenize = _th_sent_tokenize
+                from pythainlp.tokenize import sent_tokenize  # type: ignore
+                self._th_sent_tokenize = sent_tokenize
                 self.pythainlp_available = True
-                logger.debug("PyThaiNLP available for Thai sentence segmentation")
-            except ImportError:
-                logger.debug("PyThaiNLP not available; using regex fallback for Thai")
+            except (ImportError, OSError):
+                logger.debug("PyThaiNLP unavailable; using Thai sentence delimiters")
 
     def chunk(self,
               text: str,
@@ -130,119 +122,55 @@ class SentenceChunkingStrategy(BaseChunkingStrategy):
         return chunks
 
     def _split_sentences(self, text: str) -> list[str]:
-        """
-        Split text into sentences based on language.
-
-        Args:
-            text: Text to split
-
-        Returns:
-            List of sentences
-        """
-        # Thai first: prefer PyThaiNLP when available
-        if self.language == 'th' and self.pythainlp_available and callable(self._th_sent_tokenize):
-            try:
-                sents = [s for s in self._th_sent_tokenize(text) if s and s.strip()]
-                if sents:
-                    return sents
-            except _SENTENCE_NONCRITICAL_EXCEPTIONS:
-                logger.debug("PyThaiNLP sentence splitting failed; falling back")
-
-        # Try pysbd next if available
-        if self.pysbd_available:
-            sentences = self._split_with_pysbd(text)
-            if sentences:
-                return sentences
-
-        # Fallback to language-specific splitting
-        return self._split_with_regex(text)
+        """Return the same sentences used to build source-aligned chunks."""
+        return [sentence for sentence, _, _ in self._split_sentences_with_spans(text)]
 
     def _split_sentences_with_spans(self, text: str) -> list[tuple[str, int, int]]:
-        """Split sentences and return (sentence, start, end) spans.
-
-        Uses the same underlying splitting as _split_sentences to ensure
-        parity, but carries start/end offsets robustly (avoids naive find()).
-        """
-        # Thai first: prefer PyThaiNLP when available; recover spans via rolling pointer
-        if self.language == 'th' and self.pythainlp_available and callable(self._th_sent_tokenize):
+        """Prefer a language tokenizer when its output covers the original text."""
+        if self.language == 'th':
+            tokenize = self._th_sent_tokenize if self.pythainlp_available else None
+        else:
+            tokenize = self._split_with_pysbd if self.pysbd_available else None
+        if tokenize is not None:
             try:
-                sentences = [s for s in self._th_sent_tokenize(text) if s and s.strip()]
-                spans = []
-                pos = 0
-                for s in sentences:
-                    idx = text.find(s, pos)
-                    if idx == -1:
-                        idx = pos
-                    end = min(idx + len(s), len(text))  # Bounds check
-                    spans.append((s, idx, end))
-                    pos = end
+                spans = self._locate_sentences(text, tokenize(text))
                 if spans:
                     return spans
-            except _SENTENCE_NONCRITICAL_EXCEPTIONS:
-                logger.debug("PyThaiNLP sentence splitting (spans) failed; falling back")
+            except _SENTENCE_NONCRITICAL_EXCEPTIONS as exc:
+                logger.warning("Optional sentence segmentation failed ({}); using delimiters", type(exc).__name__)
 
-        # Try pysbd next if available; if used, recover spans via rolling pointer
-        if self.pysbd_available:
-            try:
-                sentences = self._split_with_pysbd(text)
-                spans = []
-                pos = 0
-                for s in sentences:
-                    # Use simple forward scan to locate the next sentence occurrence
-                    # This is safe because segment order is preserved and we advance pos
-                    idx = text.find(s, pos)
-                    if idx == -1:
-                        idx = pos
-                    end = min(idx + len(s), len(text))  # Bounds check
-                    spans.append((s, idx, end))
-                    pos = end
-                return spans
-            except _SENTENCE_NONCRITICAL_EXCEPTIONS:
-                pass
+        delimiters = self.sentence_delimiters.get(self.language, self.sentence_delimiters['default'])
+        marks = re.escape(''.join(delimiters))
+        spans = []
+        # Keep runs of closing punctuation, including punctuation-only input.
+        for match in re.finditer(rf"[^{marks}]+[{marks}]*|[{marks}]+", text):
+            raw = match.group()
+            sentence = raw.strip()
+            if sentence:
+                start = match.start() + len(raw) - len(raw.lstrip())
+                spans.append((sentence, start, start + len(sentence)))
+        return spans
 
-        # Regex path: compute spans directly during reconstruction
-        delimiters = self.sentence_delimiters.get(
-            self.language,
-            self.sentence_delimiters['default']
-        )
-        delimiter_pattern = '|'.join(re.escape(d) for d in delimiters)
-        pattern = f'([{delimiter_pattern}])'
-
-        parts = re.split(pattern, text)
-
-        spans: list[tuple[str, int, int]] = []
-        cur_txt = ""
-        cur_start = 0
+    @staticmethod
+    def _locate_sentences(text: str, sentences: list[str]) -> list[tuple[str, int, int]]:
+        """Reject the entire segmentation if a source word or punctuation is missing."""
+        if not sentences or isinstance(sentences, str):
+            return []
+        spans = []
         pos = 0
-        for part in parts:
-            if part in delimiters:
-                if cur_txt:
-                    sent = cur_txt + part
-                    start = cur_start
-                    end = min(pos + len(part), len(text))  # Bounds check
-                    spans.append((sent.strip(), start, end))
-                    cur_txt = ""
-                    cur_start = end
-                pos += len(part)
-            else:
-                if not cur_txt:
-                    # Trim leading whitespace for the new sentence and adjust start
-                    # Use Unicode-aware whitespace stripping for proper offset calculation
-                    lstripped = part.lstrip()  # Unicode-aware whitespace strip
-                    ltrim = len(part) - len(lstripped)
-                    cur_start = pos + ltrim
-                    cur_txt += lstripped
-                else:
-                    cur_txt += part
-                pos += len(part)
-        if cur_txt.strip():
-            stripped = cur_txt.strip()
-            # Adjust start to match stripped content if leading whitespace remained
-            # Use Unicode-aware whitespace stripping for proper offset calculation
-            adjust = len(cur_txt) - len(cur_txt.lstrip())
-            start = cur_start + adjust
-            end = min(start + len(stripped), len(text))  # Bounds check
-            spans.append((stripped, start, end))
+        for sentence in sentences:
+            if not isinstance(sentence, str):
+                return []
+            if not sentence.strip():
+                continue
+            start = text.find(sentence, pos)
+            if start < 0 or text[pos:start].strip():
+                return []
+            end = start + len(sentence)
+            spans.append((sentence, start, end))
+            pos = end
+        if text[pos:].strip():
+            return []
         return spans
 
     def _split_with_pysbd(self, text: str) -> list[str]:
@@ -255,84 +183,33 @@ class SentenceChunkingStrategy(BaseChunkingStrategy):
         Returns:
             List of sentences
         """
-        try:
-            # Map our language codes to pysbd language codes
-            pysbd_lang_map = {
-                'en': 'en',
-                'de': 'de',
-                'fr': 'fr',
-                'it': 'it',
-                'es': 'es',
-                'pt': 'pt',
-                'nl': 'nl',
-                'pl': 'pl',
-                'zh': 'zh',
-                'zh-cn': 'zh',
-                'zh-tw': 'zh',
-                'ja': 'ja',
-                'ar': 'ar',
-                'hi': 'hi',
-                'ru': 'ru',
-                'da': 'da',
-                'sv': 'sv',
-                'no': 'no'
-            }
+        # Map our language codes to pysbd language codes
+        pysbd_lang_map = {
+            'en': 'en',
+            'de': 'de',
+            'fr': 'fr',
+            'it': 'it',
+            'es': 'es',
+            'pt': 'pt',
+            'nl': 'nl',
+            'pl': 'pl',
+            'zh': 'zh',
+            'zh-cn': 'zh',
+            'zh-tw': 'zh',
+            'ja': 'ja',
+            'ar': 'ar',
+            'hi': 'hi',
+            'ru': 'ru',
+            'da': 'da',
+            'sv': 'sv',
+            'no': 'no'
+        }
 
-            lang_code = pysbd_lang_map.get(self.language, 'en')
-            segmenter = self.pysbd.Segmenter(language=lang_code, clean=False)
-            sentences = segmenter.segment(text)
+        lang_code = pysbd_lang_map.get(self.language, 'en')
+        segmenter = self.pysbd.Segmenter(language=lang_code, clean=False)
+        sentences = segmenter.segment(text)
 
-            logger.debug(f"pysbd split text into {len(sentences)} sentences")
-            return sentences
-
-        except _SENTENCE_NONCRITICAL_EXCEPTIONS as e:
-            logger.warning(f"pysbd sentence splitting failed: {e}, falling back to regex")
-            return []
-
-    def _split_with_regex(self, text: str) -> list[str]:
-        """
-        Split sentences using regex patterns.
-
-        Args:
-            text: Text to split
-
-        Returns:
-            List of sentences
-        """
-        # Get delimiters for language
-        delimiters = self.sentence_delimiters.get(
-            self.language,
-            self.sentence_delimiters['default']
-        )
-
-        # Build regex pattern
-        delimiter_pattern = '|'.join(re.escape(d) for d in delimiters)
-        pattern = f'([{delimiter_pattern}])'
-
-        # Split on delimiters but keep them
-        parts = re.split(pattern, text)
-
-        # Reconstruct sentences with their delimiters
-        sentences = []
-        current_sentence = ""
-
-        for _i, part in enumerate(parts):
-            if part in delimiters:
-                if current_sentence:
-                    current_sentence += part
-                    sentences.append(current_sentence.strip())
-                    current_sentence = ""
-            else:
-                current_sentence += part
-
-        # Add any remaining text
-        if current_sentence.strip():
-            sentences.append(current_sentence.strip())
-
-        # Filter out empty sentences
-        sentences = [s for s in sentences if s.strip()]
-
-        logger.debug(f"Regex split text into {len(sentences)} sentences")
+        logger.debug(f"pysbd split text into {len(sentences)} sentences")
         return sentences
 
     def _combine_short_sentences_with_spans(
@@ -438,19 +315,20 @@ class SentenceChunkingStrategy(BaseChunkingStrategy):
 
         logger.debug(f"Split text into {len(sentences_with_spans)} sentences")
 
+        joiner = '' if self.language in {'zh', 'zh-cn', 'zh-tw', 'ja', 'th'} else ' '
         combined = sentences_with_spans
+        if joiner:
+            # PySBD can include separator whitespace in a sentence's source span.
+            combined = [(sentence.strip(), start, end) for sentence, start, end in combined]
         if options.get('combine_short', False):
             try:
                 min_length = int(options.get('min_sentence_length', 10))
             except (TypeError, ValueError):
                 min_length = 10
-            combined = self._combine_short_sentences_with_spans(sentences_with_spans, min_length)
-        # Ensure we operate on a copy to avoid mutating shared state
-        combined = list(combined)
+            combined = self._combine_short_sentences_with_spans(combined, min_length)
 
         records: list[dict[str, Any]] = []
         step = max(1, max_size - overlap)
-        no_space_languages = {'zh', 'zh-cn', 'zh-tw', 'ja', 'th'}
 
         for i in range(0, len(combined), step):
             window = combined[i:i + max_size]
@@ -460,11 +338,7 @@ class SentenceChunkingStrategy(BaseChunkingStrategy):
             end_char = window[-1][2]
             with contextlib.suppress(_SENTENCE_NONCRITICAL_EXCEPTIONS):
                 end_char = self._expand_end_to_grapheme_boundary(text, end_char, options=options)
-            sentences_only = [item[0] for item in window]
-            if self.language in no_space_languages:
-                chunk_text = ''.join(sentences_only).strip()
-            else:
-                chunk_text = ' '.join(sentences_only).strip()
+            chunk_text = joiner.join(item[0] for item in window).strip()
             records.append({
                 'text': chunk_text,
                 'start_char': start_char,

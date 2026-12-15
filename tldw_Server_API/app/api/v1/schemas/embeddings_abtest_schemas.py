@@ -1,13 +1,13 @@
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
 
 from tldw_Server_API.app.api.v1.schemas.pagination import PagePaginationMeta
 
 # Core-owned since TASK-13950.15; re-exported for the API layer.
-from tldw_Server_API.app.core.Evaluations.embeddings_abtest_schemas import (  # noqa: F401 - re-exported (TASK-13950.15)
+from tldw_Server_API.app.core.DB_Management.embeddings_abtest_schemas import (  # noqa: F401 - re-exported (TASK-13950.15)
     ABTestArm,
     ABTestChunking,
     ABTestCleanupPolicy,
@@ -20,10 +20,19 @@ from tldw_Server_API.app.core.Evaluations.embeddings_abtest_schemas import (  # 
 from tldw_Server_API.app.core.Evaluations.run_state import normalize_run_status
 
 
+def _check_query_label_level(config: EmbeddingsABTestConfig) -> EmbeddingsABTestConfig:
+    for query in config.queries:
+        if config.metric_level == "chunk" and query.expected_ids:
+            raise ValueError("chunk metrics require expected_chunk_ids instead of media expected_ids")
+        if config.metric_level != "chunk" and query.expected_chunk_ids:
+            raise ValueError("expected_chunk_ids require metric_level='chunk'")
+    return config
+
+
 class EmbeddingsABTestCreateRequest(BaseModel):
     model_config = ConfigDict(extra='forbid')
     name: str
-    config: EmbeddingsABTestConfig
+    config: Annotated[EmbeddingsABTestConfig, AfterValidator(_check_query_label_level)]
     run_immediately: bool | None = Field(default=False)
 
 
@@ -97,4 +106,4 @@ class EmbeddingsABTestRunRequest(BaseModel):
     Keep strict extra='forbid' and carry the full AB test config.
     """
     model_config = ConfigDict(extra='forbid')
-    config: EmbeddingsABTestConfig
+    config: Annotated[EmbeddingsABTestConfig, AfterValidator(_check_query_label_level)]

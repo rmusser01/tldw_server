@@ -30,7 +30,6 @@ const PROVIDER_OPTIONS = [
   "together",
   "elevenlabs",
   "bedrock",
-  "voyage",
   "zai",
   "poe",
   "novita",

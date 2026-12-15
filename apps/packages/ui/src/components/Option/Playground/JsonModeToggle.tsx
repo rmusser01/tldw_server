@@ -69,7 +69,7 @@ export const JsonModeToggle: React.FC<Props> = ({
         </ul>
       </div>
       <div className="border-t border-border pt-2">
-        <div className="flex items-center gap-1 text-[10px] text-text-subtle">
+        <div className="flex items-center gap-1 text-caption text-text-subtle">
           <AlertCircle className="h-3 w-3" />
           {t(
             "playground:jsonMode.warning",
@@ -93,7 +93,7 @@ export const JsonModeToggle: React.FC<Props> = ({
           className={`flex items-center justify-center rounded-lg border p-2 transition-colors ${
             jsonMode
               ? "border-primary bg-primary/10 text-primary"
-              : "border-border text-text-muted hover:border-primary/50 hover:bg-surface-hover"
+              : "border-border text-text-muted hover:border-primary/50 hover:bg-surface2"
           } ${className || ""}`}>
           <Braces className="h-4 w-4" />
         </button>
@@ -150,7 +150,7 @@ export const JsonModeIndicator: React.FC<JsonModeIndicatorProps> = ({
       )}
       placement="top">
       <div
-        className={`flex items-center gap-1 rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary ${className || ""}`}>
+        className={`flex items-center gap-1 rounded bg-primary/10 px-1.5 py-0.5 text-caption font-medium text-primary ${className || ""}`}>
         <Braces className="h-3 w-3" />
         JSON
       </div>

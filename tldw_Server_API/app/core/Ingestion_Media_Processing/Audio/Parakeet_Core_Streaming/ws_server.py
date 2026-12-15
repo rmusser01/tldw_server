@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+from typing import Any
 
 from fastapi import WebSocket
 from loguru import logger
@@ -100,6 +101,32 @@ async def websocket_parakeet_core(
     insights_engine = None
     diarizer = None
 
+    async def publish_frame(frame: dict[str, Any]) -> None:
+        """Apply segment consumers before sending the public frame."""
+        # Diarization: label segment if final and diarizer available
+        try:
+            if diarizer and frame.get("is_final"):
+                audio_np = frame.get("_audio_chunk")
+                if audio_np is not None:
+                    # inject text into meta for alignment
+                    seg_meta = dict(frame)
+                    seg_meta["text"] = frame.get("text", "")
+                    speaker_info = await diarizer.label_segment(audio_np, seg_meta)
+                    if speaker_info:
+                        frame["speaker_id"] = speaker_info.get("speaker_id")
+                        frame["speaker_label"] = speaker_info.get("speaker_label")
+        except _PARAKEET_WS_NONCRITICAL_EXCEPTIONS as _diar_err:
+            logger.debug(f"Diarization label_segment failed: {_diar_err}")
+        # Live insights: send segment to engine
+        try:
+            if insights_engine and frame.get("is_final"):
+                await insights_engine.on_transcript(frame)
+        except _PARAKEET_WS_NONCRITICAL_EXCEPTIONS as _insight_err:
+            logger.debug(f"Insights on_transcript failed: {_insight_err}")
+        # strip internal fields if present
+        frame.pop("_audio_chunk", None)
+        await websocket.send_json(frame)
+
     try:
         while True:
             msg = await websocket.receive_text()
@@ -118,7 +145,16 @@ async def websocket_parakeet_core(
                 old_model = config.model
                 old_variant = config.model_variant
                 if "sample_rate" in cfg:
-                    config.sample_rate = int(cfg.get("sample_rate") or config.sample_rate)
+                    sample_rate = int(cfg.get("sample_rate") or config.sample_rate)
+                    if sample_rate <= 0:
+                        await websocket.send_json({"type": "error", "message": "sample_rate must be positive"})
+                        continue
+                    if sample_rate != config.sample_rate:
+                        final = await transcriber.flush()
+                        if final:
+                            await publish_frame(final)
+                        transcriber.buffer.sample_rate = sample_rate
+                        config.sample_rate = sample_rate
                 if "chunk_duration" in cfg:
                     config.chunk_duration = float(cfg.get("chunk_duration") or config.chunk_duration)
                 if "overlap_duration" in cfg:
@@ -245,53 +281,13 @@ async def websocket_parakeet_core(
                         },
                     })
                     continue
-                frame = await transcriber.process_audio_chunk(payload)
-                if frame:
-                    # Diarization: label segment if final and diarizer available
-                    try:
-                        if diarizer and frame.get("is_final"):
-                            audio_np = frame.get("_audio_chunk")
-                            if audio_np is not None:
-                                # inject text into meta for alignment
-                                seg_meta = dict(frame)
-                                seg_meta["text"] = frame.get("text", "")
-                                speaker_info = await diarizer.label_segment(audio_np, seg_meta)
-                                if speaker_info:
-                                    frame["speaker_id"] = speaker_info.get("speaker_id")
-                                    frame["speaker_label"] = speaker_info.get("speaker_label")
-                    except _PARAKEET_WS_NONCRITICAL_EXCEPTIONS as _diar_err:
-                        logger.debug(f"Diarization label_segment failed: {_diar_err}")
-                    # Live insights: send segment to engine
-                    try:
-                        if insights_engine and frame.get("is_final"):
-                            await insights_engine.on_transcript(frame)
-                    except _PARAKEET_WS_NONCRITICAL_EXCEPTIONS as _insight_err:
-                        logger.debug(f"Insights on_transcript failed: {_insight_err}")
-                    # strip internal fields if present
-                    frame.pop("_audio_chunk", None)
-                    await websocket.send_json(frame)
+                async for frame in transcriber.iter_audio_frames(payload):
+                    await publish_frame(frame)
 
             elif mtype == "commit":
                 frame = await transcriber.flush()
                 if frame:
-                    # Final flush may include last audio; diarize and insights
-                    try:
-                        if diarizer and frame.get("_audio_chunk") is not None:
-                            seg_meta = dict(frame)
-                            seg_meta["text"] = frame.get("text", "")
-                            speaker_info = await diarizer.label_segment(frame.get("_audio_chunk"), seg_meta)
-                            if speaker_info:
-                                frame["speaker_id"] = speaker_info.get("speaker_id")
-                                frame["speaker_label"] = speaker_info.get("speaker_label")
-                    except _PARAKEET_WS_NONCRITICAL_EXCEPTIONS as _diar_err:
-                        logger.debug(f"Diarization label_segment (flush) failed: {_diar_err}")
-                    try:
-                        if insights_engine:
-                            await insights_engine.on_transcript(frame)
-                    except _PARAKEET_WS_NONCRITICAL_EXCEPTIONS as _insight_err:
-                        logger.debug(f"Insights on_transcript (flush) failed: {_insight_err}")
-                    frame.pop("_audio_chunk", None)
-                    await websocket.send_json(frame)
+                    await publish_frame(frame)
                 await websocket.send_json({
                     "type": "full_transcript",
                     "text": transcriber.get_full_transcript(),

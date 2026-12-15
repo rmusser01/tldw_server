@@ -3,6 +3,7 @@ import React from "react"
 import { describe, expect, it, vi } from "vitest"
 
 import { ComposerToolbar } from "../ComposerToolbar"
+import { RowsPanel } from "./harness/tools-rows-panel"
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
@@ -13,6 +14,9 @@ vi.mock("react-i18next", () => ({
 
 vi.mock("antd", () => ({
   Tooltip: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  Switch: ({ checked, onChange, "aria-label": ariaLabel }: { checked?: boolean; onChange?: (value: boolean) => void; "aria-label"?: string }) => (
+    <button type="button" role="switch" aria-checked={Boolean(checked)} aria-label={ariaLabel} onClick={() => onChange?.(!checked)} />
+  ),
   Modal: ({
     open,
     title,
@@ -89,28 +93,6 @@ vi.mock("../playground-features", () => ({
       </button>
     </div>
   ),
-  SystemPromptTemplatesButton: () => <button type="button">System prompts</button>,
-  SystemPromptTemplatesModal: ({
-    open,
-    onSelect
-  }: {
-    open?: boolean
-    onSelect: (template: { id: string; content: string }) => void
-  }) =>
-    open ? (
-      <section role="dialog" aria-label="System prompts">
-        <button
-          type="button"
-          onClick={() =>
-            onSelect({
-              id: "character-actor",
-              content: "Stay in character."
-            })
-          }>
-          Character Actor
-        </button>
-      </section>
-    ) : null,
   SessionCostEstimation: () => <div data-testid="session-cost" />
 }))
 
@@ -131,32 +113,15 @@ const createToolbarProps = (
   isConnectionReady: true,
   isSending: false,
   modelSelectButton: <button type="button">Model selector</button>,
-  mcpControl: <button type="button">MCP</button>,
   sendControl: <button type="button">Send</button>,
   attachmentButton: <button type="button">Attach</button>,
   toolsButton: <button type="button">Tools</button>,
   voiceChatButton: null,
-  modelUsageBadge: null,
-  selectedSystemPrompt: undefined,
-  systemPrompt: "",
-  setSystemPrompt: vi.fn(),
-  setSelectedSystemPrompt: vi.fn(),
-  setSelectedQuickPrompt: vi.fn(),
   temporaryChat: false,
   onToggleTemporaryChat: vi.fn(),
   privateChatLocked: false,
   isFireFoxPrivateMode: false,
   persistenceTooltip: "Persist",
-  contextToolsOpen: false,
-  onToggleKnowledgePanel: vi.fn(),
-  onOpenKnowledgePanel: vi.fn(),
-  webSearch: false,
-  onToggleWebSearch: vi.fn(),
-  hasWebSearch: true,
-  onOpenModelSettings: vi.fn(),
-  modelSummaryLabel: "Model",
-  promptSummaryLabel: "Prompt",
-  researchLaunchButton: null,
   hasDictation: false,
   speechAvailable: false,
   speechUsesServer: false,
@@ -165,10 +130,6 @@ const createToolbarProps = (
   voiceChatEnabled: false,
   speechTooltip: "Dictation unavailable",
   onDictationToggle: vi.fn(),
-  onTemplateSelect: vi.fn(),
-  selectedModel: null,
-  resolvedProviderKey: "openai",
-  messages: [],
   selectedDocumentsCount: 0,
   uploadedFilesCount: 0,
   serverChatId: null,
@@ -180,83 +141,41 @@ const createToolbarProps = (
 })
 
 describe("ComposerToolbar mobile role-play tools", () => {
-  it("exposes system prompts and generation style inside Tools", () => {
-    const onTemplateSelect = vi.fn()
-    render(
-      <ComposerToolbar
-        {...createToolbarProps({
-          onTemplateSelect
-        })}
-      />
-    )
+  it("exposes Instructions and Style inside Tools", () => {
+    const onOpenInstructions = vi.fn()
+    render(<ComposerToolbar {...createToolbarProps({ toolsPanel: <RowsPanel onOpenInstructions={onOpenInstructions} /> })} />)
 
-
-    expect(screen.getByRole("button", { name: "System prompts" })).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "Generation style" })).toBeInTheDocument()
-
-    fireEvent.click(screen.getByRole("button", { name: "System prompts" }))
-    fireEvent.click(screen.getByRole("button", { name: "Character Actor" }))
-
-    expect(onTemplateSelect).toHaveBeenCalledWith(
-      expect.objectContaining({
-        id: "character-actor",
-        content: "Stay in character."
-      })
-    )
-
-    fireEvent.click(screen.getByRole("button", { name: "Generation style" }))
-
-    expect(screen.getByTestId("generation-style-panel")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Instructions" }))
+    expect(onOpenInstructions).toHaveBeenCalled()
+    expect(screen.getByRole("group", { name: "Style" })).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Generation style" })).toBeNull()
   })
 
   it("keeps active role-play chips reachable and actionable on mobile", () => {
-    const onClearIdentity = vi.fn()
-    const onClearBehavior = vi.fn()
-    const onResetGeneration = vi.fn()
+    const openCharacter = vi.fn()
+    const openInstructions = vi.fn()
+    const openStyle = vi.fn()
     render(
       <ComposerToolbar
         {...createToolbarProps({
           contextItems: [
-            {
-              id: "rolePlayIdentity",
-              label: "Character",
-              value: "Mira",
-              tone: "active",
-              onClick: onClearIdentity
-            },
-            {
-              id: "rolePlayBehavior",
-              label: "Behavior",
-              value: "Character Actor",
-              tone: "active",
-              onClick: onClearBehavior
-            },
-            {
-              id: "rolePlayGenerationStyle",
-              label: "Generation style",
-              value: "Creative",
-              tone: "active",
-              onClick: onResetGeneration
-            },
-            {
-              id: "rolePlayContext",
-              label: "Context",
-              value: "2 pinned",
-              tone: "active"
-            }
+            { id: "character", label: "Character", value: "Mira", tone: "active", onClick: openCharacter },
+            { id: "instructions", label: "Instructions", value: "Template · Character Actor", tone: "active", onClick: openInstructions },
+            { id: "style", label: "Style", value: "Creative", tone: "active", onClick: openStyle },
+            { id: "sources", label: "Sources", value: "2 pinned", tone: "active" }
           ]
         })}
       />
     )
 
     fireEvent.click(screen.getByTitle("Character: Mira"))
-    fireEvent.click(screen.getByTitle("Behavior: Character Actor"))
-    fireEvent.click(screen.getByTitle("Generation style: Creative"))
+    fireEvent.click(screen.getByTitle("Instructions: Template · Character Actor"))
+    fireEvent.click(screen.getByTitle("Style: Creative"))
 
-    expect(onClearIdentity).toHaveBeenCalledTimes(1)
-    expect(onClearBehavior).toHaveBeenCalledTimes(1)
-    expect(onResetGeneration).toHaveBeenCalledTimes(1)
-    expect(screen.getByTitle("Context: 2 pinned").tagName).toBe("SPAN")
+    expect(openCharacter).toHaveBeenCalledTimes(1)
+    expect(openInstructions).toHaveBeenCalledTimes(1)
+    expect(openStyle).toHaveBeenCalledTimes(1)
+    expect(screen.getByTitle("Sources: 2 pinned").tagName).toBe("SPAN")
   })
 
   it("routes mobile role-play setup through the existing callback", () => {
@@ -264,14 +183,12 @@ describe("ComposerToolbar mobile role-play tools", () => {
     render(
       <ComposerToolbar
         {...createToolbarProps({
-          rolePlayActions: {
-            onOpenRolePlaySetup
-          }
+          toolsPanel: <RowsPanel onOpenCharacter={onOpenRolePlaySetup} />
         })}
       />
     )
 
-    fireEvent.click(screen.getByRole("button", { name: "Role-play setup" }))
+    fireEvent.click(screen.getByRole("button", { name: "Character & scene" }))
 
     expect(onOpenRolePlaySetup).toHaveBeenCalledTimes(1)
   })

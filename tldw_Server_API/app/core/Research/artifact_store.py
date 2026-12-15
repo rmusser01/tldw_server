@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
+import re
+import sqlite3
 import uuid
+from collections.abc import Sequence
+from itertools import batched
 from pathlib import Path
 from typing import Any, Callable
 
@@ -14,7 +19,18 @@ from tldw_Server_API.app.core.DB_Management.ResearchSessionsDB import (
     ResearchArtifactRow,
     ResearchSessionsDB,
 )
+from tldw_Server_API.app.core.Infrastructure.distributed_lock import FileLock
 from tldw_Server_API.app.core.Utils.path_utils import safe_join
+
+
+class ResearchCleanupPending(RuntimeError):
+    """The logical deletion committed and its physical cleanup can be retried."""
+
+
+# The current writer owns this namespace inside its private, hashed session directory.
+_GENERATED_LEAF = re.compile(r"artifact_[a-f0-9]{64}\.v[0-9]+\.[a-f0-9]{32}(?:\..+)?")
+_STAGING_LEAF = re.compile(r"\.(.+)\.[a-f0-9]{32}\.tmp")
+_CLEANUP_PAGE = 128
 
 
 class ResearchArtifactStore:
@@ -23,6 +39,119 @@ class ResearchArtifactStore:
     def __init__(self, *, base_dir: str | Path, db: ResearchSessionsDB):
         self.base_dir = Path(base_dir).resolve(strict=False)
         self.db = db
+
+    def _publication_lock(self, session_id: str) -> FileLock:
+        # A fixed number of persistent lock anchors avoids unlinking a live inode.
+        shard = hashlib.sha256(session_id.encode()).hexdigest()[:2]
+        database = self.db.db_path.resolve()
+        return FileLock(database.with_name(f".{database.name}.artifacts-{shard}.lock"))
+
+    def delete_outputs(self, owner: str, session_id: str) -> None:
+        """Fence writers and retain the cleanup receipt until every owned unlink succeeds."""
+        with self._publication_lock(session_id):
+            root = self.db.begin_output_cleanup(session_id, owner, self.base_dir)
+            try:
+                self._remove_output_files(root, session_id)
+                self.db.finish_output_cleanup(session_id, owner)
+            except (OSError, sqlite3.Error) as exc:
+                raise ResearchCleanupPending("research_output_cleanup_pending") from exc
+
+    def _output_directories(self, root: Path, session_id: str) -> set[Path]:
+        if root.resolve(strict=False) != root:
+            raise OSError("Research output root changed since the deletion was recorded")
+        current = self._safe_session_component(session_id)
+        components = [current]
+        # Older ResearchSessionsDB releases assigned rs_<12 hex> and used that ID verbatim.
+        if re.fullmatch(r"rs_[0-9a-f]{12}", session_id):
+            components.append(session_id)
+        parents = set()
+        for component in components:
+            directory = safe_join(str(root), f"research/{component}")
+            if directory is None:
+                raise OSError("Research output directory is no longer available at its owned path")
+            parents.add(Path(directory))
+        return parents
+
+    def _remove_output_files(self, root: Path, session_id: str) -> None:
+        parents = self._output_directories(root, session_id)
+        origin = (str(root), session_id)
+
+        after = 0
+        while rows := self.db.cleanup_manifest_page(session_id, after, _CLEANUP_PAGE):
+            paths = []
+            owned = {}
+            for row in rows:
+                path = Path(os.path.abspath(row["storage_path"]))
+                paths.append(path)
+                if path.parent in parents and self._matches_recorded_leaf(path.name, row["artifact_name"]):
+                    owned[str(path)] = origin
+            self._unlink_unreferenced(paths, owned, parents)
+            after = rows[-1]["id"]
+
+        # A process can stop after installing bytes and before registering their manifest.
+        # Only recognize the writer's unique output and staging names in its own directory.
+        current_dir = root / "research" / self._safe_session_component(session_id)
+        try:
+            with os.scandir(current_dir) as entries:
+                candidates = (current_dir / e.name for e in entries if self._is_generated_leaf(e.name))
+                for batch in batched(candidates, _CLEANUP_PAGE):
+                    self._unlink_unreferenced(batch, {str(path): origin for path in batch}, parents)
+        except FileNotFoundError:
+            pass
+        self._remove_empty_directories(parents)
+
+    @staticmethod
+    def _remove_empty_directories(parents: set[Path]) -> None:
+        for directory in parents:
+            try:
+                directory.rmdir()
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                if exc.errno not in {errno.ENOTEMPTY, errno.EEXIST}:
+                    raise
+
+    @staticmethod
+    def _is_generated_leaf(name: str) -> bool:
+        staged = _STAGING_LEAF.fullmatch(name)
+        return bool(_GENERATED_LEAF.fullmatch(staged[1] if staged else name))
+
+    @classmethod
+    def _matches_recorded_leaf(cls, leaf: str, artifact_name: str) -> bool:
+        try:
+            name = cls._safe_artifact_name(artifact_name)
+        except ValueError:
+            return False
+        for base in (name, cls._storage_file_name(name)):
+            if leaf == base:
+                return True
+            suffix = "".join(Path(base).suffixes)
+            stem = base.removesuffix(suffix) if suffix else base
+            if re.fullmatch(re.escape(stem) + r"\.v[0-9]+\.[0-9a-f]{32}" + re.escape(suffix), leaf):
+                return True
+        return False
+
+    def _unlink_unreferenced(
+        self, paths: Sequence[Path], owned: dict[str, tuple[str, str]], parents: set[Path]
+    ) -> None:
+        aliases = {str(path): str(path) for path in paths}
+        for path in paths:
+            try:
+                # Early artifact stores kept relative output roots as supplied.
+                aliases[os.path.relpath(path)] = str(path)
+            except ValueError:
+                pass  # Windows paths on a different drive have no relative spelling.
+        with self.db.retire_output_paths(owned, aliases) as available:
+            for raw, (root, session_id) in available.items():
+                path = Path(raw)
+                if raw not in owned:
+                    # Last reader of a previously deleted run's output. Revalidate
+                    # the original scope even though this reader has a different root.
+                    if path.parent not in self._output_directories(Path(root), session_id):
+                        raise OSError("Shared research output no longer belongs to its recorded directory")
+                path.unlink(missing_ok=True)
+                if path.parent not in parents:
+                    self._remove_empty_directories({path.parent})
 
     @staticmethod
     def _safe_session_component(session_id: str) -> str:
@@ -141,44 +270,48 @@ class ResearchArtifactStore:
         register: Callable[..., tuple[ResearchArtifactRow, object]] | None = None,
     ) -> ResearchArtifactRow:
         """Publish one registered immutable version; never overwrite an unregistered alias."""
-        self.db.assert_phase_writer()
-        owner_user_id = str(owner_user_id)
-        safe_name = self._safe_artifact_name(artifact_name)
-        next_version = self._next_version(session_id, safe_name)
-        path = self._versioned_artifact_path(session_id, safe_name, next_version)
-        try:
-            self._write_bytes_atomically(path, encoded)
-            artifact, _ = (register or self.db.record_artifact_with_event)(
-                owner_user_id=owner_user_id,
-                session_id=session_id,
-                artifact_name=safe_name,
-                artifact_version=next_version,
-                storage_path=str(path),
-                content_type=content_type,
-                byte_size=len(encoded),
-                checksum=hashlib.sha256(encoded).hexdigest(),
-                phase=phase,
-                job_id=job_id,
-                event_type="artifact",
-                event_payload=self._artifact_event_payload(
+        with self._publication_lock(session_id):
+            self.db.assert_phase_writer()
+            owner_user_id = str(owner_user_id)
+            session = self.db.get_session(session_id)
+            if session is None or session.owner_user_id != owner_user_id:
+                raise KeyError(session_id)
+            safe_name = self._safe_artifact_name(artifact_name)
+            next_version = self._next_version(session_id, safe_name)
+            path = self._versioned_artifact_path(session_id, safe_name, next_version)
+            try:
+                self._write_bytes_atomically(path, encoded)
+                artifact, _ = (register or self.db.record_artifact_with_event)(
+                    owner_user_id=owner_user_id,
+                    session_id=session_id,
                     artifact_name=safe_name,
                     artifact_version=next_version,
+                    storage_path=str(path),
                     content_type=content_type,
+                    byte_size=len(encoded),
+                    checksum=hashlib.sha256(encoded).hexdigest(),
                     phase=phase,
                     job_id=job_id,
-                ),
-            )
-            return artifact
-        except BaseException as error:
-            # A lost acknowledgement may already have committed this exact registered version.
-            try:
-                registered = any(row.storage_path == str(path) for row in self.db.list_artifacts(session_id))
-            except Exception:  # noqa: BLE001 -- Unknown readback must retain the file and re-raise the original failure.
-                error.add_note("Research artifact retained because manifest acknowledgement is unknown.")
-            else:
-                if not registered:
-                    path.unlink(missing_ok=True)
-            raise
+                    event_type="artifact",
+                    event_payload=self._artifact_event_payload(
+                        artifact_name=safe_name,
+                        artifact_version=next_version,
+                        content_type=content_type,
+                        phase=phase,
+                        job_id=job_id,
+                    ),
+                )
+                return artifact
+            except BaseException as error:
+                # A lost acknowledgement may already have committed this exact registered version.
+                try:
+                    registered = any(row.storage_path == str(path) for row in self.db.list_artifacts(session_id))
+                except Exception:  # noqa: BLE001 -- Unknown readback must retain the file and re-raise the original failure.
+                    error.add_note("Research artifact retained because manifest acknowledgement is unknown.")
+                else:
+                    if not registered:
+                        path.unlink(missing_ok=True)
+                raise
 
     def write_json(
         self,

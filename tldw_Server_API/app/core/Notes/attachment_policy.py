@@ -1,4 +1,4 @@
-"""Pure canonical filename and media-type policy for Notes attachments."""
+"""Size, filename and media-type policy for Notes attachments."""
 
 from __future__ import annotations
 
@@ -8,12 +8,18 @@ import unicodedata
 import zipfile
 from io import BytesIO
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from defusedxml import ElementTree
 
+from tldw_Server_API.app.core import config
 from tldw_Server_API.app.core.exceptions import NoteAttachmentPolicyError
 from tldw_Server_API.app.core.Utils.Utils import sanitize_filename
 
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.Sync.v2.service import SyncV2Settings
+
+NOTE_ATTACHMENT_DEFAULT_MAX_BYTES = 25 * 1024 * 1024
 NOTE_ATTACHMENT_MAX_FILENAME_LEN = 180
 NOTE_ATTACHMENT_ALLOWED_EXTENSIONS = frozenset(
     {
@@ -108,6 +114,20 @@ _NOTE_ATTACHMENT_PREFERRED_MEDIA_TYPES = {
     ".yml": "application/yaml",
     ".zip": "application/zip",
 }
+
+
+def note_attachment_max_bytes(
+    sync_settings: SyncV2Settings | None = None, *, default: int = NOTE_ATTACHMENT_DEFAULT_MAX_BYTES,
+) -> int:
+    """Return the positive Notes size limit, capped by active Sync blob settings."""
+    try:
+        configured = int(config.settings.get("NOTES_ATTACHMENT_MAX_BYTES") or default)
+    except (TypeError, ValueError, OverflowError):
+        configured = default
+    limit = configured if configured > 0 else default
+    if sync_settings is not None:
+        limit = min(limit, sync_settings.max_blob_bytes or sync_settings.max_attachment_bytes)
+    return limit
 
 
 def canonicalize_note_attachment_file_name(raw_name: object) -> tuple[str, str]:
@@ -349,8 +369,10 @@ def validate_note_attachment_upload_content(
 
 __all__ = [
     "NOTE_ATTACHMENT_ALLOWED_EXTENSIONS",
+    "NOTE_ATTACHMENT_DEFAULT_MAX_BYTES",
     "NOTE_ATTACHMENT_MAX_FILENAME_LEN",
     "canonicalize_note_attachment_file_name",
+    "note_attachment_max_bytes",
     "sanitize_note_attachment_file_name",
     "validate_note_attachment_content_type",
     "validate_note_attachment_original_file_name",

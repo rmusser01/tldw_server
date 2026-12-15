@@ -39,15 +39,15 @@ class _FailingUserFeedback:
 
 
 class _FeedbackSystemStub:
-    def __init__(self, chacha_db):
-        self.user_feedback = _FailingUserFeedback()
+    def __init__(self, chacha_db, *, user_feedback_store):
+        self.user_feedback = user_feedback_store
 
     async def submit_feedback(self, *args, **kwargs):
         return {"feedback_id": "feedback-sensitive"}
 
 
 class _SubmitFailureFeedbackSystemStub:
-    def __init__(self, chacha_db):
+    def __init__(self, chacha_db, *, user_feedback_store):
         self.user_feedback = None
 
     async def submit_feedback(self, *args, **kwargs):
@@ -55,7 +55,7 @@ class _SubmitFailureFeedbackSystemStub:
 
 
 class _SubmitErrorsFeedbackSystemStub:
-    def __init__(self, chacha_db):
+    def __init__(self, chacha_db, *, user_feedback_store):
         self.user_feedback = None
 
     async def submit_feedback(self, *args, **kwargs):
@@ -99,15 +99,11 @@ async def test_submit_explicit_feedback_sanitizes_duplicate_merge_failure_log(mo
     logger_stub = _LoggerStub()
 
     async def _reserve_duplicate(*args, **kwargs):
-        return False, feedback_endpoint._IdempotencyRecord(
-            feedback_id="feedback-sensitive",
-            issues=["missing_details"],
-            user_notes=None,
-            pending=False,
-        )
+        raise CharactersRAGDBError("feedback merge leaked /private/feedback.db")
 
     monkeypatch.setattr(feedback_endpoint, "logger", logger_stub)
     monkeypatch.setattr(feedback_endpoint, "_reserve_idempotency_record", _reserve_duplicate)
+    monkeypatch.setattr(feedback_endpoint, "UserFeedbackStore", lambda _db: _FailingUserFeedback())
     monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.analytics_system.UnifiedFeedbackSystem", _FeedbackSystemStub)
 
     with pytest.raises(HTTPException) as exc_info:
@@ -135,11 +131,12 @@ async def test_submit_explicit_feedback_sanitizes_finalize_merge_failure_log(mon
         )
 
     async def _finalize_pending_merge(*args, **kwargs):
-        return ["other"], "note", True
+        raise CharactersRAGDBError("feedback merge leaked /private/feedback.db")
 
     monkeypatch.setattr(feedback_endpoint, "logger", logger_stub)
     monkeypatch.setattr(feedback_endpoint, "_reserve_idempotency_record", _reserve_new)
     monkeypatch.setattr(feedback_endpoint, "_finalize_idempotency_record", _finalize_pending_merge)
+    monkeypatch.setattr(feedback_endpoint, "UserFeedbackStore", lambda _db: _FailingUserFeedback())
     monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.analytics_system.UnifiedFeedbackSystem", _FeedbackSystemStub)
 
     with pytest.raises(HTTPException) as exc_info:

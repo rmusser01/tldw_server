@@ -140,6 +140,9 @@ vi.mock("antd", () => {
       </div>
     ) : null,
     Dropdown: ({ children }: any) => <>{children}</>,
+    Popconfirm: ({ onConfirm, children }: any) => (
+      <span onClick={() => onConfirm?.()}>{children}</span>
+    ),
     Empty: ({ description }: any) => <div>{description}</div>,
     Progress: () => <div />,
     Select,
@@ -261,7 +264,7 @@ describe("RunsTab constrained management", () => {
 
     expect(await screen.findByTestId("watchlists-runs-constrained-list")).toBeInTheDocument()
     expect(screen.queryByRole("table", { name: "Activity runs table" })).not.toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "Show advanced filters" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Show advanced columns" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: /Export CSV/ })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Export options" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Refresh" })).toBeInTheDocument()

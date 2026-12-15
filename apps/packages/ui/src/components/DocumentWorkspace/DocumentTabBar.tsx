@@ -33,7 +33,7 @@ const DocumentTab: React.FC<DocumentTabProps> = ({
         transition-colors duration-150
         ${isActive
           ? "bg-surface text-text border-b-2 border-b-primary"
-          : "bg-bg-subtle text-text-subtle hover:bg-hover hover:text-text"
+          : "bg-surface2 text-text-subtle hover:bg-elevated hover:text-text"
         }
       `}
     >
@@ -57,9 +57,9 @@ const DocumentTab: React.FC<DocumentTabProps> = ({
           type="button"
           onClick={onClose}
           className={`
-            ml-1 p-0.5 rounded shrink-0
-            opacity-0 group-hover:opacity-100 focus:opacity-100
-            hover:bg-hover-strong focus:outline-none focus:ring-1 focus:ring-primary
+            ml-1 p-1 rounded shrink-0
+            opacity-70 sm:opacity-0 group-hover:opacity-100 focus:opacity-100
+            hover:bg-elevated focus:outline-none focus:ring-1 focus:ring-primary
             transition-opacity duration-150
           `}
           aria-labelledby={`${id}-close ${id}-title`}
@@ -102,10 +102,12 @@ export const DocumentTabBar: React.FC<{
   onOpenPicker?: () => void
   onCloseDocument?: (id: number) => void
   openButtonRef?: React.RefObject<HTMLButtonElement | null>
+  hideSingle?: boolean
 }> = ({
   onOpenPicker,
   onCloseDocument,
-  openButtonRef
+  openButtonRef,
+  hideSingle = false
 }) => {
   const { t } = useTranslation(["option", "common"])
   const tabsContainerRef = useRef<HTMLDivElement>(null)
@@ -164,13 +166,13 @@ export const DocumentTabBar: React.FC<{
     tabsContainerRef.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[nextIndex]?.focus()
   }
 
-  // Don't render if no documents are open
-  if (openDocuments.length === 0) {
+  // Don't render if no documents are open (or single doc when hideSingle is set)
+  if (openDocuments.length === 0 || (hideSingle && openDocuments.length <= 1)) {
     return null
   }
 
   return (
-    <div className="flex h-10 shrink-0 items-center border-b border-border bg-bg-subtle overflow-hidden">
+    <div className="flex h-9 shrink-0 items-center border-b border-border bg-surface2 overflow-hidden">
       <div
         ref={tabsContainerRef}
         className="flex flex-1 items-stretch overflow-x-auto scrollbar-thin scrollbar-track-transparent scrollbar-thumb-border"
@@ -193,7 +195,7 @@ export const DocumentTabBar: React.FC<{
           <button
             type="button"
             onClick={onOpenPicker}
-            className="mx-2 flex h-7 w-7 items-center justify-center rounded border border-dashed border-border text-text-subtle hover:bg-hover hover:text-text"
+            className="mx-2 flex h-7 w-7 items-center justify-center rounded border border-dashed border-border text-text-subtle hover:bg-elevated hover:text-text"
             aria-label={t("option:documentWorkspace.openDocument", "Open document")}
           >
             <Plus className="h-4 w-4" />

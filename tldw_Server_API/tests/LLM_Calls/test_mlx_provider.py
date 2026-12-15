@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import json
 import threading
 import types
 import weakref
@@ -354,9 +355,12 @@ def test_stream_failure_after_partial_output_never_replays_nonstream_fallback(
 ) -> None:
     sentinel = "mlx-partial-stream-private-sentinel"
     fallback_called = threading.Event()
+    generation_attempts = []
 
     def fail_after_partial(*_args, **_kwargs):
-        yield "partial"
+        generation_attempts.append("stream")
+        yield "first"
+        yield "second"
         raise RuntimeError(sentinel)
 
     registry = mp.MLXSessionRegistry()
@@ -381,13 +385,46 @@ def test_stream_failure_after_partial_output_never_replays_nonstream_fallback(
         ):
             chunks.append(chunk)
 
-    assert len(chunks) == 1
-    assert "partial" in chunks[0]
+    assert [json.loads(frame.removeprefix("data: "))["choices"][0]["delta"]["content"] for frame in chunks] == [  # nosec B101
+        "first",
+        "second",
+    ]
+    assert generation_attempts == ["stream"]  # nosec B101
     assert "full-replay" not in "".join(chunks)
     assert fallback_called.is_set() is False
     assert sentinel not in str(exc_info.value)
     assert exc_info.value.__cause__ is None
     assert exc_info.value.__context__ is None
+
+
+@pytest.mark.parametrize("stream_available", [False, True], ids=["no-stream-method", "failure-before-output"])
+def test_stream_without_output_uses_nonstream_generation_once(monkeypatch, stream_available: bool) -> None:
+    fake = _patch_mlx(monkeypatch)
+    calls = []
+
+    def generate(*_args, **_kwargs):
+        calls.append("fallback")
+        return "finished"
+
+    def fail_before_output(*_args, **_kwargs):
+        calls.append("stream")
+        yield ""
+        raise RuntimeError("unavailable before first token")
+
+    fake.generate = generate
+    if stream_available:
+        fake.generate_stream = fail_before_output
+    else:
+        del fake.generate_stream
+    registry = mp.get_mlx_registry()
+    registry.load(model_path="fake-model", overrides={"compile": False, "warmup": False})
+    try:
+        frames = list(mp.MLXChatAdapter().stream({"messages": [{"role": "user", "content": "hello"}]}, timeout=1))
+        assert len(frames) == 2 and frames[1] == "data: [DONE]\n\n"  # nosec B101
+        assert json.loads(frames[0].removeprefix("data: "))["choices"][0]["delta"]["content"] == "finished"  # nosec B101
+        assert calls == (["stream", "fallback"] if stream_available else ["fallback"])  # nosec B101
+    finally:
+        registry.unload()
 
 
 @pytest.mark.asyncio

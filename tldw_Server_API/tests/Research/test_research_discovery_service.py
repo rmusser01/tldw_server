@@ -206,6 +206,36 @@ async def test_search_attaches_additional_oa_resolver_candidates(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_resolver_repeating_a_provider_candidate_does_not_consume_a_rank(tmp_path):
+    from tldw_Server_API.app.core.DB_Management.ResearchSessionsDB import ResearchSessionsDB
+    from tldw_Server_API.app.core.Research.discovery.oa import ResearchOAResolver
+    from tldw_Server_API.app.core.Research.discovery.service import ResearchDiscoveryService
+
+    first = "https://openalex.example/first.pdf"
+    second = "https://openalex.example/second.pdf"
+    resolver_url = "https://repository.example/copy.pdf"
+
+    class ReplayingResolver(ResearchOAResolver):
+        def resolve_for_result(self, **kwargs):
+            # The enrichment provider identifies one of the same files as the catalog.
+            return super().resolve_for_result(**{**kwargs, "raw_urls": [first]})
+
+    router = FakeRouter(
+        records=[{"source_id": "openalex", "doi": "10.1000/replay", "title": "Study", "raw_urls": [first, second]}],
+        statuses=[source_status("openalex", "ok", result_count=1)],
+    )
+    db = ResearchSessionsDB(tmp_path / "discovery.db")
+    service = ResearchDiscoveryService(
+        router=router, snapshot_db=db, oa_resolver=ReplayingResolver(lambda _doi: (resolver_url, None))
+    )
+    result, = (await service.search(owner_user_id="owner", query="copies", source_ids=["openalex"])).results
+    assert [(candidate.safe_url, candidate.rank) for candidate in result.oa_candidates] == [  # nosec B101
+        (first, 1), (second, 2), (resolver_url, 3)
+    ]
+    assert result.recommended_candidate_id == result.oa_candidates[0].candidate_id  # nosec B101
+
+
+@pytest.mark.asyncio
 async def test_oa_enrichment_recommends_stable_pdf_instead_of_landing_page(tmp_path):
     from tldw_Server_API.app.core.Research.discovery.models import DiscoveryOACandidate
 

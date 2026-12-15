@@ -161,6 +161,42 @@ describe("SuspendedApiKeys", () => {
     expect(list).toHaveBeenCalledTimes(2)
   })
 
+  it("hides the section heading once the last key is restored", async () => {
+    const user = userEvent.setup()
+    restore.mockResolvedValue(key({ suspended_at: null }))
+    await renderKeys()
+    await user.click(await screen.findByRole("button", { name: "Restore deploy-key" }))
+    await waitFor(() =>
+      expect(screen.getByRole("status")).toHaveTextContent("Restored deploy-key. It works again.")
+    )
+    expect(screen.queryByRole("heading", { name: "Suspended API keys" })).toBeNull()
+    expect(screen.queryByText(/An account lock suspended these keys/)).toBeNull()
+  })
+
+  it("names keys that share a name apart by their prefix", async () => {
+    list.mockResolvedValue([
+      key({ id: 1, name: "ci", key_prefix: "tldw_ab" }),
+      key({ id: 2, name: "ci", key_prefix: "tldw_cd" }),
+      key({ id: 3, name: "solo", key_prefix: "tldw_ef" })
+    ])
+    await renderKeys()
+    expect(await screen.findByRole("button", { name: "Restore ci, key tldw_ab" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Restore ci, key tldw_cd" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Restore solo" })).toBeInTheDocument()
+  })
+
+  // guard: both clicks land before the first one's state update disables the button, so only the ref stops the second
+  it("sends one restore when Restore is clicked twice", async () => {
+    restore.mockReturnValue(new Promise(() => {}))
+    await renderKeys()
+    const button = await screen.findByRole("button", { name: "Restore deploy-key" })
+    act(() => {
+      button.click()
+      button.click()
+    })
+    expect(restore).toHaveBeenCalledTimes(1)
+  })
+
   it("allows one restore at a time", async () => {
     const user = userEvent.setup()
     list.mockResolvedValue([key({}), key({ id: 9, name: "second", key_prefix: "tldw_cd34" })])

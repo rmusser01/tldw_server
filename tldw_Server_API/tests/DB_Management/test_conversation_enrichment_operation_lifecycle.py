@@ -194,7 +194,7 @@ def test_inflight_thread_outlives_closed_http_owner_without_early_return(enrichm
     f = enrichment_runtime
     conversation = _seed(f)
     entered, release = threading.Event(), threading.Event()
-    count = f.db.count_messages_since
+    count = f.db.get_recent_tagging_messages
 
     def gated_count(*args, **kwargs):
         value = count(*args, **kwargs)
@@ -202,7 +202,7 @@ def test_inflight_thread_outlives_closed_http_owner_without_early_return(enrichm
         assert release.wait(timeout=10)
         return value
 
-    monkeypatch.setattr(f.db, "count_messages_since", gated_count)
+    monkeypatch.setattr(f.db, "get_recent_tagging_messages", gated_count)
     try:
         with chacha_operation(independent=True):
             enrichment.schedule_auto_tagging(f.db, conversation, owner_user_id=3)
@@ -223,7 +223,7 @@ def test_actual_database_failure_releases_callback_checkout(enrichment_runtime, 
     def database_failure(*_args, **_kwargs):
         f.db.execute_query("SELECT missing_enrichment_fixture_column FROM conversations")
 
-    monkeypatch.setattr(f.db, "count_messages_since", database_failure)
+    monkeypatch.setattr(f.db, "get_recent_tagging_messages", database_failure)
     enrichment.schedule_auto_tagging(f.db, conversation, owner_user_id=3)
     _join(f)
     assert f.tags == []

@@ -78,8 +78,10 @@ export type PlaygroundContextRailProps = {
   sessionError?: string | null;
   historyLinked: boolean;
   temporaryChat: boolean;
+  temporaryChatLocked?: boolean;
+  temporaryChatLockedReason?: string | null;
   onToggleTemporaryChat: (next: boolean) => void;
-  contextCounts: {
+  contextCounts?: {
     files: number;
     knowledge: number;
     media: number;
@@ -141,8 +143,10 @@ export const PlaygroundContextRail = ({
   sessionError,
   historyLinked,
   temporaryChat,
+  temporaryChatLocked = false,
+  temporaryChatLockedReason,
   onToggleTemporaryChat,
-  contextCounts,
+  contextCounts = { files: 0, knowledge: 0, media: 0, research: 0 },
   promptSummary,
   promptSelectControl,
   assistantControl,
@@ -301,9 +305,6 @@ export const PlaygroundContextRail = ({
         title={t("cockpit.instructions", "Instructions")}
         defaultOpen={!setupRecoveryMode}
       >
-        <p className="text-xs text-text-muted">
-          {t("cockpit.prompt", "Prompt")}
-        </p>
         <p className={cockpitRailStyles.value}>{promptManagementLabel}</p>
         {promptSelected && promptManagementDetail && (
           <p className={cockpitRailStyles.muted}>{promptManagementDetail}</p>
@@ -314,10 +315,10 @@ export const PlaygroundContextRail = ({
             <button
               type="button"
               className={railActionClass}
-              aria-label={t("cockpit.clearPrompt", "Clear prompt")}
+              aria-label={t("cockpit.clearPrompt", "Clear instructions")}
               onClick={clearPromptFromRail}
             >
-              {t("cockpit.clearPrompt", "Clear prompt")}
+              {t("cockpit.clearPrompt", "Clear instructions")}
             </button>
           )}
         </div>
@@ -360,7 +361,7 @@ export const PlaygroundContextRail = ({
                         </span>
                         {source.state && source.state !== "active" && (
                           <span
-                            className={`rounded-full border px-1.5 py-0.5 text-[10px] ${sourceStateClass(
+                            className={`rounded-full border px-1.5 py-0.5 text-caption ${sourceStateClass(
                               source.state,
                             )}`}
                           >
@@ -509,15 +510,26 @@ export const PlaygroundContextRail = ({
             {sessionError}
           </p>
         )}
-        {historyLinked && (
-          <p className={cockpitRailStyles.muted}>
-            {t("cockpit.historyLinked", "History linked")}
-          </p>
-        )}
+        {historyLinked &&
+          !sessionDetail
+            ?.toLowerCase()
+            .includes(
+              t("cockpit.historyLinked", "History linked").toLowerCase(),
+            ) && (
+            <p className={cockpitRailStyles.muted}>
+              {t("cockpit.historyLinked", "History linked")}
+            </p>
+          )}
         <button
           type="button"
+          disabled={temporaryChatLocked}
+          title={
+            temporaryChatLocked
+              ? temporaryChatLockedReason || undefined
+              : undefined
+          }
           onClick={() => onToggleTemporaryChat(!temporaryChat)}
-          className={`${railActionClass} mt-2`}
+          className={`${railActionClass} mt-2 disabled:cursor-not-allowed disabled:opacity-50`}
           aria-pressed={temporaryChat}
           aria-label={
             temporaryChat

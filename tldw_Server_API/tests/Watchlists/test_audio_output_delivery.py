@@ -553,7 +553,7 @@ def test_external_delivery_plan_only_keeps_enabled_external_adapters():
 
 
 def test_output_row_metadata_uses_parser_for_object_rows():
-    from tldw_Server_API.app.api.v1.endpoints.watchlists import _output_row_metadata
+    from tldw_Server_API.app.core.Watchlists.audio_artifact_projection import _output_metadata
 
     class OutputRow:
         metadata_json = json.dumps({"origin": "json_only"})
@@ -562,7 +562,7 @@ def test_output_row_metadata_uses_parser_for_object_rows():
         def metadata():
             return {"origin": "watchlists", "delivery_status": "sent"}
 
-    assert _output_row_metadata(OutputRow()) == {
+    assert _output_metadata(OutputRow()) == {
         "origin": "watchlists",
         "delivery_status": "sent",
     }
@@ -801,7 +801,7 @@ class TestGetRunAudioEndpoint:
             ),
             error_msg=None,
         )
-        db = MagicMock()
+        db = MagicMock(user_id=1)
         db.get_run.return_value = run
         db.update_run.return_value = run
 
@@ -814,8 +814,9 @@ class TestGetRunAudioEndpoint:
             title="Daily digest",
             metadata_json=json.dumps({"template_name": "daily_digest", "delivery_status": "sent"}),
         )
-        collections_db = MagicMock()
+        collections_db = MagicMock(user_id=1)
         collections_db.list_output_artifacts.return_value = ([output], 1)
+        collections_db.get_output_artifact.return_value = output
         collections_db.update_output_artifact_metadata.return_value = output
 
         user = MagicMock()
@@ -1291,14 +1292,16 @@ class TestGetRunAudioEndpoint:
             ),
             error_msg=None,
         )
-        db = MagicMock()
+        db = MagicMock(user_id=1)
         db.get_run.return_value = run
 
-        collections_db = MagicMock()
+        collections_db = MagicMock(user_id=1)
         collections_db.list_output_artifacts.return_value = (
-            [SimpleNamespace(id=99, metadata_json=json.dumps({"template_name": "daily_digest"}))],
+            [SimpleNamespace(id=99, run_id=1, type="briefing_markdown", metadata_json=json.dumps({"template_name": "daily_digest"}))],
             1,
         )
+
+        collections_db.get_output_artifact.return_value = collections_db.list_output_artifacts.return_value[0][0]
 
         user = MagicMock()
         user.id = 1

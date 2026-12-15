@@ -22,7 +22,7 @@ from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
 from tldw_Server_API.app.core.Slides.slides_migrations import (
     SLIDES_SCHEMA_VERSION,
     migrate_slides_schema,
-    slides_schema_v2_is_complete,
+    slides_schema_is_current,
 )
 from tldw_Server_API.app.core.Slides.standalone_html_contracts import (
     StandaloneHtmlValidationResult,
@@ -494,7 +494,7 @@ class SlidesDatabase:
     @staticmethod
     def _schema_is_complete(conn: sqlite3.Connection) -> bool:
         """Return whether every base and v2 schema object is present."""
-        if not slides_schema_v2_is_complete(conn):
+        if not slides_schema_is_current(conn):
             return False
         objects = {
             (str(row[0]), str(row[1]))
@@ -647,7 +647,7 @@ class SlidesDatabase:
             conn.commit()
             migrate_slides_schema(conn)
             if not self._schema_is_complete(conn):
-                raise SchemaError("Slides schema initialization did not reach version 2")
+                raise SchemaError(f"Slides schema initialization did not reach version {SLIDES_SCHEMA_VERSION}")
         except Exception as exc:
             conn.rollback()
             if isinstance(exc, SchemaError):

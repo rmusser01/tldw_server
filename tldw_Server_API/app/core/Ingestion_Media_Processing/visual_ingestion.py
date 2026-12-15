@@ -10,13 +10,16 @@ from __future__ import annotations
 
 import json
 import os
+from collections import Counter
+from contextlib import nullcontext
 from functools import lru_cache
 from typing import Any
 
 from loguru import logger
 
 from tldw_Server_API.app.core.config import load_comprehensive_config
-from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
+from tldw_Server_API.app.core.DB_Management.media_db.api import MediaDbLike, managed_media_database
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.visual_document_ops import reconcile_pdf_visual_documents
 from tldw_Server_API.app.core.Utils.common import parse_boolean
 
 
@@ -68,86 +71,69 @@ def _visual_rag_settings() -> dict[str, Any]:
     return settings
 
 
+def visual_rag_enabled() -> bool:
+    """Whether PDF ingestion should run visual analysis and save its detections."""
+    return bool(_visual_rag_settings()["enable_visual_rag"])
+
+
 def persist_visual_documents_from_analysis(
     *,
     db_path: str,
     client_id: str,
     media_id: int,
     analysis_details: dict[str, Any] | None,
+    db: MediaDbLike | None = None,
 ) -> int:
-    """
-    Best-effort helper that extracts visual detections (currently from PDF VLM
-    summaries) and persists them as VisualDocuments rows.
-
-    This is gated by Visual RAG settings and is safe to call even when visual
-    analysis is absent.
-
-    Returns:
-        Number of VisualDocuments created for this media item.
-    """
-    settings = _visual_rag_settings()
-    if not settings.get("enable_visual_rag", False):
+    """Reconcile a completed PDF scan in the caller's session, or open an owner-scoped session."""
+    if not visual_rag_enabled() or not isinstance(analysis_details, dict):
         return 0
-    if not analysis_details:
+    vlm = analysis_details.get("vlm")
+    if not isinstance(vlm, dict) or not isinstance(vlm.get("by_page"), list):
+        return 0
+    if vlm.get("complete") is False or (not vlm["by_page"] and vlm.get("complete") is not True):
         return 0
 
-    vlm_summary = analysis_details.get("vlm") or {}
-    if not isinstance(vlm_summary, dict):
-        return 0
-
-    by_page = vlm_summary.get("by_page") or []
-    if not by_page:
-        return 0
-
-    max_images = int(settings.get("max_images_per_media") or 32)
-    created = 0
-
-    with managed_media_database(
-        client_id,
-        db_path=db_path,
-        initialize=False,
-    ) as db:
-        for entry in by_page:
-            if created >= max_images:
+    limit = int(_visual_rag_settings()["max_images_per_media"])
+    candidates = {}
+    occurrences: Counter[str] = Counter()
+    for entry in vlm["by_page"]:
+        if not isinstance(entry, dict) or not isinstance(entry.get("detections"), list):
+            return 0
+        page = entry.get("page")
+        for det in entry["detections"]:
+            if not isinstance(det, dict):
+                return 0
+            try:
+                label = str(det.get("label") or "")
+                fields = {
+                    "source": "pdf_vlm",
+                    "page": page,
+                    "label": label,
+                    "score": float(det.get("score") or 0),
+                    "bbox": det.get("bbox") or [0.0, 0.0, 0.0, 0.0],
+                }
+                metadata = json.dumps(fields, sort_keys=True, allow_nan=False)
+                occurrences[metadata] += 1
+                if occurrences[metadata] > 1:
+                    # Several regions can share the backend's unknown bounding box.
+                    fields["occurrence"] = occurrences[metadata]
+                    metadata = json.dumps(fields, sort_keys=True)
+                candidates[metadata] = {
+                    "caption": f"Detected {label}" if label else "Detected region",
+                    "tags": label or None,
+                    "location": f"page:{page}" if page is not None else None,
+                    "page_number": int(page) if isinstance(page, (int, float)) else None,
+                    "extra_metadata": metadata,
+                }
+            except (TypeError, ValueError, OverflowError):
+                return 0
+            if len(candidates) >= limit:
                 break
-            page_no = entry.get("page")
-            detections = entry.get("detections") or []
-            for det in detections:
-                if created >= max_images:
-                    break
-                try:
-                    label = str(det.get("label", "") or "")
-                    score = float(det.get("score", 0.0) or 0.0)
-                    bbox = det.get("bbox") or [0.0, 0.0, 0.0, 0.0]
-                    caption = f"Detected {label}" if label else "Detected region"
-                    tags = label if label else None
-                    extra = {
-                        "label": label,
-                        "score": score,
-                        "bbox": bbox,
-                        "page": page_no,
-                    }
-                    db.insert_visual_document(
-                        media_id=media_id,
-                        caption=caption,
-                        ocr_text=None,
-                        tags=tags,
-                        location=f"page:{page_no}" if page_no is not None else None,
-                        page_number=int(page_no) if page_no is not None and isinstance(page_no, (int, float)) else None,
-                        frame_index=None,
-                        timestamp_seconds=None,
-                        thumbnail_path=None,
-                        extra_metadata=json.dumps(extra),
-                    )
-                    created += 1
-                except (ValueError, TypeError, KeyError, json.JSONDecodeError) as det_err:
-                    logger.debug(f"visual_ingestion: skipping detection due to data error: {det_err}")
-                    continue
-                except Exception as det_err:
-                    logger.exception(
-                        "visual_ingestion: unexpected error while persisting detection",  # noqa: TRY401
-                        exc_info=det_err,
-                    )
-                    raise
+        if len(candidates) >= limit:
+            break
 
-    return created
+    session = (
+        nullcontext(db) if db is not None else managed_media_database(client_id, db_path=db_path, initialize=False)
+    )
+    with session as owner_db:
+        return reconcile_pdf_visual_documents(owner_db, media_id, candidates, limit)

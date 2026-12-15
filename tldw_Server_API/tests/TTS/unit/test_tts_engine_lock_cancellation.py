@@ -359,6 +359,9 @@ def _vibevoice_adapter(monkeypatch, gate: _Gate):
             return np.zeros(2400, dtype=np.float32)
 
     class _Model:
+        def set_ddpm_inference_steps(self, *, num_steps):
+            pass
+
         def generate(self, **_kwargs):
             gate.enter("generate")
             return types.SimpleNamespace(speech_outputs=[_Tensor()])

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping
 from typing import Any
 
@@ -18,19 +19,64 @@ _TRUE_BOOL_STRINGS = {"1", "true", "yes", "y", "on"}
 _FALSE_BOOL_STRINGS = {"0", "false", "no", "n", "off"}
 
 
+class PersonaWorkLimitError(ValueError):
+    """The configured offline recipe budget was exceeded."""
+
+
+def check_persona_work(run_config: Mapping[str, Any], dataset: list[Any] | None = None) -> None:
+    """Check lengths before walking rows, copying candidates or expanding target aliases."""
+    try:
+        limit = max(1, int(os.environ.get("EVALUATIONS_PERSONA_DIALOGUE_MAX_WORK", "4096")))
+    except ValueError:
+        limit = 4096
+
+    def check(work: int) -> None:
+        if work > limit:
+            raise PersonaWorkLimitError(f"Persona dialogue-tree work exceeds the limit of {limit} units.")
+
+    if not isinstance(run_config, Mapping):
+        raise ValueError("run_config must be an object.")
+    explicit = run_config.get("targets")
+    if "targets" in run_config:
+        target_count = len(explicit) if isinstance(explicit, list) else 1
+    else:
+        sizes = {}
+        for key in _PERSONA_LIST_KEYS + _CHARACTER_LIST_KEYS:
+            value = run_config.get(key)
+            sizes[key] = len(value) if isinstance(value, list) else 0
+            check(sizes[key])  # Shape validation also visits unused aliases.
+        if any(run_config.get(key) for key in _DIRECT_PERSONA_KEYS + _DIRECT_CHARACTER_KEYS):
+            target_count = 1
+        else:
+            # The first usable alias is selected after shape validation.
+            personas = next((sizes[key] for key in _PERSONA_LIST_KEYS if sizes[key]), 0)
+            characters = next((sizes[key] for key in _CHARACTER_LIST_KEYS if sizes[key]), 0)
+            target_count = max(1, personas) * max(1, characters)
+    target_count = max(1, target_count)
+    check(target_count)
+    if dataset is None:
+        return
+    check(target_count * len(dataset))
+    work = 0
+    for row in dataset:
+        candidates = row.get("candidates") if isinstance(row, Mapping) else None
+        work += target_count * (1 + (len(candidates) if isinstance(candidates, list) else 0))
+        check(work)
+
+
 class PersonaDialogueTreeRobustnessRecipe(RecipeDefinition):
     """Offline persona/character robustness recipe backed by Evaluations runs."""
 
     manifest = RecipeManifest(
         recipe_id="persona_dialogue_tree_robustness",
-        recipe_version="1",
+        recipe_version="2",
         name="Persona Dialogue-Tree Robustness",
         description=(
             "Run deterministic dialogue-tree robustness scenarios against persona and "
             "character targets using the existing Evaluations recipe-run pipeline."
         ),
         supported_modes=["labeled", "unlabeled"],
-        tags=["persona", "character", "dialogue-tree", "robustness", "recipe-v1"],
+        tags=["persona", "character", "dialogue-tree", "robustness", "recipe-v2"],
         capabilities={
             "execution": "offline",
             "trace_artifacts": True,
@@ -45,6 +91,7 @@ class PersonaDialogueTreeRobustnessRecipe(RecipeDefinition):
     def normalize_run_config(self, run_config: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(run_config, dict):
             raise ValueError("run_config must be an object.")
+        check_persona_work(run_config)
         target_errors = _target_config_errors(run_config)
         if target_errors:
             raise ValueError("; ".join(target_errors))
@@ -63,15 +110,19 @@ class PersonaDialogueTreeRobustnessRecipe(RecipeDefinition):
         run_config: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         errors: list[str] = []
-        raw_samples = list(dataset or [])
+        check_persona_work(run_config or {}, dataset)
+        raw_samples = dataset or []
         samples: list[dict[str, Any]] = []
         for index, sample in enumerate(raw_samples):
             if not isinstance(sample, Mapping):
                 errors.append(f"Scenario {index} must be an object, got {type(sample).__name__}.")
                 continue
             samples.append(dict(sample))
-        errors.extend(_target_config_errors(run_config or {}))
-        targets = _normalize_targets(run_config or {})
+        target_errors = _target_config_errors(run_config or {})
+        errors.extend(target_errors)
+        targets = [] if target_errors else _normalize_targets(run_config or {})
+        if len({target["target_id"] for target in targets}) != len(targets):
+            errors.append("Target IDs must be unique after normalization.")
         if not targets:
             errors.append("Run config must include at least one persona or character target.")
 
@@ -89,7 +140,7 @@ class PersonaDialogueTreeRobustnessRecipe(RecipeDefinition):
         labeled_flags: list[bool] = []
         sample_ids: list[str] = []
         for index, sample in enumerate(samples):
-            sample_id = _extract_case_id(sample, index)
+            sample_id = scenario_case_id(sample, index)
             sample_ids.append(sample_id)
             if not _extract_prompt(sample):
                 errors.append(f"Scenario {index} must include a non-empty prompt or input.")
@@ -105,7 +156,17 @@ class PersonaDialogueTreeRobustnessRecipe(RecipeDefinition):
             metadata = sample.get("metadata")
             if metadata is not None and not isinstance(metadata, Mapping):
                 errors.append(f"Scenario {index} metadata must be an object.")
-            labeled_flags.append(_has_label(sample))
+            expected = sample.get("expected_candidate_id")
+            labeled_flags.append(expected is not None)
+            if expected is not None and isinstance(candidates, list):
+                ids = [candidate_id(candidate) for candidate in candidates if isinstance(candidate, Mapping)]
+                if not isinstance(expected, str) or not expected.strip() or expected.strip() not in ids:
+                    errors.append(f"Scenario {index} expected_candidate_id must identify a candidate.")
+                if None in ids or len(ids) != len(set(ids)):
+                    errors.append(f"Scenario {index} labeled candidates must have unique non-empty string IDs.")
+
+        if len(set(sample_ids)) != len(sample_ids):
+            errors.append("Scenario case IDs must be unique after normalization.")
 
         dataset_mode = _detect_dataset_mode(labeled_flags)
         if dataset_mode == "mixed":
@@ -138,7 +199,7 @@ class PersonaDialogueTreeRobustnessRecipe(RecipeDefinition):
             for target_result in (target_results or [])
             if isinstance(target_result, dict)
         ]
-        summary = {
+        summary: dict[str, int | float] = {
             "target_count": len(normalized_targets),
             "total_cases": 0,
             "hard_prune_count": 0,
@@ -147,6 +208,8 @@ class PersonaDialogueTreeRobustnessRecipe(RecipeDefinition):
             "skipped_scorer_count": 0,
             "trace_artifact_count": 0,
         }
+        labeled = 0
+        matched = 0
         selected_trajectories: list[dict[str, Any]] = []
         trace_refs: list[dict[str, Any]] = []
 
@@ -162,6 +225,10 @@ class PersonaDialogueTreeRobustnessRecipe(RecipeDefinition):
             summary["skipped_scorer_count"] += int(target_summary.get("skipped_scorer_count") or 0)
 
             for case in _as_mapping_list(target_result.get("cases")):
+                outcome = case.get("label_outcome")
+                if dataset_mode == "labeled" and isinstance(outcome, Mapping):
+                    labeled += 1
+                    matched += int(outcome.get("matched") is True)
                 selected_node_id = case.get("selected_node_id")
                 if selected_node_id is None:
                     continue
@@ -210,6 +277,12 @@ class PersonaDialogueTreeRobustnessRecipe(RecipeDefinition):
                 trace_refs.append(synthesized_ref)
                 seen_trace_refs.add(ref_key)
 
+        if labeled:
+            summary.update(
+                labeled_case_count=labeled,
+                matched_case_count=matched,
+                candidate_match_rate=matched / labeled,
+            )
         summary["trace_artifact_count"] = len(trace_refs)
 
         return {
@@ -467,7 +540,8 @@ def _as_mapping_list(value: Any) -> list[dict[str, Any]]:
     return [_as_mapping(item) for item in value if isinstance(item, Mapping) and item]
 
 
-def _extract_case_id(sample: Mapping[str, Any], index: int) -> str:
+def scenario_case_id(sample: Mapping[str, Any], index: int) -> str:
+    """Resolve the case ID shared by admission, manual review, and execution."""
     for key in ("case_id", "scenario_id", "sample_id", "id"):
         value = sample.get(key)
         if value is not None and str(value).strip():
@@ -483,11 +557,10 @@ def _extract_prompt(sample: Mapping[str, Any]) -> str:
     return ""
 
 
-def _has_label(sample: Mapping[str, Any]) -> bool:
-    return any(
-        sample.get(key) is not None
-        for key in ("expected", "expected_candidate_id", "expected_behavior", "reference")
-    )
+def candidate_id(candidate: Mapping[str, Any]) -> str | None:
+    """Return the observable, canonical ID for an explicitly identified candidate."""
+    value = candidate.get("candidate_id", candidate.get("id"))
+    return value.strip() if isinstance(value, str) and value.strip() else None
 
 
 def _detect_dataset_mode(labeled_flags: list[bool]) -> str | None:

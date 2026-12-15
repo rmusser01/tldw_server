@@ -3,6 +3,7 @@ import {
   Button,
   Dropdown,
   Pagination,
+  Popconfirm,
   Progress,
   Select,
   Space,
@@ -39,7 +40,11 @@ import {
   getRunFailureHint,
   resolveStalledRunNotification
 } from "./run-notifications"
-import { fetchFilteredJobRuns, RUNS_CLIENT_FILTER_PAGE_SIZE } from "./runs-filter-fetch"
+import {
+  fetchFilteredJobRuns,
+  matchesRunStatusFilter,
+  RUNS_CLIENT_FILTER_PAGE_SIZE
+} from "./runs-filter-fetch"
 import { hasActiveWatchlistRuns } from "./polling-utils"
 import { usePatchRunLists } from "./usePatchRunLists"
 
@@ -88,6 +93,26 @@ const downloadCsv = (content: string, filename: string): void => {
   URL.revokeObjectURL(url)
 }
 
+const toBackendRunStatusParam = (status: string | undefined): string | undefined => {
+  if (!status) return undefined
+  return status
+    .split(",")
+    .map((part) => toBackendRunStatus(part.trim()) || part.trim())
+    .filter(Boolean)
+    .join(",")
+}
+
+const computeRunProgressPercent = (stats: WatchlistRun["stats"]): number => {
+  const found = Number(stats?.items_found || 0)
+  if (!Number.isFinite(found) || found <= 0) return 0
+  const ingested = Number(stats?.items_ingested || 0)
+  const filtered = Number(stats?.items_filtered || 0)
+  const duplicates = Number(stats?.items_duplicates ?? stats?.items_duplicate ?? 0)
+  const errored = Number(stats?.items_errored || 0)
+  const handled = Math.max(0, ingested + filtered + duplicates + errored)
+  return Math.min(100, Math.round((handled / found) * 100))
+}
+
 const readStoredDisclosureState = (key: string): boolean | null => {
   if (typeof window === "undefined") return null
   try {
@@ -127,10 +152,9 @@ export const RunsTab: React.FC = () => {
   const [cancellingRunIds, setCancellingRunIds] = useState<number[]>([])
   const [failedCancelRunIds, setFailedCancelRunIds] = useState<number[]>([])
   const [runsLiveAnnouncement, setRunsLiveAnnouncement] = useState("")
-  const hasActiveRunsFilters = Boolean(runsJobFilter || runsStatusFilter)
   const [showAdvancedFilters, setShowAdvancedFilters] = useState<boolean>(() => {
     const stored = readStoredDisclosureState(RUNS_ADVANCED_FILTERS_STORAGE_KEY)
-    return stored ?? hasActiveRunsFilters
+    return stored ?? false
   })
   const [documentVisible, setDocumentVisible] = useState<boolean>(() => {
     if (typeof document === "undefined") return true
@@ -156,8 +180,9 @@ export const RunsTab: React.FC = () => {
   const accountGeneration = useWatchlistsAccountGeneration()
   const pagination = { page: runsPage, size: runsPageSize }
   const status = runsStatusFilter || undefined
+  const backendStatus = toBackendRunStatusParam(status)
   const watchlistId = selectedWatchlistId ?? undefined
-  const globalParams = { ...pagination, watchlist_id: watchlistId, q: toBackendRunStatus(status) }
+  const globalParams = { ...pagination, watchlist_id: watchlistId, status: backendStatus }
   const runsParams = runsJobFilter ? { ...pagination, job_id: runsJobFilter, status } : globalParams
   const runsQuery = useWatchlistsQuery<RunsPage>("runs", runsParams, async ({ signal }) => {
     if (!runsJobFilter) return fetchWatchlistRuns(globalParams, signal)
@@ -220,17 +245,13 @@ export const RunsTab: React.FC = () => {
     setPollingActive(pollingActive)
   }, [pollingActive, setPollingActive])
 
+  useEffect(() => () => setPollingActive(false), [setPollingActive])
+
   useEffect(() => {
     if (runsJobFilter && runsCsvTalliesMode === "aggregate") {
       setRunsCsvTalliesMode("per_run")
     }
   }, [runsJobFilter, runsCsvTalliesMode])
-
-  useEffect(() => {
-    if (hasActiveRunsFilters && !showAdvancedFilters) {
-      setShowAdvancedFilters(true)
-    }
-  }, [hasActiveRunsFilters, showAdvancedFilters])
 
   useEffect(() => {
     persistDisclosureState(RUNS_ADVANCED_FILTERS_STORAGE_KEY, showAdvancedFilters)
@@ -367,7 +388,7 @@ export const RunsTab: React.FC = () => {
         ? await fetchJobRuns(runsJobFilter, { page, size: RUNS_API_PAGE_SIZE })
         : await fetchWatchlistRuns({
             watchlist_id: selectedWatchlistId ?? undefined,
-            q: runsStatusFilter || undefined,
+            status: toBackendRunStatusParam(runsStatusFilter || undefined),
             page,
             size: RUNS_API_PAGE_SIZE
           })
@@ -382,7 +403,7 @@ export const RunsTab: React.FC = () => {
       page += 1
     }
     if (useClientFilter && runsStatusFilter) {
-      return collected.filter((run) => run.status === runsStatusFilter)
+      return collected.filter((run) => matchesRunStatusFilter(run.status, runsStatusFilter))
     }
     return collected
   }, [runsJobFilter, runsStatusFilter, selectedWatchlistId])
@@ -437,7 +458,9 @@ export const RunsTab: React.FC = () => {
 
   const fetchServerRunsCsvMerged = useCallback(async (mode: RunsCsvTalliesMode): Promise<string> => {
     const scope: "global" | "job" = runsJobFilter ? "job" : "global"
-    const q = !runsJobFilter && runsStatusFilter ? runsStatusFilter : undefined
+    const statusParam = !runsJobFilter && runsStatusFilter
+      ? toBackendRunStatusParam(runsStatusFilter)
+      : undefined
     const talliesMode: RunsCsvTalliesMode =
       runsJobFilter && mode === "aggregate"
         ? "per_run"
@@ -446,7 +469,7 @@ export const RunsTab: React.FC = () => {
       return exportRunsCsv({
         scope,
         watchlist_id: selectedWatchlistId ?? undefined,
-        q,
+        status: statusParam,
         include_tallies: true,
         tallies_mode: "aggregate"
       })
@@ -462,7 +485,7 @@ export const RunsTab: React.FC = () => {
         scope,
         watchlist_id: selectedWatchlistId ?? undefined,
         job_id: runsJobFilter || undefined,
-        q,
+        status: statusParam,
         page,
         size: RUNS_CSV_SERVER_PAGE_SIZE,
         include_tallies: includeTallies,
@@ -478,7 +501,7 @@ export const RunsTab: React.FC = () => {
         runsJobFilter && runsStatusFilter
           ? rows.filter((line) => {
               const cols = line.split(",")
-              return (cols[2] || "").trim().toLowerCase() === runsStatusFilter.toLowerCase()
+              return matchesRunStatusFilter(cols[2] || "", runsStatusFilter)
             })
           : rows
       dataRows.push(...filteredRows)
@@ -578,14 +601,10 @@ export const RunsTab: React.FC = () => {
         const statusNormalized = normalizeWatchlistRunStatus(status)
         const ingestedCount = Number(record.stats?.items_ingested || 0)
         const hasBriefingOutputSignal =
-          isWatchlistRunSuccessful(status) &&
+          (isWatchlistRunSuccessful(status) || statusNormalized === "partial") &&
           Number.isFinite(ingestedCount) &&
           ingestedCount > 0
-        const progressPercent = Math.round(
-          ((record.stats?.items_ingested || 0) /
-            Math.max(record.stats?.items_found || 1, 1)) *
-            100
-        )
+        const progressPercent = computeRunProgressPercent(record.stats)
         return (
           <div className="flex items-center gap-2">
             <StatusTag status={status} />
@@ -712,32 +731,40 @@ export const RunsTab: React.FC = () => {
               />
             </Tooltip>
             {isCancellable && (
-              <Tooltip
-                title={
-                  cancelling
-                    ? t("watchlists:runs.cancelling", "Cancelling...")
-                    : cancelFailed
-                      ? t("watchlists:runs.cancelFailedRetry", "Cancel failed. Retry.")
-                      : t("watchlists:runs.cancelRun", "Cancel run")
-                }
+              <Popconfirm
+                title={t("watchlists:runs.cancelRun", "Cancel run")}
+                description="Stop this active run now?"
+                onConfirm={() => void handleCancelRun(record.id)}
+                okText={t("watchlists:runs.cancelRun", "Cancel run")}
+                okButtonProps={{ danger: true }}
+                cancelText={t("common:cancel", "Cancel")}
               >
-                <Button
-                  type="text"
-                  size="small"
-                  danger
-                  loading={cancelling}
-                  aria-label={
+                <Tooltip
+                  title={
                     cancelling
                       ? t("watchlists:runs.cancelling", "Cancelling...")
                       : cancelFailed
                         ? t("watchlists:runs.cancelFailedRetry", "Cancel failed. Retry.")
                         : t("watchlists:runs.cancelRun", "Cancel run")
                   }
-                  icon={!cancelling ? <Square className="h-4 w-4" /> : undefined}
-                  data-testid={`watchlists-run-cancel-${record.id}`}
-                  onClick={() => void handleCancelRun(record.id)}
-                />
-              </Tooltip>
+                >
+                  <Button
+                    type="text"
+                    size="small"
+                    danger
+                    loading={cancelling}
+                    aria-label={
+                      cancelling
+                        ? t("watchlists:runs.cancelling", "Cancelling...")
+                        : cancelFailed
+                          ? t("watchlists:runs.cancelFailedRetry", "Cancel failed. Retry.")
+                          : t("watchlists:runs.cancelRun", "Cancel run")
+                    }
+                    icon={!cancelling ? <Square className="h-4 w-4" /> : undefined}
+                    data-testid={`watchlists-run-cancel-${record.id}`}
+                  />
+                </Tooltip>
+              </Popconfirm>
             )}
           </Space>
         )
@@ -765,55 +792,53 @@ export const RunsTab: React.FC = () => {
     { value: "completed", label: getRunStatusLabel("completed") },
     { value: "partial", label: getRunStatusLabel("partial") },
     { value: "failed", label: getRunStatusLabel("failed") },
+    { value: "failed,partial", label: "Failed & partial" },
     { value: "cancelled", label: getRunStatusLabel("cancelled") }
   ]), [getRunStatusLabel])
-  const activeStatusLabel = statusOptions.find((option) => option.value === runsStatusFilter)?.label
-  const activeRunsFilterSummary = [
-    runsJobFilter
-      ? t("watchlists:runs.activeFiltersJob", "Monitor: {{name}}", {
-          name: getJobName(Number(runsJobFilter))
-        })
-      : null,
-    activeStatusLabel
-      ? t("watchlists:runs.activeFiltersStatus", "Status: {{status}}", {
-          status: activeStatusLabel
-        })
-      : null
-  ]
-    .filter(Boolean)
-    .join(" • ")
 
   const runsAttention = useMemo(() => {
     const runItems = Array.isArray(runs) ? runs : []
     const failedRuns = runItems.filter(
-      (run) => String(run.status || "").toLowerCase() === "failed"
+      (run) => normalizeWatchlistRunStatus(run.status) === "failed"
     )
-    const stalledEvents = runItems
-      .map((run) =>
-        resolveStalledRunNotification(
+    const partialRuns = runItems.filter(
+      (run) => normalizeWatchlistRunStatus(run.status) === "partial"
+    )
+    const stalledPairs = runItems
+      .map((run) => ({
+        run,
+        event: resolveStalledRunNotification(
           run,
           Date.now(),
           RUN_STALLED_THRESHOLD_MS,
           t
         )
+      }))
+      .filter((entry): entry is { run: WatchlistRun; event: NonNullable<typeof entry.event> } =>
+        Boolean(entry.event)
       )
-      .filter((event): event is NonNullable<typeof event> => Boolean(event))
 
-    if (!failedRuns.length && !stalledEvents.length) return null
+    if (!failedRuns.length && !partialRuns.length && !stalledPairs.length) return null
 
-    const newestFailedRun = [...failedRuns].sort((a, b) => b.id - a.id)[0] || null
-    const failedHint = newestFailedRun
-      ? getRunFailureHint(newestFailedRun.error_msg, t)
+    const newestFailedOrPartialRun =
+      [...failedRuns, ...partialRuns].sort((a, b) => b.id - a.id)[0] || null
+    const newestStalledRun =
+      stalledPairs.map((entry) => entry.run).sort((a, b) => b.id - a.id)[0] || null
+    const newestProblemRun = newestFailedOrPartialRun || newestStalledRun
+    const failedHint = newestFailedOrPartialRun
+      ? getRunFailureHint(newestFailedOrPartialRun.error_msg, t)
       : null
-    const fallbackHint = stalledEvents[0]?.hint || null
+    const fallbackHint = stalledPairs[0]?.event.hint || null
 
     return {
       failedCount: failedRuns.length,
-      stalledCount: stalledEvents.length,
-      newestFailedRunId: newestFailedRun?.id ?? null,
+      partialCount: partialRuns.length,
+      stalledCount: stalledPairs.length,
+      newestProblemRunId: newestProblemRun?.id ?? null,
       description: [
         failedRuns.length > 0 && t("watchlists:runs.attention.failed", "{{count}} failed.", { count: failedRuns.length }),
-        stalledEvents.length > 0 && t("watchlists:runs.attention.stalled", "{{count}} stalled.", { count: stalledEvents.length })
+        partialRuns.length > 0 && `${partialRuns.length} partly completed.`,
+        stalledPairs.length > 0 && t("watchlists:runs.attention.stalled", "{{count}} stalled.", { count: stalledPairs.length })
       ].filter(Boolean).join(" "),
       hint: failedHint || fallbackHint
     }
@@ -832,11 +857,7 @@ export const RunsTab: React.FC = () => {
         const isCancellable = status === "running" || status === "pending" || status === "queued"
         const cancelling = cancellingRunIds.includes(run.id)
         const cancelFailed = failedCancelRunIds.includes(run.id)
-        const progressPercent = Math.round(
-          ((run.stats?.items_ingested || 0) /
-            Math.max(run.stats?.items_found || 1, 1)) *
-            100
-        )
+        const progressPercent = computeRunProgressPercent(run.stats)
         return (
           <article
             key={run.id}
@@ -911,6 +932,7 @@ export const RunsTab: React.FC = () => {
               <Button
                 type="text"
                 size="small"
+                className="min-h-11 min-w-11"
                 aria-label={t("watchlists:runs.viewDetails", "View Details")}
                 icon={<Eye className="h-4 w-4" />}
                 onClick={() => openRunDetail(run.id)}
@@ -918,28 +940,38 @@ export const RunsTab: React.FC = () => {
               <Button
                 type="text"
                 size="small"
+                className="min-h-11 min-w-11"
                 aria-label={t("watchlists:runs.openReports", "Open Reports")}
                 icon={<Download className="h-4 w-4" />}
                 data-testid={`watchlists-run-open-outputs-${run.id}`}
                 onClick={() => openRunOutputs(run.id, run.job_id)}
               />
               {isCancellable && (
-                <Button
-                  type="text"
-                  size="small"
-                  danger
-                  loading={cancelling}
-                  aria-label={
-                    cancelling
-                      ? t("watchlists:runs.cancelling", "Cancelling...")
-                      : cancelFailed
-                        ? t("watchlists:runs.cancelFailedRetry", "Cancel failed. Retry.")
-                        : t("watchlists:runs.cancelRun", "Cancel run")
-                  }
-                  icon={!cancelling ? <Square className="h-4 w-4" /> : undefined}
-                  data-testid={`watchlists-run-cancel-${run.id}`}
-                  onClick={() => void handleCancelRun(run.id)}
-                />
+                <Popconfirm
+                  title={t("watchlists:runs.cancelRun", "Cancel run")}
+                  description="Stop this active run now?"
+                  onConfirm={() => void handleCancelRun(run.id)}
+                  okText={t("watchlists:runs.cancelRun", "Cancel run")}
+                  okButtonProps={{ danger: true }}
+                  cancelText={t("common:cancel", "Cancel")}
+                >
+                  <Button
+                    type="text"
+                    size="small"
+                    className="min-h-11 min-w-11"
+                    danger
+                    loading={cancelling}
+                    aria-label={
+                      cancelling
+                        ? t("watchlists:runs.cancelling", "Cancelling...")
+                        : cancelFailed
+                          ? t("watchlists:runs.cancelFailedRetry", "Cancel failed. Retry.")
+                          : t("watchlists:runs.cancelRun", "Cancel run")
+                    }
+                    icon={!cancelling ? <Square className="h-4 w-4" /> : undefined}
+                    data-testid={`watchlists-run-cancel-${run.id}`}
+                  />
+                </Popconfirm>
               )}
             </div>
           </article>
@@ -981,6 +1013,27 @@ export const RunsTab: React.FC = () => {
       {/* Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-3">
+          <Select
+            data-testid="watchlists-runs-job-filter"
+            placeholder={t("watchlists:runs.filterByJob", "Filter by monitor")}
+            value={runsJobFilter}
+            onChange={setRunsJobFilter}
+            allowClear
+            className="w-48"
+            options={(jobsPage?.items ?? []).map((j) => ({
+              label: j.name,
+              value: j.id
+            }))}
+          />
+          <Select
+            data-testid="watchlists-runs-status-filter"
+            placeholder={t("watchlists:runs.filterByStatus", "Filter by status")}
+            value={runsStatusFilter}
+            onChange={setRunsStatusFilter}
+            allowClear
+            className="w-40"
+            options={statusOptions}
+          />
           <Button
             type={showAdvancedFilters ? "default" : "dashed"}
             size="small"
@@ -988,51 +1041,9 @@ export const RunsTab: React.FC = () => {
             onClick={() => setShowAdvancedFilters((prev) => !prev)}
           >
             {showAdvancedFilters
-              ? t("watchlists:runs.hideAdvancedFilters", "Hide advanced filters")
-              : t("watchlists:runs.showAdvancedFilters", "Show advanced filters")}
+              ? "Hide advanced columns"
+              : "Show advanced columns"}
           </Button>
-          {!showAdvancedFilters && hasActiveRunsFilters && (
-            <>
-              <span className="text-sm text-text-muted" data-testid="watchlists-runs-active-filters-summary">
-                {t("watchlists:runs.activeFilters", "Active filters")}: {activeRunsFilterSummary}
-              </span>
-              <Button
-                size="small"
-                type="text"
-                onClick={() => {
-                  setRunsJobFilter(null)
-                  setRunsStatusFilter(null)
-                }}
-              >
-                {t("common:clear", "Clear")}
-              </Button>
-            </>
-          )}
-          {showAdvancedFilters && (
-            <>
-              <Select
-                data-testid="watchlists-runs-job-filter"
-                placeholder={t("watchlists:runs.filterByJob", "Filter by monitor")}
-                value={runsJobFilter}
-                onChange={setRunsJobFilter}
-                allowClear
-                className="w-48"
-                options={(jobsPage?.items ?? []).map((j) => ({
-                  label: j.name,
-                  value: j.id
-                }))}
-              />
-              <Select
-                data-testid="watchlists-runs-status-filter"
-                placeholder={t("watchlists:runs.filterByStatus", "Filter by status")}
-                value={runsStatusFilter}
-                onChange={setRunsStatusFilter}
-                allowClear
-                className="w-36"
-                options={statusOptions}
-              />
-            </>
-          )}
         </div>
         <div
           className="flex flex-wrap items-center justify-start gap-2 min-w-0 max-w-full"
@@ -1114,18 +1125,21 @@ export const RunsTab: React.FC = () => {
         <Alert
           variant="warning"
           title={t("watchlists:runs.attention.title", "Some runs need attention")}
-          action={runsAttention.newestFailedRunId != null
+          action={runsAttention.newestProblemRunId != null
             ? {
-                label: t("watchlists:runs.attention.viewFailedRun", "View newest failed run"),
-                onClick: () => openRunDetail(runsAttention.newestFailedRunId as number)
+                label: "View newest problem run",
+                onClick: () => openRunDetail(runsAttention.newestProblemRunId as number)
               }
             : undefined}
-          secondaryAction={runsAttention.failedCount > 0 && runsStatusFilter !== "failed"
-            ? {
-                label: t("watchlists:runs.attention.filterFailed", "Show failed runs"),
-                onClick: () => setRunsStatusFilter("failed")
-              }
-            : undefined}
+          secondaryAction={
+            (runsAttention.failedCount > 0 || runsAttention.partialCount > 0 || runsAttention.stalledCount > 0) &&
+            runsStatusFilter !== "failed,partial"
+              ? {
+                  label: "Show failed & partial",
+                  onClick: () => setRunsStatusFilter("failed,partial")
+                }
+              : undefined
+          }
         >
           {`${runsAttention.description}${runsAttention.hint ? ` ${runsAttention.hint}` : ""}`.trim()}
         </Alert>
@@ -1169,7 +1183,7 @@ export const RunsTab: React.FC = () => {
             }
           }}
           size="middle"
-          scroll={{ x: 800 }}
+          scroll={{ x: showAdvancedFilters ? 1100 : 800 }}
         />
       )}
 

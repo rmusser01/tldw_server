@@ -78,8 +78,10 @@ class ACPAuditDB:
         self._db_path = os.path.abspath(db_path)
         self._retention_days = _normalize_retention_days(retention_days)
         self._hot_cache: deque[dict[str, Any]] = deque(maxlen=hot_cache_size)
-        self._write_buffer: list[dict[str, Any]] = []
+        self._write_buffer: list[tuple[str, str, str, int, str]] = []
         self._buffer_lock = threading.Lock()
+        self._flush_lock = threading.Lock()
+        self._closed = False
         self._conn_local = threading.local()
         self._initialized = False
         self._init_lock = threading.Lock()
@@ -115,16 +117,35 @@ class ACPAuditDB:
         metadata: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Record an audit event. Adds to hot cache and write buffer."""
-        event = {
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-            "action": str(action),
-            "user_id": int(user_id),
-            "session_id": str(session_id),
-            "metadata": dict(metadata or {}),
+        user_id = int(user_id)
+        if not -(2**63) <= user_id < 2**63:
+            raise ValueError("ACP audit user ID is outside SQLite's INTEGER range")
+        # SQLite binds TEXT as UTF-8. Reject invalid fields before queuing the row.
+        action = str(action)
+        session_id = str(session_id)
+        action.encode("utf-8")
+        session_id.encode("utf-8")
+        timestamp = datetime.now(timezone.utc).isoformat()
+        payload = dict(metadata or {})
+        event: dict[str, Any] = {
+            "timestamp": timestamp,
+            "action": action,
+            "user_id": user_id,
+            "session_id": session_id,
+            "metadata": payload,
         }
-        self._hot_cache.append(event)
+        row = (
+            timestamp,
+            action,
+            session_id,
+            user_id,
+            json.dumps(payload),
+        )
         with self._buffer_lock:
-            self._write_buffer.append(event)
+            if self._closed:
+                raise RuntimeError("ACP audit writer is closed")
+            self._hot_cache.append(event)
+            self._write_buffer.append(row)
         return event
 
     def flush_if_needed(self, threshold: int = 10) -> int:
@@ -136,37 +157,29 @@ class ACPAuditDB:
 
     def flush(self) -> int:
         """Flush buffered events to SQLite. Returns count written."""
-        with self._buffer_lock:
-            if not self._write_buffer:
-                return 0
-            batch = list(self._write_buffer)
-            self._write_buffer.clear()
-
-        self._ensure_schema()
-        conn = self._get_conn()
         try:
-            conn.executemany(
-                "INSERT INTO acp_audit_events (timestamp, event_type, session_id, user_id, payload_json) "
-                "VALUES (?, ?, ?, ?, ?)",
-                [
-                    (
-                        e["timestamp"],
-                        e["action"],
-                        e["session_id"],
-                        e["user_id"],
-                        json.dumps(e.get("metadata", {})),
-                    )
-                    for e in batch
-                ],
-            )
-            conn.commit()
-            return len(batch)
-        except sqlite3.Error as exc:
-            logger.error("ACP audit flush failed: {}", exc)
-            # Re-buffer failed events
-            with self._buffer_lock:
-                self._write_buffer = batch + self._write_buffer
+            return self._flush_pending()
+        except (OSError, sqlite3.Error) as exc:
+            logger.error("ACP audit flush failed ({}), pending events retained", type(exc).__name__)
             return 0
+
+    def _flush_pending(self) -> int:
+        """Commit one ordered prefix while producers can continue accepting events."""
+        with self._flush_lock:
+            with self._buffer_lock:
+                if not self._write_buffer:
+                    return 0
+                batch = self._write_buffer.copy()
+            self._ensure_schema()
+            with self._get_conn() as conn:
+                conn.executemany(
+                    "INSERT INTO acp_audit_events (timestamp, event_type, session_id, user_id, payload_json) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    batch,
+                )
+            with self._buffer_lock:
+                del self._write_buffer[:len(batch)]
+            return len(batch)
 
     def query_events(
         self,
@@ -245,14 +258,23 @@ class ACPAuditDB:
         return deleted
 
     def close(self) -> None:
-        """Close the thread-local connection."""
-        conn = getattr(self._conn_local, "conn", None)
-        if conn:
-            try:
-                conn.close()
-            except sqlite3.Error:
-                pass
-            self._conn_local.conn = None
+        """Drain pending events, then close the thread-local connection."""
+        try:
+            while True:
+                self._flush_pending()
+                with self._buffer_lock:
+                    if not self._write_buffer:
+                        self._closed = True
+                        break
+        finally:
+            conn = getattr(self._conn_local, "conn", None)
+            if conn is not None:
+                try:
+                    conn.close()
+                except sqlite3.Error as exc:
+                    logger.warning("Could not close ACP audit connection ({})", type(exc).__name__)
+                finally:
+                    self._conn_local.conn = None
 
 
 # ---------------------------------------------------------------------------
@@ -261,6 +283,12 @@ class ACPAuditDB:
 
 _audit_db: ACPAuditDB | None = None
 _audit_db_lock = threading.Lock()
+
+
+def _set_audit_db(store: ACPAuditDB | None) -> None:
+    """Assign the module-level ACPAuditDB singleton."""
+    global _audit_db
+    _audit_db = store
 
 
 def _default_audit_retention_days() -> int:
@@ -289,15 +317,25 @@ def get_acp_audit_db(
     retention_days: int | None = None,
 ) -> ACPAuditDB:
     """Get or create the module-level ACPAuditDB singleton."""
-    global _audit_db
     with _audit_db_lock:
-        if _audit_db is None:
-            _audit_db = ACPAuditDB(
+        store = _audit_db
+        if store is None:
+            store = ACPAuditDB(
                 db_path=db_path,
                 retention_days=_default_audit_retention_days()
                 if retention_days is None
                 else retention_days,
             )
+            _set_audit_db(store)
         elif retention_days is not None:
-            _audit_db._retention_days = _normalize_retention_days(retention_days)
-    return _audit_db
+            store._retention_days = _normalize_retention_days(retention_days)
+        return store
+
+
+def shutdown_acp_audit_db() -> None:
+    """Close the active audit store, retaining it for retry if the drain fails."""
+    with _audit_db_lock:
+        store = _audit_db
+        if store is not None:
+            store.close()
+            _set_audit_db(None)

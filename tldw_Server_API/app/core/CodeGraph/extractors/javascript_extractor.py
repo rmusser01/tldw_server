@@ -32,6 +32,7 @@ class JavaScriptTreeSitterExtractor:
     """Extract conservative JavaScript and JSX symbols with Tree-sitter."""
 
     language_id = "javascript"
+    extraction_version = 2  # Project configuration now accepts trailing commas and reports malformed input.
 
     def __init__(self, *, workspace_root: Path | None = None) -> None:
         self.workspace_root = workspace_root
@@ -90,11 +91,7 @@ class JavaScriptGraphBuilder:
         self.source = source
         self.source_text = source_text
         self.language_id = language_id
-        self.project_config = (
-            js_ts_imports.load_js_ts_project_config(self.workspace_root, self.file_path)
-            if self.workspace_root is not None
-            else None
-        )
+        self.project_config: js_ts_imports.JsTsProjectConfig | None = None
         self.nodes: list[CodeGraphNode] = []
         self.edges: list[CodeGraphEdge] = []
         self.unresolved_refs: list[CodeGraphUnresolvedRef] = []
@@ -105,6 +102,11 @@ class JavaScriptGraphBuilder:
 
     def build(self, root_node: Any) -> ExtractionResult:
         """Visit a parsed JS-family program and resolve same-file call references."""
+        if self.workspace_root is not None:
+            try:
+                self.project_config = js_ts_imports.load_js_ts_project_config(self.workspace_root, self.file_path)
+            except (OSError, ValueError) as exc:
+                return ExtractionResult(errors=(str(exc),))
         module_name = Path(self.file_path).stem
         module_node = self._make_node(
             kind="module",

@@ -78,6 +78,8 @@ vi.mock("next/dynamic", () => ({
       return ({ open, onClose, beginInitialSetup }: { open: boolean; onClose: () => void; beginInitialSetup?: () => unknown }) => open ? (
         <div role="dialog" aria-label="Server settings"><button onClick={onClose}>Return to chat</button><button onClick={() => beginInitialSetup?.()}>Capture fresh setup</button></div>
       ) : null
+    if (loader.toString().includes("BrowserExecutionHost"))
+      return () => <div data-testid="browser-execution-host" />
     if (loader.toString().includes("IndependentBuddyHost"))
       return function BuddyHostProbe() {
         const [draft, setDraft] = React.useState("")
@@ -879,6 +881,27 @@ describe("App layout routing", () => {
 
   it("hides header and sidebar while unauthenticated", async () => {
     renderApp("/media")
+    const layout = await screen.findByTestId("option-layout")
+    await waitFor(() => {
+      expect(layout).toHaveAttribute("data-hide-header", "true")
+    })
+    expect(layout).toHaveAttribute("data-hide-sidebar", "true")
+  })
+
+  it("keeps header and sidebar visible on /chat in unconfigured self-hosted mode", async () => {
+    currentConfig = null
+    renderApp("/chat")
+    const layout = await screen.findByTestId("option-layout")
+    await waitFor(() => {
+      expect(layout).toHaveAttribute("data-hide-header", "false")
+    })
+    expect(layout).toHaveAttribute("data-hide-sidebar", "false")
+  })
+
+  it("keeps header and sidebar hidden on /chat in unauthenticated hosted mode", async () => {
+    process.env.NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE = "hosted"
+    currentConfig = null
+    renderApp("/chat")
     const layout = await screen.findByTestId("option-layout")
     await waitFor(() => {
       expect(layout).toHaveAttribute("data-hide-header", "true")

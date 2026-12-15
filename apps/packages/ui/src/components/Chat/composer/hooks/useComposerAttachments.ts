@@ -35,6 +35,8 @@ export interface UseComposerAttachmentsOptions {
 
   /** Called with base64 data after an image is successfully read. */
   setImageField: (base64: string) => void
+  /** Optional multi-image append callback (Horizon 2.4 / M01). */
+  onAddImage?: (attachment: { dataUrl: string; file: File; mimeType: string }) => void
   /** Freeze the current owner/image revision before asynchronous file reads. */
   captureImageOwnership: () => () => boolean
 
@@ -197,6 +199,7 @@ export function useComposerAttachments(
   const {
     chatMode,
     setImageField,
+    onAddImage,
     captureImageOwnership,
     onDocumentUpload,
     ragBlocksImages = false,
@@ -226,22 +229,29 @@ export function useComposerAttachments(
           onImageBlockedInRagMode?.()
           return false
         }
+        const isMultiImageMode = Boolean(onAddImage)
         const readRevision = ++imageReadRevision.current
         const isCurrent = captureImageOwnership()
         if (!isCurrent() || !batchCurrent()) return false
         try {
           const base64 = await toBase64(file)
-          if (readRevision !== imageReadRevision.current || !isCurrent() || !batchCurrent()) return false
+          if ((!isMultiImageMode && readRevision !== imageReadRevision.current) || !isCurrent() || !batchCurrent()) return false
           const normalizedImage = normalizeImageDataUrlMime(base64, imageMimeType)
           const preview = new Image()
           preview.src = normalizedImage
           await preview.decode()
-          if (readRevision !== imageReadRevision.current || !isCurrent() || !batchCurrent()) return false
-          setImageField(normalizedImage)
+          if ((!isMultiImageMode && readRevision !== imageReadRevision.current) || !isCurrent() || !batchCurrent()) return false
+          if (onAddImage) {
+            onAddImage({ dataUrl: normalizedImage, file, mimeType: imageMimeType })
+          } else {
+            setImageField(normalizedImage)
+          }
           onImageAccepted?.(file)
           return true
         } catch (error) {
-          if (readRevision === imageReadRevision.current && isCurrent() && batchCurrent()) onImageReadError?.(error)
+          if ((isMultiImageMode || readRevision === imageReadRevision.current) && isCurrent() && batchCurrent()) {
+            onImageReadError?.(error)
+          }
         }
         return false
       }
@@ -256,6 +266,7 @@ export function useComposerAttachments(
     [
       chatMode,
       captureImageOwnership,
+      onAddImage,
       onDocumentUpload,
       onImageAccepted,
       onImageBlockedInRagMode,
@@ -270,8 +281,11 @@ export function useComposerAttachments(
   const onFileInputChange = React.useCallback(
     async (e: React.ChangeEvent<HTMLInputElement>) => {
       try {
-        if (e.target.files && e.target.files[0]) {
-          await processFile(e.target.files[0])
+        if (e.target.files && e.target.files.length > 0) {
+          const files = Array.from(e.target.files)
+          for (const file of files) {
+            await processFile(file)
+          }
         }
       } finally {
         e.target.value = ""

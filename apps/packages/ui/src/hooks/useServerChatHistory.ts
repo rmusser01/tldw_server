@@ -195,7 +195,7 @@ type UseServerChatHistoryOptions = {
   mode?: "overview" | "search"
   page?: number
   limit?: number
-  filterMode?: "all" | "character" | "non_character" | "trash"
+  filterMode?: "all" | "character" | "non_character" | "archived" | "trash"
 }
 
 type ServerChatHistoryQueryData = {

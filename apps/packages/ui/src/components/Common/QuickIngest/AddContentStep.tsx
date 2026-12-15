@@ -1,4 +1,5 @@
 import { Badge, Alert as DesignSystemAlert } from "@/components/ui/primitives"
+import { READY_STATE_LABEL } from "@/design-system"
 import { useServerCapabilities } from "@/hooks/useServerCapabilities"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import type { PlaylistPreflightResult } from "@/services/tldw/playlist-preflight"
@@ -22,6 +23,7 @@ import {
 } from "lucide-react"
 import React, { useCallback, useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
+import { Link, useInRouterContext } from "react-router-dom"
 
 import { BatchMetadataPanel } from "./BatchMetadataPanel"
 import { useIngestWizard } from "./IngestWizardContext"
@@ -176,6 +178,7 @@ export const AddContentStep: React.FC<AddContentStepProps> = ({
   quickProcessWarning = null,
 }) => {
   const { t } = useTranslation(["option"])
+  const inRouterContext = useInRouterContext()
   const {
     state,
     setQueueItems,
@@ -959,6 +962,37 @@ export const AddContentStep: React.FC<AddContentStepProps> = ({
           <span aria-hidden="true"> &gt;</span>
         </Button>
       </div>}
+
+      {/* Signpost for continuous/automated sources */}
+      <div
+        className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3 text-xs text-text-muted"
+        data-testid="quick-ingest-source-signposts"
+      >
+        <span>
+          {qi("signposts.label", "Looking for automated or continuous sync?")}
+        </span>
+        <div className="flex flex-wrap items-center gap-3">
+          {inRouterContext ? (
+            <>
+              <Link to="/sources/new" className="text-primary hover:underline">
+                {qi("signposts.sources", "Connect folders / Git")}
+              </Link>
+              <Link to="/watchlists" className="text-primary hover:underline">
+                {qi("signposts.watchlists", "RSS / Web watchlists")}
+              </Link>
+            </>
+          ) : (
+            <>
+              <a href="/sources/new" className="text-primary hover:underline">
+                {qi("signposts.sources", "Connect folders / Git")}
+              </a>
+              <a href="/watchlists" className="text-primary hover:underline">
+                {qi("signposts.watchlists", "RSS / Web watchlists")}
+              </a>
+            </>
+          )}
+        </div>
+      </div>
     </div>
   )
 }
@@ -998,7 +1032,7 @@ function SourceQueue({ items, eligibility, repairId, processingItems, setItems, 
     counts.outside && qi("source.outsideCount", "{{count}} outside this run", { count: counts.outside }),
   ].filter(Boolean).join(" · ")
   const rowLabels = {
-    ready: qi("source.ready", "Ready"),
+    ready: qi("source.ready", READY_STATE_LABEL),
     duplicate: qi("source.duplicate", "Duplicate · skipped"),
     invalid: qi("source.invalid", "Invalid · skipped"),
     unselected: qi("source.unselected", "Unselected · skipped"),

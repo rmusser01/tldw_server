@@ -272,7 +272,8 @@ CREATE VIRTUAL TABLE IF NOT EXISTS conversations_fts
 USING fts5(
   title,
   content='conversations',
-  content_rowid='rowid'
+  content_rowid='rowid',
+  tokenize='porter unicode61'
 );
 
 DROP TRIGGER IF EXISTS conversations_ai;
@@ -331,7 +332,8 @@ CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts
 USING fts5(
   content,
   content='messages',
-  content_rowid='rowid'
+  content_rowid='rowid',
+  tokenize='porter unicode61'
 );
 
 DROP TRIGGER IF EXISTS messages_ai;
@@ -506,7 +508,8 @@ CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts
 USING fts5(
   title,content,
   content='notes',
-  content_rowid='rowid'
+  content_rowid='rowid',
+  tokenize='porter unicode61'
 );
 
 DROP TRIGGER IF EXISTS notes_ai;
@@ -1041,7 +1044,9 @@ CREATE TABLE IF NOT EXISTS flashcard_reviews(
   new_ef                 REAL,
   new_repetitions        INTEGER,
   was_lapse              BOOLEAN NOT NULL DEFAULT 0,
-  client_id              TEXT NOT NULL DEFAULT 'unknown'
+  client_id              TEXT NOT NULL DEFAULT 'unknown',
+  pre_review_state_json  TEXT,
+  deleted                BOOLEAN NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_flashcard_reviews_card ON flashcard_reviews(card_id);
 CREATE INDEX IF NOT EXISTS idx_flashcard_reviews_time ON flashcard_reviews(reviewed_at);

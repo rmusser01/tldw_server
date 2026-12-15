@@ -27,7 +27,6 @@ tldw_Server_API/tests/Admin_Webhooks/test_control_plane.py::tautology_suspect=3
 tldw_Server_API/tests/Admin_Webhooks/test_delivery_domain.py::tautology_suspect=1
 tldw_Server_API/tests/Admin_Webhooks/test_legacy_import.py::tautology_suspect=1
 tldw_Server_API/tests/Admin_Webhooks/test_legacy_import_postgres.py::tautology_suspect=1
-tldw_Server_API/tests/Admin_Webhooks/test_route_selection.py::tautology_suspect=1
 tldw_Server_API/tests/Agent_Client_Protocol/test_acp_governance_coordinator.py::stub_injection=1
 tldw_Server_API/tests/Agent_Client_Protocol/test_acp_integration_stub.py::stub_injection=3
 tldw_Server_API/tests/Agent_Client_Protocol/test_acp_metrics.py::tautology_suspect=3
@@ -70,7 +69,7 @@ tldw_Server_API/tests/AuthNZ/integration/test_auth_endpoints_integration.py::moc
 tldw_Server_API/tests/AuthNZ/integration/test_auth_endpoints_integration.py::status_only=1
 tldw_Server_API/tests/AuthNZ/integration/test_auth_endpoints_integration.py::stub_injection=1
 tldw_Server_API/tests/AuthNZ/integration/test_auth_endpoints_integration_fixed.py::status_only=5
-tldw_Server_API/tests/AuthNZ/integration/test_auth_integration_flow_extended.py::stub_injection=2
+tldw_Server_API/tests/AuthNZ/integration/test_auth_integration_flow_extended.py::stub_injection=1
 tldw_Server_API/tests/AuthNZ/integration/test_auth_principal_evaluations_invariants.py::mock_density=2
 tldw_Server_API/tests/AuthNZ/integration/test_auth_principal_media_rag_invariants.py::stub_injection=1
 tldw_Server_API/tests/AuthNZ/integration/test_auth_principal_prompt_studio_invariants.py::ambiguous_accept=1

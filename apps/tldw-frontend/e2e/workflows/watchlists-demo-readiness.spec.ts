@@ -1,3 +1,4 @@
+import { stubWatchlistsShell } from "./watchlists-shell"
 import type { Page, Route } from "@playwright/test"
 import {
   test,
@@ -300,6 +301,7 @@ const setupWatchlistsReadinessRoutes = async (
   page: Page,
   options: WatchlistsRouteOptions = {}
 ) => {
+  await stubWatchlistsShell(page)
   const showAllViews = options.showAllViews !== false
   await page.addInitScript((enabled) => {
     for (const key of Object.keys(localStorage)) {
@@ -572,6 +574,22 @@ const setupWatchlistsReadinessRoutes = async (
       return
     }
 
+    if (method === "GET" && pathname === "/api/v1/watchlists/outputs/701/evidence") {
+      await jsonResponse(route, {
+        output_id: 701,
+        immutable_snapshot: true,
+        snapshot: {
+          output_id: 701,
+          job_id: 303,
+          run_id: 404,
+          preset: "news_briefing",
+          included_count: 1,
+          included_items: [{ id: 501 }]
+        }
+      })
+      return
+    }
+
     if (method === "GET" && pathname === "/api/v1/watchlists/outputs") {
       await jsonResponse(route, {
         items: state.outputs,
@@ -636,6 +654,11 @@ const setupWatchlistsReadinessRoutes = async (
       return
     }
 
+    if (method === "GET" && pathname === "/api/v1/watchlists/overview") {
+      await jsonResponse(route, { detail: "overview summary not mocked" }, 404)
+      return
+    }
+
     if (method === "GET" && pathname === "/api/v1/watchlists/settings") {
       await jsonResponse(route, {
         default_output_ttl_seconds: 86400,
@@ -678,6 +701,20 @@ const setupWatchlistsReadinessRoutes = async (
 }
 
 test.describe("Watchlists demo readiness gate", () => {
+  test("lets users pick a schedule with reduced motion and keep it across resize", async ({ authedPage: page }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" })
+    await setupWatchlistsReadinessRoutes(page, { sources: deterministicSources, showAllViews: false })
+    await page.goto("/watchlists?tab=overview", { waitUntil: "domcontentloaded" })
+    await waitForConnection(page)
+    const wizard = await openBriefingSetup(page)
+    await wizard.getByRole("checkbox", { name: "Morning Wire" }).check()
+    await nextSetupStep(page)
+    await wizard.getByRole("combobox", { name: "Schedule" }).click()
+    await page.getByText("Weekdays", { exact: true }).click()
+    await page.setViewportSize({ width: 390, height: 844 })
+    await expect(wizard.getByTitle("Weekdays")).toBeVisible()
+  })
+
   test("preflights and creates the first guided news feed and monitor", async ({
     authedPage: page,
     diagnostics
@@ -691,7 +728,6 @@ test.describe("Watchlists demo readiness gate", () => {
     await assertNoRuntimeOverlay(page)
 
     const wizard = await openBriefingSetup(page)
-    await wizard.getByRole("radio", { name: "Add a new feed" }).check()
     await wizard.getByLabel("Feed URL").fill("https://example.com/feed.xml")
     await wizard.getByLabel("Feed name").fill("Demo Feed")
     await wizard.getByRole("button", { name: "Test feed" }).click()
@@ -810,20 +846,25 @@ test.describe("Watchlists demo readiness gate", () => {
     await expect.poll(() => state.outputCreates.length).toBe(1)
     expect(state.outputCreates[0]).toMatchObject({
       run_id: 404,
+      item_ids: [501],
       template_name: "briefing_markdown"
     })
     await assertNoRuntimeOverlay(page)
 
     for (const expected of [
-      { title: "Pending audio report", status: "Queued", detail: "task_audio_pending" },
-      { title: "Failed audio report", status: "Failed", detail: "TTS provider timeout" },
-      { title: "Skipped audio report", status: "Skipped", detail: "no briefing text" }
+      { title: "Pending audio report", status: "Queued", detail: "task_audio_pending", inDiagnostics: true },
+      { title: "Failed audio report", status: "Failed", detail: "TTS provider timeout", inDiagnostics: false },
+      { title: "Skipped audio report", status: "Skipped", detail: "no briefing text", inDiagnostics: false }
     ]) {
       const row = page.getByRole("row").filter({ hasText: expected.title }).first()
       await expect(row).toBeVisible()
       await row.getByRole("button", { name: "Preview" }).click()
       const previewDrawer = page.getByRole("dialog", { name: expected.title })
       await expect(previewDrawer).toContainText(expected.status)
+      if (expected.inDiagnostics) {
+        const diagnostics = previewDrawer.locator("details summary", { hasText: /Diagnostics/i })
+        if (await diagnostics.count()) await diagnostics.click()
+      }
       await expect(previewDrawer).toContainText(expected.detail)
       await previewDrawer.getByRole("button", { name: "Close" }).click()
     }
@@ -877,12 +918,18 @@ test.describe("Watchlists demo readiness gate", () => {
 
     await wizard.getByLabel("Monitor name").fill("Demo Sportscast")
     await expect(wizard.getByText(/Saturday, July 11 at 8:00 AM/)).toBeVisible()
-    await expect(wizard.getByText("America/Los_Angeles")).toBeVisible()
+    await expect(wizard.getByTestId("schedule-clock")).toHaveText("08:00 · America/Los_Angeles")
+    await expect(wizard.getByText(/Saturday, July 11 at 8:00 AM/)).toContainText("America/Los_Angeles")
+    await wizard.getByRole("button", { name: "07:00" }).click()
+    await expect(wizard.getByTestId("schedule-clock")).toHaveText("07:00 · America/Los_Angeles")
+    await wizard.getByLabel("Hour", { exact: true }).fill("8")
+    await wizard.getByLabel("Hour", { exact: true }).blur()
+    await expect(wizard.getByTestId("schedule-clock")).toHaveText("08:00 · America/Los_Angeles")
     await page.getByTestId("watchlists-pipeline-next-step").click()
 
+    await wizard.getByRole("switch", { name: "Audio" }).click()
     await wizard.getByRole("radio", { name: "Sportscast" }).check()
     await wizard.getByLabel("Show name").fill("Demo Sports Desk")
-    await wizard.getByRole("switch", { name: "Audio" }).click()
     await wizard.getByLabel("Target duration in minutes").fill("15")
     await wizard.getByLabel("Target duration in minutes").blur()
     await wizard.getByLabel("Cast size").click()
@@ -981,8 +1028,8 @@ test.describe("Watchlists demo readiness gate", () => {
     })
     await expect(wizard).toBeHidden()
 
-    const latestBriefing = page.getByRole("region", { name: "Latest briefing" })
-    await expect(latestBriefing.getByRole("heading", { name: "Latest briefing" })).toBeVisible()
+    const latestBriefing = page.getByRole("region", { name: /Latest (briefing|episode)/ })
+    await expect(latestBriefing.getByRole("heading", { name: /Latest (briefing|episode)/ })).toBeVisible()
     await expect(latestBriefing.getByText("Demo Sports Desk")).toBeVisible()
     await expect(latestBriefing.getByText("Audio failed")).toBeVisible()
     await page.getByRole("button", { name: "Retry generating audio for Demo Sports Desk" }).click()
@@ -992,17 +1039,25 @@ test.describe("Watchlists demo readiness gate", () => {
 
     await expect(latestBriefing.getByRole("button", { name: "Play Demo Sports Desk" })).toBeVisible()
     await expect(latestBriefing.getByRole("button", { name: "View all reports" })).toBeVisible()
-    await expect(latestBriefing.getByText("Email delivered")).toBeVisible()
-    await expect(latestBriefing.getByText("Chatbook delivered")).toBeVisible()
-    await expect(latestBriefing.getByText("3 tracked sources")).toBeVisible()
+    const pipelineDetails = latestBriefing.getByTestId("latest-briefing-pipeline-status")
+    if ((await pipelineDetails.getAttribute("open")) === null) {
+      await pipelineDetails.locator("summary").click()
+    }
+    await expect(pipelineDetails).toContainText("Email")
+    await expect(pipelineDetails).toContainText("Delivered")
+    await expect(pipelineDetails).toContainText("Chatbook")
+    await expect(latestBriefing.getByText(/3 tracked (feeds|sources)/)).toBeVisible()
     await expect(latestBriefing.getByText("Included 6")).toBeVisible()
     await expect(latestBriefing.getByText(/Next run: Saturday, July 11 at 8:00 AM/)).toBeVisible()
+    await latestBriefing.getByTestId("latest-briefing-more-actions").click()
     await page.getByRole("button", { name: "Review script for Demo Sports Desk" }).click()
     const scriptDialog = page.getByRole("dialog", { name: "Demo Sports Desk script" })
     await expect(scriptDialog).toContainText("Show notes text")
     await scriptDialog.getByRole("button", { name: "Close" }).click()
     await expect(page.getByRole("button", { name: "Open show notes for Demo Sports Desk" })).toBeVisible()
+    await latestBriefing.getByTestId("latest-briefing-more-actions").click()
     await expect(page.getByRole("button", { name: "Inspect run 404 for Demo Sports Desk" })).toBeVisible()
+    await page.keyboard.press("Escape")
     await page.getByRole("button", { name: "Run now: Demo Sports Desk" }).click()
     // This monitor sends outside the app, so a run is confirmed first.
     const confirmRun = page.getByRole("dialog", { name: "Run and deliver this briefing?" })

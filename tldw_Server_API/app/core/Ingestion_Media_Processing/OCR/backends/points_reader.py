@@ -90,7 +90,7 @@ class PointsReaderBackend(OCRBackend):
                 "url": os.getenv("POINTS_SGLANG_URL"),
                 "model": os.getenv("POINTS_SGLANG_MODEL", "WePoints"),
                 "timeout": int(os.getenv("POINTS_SGLANG_TIMEOUT", "60")),
-                "use_data_url": os.getenv("POINTS_SGLANG_USE_DATA_URL", "false"),
+                "use_data_url": str(env_bool("POINTS_SGLANG_USE_DATA_URL", default=False)).lower(),
             })
         else:
             info.update({

@@ -3,19 +3,34 @@
 Pydantic schemas for chunking template API endpoints.
 """
 
+import json
 from datetime import datetime
-from typing import Any, Optional
+from typing import Annotated, Any, Optional
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    TypeAdapter,
+    field_validator,
+    model_validator,
+    with_config,
+)
+from typing_extensions import NotRequired, Required, TypedDict
 
-try:
-    from pydantic import field_validator
-except Exception:
-    from pydantic import validator as field_validator  # type: ignore
-import json
-
-from pydantic import ConfigDict
+from tldw_Server_API.app.core.Chunking.chunker import Chunker
+from tldw_Server_API.app.core.Chunking.regex_safety import check_pattern, compile_flags, warn_ambiguity
+from tldw_Server_API.app.core.Chunking.templates import (
+    PostprocessingOperation,
+    PreprocessingOperation,
+    normalize_stage_operation,
+)
+from tldw_Server_API.app.core.Metrics import increment_counter
 
 
 class ChunkingTemplateBase(BaseModel):
@@ -23,6 +38,103 @@ class ChunkingTemplateBase(BaseModel):
     name: str = Field(..., description="Template name (must be unique)")
     description: Optional[str] = Field(None, description="Template description")
     tags: Optional[list[str]] = Field(default_factory=list, description="Tags for categorization")
+
+
+def _checked_pattern(pattern: str, *, max_len: int, reason: str) -> str:
+    """Apply the runtime regex safeguards and retain rejection metrics."""
+    error = check_pattern(pattern, max_len=max_len)
+    if error:
+        increment_counter("chunking_templates_regex_reject_total", labels={"reason": reason})
+        raise ValueError(error)
+    return pattern
+
+
+def _boundary_flags(flags: str) -> str:
+    """Reject unsupported flags before a boundary rule can be saved."""
+    _, error = compile_flags(flags)
+    if error:
+        increment_counter("chunking_templates_regex_reject_total", labels={"reason": "flags"})
+        raise ValueError(error)
+    return flags
+
+
+def _chunking_method(method: str) -> str:
+    """Resolve method spellings accepted by the runtime against its strategy registry."""
+    normalized = Chunker._normalize_method_argument(method)
+    methods = Chunker().get_available_methods()
+    if normalized not in methods:
+        raise ValueError(f"Unknown chunking method '{method}'. Valid methods: {', '.join(methods)}")
+    return normalized
+
+
+ClassifierPattern = Annotated[str, AfterValidator(lambda p: _checked_pattern(p, max_len=128, reason="classifier"))]
+BoundaryPattern = Annotated[str, AfterValidator(lambda p: _checked_pattern(p, max_len=256, reason="safety_check"))]
+
+
+@with_config(ConfigDict(extra="forbid"))
+class TemplateClassifierConfig(TypedDict, total=False):
+    """Metadata matching rules supported at either classifier location."""
+    media_types: list[str]
+    filename_regex: ClassifierPattern | None
+    title_regex: ClassifierPattern | None
+    url_regex: ClassifierPattern | None
+    tags: Any
+    min_score: Annotated[float, Field(strict=True, ge=0, le=1)]
+    priority: StrictInt
+
+
+@with_config(ConfigDict(extra="allow"))
+class BoundaryRule(TypedDict):
+    """A boundary can carry additional metadata used by the hierarchical chunker."""
+    pattern: BoundaryPattern
+    flags: NotRequired[Annotated[str, AfterValidator(_boundary_flags)]]
+
+
+@with_config(ConfigDict(extra="allow"))
+class HierarchicalTemplate(TypedDict, total=False):
+    """Bound the number of regex rules evaluated per document."""
+    boundaries: Annotated[list[BoundaryRule], Field(max_length=20)]
+
+
+@with_config(ConfigDict(extra="allow"))
+class ChunkingOptions(TypedDict, total=False):
+    """Validate template directives while retaining strategy-specific options."""
+    hierarchical: StrictBool
+    hierarchical_template: HierarchicalTemplate
+    classifier: TemplateClassifierConfig | None
+
+
+@with_config(ConfigDict(extra="allow"))
+class TemplateChunking(TypedDict):
+    """Chunk stage using the processor's method registry and nested options."""
+    method: Annotated[str, AfterValidator(_chunking_method)]
+    config: NotRequired[ChunkingOptions]
+    params: NotRequired[ChunkingOptions | None]
+
+
+@with_config(ConfigDict(extra="allow"))
+class PreprocessStage(TypedDict):
+    """A text operation registered for preprocessing."""
+    operation: PreprocessingOperation
+    config: dict[str, Any]
+
+
+@with_config(ConfigDict(extra="allow"))
+class PostprocessStage(TypedDict):
+    """A chunk-list operation registered for postprocessing."""
+    operation: PostprocessingOperation
+    config: dict[str, Any]
+
+
+class _TemplateFields(TypedDict, total=False):
+    """Semantic checks for the extensible dictionaries accepted by public clients."""
+    preprocessing: list[Annotated[PreprocessStage, BeforeValidator(normalize_stage_operation)]]
+    chunking: Required[TemplateChunking]
+    postprocessing: list[Annotated[PostprocessStage, BeforeValidator(normalize_stage_operation)]]
+    classifier: TemplateClassifierConfig | None
+
+
+_template_fields = TypeAdapter(_TemplateFields)
 
 
 class TemplateConfig(BaseModel):
@@ -46,40 +158,24 @@ class TemplateConfig(BaseModel):
         description="Optional classifier for auto-apply (media_types, filename_regex, title_regex, url_regex, min_score, priority)"
     )
 
-    @field_validator('chunking')
+    @model_validator(mode="before")
     @classmethod
-    def validate_chunking(cls, v):
-        """Validate chunking configuration has required fields."""
-        if 'method' not in v:
-            raise ValueError("Chunking configuration must include 'method'")
-        if 'config' not in v:
-            v['config'] = {}
-        return v
+    def validate_template_fields(cls, value: Any) -> dict[str, Any]:
+        """Validate both operation spellings and preserve arbitrary method-specific options."""
+        template = _template_fields.validate_python(value)
+        template["chunking"].setdefault("config", {})
+        return dict(template)
 
-    @field_validator('classifier')
-    @classmethod
-    def validate_classifier(cls, v):
-        if v is None:
-            return v
-        # Allowed keys and constraints
-        allowed = {'media_types', 'filename_regex', 'title_regex', 'url_regex', 'tags', 'min_score', 'priority'}
-        extra = set(v.keys()) - allowed
-        if extra:
-            raise ValueError(f"Unknown classifier fields: {', '.join(sorted(extra))}")
-        if 'min_score' in v:
-            ms = v['min_score']
-            if not isinstance(ms, (int, float)) or not (0.0 <= float(ms) <= 1.0):
-                raise ValueError("classifier.min_score must be in [0,1]")
-        if 'priority' in v and not isinstance(v['priority'], int):
-            raise ValueError("classifier.priority must be an integer")
-        if 'media_types' in v and not isinstance(v['media_types'], list):
-            raise ValueError("classifier.media_types must be a list of strings")
-        # Basic regex sanity (length limits enforced in endpoint validator)
-        for k in ('filename_regex', 'title_regex', 'url_regex'):
-            val = v.get(k)
-            if val is not None and not isinstance(val, str):
-                raise ValueError(f"classifier.{k} must be a string")
-        return v
+    def warnings(self) -> list[str]:
+        """Report ambiguous but permitted boundaries without rejecting valid writes."""
+        warnings = []
+        for key in ("config", "params"):
+            options = self.chunking.get(key) or {}
+            for index, rule in enumerate(options.get("hierarchical_template", {}).get("boundaries", [])):
+                warning = warn_ambiguity(rule["pattern"])
+                if warning:
+                    warnings.append(f"chunking.{key}.hierarchical_template.boundaries[{index}].pattern: {warning}")
+        return warnings
 
 
 class ChunkingTemplateCreate(ChunkingTemplateBase):

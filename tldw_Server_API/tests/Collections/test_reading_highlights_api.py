@@ -1,23 +1,26 @@
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_db_pool
+from tldw_Server_API.app.api.v1.endpoints import reading, reading_highlights
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
-
 
 pytestmark = pytest.mark.unit
 
 
 @pytest.fixture()
-def client_with_user(monkeypatch):
+def client_with_user(monkeypatch, tmp_path):
     async def override_user():
         return User(id=321, username="reader", email=None, is_active=True)
 
-    # Use full app profile for reading/Collections endpoints
-    monkeypatch.setenv("MINIMAL_TEST_APP", "0")
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
 
-    from tldw_Server_API.app.main import app as fastapi_app
-
+    fastapi_app = FastAPI()
+    fastapi_app.include_router(reading.router, prefix="/api/v1")
+    fastapi_app.include_router(reading_highlights.router, prefix="/api/v1")
     fastapi_app.dependency_overrides[get_request_user] = override_user
+    fastapi_app.dependency_overrides[get_db_pool] = lambda: None
     with TestClient(fastapi_app) as client:
         yield client
     fastapi_app.dependency_overrides.clear()
@@ -26,7 +29,12 @@ def client_with_user(monkeypatch):
 def test_highlights_crud(client_with_user):
 
     client = client_with_user
-    item_id = 99999
+    saved = client.post(
+        "/api/v1/reading/save",
+        json={"url": "https://example.test/highlight-crud", "content": "Important sentence"},
+    )
+    assert saved.status_code == 200, saved.text
+    item_id = saved.json()["id"]
 
     # Create
     payload = {

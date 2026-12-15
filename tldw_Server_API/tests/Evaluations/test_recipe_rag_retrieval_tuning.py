@@ -557,6 +557,11 @@ def test_execution_report_falls_back_to_first_pass_quality_when_no_rerank_hits()
     assert result["post_rerank_quality_score"] == 1.0
 
 
+def test_observed_grade_only_empty_stage_preserves_zero_hits() -> None:
+    result = summarize_candidate_metrics(first_pass_hits=[{"grade": 3}], reranked_hits=[], observed_rankings=True)
+    assert result["metrics"]["post_rerank_hit_count"] == result["post_rerank_quality_score"] == 0  # nosec B101
+
+
 def test_build_unified_rag_request_maps_corpus_scope_and_candidate_settings() -> None:
     request = build_unified_rag_request(
         query="find the architecture note",
@@ -583,3 +588,72 @@ def test_build_unified_rag_request_maps_corpus_scope_and_candidate_settings() ->
     assert request.include_note_ids == ["note-7"]
     assert request.index_namespace == "rag-eval-index-1"
     assert request.rerank_top_k == 5
+
+
+@pytest.mark.parametrize("entry", [None, {}, {"grade": 2}, {"id": None}, {"record_id": "  "}, [], True])
+def test_retrieval_target_without_usable_identity_is_rejected(entry):
+    result = RAGRetrievalTuningRecipe().validate_dataset(
+        [{"query": "fixture", "targets": {"relevant_media_ids": [entry]}}],
+        run_config={"corpus_scope": {"sources": ["media_db"]}},
+    )
+    assert not result["valid"] and result["errors"]  # nosec B101
+
+
+def test_report_retains_historical_candidate_metrics_without_regrading():
+    report = RAGRetrievalTuningRecipe().build_report(
+        dataset_mode="labeled",
+        review_sample={},
+        corpus_scope={},
+        candidate_results=[
+            {"candidate_id": "v1", "metrics": {"pre_rerank_recall_at_k": 0.3, "post_rerank_ndcg_at_k": 0.7}}
+        ],
+    )
+    assert report["best_overall"]["metrics_version"] == 1  # nosec B101
+    assert report["best_overall"]["metrics"]["pre_rerank_recall_at_k"] == 0.3  # nosec B101
+
+
+def test_judged_recipe_metric_facade_applies_independent_cutoffs():
+    recipe = RAGRetrievalTuningRecipe()
+    hits = [{"grade": 2, "target_indices": [0]}, {"grade": 3, "target_indices": [1]}]
+    result = recipe.summarize_candidate_metrics(
+        first_pass_hits=hits,
+        reranked_hits=hits,
+        target_grades=[2, 3],
+        first_pass_k=2,
+        rerank_k=1,
+    )
+    assert result["metrics_version"] == 2  # nosec B101
+    assert result["first_pass_recall_score"] == 1  # nosec B101
+    assert result["post_rerank_quality_score"] == pytest.approx(3 / 7)  # nosec B101
+    assert result["metrics"]["post_rerank_hit_count"] == 1  # nosec B101
+
+
+@pytest.mark.parametrize("field", ["relevant_media_ids", "relevant_note_ids", "relevant_chunk_ids"])
+@pytest.mark.parametrize(
+    ("entry", "expected"),
+    [
+        (10, 1),
+        (" 10 ", 1),
+        ({"id": "10"}, 1),
+        ({"record_id": 10}, 1),
+        ({"id": 10, "grade": None}, 1),
+        ({"id": 10, "grade": 0}, 0),
+        ({"record_id": 10, "grade": 1}, 1),
+        ({"id": 10, "grade": 2}, 2),
+        ({"record_id": " 10 ", "grade": "3"}, 3),
+        ({"id": 10, "grade": 2.0}, 2),
+    ],
+)
+def test_validation_and_matching_agree_for_each_supported_id_form(field, entry, expected):
+    from tldw_Server_API.app.core.Evaluations.recipes.rag_retrieval_judgments import RetrievalJudgments
+
+    targets = {field: [entry]}
+    result = RAGRetrievalTuningRecipe().validate_dataset(
+        [{"query": "fixture", "targets": targets}],
+        run_config={"corpus_scope": {"sources": ["media_db", "notes"], "indexing_fixed": True}},
+    )
+    assert result["valid"]  # nosec B101
+    identity = {"media_id": "10", "note_id": "10", "chunk_id": "10", "start": None, "end": None}
+    judgments = RetrievalJudgments(targets)
+    hit = judgments.grade_hit(identity)
+    assert (judgments.grades, hit["target_indices"], hit["grade"]) == ([expected], [0], expected)  # nosec B101

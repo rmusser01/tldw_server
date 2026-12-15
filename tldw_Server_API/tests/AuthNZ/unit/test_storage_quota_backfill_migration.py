@@ -15,6 +15,7 @@ from tldw_Server_API.app.core.AuthNZ.migrations import (
     apply_authnz_migrations,
     get_authnz_migrations,
     migration_015_create_llm_usage_tables,
+    migration_077_create_sharing_tables,
 )
 
 pytestmark = pytest.mark.unit
@@ -83,6 +84,7 @@ def test_skips_when_users_table_absent(tmp_path: Path) -> None:
         )
         conn.execute("INSERT INTO schema_migrations VALUES (99, 'synthetic', CURRENT_TIMESTAMP)")
         migration_015_create_llm_usage_tables(conn)
+        migration_077_create_sharing_tables(conn)
     apply_authnz_migrations(db_path, target_version=100)
     with sqlite3.connect(db_path) as conn:
         assert conn.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0] == 100
@@ -106,6 +108,7 @@ def test_skips_when_users_table_has_no_quota_column(tmp_path: Path) -> None:
         )
         conn.execute("INSERT INTO schema_migrations VALUES (99, 'synthetic', CURRENT_TIMESTAMP)")
         migration_015_create_llm_usage_tables(conn)
+        migration_077_create_sharing_tables(conn)
         conn.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT)")
         conn.execute("INSERT INTO users (username) VALUES ('nocol')")
     apply_authnz_migrations(db_path, target_version=100)

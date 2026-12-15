@@ -82,7 +82,13 @@ vi.mock("antd", () => {
   return {
     Button,
     Empty,
-    Modal: { confirm: (...args: unknown[]) => mocks.modalConfirmMock(...args) },
+    Modal: {
+      confirm: (...args: unknown[]) => mocks.modalConfirmMock(...args),
+      useModal: () => [
+        { confirm: (...args: unknown[]) => mocks.modalConfirmMock(...args) },
+        null
+      ]
+    },
     Space: ({ children }: any) => <>{children}</>,
     Spin: () => <div role="status">Loading</div>,
     Table,

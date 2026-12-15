@@ -170,7 +170,17 @@ vi.mock("antd", () => {
     Select,
     Space: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
     Spin: () => <span>loading</span>,
+    Switch: ({ checked, onChange, ...rest }: any) => (
+      <input
+        type="checkbox"
+        role="switch"
+        checked={Boolean(checked)}
+        onChange={(event) => onChange?.(event.currentTarget.checked)}
+        {...rest}
+      />
+    ),
     Tabs,
+    Tooltip: ({ children }: { children: React.ReactNode }) => <>{children}</>,
     message: {
       success: vi.fn(),
       error: vi.fn(),

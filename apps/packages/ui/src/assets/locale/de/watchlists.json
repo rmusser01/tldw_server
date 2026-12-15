@@ -170,11 +170,15 @@
       "report_goal": {
         "label": "Mit Berichtsziel beginnen",
         "description": "Definieren Sie zuerst das Briefing-Ziel und verbinden Sie dann Feeds und Vorlagen."
-      }
+      },
+      "custom": "Benutzerdefinierte Watchlist",
+      "starterPack": "Mit einem Starterpaket beginnen"
     },
     "boundaries": {
       "alerts": "Inhaltsbezogene Warnungen folgen später. Diese Einrichtung definiert die Watchlist und ihren anfänglichen Sammelumfang."
-    }
+    },
+    "dailyName": "Tagesüberblick",
+    "startDaily": "Täglichen Überblick erstellen"
   },
   "orientation": {
     "showTabGuidance": "Hinweise zu den Tabs anzeigen",
@@ -514,7 +518,8 @@
       "briefing": {
         "question": "Was möchten Sie erstellen?",
         "help": "Wählen Sie die redaktionelle Form. Jede Option stützt sich auf Ihre ausgewählten Feeds.",
-        "advanced": "Erweiterte Briefing-Einstellungen"
+        "advanced": "Erweiterte Briefing-Einstellungen",
+        "relevance": "Diese Einstellungen betreffen den Text. Themen im erweiterten Modus unter Monitore → Filter eingrenzen."
       },
       "formats": {
         "concise_briefing": "Kurzes Briefing",
@@ -642,11 +647,14 @@
           "skipped": "Übersprungen",
           "cancelled": "Abgebrochen"
         },
-        "turnOffAudio": "Audio ausschalten"
+        "turnOffAudio": "Audio ausschalten",
+        "manualReady": "Test abgeschlossen. Für manuelle Nutzung speichern, dann unter Monitore „Jetzt ausführen“ wählen.",
+        "manualReview": "Kein automatischer Start beim Speichern. „Jetzt ausführen“ unter Monitore erstellt den Bericht mit den gewählten Zustelloptionen."
       },
       "activate": {
         "ready": "Zeitplan aktiviert.",
-        "failed": "Zeitplan konnte nicht aktiviert werden. Ihr Entwurf wurde gespeichert. {{message}}"
+        "failed": "Zeitplan konnte nicht aktiviert werden. Ihr Entwurf wurde gespeichert. {{message}}",
+        "saveFailed": "Monitor konnte nicht gespeichert werden. {{message}}"
       },
       "validation": {
         "sourcesRequired": "Wählen Sie vor dem Fortfahren mindestens einen Feed.",
@@ -666,7 +674,18 @@
         "audioMinutesInvalid": "Geben Sie eine Dauer von 1 bis 60 Minuten ein.",
         "emailInvalid": "Geben Sie mindestens eine gültige E-Mail-Adresse ein."
       },
-      "validationError": "Prüfen Sie die markierten Felder, bevor Sie fortfahren."
+      "validationError": "Prüfen Sie die markierten Felder, bevor Sie fortfahren.",
+      "manualSaved": "Manuell gespeichert. Unter Monitore „Jetzt ausführen“ wählen.",
+      "feedSearch": "Feeds nach Name oder URL suchen",
+      "feedCount": "{{visible}} / {{total}} angezeigt · {{count}} ausgewählt",
+      "processing": {
+        "text": "Die Vorlage {{template}} wird nach Namen geladen. Änderungen wirken sich auf künftige Berichte aus. Ein Sprachmodell ist eventuell unnötig.",
+        "audio": "Sprachanbieter {{provider}} · Modell {{model}} · Probe bis 60 s. Für reinen Text Audio im Überblick ausschalten.",
+        "default": "Serverstandard",
+        "noSpeech": "Texttests verwenden keine Sprachsynthese.",
+        "unknown": "Kosten und Speicherbedarf unbekannt. Verfügbarkeit und lokale Verarbeitung ungeprüft. Externe Anbieter können Quellinhalte erhalten."
+      },
+      "manualSave": "Für manuelle Nutzung speichern"
     },
     "setupComplete": {
       "title": "Einrichtung abgeschlossen",
@@ -878,7 +897,13 @@
       "monitorsActive": "{{active}} von {{total}} aktiv",
       "unread": "{{count}} ungelesen",
       "running": "{{count}} laufend"
-    }
+    },
+    "manualSaved": "Für manuelle Nutzung gespeichert. Keine automatischen Prüfungen. Wähle unter „Monitore“ die Option „Jetzt ausführen“, um einen Bericht zu erstellen.",
+    "scheduledNext": "Briefing geplant. Nächste Prüfung nach Ortszeit {{date}}. Die Ausgaben findest du unter „Berichte“.",
+    "scheduledSaved": "Briefing geplant. Den nächsten Durchlauf findest du unter „Monitore“, die Ausgaben unter „Berichte“.",
+    "editFuture": "Künftige Briefings bearbeiten",
+    "openMonitors": "Monitore öffnen",
+    "dismissReceipt": "Ausblenden"
   },
   "guide": {
     "title": "Geführte Tour durch Watchlists",
@@ -1013,7 +1038,9 @@
       "openOverview": "Übersicht öffnen",
       "openAlerts": "Warnungen öffnen",
       "exportRuns": "Aktivität als CSV exportieren",
-      "exportSources": "Feeds als OPML exportieren"
+      "exportSources": "Feeds als OPML exportieren",
+      "discoverFeeds": "Feeds mit KI entdecken",
+      "browseStarterLists": "Starter-Feedlisten durchsuchen"
     },
     "keyHint": "Drücken Sie . auf dieser Seite, um die Befehle zu öffnen.",
     "categories": {
@@ -1092,7 +1119,8 @@
     "totalItems": "{{total}} Warnungen",
     "validation": {
       "required": "Name und Muster sind erforderlich",
-      "saveFailed": "Warnregel konnte nicht gespeichert werden"
+      "saveFailed": "Warnregel konnte nicht gespeichert werden",
+      "invalidRegex": "Invalid regular expression: {{reason}}"
     },
     "form": {
       "name": "Regelname",
@@ -1101,7 +1129,13 @@
       "severity": "Schweregrad",
       "pattern": "Muster",
       "sourceTags": "Feed-Tags",
-      "sourceTagsPlaceholder": "advisory, cti"
+      "sourceTagsPlaceholder": "advisory, cti",
+      "namePlaceholder": "e.g., Critical CVE Watcher",
+      "testSampleLabel": "Test pattern against sample text",
+      "testSamplePlaceholder": "Paste a sample headline or snippet to preview matches...",
+      "invalidRegexBadge": "Invalid regex",
+      "sampleMatched": "Matches: {{match}}",
+      "sampleNoMatch": "No match"
     },
     "filters": {
       "status": "Warnungsstatus",
@@ -1111,12 +1145,23 @@
       "allRules": "Alle Regeln",
       "allSeverity": "Alle Schweregrade",
       "feed": "Feed",
-      "allFeeds": "Alle Feeds"
+      "allFeeds": "Alle Feeds",
+      "searchRules": "Search rules",
+      "ruleSeverity": "Filter rules by severity",
+      "ruleKind": "Filter rules by kind",
+      "allKinds": "All kinds",
+      "ruleState": "Filter rules by state",
+      "allStates": "All states"
     },
     "actions": {
       "markRead": "Als gelesen markieren",
       "markUnread": "Als ungelesen markieren",
-      "dismiss": "Verwerfen"
+      "dismiss": "Verwerfen",
+      "markAllRead": "Mark all read",
+      "markSelectedRead": "Mark selected read",
+      "dismissSelected": "Dismiss selected",
+      "enableSelected": "Enable selected",
+      "disableSelected": "Disable selected"
     },
     "ids": {
       "item": "Element #{{id}}",
@@ -1125,7 +1170,114 @@
     },
     "emptyInboxNoRules": "Warnungen erscheinen hier, wenn eine Aktualisierung einer Ihrer Regeln entspricht.",
     "totalItems_one": "{{total}} Warnung",
-    "totalItems_other": "{{total}} Warnungen"
+    "totalItems_other": "{{total}} Warnungen",
+    "ruleKinds": {
+      "keyword": "Keyword",
+      "descriptor": "Descriptor",
+      "classification": "Classification",
+      "entity": "Entity",
+      "ioc": "IOC",
+      "cve": "CVE",
+      "regex": "Regex"
+    },
+    "ruleGuidance": {
+      "keywordPlaceholder": "e.g., supply chain compromise",
+      "keywordHelper": "Matches plain text words or phrases in the update title, summary, or body.",
+      "descriptorPlaceholder": "e.g., active exploitation",
+      "descriptorHelper": "Matches descriptive threat or event phrases extracted from articles.",
+      "classificationPlaceholder": "e.g., ransomware, zero-day",
+      "classificationHelper": "Matches article classification or category labels.",
+      "entityPlaceholder": "e.g., OpenSSL, APT29",
+      "entityHelper": "Matches named organizations, products, threat actors, or people.",
+      "iocPlaceholder": "e.g., 198.51.100.42 or evil.example",
+      "iocHelper": "Matches indicators of compromise such as IPs, domains, hashes, or URLs.",
+      "cvePlaceholder": "e.g., CVE-2026-12345",
+      "cveHelper": "Matches CVE vulnerability identifiers (exact or prefix match).",
+      "regexPlaceholder": "e.g., CVE-202[56]-\\\\d{4,}",
+      "regexHelper": "Matches using a regular expression (always uses regex match mode)."
+    },
+    "matchModes": {
+      "contains": "Contains",
+      "exact": "Exact",
+      "regex": "Regex"
+    },
+    "severities": {
+      "info": "Info",
+      "low": "Low",
+      "medium": "Medium",
+      "high": "High",
+      "critical": "Critical"
+    },
+    "statuses": {
+      "unread": "Unread",
+      "read": "Read",
+      "dismissed": "Dismissed",
+      "all": "All"
+    },
+    "bulkEnableSuccess": "Enabled {{count}} rules.",
+    "bulkDisableSuccess": "Disabled {{count}} rules.",
+    "bulkDismissSuccess": "Dismissed {{count}} alerts.",
+    "bulkMarkReadSuccess": "Marked {{count}} alerts as read.",
+    "subViewAria": "Alerts views",
+    "subViews": {
+      "inbox": "Alert inbox",
+      "rules": "Alert rules ({{count}})",
+      "topics": "Tracked topics"
+    },
+    "filteredByItem": "Filtered by Item #{{id}}",
+    "clearItemFilter": "Clear item filter",
+    "filteredByRule": "Filtered by Rule #{{id}}",
+    "clearRuleFilter": "Clear rule filter",
+    "bulkSelectedCount": "{{count}} selected",
+    "selectPage": "Select page",
+    "selectAlertAria": "Select alert: {{title}}",
+    "enabled": "Enabled",
+    "selectAllRules": "Select rules",
+    "emptyFilteredRules": "No rules match these filters.",
+    "selectRuleAria": "Select rule {{name}}",
+    "toggleRuleAria": "Toggle rule {{name}}",
+    "editRuleAria": "Edit rule {{name}}",
+    "deleteRuleAria": "Delete rule {{name}}",
+    "trial": {
+      "action": "An aktuellen Einträgen testen",
+      "limit": "Prüft bis zu 50 kürzlich erfasste Einträge. Erstellt weder Regeln noch Posteingangseinträge oder Benachrichtigungen.",
+      "error": "Test fehlgeschlagen. Prüfe das Muster, vereinfache reguläre Ausdrücke und versuche es erneut.",
+      "counts": "{{checked}} geprüft · {{eligible}} im Geltungsbereich · {{matched}} Treffer",
+      "empty": "Keine aktuellen Daten. Prüfe die Monitordurchläufe unter „Aktivität“.",
+      "scope": "Kein Feed in der Stichprobe erfüllt diese Bedingungen. Prüfe Tags und Feed-IDs.",
+      "quiet": "Keine Treffer in dieser Stichprobe. Versuche einen kürzeren Ausdruck oder „Enthält“."
+    },
+    "feedIds": "Feed-IDs",
+    "feedTypes": "Feed-Typen",
+    "urlContains": "Feed-URL enthält",
+    "fixedScope": "Feed-Einschränkungen (schreibgeschützt)",
+    "monitoringDescription": "Regeln prüfen neue Einträge bei der Erfassung. Der Schweregrad gibt die Wichtigkeit an und ändert den Zeitplan nicht. Ein Treffer im Posteingang bestätigt keine Zustellung. Bei einer Pause gibt es erst nach erneuter Aktivierung der Regel neue Treffer.",
+    "checkMonitors": "Monitorzeitpläne prüfen",
+    "checkActivity": "Aktivität prüfen",
+    "matchHelp": "„Entität“ und „Klassifizierung“ sind Textbezeichnungen. „Regex“ in einem der Felder aktiviert reguläre Ausdrücke. „Enthält“ und „Regex“ ignorieren standardmäßig Groß- und Kleinschreibung. Für den Abgleich werden Titel, Zusammenfassung, Inhalt, URL und Eintrags-Tags mit Zeilenumbrüchen verbunden. Trenne Feed-Tags mit Kommas, damit ein passendes Tag genügt.",
+    "resume": "Benachrichtigungen fortsetzen",
+    "snooze": "24 Stunden stummschalten",
+    "until": "Benachrichtigungen stumm bis {{time}}",
+    "muteHint": "Zum Anwenden speichern. Treffer erscheinen auch während der Stummschaltung im Posteingang.",
+    "history": "Trefferverlauf",
+    "ruleSaved": "Regel gespeichert · {{name}}",
+    "expired": "Abgelaufen · {{time}}",
+    "expires": "Läuft ab · {{time}}",
+    "stopMatching": "Abgleich beenden (UTC)",
+    "stopHint": "Für eine unbegrenzte Laufzeit leer lassen. Nach Ablauf gibt es weder neue Treffer im Posteingang noch Benachrichtigungen.",
+    "notifier": {
+      "logged": "Lokal protokolliert",
+      "failed": "Lokale Protokollierung fehlgeschlagen",
+      "skipped": "Schwellenwert für Schweregrad nicht erreicht",
+      "batched": "Für Zusammenfassung vorgemerkt",
+      "error": "Fehler im Benachrichtigungsdienst",
+      "snoozed": "Beim Treffer stummgeschaltet",
+      "unknown": "Ergebnis unbekannt",
+      "label": "Benachrichtigung"
+    },
+    "invalidExpiry": "Wähle einen zukünftigen Zeitpunkt in UTC oder lösche das Enddatum.",
+    "exactHint": "Gesamter kombinierter Text, Groß- und Kleinschreibung beachten",
+    "caseHint": "Groß- und Kleinschreibung wird standardmäßig ignoriert."
   },
   "healthBar": {
     "toggleLabel": "Statusleiste ein-/ausblenden",
@@ -1204,6 +1356,9 @@
         "label": "Verfolgung von Aussagen",
         "title": "Wiederkehrende Aussagen quellenübergreifend verfolgen",
         "description": "Abonnieren Sie Themen, um zu verfolgen, wie sich dieselbe Aussage in verschiedenen Feeds entwickelt – ganz ohne manuelles Taggen."
+      },
+      "clusters": {
+        "description": "Subscribe to claim clusters to follow how the same claim evolves across feeds without manual tagging."
       }
     }
   },
@@ -1769,7 +1924,8 @@
         "legacy": "Ältere Watchlist-Vorlage",
         "outputs": "Berichtsvorlage"
       },
-      "updateOutputPreset": "Auswahl aktualisieren"
+      "updateOutputPreset": "Auswahl aktualisieren",
+      "templateResolution": "Geplante Berichte laden die Vorlage anhand ihres Namens. Änderungen daran wirken sich auch dann auf künftige Berichte aus, wenn zuvor eine Version gespeichert wurde."
     },
     "noFeeds": "Keine Feeds ausgewählt",
     "scope": {
@@ -1789,7 +1945,8 @@
         "groupCount_other": "{{count}} Gruppen",
         "tagCount_one": "{{count}} Tag",
         "tagCount_other": "{{count}} Tags"
-      }
+      },
+      "incomplete": "Einige Feeds konnten nicht geladen werden. Die Liste ist möglicherweise unvollständig."
     },
     "preview": {
       "button": "Vorschau",
@@ -1839,7 +1996,8 @@
         "regex": "Regex"
       }
     },
-    "tableAria": "Monitortabelle"
+    "tableAria": "Monitortabelle",
+    "cloneReview": "Pausierte Kopie mit gleichem Geltungsbereich, denselben Filtern, demselben Zeitplan und derselben Ausgabe erstellt. E-Mail-Empfänger wurden entfernt. Die Zustellung per E-Mail und Chatbook ist deaktiviert. Vor der Aktivierung prüfen."
   },
   "filters": {
     "noFilters": "Keine Filter konfiguriert. Alle Elemente werden einbezogen.",
@@ -1897,7 +2055,16 @@
     "moveUp": "Nach oben",
     "presets": "Voreinstellungen",
     "priority": "Priorität",
-    "selectPreset": "Voreinstellung auswählen"
+    "selectPreset": "Voreinstellung auswählen",
+    "conditionalSummary": "{{ingestable}} zu erfassen, {{filtered}} herausgefiltert, {{count}} abhängig von der übernommenen Einschlussrichtlinie.",
+    "noMatch": "Keine passende Regel",
+    "dependent": "{{count}} Beispiele hängen von der übernommenen Einschlussrichtlinie ab. Wähle unter „Filter“ eine Richtlinie, um das Ergebnis zu bestimmen.",
+    "includePolicy": "Wenn Einschlussregeln vorhanden sind",
+    "inherit": "Richtlinie der Organisation oder des Servers übernehmen",
+    "require": "Treffer für eine Einschlussregel verlangen",
+    "optional": "Einträge ohne Treffer zulassen",
+    "policyHelp": "Der erste Treffer nach Priorität entscheidet. Eine Markierung zählt nicht als Einschluss. Auch deaktivierte Einschlussregeln lösen die Richtlinie aus. Diese lokale Schätzung nutzt nur Beispielfelder. Der Server kann reguläre Ausdrücke und Datumsangaben anders auswerten.",
+    "policyUnknown": "Depends on inherited policy"
   },
   "schedule": {
     "presets": "Zeitplan-Voreinstellungen",
@@ -2226,13 +2393,17 @@
       "filtered": "Herausgefiltert",
       "error": "Nur Zusammenfassung",
       "label": "Gesammelter Text",
-      "summary": "Zusammenfassung"
+      "summary": "Zusammenfassung",
+      "duplicate": "Duplicate",
+      "ignored": "Ignored",
+      "duplicates": "Duplicates"
     },
     "sort": {
       "label": "Sortieren",
       "newest": "Neueste zuerst",
       "oldest": "Älteste zuerst",
-      "unreadFirst": "Ungelesene zuerst"
+      "unreadFirst": "Ungelesene zuerst",
+      "alertSeverity": "Alert severity"
     },
     "empty": "Keine Aktualisierungen gefunden",
     "unknownSource": "Unbekannter Feed",
@@ -2317,7 +2488,19 @@
       },
       "confirmDescriptionScoped_one": "Umfang: {{scope}}. {{count}} Aktualisierung wird als gelesen markiert.",
       "chatSelected": "Über Auswahl chatten ({{count}})",
-      "watchlistRequired": "Wählen Sie zuerst eine Watchlist aus."
+      "watchlistRequired": "Wählen Sie zuerst eine Watchlist aus.",
+      "completedUnreadScoped": "Marked {{count}} {{scope}} as unread.",
+      "undone": "Action undone.",
+      "undoError": "Failed to undo batch update.",
+      "noSelectedUnread": "Select one or more read items to mark unread.",
+      "confirmSelectedUnreadTitle": "Mark selected updates as unread?",
+      "queuedSelected": "Queued {{count}} selected updates for briefing.",
+      "markSelectedUnread": "Mark selected unread",
+      "queueSelected": "Queue for briefing",
+      "report": "Bericht aus {{count}} Einträgen",
+      "pageOnly": "Beim Seiten- oder Filterwechsel werden Markierungen entfernt. Die Berichtswarteschlange bleibt gespeichert.",
+      "singleRun": "Wähle Updates aus einem einzigen Durchlauf, um einen Bericht zu erstellen.",
+      "chooseScope": "Wähle eine Watchlist, bevor du Updates aus mehreren Durchläufen zusammenführst."
     },
     "savedViews": {
       "label": "Gespeicherte Ansichten",
@@ -2364,7 +2547,14 @@
       "openOriginal": "Ausgewählte Aktualisierung in einem neuen Tab öffnen.",
       "refresh": "Feeds, Aktualisierungen und Smart-Zähler aktualisieren.",
       "newFlow": "Neuen Feed anlegen („Feed hinzufügen“ öffnen).",
-      "help": "Diese Hilfe zu Tastenkürzeln öffnen."
+      "help": "Diese Hilfe zu Tastenkürzeln öffnen.",
+      "toggleQueue": "Star or toggle briefing queue for the selected update.",
+      "chat": "Open Chat about the selected update.",
+      "focusSearch": "Focus the updates search box.",
+      "toggleSelect": "Toggle checkbox selection for the selected update.",
+      "markPageRead": "Mark all visible updates on this page as read.",
+      "readerHelpHint": "Reader keyboard shortcuts",
+      "readerHintStrip": "Shortcuts: j/k navigate, m toggles read, s stars/queues, c chats, / searches, o opens original."
     },
     "live": {
       "selectionChanged": "{{title}} aus {{source}} ausgewählt ({{state}}).",
@@ -2390,7 +2580,9 @@
       "group": "Nach Meldung gruppieren",
       "error": "Meldungen konnten nicht gruppiert werden. Alle Aktualisierungen werden angezeigt.",
       "none": "Keine Meldung auf dieser Seite kommt in mehr als einem Feed vor.",
-      "heading": "Gleiche Meldung in {{count}} Feeds"
+      "heading": "Gleiche Meldung in {{count}} Feeds",
+      "articleCount": "{{count}} articles",
+      "markStoryRead": "Mark story read"
     },
     "articleListAria": "Liste der Aktualisierungen",
     "articleListRegionAria": "Liste der Aktualisierungen und Sichtungssteuerung",
@@ -2405,7 +2597,32 @@
     "feedFiltersRegionAria": "Feed-Filter",
     "feedListAria": "Feed-Liste",
     "readerRegionAria": "Leseansicht für Aktualisierungen",
-    "sourceCapHint": "Die ersten {{limit}} Feeds werden angezeigt. Grenzen Sie die Liste mit den Filtern unter Feeds ein."
+    "sourceCapHint": "Die ersten {{limit}} Feeds werden angezeigt. Grenzen Sie die Liste mit den Filtern unter Feeds ein.",
+    "savedToReadingList": "Saved to Reading List.",
+    "openCollections": "Open Collections",
+    "saveToReadingListError": "Failed to save to Reading List.",
+    "unstarItem": "Remove star / briefing queue (s)",
+    "starItem": "Star / queue for briefing (s)",
+    "starred": "Starred",
+    "star": "Star",
+    "saveToReadingListHint": "Save to Reading List",
+    "savedToReadingListButton": "Saved",
+    "saveToReadingList": "Save to Reading List",
+    "operatorLinks": "Monitor, run & report links",
+    "groups": "Groups",
+    "allGroups": "All groups",
+    "showPipelineFilters": "Show pipeline filters",
+    "bulkToolsToggle": "Bulk actions",
+    "previousUpdate": "Previous update",
+    "nextUpdate": "Next update",
+    "reportIncluded": "Zur Berichtswarteschlange hinzugefügt.",
+    "reportRemoved": "Aus der Berichtswarteschlange entfernt.",
+    "reportQueueError": "Berichtswarteschlange konnte nicht aktualisiert werden.",
+    "reportQueue": "Berichtswarteschlange",
+    "removeFromReportQueue": "Aus Berichtswarteschlange entfernen",
+    "addToReportQueue": "Zur Berichtswarteschlange hinzufügen",
+    "seedAlert": "Alarm aus Artikel erstellen",
+    "descriptionRows": "Beschreibungszeilen"
   },
   "reports": {
     "builder": {
@@ -2440,7 +2657,16 @@
       "sourceCount_one": "{{count}} Feed",
       "sourceCount_other": "{{count}} Feeds",
       "excludedCount_one": "{{count}} Aktualisierung nicht vorgemerkt",
-      "excludedCount_other": "{{count}} Aktualisierungen nicht vorgemerkt"
+      "excludedCount_other": "{{count}} Aktualisierungen nicht vorgemerkt",
+      "queueLoadError": "Could not load queued updates for this run.",
+      "requireReviewed": "Require read updates",
+      "allowWeakEvidence": "Allow weak evidence",
+      "queueErrorTitle": "Failed to load queued updates",
+      "selectedOfTotal": "{{selected}} of {{total}} selected",
+      "queueUnavailable": "Queued updates unavailable",
+      "queuedCount": "{{count}} Updates in der Warteschlange",
+      "sourceCount": "{{count}} Quellen",
+      "excludedCount": "{{count}} Updates außerhalb der Warteschlange"
     },
     "presets": {
       "cti": "CTI / OSINT",
@@ -2488,8 +2714,30 @@
         "alerts": "Belege für Warnungen",
         "state": "Gelesen und vorgemerkt",
         "link": "Link"
-      }
-    }
+      },
+      "errorFallback": "Evidence snapshot could not be loaded.",
+      "openInUpdates": "Open in Updates",
+      "origin": "{{source}} · Durchlauf Nr. {{run}} · Monitor Nr. {{job}}"
+    },
+    "only": "Nur unter Berichte speichern. E-Mail, Chatbook und Audio sind aus.",
+    "templateMissing": "Vorlage nicht verfügbar. Wähle eine andere oder stelle die ausgewählte Version wieder her.",
+    "uncertain": "Erstellung konnte nicht bestätigt werden. Prüfe „Berichte“ vor einem erneuten Versuch.",
+    "changed": "Berichtsdaten haben sich geändert oder konnten nicht geladen werden. Prüfe vor dem Erstellen die gesamte Auswahl.",
+    "refreshInputs": "Updates neu laden",
+    "sample": "{{shown}} von {{total}} angezeigt",
+    "less": "Erste acht anzeigen",
+    "all": "Alle Updates anzeigen",
+    "fixedCount": "{{count}} ausgewählte Updates",
+    "coverage": "Artikeltext verfügbar {{text}} · Nur Zusammenfassung {{summaries}} · Kein Text {{missing}} · URL fehlt {{origin}}",
+    "unverified": "Prüfe nach der Erstellung die gespeicherten Belege. Aussagen wurden nicht verifiziert.",
+    "basicChecks": "Grundprüfungen bestanden",
+    "otherUpdates": "{{count}} außerhalb der Auswahl",
+    "reviewSelection": "Auswahl unter „Updates“ prüfen",
+    "combined": "{{count}} Durchläufe ({{runs}}). Gespeichert unter Durchlauf Nr. {{primary}}. Nur markierte Artikel werden einbezogen.",
+    "itemRun": "Durchlauf Nr. {{id}}",
+    "combined_one": "{{count}} Durchlauf ({{runs}}). Gespeichert unter Durchlauf Nr. {{primary}}. Nur markierte Artikel werden einbezogen.",
+    "sourceChoice": "Welche Aktualisierungen soll der Bericht enthalten?",
+    "fixedCount_one": "{{count}} ausgewählte Aktualisierung"
   },
   "outputs": {
     "title": "Berichte",
@@ -2532,7 +2780,8 @@
       "partial": "Teilweise",
       "pending": "Ausstehend",
       "sent": "Gesendet",
-      "stored": "Gespeichert"
+      "stored": "Gespeichert",
+      "issues": "Issues"
     },
     "audioStatus": {
       "completed": "Abgeschlossen",
@@ -2608,7 +2857,26 @@
     "totalItems_other": "{{total}} Berichte",
     "deliveryIssuesBannerTitle_one": "Zustellungsprobleme bei {{count}} Bericht erkannt.",
     "deliveryIssuesBannerTitle_other": "Zustellungsprobleme bei {{count}} Berichten erkannt.",
-    "chatAbout": "Darüber chatten"
+    "chatAbout": "Darüber chatten",
+    "chatLargeContentTitle": "Large report context",
+    "chatLargeContentDescription": "This report contains {{characters}} characters, which may exceed your model context window. Continue to Chat?",
+    "chatContinue": "Continue to Chat",
+    "stageRetryQueued": "Retry started for {{stage}}.",
+    "stageRetryError": "Failed to retry stage.",
+    "diagnosticsLabel": "Diagnostics",
+    "chatbookPath": "Chatbook",
+    "stageRecoveryLabel": "Stage recovery",
+    "retryDeliveryAdapter": "Retry {{adapter}} delivery",
+    "pageIndicator": "Page {{page}} of {{total}}",
+    "deliveryIssuesShowIssues": "Show issues",
+    "deliveryIssuesOpenActivity": "Open Activity",
+    "audioRetry": "Öffne „Aktivität“, um den ursprünglichen Audioschritt zu prüfen und ihn erneut zu versuchen, sobald er verfügbar ist.",
+    "openActivity": "Aktivität öffnen",
+    "loadingOriginals": "Ursprüngliche Eingaben werden geprüft…",
+    "missingOriginals": "Ursprüngliche Eingaben nicht verfügbar. Wähle die Updates erneut aus, um einen neuen Bericht zu erstellen.",
+    "reselect": "Updates auswählen",
+    "sameInputs": "{{count}} ursprüngliche Updates · Keine hinzugefügt oder entfernt · {{format}} · Vorlagenversion {{version}}",
+    "latest": "neueste/Standard"
   },
   "templates": {
     "title": "Vorlagen",
@@ -2678,7 +2946,8 @@
       "description": "Beschreibung",
       "format": "Format",
       "updated": "Aktualisiert",
-      "actions": "Aktionen"
+      "actions": "Aktionen",
+      "usedBy": "Used by monitors"
     },
     "fields": {
       "name": "Vorlagenname",
@@ -2711,7 +2980,10 @@
       "renderWarningsTitle": "Warnungen beim Rendern",
       "renderErrorTitle": "Live-Vorschau fehlgeschlagen",
       "renderErrorHint": "Prüfen Sie die Vorlagensyntax oder wählen Sie einen anderen Lauf und versuchen Sie die Live-Vorschau erneut.",
-      "liveEmpty": "Noch kein Vorschauinhalt. Die Vorlage wird nach kurzer Verzögerung gerendert."
+      "liveEmpty": "Noch kein Vorschauinhalt. Die Vorlage wird nach kurzer Verzögerung gerendert.",
+      "sampleDataOption": "Sample briefing data (built-in)",
+      "sampleNote": "Live preview is rendering locally with built-in sample briefing data.",
+      "useSampleData": "Preview with sample data"
     },
     "docs": {
       "tab": "Variablen",
@@ -2781,8 +3053,66 @@
     "versionLoaded": "Vorlagenversion {{version}} geladen",
     "versionTools": "Versionswerkzeuge",
     "visual": {
-      "tab": "Visuell"
-    }
+      "tab": "Visuell",
+      "generateFailed": "Section generation failed",
+      "title": "Visual block composer",
+      "addBlock": "Add {{label}}",
+      "addRawCode": "Add Raw Code",
+      "sectionGeneration": "Manual section generation",
+      "selectRunPlaceholder": "Select run for section generation",
+      "emptyTitle": "No visual blocks yet",
+      "emptyDescription": "Add blocks above to start building this template.",
+      "generateSection": "Generate section",
+      "disabled": "Disabled",
+      "toggleBlock": "Enable {{label}} block",
+      "moveUp": "Move {{label}} up",
+      "moveDown": "Move {{label}} down",
+      "removeBlockAria": "Remove {{label}} block",
+      "promptPlaceholder": "Inline prompt for this section",
+      "stylePlaceholder": "Style hint",
+      "length": {
+        "short": "Short",
+        "medium": "Medium",
+        "long": "Long"
+      },
+      "sourcePlaceholder": "Block content/Jinja source",
+      "generateDisabledHint": "Select a completed run above to generate this section with AI."
+    },
+    "flowCheck": {
+      "title": "Final flow-check",
+      "suggestOnly": "Suggest only",
+      "autoApply": "Auto apply",
+      "issuesTitle": "Flow issues",
+      "diffAria": "Template flow-check diff",
+      "noDiffTitle": "No diff available yet",
+      "noDiffDescription": "Run flow-check to generate suggestions.",
+      "accept": "Accept",
+      "reject": "Reject",
+      "revert": "Revert",
+      "sampleEmptySections": "Add at least one section to run flow-check against sample data.",
+      "run": "Run flow-check"
+    },
+    "hideReferencePanel": "Hide variables & snippets",
+    "showReferencePanel": "Show variables & snippets",
+    "formatLockedHint": "Format is locked after creation to keep template keys consistent.",
+    "snippets": {
+      "searchPlaceholder": "Search snippets…",
+      "empty": "No matching snippets found."
+    },
+    "insert": "Insert",
+    "variables": {
+      "searchPlaceholder": "Search variables…",
+      "empty": "No matching variables found."
+    },
+    "assignedSuccess": "Assigned {{template}} to {{monitor}}.",
+    "assignError": "Failed to assign template to monitor.",
+    "unused": "Unused",
+    "usedByMore": "+{{count}} more",
+    "assignToMonitor": "Assign to monitor",
+    "assignModalTitle": "Assign template to monitor",
+    "assignAction": "Assign",
+    "assignModalDescription": "Choose a monitor to use \\",
+    "assignMonitorPlaceholder": "Select a monitor"
   },
   "settings": {
     "title": "Einstellungen",
@@ -2821,9 +3151,12 @@
         "cluster": "Thema",
         "members": "Aussagen",
         "updated": "Aktualisiert",
-        "subscribed": "Enthalten"
-      }
-    }
+        "subscribed": "Enthalten",
+        "topic": "Tracked topic"
+      },
+      "trackedTopicsTitle": "Tracked topics"
+    },
+    "notificationsLink": "Notification preferences"
   },
   "documentTitle": "{{name}} | Watchlists",
   "subViews": {
@@ -2882,5 +3215,156 @@
     "pageOf": "Seite {{page}} von {{pages}}",
     "workspacePages": "Watchlist-Seiten",
     "rulePages": "Regelseiten"
+  },
+  "discoveryChat": {
+    "title": "Feeds entdecken",
+    "findFeedsButton": "Feeds finden",
+    "discoverWithAi": "Mit KI entdecken",
+    "targetWatchlistLabel": "Ziel-Watchlist",
+    "defaultWatchlistBadge": "Standard-Watchlist",
+    "watchlistFallbackName": "Watchlist #{{id}}",
+    "clearChat": "Chat leeren",
+    "openInChat": "Im Chat öffnen",
+    "offlineTitle": "Server ist offline",
+    "offlineDescription": "Verbinden Sie sich in den Einstellungen mit Ihrem tldw-Server, bevor Sie Feeds entdecken.",
+    "noModelTitle": "Kein KI-Modell konfiguriert",
+    "noModelDescription": "Konfigurieren oder wählen Sie ein KI-Modell unter Einstellungen -> Anbieter, um Feeds zu entdecken.",
+    "unreachableModelTitle": "Ausgewähltes Modell ist nicht erreichbar",
+    "unreachableModelDescription": "Prüfen Sie Ihre Modellanbieter-Verbindung unter Einstellungen -> Anbieter oder wählen Sie ein anderes Modell.",
+    "openProviderSettings": "Einstellungen -> Anbieter",
+    "noToolsTitle": "Ausgewähltes Modell unterstützt keine Live-Tool-Aufrufe",
+    "noToolsDescription": "Sie können weiterhin nach Feed-Vorschlägen fragen und die Inline-Chips „URL testen“ verwenden, um Feeds live zu prüfen.",
+    "capabilityWebSearchOff": "Websuche aus",
+    "capabilityWebSearchOffHint": "Websuche ist aus. Fügen Sie URLs ein oder fragen Sie nach Empfehlungen zur Live-Prüfung.",
+    "capabilityPreviewOff": "Live-Feed-Vorschau deaktiviert",
+    "capabilityPreviewOffHint": "Die Live-Feed-Vorschau ist durch die Serverrichtlinie deaktiviert.",
+    "emptyTitle": "Zuverlässige Feeds für Ihre Watchlist finden",
+    "emptyDescription": "Fragen Sie nach RSS-Feeds, Blogs, Newslettern oder überwachten Websites. Gefundene Feeds werden live geprüft, bevor Sie sie hinzufügen.",
+    "starterAiTech": "Top-RSS-Feeds für KI- und Tech-News finden",
+    "starterReliableNews": "Zuverlässige Nachrichten-Feeds für diese Watchlist vorschlagen",
+    "starterCybersecurity": "Blogs und Newsletter über Cybersicherheit entdecken",
+    "starterReleaseNotes": "Offizielle Release Notes und Engineering-Blogs finden",
+    "thinking": "Feeds werden gesucht und geprüft...",
+    "toolActivity": {
+      "webSearch": "Websuche",
+      "verifyFeed": "Feed prüfen",
+      "addFeed": "Feed hinzufügen",
+      "readWatchlists": "Watchlists prüfen"
+    },
+    "untestedUrlsLabel": "Erwähnte ungeprüfte URLs",
+    "testUrl": "URL testen",
+    "inputLabel": "Entdeckungs-Prompt",
+    "inputPlaceholder": "Nach RSS-Feeds oder Blogs fragen oder Website-URL einfügen...",
+    "send": "Senden",
+    "stop": "Stopp",
+    "sourceType": {
+      "rss": "RSS",
+      "site": "Website",
+      "forum": "Forum"
+    },
+    "added": "Hinzugefügt",
+    "alreadyInWatchlist": "Bereits in Watchlist",
+    "itemCount_one": "{{count}} aktuelle Aktualisierung",
+    "itemCount_other": "{{count}} aktuelle Aktualisierungen",
+    "feedNameLabel": "Feed-Name",
+    "openFeedUrl": "Feed-URL öffnen: {{url}}",
+    "headlinesHeading": "Beispiel-Aktualisierungen",
+    "addToWatchlist": "Zur Watchlist hinzufügen",
+    "addedToWatchlist": "Zur Watchlist hinzugefügt",
+    "addAllVerified": "Alle geprüften hinzufügen ({{count}})",
+    "discoveredFeedsLabel": "Gefundene Feeds zum Testen",
+    "testAndAdd": "Testen & hinzufügen"
+  },
+  "starterLists": {
+    "toolbarButton": "Starterlisten",
+    "emptyStateButton": "Starterlisten durchsuchen",
+    "modalTitle": "Starter-Feedlisten",
+    "loading": "Starter-Feedlisten werden geladen...",
+    "errorContext": "Starter-Feedlisten",
+    "emptyCatalog": "Keine Starter-Feedlisten verfügbar.",
+    "noMatchingPacks": "Keine Starterlisten entsprechen Ihrem Filter.",
+    "resetFilters": "Filter zurücksetzen",
+    "searchPlaceholder": "Starterlisten oder Feeds suchen...",
+    "searchLabel": "Starterlisten suchen",
+    "domains": {
+      "filterLabel": "Nach Bereich filtern",
+      "all": "Alle",
+      "news": "Nachrichten",
+      "general": "Allgemein",
+      "ctiOsint": "CTI / OSINT"
+    },
+    "feedCount_one": "{{count}} Feed",
+    "feedCount_other": "{{count}} Feeds",
+    "alreadyAddedCount": "{{count}} bereits hinzugefügt",
+    "backToLists": "Zurück zu den Starterlisten",
+    "targetMode": {
+      "label": "Ziel",
+      "createNew": "Neue Watchlist erstellen",
+      "addToCurrent": "Zur aktuellen Watchlist hinzufügen ({{name}})"
+    },
+    "watchlistNameLabel": "Watchlist-Name",
+    "watchlistNamePlaceholder": "Watchlist-Namen eingeben",
+    "scheduleStarterMonitor": "Starter-Monitor planen",
+    "schedulePresetLabel": "Monitor-Zeitplan",
+    "schedule": {
+      "daily": "Täglich (08:00)",
+      "weekdays": "Werktags (Mo–Fr 08:00)",
+      "hourly": "Stündlich",
+      "none": "Nur manuell (kein Zeitplan)"
+    },
+    "timezoneLabel": "Zeitzone",
+    "timezonePlaceholder": "UTC",
+    "feedsHeading": "Feeds in diesem Paket",
+    "selectAll": "Alle auswählen",
+    "deselectAll": "Auswahl aufheben",
+    "selectedCount": "{{selected}} von {{total}} ausgewählt",
+    "inThisWatchlist": "In dieser Watchlist",
+    "inAnotherWatchlist": "In einer anderen Watchlist",
+    "paywallFree": "Ohne Paywall",
+    "allFeedsAlreadyAdded": "Alle Feeds in diesem Paket sind bereits in dieser Watchlist",
+    "applyCreate": "Watchlist erstellen & Feeds hinzufügen",
+    "applyAddToCurrent": "Zur aktuellen Watchlist hinzufügen",
+    "applyOperation": "Starterliste anwenden",
+    "appliedCreatedTitle": "{{name}} erstellt",
+    "appliedUpdatedTitle": "{{name}} aktualisiert",
+    "appliedSummary_one": "{{count}} Feed zu {{name}} hinzugefügt.",
+    "appliedSummary_other": "{{count}} Feeds zu {{name}} hinzugefügt.",
+    "appliedSummaryWithExisting_one": "{{count}} neuen Feed ({{existing}} bereits erfasst) zu {{name}} hinzugefügt.",
+    "appliedSummaryWithExisting_other": "{{count}} neue Feeds ({{existing}} bereits erfasst) zu {{name}} hinzugefügt.",
+    "discoverMoreWithAi": "Mehr mit KI entdecken"
+  },
+  "setup": {
+    "scheduledSuccess": "Briefing geplant. Feeds, Filter und Zustellung kannst du unter „Monitore“ bearbeiten.",
+    "savedSuccess": "Monitor gespeichert. Unter „Monitore“ kannst du ihn ausführen oder bearbeiten."
+  },
+  "assist": {
+    "loading": "Konfigurierte Modelle werden geprüft…",
+    "unavailable": "Kein konfiguriertes Modell verfügbar. Gib einen Ausdruck ein oder prüfe die Modelleinstellungen.",
+    "retry": "Erneut versuchen",
+    "privacy": "Nur die folgende Frage wird an das ausgewählte Modell gesendet. Der Anbieter kann extern sein und Gebühren erheben. Lass private Angaben weg.",
+    "model": "Anbieter und Modell",
+    "choose": "Modell auswählen",
+    "question": "Was möchtest du verfolgen?",
+    "send": "Frage senden",
+    "failed": "Kein brauchbarer Vorschlag. Vereinfache die Frage oder gib selbst einen Ausdruck ein.",
+    "review": "Wähle einen Ausdruck, um das Muster durch „Schlüsselwort“ und „Enthält“ zu ersetzen. Ausschlüsse, Zeitvorgaben und kombinierte Bedingungen werden nicht unterstützt. Teste die Regel vor dem Speichern.",
+    "phrase": "Vorgeschlagener Ausdruck {{number}}",
+    "use": "Ausdruck verwenden",
+    "remove": "Entfernen",
+    "close": "Vorschläge schließen",
+    "open": "Ausdruck mit KI vorschlagen"
+  },
+  "draft": {
+    "unavailable": "Entwurfsspeicher nicht verfügbar. Lass den Editor geöffnet, um Änderungen zu behalten.",
+    "unsafe": "Entferne Zugangsdaten oder private Links, bevor du einen Entwurf speicherst.",
+    "invalid": "Dieser Entwurf ist abgelaufen oder ungültig.",
+    "restored": "Entwurf wiederhergestellt. Prüfe die Änderungen vor dem Absenden.",
+    "notice": "Entwürfe bleiben bis zu 24 Stunden in diesem Browser-Tab gespeichert. Lass vertrauliche Daten weg.",
+    "save": "Entwurf in diesem Tab speichern",
+    "resume": "Entwurf fortsetzen",
+    "discard": "Entwurf verwerfen",
+    "saved": "Entwurf gespeichert am {{date}}.",
+    "reportFields": "Speichert Titel und Berichtseinstellungen. Öffne diesen Durchlauf erneut oder markiere dieselben Artikel, um fortzufahren. Prüfe vor dem Erstellen die aktuellen Eingaben.",
+    "briefingFields": "Speichert die Auswahl bestehender Feeds, den Zeitplan und die Texteinstellungen. Prüfe die Feeds nach dem Wiederherstellen. URLs, Zustellung, Stimmen, Anbieter und Testergebnisse werden ausgelassen. Prüfe unter „Monitore“, welche Entwürfe bereits getestet wurden, bevor du einen weiteren erstellst."
   }
 }

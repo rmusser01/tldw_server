@@ -421,11 +421,11 @@ describe("TemplatesTab", () => {
       error: null
     } as any)
     deleteMutateAsync.mockResolvedValue(undefined)
-    vi.spyOn(window, "confirm").mockReturnValue(true)
 
     render(<TemplatesTab />)
 
     fireEvent.click(screen.getByRole("button", { name: "Delete template" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Delete" }))
 
     await waitFor(() => {
       expect(deleteMutateAsync).toHaveBeenCalledWith({
@@ -433,7 +433,6 @@ describe("TemplatesTab", () => {
         expectedVersion: 3
       })
     })
-
   })
 
   it("clears a stale search and selects another template after deleting the last match", async () => {
@@ -456,7 +455,6 @@ describe("TemplatesTab", () => {
       error: null
     } as any)
     deleteMutateAsync.mockResolvedValue(undefined)
-    vi.spyOn(window, "confirm").mockReturnValue(true)
 
     render(<TemplatesTab />)
 
@@ -464,6 +462,7 @@ describe("TemplatesTab", () => {
       target: { value: "Basic" }
     })
     fireEvent.click(screen.getByRole("button", { name: "Delete template" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Delete" }))
 
     await waitFor(() => {
       expect(deleteMutateAsync).toHaveBeenCalledWith({
@@ -474,7 +473,6 @@ describe("TemplatesTab", () => {
 
     expect(screen.getByPlaceholderText("Search templates")).toHaveValue("")
     expect(screen.getByDisplayValue("Chemistry facts")).toBeInTheDocument()
-
   })
 
   it("blocks save when a placeholder key is not used in any targeted field", async () => {

@@ -15,7 +15,6 @@ Metadata: card_id, board_id, list_id, due_date, priority, labels, created_at
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import os
 from typing import Any
@@ -345,13 +344,7 @@ class KanbanVectorSearch:
                     require_redis=not redis_pipeline.allow_stub(),
                 )
             except Exception:
-                with contextlib.suppress(Exception):
-                    jm.fail_job(
-                        int(root_job["id"]),
-                        error="Failed to enqueue kanban embeddings job to Redis",
-                        retryable=False,
-                        enforce=False,
-                    )
+                redis_pipeline.fail_dispatch_root(jm, root_job, "Failed to enqueue kanban embeddings job to Redis")
                 raise
 
             logger.debug(f"Queued embeddings for card {card_id} (user {self.user_id})")
@@ -420,6 +413,8 @@ class KanbanVectorSearch:
             return []
 
         try:
+            from tldw_Server_API.app.core.Embeddings.provider_runtime import REQUEST_TIMEOUT
+
             # Build where filter
             where_filter: dict[str, Any] | None = None
             if board_id or priority:
@@ -436,6 +431,7 @@ class KanbanVectorSearch:
                 k=limit,
                 where_filter=where_filter,
                 include_fields=["metadatas", "distances"],
+                embedding_timeout=REQUEST_TIMEOUT,  # a search request waits as long as any embeddings request
             )
 
             # Convert results to our format
@@ -458,6 +454,10 @@ class KanbanVectorSearch:
             return search_results
 
         except Exception as e:
+            from tldw_Server_API.app.core.Embeddings.provider_runtime import is_embeddings_refusal
+
+            if is_embeddings_refusal(e):
+                raise  # owner decision 8: the search answers with the refusal, not with keyword results
             logger.warning(f"Vector search failed for user {self.user_id}: {e}")
             return []
 

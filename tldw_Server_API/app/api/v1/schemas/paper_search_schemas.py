@@ -25,10 +25,10 @@ class BioRxivPaper(BaseModel):
 class BioRxivSearchResponse(BaseModel):
     query_echo: dict[str, Any]
     items: list[BioRxivPaper]
-    total_results: int
+    total_results: int | None
     page: int
     results_per_page: int
-    total_pages: int
+    total_pages: int | None
     pagination: PagePaginationMeta
 
 
@@ -78,10 +78,10 @@ class BioRxivPublishedRecord(BaseModel):
 class BioRxivPubsSearchResponse(BaseModel):
     query_echo: dict[str, Any]
     items: list[BioRxivPublishedRecord]
-    total_results: int
+    total_results: int | None
     page: int
     results_per_page: int
-    total_pages: int
+    total_pages: int | None
     pagination: PagePaginationMeta
 
 
@@ -266,6 +266,13 @@ class GenericPageSearchResponse(BaseModel):
     pagination: PagePaginationMeta
 
 
+class FigsharePageSearchResponse(GenericPageSearchResponse):
+    """Uncounted Figshare pages expose navigation even when totals are unknown."""
+
+    total_results: int | None
+    total_pages: int | None
+
+
 class IEEESearchRequestForm:
     def __init__(
         self,
@@ -337,10 +344,10 @@ class BioRxivFunderPaper(BaseModel):
 class BioRxivFunderSearchResponse(BaseModel):
     query_echo: dict[str, Any]
     items: list[BioRxivFunderPaper]
-    total_results: int
+    total_results: int | None
     page: int
     results_per_page: int
-    total_pages: int
+    total_pages: int | None
     pagination: PagePaginationMeta
 
 

@@ -133,7 +133,7 @@ class _RejectingResponse(DummyResponse):
     [
         (401, "provider_authentication_failed"),
         (403, "provider_authentication_failed"),
-        (429, "provider_unavailable"),
+        (429, "provider_rate_limited"),
         (404, "provider_unavailable"),
         (500, "provider_unavailable"),
     ],

@@ -8,6 +8,7 @@ import inspect
 import re
 import traceback
 from collections.abc import Callable, Iterable
+from contextlib import suppress
 from copy import deepcopy
 from datetime import datetime, timezone
 from typing import Any, Protocol
@@ -28,6 +29,7 @@ from mcp_unified.federation.models import (
     FederationPolicyDenied,
     VirtualExternalTool,
 )
+from mcp_unified.federation.tool_discovery import IncompleteToolCatalog
 from mcp_unified.federation.transports import ExternalFederationTransport
 from mcp_unified.interfaces.storage import AuditStore, ExternalRegistryStore
 from mcp_unified.storage import AuditEvent, ExternalServerDefinition
@@ -149,9 +151,13 @@ class GatewayExternalRuntimeManager:
             await self._close_stopped_transport(server.id, previous)
 
         transport, tools = await self._connect_and_discover_server(server)
-        async with self._lock:
-            replaced = self._pop_runtime_unlocked(server.id)
-            self._commit_started_runtime_unlocked(server, transport, tools)
+        try:
+            async with self._lock:
+                replaced = self._pop_runtime_unlocked(server.id)
+                self._commit_started_runtime_unlocked(server, transport, tools)
+        except asyncio.CancelledError:
+            await asyncio.shield(self._close_best_effort(transport))
+            raise
         if replaced is not None:
             await self._close_stopped_transport(server.id, replaced)
 
@@ -804,8 +810,14 @@ class GatewayExternalRuntimeManager:
         transport: ExternalFederationTransport,
     ) -> None:
         close_error: str | None = None
+        close_task = asyncio.create_task(transport.close())
         try:
-            await transport.close()
+            await asyncio.shield(close_task)
+        except asyncio.CancelledError:
+            # The registry already released this transport. Finish closing it before leaving.
+            with suppress(Exception):
+                await asyncio.shield(close_task)
+            raise
         except Exception as exc:  # noqa: BLE001 - stop must still clear state.
             close_error = self._exception_summary(exc)
         payload: dict[str, Any] = {
@@ -826,15 +838,15 @@ class GatewayExternalRuntimeManager:
         server: ExternalServerDefinition,
     ) -> tuple[ExternalFederationTransport, list[ExternalToolDefinition]]:
         transport: ExternalFederationTransport | None = None
+        discovered = False
         try:
             transport = self._transport_factory(server.model_copy(deep=True))
             await transport.connect()
             tools = await transport.list_tools()
+            discovered = True
         except Exception as exc:  # noqa: BLE001 - transport adapters define their own errors.
             async with self._lock:
                 self._last_errors[server.id] = self._exception_summary(exc)
-            if transport is not None:
-                await self._close_best_effort(transport)
             await self._audit_best_effort(
                 "external_server.lifecycle",
                 payload={
@@ -851,6 +863,9 @@ class GatewayExternalRuntimeManager:
                 reason_code="external_server_start_failed",
                 server_id=server.id,
             ) from exc
+        finally:
+            if transport is not None and not discovered:
+                await asyncio.shield(self._close_best_effort(transport))
         return transport, tools
 
     def _commit_started_runtime_unlocked(
@@ -875,7 +890,8 @@ class GatewayExternalRuntimeManager:
             async with self._lock:
                 if self._transports.get(server_id) is transport:
                     self._last_errors[server_id] = self._exception_summary(exc)
-                    self._clear_server_tools(server_id)
+                    if not isinstance(exc, IncompleteToolCatalog):
+                        self._clear_server_tools(server_id)
             await self._audit_best_effort(
                 "external_server.discovery",
                 payload={

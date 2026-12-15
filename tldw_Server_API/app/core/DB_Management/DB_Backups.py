@@ -6,15 +6,24 @@ import os
 import shutil
 import sqlite3
 import subprocess
+import tempfile
 import time
 import urllib.parse
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from datetime import datetime
+from pathlib import Path
 from typing import Optional
-from uuid import uuid4
 
 from loguru import logger
 
-from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseBackend
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseBackend, DatabaseConfig
+from tldw_Server_API.app.core.DB_Management.conversation_preference_restore_guard import (
+    POSTGRES_PREFERENCE_PROBE_ARGS,
+    PREFERENCE_RESTORE_BLOCKED,
+    SQLITE_PREFERENCE_PROBE,
+    postgres_archive_mentions_preferences,
+)
 
 # Local Imports:
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
@@ -48,6 +57,30 @@ def _sqlite_error_is_busy(exc: BaseException) -> bool:
     )
 
 
+_POSTGRES_TOOL_ENV = frozenset({"PGPASSWORD", "PGSSLMODE", "PGSSLROOTCERT", "PGCONNECT_TIMEOUT"})
+_POSTGRES_LEGACY_AUTH_ENV = frozenset({"PGSSLCERT", "PGSSLKEY", "PGPASSFILE"})
+
+
+def _refuse_sqlite_preference_state(connection: sqlite3.Connection) -> None:
+    """Do not restore a reserved preference relation without a recovery owner."""
+    if connection.execute(SQLITE_PREFERENCE_PROBE).fetchone() != (0,):
+        raise sqlite3.OperationalError(PREFERENCE_RESTORE_BLOCKED)
+
+
+def _readonly_sqlite_uri(source: str, *, is_uri: bool) -> str:
+    if not is_uri:
+        return f"{Path(source).absolute().as_uri()}?mode=ro"
+    if _sqlite_uri_to_path(source) is None:
+        raise sqlite3.OperationalError("restore requires a file-backed SQLite database")
+    # Keep the URI path (including encoded separators); do not use caller modes or VFS options.
+    return source.split("#", 1)[0].split("?", 1)[0] + "?mode=ro"
+
+
+def _refuse_sqlite_preference_file(path: str, *, is_uri: bool = False, timeout: float = 0.5) -> None:
+    with closing(sqlite3.connect(_readonly_sqlite_uri(path, is_uri=is_uri), uri=True, timeout=timeout)) as connection:
+        _refuse_sqlite_preference_state(connection)
+
+
 def _copy_sqlite_database_via_backup(
     *,
     source_db_path: str,
@@ -57,9 +90,8 @@ def _copy_sqlite_database_via_backup(
 ) -> None:
     """Copy SQLite database contents using SQLite's backup API.
 
-    When ``require_target_exclusive_lock`` is True, this performs a preflight
-    exclusive-lock check on the target so restore callers fail safely when
-    other writers/readers are active.
+    Restore callers inspect the pinned source and check the target under the
+    existing exclusive-lock preflight before attempting to write pages.
     """
     source_path = str(source_db_path).strip()
     target_path = str(target_db_path).strip()
@@ -75,6 +107,7 @@ def _copy_sqlite_database_via_backup(
     # within the configured backup base directory. Restore-mode callers
     # intentionally target live database paths and should be validated by their
     # own DB-path validation before reaching this helper.
+    target_parent = ""
     if not target_is_uri:
         normalized_target_path = os.path.realpath(os.path.abspath(target_path))
         if not require_target_exclusive_lock:
@@ -89,43 +122,101 @@ def _copy_sqlite_database_via_backup(
         target_path = normalized_target_path
 
         target_parent = os.path.dirname(target_path)
-        if target_parent:
+        if target_parent and not require_target_exclusive_lock:
             os.makedirs(target_parent, exist_ok=True)
 
     timeout = max(0.0, float(lock_timeout_seconds))
     busy_timeout_ms = int(timeout * 1000)
 
-    # Preflight lock check for restore callers: fail fast if the target DB is
-    # currently busy instead of attempting any raw file replacement.
     if require_target_exclusive_lock:
-        with sqlite3.connect(target_path, timeout=timeout, uri=target_is_uri) as guard:
-            guard.execute(f"PRAGMA busy_timeout={busy_timeout_ms}")
-            guard.execute("BEGIN EXCLUSIVE")
-            guard.rollback()
+        source_path = _readonly_sqlite_uri(source_path, is_uri=source_is_uri)
+        source_is_uri = True
 
-    with sqlite3.connect(source_path, timeout=timeout, uri=source_is_uri) as source:
+    with closing(sqlite3.connect(source_path, timeout=timeout, uri=source_is_uri)) as source:
         source.execute(f"PRAGMA busy_timeout={busy_timeout_ms}")
-        # Best-effort checkpoint to reduce WAL sidecar churn around backups.
-        try:
-            source.execute("PRAGMA wal_checkpoint(PASSIVE)")
-        except sqlite3.OperationalError:
-            pass
+        if require_target_exclusive_lock:
+            # Validation and copy must read the same snapshot even in WAL mode.
+            source.execute("BEGIN")
+            _refuse_sqlite_preference_state(source)
+            if target_parent:
+                os.makedirs(target_parent, exist_ok=True)
+            target_file = _sqlite_uri_to_path(target_path) if target_is_uri else target_path
+            if target_file is None:
+                raise sqlite3.OperationalError("restore requires a file-backed SQLite database")
+            if os.path.lexists(target_file):
+                # Refuse before a write-capable connection can checkpoint a retained WAL.
+                _refuse_sqlite_preference_file(target_path, is_uri=target_is_uri, timeout=timeout)
+        else:
+            # Best-effort checkpoint to reduce WAL sidecar churn around backups.
+            try:
+                source.execute("PRAGMA wal_checkpoint(PASSIVE)")
+            except sqlite3.OperationalError:
+                pass
 
-        with sqlite3.connect(target_path, timeout=timeout, uri=target_is_uri) as target:
+        with closing(sqlite3.connect(target_path, timeout=timeout, uri=target_is_uri)) as target:
             target.execute(f"PRAGMA busy_timeout={busy_timeout_ms}")
-            busy_started_at: float | None = None
+            if require_target_exclusive_lock:
+                target.execute("BEGIN EXCLUSIVE")
+                _refuse_sqlite_preference_state(target)
+                # SQLite's backup API needs a destination with no open transaction.
+                target.rollback()
+            _backup_sqlite_pages(source, target, timeout)
 
-            def _backup_progress(status: int, _remaining: int, _total: int) -> None:
-                nonlocal busy_started_at
-                if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
-                    if busy_started_at is None:
-                        busy_started_at = time.monotonic()
-                    elif timeout > 0 and (time.monotonic() - busy_started_at) >= timeout:
-                        raise sqlite3.OperationalError("database is busy")
-                else:
-                    busy_started_at = None
 
-            source.backup(target, pages=256, progress=_backup_progress, sleep=0.05)
+def _backup_sqlite_pages(source: sqlite3.Connection, target: sqlite3.Connection, timeout: float) -> None:
+    """Copy pages online, limiting how long the backup retries a busy lock."""
+    busy_started_at: float | None = None
+
+    def progress(status: int, _remaining: int, _total: int) -> None:
+        nonlocal busy_started_at
+        if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            now = time.monotonic()
+            if busy_started_at is None:
+                busy_started_at = now
+            elif timeout > 0 and now - busy_started_at >= timeout:
+                raise sqlite3.OperationalError("database is busy")
+        else:
+            busy_started_at = None
+
+    source.backup(target, pages=256, progress=progress, sleep=0.05)
+
+
+def backup_sqlite_database_file(source_path: Path, destination: Path) -> Path:
+    """Publish a standalone snapshot to an explicit local CLI destination."""
+    if destination.is_dir():
+        destination = destination / source_path.name
+    source_path = source_path.resolve(strict=True)
+    destination = destination.resolve()
+    sidecars = ("-wal", "-shm", "-journal")
+    for suffix in ("", *sidecars):
+        protected = Path(f"{source_path}{suffix}")
+        if destination == protected or (
+            destination.exists() and protected.exists() and destination.samefile(protected)
+        ):
+            raise ValueError("Backup destination must differ from the source database and its sidecars")
+
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    # Stage next to the destination so replacement stays on the same filesystem.
+    with tempfile.TemporaryDirectory(prefix=".sqlite-backup-", dir=destination.parent) as directory:
+        staged = Path(directory) / "backup.db"
+        staged.touch(mode=0o600)
+        timeout = 0.5
+        with closing(sqlite3.connect(f"{source_path.as_uri()}?mode=ro", uri=True, timeout=timeout)) as source:
+            # Pin one read snapshot even if the WAL writer commits between batches.
+            source.execute("BEGIN")
+            source.execute("SELECT rootpage FROM sqlite_schema LIMIT 1").fetchone()
+            with closing(sqlite3.connect(staged, timeout=timeout)) as target:
+                _backup_sqlite_pages(source, target, timeout)
+                target.execute("PRAGMA journal_mode=DELETE").fetchone()
+        # Old WAL frames or a rollback journal must never be paired with a new main file.
+        if any(os.path.lexists(f"{destination}{suffix}") for suffix in sidecars):
+            raise ValueError("Backup destination has SQLite sidecars; close it and finish recovery before replacing it")
+        if destination.exists():
+            # An explicit output path can also point at a live database.
+            for path in (staged, destination):
+                _refuse_sqlite_preference_file(str(path), timeout=timeout)
+        os.replace(staged, destination)
+    return destination
 
 
 def restore_sqlite_database_file(
@@ -311,6 +402,24 @@ def init_backup_directory(backup_base_dir: str, db_name: str) -> str:
     return backup_dir
 
 
+@contextmanager
+def _staged_backup(backup_dir: str, prefix: str, extension: str) -> Iterator[tuple[str, str]]:
+    """Reserve a unique ID and publish its completed file on the same filesystem."""
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    while True:
+        with tempfile.TemporaryDirectory(dir=backup_dir, prefix=f".{prefix}_{timestamp}_") as staging:
+            # The directory reserves this ID until publication. If its random suffix
+            # was used by a prior completed backup, reserve another before writing.
+            filename = os.path.basename(staging)[1:] + extension
+            final = os.path.join(backup_dir, filename)
+            if os.path.lexists(final):
+                continue
+            partial = os.path.join(staging, "snapshot" + extension + ".partial")
+            yield partial, final
+            os.replace(partial, final)
+            return
+
+
 def create_backup(db_path: str, backup_dir: str, db_name: str) -> str:
     """Create a full backup of the database."""
     try:
@@ -344,23 +453,11 @@ def create_backup(db_path: str, backup_dir: str, db_name: str) -> str:
         safe_db_name = _sanitize_backup_label(db_name, "db")
         logger.info(f"  DB Name: {safe_db_name}")
 
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        backup_file = _safe_join(backup_dir, f"{safe_db_name}_backup_{timestamp}.db")
-        if not backup_file:
-            error_msg = "Invalid backup path"
-            logger.error(error_msg)
-            return error_msg
-        logger.info(f"  Full backup path: {backup_file}")
-
         # Create a backup using SQLite's backup API. Do not copy WAL/SHM sidecars:
         # sidecar replay against a different restore context can corrupt targets.
         source_connect_path = raw_db_path if is_uri else db_path
-        _copy_sqlite_database_via_backup(
-            source_db_path=source_connect_path,
-            target_db_path=backup_file,
-            require_target_exclusive_lock=False,
-            lock_timeout_seconds=0.5,
-        )
+        with _staged_backup(backup_dir, f"{safe_db_name}_backup", ".db") as (partial, backup_file):
+            _copy_sqlite_database_via_backup(source_db_path=source_connect_path, target_db_path=partial)
 
         logger.info(f"Backup created successfully: {backup_file}")
         return f"Backup created: {backup_file}"
@@ -396,24 +493,11 @@ def create_incremental_backup(db_path: str, backup_dir: str, db_name: str) -> st
             return error_msg
         os.makedirs(backup_dir, exist_ok=True)
 
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         safe_db_name = _sanitize_backup_label(db_name, "db")
-        backup_file = _safe_join(
-            backup_dir,
-            f"{safe_db_name}_incremental_{timestamp}.sqlib",
-        )
-        if not backup_file:
-            error_msg = "Invalid backup path"
-            logger.error(error_msg)
-            return error_msg
-
         source_connect_path = raw_db_path if is_uri else db_path
-        with sqlite3.connect(source_connect_path, uri=is_uri) as conn:
-            try:
-                conn.execute("VACUUM INTO ?", (backup_file,))
-            except sqlite3.OperationalError:
-                escaped_path = backup_file.replace("'", "''")
-                conn.execute(f"VACUUM INTO '{escaped_path}'")
+        with _staged_backup(backup_dir, f"{safe_db_name}_incremental", ".sqlib") as (partial, backup_file):
+            with closing(sqlite3.connect(source_connect_path, uri=is_uri)) as conn:
+                conn.execute("VACUUM INTO ?", (partial,))
 
         logger.info(f"Incremental backup created: {backup_file}")
         return f"Incremental backup created: {backup_file}"
@@ -473,21 +557,12 @@ def restore_single_db_backup(db_path: str, backup_dir: str, db_name: str, backup
             return f"Backup file not found: {backup_name}"
 
         if os.path.exists(db_path):
-            # Create a timestamp for the current db
-            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            _refuse_sqlite_preference_file(backup_path)
+            _refuse_sqlite_preference_file(db_path)
             safe_db_name = _sanitize_backup_label(db_name, "db")
-            current_backup = os.path.join(
-                backup_dir, f"{safe_db_name}_pre_restore_{timestamp}.db"
-            )
-
-            # Backup current database before restore
-            logger.info(f"Creating backup of current database: {current_backup}")
-            _copy_sqlite_database_via_backup(
-                source_db_path=db_path,
-                target_db_path=current_backup,
-                require_target_exclusive_lock=False,
-                lock_timeout_seconds=0.5,
-            )
+            with _staged_backup(backup_dir, f"{safe_db_name}_pre_restore", ".db") as (partial, current_backup):
+                logger.info(f"Creating backup of current database: {current_backup}")
+                _copy_sqlite_database_via_backup(source_db_path=db_path, target_db_path=partial)
         else:
             logger.info(
                 f"No existing database at {db_path}; skipping pre-restore snapshot."
@@ -563,6 +638,51 @@ def _pg_dump_path() -> Optional[str]:
     return path
 
 
+def postgres_backup_conninfo(dsn: str) -> dict[str, str]:
+    """Decode explicit libpq parameters supported by both snapshot clients."""
+    from psycopg import ProgrammingError
+    from psycopg.conninfo import conninfo_to_dict
+
+    try:
+        info = conninfo_to_dict(dsn)
+        supported = {"host", "port", "dbname", "user", "password", "sslmode", "sslrootcert", "connect_timeout"}
+        database = info.get("dbname", "")
+        if (
+            info.keys() - supported
+            or "," in info.get("host", "")
+            or "=" in database
+            or database.startswith(("postgres:", "postgresql:"))
+            or not 0 < int(info.get("port", "5432")) < 65536
+            or int(info.get("connect_timeout", "10")) <= 0
+        ):
+            raise ValueError
+    except (ProgrammingError, ValueError):
+        # Parser diagnostics can include the original credential-bearing DSN.
+        raise ValueError("Unsupported PostgreSQL backup connection parameters") from None
+    return info
+
+
+def _postgres_tool_connection(config: DatabaseConfig, *, bounded: bool) -> tuple[list[str], str, dict[str, str]]:
+    """Resolve the same target, credentials and transport settings for both tools."""
+    info = postgres_backup_conninfo(config.connection_string) if config.connection_string else {}
+    host = info.get("host") or config.pg_host or "localhost"
+    port = str(info.get("port") or config.pg_port or 5432)
+    user = info.get("user") or config.pg_user or "postgres"
+    database = info.get("dbname") or config.pg_database or "tldw"
+    env = os.environ.copy()
+    env["PGCONNECT_TIMEOUT"] = str(info.get("connect_timeout") or config.connect_timeout or 10)
+    if sslmode := info.get("sslmode") or config.pg_sslmode:
+        env["PGSSLMODE"] = sslmode
+    if "sslrootcert" in info:
+        env["PGSSLROOTCERT"] = info["sslrootcert"]
+    elif bounded:
+        # Offline recovery admits the configured certificate, never an ambient override.
+        env.pop("PGSSLROOTCERT", None)
+    if password := info.get("password", config.pg_password):
+        env["PGPASSWORD"] = password
+    return ["-h", host, "-p", port, "-U", user], database, env
+
+
 class PostgresToolTimeout(TimeoutError):
     """Retain uncertain tool ownership; callers must keep the target offline."""
 
@@ -576,17 +696,20 @@ class PostgresToolTimeout(TimeoutError):
 
 
 def _run_postgres_tool(
-    command: list[str], *, env: dict[str, str], timeout_seconds: float
+    command: list[str], *, env: dict[str, str], timeout_seconds: float | None, allow_legacy_auth: bool = False
 ) -> subprocess.CompletedProcess:
-    """Run one explicit tool with a deadline and graceful-only owned shutdown."""
+    """Run the client, retaining ownership through shutdown when given a deadline."""
+    if timeout_seconds is None:
+        return subprocess.run(command, env=env, capture_output=True, text=True)  # nosec B603 -- trusted tool, no shell.
     if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
         raise ValueError("positive_finite_tool_timeout_required")
     deadline = time.monotonic() + timeout_seconds
     # Ambient libpq target/SQL settings must not redirect an admitted database.
+    allowed = _POSTGRES_TOOL_ENV | _POSTGRES_LEGACY_AUTH_ENV if allow_legacy_auth else _POSTGRES_TOOL_ENV
     safe_env = {
         key: value
         for key, value in env.items()
-        if not key.startswith("PG") or key in {"PGPASSWORD", "PGSSLMODE", "PGCONNECT_TIMEOUT"}
+        if not key.startswith("PG") or key in allowed
     }
     process = subprocess.Popen(command, env=safe_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)  # nosec B603 -- trusted tool path and explicit argument list; no shell.
     try:
@@ -713,72 +836,29 @@ def create_postgres_backup(
         logger.error(msg)
         return msg
 
-    host = config.pg_host or "localhost"
-    port = str(config.pg_port or 5432)
-    dbname = config.pg_database or "tldw"
-    user = config.pg_user or "postgres"
-    password = config.pg_password or None
-
     backup_dir_real = _resolve_backup_dir(backup_dir)
     if not backup_dir_real:
         msg = "Invalid backup directory"
         logger.error(msg)
         return msg
     os.makedirs(backup_dir_real, exist_ok=True)
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    if label.startswith("postgresql"):
-        timestamp += "_" + uuid4().hex
     safe_label = _sanitize_backup_label(label, "content")
-    out_file = _safe_join(backup_dir_real, f"{safe_label}_pgdump_{timestamp}.dump")
-    if not out_file:
-        msg = "Invalid backup path"
-        logger.error(msg)
-        return msg
-
-    work_file = out_file + ".partial" if timeout_seconds is not None else out_file
-
-    # Build pg_dump command
-    cmd = [
-        pg_dump,
-        "-h",
-        host,
-        "-p",
-        port,
-        "-U",
-        user,
-        "-F",
-        "c",  # custom format (compressed, pg_restore-compatible)
-        "--no-owner",
-        "--no-privileges",
-        "-f",
-        work_file,
-        "--",
-        dbname,
-    ]
-
-    env = os.environ.copy()
-    env["PGCONNECT_TIMEOUT"] = str(config.connect_timeout or 10)
-    if config.pg_sslmode:
-        env["PGSSLMODE"] = str(config.pg_sslmode)
-    if password:
-        env["PGPASSWORD"] = str(password)
-
     try:
-        logger.info(f"Running pg_dump → {out_file}")
-        proc = (
-            _run_postgres_tool(cmd, env=env, timeout_seconds=timeout_seconds)
-            if timeout_seconds is not None
-            else subprocess.run(cmd, env=env, capture_output=True, text=True)
-        )
-        if proc.returncode != 0:
-            logger.error(f"pg_dump failed ({proc.returncode}): {proc.stderr.strip()}")
-            return f"pg_dump failed: {proc.stderr.strip()}"
-        if work_file != out_file:
-            os.replace(work_file, out_file)
+        target, dbname, env = _postgres_tool_connection(config, bounded=timeout_seconds is not None)
+        with _staged_backup(backup_dir_real, f"{safe_label}_pgdump", ".dump") as (partial, out_file):
+            logger.info(f"Running pg_dump → {out_file}")
+            cmd = [pg_dump, *target, "-F", "c", "--no-owner", "--no-privileges", "-f", partial, "--", dbname]
+            proc = _run_postgres_tool(cmd, env=env, timeout_seconds=timeout_seconds)
+            if proc.returncode:
+                raise subprocess.CalledProcessError(proc.returncode, pg_dump)
         logger.info(f"PostgreSQL backup created: {out_file}")
         return out_file
     except PostgresToolTimeout:
         raise
+    except subprocess.CalledProcessError as exc:
+        msg = f"pg_dump failed (exit status {exc.returncode})"
+        logger.error(msg)
+        return msg
     except FileNotFoundError:
         msg = "pg_dump executable not found; ensure PostgreSQL client tools are installed"
         logger.error(msg)
@@ -786,9 +866,6 @@ def create_postgres_backup(
     except Exception:  # noqa: BLE001
         logger.error("pg_dump error")
         return "pg_dump error"
-    finally:
-        if timeout_seconds is not None and os.path.isfile(work_file):
-            os.remove(work_file)
 
 
 def _get_postgres_backup_base_dir(config) -> str:
@@ -882,50 +959,70 @@ def restore_postgres_backup(
         logger.error(f"{msg}: {backup_id} (searched={deduped_candidates})")
         return f"{msg}: {backup_id}"
 
-    host = config.pg_host or "localhost"
-    port = str(config.pg_port or 5432)
-    dbname = config.pg_database or "tldw"
-    user = config.pg_user or "postgres"
-    password = config.pg_password or None
-
-    cmd = [
-        pg_restore,
-        "-h",
-        host,
-        "-p",
-        port,
-        "-U",
-        user,
-        "-d",
-        dbname,
-        "-1",  # single transaction
-        "--no-owner",  # Keep objects owned by the configured restore principal.
-        "--no-privileges",  # Source-role grants do not belong in another deployment.
-    ]
-    if drop_first:
-        cmd.extend(["-c", "--if-exists"])  # A fresh restore target has no objects to drop.
-    cmd.append("--")
-    cmd.append(safe_dump_path)
-
-    env = os.environ.copy()
-    env["PGCONNECT_TIMEOUT"] = str(config.connect_timeout or 10)
-    if config.pg_sslmode:
-        env["PGSSLMODE"] = str(config.pg_sslmode)
-    if password:
-        env["PGPASSWORD"] = str(password)
-
     try:
-        logger.info(f"Running pg_restore on {safe_dump_path} into database '{dbname}'")
-        proc = (
-            _run_postgres_tool(cmd, env=env, timeout_seconds=timeout_seconds)
-            if timeout_seconds is not None
-            else subprocess.run(cmd, env=env, capture_output=True, text=True)
-        )
-        if proc.returncode != 0:
-            logger.error(f"pg_restore failed ({proc.returncode}): {proc.stderr.strip()}")
-            return f"pg_restore failed: {proc.stderr.strip()}"
-        logger.info("PostgreSQL restore completed successfully")
-        return "ok"
+        psql = shutil.which("psql")
+        if not psql:
+            return "psql not found on PATH; PostgreSQL restore target could not be verified"
+        if not os.path.isfile(safe_dump_path):
+            return "invalid_postgresql_archive"
+        if timeout_seconds is not None and (not math.isfinite(timeout_seconds) or timeout_seconds <= 0):
+            raise ValueError("positive_finite_tool_timeout_required")
+        deadline = None if timeout_seconds is None else time.monotonic() + timeout_seconds
+
+        def remaining(*, probe: bool = False) -> float | None:
+            if deadline is None:
+                return 15.0 if probe else None
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise TimeoutError("PostgreSQL restore preflight exceeded its deadline")
+            return min(15.0, left) if probe else left
+
+        target, dbname, env = _postgres_tool_connection(config, bounded=timeout_seconds is not None)
+        legacy_auth = timeout_seconds is None and not _POSTGRES_LEGACY_AUTH_ENV.isdisjoint(env)
+        allowed = _POSTGRES_TOOL_ENV | _POSTGRES_LEGACY_AUTH_ENV if legacy_auth else _POSTGRES_TOOL_ENV
+        env = {key: value for key, value in env.items() if not key.startswith("PG") or key in allowed}
+        # Legacy pathnames can be replaced between inspection and restore.
+        # Both tools must consume the same private copy of the admitted archive.
+        with tempfile.TemporaryDirectory(prefix="tldw-pg-restore-") as staging_dir:
+            staged = Path(staging_dir) / backup_name
+            with open(safe_dump_path, "rb") as source, staged.open("xb") as destination:
+                while chunk := source.read(1024 * 1024):
+                    remaining()
+                    destination.write(chunk)
+            listing = _run_postgres_tool(
+                [pg_restore, "--list", "--", str(staged)],
+                env={key: value for key, value in env.items() if not key.startswith("PG")},
+                timeout_seconds=remaining(probe=True),
+            )
+            protected_archive = postgres_archive_mentions_preferences(listing.stdout)
+            if listing.returncode != 0 or protected_archive is None:
+                return "PostgreSQL restore archive could not be verified"
+            if protected_archive:
+                return PREFERENCE_RESTORE_BLOCKED
+            target_probe = _run_postgres_tool(
+                [psql, *target, "-d", dbname, *POSTGRES_PREFERENCE_PROBE_ARGS],
+                env=env,
+                timeout_seconds=remaining(probe=True),
+                **({"allow_legacy_auth": True} if legacy_auth else {}),
+            )
+            target_state = target_probe.stdout.strip()
+            if target_probe.returncode != 0 or target_state not in {"t", "f"}:
+                return "PostgreSQL restore target could not be verified"
+            if target_state == "t":
+                return PREFERENCE_RESTORE_BLOCKED
+
+            cmd = [pg_restore, *target, "-d", dbname, "-1", "--no-owner", "--no-privileges", "--no-password"]
+            if drop_first:
+                cmd.extend(["-c", "--if-exists"])  # A fresh restore target has no objects to drop.
+            cmd.extend(["--", str(staged)])
+            logger.info(f"Running pg_restore on {safe_dump_path} into database '{dbname}'")
+            proc = _run_postgres_tool(cmd, env=env, timeout_seconds=remaining())
+            if proc.returncode != 0:
+                msg = f"pg_restore failed (exit status {proc.returncode})"
+                logger.error(msg)
+                return msg
+            logger.info("PostgreSQL restore completed successfully")
+            return "ok"
     except PostgresToolTimeout:
         raise
     except FileNotFoundError:

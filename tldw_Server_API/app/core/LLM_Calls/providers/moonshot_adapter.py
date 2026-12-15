@@ -25,7 +25,7 @@ from tldw_Server_API.app.core.LLM_Calls.payload_utils import (
     merge_extra_headers,
 )
 from tldw_Server_API.app.core.LLM_Calls.sse import finalize_stream
-from tldw_Server_API.app.core.LLM_Calls.streaming import iter_sse_lines_requests
+from tldw_Server_API.app.core.LLM_Calls.streaming import close_before_first_read, iter_sse_lines_requests
 from tldw_Server_API.app.core.Utils.Utils import logging
 
 from .base import ChatProvider, apply_tool_choice, raise_if_in_band_provider_error
@@ -248,12 +248,14 @@ def _moonshot_request(
             def stream_generator():
                 try:
                     yield from iter_sse_lines_requests(response, decode_unicode=True, provider="moonshot")
-                    yield from finalize_stream(response, done_already=False)
+                    yield from finalize_stream(None, done_already=False)
                 finally:
+                    with contextlib.suppress(Exception):
+                        response.close()
                     with contextlib.suppress(Exception):
                         session.close()
 
-            return stream_generator()
+            return close_before_first_read(stream_generator(), response, session)
 
         logging.debug("Moonshot: Posting request (non-streaming)")
         from tldw_Server_API.app.core.LLM_Calls import chat_calls as _chat_calls

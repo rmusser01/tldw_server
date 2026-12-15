@@ -50,6 +50,7 @@ async def enforce_admin_user_scope(
     target_user_id: int,
     *,
     require_hierarchy: bool,
+    conn: Any | None = None,
 ) -> None:
     """Enforce shared org/team membership and optional role hierarchy for admin actions."""
     if is_platform_admin(principal):
@@ -61,8 +62,9 @@ async def enforce_admin_user_scope(
             detail="Not authorized to manage users",
         )
 
-    admin_memberships = await list_org_memberships_for_user(principal.user_id)
-    target_memberships = await list_org_memberships_for_user(target_user_id)
+    scope = {"conn": conn} if conn is not None else {}
+    admin_memberships = await list_org_memberships_for_user(principal.user_id, **scope)
+    target_memberships = await list_org_memberships_for_user(target_user_id, **scope)
 
     admin_org_roles = {
         m.get("org_id"): str(m.get("role") or "member").strip().lower()
@@ -86,8 +88,8 @@ async def enforce_admin_user_scope(
             if role_rank(admin_role) >= REQUIRED_ADMIN_RANK and role_rank(admin_role) >= role_rank(target_role):
                 return
 
-    admin_team_memberships = await list_memberships_for_user(principal.user_id)
-    target_team_memberships = await list_memberships_for_user(target_user_id)
+    admin_team_memberships = await list_memberships_for_user(principal.user_id, **scope)
+    target_team_memberships = await list_memberships_for_user(target_user_id, **scope)
 
     admin_team_roles = {
         m.get("team_id"): str(m.get("role") or "member").strip().lower()
@@ -122,7 +124,10 @@ async def enforce_admin_user_scope(
     )
 
 
-async def get_admin_org_ids(principal: AuthPrincipal) -> list[int] | None:
+async def get_admin_org_ids(
+    principal: AuthPrincipal, *, active_only: bool = False, conn: Any | None = None,
+) -> list[int] | None:
+    """Return readable organizations, optionally requiring an active caller membership."""
     if is_platform_admin(principal):
         return None
     if principal.user_id is None:
@@ -130,8 +135,12 @@ async def get_admin_org_ids(principal: AuthPrincipal) -> list[int] | None:
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Not authorized to access organization data",
         )
-    memberships = await list_org_memberships_for_user(principal.user_id)
-    return [int(m.get("org_id")) for m in memberships if m.get("org_id") is not None]
+    scope = {"conn": conn} if conn is not None else {}
+    memberships = await list_org_memberships_for_user(principal.user_id, **scope)
+    return [
+        int(m["org_id"]) for m in memberships
+        if m.get("org_id") is not None and (not active_only or m.get("status") == "active")
+    ]
 
 
 async def enforce_admin_org_access(

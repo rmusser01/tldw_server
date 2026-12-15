@@ -47,7 +47,7 @@ class StepTypeRegistry:
             "notify": StepType("notify", "Send a simple notification via webhook (Slack/email)"),
             "diff_change_detector": StepType("diff_change_detector", "Compare previous vs current content and flag changes"),
             "notes": StepType("notes", "CRUD operations on user notes (create, get, list, update, delete, search)"),
-            "prompts": StepType("prompts", "Manage prompts library (get, list, create, update, search)"),
+            "prompts": StepType("prompts", "Manage the workflow owner's prompts (read/get, list, create, update, delete, search)"),
             "chunking": StepType("chunking", "Chunk text using various strategies (words, sentences, tokens, etc.)"),
             "web_search": StepType("web_search", "Perform web search using various engines (google, bing, duckduckgo, etc.)"),
             "collections": StepType("collections", "Manage reading list collections (save, update, list, search)"),

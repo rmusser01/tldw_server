@@ -885,6 +885,8 @@ curl http://localhost:8000/api/v1/health
 
 ### Docker Compose Setup
 
+For an existing cluster, follow the recovery procedure before recreating the PostgreSQL container. [PostgreSQL 18 volume recovery](https://github.com/rmusser01/tldw_server/blob/dev/Dockerfiles/README.md#existing-postgresql-18-volumes)
+
 ```yaml
 # docker-compose.yml
 version: '3.8'
@@ -897,7 +899,7 @@ services:
       POSTGRES_USER: tldw_user
       POSTGRES_PASSWORD: SecurePassword123!
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - postgres_data:/var/lib/postgresql
       - ./tldw_Server_API/Databases/Postgres/Schema/postgresql_users.sql:/docker-entrypoint-initdb.d/init.sql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U tldw_user"]

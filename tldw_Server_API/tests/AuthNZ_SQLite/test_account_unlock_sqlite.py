@@ -346,7 +346,7 @@ async def test_take_back_link_past_its_window_does_not_unlock(two_user_client):
     assert row["security_locked_at"] is not None and row["email"] == INTRUDER
 
 
-async def test_second_take_back_link_unlocks_once_its_address_is_current(two_user_client):
+async def test_second_take_back_link_unlocks_once_its_address_is_current(two_user_client, stop_own_audit_services):
     """Two links to the previous address (the lock mail and a resent one): the first takes the account back;
     once it is locked again, the second finds its address is the account's email and unlocks it plainly."""
     ctx = two_user_client

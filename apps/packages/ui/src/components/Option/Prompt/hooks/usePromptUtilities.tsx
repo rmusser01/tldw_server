@@ -111,12 +111,21 @@ export function usePromptUtilities(deps: UsePromptUtilitiesDeps) {
     [t]
   )
 
+  const promptByIdMap = React.useMemo(() => {
+    const map = new Map<string, any>()
+    if (Array.isArray(data)) {
+      for (const prompt of data) {
+        if (prompt?.id != null) {
+          map.set(String(prompt.id), prompt)
+        }
+      }
+    }
+    return map
+  }, [data])
+
   const getPromptRecordById = React.useCallback(
-    (promptId: string) => {
-      const prompts = Array.isArray(data) ? data : []
-      return prompts.find((prompt: any) => String(prompt?.id) === String(promptId))
-    },
-    [data]
+    (promptId: string) => promptByIdMap.get(String(promptId)),
+    [promptByIdMap]
   )
 
   return React.useMemo(

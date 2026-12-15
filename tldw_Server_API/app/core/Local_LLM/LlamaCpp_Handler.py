@@ -21,6 +21,7 @@ from tldw_Server_API.app.core.LLM_Calls.sse import (
     sse_done,
 )
 from tldw_Server_API.app.core.Local_LLM import handler_utils, http_utils
+from tldw_Server_API.app.core.Local_LLM.llamacpp_metrics import new_llamacpp_metrics
 from tldw_Server_API.app.core.Local_LLM.llamacpp_server_args import clean_server_args, server_arg_formatters
 
 # Local imports
@@ -95,6 +96,7 @@ class LlamaCppHandler(BaseLLMHandler):
         self._active_server_port: Optional[int] = None
         self._active_server_host: Optional[str] = None
         self._active_server_log_handle = None
+        self._starting = False
         self._stream_tasks: list[asyncio.Task] = []
         self._lifecycle_lock = asyncio.Lock()
 
@@ -104,16 +106,7 @@ class LlamaCppHandler(BaseLLMHandler):
         self._setup_signal_handlers()  # For cleaning up on exit
         self._cleanup_done = False  # Guard against duplicate cleanup
         # Lightweight metrics
-        self.metrics = {
-            "starts": 0,
-            "stops": 0,
-            "start_errors": 0,
-            "readiness_time_sum": 0.0,
-            "readiness_count": 0,
-            "inference_count": 0,
-            "inference_error_count": 0,
-            "inference_time_sum": 0.0,
-        }
+        self.metrics = new_llamacpp_metrics()
 
     def get_metrics(self) -> dict[str, Any]:
         return dict(self.metrics)
@@ -201,13 +194,10 @@ class LlamaCppHandler(BaseLLMHandler):
                 except _LLAMACPP_NONCRITICAL_EXCEPTIONS:
                     if hasattr(process, "kill"):
                         process.kill()
-            try:
-                if hasattr(process, "wait"):
-                    await process.wait()
-            except _LLAMACPP_NONCRITICAL_EXCEPTIONS:
-                pass
+            if hasattr(process, "wait"):
+                await process.wait()
 
-    async def _drain_stream(self, stream, label: str) -> None:
+    async def _drain_stream(self, stream, label: str, tail: bytearray | None = None) -> None:
         if stream is None:
             return
         try:
@@ -215,26 +205,30 @@ class LlamaCppHandler(BaseLLMHandler):
                 chunk = await stream.read(1024)
                 if not chunk:
                     break
+                if tail is not None:
+                    tail.extend(chunk)
+                    del tail[:-4096]
         except asyncio.CancelledError:
             return
         except _LLAMACPP_NONCRITICAL_EXCEPTIONS:
             # Best-effort drain; ignore errors
             return
 
-    def _start_stream_drainers(self, process: asyncio.subprocess.Process) -> None:
+    def _start_stream_drainers(self, process: asyncio.subprocess.Process, stderr_tail: bytearray) -> None:
         tasks: list[asyncio.Task] = []
         if getattr(process, "stdout", None) is not None:
             tasks.append(asyncio.create_task(self._drain_stream(process.stdout, "stdout")))
         if getattr(process, "stderr", None) is not None:
-            tasks.append(asyncio.create_task(self._drain_stream(process.stderr, "stderr")))
+            tasks.append(asyncio.create_task(self._drain_stream(process.stderr, "stderr", stderr_tail)))
         if tasks:
             self._stream_tasks = tasks
 
-    def _stop_stream_drainers(self) -> None:
-        for task in self._stream_tasks:
+    def _stop_stream_drainers(self) -> list[asyncio.Task]:
+        tasks, self._stream_tasks = self._stream_tasks, []
+        for task in tasks:
             if not task.done():
                 task.cancel()
-        self._stream_tasks = []
+        return tasks
 
     def _is_chat_endpoint(self, api_endpoint: str) -> bool:
         endpoint = f"/{api_endpoint.lstrip('/')}"
@@ -325,7 +319,7 @@ class LlamaCppHandler(BaseLLMHandler):
         prev_host = None
         prev_log_handle = None
 
-        if self._active_server_process and self._active_server_process.returncode is None:
+        if self._active_server_process is not None:
             # Save state for potential rollback
             prev_process = self._active_server_process
             prev_model = self._active_server_model
@@ -446,6 +440,17 @@ class LlamaCppHandler(BaseLLMHandler):
             except _LLAMACPP_NONCRITICAL_EXCEPTIONS as e:
                 self.logger.exception(f"Could not open log file {self.config.log_output_file}: {e}. Logging to PIPE.")
 
+        stderr_tail = bytearray()
+
+        def adopt(child: asyncio.subprocess.Process) -> None:
+            self._active_server_process = child
+            self._active_server_model = model_label
+            self._active_server_port = port
+            self._active_server_host = host
+            self._active_server_log_handle = log_file_handle
+            self._starting = True
+            self._start_stream_drainers(child, stderr_tail)
+
         try:
             cpe_kwargs = {
                 "stdout": stdout_redir,
@@ -456,10 +461,8 @@ class LlamaCppHandler(BaseLLMHandler):
             else:
                 # Use a fresh process group allowing CTRL_BREAK_EVENT (Windows-only)
                 cpe_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-            process = await asyncio.create_subprocess_exec(
-                *command,
-                **cpe_kwargs
-            )
+            process = await handler_utils.spawn_owned(command, cpe_kwargs, adopt)
+            adopt(process)
             # Poll HTTP health instead of fixed sleep
             base_url = handler_utils.build_base_url(client_host, port)
             t0 = time.perf_counter()
@@ -467,54 +470,29 @@ class LlamaCppHandler(BaseLLMHandler):
             is_ready = await wait_for_http_ready(base_url, timeout_total=readiness_timeout, interval=0.5)
 
             if process.returncode is not None or not is_ready:
-                # If logging to file, error might not be in stderr pipe here.
-                # Consider reading last few lines of log_output_file if it exists.
-                stderr_output = ""
-                if stderr_redir == asyncio.subprocess.PIPE and process.stderr:  # Check if stderr was piped
-                    try:
-                        # Use timeout to prevent blocking indefinitely if server is still writing
-                        stderr_timeout = getattr(self.config, "stderr_read_timeout", 5.0) or 5.0
-                        err_bytes = await asyncio.wait_for(process.stderr.read(), timeout=stderr_timeout)
-                        stderr_output = err_bytes.decode(errors='ignore').strip()
-                    except asyncio.TimeoutError:
-                        stderr_output = "(stderr read timed out after 5s)"
-                        self.logger.warning("stderr read timed out during startup failure diagnosis")
-                self.logger.error(
-                    f"Llama.cpp server failed to start or become ready for {model_label}. Exit code: {process.returncode}. Stderr: {stderr_output}"
-                )
-                if log_file_handle:
-                    log_file_handle.close()
-                try:
-                    if process.returncode is None:
-                        # Stop server if it started but not ready
-                        await self._terminate_process(process)
-                except _LLAMACPP_NONCRITICAL_EXCEPTIONS:
-                    pass
-                self.metrics["start_errors"] += 1
-                raise ServerError(f"Llama.cpp server failed to start. Stderr: {stderr_output}")
+                detail = stderr_tail.decode(errors="replace").strip()
+                raise ServerError(f"Llama.cpp server failed to start. Stderr: {detail}")
 
-            self._active_server_process = process
-            self._active_server_model = model_label
-            self._active_server_port = port
-            self._active_server_host = host
             t1 = time.perf_counter()
             self.metrics["starts"] += 1
             self.metrics["readiness_time_sum"] += max(0.0, t1 - t0)
             self.metrics["readiness_count"] += 1
-            if log_file_handle:  # Store handle to close it later
-                self._active_server_log_handle = log_file_handle
-            else:
-                self._active_server_log_handle = None
-            self._start_stream_drainers(process)
-
             self.logger.info(f"Llama.cpp server started for {model_label} on {host}:{port} with PID {process.pid}.")
+            self._starting = False
             return {"status": "started", "pid": process.pid, "model": model_label, "port": port, "host": host,
                     "command": ' '.join(redacted_cmd)}
-        except Exception as e:
-            if log_file_handle:
+        except BaseException as exc:
+            self.metrics["start_errors"] += 1
+            if self._starting:
+                try:
+                    await handler_utils.await_owned_worker(self._stop_server_unlocked())
+                except (Exception, asyncio.CancelledError):
+                    self.logger.exception("Could not finish cleanup of the interrupted llama.cpp launch")
+            elif log_file_handle is not None and self._active_server_log_handle is not log_file_handle:
                 log_file_handle.close()
-            self.logger.error(f"Exception starting Llama.cpp server for {model_label}: {e}", exc_info=True)
-            raise ServerError(f"Exception starting Llama.cpp server: {e}") from e
+            if not isinstance(exc, Exception) or isinstance(exc, ServerError):
+                raise
+            raise ServerError(f"Exception starting Llama.cpp server: {exc}") from exc
 
     async def stop_server(self, pid: Optional[int] = None, port: Optional[int] = None) -> str:
         async with self._lifecycle_lock:
@@ -549,32 +527,26 @@ class LlamaCppHandler(BaseLLMHandler):
             if self._active_server_log_handle:
                 self._active_server_log_handle.close()
                 self._active_server_log_handle = None
-            self._stop_stream_drainers()
+            await asyncio.gather(*self._stop_stream_drainers(), return_exceptions=True)
 
             self._active_server_process = None
             self._active_server_model = None
             self._active_server_port = None
             self._active_server_host = None
-            self.metrics["stops"] += 1
+            if not self._starting:
+                self.metrics["stops"] += 1
+            self._starting = False
             return f"Llama.cpp server PID {pid} (Model: {model_name}) stopped."
 
         except Exception as e:
             self.logger.error(f"Error stopping Llama.cpp server PID {pid}: {e}", exc_info=True)
-            # Clear state even on error to allow trying to start a new one
-            if self._active_server_log_handle:
-                self._active_server_log_handle.close()
-                self._active_server_log_handle = None
-            self._stop_stream_drainers()
-            self._active_server_process = None
-            self._active_server_model = None
-            self._active_server_port = None
-            self._active_server_host = None
+            # Keep ownership so an explicit stop can retry a failed termination.
             raise ServerError(f"Error stopping Llama.cpp server: {e}") from e
 
     async def get_server_status(self) -> dict[str, Any]:
         if self._active_server_process and self._active_server_process.returncode is None:
             return {
-                "status": "running",
+                "status": "starting" if self._starting else "running",
                 "pid": self._active_server_process.pid,
                 "model": self._active_server_model,
                 "port": self._active_server_port,
@@ -587,7 +559,7 @@ class LlamaCppHandler(BaseLLMHandler):
     async def inference(self, prompt: Optional[str] = None, messages: Optional[list[dict[str, str]]] = None,
                         api_endpoint: str = "/v1/chat/completions",  # or /completion
                         **kwargs) -> dict[str, Any]:
-        if not self._active_server_process or self._active_server_process.returncode is not None:
+        if self._starting or not self._active_server_process or self._active_server_process.returncode is not None:
             raise ServerError("Llama.cpp server is not running or not managed by this handler.")
 
         active_host = self._active_server_host or self.config.default_host or "127.0.0.1"
@@ -672,7 +644,7 @@ class LlamaCppHandler(BaseLLMHandler):
 
     async def stream_inference(self, prompt: Optional[str] = None, messages: Optional[list[dict[str, str]]] = None,
                                api_endpoint: str = "/v1/chat/completions", **kwargs):
-        if not self._active_server_process or self._active_server_process.returncode is not None:
+        if self._starting or not self._active_server_process or self._active_server_process.returncode is not None:
             raise ServerError("Llama.cpp server is not running or not managed by this handler.")
         active_host = self._active_server_host or self.config.default_host or "127.0.0.1"
         active_port = self._active_server_port or self.config.default_port

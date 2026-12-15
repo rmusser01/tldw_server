@@ -382,41 +382,45 @@ export function DiffViewModal({
             )}
           </div>
         ) : (
-          <div className="flex font-mono text-xs">
-            {/* Left side */}
-            <div className="flex-1 border-r border-border">
-              <div className="px-3 py-1 bg-surface2 text-text-muted font-medium border-b border-border">
-                {leftLabel}
-              </div>
-              {sideBySideData.left.map((line, idx) => (
-                <div
-                  key={idx}
-                  className={`px-3 py-0.5 flex ${getLineClass(line.type)}`}
-                >
-                  <span className="w-8 text-right text-text-subtle mr-2 select-none flex-shrink-0">
-                    {line.num > 0 ? line.num : ''}
-                  </span>
-                  <span className="whitespace-pre-wrap break-all flex-1">{line.text || ' '}</span>
-                </div>
-              ))}
+          <div className="font-mono text-xs">
+            <div className="sticky top-0 z-10 grid grid-cols-2 border-b border-border bg-surface2 text-text-muted font-medium">
+              <div className="px-3 py-1 border-r border-border truncate">{leftLabel}</div>
+              <div className="px-3 py-1 truncate">{rightLabel}</div>
             </div>
-            {/* Right side */}
-            <div className="flex-1">
-              <div className="px-3 py-1 bg-surface2 text-text-muted font-medium border-b border-border">
-                {rightLabel}
-              </div>
-              {sideBySideData.right.map((line, idx) => (
-                <div
-                  key={idx}
-                  className={`px-3 py-0.5 flex ${getLineClass(line.type)}`}
-                >
-                  <span className="w-8 text-right text-text-subtle mr-2 select-none flex-shrink-0">
-                    {line.num > 0 ? line.num : ''}
-                  </span>
-                  <span className="whitespace-pre-wrap break-all flex-1">{line.text || ' '}</span>
+            {Array.from({
+              length: Math.max(sideBySideData.left.length, sideBySideData.right.length)
+            }).map((_, idx) => {
+              const leftLine = sideBySideData.left[idx]
+              const rightLine = sideBySideData.right[idx]
+              return (
+                <div key={idx} className="grid grid-cols-2 border-b border-border/20">
+                  <div
+                    className={`px-3 py-0.5 flex border-r border-border ${
+                      leftLine ? getLineClass(leftLine.type) : ''
+                    }`}
+                  >
+                    <span className="w-8 text-right text-text-subtle mr-2 select-none flex-shrink-0">
+                      {leftLine && leftLine.num > 0 ? leftLine.num : ''}
+                    </span>
+                    <span className="whitespace-pre-wrap break-all flex-1">
+                      {leftLine ? leftLine.text || ' ' : ' '}
+                    </span>
+                  </div>
+                  <div
+                    className={`px-3 py-0.5 flex ${
+                      rightLine ? getLineClass(rightLine.type) : ''
+                    }`}
+                  >
+                    <span className="w-8 text-right text-text-subtle mr-2 select-none flex-shrink-0">
+                      {rightLine && rightLine.num > 0 ? rightLine.num : ''}
+                    </span>
+                    <span className="whitespace-pre-wrap break-all flex-1">
+                      {rightLine ? rightLine.text || ' ' : ' '}
+                    </span>
+                  </div>
                 </div>
-              ))}
-            </div>
+              )
+            })}
           </div>
         )}
       </div>

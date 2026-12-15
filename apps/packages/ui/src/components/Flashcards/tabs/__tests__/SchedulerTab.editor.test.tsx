@@ -1,5 +1,6 @@
+import { Modal } from "antd"
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { SchedulerTab } from "../SchedulerTab"
 import {
@@ -63,6 +64,7 @@ const biologySettings = {
   fsrs: {
     target_retention: 0.9,
     maximum_interval_days: 36500,
+    leech_threshold: 8,
     enable_fuzz: false
   }
 }
@@ -82,6 +84,7 @@ const chemistrySettings = {
   fsrs: {
     target_retention: 0.88,
     maximum_interval_days: 1825,
+    leech_threshold: 8,
     enable_fuzz: true
   }
 }
@@ -115,6 +118,10 @@ const chemistryDeck = {
 let decksData = [biologyDeck, chemistryDeck]
 
 describe("SchedulerTab editor", () => {
+  afterEach(() => {
+    Modal.destroyAll()
+  })
+
   beforeEach(() => {
     vi.clearAllMocks()
     updateDeckMock.mockReset()
@@ -223,9 +230,11 @@ describe("SchedulerTab editor", () => {
     fireEvent.click(screen.getByRole("button", { name: /fast acquisition/i }))
     expect(screen.getByTestId("deck-scheduler-editor-field-new-steps")).toHaveValue("1, 5, 15")
 
-    fireEvent.change(screen.getByTestId("flashcards-scheduler-copy-select"), {
-      target: { value: "2" }
-    })
+    const copySelect = screen.getByTestId("flashcards-scheduler-copy-select")
+    const copyInput = copySelect.querySelector("input") ?? copySelect
+    fireEvent.mouseDown(copyInput)
+    const chemOptions = await screen.findAllByText("Chemistry")
+    fireEvent.click(chemOptions[chemOptions.length - 1])
     fireEvent.click(screen.getByRole("button", { name: /copy settings/i }))
     expect(screen.getByTestId("deck-scheduler-editor-field-new-steps")).toHaveValue("2, 20")
 
@@ -431,9 +440,6 @@ describe("SchedulerTab editor", () => {
   })
 
   it("loads active-deck counts only for the selected deck and guards dirty deck switches", async () => {
-    const confirmSpy = vi.spyOn(window, "confirm")
-    confirmSpy.mockReturnValue(false)
-
     render(<SchedulerTab isActive />)
 
     expect(useDueCountsQuery).toHaveBeenCalledWith(1, expect.objectContaining({ enabled: true }))
@@ -445,15 +451,14 @@ describe("SchedulerTab editor", () => {
     })
     fireEvent.click(screen.getByRole("button", { name: /chemistry/i }))
 
-    expect(confirmSpy).toHaveBeenCalled()
+    const cancelBtn = await screen.findByRole("button", { name: "Cancel" })
+    fireEvent.click(cancelBtn)
     expect(screen.getByText("Biology Scheduler")).toBeInTheDocument()
 
-    confirmSpy.mockReturnValue(true)
     fireEvent.click(screen.getByRole("button", { name: /chemistry/i }))
+    fireEvent.click(await screen.findByRole("button", { name: "Discard" }))
 
     await screen.findByText("Chemistry Scheduler")
     expect(useDueCountsQuery).toHaveBeenLastCalledWith(2, expect.objectContaining({ enabled: true }))
-
-    confirmSpy.mockRestore()
   })
 })

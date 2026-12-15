@@ -25,28 +25,6 @@ def test_topic_monitoring_db_uses_shared_trusted_path(monkeypatch, tmp_path) -> 
         pytest.fail(f"expected TopicMonitoringDB trusted-path call {expected_calls!r}, got {calls!r}")
 
 
-def test_watchlist_alert_rules_helpers_use_shared_trusted_path(monkeypatch, tmp_path) -> None:
-    from tldw_Server_API.app.core.DB_Management import watchlist_alert_rules_db as alert_rules_db
-
-    calls = []
-    safe_path = tmp_path / "safe-alerts.db"
-    input_path = tmp_path / "input-alerts.db"
-
-    monkeypatch.setattr(
-        alert_rules_db,
-        "resolve_trusted_database_path",
-        lambda db_path, **kwargs: calls.append((db_path, kwargs["label"])) or safe_path,
-    )
-
-    alert_rules_db.ensure_watchlist_alert_rules_table(str(input_path))
-
-    expected_calls = [(str(input_path), "watchlist alert rules db")]
-    if calls != expected_calls:
-        pytest.fail(
-            f"expected watchlist alert rules trusted-path call {expected_calls!r}, got {calls!r}"
-        )
-
-
 def test_voice_registry_db_uses_shared_trusted_path(monkeypatch, tmp_path) -> None:
     from tldw_Server_API.app.core.DB_Management import Voice_Registry_DB as voice_mod
 

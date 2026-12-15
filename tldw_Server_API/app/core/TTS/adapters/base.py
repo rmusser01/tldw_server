@@ -3,8 +3,10 @@
 #
 # Imports
 import asyncio
+import inspect
+import weakref
 from abc import ABC, abstractmethod
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Optional, cast
@@ -39,6 +41,7 @@ class ProviderStatus(Enum):
     """Provider availability status"""
     AVAILABLE = "available"
     INITIALIZING = "initializing"
+    EVICTED = "evicted"
     ERROR = "error"
     DISABLED = "disabled"
     NOT_CONFIGURED = "not_configured"
@@ -297,6 +300,10 @@ class TTSAdapter(ABC):
         self._capabilities: Optional[TTSCapabilities] = None
         self._initialized = False
         self._init_lock = asyncio.Lock()
+        self._managed_model_registrations: dict[
+            tuple[str, Optional[str]],
+            tuple[Callable[[], Any], Optional[Callable[[], Any]], Optional[Callable[[], Any]]],
+        ] = {}
 
     @property
     def status(self) -> ProviderStatus:
@@ -420,7 +427,7 @@ class TTSAdapter(ABC):
                     self._capabilities = await self.get_capabilities()
                     self._status = ProviderStatus.AVAILABLE
                     self._initialized = True
-                else:
+                elif self._status is not ProviderStatus.EVICTED:
                     self._status = ProviderStatus.ERROR
                 return success
             except Exception as e:
@@ -475,6 +482,97 @@ class TTSAdapter(ABC):
         finally:
             writer.close()
 
+    @staticmethod
+    def _weak_identity_token(obj: Any) -> Optional[Callable[[], Any]]:
+        """Return a non-owning reference resolver for obj when Python supports weakrefs."""
+        if obj is None:
+            return None
+        if inspect.ismethod(obj):
+            return weakref.WeakMethod(obj)
+        try:
+            return weakref.ref(obj)
+        except TypeError:
+            return None
+
+    async def _register_managed_model(
+        self,
+        resource_manager: Any,
+        *,
+        provider: str,
+        model_instance: Any,
+        cleanup_callback: Optional[Callable] = None,
+        model_key: Optional[str] = None,
+        metadata: Optional[dict[str, Any]] = None,
+    ) -> None:
+        """Register a loaded model with the resource manager and track it for release on close."""
+        register_kwargs: dict[str, Any] = {
+            "provider": provider,
+            "model_instance": model_instance,
+            "cleanup_callback": cleanup_callback,
+            "model_key": model_key,
+        }
+        if metadata is not None:
+            register_kwargs["metadata"] = metadata
+        register_result = resource_manager.register_model(**register_kwargs)
+        if asyncio.iscoroutine(register_result):
+            await register_result
+        rm_ref = self._weak_identity_token(resource_manager)
+        if rm_ref is None:
+            rm_ref = lambda: resource_manager  # noqa: E731
+        self._managed_model_registrations[(provider, model_key)] = (
+            rm_ref,
+            self._weak_identity_token(model_instance),
+            self._weak_identity_token(cleanup_callback),
+        )
+
+    async def _unregister_managed_model(
+        self,
+        provider: str,
+        model_key: Optional[str] = None,
+        *,
+        model_instance: Any = None,
+    ) -> None:
+        """Detach one tracked model registration from its resource manager without running eviction."""
+        tracked = self._managed_model_registrations.pop((provider, model_key), None)
+        resource_manager = tracked[0]() if tracked is not None else None
+        if resource_manager is None:
+            from ..tts_resource_manager import get_existing_resource_manager
+
+            resource_manager = get_existing_resource_manager()
+        if resource_manager is None:
+            return
+        model_obj = model_instance
+        cb_obj = None
+        if tracked is not None:
+            _, model_ref, cb_ref = tracked
+            if model_obj is None and model_ref is not None:
+                model_obj = model_ref()
+            if cb_ref is not None:
+                cb_obj = cb_ref()
+            if (
+                model_instance is None
+                and model_obj is None
+                and cb_obj is None
+                and (model_ref is not None or cb_ref is not None)
+            ):
+                return
+        unregister_key = getattr(resource_manager, "unregister_model_key", None)
+        if callable(unregister_key):
+            result = unregister_key(
+                provider,
+                model_key,
+                model_instance=model_obj,
+                cleanup_callback=cb_obj,
+                run_cleanup=False,
+            )
+            if inspect.isawaitable(result):
+                await result
+
+    async def _unregister_managed_models(self) -> None:
+        """Detach all model cache entries owned by this adapter instance."""
+        for provider, model_key in list(self._managed_model_registrations):
+            await self._unregister_managed_model(provider, model_key)
+
     async def close(self):
         """Clean up resources"""
         try:
@@ -488,6 +586,50 @@ class TTSAdapter(ABC):
                 f"Error closing {self.provider_name} adapter; "
                 f"exception_type={type(e).__name__}"
             )
+        finally:
+            try:
+                await self._unregister_managed_models()
+            except Exception as e:
+                logger.error(
+                    f"Error unregistering {self.provider_name} models; "
+                    f"exception_type={type(e).__name__}"
+                )
+
+    async def _release_evicted_model(self) -> None:
+        """Release an evicted model's resources while keeping the adapter reloadable."""
+        try:
+            await self._cleanup_resources()
+            self._initialized = False
+            self._status = ProviderStatus.EVICTED
+            logger.info(f"{self.provider_name} adapter model evicted")
+        except Exception as e:
+            self._initialized = False
+            self._status = ProviderStatus.EVICTED
+            logger.error(
+                f"Error releasing evicted {self.provider_name} model; "
+                f"exception_type={type(e).__name__}"
+            )
+
+    def _model_slot_cleanup(
+        self, attribute: str, release_related: Optional[Callable] = None,
+    ) -> Callable[[], Awaitable[None]]:
+        """Release this registration only while the adapter still owns that exact model."""
+        model = getattr(self, attribute)
+        model_ref = self._weak_identity_token(model)
+        model_strong = None if model_ref is not None else model
+        del model
+
+        async def release() -> None:
+            expected = model_ref() if model_ref is not None else model_strong
+            if expected is None or getattr(self, attribute) is not expected:
+                return
+            setattr(self, attribute, None)
+            if release_related is not None:
+                result = release_related()
+                if inspect.isawaitable(result):
+                    await result
+
+        return release
 
     async def _cleanup_resources(self):  # noqa: B027
         """Override this method for adapter-specific cleanup"""

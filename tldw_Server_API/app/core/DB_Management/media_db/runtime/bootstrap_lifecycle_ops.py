@@ -24,6 +24,7 @@ from tldw_Server_API.app.core.DB_Management.backends.base import (
 from tldw_Server_API.app.core.DB_Management.backends.sqlite_backend import SQLiteBackend
 from tldw_Server_API.app.core.DB_Management.media_db.errors import (
     DatabaseError,
+    MediaDatabaseFileNotFound,
     SchemaError,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.runtime import backend_resolution
@@ -102,7 +103,10 @@ def _open_existing_sqlite_database(self: Any) -> None:
     """Eagerly verify a private noncreating connection without touching the schema."""
     if self.is_memory_db:
         raise ValueError("existing_only requires a file-backed SQLite database")
-    self.db_path.stat()
+    try:
+        self.db_path.stat()
+    except FileNotFoundError as missing:
+        raise MediaDatabaseFileNotFound(missing.errno, missing.strerror, missing.filename) from missing
     self.backend = SQLiteBackend(
         DatabaseConfig(
             backend_type=BackendType.SQLITE,
@@ -121,7 +125,7 @@ def _open_existing_sqlite_database(self: Any) -> None:
             try:
                 self.db_path.stat()
             except FileNotFoundError as missing:
-                raise missing from exc
+                raise MediaDatabaseFileNotFound(missing.errno, missing.strerror, missing.filename) from exc
             except OSError:
                 pass
         raise

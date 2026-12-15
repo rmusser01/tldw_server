@@ -214,6 +214,33 @@ class MembershipMutation:
             raise MembershipWriterContractError()
 
 
+def _removes_owner_role(mutation: MembershipMutation, current_role: str | None) -> bool:
+    return (
+        mutation.scope_type is MembershipScopeType.ORGANIZATION
+        and (current_role or "").strip().lower() == "owner"
+        and (mutation.kind is MembershipMutationKind.REMOVE or mutation.role != "owner")
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class ProfileMembershipPreview:
+    """Stored constraints for one target's ordered profile changes in the caller's transaction."""
+
+    blocked_team_adds: frozenset[int]
+    orgs_without_another_owner: frozenset[int]
+
+    def rejection(self, mutation: MembershipMutation, current_role: str | None) -> str | None:
+        if (
+            mutation.scope_type is MembershipScopeType.TEAM
+            and mutation.kind is MembershipMutationKind.ADD
+            and mutation.scope_id in self.blocked_team_adds
+        ):
+            return "org_membership_required"
+        if mutation.scope_id in self.orgs_without_another_owner and _removes_owner_role(mutation, current_role):
+            return "owner_required"
+        return None
+
+
 @dataclass(frozen=True, slots=True)
 class MembershipMutationResult:
     """Immutable outcome for one request-ordered membership mutation."""
@@ -1003,6 +1030,36 @@ class MembershipWriter:
         if owner_user_id in missing_user_ids:
             raise MembershipTargetNotFound()
 
+    async def read_profile_membership_preview(
+        self,
+        *,
+        conn: Any,
+        context: ActorMembershipWriteContext,
+        mutations: tuple[MembershipMutation, ...],
+    ) -> ProfileMembershipPreview:
+        """Check profile batch authority and eligibility using only reads on the supplied connection."""
+        user_ids = {item.user_id for item in mutations}
+        if type(context) is not ActorMembershipWriteContext or len(user_ids) != 1:
+            raise MembershipWriterContractError()
+        user_id = user_ids.pop()
+        preflight = await self._read_preflight(conn, mutations)
+        plan = plan_membership_write(context=context, mutations=mutations, preflight=preflight)
+        _, blocked = await self._validate_mutation_plan(conn, plan)
+
+        # A profile batch changes only this user's roles. Other active owners
+        # stay constant as successive entries promote or demote the target.
+        protected_orgs: set[int] = set()
+        for org in preflight.organization_owners:
+            if any(owner != user_id for owner in org.owner_user_ids):
+                continue
+            current = await self._read_membership(conn, MembershipScopeType.ORGANIZATION, org.organization_id, user_id)
+            if _is_active_membership(current):
+                protected_orgs.add(org.organization_id)
+        return ProfileMembershipPreview(
+            blocked_team_adds=frozenset(mutations[index].scope_id for index in blocked),
+            orgs_without_another_owner=frozenset(protected_orgs),
+        )
+
     async def apply_membership_mutations(
         self,
         *,
@@ -1032,14 +1089,7 @@ class MembershipWriter:
         )
         await self._execute_lock_plan(conn, plan)
         await self._recheck_preflight(conn, plan)
-        scopes = await self._read_locked_scopes(conn, plan)
-        await self._authorize_context(conn, plan, scopes)
-        await self._require_targets_exist(conn, mutations)
-        blocked_parent_membership = await self._team_add_parent_preconditions(
-            conn,
-            plan,
-            scopes,
-        )
+        scopes, blocked_parent_membership = await self._validate_mutation_plan(conn, plan)
 
         target_user_ids = tuple(sorted({item.user_id for item in mutations}))
         version_gateway = VersionedUserWriteGateway(
@@ -1637,6 +1687,18 @@ class MembershipWriter:
             return
         raise MembershipAuthorizationError()
 
+    async def _validate_mutation_plan(
+        self,
+        conn: Any,
+        plan: MembershipLockPlan,
+    ) -> tuple[dict[str, dict[int, dict[str, Any]]], set[int]]:
+        """Read scope, authority and parent eligibility on the caller's transaction."""
+        scopes = await self._read_locked_scopes(conn, plan)
+        await self._authorize_context(conn, plan, scopes)
+        await self._require_targets_exist(conn, plan.mutations)
+        blocked = await self._team_add_parent_preconditions(conn, plan, scopes)
+        return scopes, blocked
+
     async def _team_add_parent_preconditions(
         self,
         conn: Any,
@@ -2106,13 +2168,8 @@ class MembershipWriter:
             )
         current_role = str(current.get("role") or "member")
         if (
-            mutation.scope_type is MembershipScopeType.ORGANIZATION
+            _removes_owner_role(mutation, current_role)
             and _is_active_membership(current)
-            and current_role.strip().lower() == "owner"
-            and (
-                mutation.kind is MembershipMutationKind.REMOVE
-                or str(mutation.role).strip().lower() != "owner"
-            )
             and await self._read_owner_count(conn, mutation.scope_id) <= 1
         ):
             return MembershipMutationResult(

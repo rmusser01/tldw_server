@@ -303,3 +303,79 @@ def test_validate_archive_members_rejects_excessive_member_count(monkeypatch):
             archive_buffer.getvalue(),
             filename="notes.zip",
         )
+
+
+@pytest.mark.parametrize("kind", ["zip", "tar.gz"])
+def test_file_backed_archive_inspection_limits_and_selected_member_reads(tmp_path, monkeypatch, kind):
+    import hashlib
+    from pathlib import Path
+
+    from tldw_Server_API.app.core.Ingestion_Sources import archive_snapshot as adapter
+    from tldw_Server_API.app.services import ingestion_sources_worker as worker
+
+    archive_path = tmp_path / f"ordinary.{kind}"
+    expected = b"Header\nsecond line\n" * 4000
+    entries = [("export/lesson.markdown", expected), ("export/thumbnail.bin", b"preview")]
+    if kind == "zip":
+        with zipfile.ZipFile(archive_path, "w") as container:
+            for name, content in entries:
+                container.writestr(name, content)
+    else:
+        with tarfile.open(archive_path, "w:gz") as container:
+            for name, content in entries:
+                member = tarfile.TarInfo(name)
+                member.size = len(content)
+                container.addfile(member, io.BytesIO(content))
+    for name, value, message in [
+        ("INGESTION_SOURCES_ARCHIVE_MAX_MEMBERS", 1, "member count"),
+        ("INGESTION_SOURCES_ARCHIVE_MEMBER_MAX_BYTES", len(expected) - 1, "member size"),
+        ("INGESTION_SOURCES_ARCHIVE_TOTAL_MAX_BYTES", len(expected), "total uncompressed"),
+    ]:
+        with monkeypatch.context() as scoped:
+            scoped.setenv(name, str(value))
+            with pytest.raises(ValueError, match=message):
+                adapter.inspect_archive_candidate_file(archive_path=archive_path, filename=archive_path.name,
+                                                       sink_type="notes")
+            with pytest.raises(ValueError, match=message):
+                worker._load_archive_snapshot_data(artifact={"storage_path": str(archive_path)},
+                                                   filename=archive_path.name, sink_type="notes")
+
+    opened = []
+    reads = []
+    if kind == "zip":
+        original = zipfile.ZipFile.open
+
+        def open_member(container, member, *args, **kwargs):
+            opened.append(member.filename)
+            return original(container, member, *args, **kwargs)
+
+        monkeypatch.setattr(zipfile.ZipFile, "open", open_member)
+    else:
+        original = tarfile.TarFile.extractfile
+
+        def extract_member(container, member):
+            opened.append(member.name)
+            return original(container, member)
+
+        monkeypatch.setattr(tarfile.TarFile, "extractfile", extract_member)
+
+    class CountReads:
+        def __init__(self, handle):
+            self.handle = handle
+
+        def read(self, size):
+            reads.append(size)
+            return self.handle.read(size)
+
+    read_member = adapter._read_archive_member_stream_limited
+    monkeypatch.setattr(adapter, "_read_archive_member_stream_limited",
+                        lambda stream, **kw: read_member(CountReads(stream), **kw))
+    monkeypatch.setattr(Path, "read_bytes", lambda _: pytest.fail("read entire staged artifact"))
+    inspected = adapter.inspect_archive_candidate_file(archive_path=archive_path, filename=archive_path.name,
+                                                       sink_type="notes")
+    assert inspected["item_count"] == 1 and opened == []
+    items, failures = worker._load_archive_snapshot_data(artifact={"storage_path": str(archive_path)},
+                                                        filename=archive_path.name, sink_type="notes")
+    assert failures == {} and opened == ["export/lesson.markdown"]
+    assert all(0 < size <= 65536 for size in reads) and len(reads) >= 2
+    assert items["lesson.markdown"]["content_hash"] == hashlib.sha256(expected).hexdigest()

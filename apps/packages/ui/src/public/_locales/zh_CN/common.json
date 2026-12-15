@@ -1339,5 +1339,1094 @@
   },
   "relativeTime_inDays_other": {
     "message": "{{count}}天后"
+  },
+  "temporaryChatDiscardConfirmation": {
+    "message": "要丢弃这个临时对话吗？\n\n选择“取消”会将对话保留在此设备上，方便您在继续之前复制消息。选择“确定”将丢弃其中的消息。"
+  },
+  "modelSelect_saveFailed": {
+    "message": "此标签页已选择该模型，但无法保存您的偏好设置。"
+  },
+  "modelSelect_retrySave": {
+    "message": "重试保存模型"
+  },
+  "modelSelect_change": {
+    "message": "更换模型"
+  },
+  "modelSelect_choose": {
+    "message": "选择模型"
+  },
+  "modelSelect_group_default": {
+    "message": "默认"
+  },
+  "modelSelect_group_local": {
+    "message": "本地"
+  },
+  "modelSelect_readiness_notChecked": {
+    "message": "未检查"
+  },
+  "modelSelect_readiness_working": {
+    "message": "正常"
+  },
+  "modelSelect_readiness_unreachable": {
+    "message": "无法连接"
+  },
+  "requestDetails": {
+    "message": "请求详情"
+  },
+  "diagnostics": {
+    "message": "诊断"
+  },
+  "storageQuota_exceededTitle": {
+    "message": "存储空间即将用尽"
+  },
+  "storageQuota_exceededDescription": {
+    "message": "工作区存储已使用 {{pct}}%（{{usedMB}}/{{budgetMB}} MB）。新数据可能无法保存。请归档或删除旧工作区以释放空间。"
+  },
+  "storageQuota_warningTitle": {
+    "message": "存储空间即将不足"
+  },
+  "storageQuota_warningDescription": {
+    "message": "工作区存储已使用 {{pct}}%（{{usedMB}}/{{budgetMB}} MB）。建议归档旧工作区。"
+  },
+  "copyCode": {
+    "message": "复制代码"
+  },
+  "codeCopied": {
+    "message": "已复制"
+  },
+  "copyFailed": {
+    "message": "无法复制"
+  },
+  "copyFailedHint": {
+    "message": "请选中文本，然后按 Ctrl+C（Mac 上为 ⌘C）复制。"
+  },
+  "table_scrollForMore": {
+    "message": "滚动查看更多列 →"
+  },
+  "table_label": {
+    "message": "表格"
+  },
+  "table_labelWithColumns": {
+    "message": "表格：{{columns}}"
+  },
+  "deleteMessage_failed": {
+    "message": "无法确认是否已删除。请先重新加载此对话并检查已保存的消息，然后再重试。"
+  },
+  "deleteMessage_descendants": {
+    "message": "此消息有回复。请先删除这些回复（包括其他分支中的回复），然后重试。"
+  },
+  "deleteMessage_changed": {
+    "message": "已保存的消息已发生变化。删除前请重新加载此对话并查看最新消息。"
+  },
+  "deleteMessage_busy": {
+    "message": "仍有回复正在生成。请等待其完成后再删除已保存的消息。"
+  },
+  "deleteMessage_scope": {
+    "message": "服务器或已登录的账户已更改。请返回原来的服务器和账户，然后重新加载此对话。"
+  },
+  "deleteMessage_unsupported": {
+    "message": "此对话暂不支持在此视图中删除已保存的消息。"
+  },
+  "deleteMessage_sync": {
+    "message": "您的同步设置暂不支持在此视图中删除已保存的消息。"
+  },
+  "deleteMessage_unavailable": {
+    "message": "此已保存的消息不可用。请重新加载对话以查看当前消息。"
+  },
+  "deleteMessage_refreshFailed": {
+    "message": "消息已删除，但无法刷新此视图或其已保存的副本。请先重新加载对话再继续。"
+  },
+  "editMessage_label": {
+    "message": "编辑消息"
+  },
+  "editMessage_failed": {
+    "message": "无法确认您的编辑是否已保存。您编辑的文本已保留。请先复制文本，然后取消并重新加载此对话，检查已保存的消息后再重新保存。"
+  },
+  "editMessage_changed": {
+    "message": "已保存的消息已发生变化。您编辑的文本已保留。请先复制文本，然后取消并重新加载此对话以查看最新版本。"
+  },
+  "editMessage_busy": {
+    "message": "仍有回复正在生成。您编辑的文本已保留。请等待其完成后再保存编辑。"
+  },
+  "editMessage_scope": {
+    "message": "服务器或已登录的账户已更改。您编辑的文本已保留。请先复制文本，然后返回原来的服务器和账户并重新加载此对话。"
+  },
+  "editMessage_unsupported": {
+    "message": "此对话暂不支持此编辑操作。您编辑的文本已保留。取消前请先复制。"
+  },
+  "editMessage_payload": {
+    "message": "此处只能保存非空的纯文本消息。您编辑的文本已保留。取消前请先复制。"
+  },
+  "editMessage_sync": {
+    "message": "您的同步设置暂不支持编辑已保存的消息。您编辑的文本已保留。取消前请先复制。"
+  },
+  "editMessage_retired": {
+    "message": "保存期间对话或编辑的文本发生了变化。您编辑的文本已保留。请查看当前消息后再重新保存。"
+  },
+  "editMessage_setup": {
+    "message": "您编辑的文本已保留。请检查对话设置，然后再次尝试“保存 & 提交”。"
+  },
+  "editMessage_unavailable": {
+    "message": "此对话中已保存的消息不可用。您编辑的文本已保留。请先复制文本，然后取消并重新加载此对话以查看当前消息。"
+  },
+  "editMessage_access": {
+    "message": "此账户或连接无法访问已保存的消息。您编辑的文本已保留。请先复制文本，然后检查服务器连接和登录状态，并重新加载此对话。"
+  },
+  "editMessage_copy": {
+    "message": "复制编辑内容"
+  },
+  "editMessage_copied": {
+    "message": "已复制编辑内容"
+  },
+  "editMessage_copying": {
+    "message": "正在复制编辑内容..."
+  },
+  "editMessage_copyFailed": {
+    "message": "复制失败。请选中您编辑的文本，并使用浏览器的复制命令。"
+  },
+  "artifactsActions": {
+    "message": "产物操作"
+  },
+  "modelSettings_samplingNotSupported": {
+    "message": "{{provider}} 不支持"
+  },
+  "modelSettings_samplingThisProvider": {
+    "message": "此提供方"
+  },
+  "modelSettings_samplingSupportUnknown": {
+    "message": "未发送：服务器未说明此模型是否接受该参数"
+  },
+  "reasoning_edit": {
+    "message": "编辑思考内容"
+  },
+  "reasoning_invalidEdit": {
+    "message": "请输入思考文本，并确保思考标签成对匹配。"
+  },
+  "error_providerUnavailableSummary": {
+    "message": "无法连接到 {{model}}。"
+  },
+  "error_providerUnavailableSummaryGeneric": {
+    "message": "无法连接到此模型的提供方。"
+  },
+  "error_providerUnavailableHint": {
+    "message": "您的 tldw 服务器运行正常，但此模型的提供方没有响应。请启动该提供方或切换模型。"
+  },
+  "error_gatewayUnavailableHint": {
+    "message": "模型的提供方或 tldw 服务器前面的代理没有响应。请检查两者是否都在运行，或切换模型。"
+  },
+  "error_switchModel": {
+    "message": "切换模型"
+  },
+  "error_imageArtifactsUnsupportedSummary": {
+    "message": "您的 tldw 服务器暂不支持图像生成。"
+  },
+  "error_imageArtifactsUnsupportedHint": {
+    "message": "请更新到启用了文件产物的 tldw_server2 版本，然后重试。"
+  },
+  "error_imageBackendUnavailableSummary": {
+    "message": "您的服务器上无法使用图像生成。"
+  },
+  "error_imageBackendUnavailableHint": {
+    "message": "请在 tldw 服务器配置中启用图像后端（例如 Flux-Klein 或 ZTurbo），然后重试。"
+  },
+  "commandPalette_loading": {
+    "message": "正在加载命令…"
+  },
+  "commandPalette_loadFailed": {
+    "message": "无法加载命令。请重新连接并保存所有编辑，然后重新加载页面。"
+  },
+  "commandPalette_goToKnowledge": {
+    "message": "前往知识"
+  },
+  "commandPalette_goToPrompts": {
+    "message": "前往提示词"
+  },
+  "commandPalette_goToDocumentation": {
+    "message": "前往文档"
+  },
+  "commandPalette_toggleChatWithPage": {
+    "message": "切换与当前页面聊天"
+  },
+  "commandPalette_toggleChatWithPageDesc": {
+    "message": "使用此浏览器标签页中打开的页面来回答"
+  },
+  "commandPalette_categoryChats": {
+    "message": "聊天"
+  },
+  "commandPalette_categoryNotes": {
+    "message": "笔记"
+  },
+  "commandPalette_searchingContent": {
+    "message": "正在搜索聊天和笔记…"
+  },
+  "commandPalette_contentSearchFailed": {
+    "message": "无法搜索聊天和笔记。"
+  },
+  "commandPalette_newNote": {
+    "message": "新建笔记"
+  },
+  "commandPalette_untitledChat": {
+    "message": "未命名聊天"
+  },
+  "commandPalette_untitledNote": {
+    "message": "未命名笔记"
+  },
+  "commandPalette_searchCommands": {
+    "message": "搜索命令"
+  },
+  "commandPalette_open": {
+    "message": "搜索命令"
+  },
+  "commandPalette_searchHistory": {
+    "message": "查找对话"
+  },
+  "commandPalette_searchHistoryDesc": {
+    "message": "聚焦到对话历史搜索"
+  },
+  "undo_action": {
+    "message": "撤销"
+  },
+  "undo_dismiss": {
+    "message": "关闭"
+  },
+  "undo_failed": {
+    "message": "无法恢复，请重试。"
+  },
+  "undo_restoredStatus": {
+    "message": "已恢复。"
+  },
+  "chatSidebar_historyLandmark": {
+    "message": "聊天历史"
+  },
+  "chatSidebar_menuTitle": {
+    "message": "菜单"
+  },
+  "chatSidebar_tabs_all": {
+    "message": "全部"
+  },
+  "chatSidebar_tabs_serverTotal": {
+    "message": "服务器（共 {{count}} 个）"
+  },
+  "chatSidebar_tabs_foldersChats": {
+    "message": "文件夹（{count, plural, other {# 个聊天}}）"
+  },
+  "chatSidebar_local_search": {
+    "message": "搜索本地聊天…"
+  },
+  "chatSidebar_local_help": {
+    "message": "存储在此设备上的聊天。与账户绑定的聊天仅显示当前账户的内容。"
+  },
+  "chatSidebar_local_temporaryHelp": {
+    "message": "您的临时聊天会保持打开。选择一个聊天即可预览其已存储的消息。"
+  },
+  "chatSidebar_local_readError": {
+    "message": "无法加载此设备上的聊天。"
+  },
+  "chatSidebar_local_noMatches": {
+    "message": "此设备上没有匹配的聊天。"
+  },
+  "chatSidebar_local_empty": {
+    "message": "此设备上没有可用的聊天。"
+  },
+  "chatSidebar_local_previewAction": {
+    "message": "预览聊天：{{title}}"
+  },
+  "chatSidebar_local_moreError": {
+    "message": "无法加载更多聊天。已加载的聊天仍可使用。"
+  },
+  "chatSidebar_local_previewError": {
+    "message": "消息预览不可用，但您仍可以打开聊天。"
+  },
+  "chatSidebar_local_openError": {
+    "message": "无法打开此聊天。请再次选择以重试。"
+  },
+  "chatSidebar_local_previewTitle": {
+    "message": "{{title}} — 只读预览"
+  },
+  "chatSidebar_local_closePreview": {
+    "message": "关闭预览"
+  },
+  "chatSidebar_local_previewHelp": {
+    "message": "您的临时聊天会保持打开。这些是按时间顺序存储的消息，可能包含备选回复和对比结果。"
+  },
+  "chatSidebar_local_previewReadError": {
+    "message": "无法读取此聊天。"
+  },
+  "chatSidebar_local_unavailable": {
+    "message": "此聊天在此视图中已不可用。"
+  },
+  "chatSidebar_local_storedMessages": {
+    "message": "已存储的消息"
+  },
+  "chatSidebar_local_noMessages": {
+    "message": "此聊天中没有已存储的消息。"
+  },
+  "chatSidebar_local_alternative": {
+    "message": "备选回复 {{index}}/{{count}}"
+  },
+  "chatSidebar_local_comparison": {
+    "message": "对比结果"
+  },
+  "chatSidebar_local_comparisonPrompt": {
+    "message": "对比提示词"
+  },
+  "chatSidebar_local_image": {
+    "message": "来自 {{speaker}} 的图像 {{index}}"
+  },
+  "chatSidebar_local_roles_user": {
+    "message": "你"
+  },
+  "chatSidebar_local_roles_assistant": {
+    "message": "助手"
+  },
+  "chatSidebar_local_roles_system": {
+    "message": "系统"
+  },
+  "chatSidebar_local_roles_tool": {
+    "message": "工具"
+  },
+  "chatSidebar_local_cachedPreviewAction": {
+    "message": "预览缓存的服务器聊天：{{title}} · {{id}}"
+  },
+  "chatSidebar_local_cachedOrigin": {
+    "message": "缓存的服务器副本 · 只读"
+  },
+  "chatSidebar_local_cachedWorkspace": {
+    "message": "工作区 {{id}}"
+  },
+  "chatSidebar_local_cachedUnknownScope": {
+    "message": "聊天范围未知"
+  },
+  "chatSidebar_local_chatReference": {
+    "message": "聊天 {{id}}"
+  },
+  "chatSidebar_local_cachedPreviewHelp": {
+    "message": "这些是存储在此设备上的消息。副本可能不完整或包含本地编辑。您打开的聊天不会改变；如需继续，请重新连接并打开服务器历史。"
+  },
+  "chatSidebar_local_cachedVerifyError": {
+    "message": "无法验证缓存的服务器副本所属账户。配置文件所属的聊天仍可使用。"
+  },
+  "chatSidebar_local_cachedVerifying": {
+    "message": "正在验证缓存的服务器副本所属账户。配置文件所属的聊天仍可使用。"
+  },
+  "chatSidebar_local_retryAccount": {
+    "message": "重试账户验证"
+  },
+  "chatSidebar_findConversations": {
+    "message": "查找对话"
+  },
+  "chatSidebar_searchScope": {
+    "message": "搜索{{source}}历史。"
+  },
+  "chatSidebar_searchFromFolders": {
+    "message": "输入内容即可搜索服务器和本地历史。"
+  },
+  "chatSidebar_discovery_allScope": {
+    "message": "搜索服务器和本地历史。"
+  },
+  "chatSidebar_discovery_serverGroup": {
+    "message": "服务器结果"
+  },
+  "chatSidebar_discovery_deviceGroup": {
+    "message": "本地结果"
+  },
+  "chatSidebar_discovery_verifyError": {
+    "message": "无法验证服务器历史所属账户。"
+  },
+  "chatSidebar_discovery_verifying": {
+    "message": "正在验证服务器历史所属账户…"
+  },
+  "chatSidebar_discovery_offline": {
+    "message": "服务器历史处于离线状态。您拥有的缓存副本仍可在“本地”中使用。"
+  },
+  "chatSidebar_discovery_refreshError": {
+    "message": "无法刷新服务器历史。请重试；缓存副本仍保留在“本地”中。"
+  },
+  "chatSidebar_discovery_noServerMatches": {
+    "message": "此服务器页面上没有匹配的聊天。"
+  },
+  "chatSidebar_discovery_foreignScope": {
+    "message": "部分服务器结果属于其他聊天范围，已被排除。"
+  },
+  "chatSidebar_discovery_page": {
+    "message": "第 {{page}} 页"
+  },
+  "chatSidebar_folderConversationFallback": {
+    "message": "对话 {{id}}"
+  },
+  "chatSidebar_folderAccountError": {
+    "message": "无法验证此账户。"
+  },
+  "chatSidebar_foldersUnavailable": {
+    "message": "此服务器上无法使用文件夹。"
+  },
+  "chatSidebar_folderLoadError": {
+    "message": "无法加载此账户的文件夹。"
+  },
+  "chatSidebar_folderReadOnly": {
+    "message": "临时聊天可以预览历史。如需整理，请切换到“历史”。"
+  },
+  "chatSidebar_folderTitlesLoading": {
+    "message": "正在加载对话详情…"
+  },
+  "chatSidebar_folderTitlesPartial": {
+    "message": "部分对话详情不可用。文件夹链接仍会显示。"
+  },
+  "chatSidebar_foldersEmpty": {
+    "message": "还没有文件夹。创建文件夹来整理您的聊天吧。"
+  },
+  "chatSidebar_folderCreated": {
+    "message": "文件夹创建成功"
+  },
+  "chatSidebar_deletedDeviceCopyRetained": {
+    "message": "已从服务器历史中删除。由于无法删除缓存副本，它仍保留在此设备上。"
+  },
+  "chatSidebar_navigation": {
+    "message": "导航"
+  },
+  "chatSidebar_state_inProgress": {
+    "message": "进行中"
+  },
+  "chatSidebar_state_resolved": {
+    "message": "已解决"
+  },
+  "chatSidebar_state_backlog": {
+    "message": "待办"
+  },
+  "chatSidebar_state_nonViable": {
+    "message": "不可行"
+  },
+  "chatSidebar_groups_today": {
+    "message": "今天"
+  },
+  "chatSidebar_groups_thisWeek": {
+    "message": "本周"
+  },
+  "chatSidebar_groups_older": {
+    "message": "更早"
+  },
+  "chatSidebar_movedChatToTrash": {
+    "message": "已将“{{title}}”移至回收站。"
+  },
+  "chatSidebar_movedChatsToTrash_one": {
+    "message": "已将 {{count}} 个聊天移至回收站。"
+  },
+  "chatSidebar_movedChatsToTrash_other": {
+    "message": "已将 {{count}} 个聊天移至回收站。"
+  },
+  "chatSidebar_undoPartialRestored": {
+    "message": "已恢复 {{total}} 个聊天中的 {{restored}} 个。"
+  },
+  "chatSidebar_stillInTrashNamed": {
+    "message": "“{{title}}”仍在回收站中。"
+  },
+  "chatSidebar_stillInTrash_one": {
+    "message": "{{count}} 个聊天仍在回收站中。"
+  },
+  "chatSidebar_stillInTrash_other": {
+    "message": "{{count}} 个聊天仍在回收站中。"
+  },
+  "chatSidebar_viewTrash": {
+    "message": "查看回收站"
+  },
+  "chatSidebar_permanentlyDeleted": {
+    "message": "聊天已永久删除。"
+  },
+  "chatSidebar_noSearchMatches": {
+    "message": "没有与“{{query}}”匹配的聊天"
+  },
+  "chatSidebar_clearSearch": {
+    "message": "清除搜索"
+  },
+  "chatSidebar_chatSettings": {
+    "message": "聊天设置"
+  },
+  "chatSidebar_addToFolder": {
+    "message": "添加到文件夹…"
+  },
+  "chatSidebar_exportMarkdown": {
+    "message": "Markdown"
+  },
+  "chatSidebar_exportJson": {
+    "message": "JSON"
+  },
+  "chatSidebar_exportSuccess": {
+    "message": "聊天已导出。"
+  },
+  "chatSidebar_exportFailed": {
+    "message": "无法导出此聊天，请重试。"
+  },
+  "chatSidebar_exporting": {
+    "message": "正在导出聊天…"
+  },
+  "chatSidebar_exportTooLarge": {
+    "message": "此聊天过大，无法在此处导出。请使用聊天书导出。"
+  },
+  "knowledgeSidebar_title": {
+    "message": "知识历史"
+  },
+  "contextCopilotPopup": {
+    "message": "上下文操作"
+  },
+  "contextCopilotPopupNoSelection": {
+    "message": "请先选择文本再使用上下文操作。"
+  },
+  "contextCopilotPopupNoTab": {
+    "message": "未找到可用于上下文操作的活动标签页。"
+  },
+  "contextCopilotPopupDeliveryFailed": {
+    "message": "无法打开上下文弹窗。请确认此网站已允许 tldw，然后重试。"
+  },
+  "popupStop": {
+    "message": "停止"
+  },
+  "popupOpenSidepanel": {
+    "message": "打开侧边栏"
+  },
+  "popupCopy": {
+    "message": "复制"
+  },
+  "popupReplace": {
+    "message": "替换所选内容"
+  },
+  "popupCancel": {
+    "message": "取消"
+  },
+  "popupClose": {
+    "message": "关闭"
+  },
+  "popupNoSelection": {
+    "message": "未找到所选内容。"
+  },
+  "popupNoModel": {
+    "message": "请选择一个模型以继续。"
+  },
+  "popupStreaming": {
+    "message": "正在流式输出…"
+  },
+  "popupError": {
+    "message": "出了点问题，请重试。"
+  },
+  "popupPreviewLabel": {
+    "message": "预览"
+  },
+  "popupResponseLabel": {
+    "message": "回复"
+  },
+  "help_pageHelp": {
+    "message": "页面帮助"
+  },
+  "help_tutorials": {
+    "message": "教程"
+  },
+  "help_shortcuts": {
+    "message": "快捷键"
+  },
+  "help_tutorialsHint": {
+    "message": "完成教程以熟悉界面"
+  },
+  "help_tutorialList": {
+    "message": "教程列表"
+  },
+  "help_shortcutList": {
+    "message": "快捷键列表"
+  },
+  "shortcuts_title": {
+    "message": "键盘快捷键"
+  },
+  "shortcuts_showHelp": {
+    "message": "显示帮助和教程"
+  },
+  "shortcuts_groups_general": {
+    "message": "常规"
+  },
+  "shortcuts_groups_chat": {
+    "message": "聊天"
+  },
+  "shortcuts_groups_navigation": {
+    "message": "导航"
+  },
+  "shortcuts_groups_messageCards": {
+    "message": "消息卡片"
+  },
+  "shortcuts_openCommandPalette": {
+    "message": "打开命令面板"
+  },
+  "shortcuts_showKeyboardShortcuts": {
+    "message": "显示键盘快捷键"
+  },
+  "shortcuts_focusTextarea": {
+    "message": "聚焦消息输入框"
+  },
+  "shortcuts_newChat": {
+    "message": "开始新聊天"
+  },
+  "shortcuts_toggleChatMode": {
+    "message": "切换与当前页面聊天"
+  },
+  "shortcuts_toggleWebSearch": {
+    "message": "切换网页搜索"
+  },
+  "shortcuts_toggleQuickChat": {
+    "message": "切换快捷聊天助手"
+  },
+  "shortcuts_toggleSidebar": {
+    "message": "切换侧边栏"
+  },
+  "shortcuts_goToPlayground": {
+    "message": "前往实验室"
+  },
+  "shortcuts_goToMedia": {
+    "message": "前往媒体"
+  },
+  "shortcuts_goToKnowledge": {
+    "message": "前往知识"
+  },
+  "shortcuts_goToNotes": {
+    "message": "前往笔记"
+  },
+  "shortcuts_goToPrompts": {
+    "message": "前往提示词"
+  },
+  "shortcuts_goToFlashcards": {
+    "message": "前往闪卡"
+  },
+  "shortcuts_customizeHint": {
+    "message": "可以在设置中自定义快捷键"
+  },
+  "shortcuts_forCommands": {
+    "message": "打开命令"
+  },
+  "shortcuts_goToChat": {
+    "message": "前往聊天"
+  },
+  "shortcuts_goToWorldBooks": {
+    "message": "前往世界书"
+  },
+  "shortcuts_goToDictionaries": {
+    "message": "前往聊天词典"
+  },
+  "shortcuts_goToCharacters": {
+    "message": "前往角色"
+  },
+  "shortcuts_toggleChatWithPage": {
+    "message": "切换与当前页面聊天"
+  },
+  "shortcuts_searchThread": {
+    "message": "搜索此对话"
+  },
+  "shortcuts_switchModel": {
+    "message": "切换模型"
+  },
+  "shortcuts_toggleArtifacts": {
+    "message": "切换产物面板（如可用）"
+  },
+  "shortcuts_toggleCompare": {
+    "message": "切换对比模式（如已启用）"
+  },
+  "shortcuts_toggleModes": {
+    "message": "打开模式启动器"
+  },
+  "shortcuts_variantSwitch": {
+    "message": "上一个/下一个回复版本（聚焦回复时）"
+  },
+  "shortcuts_branchMessage": {
+    "message": "从聚焦的消息创建分支"
+  },
+  "shortcuts_regenerateLast": {
+    "message": "重新生成最后一条回复（聚焦回复时）"
+  },
+  "promptAssist_trigger": {
+    "message": "优化提示词"
+  },
+  "promptAssist_label": {
+    "message": "优化我的提示词"
+  },
+  "promptAssist_menuLabel": {
+    "message": "提示词优化操作"
+  },
+  "promptAssist_autoModel": {
+    "message": "自动"
+  },
+  "promptAssist_activeModel": {
+    "message": "当前模型：{{model}}"
+  },
+  "promptAssist_emptyDraft": {
+    "message": "请先撰写草稿以启用提示词优化。"
+  },
+  "promptAssist_unsupported": {
+    "message": "提示词优化需要更新版本的服务器。"
+  },
+  "promptAssist_unknownCapability": {
+    "message": "请重新连接以检查提示词优化是否可用。"
+  },
+  "promptAssist_selectModelRecovery": {
+    "message": "请选择一个聊天模型来优化此草稿。"
+  },
+  "promptAssist_selectModel": {
+    "message": "选择模型"
+  },
+  "promptAssist_improveNow": {
+    "message": "立即优化"
+  },
+  "promptAssist_improveNowHelp": {
+    "message": "检查通过后替换此草稿。"
+  },
+  "promptAssist_reviewChanges": {
+    "message": "审阅更改"
+  },
+  "promptAssist_reviewChangesHelp": {
+    "message": "应用前先编辑和对比。"
+  },
+  "promptAssist_buildFromRecipe": {
+    "message": "从配方构建"
+  },
+  "promptAssist_buildFromRecipeHelp": {
+    "message": "在本地将结构化配方编译到此草稿中。"
+  },
+  "promptAssist_recipeRegion": {
+    "message": "配方构建器"
+  },
+  "promptAssist_recipeLoading": {
+    "message": "正在加载配方构建器…"
+  },
+  "promptAssist_recipeTitle": {
+    "message": "从配方构建"
+  },
+  "promptAssist_recipeDescription": {
+    "message": "在本地编译，应用时只替换当前草稿。"
+  },
+  "promptAssist_recipeApplied": {
+    "message": "已应用配方。"
+  },
+  "promptAssist_undoRecipe": {
+    "message": "撤销配方"
+  },
+  "promptAssist_untitledRecipe": {
+    "message": "未命名配方"
+  },
+  "promptAssist_recipeOffline": {
+    "message": "离线时无法保存配方。您仍可以编辑、预览和应用此本地草稿。"
+  },
+  "promptAssist_recipeChecking": {
+    "message": "正在检查此服务器是否支持保存配方。您仍可以编辑、预览和应用。"
+  },
+  "promptAssist_recipeUnsupported": {
+    "message": "此服务器暂不支持保存配方。您仍可以编辑、预览和应用。"
+  },
+  "promptAssist_recipeUnknown": {
+    "message": "由于无法确认服务器功能，无法保存配方。您仍可以编辑、预览和应用。"
+  },
+  "promptAssist_recipePrivateMode": {
+    "message": "隐私浏览模式下无法保存配方。您仍可以编辑、预览和应用。"
+  },
+  "promptAssist_recipeAuthorizationDenied": {
+    "message": "此账户未获授权，无法保存或更新配方。您仍可以编辑、预览和应用。"
+  },
+  "promptAssist_recipeAuthorizationUnavailable": {
+    "message": "由于无法确认授权，无法保存或更新配方。您仍可以编辑、预览和应用。"
+  },
+  "promptAssist_recipeSaveRollbackFailed": {
+    "message": "无法保存配方，且本地回滚也失败了。请先刷新提示词库再重试。"
+  },
+  "promptAssist_recipeUpdateRollbackFailed": {
+    "message": "无法更新配方，且本地回滚也失败了。请先刷新提示词库再重试。"
+  },
+  "promptAssist_recipeSaveUnverified": {
+    "message": "配方已在本地保存，但无法验证服务器端结果。请先核对此配方，再重新保存或更新。"
+  },
+  "promptAssist_recipeUpdateUnverified": {
+    "message": "配方已在本地更新，但无法验证服务器端结果。请先核对此配方，再重新保存或更新。"
+  },
+  "promptAssist_recipePersistenceUnverified": {
+    "message": "此配方存在于本地，但服务器端结果尚未验证。请先核对，再重新保存或更新。"
+  },
+  "promptAssist_recipeOwnerUnknown": {
+    "message": "服务器端结果和负责的连接均未知。所有连接的保存和更新均已锁定。您仍可以编辑、预览和应用。"
+  },
+  "promptAssist_recipeForgetOperation": {
+    "message": "忽略未解决的操作"
+  },
+  "promptAssist_recipeForgetRisk": {
+    "message": "服务器可能已经保存了此配方。忽略只会移除此本地警告；重试可能会创建重复项。不会删除任何服务器数据。"
+  },
+  "promptAssist_recipeConfirmForget": {
+    "message": "确认忽略"
+  },
+  "promptAssist_recipeForgotten": {
+    "message": "已忽略未解决的操作。服务器数据未作任何更改。"
+  },
+  "promptAssist_recipeForgetFailed": {
+    "message": "无法忽略此操作，它仍处于锁定状态，请重试。"
+  },
+  "promptAssist_recipeSavedPending": {
+    "message": "配方已保存在本地，将在服务器可用时同步。"
+  },
+  "promptAssist_reviewTitle": {
+    "message": "审阅优化后的提示词"
+  },
+  "promptAssist_appliedChanges": {
+    "message": "已应用的更改"
+  },
+  "promptAssist_usedModel": {
+    "message": "使用了 {{model}}（{{provider}}）"
+  },
+  "promptAssist_notice_draft_changed": {
+    "message": "打开此结果期间草稿已更改。正常应用不会覆盖它。"
+  },
+  "promptAssist_notice_route_changed": {
+    "message": "打开此结果期间当前模型已更改。请在应用前审阅。"
+  },
+  "promptAssist_notice_review_required": {
+    "message": "请在应用前查看安全提示。"
+  },
+  "promptAssist_reviewSafety": {
+    "message": "请在应用前查看安全提示。"
+  },
+  "promptAssist_safetyNotices": {
+    "message": "安全提示"
+  },
+  "promptAssist_observations": {
+    "message": "模型观察"
+  },
+  "promptAssist_reviewViews": {
+    "message": "审阅视图"
+  },
+  "promptAssist_editTab": {
+    "message": "编辑"
+  },
+  "promptAssist_changesTab": {
+    "message": "更改"
+  },
+  "promptAssist_candidateLabel": {
+    "message": "优化后的提示词候选"
+  },
+  "promptAssist_plainCandidateLabel": {
+    "message": "优化后的提示词候选（纯文本）"
+  },
+  "promptAssist_changesLabel": {
+    "message": "提示词更改"
+  },
+  "promptAssist_removed": {
+    "message": "已删除"
+  },
+  "promptAssist_added": {
+    "message": "已添加"
+  },
+  "promptAssist_diffTooLarge": {
+    "message": "此对比内容过大，无法安全地高亮显示。正在显示纯文本候选。"
+  },
+  "promptAssist_copy": {
+    "message": "复制"
+  },
+  "promptAssist_copied": {
+    "message": "已复制候选。"
+  },
+  "promptAssist_copyFailed": {
+    "message": "无法复制候选。"
+  },
+  "promptAssist_apply": {
+    "message": "应用到草稿"
+  },
+  "promptAssist_replaceCurrent": {
+    "message": "替换当前草稿"
+  },
+  "promptAssist_confirmReplaceQuestion": {
+    "message": "要用此候选替换当前草稿吗？"
+  },
+  "promptAssist_confirmReplace": {
+    "message": "确认替换"
+  },
+  "promptAssist_undo": {
+    "message": "撤销优化"
+  },
+  "promptAssist_viewChanges": {
+    "message": "查看更改"
+  },
+  "promptAssist_region": {
+    "message": "提示词优化"
+  },
+  "promptAssist_analyzing": {
+    "message": "正在使用 {{model}} 分析"
+  },
+  "promptAssist_analyzingHelp": {
+    "message": "正在检查清晰度、结构和受保护的内容。"
+  },
+  "promptAssist_applied": {
+    "message": "已应用优化。"
+  },
+  "promptAssist_undone": {
+    "message": "已撤销优化。"
+  },
+  "promptAssist_noChange": {
+    "message": "未找到有用的优化。"
+  },
+  "promptAssist_modelRecovery": {
+    "message": "请选择一个聊天模型，然后重试。"
+  },
+  "promptAssist_retryCountdown": {
+    "message": "{{count}} 秒后可重试。"
+  },
+  "promptAssist_errors_invalid_input": {
+    "message": "请检查草稿，然后重试。"
+  },
+  "promptAssist_errors_missing_model": {
+    "message": "请选择一个聊天模型，然后重试。"
+  },
+  "promptAssist_errors_unsupported_model": {
+    "message": "请选择受支持的聊天模型，然后重试。"
+  },
+  "promptAssist_errors_provider_not_configured": {
+    "message": "请配置所选提供方，然后重试。"
+  },
+  "promptAssist_errors_draft_too_large": {
+    "message": "请缩短草稿，然后重试。"
+  },
+  "promptAssist_errors_provider_rate_limited": {
+    "message": "当前提供方暂时受到速率限制。"
+  },
+  "promptAssist_errors_provider_timeout": {
+    "message": "提示词优化请求已超时。"
+  },
+  "promptAssist_errors_provider_unavailable": {
+    "message": "提示词优化服务不可用。"
+  },
+  "promptAssist_errors_model_refusal": {
+    "message": "当前模型拒绝优化此提示词。"
+  },
+  "promptAssist_errors_invalid_model_output": {
+    "message": "模型返回了无效的优化结果。"
+  },
+  "promptAssist_errors_preservation_failed": {
+    "message": "候选无法安全保留受保护的内容。"
+  },
+  "promptAssist_errors_internal_error": {
+    "message": "提示词优化失败。"
+  },
+  "promptAssist_warnings_unstructured_output": {
+    "message": "模型返回了非结构化的候选。"
+  },
+  "promptAssist_warnings_target_mismatch": {
+    "message": "回复目标与此草稿不匹配。"
+  },
+  "promptAssist_warnings_placeholder_mismatch": {
+    "message": "一个或多个占位符已更改。"
+  },
+  "promptAssist_warnings_url_mismatch": {
+    "message": "一个或多个 URL 已更改。"
+  },
+  "promptAssist_warnings_protected_token_mismatch": {
+    "message": "受保护的提示词内容已更改。"
+  },
+  "promptAssist_warnings_code_fence_mismatch": {
+    "message": "一个或多个代码块围栏已更改或不再成对。"
+  },
+  "promptAssist_warnings_wrapper_mismatch": {
+    "message": "一个或多个结构化段落的边界已更改。"
+  },
+  "promptAssist_warnings_large_rewrite": {
+    "message": "改写幅度较大，需要审阅。"
+  },
+  "promptAssist_warnings_unknown": {
+    "message": "提示词安全提示。"
+  },
+  "regenerateMessage_settings": {
+    "message": "无法验证对话设置，未请求新的回复。请重新加载此已保存的聊天或重试；您原来的对话内容和草稿均已保留。"
+  },
+  "regenerateMessage_context": {
+    "message": "此已保存的聊天使用了不受支持的上下文，服务器拒绝重新生成。请检查已保存的设置或开始一个兼容的聊天；您原来的对话内容和草稿均已保留。"
+  },
+  "regenerateMessage_changed": {
+    "message": "已保存的消息或对话已发生变化。您原来的对话内容和草稿均已保留。请先重新加载目标聊天，再重新生成。"
+  },
+  "regenerateMessage_scope": {
+    "message": "服务器或已登录的账户已更改。您原来的对话内容和草稿均已保留。请返回原来的服务器和账户，并重新加载此聊天。"
+  },
+  "regenerateMessage_unsupported": {
+    "message": "此回复或其当前设置暂不支持重新生成。您原来的对话内容和草稿均已保留。请检查对话和回复设置，或开始一个兼容的已保存聊天。"
+  },
+  "regenerateMessage_failed": {
+    "message": "无法确认新的回复。您原来的对话内容和草稿均已保留。请先重新加载此聊天并检查恢复情况，再重新生成。"
+  },
+  "continueMessage_settings": {
+    "message": "无法验证对话设置，因此未继续生成回复。请重新加载此已保存的聊天或重试；您原来的对话内容和草稿均已保留。"
+  },
+  "continueMessage_context": {
+    "message": "此已保存的聊天使用了不受支持的上下文，服务器无法继续生成此回复。请检查已保存的设置或开始一个兼容的聊天；您原来的对话内容和草稿均已保留。"
+  },
+  "continueMessage_changed": {
+    "message": "已保存的消息或对话已发生变化。您原来的对话内容和草稿均已保留。请先重新加载聊天，再继续生成回复。"
+  },
+  "continueMessage_scope": {
+    "message": "服务器或已登录的账户已更改。您原来的对话内容和草稿均已保留。请返回原来的服务器和账户，并重新加载此聊天。"
+  },
+  "continueMessage_unsupported": {
+    "message": "无法在此处继续生成此回复。您原来的对话内容和草稿均已保留。如需继续，请在此回复上使用“新分支”，或发送一条后续消息。"
+  },
+  "continueMessage_failed": {
+    "message": "无法确认继续生成的回复。您原来的对话内容和草稿均已保留。请先重新加载此聊天并检查已保存的回复，然后再重试。"
+  },
+  "saveToNotesUnavailable": {
+    "message": "此服务器上无法使用笔记。"
+  },
+  "openNote": {
+    "message": "打开笔记"
+  },
+  "help_glossary": {
+    "message": "术语表"
+  },
+  "help_glossaryTerms_chat_label": {
+    "message": "聊天"
+  },
+  "help_glossaryTerms_chat_definition": {
+    "message": "你与模型之间的一系列消息。"
+  },
+  "help_glossaryTerms_temporaryChat_label": {
+    "message": "临时聊天"
+  },
+  "help_glossaryTerms_temporaryChat_definition": {
+    "message": "不会保留在聊天记录中的聊天。"
+  },
+  "help_glossaryTerms_saved_label": {
+    "message": "已保存"
+  },
+  "help_glossaryTerms_saved_definition": {
+    "message": "应用已将你的最新更改保存到此设备或服务器。"
+  },
+  "help_glossaryTerms_tag_label": {
+    "message": "标签"
+  },
+  "help_glossaryTerms_tag_definition": {
+    "message": "你添加的标记，便于查找相关的笔记或聊天。"
+  },
+  "help_glossaryTerms_character_label": {
+    "message": "角色"
+  },
+  "help_glossaryTerms_character_definition": {
+    "message": "带有指令的角色，这些指令决定模型的回复方式。"
+  },
+  "help_glossaryTerms_avatar_label": {
+    "message": "头像"
+  },
+  "help_glossaryTerms_avatar_definition": {
+    "message": "为角色显示的图片。"
+  },
+  "help_glossaryTerms_knowledge_label": {
+    "message": "知识"
+  },
+  "help_glossaryTerms_knowledge_definition": {
+    "message": "可供搜索并用于支撑回答的来源。"
+  },
+  "help_glossaryTerms_searchContext_label": {
+    "message": "搜索与上下文"
+  },
+  "help_glossaryTerms_searchContext_definition": {
+    "message": "用于查找来源并选择模型在聊天中可读取哪些内容的面板。"
+  },
+  "help_glossaryTerms_compareModels_label": {
+    "message": "对比模型"
+  },
+  "help_glossaryTerms_compareModels_definition": {
+    "message": "在完整聊天页面中，将同一条消息发送给多个模型并比较它们的回复。"
   }
 }

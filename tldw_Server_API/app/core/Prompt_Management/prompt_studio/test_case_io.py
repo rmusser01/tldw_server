@@ -59,16 +59,9 @@ class TestCaseIO:
         Returns:
             JSON string of test cases
         """
-        # Get test cases
-        result = self.manager.list_test_cases(
-            project_id=project_id,
-            is_golden=True if include_golden_only else None,
-            tags=tag_filter,
-            per_page=10000,  # Get all
-            return_pagination=True
+        test_cases = self.manager.db.list_test_cases_for_export(
+            project_id, is_golden=True if include_golden_only else None, tags=tag_filter,
         )
-
-        test_cases = result["test_cases"]
 
         # Clean up for export
         export_data = []
@@ -105,16 +98,9 @@ class TestCaseIO:
         Returns:
             CSV string of test cases
         """
-        # Get test cases
-        result = self.manager.list_test_cases(
-            project_id=project_id,
-            is_golden=True if include_golden_only else None,
-            tags=tag_filter,
-            per_page=10000,  # Get all
-            return_pagination=True
+        test_cases = self.manager.db.list_test_cases_for_export(
+            project_id, is_golden=True if include_golden_only else None, tags=tag_filter,
         )
-
-        test_cases = result["test_cases"]
 
         # Create CSV
         output = StringIO()
@@ -136,7 +122,7 @@ class TestCaseIO:
         fieldnames = ["name", "description"]
         fieldnames.extend([f"input.{key}" for key in sorted(all_input_keys)])
         fieldnames.extend([f"expected.{key}" for key in sorted(all_output_keys)])
-        fieldnames.extend(["tags", "is_golden"])
+        fieldnames.extend(["tags", "is_golden", "tldw_csv_version"])
 
         writer = csv.DictWriter(output, fieldnames=fieldnames)
         writer.writeheader()
@@ -146,19 +132,20 @@ class TestCaseIO:
             row = {
                 "name": tc.get("name", ""),
                 "description": tc.get("description", ""),
-                "tags": ",".join(tc.get("tags", [])),
+                "tldw_csv_version": "tldw:2",
+                "tags": json.dumps(tc.get("tags") or [], ensure_ascii=False),
                 "is_golden": "yes" if tc.get("is_golden") else "no"
             }
 
             # Add input fields
             if tc.get("inputs"):
                 for key, value in tc["inputs"].items():
-                    row[f"input.{key}"] = json.dumps(value) if not isinstance(value, str) else value
+                    row[f"input.{key}"] = json.dumps(value, ensure_ascii=False)
 
             # Add expected output fields
             if tc.get("expected_outputs"):
                 for key, value in tc["expected_outputs"].items():
-                    row[f"expected.{key}"] = json.dumps(value) if not isinstance(value, str) else value
+                    row[f"expected.{key}"] = json.dumps(value, ensure_ascii=False)
 
             writer.writerow(row)
 
@@ -280,25 +267,29 @@ class TestCaseIO:
                     inputs = {}
                     expected_outputs = {}
 
+                    version = row.get("tldw_csv_version")
+                    if version and version.startswith("tldw:") and version != "tldw:2":
+                        raise ValueError("Unsupported test case CSV version")
+                    typed = version == "tldw:2"
                     for key, value in row.items():
-                        if key.startswith("input."):
-                            field_name = key[6:]  # Remove "input." prefix
-                            # Try to parse as JSON, otherwise use as string
+                        if key is None:
+                            raise ValueError("CSV row contains extra columns")
+                        prefix, separator, field_name = key.partition(".")
+                        if not separator or prefix not in ("input", "expected"):
+                            continue
+                        if typed:
+                            if not value:
+                                continue  # A blank typed cell represents an absent key.
+                            parsed = json.loads(value)
+                        else:
                             try:
-                                inputs[field_name] = json.loads(value) if value else None
-                            except (json.JSONDecodeError, TypeError, ValueError) as e:
-                                logger.debug(f"CSV input field JSON parse failed: field={field_name}, error={e}")
-                                inputs[field_name] = value
-                        elif key.startswith("expected."):
-                            field_name = key[9:]  # Remove "expected." prefix
-                            try:
-                                expected_outputs[field_name] = json.loads(value) if value else None
-                            except (json.JSONDecodeError, TypeError, ValueError) as e:
-                                logger.debug(f"CSV expected field JSON parse failed: field={field_name}, error={e}")
-                                expected_outputs[field_name] = value
+                                parsed = json.loads(value) if value else None
+                            except json.JSONDecodeError:
+                                parsed = value
+                        fields = inputs if prefix == "input" else expected_outputs
+                        fields[field_name] = parsed
 
-                    # Skip if no inputs
-                    if not inputs:
+                    if not inputs and not typed:
                         errors.append(f"Row {row_idx + 2}: no input fields found")
                         continue
 
@@ -309,7 +300,11 @@ class TestCaseIO:
 
                     # Parse tags
                     tags = []
-                    if row.get("tags"):
+                    if typed:
+                        tags = json.loads(row["tags"])
+                        if not isinstance(tags, list) or not all(isinstance(tag, str) for tag in tags):
+                            raise ValueError("CSV tags must be a JSON array of strings")
+                    elif row.get("tags"):
                         tags = [t.strip() for t in row["tags"].split(",") if t.strip()]
 
                     # Parse is_golden

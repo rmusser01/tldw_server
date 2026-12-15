@@ -18,6 +18,8 @@ class LegacyProfileCommandResult:
     skipped: tuple[Mapping[str, str], ...] = field(default_factory=tuple)
     error_code: str | None = None
     detail: str | None = None
+    # Seconds for the Retry-After header of a 429 (a per-user limit refused the update).
+    retry_after: int | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(

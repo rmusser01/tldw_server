@@ -64,6 +64,8 @@ from tldw_Server_API.app.core.Provider_Credentials.user_provider_secrets import 
     loads_envelope,
 )
 
+_OVERRIDE_STORAGE_UNAVAILABLE = "Provider credential storage is temporarily unavailable"
+
 
 async def _refresh_overrides_or_503(*, force: bool = False) -> None:
     """Refresh admin-visible overrides or surface a sanitized availability error."""
@@ -79,7 +81,7 @@ async def _refresh_overrides_or_503(*, force: bool = False) -> None:
     if refresh_failed:
         raise HTTPException(
             status_code=503,
-            detail="Provider credential storage is temporarily unavailable",
+            detail=_OVERRIDE_STORAGE_UNAVAILABLE,
         ) from None
 
 
@@ -181,7 +183,13 @@ async def list_overrides(
         else None
     )
     await _refresh_overrides_or_503()
-    overrides = get_llm_provider_overrides_snapshot()
+    try:
+        overrides = get_llm_provider_overrides_snapshot()
+    except ByokResolutionError:
+        # Concurrent invalidation can make a refreshed snapshot unavailable.
+        overrides = None
+    if overrides is None:
+        raise HTTPException(status_code=503, detail=_OVERRIDE_STORAGE_UNAVAILABLE)
 
     items: list[LLMProviderOverrideResponse] = []
     for name in sorted(overrides.keys()):

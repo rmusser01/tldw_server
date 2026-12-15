@@ -79,6 +79,32 @@ def test_foreign_workspace_migration_cannot_claim_target(owners, via_api):
     assert bob.workspace_store.get_workspace_migration_session("bob-migration") is None  # nosec B101 - pytest no-session oracle.
 
 
+def test_postgres_migration_receipts_follow_target_workspace_owner(owners):
+    alice, bob = owners
+    receipt = {"byte_count": 0, "sha256": "b" * 64}
+    finalize = {"manifest_hash": "a" * 64}
+    for db, name in [(alice, "first"), (bob, "second")]:
+        db.workspace_store.upsert_workspace_migration_session({
+            "id": name, "idempotency_key": name, "target_workspace_id": name,
+            "target_workspace_name": name, "declared_chunks": [], **finalize,
+        })
+        db.workspace_store.add_workspace_migration_chunk(name, "receipt", receipt)
+    with alice.transaction() as conn:
+        conn.execute("UPDATE workspaces SET deleted = ? WHERE id = ?", (True, "first"))
+
+    for db, mine, theirs in [(alice, "first", "second"), (bob, "second", "first")]:
+        store = db.workspace_store
+        assert [row["id"] for row in store.list_workspace_migration_sessions()] == [mine]
+        assert store.get_workspace_migration_session(mine)["_chunks"][0]["id"] == "receipt"
+        assert store.get_workspace_migration_session(theirs) is None
+        assert store._get_workspace_migration_session_by_idempotency_key(theirs) is None
+        with pytest.raises(ConflictError, match="not found"):
+            store.add_workspace_migration_chunk(theirs, "new-receipt", receipt)
+        with pytest.raises(ConflictError, match="not found"):
+            store.finalize_workspace_migration(theirs, finalize)
+        assert store.get_workspace_migration_session(mine)["version"] == 2
+
+
 def test_separate_sqlite_owners_can_create_the_same_local_id(tmp_path):
     alice = CharactersRAGDB(tmp_path / "alice.db", client_id="1")
     bob = CharactersRAGDB(tmp_path / "bob.db", client_id="2")

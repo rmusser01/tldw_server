@@ -63,6 +63,13 @@ def _record_backend_discovery_error(
     out[backend_name]["error"] = f"{backend_name} backend discovery failed"
 
 
+def _use_data_url(description: dict[str, Any], *, prefix: str = "") -> bool | None:
+    """Read the effective image_url setting only for a configured HTTP endpoint."""
+    url = description.get(f"{prefix}url")
+    flag = description.get(f"{prefix}use_data_url")
+    return flag == "true" if url and flag is not None else None
+
+
 @router.get("/backends", response_model=OCRBackendsResponse)
 def list_ocr_backends() -> dict[str, Any]:
     """List available OCR backends with lightweight health information."""
@@ -78,9 +85,11 @@ def list_ocr_backends() -> dict[str, Any]:
             PointsReaderBackend,
         )
         out.setdefault("points", {})
-        out["points"]["mode"] = PointsReaderBackend().describe().get("mode")
+        points_desc = PointsReaderBackend().describe()
+        out["points"]["mode"] = points_desc.get("mode")
+        out["points"]["use_data_url"] = _use_data_url(points_desc)
         # If SGLang configured, attempt a quick availability check
-        url = PointsReaderBackend().describe().get("url")
+        url = points_desc.get("url")
         if url:
             try:
                 from tldw_Server_API.app.core.http_client import create_client as _create_client
@@ -97,7 +106,9 @@ def list_ocr_backends() -> dict[str, Any]:
             DotsOCRBackend,
         )
         dots_desc = DotsOCRBackend().describe()
-        out.setdefault("dots", {}).update({"prompt": dots_desc.get("prompt")})
+        out.setdefault("dots", {}).update(
+            {"prompt": dots_desc.get("prompt"), "use_data_url": _use_data_url(dots_desc, prefix="vllm_")}
+        )
         vllm = dots_desc.get("vllm_url")
         if vllm:
             try:
@@ -118,6 +129,7 @@ def list_ocr_backends() -> dict[str, Any]:
         out.setdefault("hunyuan", {}).update(
             {
                 "mode": hun_desc.get("mode"),
+                "use_data_url": _use_data_url(hun_desc),
                 "prompt_preset": hun_desc.get("prompt_preset"),
             }
         )
@@ -196,6 +208,7 @@ def list_ocr_backends() -> dict[str, Any]:
         out.setdefault("nemotron_parse", {}).update(
             {
                 "mode": nemo_desc.get("mode"),
+                "use_data_url": _use_data_url(nemo_desc),
                 "prompt": nemo_desc.get("prompt"),
                 "text_format": nemo_desc.get("text_format"),
                 "table_format": nemo_desc.get("table_format"),
@@ -221,6 +234,7 @@ def list_ocr_backends() -> dict[str, Any]:
         out.setdefault("dolphin", {}).update(
             {
                 "mode": dolph_desc.get("mode"),
+                "use_data_url": _use_data_url(dolph_desc),
                 "remote_mode": dolph_desc.get("remote_mode"),
                 "prompt_preset": dolph_desc.get("prompt_preset"),
             }

@@ -11,6 +11,7 @@ from tldw_Server_API.app.core.DB_Management.backends.base import (
 from tldw_Server_API.app.core.DB_Management.media_db.schema.postgres_claims_json_helpers import (
     POSTGRES_CLAIMS_JSON_HELPER_DDL,
 )
+from tldw_Server_API.app.core.DB_Management.media_db.verification_counts import VERIFICATION_COUNTS_DDL
 
 try:
     from loguru import logger
@@ -161,6 +162,126 @@ def ensure_postgres_collections_tables(
         logger.warning(f"Could not ensure collections tables on PostgreSQL: {exc}")
 
 
+def _ensure_postgres_claims_notifications_table(
+    backend: Any, conn: Any, ident: Any
+) -> None:
+    """Create the PostgreSQL claims_notifications table, columns, and indexes."""
+
+    backend.execute(
+        (
+            f"CREATE TABLE IF NOT EXISTS {ident('claims_notifications')} ("
+            "id BIGSERIAL PRIMARY KEY, "
+            "user_id TEXT NOT NULL, "
+            "kind TEXT NOT NULL, "
+            "target_user_id TEXT, "
+            "target_review_group TEXT, "
+            "resource_type TEXT, "
+            "resource_id TEXT, "
+            "payload_json TEXT NOT NULL, "
+            "created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP, "
+            "delivered_at TIMESTAMPTZ)"
+        ),
+        connection=conn,
+    )
+    backend.execute(
+        f"ALTER TABLE {ident('claims_notifications')} "
+        "ADD COLUMN IF NOT EXISTS delivery_receipts TEXT NOT NULL DEFAULT '{}'",
+        connection=conn,
+    )
+    backend.execute(
+        f"CREATE INDEX IF NOT EXISTS {ident('idx_claims_notifications_user')} "
+        f"ON {ident('claims_notifications')} ({ident('user_id')})",
+        connection=conn,
+    )
+    backend.execute(
+        f"CREATE INDEX IF NOT EXISTS {ident('idx_claims_notifications_kind')} "
+        f"ON {ident('claims_notifications')} ({ident('kind')})",
+        connection=conn,
+    )
+    backend.execute(
+        f"CREATE INDEX IF NOT EXISTS {ident('idx_claims_notifications_target_user')} "
+        f"ON {ident('claims_notifications')} ({ident('target_user_id')})",
+        connection=conn,
+    )
+    backend.execute(
+        f"CREATE INDEX IF NOT EXISTS {ident('idx_claims_notifications_review_group')} "
+        f"ON {ident('claims_notifications')} ({ident('target_review_group')})",
+        connection=conn,
+    )
+    backend.execute(
+        f"CREATE INDEX IF NOT EXISTS {ident('idx_claims_notifications_resource')} "
+        f"ON {ident('claims_notifications')} ({ident('resource_type')}, {ident('resource_id')})",
+        connection=conn,
+    )
+    backend.execute(
+        f"CREATE INDEX IF NOT EXISTS {ident('idx_claims_notifications_delivered')} "
+        f"ON {ident('claims_notifications')} ({ident('delivered_at')})",
+        connection=conn,
+    )
+
+
+def _ensure_postgres_claim_cluster_tables(
+    backend: _PostgresClaimsCollectionsBackend, conn: Any
+) -> None:
+    """Ensure claim clustering tables and indexes exist on PostgreSQL."""
+
+    ident = backend.escape_identifier
+    backend.execute(
+        (
+            f"CREATE TABLE IF NOT EXISTS {ident('claim_clusters')} ("
+            "id BIGSERIAL PRIMARY KEY, "
+            "user_id TEXT NOT NULL, "
+            "canonical_claim_text TEXT, "
+            "representative_claim_id BIGINT, "
+            "summary TEXT, "
+            "cluster_version INTEGER NOT NULL DEFAULT 1, "
+            "watchlist_count INTEGER NOT NULL DEFAULT 0, "
+            "created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP, "
+            "updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP)"
+        ),
+        connection=conn,
+    )
+    backend.execute(
+        f"CREATE INDEX IF NOT EXISTS {ident('idx_claim_clusters_user')} "
+        f"ON {ident('claim_clusters')} ({ident('user_id')})",
+        connection=conn,
+    )
+    backend.execute(
+        f"CREATE INDEX IF NOT EXISTS {ident('idx_claim_clusters_updated')} "
+        f"ON {ident('claim_clusters')} ({ident('updated_at')})",
+        connection=conn,
+    )
+
+    backend.execute(
+        (
+            f"CREATE TABLE IF NOT EXISTS {ident('claim_cluster_membership')} ("
+            "cluster_id BIGINT NOT NULL, "
+            "claim_id BIGINT NOT NULL, "
+            "similarity_score DOUBLE PRECISION, "
+            "cluster_joined_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP, "
+            "PRIMARY KEY (cluster_id, claim_id))"
+        ),
+        connection=conn,
+    )
+    backend.execute(
+        f"CREATE INDEX IF NOT EXISTS {ident('idx_claim_cluster_membership_claim')} "
+        f"ON {ident('claim_cluster_membership')} ({ident('claim_id')})",
+        connection=conn,
+    )
+
+    backend.execute(
+        (
+            f"CREATE TABLE IF NOT EXISTS {ident('claim_cluster_links')} ("
+            "parent_cluster_id BIGINT NOT NULL, "
+            "child_cluster_id BIGINT NOT NULL, "
+            "relation_type TEXT, "
+            "created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP, "
+            "PRIMARY KEY (parent_cluster_id, child_cluster_id))"
+        ),
+        connection=conn,
+    )
+
+
 def ensure_postgres_claims_extensions(
     db: PostgresClaimsCollectionsDB, conn: Any
 ) -> None:
@@ -168,6 +289,7 @@ def ensure_postgres_claims_extensions(
 
     backend = db.backend
     ident = backend.escape_identifier
+    backend.execute(VERIFICATION_COUNTS_DDL, connection=conn)
 
     try:
         backend.execute(
@@ -417,6 +539,11 @@ def ensure_postgres_claims_extensions(
             f"ADD COLUMN IF NOT EXISTS {ident('delivered_at')} TIMESTAMPTZ",
             connection=conn,
         )
+        backend.execute(
+            f"ALTER TABLE {ident('claims_monitoring_events')} "
+            "ADD COLUMN IF NOT EXISTS delivery_receipts TEXT NOT NULL DEFAULT '{}'",
+            connection=conn,
+        )
         for statement in POSTGRES_CLAIMS_JSON_HELPER_DDL:
             backend.execute(statement, connection=conn)
         backend.execute(
@@ -533,107 +660,9 @@ def ensure_postgres_claims_extensions(
             connection=conn,
         )
 
-        backend.execute(
-            (
-                f"CREATE TABLE IF NOT EXISTS {ident('claims_notifications')} ("
-                "id BIGSERIAL PRIMARY KEY, "
-                "user_id TEXT NOT NULL, "
-                "kind TEXT NOT NULL, "
-                "target_user_id TEXT, "
-                "target_review_group TEXT, "
-                "resource_type TEXT, "
-                "resource_id TEXT, "
-                "payload_json TEXT NOT NULL, "
-                "created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP, "
-                "delivered_at TIMESTAMPTZ)"
-            ),
-            connection=conn,
-        )
-        backend.execute(
-            f"CREATE INDEX IF NOT EXISTS {ident('idx_claims_notifications_user')} "
-            f"ON {ident('claims_notifications')} ({ident('user_id')})",
-            connection=conn,
-        )
-        backend.execute(
-            f"CREATE INDEX IF NOT EXISTS {ident('idx_claims_notifications_kind')} "
-            f"ON {ident('claims_notifications')} ({ident('kind')})",
-            connection=conn,
-        )
-        backend.execute(
-            f"CREATE INDEX IF NOT EXISTS {ident('idx_claims_notifications_target_user')} "
-            f"ON {ident('claims_notifications')} ({ident('target_user_id')})",
-            connection=conn,
-        )
-        backend.execute(
-            f"CREATE INDEX IF NOT EXISTS {ident('idx_claims_notifications_review_group')} "
-            f"ON {ident('claims_notifications')} ({ident('target_review_group')})",
-            connection=conn,
-        )
-        backend.execute(
-            f"CREATE INDEX IF NOT EXISTS {ident('idx_claims_notifications_resource')} "
-            f"ON {ident('claims_notifications')} ({ident('resource_type')}, {ident('resource_id')})",
-            connection=conn,
-        )
-        backend.execute(
-            f"CREATE INDEX IF NOT EXISTS {ident('idx_claims_notifications_delivered')} "
-            f"ON {ident('claims_notifications')} ({ident('delivered_at')})",
-            connection=conn,
-        )
+        _ensure_postgres_claims_notifications_table(backend, conn, ident)
 
-        backend.execute(
-            (
-                f"CREATE TABLE IF NOT EXISTS {ident('claim_clusters')} ("
-                "id BIGSERIAL PRIMARY KEY, "
-                "user_id TEXT NOT NULL, "
-                "canonical_claim_text TEXT, "
-                "representative_claim_id BIGINT, "
-                "summary TEXT, "
-                "cluster_version INTEGER NOT NULL DEFAULT 1, "
-                "watchlist_count INTEGER NOT NULL DEFAULT 0, "
-                "created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP, "
-                "updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP)"
-            ),
-            connection=conn,
-        )
-        backend.execute(
-            f"CREATE INDEX IF NOT EXISTS {ident('idx_claim_clusters_user')} "
-            f"ON {ident('claim_clusters')} ({ident('user_id')})",
-            connection=conn,
-        )
-        backend.execute(
-            f"CREATE INDEX IF NOT EXISTS {ident('idx_claim_clusters_updated')} "
-            f"ON {ident('claim_clusters')} ({ident('updated_at')})",
-            connection=conn,
-        )
-
-        backend.execute(
-            (
-                f"CREATE TABLE IF NOT EXISTS {ident('claim_cluster_membership')} ("
-                "cluster_id BIGINT NOT NULL, "
-                "claim_id BIGINT NOT NULL, "
-                "similarity_score DOUBLE PRECISION, "
-                "cluster_joined_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP, "
-                "PRIMARY KEY (cluster_id, claim_id))"
-            ),
-            connection=conn,
-        )
-        backend.execute(
-            f"CREATE INDEX IF NOT EXISTS {ident('idx_claim_cluster_membership_claim')} "
-            f"ON {ident('claim_cluster_membership')} ({ident('claim_id')})",
-            connection=conn,
-        )
-
-        backend.execute(
-            (
-                f"CREATE TABLE IF NOT EXISTS {ident('claim_cluster_links')} ("
-                "parent_cluster_id BIGINT NOT NULL, "
-                "child_cluster_id BIGINT NOT NULL, "
-                "relation_type TEXT, "
-                "created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP, "
-                "PRIMARY KEY (parent_cluster_id, child_cluster_id))"
-            ),
-            connection=conn,
-        )
+        _ensure_postgres_claim_cluster_tables(backend, conn)
     except BackendDatabaseError as exc:
         logger.warning(f"Could not ensure Claims extensions on Postgres: {exc}")
 

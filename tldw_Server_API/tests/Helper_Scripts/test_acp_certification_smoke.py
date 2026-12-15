@@ -28,6 +28,52 @@ def _load_module() -> ModuleType:
     return module
 
 
+@pytest.mark.parametrize("with_run", [False, True])
+def test_macro_runtime_proof_never_falls_back_to_compatibility_smoke(
+    monkeypatch: pytest.MonkeyPatch, with_run: bool
+) -> None:
+    module = _load_module()
+    monkeypatch.setattr(module, "run_manifest_dict", lambda _manifest: pytest.fail("compatibility smoke ran"))
+    args = ["--macro-runtime-proof", "--agent-profile", "opencode"]
+    if with_run:
+        args.append("--run")
+
+    with pytest.raises(SystemExit) as exc:
+        module.main(args)
+
+    assert exc.value.code == 2
+
+
+@pytest.mark.parametrize("outcome, expected", [("complete", 0), ("partial", 1), ("failed", 1)])
+def test_macro_runtime_proof_requires_every_check(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, outcome: str, expected: int
+) -> None:
+    from tldw_Server_API.app.core.Agent_Client_Protocol.macro_runtime_eligibility import REQUIRED_CHECKS
+
+    module = _load_module()
+    evidence_path = tmp_path / "runtime-proof.json"
+    checks = dict.fromkeys(REQUIRED_CHECKS, True)
+    if outcome == "partial":
+        del checks["turn_barrier"]
+    elif outcome == "failed":
+        checks["scoped_teardown"] = False
+
+    def run_runtime_proof(profile_key: str, evidence: Path) -> dict[str, bool]:
+        assert profile_key == "opencode"
+        assert evidence == evidence_path
+        return checks
+
+    monkeypatch.setitem(
+        sys.modules, "tldw_Server_API.tests.Chat_Macros.acp_proof_helpers",
+        SimpleNamespace(run_runtime_proof=run_runtime_proof),
+    )
+
+    assert module.main([
+        "--macro-runtime-proof", "--run", "--agent-profile", "opencode",
+        "--evidence-output", str(evidence_path),
+    ]) == expected
+
+
 def test_stub_smoke_manifest_reuses_existing_acp_gates() -> None:
     module = _load_module()
 

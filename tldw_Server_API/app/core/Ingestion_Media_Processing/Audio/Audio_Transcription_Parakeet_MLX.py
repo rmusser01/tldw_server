@@ -88,19 +88,22 @@ def _supports_kwarg(callable_obj: Any, kwarg_name: str) -> bool:
 
 def _token_to_dict(token: Any) -> dict[str, Any]:
     """Normalize a Parakeet token object to the server token schema."""
-    start = _safe_float(getattr(token, "start", None), 0.0) or 0.0
-    duration = _safe_float(getattr(token, "duration", None), None)
-    end_from_attr = _safe_float(getattr(token, "end", None), None)
-    end = end_from_attr if end_from_attr is not None else (start + (duration or 0.0))
-    if duration is None:
+    start = _safe_float(getattr(token, "start", None))
+    end = _safe_float(getattr(token, "end", None))
+    duration = _safe_float(getattr(token, "duration", None))
+    if start is None and end is not None and duration is not None:
+        start = end - duration
+    if start is not None and end is None and duration is not None:
+        end = start + duration
+    if duration is None and start is not None and end is not None:
         duration = max(end - start, 0.0)
     return {
         "id": getattr(token, "id", None),
         "text": str(getattr(token, "text", "") or ""),
-        "start": float(start),
-        "end": float(end),
-        "duration": float(duration),
-        "confidence": float(_safe_float(getattr(token, "confidence", None), 1.0) or 1.0),
+        "start": start,
+        "end": end,
+        "duration": duration,
+        "confidence": _safe_float(getattr(token, "confidence", None), 1.0),
     }
 
 
@@ -130,7 +133,7 @@ def _sentence_to_dict(sentence: Any) -> dict[str, Any]:
         "start": float(start),
         "end": float(end),
         "duration": float(duration),
-        "confidence": float(_safe_float(getattr(sentence, "confidence", None), 1.0) or 1.0),
+        "confidence": _safe_float(getattr(sentence, "confidence", None), 1.0),
         "tokens": token_dicts,
     }
 
@@ -357,9 +360,10 @@ def load_parakeet_mlx_model(
     # An entry assigned straight to _mlx_model_cache carries no key; honour it as
     # before. A keyed entry is checked further down, once the requested model
     # identity is known — checking here cannot distinguish which model was asked for.
-    if _mlx_model_cache is not None and _mlx_model_cache_key is None and not force_reload:
-        logger.debug("Using cached Parakeet MLX model")
-        return _mlx_model_cache
+    if not force_reload:
+        with _mlx_model_cache_lock:
+            if _mlx_model_cache is not None and _mlx_model_cache_key is None:
+                return _mlx_model_cache
 
     # Check MLX availability (tests may monkeypatch this to True)
     if not check_mlx_available():
@@ -846,27 +850,25 @@ def unload_parakeet_mlx_model():
     """Unload the cached Parakeet MLX model to free memory."""
     global _mlx_model_cache, _mlx_model_cache_key
 
-    # Invalidate the key first, and under the lock, so a concurrent reader can never
-    # match a key whose model is mid-teardown.
-    with _mlx_model_cache_lock:
-        _mlx_model_cache_key = None
-    if _mlx_model_cache is not None:
-        try:
-            # MLX models can be deleted directly
-            del _mlx_model_cache
+    # Serialize allocator cleanup with model installation. Existing sessions own
+    # their model references independently of this cache.
+    with _mlx_model_load_lock:
+        with _mlx_model_cache_lock:
+            retired_model = _mlx_model_cache
             _mlx_model_cache = None
-
-            # MLX specific cleanup
+            _mlx_model_cache_key = None
+        if retired_model is None:
+            return
+        try:
+            del retired_model
             try:
                 import mlx.core as mx
                 mx.metal.clear_cache()
             except Exception as cache_err:
                 logger.debug(f"Failed to clear MLX cache: error={cache_err}")
 
-            # Force garbage collection
             import gc
             gc.collect()
-
             logger.info("Unloaded Parakeet MLX model from memory")
         except Exception as e:
             logger.exception(f"Error unloading model: {e}")

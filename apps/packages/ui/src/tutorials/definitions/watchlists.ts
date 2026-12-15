@@ -22,26 +22,17 @@ const watchlistsBasics: TutorialDefinition = {
       titleFallback: "Your Watchlist",
       contentKey: "tutorials:watchlists.basics.setupContent",
       contentFallback:
-        "Pick a Watchlist here. Create Watchlist walks you through sources, schedule, format and delivery.",
+        "Pick a Watchlist here. Create Watchlist walks you through feeds, schedule, format and delivery.",
       placement: "bottom",
       disableBeacon: true
     },
     {
       target: '[data-tour="watchlists-add-feeds"]',
       titleKey: "tutorials:watchlists.basics.feedsTitle",
-      titleFallback: "Add Feeds",
+      titleFallback: "Setup & Health",
       contentKey: "tutorials:watchlists.basics.feedsContent",
       contentFallback:
-        "Feeds are sources like RSS feeds or websites that your monitors check for new content.",
-      placement: "bottom"
-    },
-    {
-      target: '[data-tour="watchlists-create-monitors"]',
-      titleKey: "tutorials:watchlists.basics.monitorsTitle",
-      titleFallback: "Create Monitors",
-      contentKey: "tutorials:watchlists.basics.monitorsContent",
-      contentFallback:
-        "Monitors run on a schedule to fetch and process content from your feeds. Find them beside your feeds, and choose a preset schedule like daily or hourly.",
+        "Manage feeds, monitors, and run activity here to keep your Watchlist collecting smoothly.",
       placement: "bottom"
     },
     {
@@ -52,6 +43,15 @@ const watchlistsBasics: TutorialDefinition = {
       contentFallback:
         "Updates are what your monitors collected. Open Updates to read and triage them.",
       placement: "top"
+    },
+    {
+      target: '[data-tour="watchlists-view-reports"]',
+      titleKey: "tutorials:watchlists.basics.reportsTitle",
+      titleFallback: "Read Reports",
+      contentKey: "tutorials:watchlists.basics.reportsContent",
+      contentFallback:
+        "Open Reports to read generated briefings, listen to audio summaries, and customize templates.",
+      placement: "bottom"
     }
   ]
 }

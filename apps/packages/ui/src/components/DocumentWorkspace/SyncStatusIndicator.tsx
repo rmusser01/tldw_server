@@ -52,8 +52,8 @@ export const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
       case "pending":
         return {
           icon: <Loader2 className="h-4 w-4 animate-spin" />,
-          color: "text-warning",
-          bgColor: "bg-warning/10",
+          color: "text-warn",
+          bgColor: "bg-warn/10",
           tooltip: t(
             "option:documentWorkspace.syncStatus.pending",
             "Saving... ({{count}} pending)",
@@ -67,8 +67,8 @@ export const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
       case "error":
         return {
           icon: <CloudOff className="h-4 w-4" />,
-          color: "text-error",
-          bgColor: "bg-error/10",
+          color: "text-danger",
+          bgColor: "bg-danger/10",
           tooltip: t(
             "option:documentWorkspace.syncStatus.error",
             "Failed to save highlights. Click to retry."
@@ -90,7 +90,7 @@ export const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
             flex items-center gap-1.5 px-2 py-1 rounded-md
             ${config.bgColor} ${config.color}
             hover:opacity-80 transition-opacity
-            focus:outline-none focus:ring-2 focus:ring-error/50
+            focus:outline-none focus:ring-2 focus:ring-danger/50
             ${className}
           `}
           aria-label={config.ariaLabel}

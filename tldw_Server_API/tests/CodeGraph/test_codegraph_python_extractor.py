@@ -93,3 +93,14 @@ def test_python_extractor_reports_value_error_parse_failures() -> None:
 
     assert result.nodes == ()
     assert result.errors
+
+
+def test_python_extractor_uses_declared_encoding_for_utf8_compatible_bytes() -> None:
+    """The cookie controls the meaning even when the bytes also make valid UTF-8."""
+    source = b'# coding: latin-1\ndef sample():\n    """caf\xc3\xa9\xc2\x85suite"""\n'
+    result = PythonAstExtractor().extract(workspace_key="ws_test", file_path="example.py", source=source)
+
+    assert not result.errors
+    module, function = result.nodes
+    assert (module.end_line, function.end_line) == (3, 3)
+    assert function.docstring == "cafÃ©Â\x85suite"

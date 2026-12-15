@@ -104,7 +104,8 @@ export function useContentRendering(deps: UseContentRenderingDeps) {
   const markdownPreviewSize = textSizeControl.markdownSize
   const richTextTypographyClass = textSizeControl.richClass
 
-  const shouldHideTranscriptTimings = hideTranscriptTimings ?? true
+  const shouldHideTranscriptTimings =
+    hideTranscriptTimings ?? !shouldShowEmbeddedPlayer
 
   const readingContent = useMemo(
     () => selectedMedia?.kind === 'media' ? stripMediaMetadata(content) : content,

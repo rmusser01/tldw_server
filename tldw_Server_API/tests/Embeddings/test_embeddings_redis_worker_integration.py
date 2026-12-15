@@ -1,11 +1,9 @@
 import asyncio
-import contextlib
 
 import pytest
 
 from tldw_Server_API.app.core.Embeddings import redis_pipeline
 from tldw_Server_API.app.core.Embeddings.services import redis_worker
-
 
 pytestmark = pytest.mark.integration
 
@@ -17,9 +15,14 @@ def test_redis_worker_chunking_roundtrip_real_redis(redis_client, monkeypatch, t
     class _SharedClient:
         def __init__(self, client):
             self._client = client
+            self.read_timeouts = []
 
         def __getattr__(self, name):
             return getattr(self._client, name)
+
+        async def xreadgroup(self, *args, **kwargs):
+            self.read_timeouts.append(kwargs["block"])
+            return await self._client.xreadgroup(*args, **kwargs)
 
         async def close(self):
             return None
@@ -51,25 +54,28 @@ def test_redis_worker_chunking_roundtrip_real_redis(redis_client, monkeypatch, t
         "chunk_size": 1000,
         "chunk_overlap": 200,
     }
-    redis_client.run(redis_client.xadd(streams.streams["chunking"], payload))
 
     async def _run_worker_once():
         stop_event = asyncio.Event()
+        db = str((await redis_client.client_info())["db"])
         task = asyncio.create_task(redis_worker._worker_loop("chunking", "test-worker", stop_event))
         try:
+            async with asyncio.timeout(2):
+                while not any(
+                    str(connection["db"]) == db and connection["cmd"] == "xreadgroup" and "b" in connection["flags"]
+                    for connection in await redis_client.client_list()
+                ):
+                    await asyncio.sleep(0.01)
+            await redis_client.xadd(streams.streams["chunking"], payload)
             for _ in range(50):
                 if await redis_client.xlen(streams.streams["embedding"]) > 0:
                     break
                 await asyncio.sleep(0.05)
         finally:
             stop_event.set()
-        with contextlib.suppress(asyncio.TimeoutError):
-            await asyncio.wait_for(task, timeout=1)
-        if not task.done():
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
+            await asyncio.wait_for(task, timeout=2)
         return await redis_client.xlen(streams.streams["embedding"])
 
     embedding_len = redis_client.run(_run_worker_once())
     assert embedding_len == 1
+    assert set(shared_client.read_timeouts) == {50}

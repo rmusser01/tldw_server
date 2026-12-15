@@ -2,6 +2,28 @@
 
 from __future__ import annotations
 
+MODERATION_EXECUTION_REASONS = frozenset(
+    {
+        "deadline_exceeded",
+        "capacity_exhausted",
+        "size_exceeded",
+        "worker_unavailable",
+        "worker_crashed",
+        "invalid_response",
+        "cleanup_failed",
+    }
+)
+
+
+class ModerationExecutionError(RuntimeError):
+    """Content-free failure at the moderation execution boundary."""
+
+    def __init__(self, reason: str) -> None:
+        if not isinstance(reason, str) or reason not in MODERATION_EXECUTION_REASONS:
+            raise ValueError("invalid moderation execution reason")
+        self.reason = reason
+        super().__init__(reason)
+
 
 class ProviderUsageReservationError(Exception):
     """Stable, content-free reservation error without a backend exception graph."""
@@ -26,6 +48,34 @@ class ProviderUsageReservationError(Exception):
         """Expose only a recognized public failure code."""
         self.code = code if code in self._CODES else "reservation_store_unavailable"
         super().__init__(self.code)
+
+
+class CalendarError(Exception):
+    """Base class for Calendar domain errors."""
+
+
+class CalendarNotFound(CalendarError):
+    """A calendar or external account is unavailable."""
+
+
+class CalendarItemNotFound(CalendarError):
+    """A Calendar item or its local context is unavailable."""
+
+
+class CalendarPermissionDenied(CalendarError):
+    """The current principal cannot perform a Calendar operation."""
+
+
+class CalendarReadOnlyError(CalendarError):
+    """A provider-managed or projected Calendar entity cannot be mutated."""
+
+
+class CalendarValidationError(CalendarError):
+    """Calendar input violates a domain constraint."""
+
+
+class CalendarSyncError(CalendarError):
+    """Calendar synchronization state cannot be applied or recorded."""
 
 
 class PersonaArtworkValidationError(ValueError):

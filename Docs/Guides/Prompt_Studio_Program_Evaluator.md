@@ -19,7 +19,7 @@ Project metadata takes precedence when set to a boolean; otherwise global flag c
 
 - Mark test cases intended for execution with `runner="python"`.
 - Provide inputs and expected outputs appropriate for evaluation.
-- The evaluator extracts Python code from fenced blocks (```python ... ```), or falls back to heuristics if necessary.
+- Use a Python fence when mixing an explanation with code. Unfenced input must form a complete Python program.
 
 ## Safety and sandbox
 
@@ -30,6 +30,10 @@ Project metadata takes precedence when set to a boolean; otherwise global flag c
 - On non-POSIX platforms, resource limits are best-effort; treat as advisory.
 
 ## Scoring
+
+Set `metric_var` to score a named program variable. Its value must convert to a finite number. A missing or unusable variable yields `success=false`, `failure_kind="invalid_metric"`, and reward `-1`. The return code still describes the program process.
+
+When you omit `metric_var`, the evaluator uses the last printed number, including scientific notation. Constraints use the program variables, and the displayed stdout contains the program's own output.
 
 - Success: code runs, constraints satisfied → reward in [0..10]
 - Failure: syntax/runtime error → -1

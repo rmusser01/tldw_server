@@ -40,6 +40,24 @@ def test_serialize_audio_output_wav_wraps_numpy_audio():
     assert decoded.size > 0
 
 
+@pytest.mark.parametrize("empty", [[], np.array([], dtype=np.int32)])
+def test_empty_primary_tokens_take_precedence_over_alias(empty):
+    tokens, _ = tokenizer_service._normalize_tokens({"tokens": empty, "codes": [1]})
+    assert tokens == []  # nosec B101
+
+
+@pytest.mark.parametrize(
+    ("stereo", "expected"),
+    [
+        (np.array([[100, 200], [-300, -100], [32000, 32000]], dtype=np.int16), [150, -200, 32000]),
+        (np.array([[0.25, 0.75], [-0.5, 0.0]], dtype=np.float32), [16383, -8191]),
+    ],
+)
+def test_serialize_stereo_averages_samples_in_their_original_units(stereo, expected):
+    output = tokenizer_service._serialize_audio_output(stereo, 24000, "pcm")
+    np.testing.assert_array_equal(np.frombuffer(output, dtype=np.int16), expected)
+
+
 def test_serialize_audio_output_wav_passthrough():
     buf = io.BytesIO()
     sf.write(buf, np.zeros(240, dtype=np.float32), 24000, format="WAV", subtype="PCM_16")
@@ -207,3 +225,37 @@ def test_load_qwen3_tokenizer_maps_rope_compat_error(monkeypatch):
 
     with pytest.raises(RuntimeError, match="KeyError: 'default' while setting rope"):
         tokenizer_service._load_qwen3_tokenizer("Qwen/Tokenizer", allow_download=False)
+
+
+@pytest.mark.asyncio
+async def test_inference_capacity_remains_bounded_through_cancellation():
+    import asyncio
+    import threading
+
+    entered, release = threading.Event(), threading.Event()
+
+    def slow(request_id):
+        assert request_id == "capacity-check"
+        entered.set()
+        assert release.wait(10)
+
+    def submit(call):
+        return asyncio.create_task(tokenizer_service.run_tokenizer_work(call, request_id="capacity-check"))
+
+    first = submit(slow)
+    queued = []
+    try:
+        assert await asyncio.to_thread(entered.wait, 3)
+        first.cancel()
+        queued = [submit(lambda _request_id: 42) for _ in range(3)]
+        await asyncio.sleep(0)
+        with pytest.raises(HTTPException) as exc:
+            await submit(lambda _request_id: 99)
+        assert exc.value.status_code == 503
+        assert exc.value.detail["request_id"] == "capacity-check"
+    finally:
+        release.set()
+        await asyncio.gather(first, *queued, return_exceptions=True)
+    assert first.cancelled()
+    assert [job.result() for job in queued] == [42, 42, 42]
+    assert await submit(lambda _request_id: 1) == 1

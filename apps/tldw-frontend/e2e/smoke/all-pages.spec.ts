@@ -773,11 +773,16 @@ test.describe('Smoke Tests - Wayfinding', () => {
     await waitForAppShell(page, NETWORK_IDLE_TIMEOUT);
 
     await expect(
-      page.getByRole('heading', { level: 1, name: /setup & recovery/i })
+      page.getByRole('heading', { level: 1, name: 'Settings', exact: true })
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
-    await expect(page.getByTestId('settings-nav-select')).toBeVisible({
+    await expect(
+      page.getByRole('heading', { level: 2, name: 'Setup & Recovery', exact: true })
+    ).toBeVisible();
+    const sectionSelector = page.getByRole('combobox', { name: 'Settings section' });
+    await expect(sectionSelector).toBeVisible({
       timeout: LOAD_TIMEOUT,
     });
+    await expect(sectionSelector).toHaveValue('/settings');
     await expect(
       page.getByTestId('settings-nav-link--settings-preferences')
     ).toBeHidden();

@@ -45,7 +45,7 @@ elevenlabs, google, groq, huggingface, mistral, moonshot, openai, openrouter,
 qwen, voyage, zai
 ```
 
-Voyage and Mistral keys can be stored, but embeddings for them are not implemented: an embeddings request answers 400 whether or not a key is stored (a Mistral key still serves chat).
+Voyage and Mistral keys can be stored, but embeddings for them are not implemented: an embeddings request answers 400 whether or not a key is stored (a Mistral key still serves chat). The WebUI no longer offers Voyage when adding a key; a stored Voyage key is still listed and can be deleted.
 
 ## Credential Resolution Order
 

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import {
+  buildWatchlistsRunWebSocketConnection,
   buildWatchlistsRunWebSocketUrl,
   parseWatchlistsRunStreamPayload
 } from "../watchlists-stream"
@@ -177,5 +178,104 @@ describe("parseWatchlistsRunStreamPayload", () => {
     expect(parseWatchlistsRunStreamPayload(null)).toBeNull()
     expect(parseWatchlistsRunStreamPayload({ type: "snapshot", run: {} })).toBeNull()
     expect(parseWatchlistsRunStreamPayload({ type: "log", text: 10 })).toBeNull()
+  })
+
+  it("preserves structured stats like source_statuses, filters_actions, and audio fields", () => {
+    const sourceStatuses = [
+      { source_id: 1, name: "Feed A", status: "ok", items_found: 4, items_ingested: 2 },
+      { source_id: 2, name: "Feed B", status: "error:403", error: "HTTP 403", items_found: 0, items_ingested: 0 }
+    ]
+    const filtersActions = { include: 2, exclude: 1, flag: 0 }
+    const audio = { status: "running", task_id: "audio-task-9" }
+
+    const snapshot = parseWatchlistsRunStreamPayload({
+      type: "snapshot",
+      run: { id: 12, job_id: 3, status: "partial" },
+      stats: {
+        items_found: "4",
+        items_ingested: 2,
+        source_errors: 1,
+        source_statuses: sourceStatuses,
+        filters_actions: filtersActions,
+        audio_briefing_task_id: "audio-task-9",
+        audio,
+        partial: true,
+        last_error: null
+      }
+    })
+
+    expect(snapshot).toEqual({
+      type: "snapshot",
+      run: { id: 12, job_id: 3, status: "partial", started_at: null, finished_at: null },
+      stats: {
+        items_found: 4,
+        items_ingested: 2,
+        source_errors: 1,
+        source_statuses: sourceStatuses,
+        filters_actions: filtersActions,
+        audio_briefing_task_id: "audio-task-9",
+        audio,
+        partial: true,
+        last_error: null
+      },
+      error_msg: null,
+      log_tail: null,
+      log_truncated: false
+    })
+
+    const update = parseWatchlistsRunStreamPayload({
+      type: "run_update",
+      run: { id: 12, job_id: 3, status: "partial" },
+      stats: {
+        items_ingested: 2,
+        source_statuses: sourceStatuses,
+        audio_briefing_task_id: "audio-task-9"
+      }
+    })
+
+    expect(update).toEqual({
+      type: "run_update",
+      run: { id: 12, job_id: 3, status: "partial", started_at: null, finished_at: null },
+      stats: {
+        items_ingested: 2,
+        source_statuses: sourceStatuses,
+        audio_briefing_task_id: "audio-task-9"
+      },
+      error_msg: null
+    })
+  })
+})
+
+describe("buildWatchlistsRunWebSocketConnection", () => {
+  it("builds secret-free url with bearer subprotocol for single-user and multi-user", () => {
+    expect(
+      buildWatchlistsRunWebSocketConnection(
+        {
+          serverUrl: "http://127.0.0.1:8000/",
+          authMode: "single-user",
+          apiKey: "key-123",
+          accessToken: ""
+        },
+        42
+      )
+    ).toEqual({
+      url: "ws://127.0.0.1:8000/api/v1/watchlists/runs/42/stream",
+      protocols: ["bearer", "key-123"]
+    })
+
+    expect(
+      buildWatchlistsRunWebSocketConnection(
+        {
+          serverUrl: "https://example.com",
+          authMode: "multi-user",
+          apiKey: "",
+          accessToken: "jwt-xyz"
+        },
+        9
+      )
+    ).toEqual({
+      url: "wss://example.com/api/v1/watchlists/runs/9/stream",
+      protocols: ["bearer", "jwt-xyz"]
+    })
   })
 })

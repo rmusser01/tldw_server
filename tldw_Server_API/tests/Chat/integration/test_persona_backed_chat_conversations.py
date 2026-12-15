@@ -87,7 +87,7 @@ def persona_chat_client(persona_chat_db):
             return_value={"openai_api": {"api_key": "sk-test-key"}},
         ),
         patch(
-            "tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call",
+            'tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call',
             return_value=mock_response,
         ) as perform_chat_api_call,
         patch(
@@ -234,7 +234,7 @@ def retry_identity_chat_client(request, tmp_path, monkeypatch):
                 return_value={"openai_api": {"api_key": "sk-test-key"}},
             ),
             patch(
-                "tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call",
+                'tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call',
                 return_value=mock_response,
             ) as provider_call,
             patch(
@@ -1494,7 +1494,9 @@ def test_inherited_workspace_chat_rejects_lost_access_without_generation_or_writ
         include_deleted=True, limit=50, offset=0,
     )
     provider.reset_mock()
-    with patch.object(chat_endpoint_module, "persist_persona_turn", wraps=mem.persist_persona_turn) as capture:
+    from tldw_Server_API.app.core.Chat import completion_persona
+
+    with patch.object(completion_persona, "persist_persona_turn", wraps=mem.persist_persona_turn) as capture:
         for scope in ({}, {"scope_type": "workspace", "workspace_id": binding["workspace_id"]}):
             body = _chat_completion_body(conversation_id)
             body["messages"] = [{"role": "user", "content": "This rejected turn must have no effects."}]

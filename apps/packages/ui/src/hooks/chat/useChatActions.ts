@@ -39,7 +39,8 @@ import {
   getPromptById,
   updateLastUsedModel,
   updateLastUsedPrompt,
-  updateChatHistoryCreatedAt
+  updateChatHistoryCreatedAt,
+  copyChatToolState
 } from "@/db/dexie/helpers"
 import {
   linkServerChatMirror,
@@ -3316,6 +3317,7 @@ export const useChatActions = ({
           role: message.role ?? (message.isBot ? "assistant" : "user"),
           content: message.message,
           image: message.images?.[0],
+          images: message.images,
           messageType: message.messageType
         })),
     [greetingEnabled]
@@ -4283,7 +4285,7 @@ export const useChatActions = ({
             message, image, historyRegenerate, existingInput: historyServerExistingInput, setServerChatId, setMessages,
             unsupportedContext: Boolean(servicePromptChatModeParams.webSearch || (!plainSavedQuestion && servicePromptChatModeParams.selectedSystemPrompt) ||
               uploadedFiles?.length || servicePromptChatModeParams.actorSettings?.isEnabled ||
-              (!plainSavedQuestion && servicePromptChatModeParams.systemPromptAppendix) || shouldConsumeSteering || replyActive ||
+              shouldConsumeSteering || replyActive ||
               servicePromptChatModeParams.researchContext || servicePromptChatModeParams.dynamicUIRequest ||
               requestOverrides?.historyForModel || requestOverrides?.messageForModel ||
               (resolvedSendMode === "overlay" && effectiveSelectedAssistant)),
@@ -4426,7 +4428,6 @@ export const useChatActions = ({
                   servicePromptChatModeParams.selectedSystemPrompt ||
                   uploadedFiles?.length ||
                   servicePromptChatModeParams.actorSettings?.isEnabled ||
-                  servicePromptChatModeParams.systemPromptAppendix ||
                   shouldConsumeSteering || replyActive ||
                   servicePromptChatModeParams.researchContext ||
                   servicePromptChatModeParams.dynamicUIRequest ||
@@ -5310,12 +5311,16 @@ export const useChatActions = ({
   const createChatBranch = (
     messageId: string,
     comparison?: { model_id: string; cluster_id: string | null },
-    onOpened?: (childId: string) => void
+    onOpened?: (childId: string) => void,
+    nativeForkCapabilities?:
+      | import("@/services/native-fork-client").NativeForkCapabilitiesV1
+      | null
   ) => createSelectedForkAction(
     historySelection,
     onOpened ? createBranchMessage({ ...branchOptions, onOpened }) : branchHandler,
     historyId,
-    notification
+    notification,
+    nativeForkCapabilities !== undefined ? { nativeForkCapabilities } : undefined
   )(messageId, comparison)
 
   const createServerOnlyChatBranch = async (
@@ -5407,14 +5412,23 @@ export const useChatActions = ({
       for (const original of prefix) {
         const role = original.role ?? (original.name === "System" ? "system" : original.isBot ? "assistant" : "user")
         const content = original.message || ""
-        const image = original.images?.find(Boolean) || ""
-        const imageBase64 = image.includes(",") ? image.slice(image.indexOf(",") + 1) : image
+        const rawImages = (original.images ?? []).filter(
+          (img): img is string => typeof img === "string" && img.trim().length > 0
+        )
+        const imagesBase64 = rawImages.map((img) =>
+          img.includes(",") ? img.slice(img.indexOf(",") + 1) : img
+        )
+        const imageBase64 = imagesBase64[0] || ""
         if (!content.trim() && !imageBase64) continue
         const parentId = original.parentMessageId ? copiedIds.get(original.parentMessageId) : undefined
         const receipt = await tldwClient.addChatMessage(chatId, {
           role,
           ...(content ? { content } : {}),
-          ...(imageBase64 ? { image_base64: imageBase64 } : {}),
+          ...(imagesBase64.length > 1
+            ? { images_base64: imagesBase64 }
+            : imageBase64
+              ? { image_base64: imageBase64 }
+              : {}),
           ...(parentId ? { parent_message_id: parentId } : {})
         }, requestOptions)
         if (!isCurrent()) return null
@@ -5451,6 +5465,15 @@ export const useChatActions = ({
         signal: owner.scopeInvalidatedSignal,
         validate_lease: isCurrent
       })
+      if (!isCurrent()) return null
+      // The branch starts with its source chat's values (best effort: it still opens with defaults).
+      if (draft.historyId && draft.historyId !== "temp") {
+        try {
+          await copyChatToolState(draft.historyId, branchHistoryId)
+        } catch (error) {
+          console.warn("Chat tool state was not copied to the branch", error)
+        }
+      }
       if (!isCurrent()) return null
       // Only this synchronous route receiver may acknowledge its own restore cancellation.
       let routeReceiptOpen = true

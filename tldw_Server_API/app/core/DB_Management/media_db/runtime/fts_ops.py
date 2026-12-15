@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 from typing import Any
 
@@ -18,76 +19,41 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.logging_safety import e
 _MEDIA_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = MEDIA_NONCRITICAL_EXCEPTIONS
 
 
+def sqlite_fts_synonyms() -> dict[str, list[str]]:
+    """Load the corpus dictionary for a write or a full index rebuild."""
+    try:
+        from tldw_Server_API.app.core.RAG.rag_service.synonyms_registry import get_corpus_synonyms
+
+        return get_corpus_synonyms(os.getenv("DEFAULT_FTS_CORPUS", "").strip() or None)
+    except _MEDIA_NONCRITICAL_EXCEPTIONS:
+        return {}
+
+
+def sqlite_fts_content(title: str, content: str | None, synonyms: dict[str, list[str]]) -> str:
+    """Append configured title and content aliases to the indexed body."""
+    content = content or ""
+    if not synonyms:
+        return content
+    try:
+        # Stable token order also makes a capped expansion reproducible on reopen.
+        tokens = dict.fromkeys(re.findall(r"\w+", f"{title} {content}".lower()))
+        aliases = [alias for token in tokens for alias in synonyms.get(token, ()) if alias]
+        limit = int(os.getenv("FTS_SYNONYM_EXPANSION_LIMIT", "200") or 200)
+        return " ".join([content, *aliases[:limit]])
+    except _MEDIA_NONCRITICAL_EXCEPTIONS:
+        return content
+
+
 def _update_fts_media(
     self: Any,
     conn: sqlite3.Connection,
     media_id: int,
     title: str,
     content: str | None,
-    *,
-    old_title: str | None = None,
-    old_content: str | None = None,
-):
+) -> None:
     if self.backend_type == BackendType.SQLITE:
-        content = content or ""
+        fts_content = sqlite_fts_content(title, content, sqlite_fts_synonyms())
         try:
-            from tldw_Server_API.app.core.RAG.rag_service.synonyms_registry import (
-                get_corpus_synonyms,  # type: ignore
-            )
-
-            corpus = os.getenv("DEFAULT_FTS_CORPUS", "").strip() or None
-            syn_map = get_corpus_synonyms(corpus)
-        except _MEDIA_NONCRITICAL_EXCEPTIONS:
-            syn_map = {}
-
-        def _build_fts_content(fts_title: str, fts_content: str) -> str:
-            expanded_terms: list[str] = []
-            if syn_map:
-                try:
-                    import re as _re
-
-                    tokens = {
-                        t for t in _re.split(r"\W+", f"{fts_title} {fts_content}".lower()) if t
-                    }
-                    for token in tokens:
-                        aliases = syn_map.get(token)
-                        if aliases:
-                            expanded_terms.extend(alias for alias in aliases if alias)
-                    max_terms = int(os.getenv("FTS_SYNONYM_EXPANSION_LIMIT", "200") or 200)
-                    if len(expanded_terms) > max_terms:
-                        expanded_terms = expanded_terms[:max_terms]
-                except _MEDIA_NONCRITICAL_EXCEPTIONS:
-                    expanded_terms = []
-
-            expansion_suffix = (" " + " ".join(expanded_terms)) if expanded_terms else ""
-            return f"{fts_content}{expansion_suffix}"
-
-        fts_content = _build_fts_content(title, content)
-        try:
-            if old_title is not None or old_content is not None:
-                delete_title = old_title
-                delete_content = old_content
-                has_delete_payload = delete_title is not None and delete_content is not None
-                if delete_title is None or delete_content is None:
-                    existing_fts = conn.execute(
-                        "SELECT title, content FROM media_fts WHERE rowid = ?",
-                        (media_id,),
-                    ).fetchone()
-                    if existing_fts:
-                        has_delete_payload = True
-                        if delete_title is None:
-                            delete_title = existing_fts[0] or ""
-                        if delete_content is None:
-                            delete_content = existing_fts[1] or ""
-                if has_delete_payload:
-                    conn.execute(
-                        "INSERT INTO media_fts (media_fts, rowid, title, content) VALUES ('delete', ?, ?, ?)",
-                        (
-                            media_id,
-                            delete_title or "",
-                            _build_fts_content(delete_title or "", delete_content or ""),
-                        ),
-                    )
             conn.execute(
                 "INSERT OR REPLACE INTO media_fts (rowid, title, content) VALUES (?, ?, ?)",
                 (media_id, title, fts_content),

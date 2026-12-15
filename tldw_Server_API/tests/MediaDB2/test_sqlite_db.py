@@ -864,9 +864,7 @@ class TestDatabaseFTS:
         db_instance.add_media_with_keywords(title=title2, content=content2, media_type="fts_update", overwrite=True,
                                             url=initial_url)
 
-        # Search for OLD content - REMOVE this assertion as immediate consistency isn't guaranteed
-        # results, total = search_media_db(db_instance, search_query="epsilon", search_fields=["content"])
-        # assert total == 0
+        assert MediaDatabase.search_media_db(db_instance, search_query="epsilon", search_fields=["content"]) == ([], 0)
 
         # Search for NEW content should work
         results, total = MediaDatabase.search_media_db(db_instance, search_query="delta", search_fields=["content"])

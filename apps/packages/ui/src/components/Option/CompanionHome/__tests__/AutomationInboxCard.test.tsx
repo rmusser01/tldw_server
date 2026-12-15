@@ -119,7 +119,7 @@ describe("AutomationInboxCard", () => {
     )
     expect(screen.getByText("New result")).toBeInTheDocument()
     expect(screen.getAllByText("Watchlists").length).toBeGreaterThan(0)
-    expect(screen.getAllByText("Updated Jan 1").length).toBeGreaterThan(0)
+    expect(screen.getAllByText("Jan 1").length).toBeGreaterThan(0)
     expect(screen.getByRole("link", { name: /Broken monitor/i })).toHaveAttribute(
       "href",
       "/scheduled-tasks?tab=results&run_id=103"

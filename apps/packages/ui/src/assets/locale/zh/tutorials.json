@@ -1,0 +1,314 @@
+{
+  "controls": {
+    "back": "上一步",
+    "close": "关闭",
+    "finish": "完成",
+    "next": "下一步",
+    "skip": "跳过导览",
+    "open": "打开对话框"
+  },
+  "status": {
+    "completed": "已完成",
+    "inProgress": "进行中",
+    "notStarted": "未开始"
+  },
+  "actions": {
+    "start": "开始",
+    "replay": "重新播放",
+    "locked": "已锁定",
+    "resetProgress": "重置进度",
+    "resetProgressConfirm": "这将清除所有教程的完成状态，您将再次看到首次访问时的提示。"
+  },
+  "steps": "{count, plural, other {# 个步骤}}",
+  "empty": {
+    "noTutorials": "此页面没有可用的教程。",
+    "noTutorialsDescription": "当您进入提供导览的页面时，教程会显示在这里。"
+  },
+  "prompt": {
+    "title": "初次使用此页面？",
+    "description": "通过快速导览了解主要功能。",
+    "dismiss": "以后再说",
+    "startTour": "开始导览"
+  },
+  "playground": {
+    "basics": {
+      "label": "聊天基础",
+      "description": "了解如何选择模型并发送第一条消息",
+      "modelTitle": "选择模型",
+      "modelContent": "选择要聊天的 AI 模型。不同模型的能力各不相同，可以留意“视觉”或“快速”等标签。为常用模型加星标即可快速访问。",
+      "inputTitle": "开始对话",
+      "inputContent": "在此输入消息并按 Enter 发送。您可以提问、请求帮忙完成任务，或者随意聊天。",
+      "slashTitle": "斜杠命令",
+      "slashContent": "输入 / 查看可用命令。试试用 /search 在知识库中查找内容，或用 /web 搜索互联网。",
+      "promptTitle": "系统提示词",
+      "promptContent": "选择一个系统提示词来引导 AI 的回复方式。您可以在提示词工作区中创建自定义提示词。",
+      "newChatTitle": "重新开始",
+      "newChatContent": "点击此处开始新对话。之前的聊天会保存在侧边栏中，方便随时访问。",
+      "customizeTitle": "自定义回复",
+      "customizeContent": "系统提示词决定助手的回复方式。使用聊天自定义控件选择提示词或调整回复；可重复使用的提示词请在提示词工作区中创建。",
+      "newChatContentV2": "从侧边栏或使用键盘帮助中列出的“新建聊天”快捷键开始新对话。已保存的对话可以通过“查找对话”重新打开。丢弃临时对话前会先请您确认。"
+    },
+    "tools": {
+      "label": "工具与附件",
+      "description": "了解搜索与上下文、文件上传和高级工具",
+      "toolsButtonTitle": "工具与附件",
+      "toolsButtonContent": "在此打开搜索与上下文、上传文件、配置 MCP 工具，以及使用更多高级功能。",
+      "knowledgeTitle": "搜索与上下文",
+      "knowledgeContent": "搜索您的文档、笔记和媒体，并将找到的内容作为上下文添加到聊天中。非常适合研究和事实核查。",
+      "webSearchTitle": "网页搜索",
+      "webSearchContent": "开启网页搜索后，AI 可以在互联网上搜索最新信息。非常适合查询近期新闻或知识库中没有的主题。",
+      "uploadTitle": "附加文件",
+      "uploadContent": "上传图像或文档，与 AI 一起讨论。支持视觉的模型可以直接分析图像。",
+      "ingestTitle": "快速导入",
+      "ingestContent": "使用快速导入将网页、PDF 或其他内容添加到知识库中，以便日后参考。",
+      "mcpTitle": "MCP 工具",
+      "mcpContent": "MCP（Model Context Protocol）工具让 AI 能够与外部服务交互，并代表您执行操作。"
+    },
+    "voice": {
+      "label": "语音聊天",
+      "description": "了解如何使用语音输入并进行语音对话",
+      "voiceChatTitle": "语音聊天",
+      "voiceChatContent": "开始免手动的语音对话。自然地说话，即可听到 AI 的语音回复。",
+      "dictationTitle": "语音听写",
+      "dictationContent": "使用语音听写，用说话代替打字来输入消息。适合输入较长内容或双手不便时使用。",
+      "ttsTitle": "文本转语音",
+      "ttsContent": "点击任意 AI 回复即可朗读。可在设置中自定义语音和语速。",
+      "settingsTitle": "语音设置",
+      "settingsContent": "配置语音聊天设置，包括语音模型、自动发送时机和触发短语。"
+    }
+  },
+  "researchWorkspace": {
+    "basics": {
+      "label": "研究工作区基础",
+      "description": "了解三栏式工作区的流程：来源、聊天和工作室输出",
+      "headerTitle": "工作区标题栏",
+      "headerContent": "使用标题栏重命名、切换、导入和管理工作区，同时查看系统状态。",
+      "sourcesTitle": "来源面板",
+      "sourcesContent": "在此添加和选择来源。所选的来源集合决定了聊天和工作室使用的内容。",
+      "chatTitle": "聊天工作区",
+      "chatContent": "针对所选来源提问，并在生成输出之前查看有据可依的回答。",
+      "studioTitle": "工作室输出",
+      "studioContent": "将来源上下文转化为摘要、报告、测验、闪卡和其他产物。",
+      "switcherTitle": "工作区切换器",
+      "switcherContent": "打开工作区切换器，在已保存的工作区之间跳转，继续不同的项目。"
+    }
+  },
+  "media": {
+    "basics": {
+      "label": "媒体基础",
+      "description": "打开已保存的项目并查看其内容。",
+      "searchTitle": "搜索媒体",
+      "searchContent": "从这里输入查询，按标题或内容查找项目。",
+      "filtersTitle": "筛选与范围",
+      "filtersContent": "在运行搜索前，按媒体类型、元数据、关键词和收藏筛选条件缩小范围。",
+      "submitTitle": "运行搜索",
+      "submitContent": "调整筛选条件后提交查询，以刷新结果。",
+      "resultsTitle": "结果列表",
+      "resultsContent": "选择一个项目进行查看。如果列表为空，请通过“添加媒体”添加文件或 URL。",
+      "viewerTitle": "内容查看器",
+      "viewerContent": "在主查看器面板中查看所选内容、元数据和导航详情。",
+      "toolsTitle": "库工具",
+      "toolsContent": "打开库工具，监控导入任务并查看存储和使用统计。"
+    }
+  },
+  "knowledge": {
+    "basics": {
+      "label": "知识基础",
+      "description": "搜索已索引的来源，并查看附带引用、有据可依的回答",
+      "searchTitle": "提出问题",
+      "searchContent": "提出一个已保存来源能够回答的问题，例如“上次会议做了哪些决定？”",
+      "sourcesTitle": "选择来源",
+      "sourcesContent": "选择要查询的来源组，让回答聚焦在您关心的范围内。",
+      "contextTitle": "搜索上下文栏",
+      "contextContent": "在运行搜索前调整检索预设和上下文选项。",
+      "historyTitle": "历史与恢复",
+      "historyContent": "从历史记录中复用之前的会话和查询，快速继续调查。",
+      "resultsTitle": "结果工作区",
+      "resultsContent": "搜索完成后，查看回答内容、引用的来源和证据。"
+    }
+  },
+  "characters": {
+    "basics": {
+      "label": "角色基础",
+      "description": "创建、筛选和管理可在聊天流程中复用的角色助手",
+      "newTitle": "创建角色",
+      "newContent": "从这里开始创建新角色，设置人设、提示词、问候语和元数据。",
+      "searchTitle": "搜索角色",
+      "searchContent": "按名称、描述、标签或提示词内容筛选角色库。",
+      "scopeTitle": "活跃与已删除",
+      "scopeContent": "在活跃角色和已删除角色之间切换，以恢复或永久删除条目。",
+      "viewTitle": "表格与图库视图",
+      "viewContent": "根据需要密集的操作控件还是可视化浏览，在表格和图库布局之间切换。",
+      "libraryTitle": "角色库",
+      "libraryContent": "打开角色操作菜单，可以聊天、快速聊天、编辑、复制、导出或查看版本历史。"
+    }
+  },
+  "prompts": {
+    "basics": {
+      "label": "提示词基础",
+      "description": "保存可在聊天中重复使用的指令。",
+      "segmentedTitle": "提示词工作区",
+      "segmentedContent": "在自定义、Copilot、工作室和回收站之间切换，管理不同来源的提示词。",
+      "createTitle": "创建提示词",
+      "createContent": "选择“新建提示词”，保存一组常用指令。需要时可以将已保存的提示词插入聊天中。",
+      "searchTitle": "搜索提示词",
+      "searchContent": "搜索提示词名称、内容和关键词，快速找到合适的模板。",
+      "filtersTitle": "筛选与范围",
+      "filtersContent": "在编辑或运行提示词前，使用类型和标签筛选器缩小提示词列表范围。",
+      "transferTitle": "导入与导出",
+      "transferContent": "导出提示词用于备份或分享，导入提示词集以快速搭建新的工作流程。"
+    }
+  },
+  "evaluations": {
+    "basics": {
+      "label": "评估基础",
+      "description": "创建评估、查看最近的运行，并在评估标签页之间切换",
+      "headerTitle": "评估工作区",
+      "headerContent": "使用此工作区定义评估规范，并持续监控质量。",
+      "tabsTitle": "标签页导航",
+      "tabsContent": "根据工作流程所处阶段，在评估、运行、数据集、Webhook 和历史之间切换。",
+      "createTitle": "创建评估",
+      "createContent": "从这里定义新的评估，并附加数据集或内联样本。",
+      "listTitle": "最近的评估",
+      "listContent": "从此列表中选择一个评估，查看详情、编辑或运行。",
+      "detailTitle": "评估详情",
+      "detailContent": "查看所选评估的元数据，并复制自动化和调试所需的 ID。"
+    }
+  },
+  "notes": {
+    "basics": {
+      "label": "笔记基础",
+      "quickStartDescription": "了解如何创建、编辑和保存笔记。",
+      "createTitle": "创建笔记",
+      "quickStartCreate": "选择 + 或“创建笔记”。如果笔记列表已关闭，请先将其打开。添加标题和正文，然后选择“保存”。",
+      "quickStartEditTitle": "添加标题和正文",
+      "quickStartEdit": "为笔记起一个以后容易辨认的标题，然后在下方编辑器中输入正文。",
+      "quickStartSaveTitle": "保存笔记",
+      "quickStartSave": "选择“保存”即可保存笔记。也可以使用 Ctrl+S 或 ⌘S。"
+    }
+  },
+  "flashcards": {
+    "basics": {
+      "label": "闪卡基础",
+      "description": "使用学习、管理和传输流程来维护间隔重复卡组",
+      "tabsTitle": "学习、管理、传输",
+      "tabsContent": "切换标签页来学习卡片、管理卡组内容，以及导入或导出卡片数据。",
+      "reviewTitle": "学习标签页",
+      "reviewContent": "在这里进行复习，并为记忆效果打分，以更新间隔重复计划。",
+      "manageTitle": "管理标签页",
+      "manageContent": "打开“管理”标签页，可搜索卡片、按卡组或标签筛选，并执行批量更新。",
+      "transferTitle": "传输标签页",
+      "transferContent": "使用“传输”进行 CSV/JSON/APKG 的导入和导出。",
+      "quizTitle": "衔接测验",
+      "quizContent": "从所选卡组直接进入测验模式，通过测评检验记忆效果。"
+    }
+  },
+  "moderation": {
+    "basics": {
+      "label": "内容规则基础",
+      "description": "了解如何设置审核策略、屏蔽列表、覆盖规则和测试。",
+      "heroTitle": "内容规则",
+      "heroContent": "这里是规则配置中心。状态徽章会显示服务器是否已连接。",
+      "policyTitle": "策略与设置",
+      "policyContent": "从这里开始。设置基础内容安全策略——要过滤哪些类别以及过滤的严格程度。",
+      "blocklistTitle": "屏蔽列表工作室",
+      "blocklistContent": "添加您希望始终屏蔽或标记的特定词语、短语或模式。",
+      "testTitle": "测试沙盒",
+      "testContent": "实时试用您的规则。输入一条消息，查看它会被允许还是被屏蔽。"
+    }
+  },
+  "worldBooks": {
+    "basics": {
+      "label": "世界书基础",
+      "description": "创建世界书、按状态筛选，并管理可复用的设定条目",
+      "headerTitle": "世界书工作区",
+      "headerContent": "世界书包含可复用的设定资料和结构化上下文，可关联到角色和聊天会话。",
+      "searchTitle": "搜索世界书",
+      "searchContent": "按标题、元数据和内容搜索，快速找到合适的世界书。",
+      "filtersTitle": "状态筛选",
+      "filtersContent": "在编辑或导出前，按状态和关联情况进行筛选。在较小的屏幕上，打开“筛选”即可显示这些控件。",
+      "tableTitle": "世界书库",
+      "tableContent": "选择一本已保存的世界书来管理条目和关联。如果库为空，请创建或导入您的第一本世界书。",
+      "actionsTitle": "创建与导入",
+      "actionsContent": "创建新的世界书，或导入现有的 JSON 包来充实您的知识库。"
+    }
+  },
+  "mcpHub": {
+    "basics": {
+      "label": "MCP 中心基础",
+      "description": "了解如何浏览工具、连接服务器和管理权限。",
+      "welcomeTitle": "欢迎使用 MCP 中心",
+      "welcomeContent": "MCP 中心用于管理外部 AI 工具。从这里开始查看可用的工具并连接新服务器。",
+      "catalogTitle": "工具目录",
+      "catalogContent": "在这里浏览所有已注册的工具。每个工具都会显示其功能和风险等级。",
+      "credentialsTitle": "服务器与凭据",
+      "credentialsContent": "在这里连接外部 MCP 服务器。每个服务器都会为您的 AI 助手提供额外的工具。",
+      "profilesTitle": "访问工作流程",
+      "profilesContent": "使用“访问”创建配置文件，并分配每个用户或人设可以使用的工具。",
+      "auditTitle": "治理审计",
+      "auditContent": "查看所有 MCP 中心设置中的策略检查结果和配置问题。"
+    }
+  },
+  "quiz": {
+    "basics": {
+      "label": "测验基础",
+      "description": "了解如何根据媒体内容生成、参加和回顾测验。",
+      "tabsTitle": "测验实验室",
+      "tabsContent": "测验实验室有五个标签页：根据媒体生成测验、手动创建测验、参加测验、管理测验库以及查看结果。",
+      "generateTitle": "从媒体生成",
+      "generateContent": "从这里开始。从媒体库中选择视频、文章或文档，AI 会为您生成测验题目。",
+      "createTitle": "手动创建",
+      "createContent": "想自己出题？可以用选择题、判断题、填空题和配对题来创建测验。",
+      "takeTitle": "参加测验",
+      "takeContent": "有了测验后，就来这里作答。您的答案会自动保存并评分。",
+      "resultsTitle": "查看结果",
+      "resultsContent": "查看分数、回顾答错的题目，并跟踪长期进度。"
+    }
+  },
+  "watchlists": {
+    "basics": {
+      "label": "监视列表基础",
+      "description": "了解如何添加订阅源、创建监视器以及查看收集到的更新",
+      "setupTitle": "您的监视列表",
+      "setupContent": "在此选择一个监视列表。“创建监视列表”会引导您设置来源、计划、格式和投递方式。",
+      "feedsTitle": "添加订阅源",
+      "feedsContent": "订阅源是 RSS 源或网站等来源，监视器会从中检查新内容。",
+      "monitorsTitle": "创建监视器",
+      "monitorsContent": "监视器按计划运行，从订阅源获取并处理内容。它们位于订阅源旁边，您可以选择每天或每小时等预设计划。",
+      "articlesTitle": "查看更新",
+      "articlesContent": "更新是监视器收集到的内容。打开“更新”即可阅读和分类处理。"
+    }
+  },
+  "monitoring": {
+    "basics": {
+      "label": "监控基础",
+      "description": "了解如何监控服务器健康状况并设置告警规则",
+      "overviewTitle": "系统概览",
+      "overviewContent": "此部分显示服务器当前的健康指标和安全状态。使用刷新按钮或启用自动刷新来保持最新。",
+      "createRuleTitle": "创建告警规则",
+      "createRuleContent": "设置规则，在指标超过阈值时收到通知。选择指标名称，设置阈值和持续时间，然后选择严重程度。",
+      "historyTitle": "告警历史",
+      "historyContent": "告警触发后会显示在这里。您可以将告警分配给自己、暂时静默，或升级为严重级别。"
+    }
+  },
+  "settings": {
+    "basics": {
+      "label": "设置基础",
+      "description": "找到所需的设置，并了解每个部分控制的内容。",
+      "overviewTitle": "按部分查看设置",
+      "overviewContent": "切换部分后请查看标题，以便了解您的更改会影响哪些设置。",
+      "navigationTitle": "查找设置",
+      "navigationContent": "在桌面端可搜索部分，在移动端可从设置菜单中选择部分。"
+    }
+  },
+  "collections": {
+    "basics": {
+      "label": "收藏基础",
+      "description": "整理已保存的文章、高亮和阅读摘要。",
+      "overviewTitle": "您保存的阅读内容",
+      "overviewContent": "收藏将您的阅读列表、高亮、模板和摘要计划集中在一起。",
+      "tabsTitle": "选择工具",
+      "tabsContent": "使用“阅读列表”管理文章，使用“高亮”回顾段落，或使用“导入/导出”迁移您的阅读列表。"
+    }
+  }
+}

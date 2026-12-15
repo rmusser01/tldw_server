@@ -188,6 +188,39 @@ def _set_reuse_mapping(
         conn.commit()
 
 
+@pytest.mark.parametrize("endpoint", ["validate-dataset", "runs"])
+@pytest.mark.parametrize("explicit", [False, True], ids=["cartesian", "explicit"])
+async def test_persona_admission_precedes_expansion_and_enqueue(
+    async_api_client, auth_headers, monkeypatch, endpoint, explicit
+):
+    from tldw_Server_API.app.core.Evaluations.recipes import persona_dialogue_tree_robustness as persona
+    from tldw_Server_API.app.main import app
+
+    targets = {"personas": [{"id": "a"}, {"id": "b"}], "character_targets": [{"id": "c"}, {"id": "d"}]}
+    if explicit:
+        targets = {"targets": [{"persona": {"id": str(i)}} for i in range(4)]}
+    rows = [{"prompt": "A short greeting", "candidates": [{"text": "Hello"}, {"text": "Welcome"}]}]
+    monkeypatch.setenv("EVALUATIONS_PERSONA_DIALOGUE_MAX_WORK", "11")
+    monkeypatch.setattr(persona, "_normalize_targets", lambda *_: pytest.fail("materialized rejected targets"))
+    monkeypatch.setitem(
+        app.dependency_overrides,
+        get_recipe_run_job_enqueuer,
+        lambda: lambda **_: pytest.fail("enqueued rejected work"),
+    )
+
+    response = await async_api_client.post(
+        f"/api/v1/evaluations/recipes/persona_dialogue_tree_robustness/{endpoint}",
+        json={"dataset": rows, "run_config": targets},
+        headers=auth_headers,
+    )
+    if endpoint == "validate-dataset":
+        assert response.status_code == 200 and response.json()["valid"] is False
+        assert "11" in " ".join(response.json()["errors"])
+    else:
+        assert response.status_code == 400
+        assert "11" in response.json()["detail"]
+
+
 def test_evaluations_unified_router_registers_recipe_routes_before_eval_id_routes() -> None:
     paths = [route.path for route in iter_served_routes(evaluations_unified_router.routes) if hasattr(route, "path")]
 
@@ -407,6 +440,186 @@ async def test_recipe_run_create_metadata_and_report_endpoints(async_api_client,
         assert slot["reason_code"] is not None
 
 
+@pytest.fixture
+def embeddings_launch_store(tmp_path, monkeypatch, request):
+    from tldw_Server_API.app.api.v1.endpoints.evaluations import evaluations_recipes
+    from tldw_Server_API.app.main import app
+
+    if getattr(request, "param", "sqlite") == "postgres":
+        from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
+        from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+
+        params = request.getfixturevalue("pg_eval_params")
+        backend = DatabaseBackendFactory.create_backend(
+            DatabaseConfig(
+                backend_type=BackendType.POSTGRESQL,
+                pg_host=params["host"],
+                pg_port=int(params["port"]),
+                pg_database=params["database"],
+                pg_user=params["user"],
+                pg_password=params.get("password"),
+            )
+        )
+        request.addfinalizer(backend.get_pool().close_all)
+        db = EvaluationsDatabase(":memory:", backend=backend)
+    else:
+        db = EvaluationsDatabase(str(tmp_path / "launch.db"))
+    owner = get_single_user_instance().id_str
+    service = RecipeRunsService(db=db, user_id=owner)
+    jobs = []
+    monkeypatch.setattr(evaluations_recipes, "_service_for_user", lambda _: service)
+
+    def enqueue(record, *, owner_user_id, **_):
+        jobs.append((record.run_id, owner_user_id))
+        return "job-embedding"
+
+    monkeypatch.setitem(app.dependency_overrides, get_recipe_run_job_enqueuer, lambda: enqueue)
+    return db, owner, jobs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("fields", "error_field"),
+    [
+        ({"top_k": 0}, "top_k"),
+        ({"top_k": -1}, "top_k"),
+        ({"top_k": 1001}, "top_k"),
+        ({"top_k": 1.5}, "top_k"),
+        ({"top_k": "private-invalid-value"}, "top_k"),
+        ({"candidates": []}, "candidates"),
+        ({"candidates": [{"provider": "local"}]}, "model"),
+        ({"candidates": [{"model": "unqualified"}]}, "provider"),
+        ({"candidates": [{"model": " :example"}]}, "provider"),
+        ({"candidates": [{"model": "local: "}]}, "model"),
+        ({"candidates": [{"model": {"private-invalid-value": 1}}]}, "model"),
+        (
+            {"candidates": [{"provider": "local", "model": "example", "dimensions": "private-invalid-value"}]},
+            "dimensions",
+        ),
+        ({"candidates": [None]}, "candidates"),
+    ],
+)
+async def test_embedding_launch_rejects_invalid_input_before_any_write(
+    async_api_client, auth_headers, embeddings_launch_store, fields, error_field
+):
+    db, _, jobs = embeddings_launch_store
+    response = await async_api_client.post(
+        "/api/v1/evaluations/recipes/embeddings_model_selection/runs",
+        json={"dataset": _embeddings_dataset(), "run_config": {**_embeddings_run_config(), **fields}},
+        headers=auth_headers,
+    )
+    assert response.status_code == 400
+    assert error_field in response.json()["detail"]
+    assert "private-invalid-value" not in response.json()["detail"]
+    assert not jobs
+    with db.get_connection() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM evaluation_recipe_runs").fetchone()[0] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("fields", "expected_k", "mode"),
+    [
+        ({}, 10, "vector"),
+        ({"top_k": 1}, 1, "vector"),
+        ({"top_k": "1000", "comparison_mode": "retrieval_stack"}, 1000, "hybrid"),
+    ],
+)
+async def test_embedding_launch_and_worker_share_the_effective_abtest_config(
+    async_api_client, auth_headers, embeddings_launch_store, monkeypatch, fields, expected_k, mode
+):
+    import asyncio
+    import json
+    from contextlib import nullcontext
+
+    from tldw_Server_API.app.core.Evaluations import recipe_runs_jobs_worker as worker
+    from tldw_Server_API.app.core.Evaluations.recipe_runs_jobs import build_recipe_run_job_payload
+
+    db, owner, jobs = embeddings_launch_store
+    config = {
+        **_embeddings_run_config(),
+        **fields,
+        "candidates": [
+            {"candidate_id": "a", "provider": " local ", "model": "collection:version", "dimensions": 128},
+            {"candidate_id": "b", "model": "remote:family:model"},
+        ],
+    }
+    response = await async_api_client.post(
+        "/api/v1/evaluations/recipes/embeddings_model_selection/runs",
+        json={"dataset": _embeddings_dataset(), "run_config": config},
+        headers=auth_headers,
+    )
+    assert response.status_code == 202
+    run_id = response.json()["run_id"]
+    assert jobs == [(run_id, owner)]
+    record = db.get_recipe_run(run_id)
+    assert record.metadata["run_config"].get("top_k", 10) == expected_k
+
+    observed = []
+
+    async def score(_db, config, test_id, _owner, _media, *, execution_id=None):
+        del execution_id
+        observed.append((config, test_id))
+
+    monkeypatch.setattr(worker, "run_abtest_full", score)
+    monkeypatch.setattr(worker, "managed_media_database", lambda **_: nullcontext(None))
+    monkeypatch.setattr(worker, "get_content_backend_instance", lambda: None)
+    payload = build_recipe_run_job_payload(run_id=run_id, recipe_id=record.recipe_id, owner_user_id=owner)
+    result = await asyncio.to_thread(
+        worker.handle_recipe_run_job, {"id": "job-embedding", "payload": payload}, db=db, user_id=owner
+    )
+    assert result["status"] == "completed"
+    abtest, test_id = observed[0]
+    assert (abtest.retrieval.k, abtest.retrieval.search_mode) == (expected_k, mode)
+    assert [(a.provider, a.model, a.dimensions) for a in abtest.arms] == [
+        ("local", "collection:version", 128),
+        ("remote", "family:model", None),
+    ]
+    definition = db.get_abtest(test_id, created_by=owner)["config_json"]
+    if isinstance(definition, str):
+        definition = json.loads(definition)
+    assert definition["retrieval"]["k"] == expected_k
+    assert [(arm["provider"], arm["model"]) for arm in definition["arms"]] == [
+        ("local", "collection:version"), ("remote", "family:model")
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("embeddings_launch_store", ["postgres"], indirect=True)
+async def test_postgres_embedding_recipe_admission_and_worker_config(
+    async_api_client, auth_headers, embeddings_launch_store
+):
+    from tldw_Server_API.app.core.Evaluations.recipe_runs_jobs_worker import _build_embeddings_abtest_config
+
+    db, owner, jobs = embeddings_launch_store
+    path = "/api/v1/evaluations/recipes/embeddings_model_selection/runs"
+    config = {**_embeddings_run_config(), "candidates": [{"model": "local:family:version"}]}
+    invalid = await async_api_client.post(
+        path,
+        json={"dataset": _embeddings_dataset(), "run_config": {**config, "top_k": 1001}},
+        headers=auth_headers,
+    )
+    assert invalid.status_code == 400 and "top_k" in invalid.json()["detail"]
+    assert not jobs
+    with db.get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT COUNT(*) AS run_count FROM evaluation_recipe_runs")
+        assert cursor.fetchone()["run_count"] == 0
+
+    accepted = await async_api_client.post(
+        path,
+        json={"dataset": _embeddings_dataset(), "run_config": {**config, "top_k": 1000}},
+        headers=auth_headers,
+    )
+    assert accepted.status_code == 202
+    run_id = accepted.json()["run_id"]
+    assert jobs == [(run_id, owner)]
+    saved = db.get_recipe_run(run_id)
+    abtest = _build_embeddings_abtest_config(saved, saved.metadata["inline_dataset"])
+    assert abtest.retrieval.k == 1000
+    assert [(arm.provider, arm.model) for arm in abtest.arms] == [("local", "family:version")]
+
+
 @pytest.mark.asyncio
 async def test_recipe_run_create_endpoint_returns_404_for_unknown_recipe(
     async_api_client,
@@ -463,6 +676,49 @@ async def test_embeddings_recipe_run_create_persists_inline_dataset(async_api_cl
     body = response.json()
     assert body["metadata"]["inline_dataset"] == payload["dataset"]
     assert body["metadata"]["run_config"]["media_ids"] == [1, 2]
+
+
+@pytest.mark.parametrize(("current_provider", "current_model"), [("onnx", "small"), ("google", "retired")])
+@pytest.mark.asyncio
+async def test_embeddings_recipe_reports_disabled_providers(
+    async_api_client, auth_headers, monkeypatch, current_provider, current_model,
+) -> None:
+    from tldw_Server_API.app.core.Embeddings import simplified_config
+    from tldw_Server_API.app.core.Evaluations.recipes import embeddings_recipe_hints as hints
+
+    monkeypatch.delenv("COHERE_API_KEY", raising=False)
+    config = simplified_config.EmbeddingsConfig(
+        default_provider=current_provider,
+        default_model=current_model,
+        providers=[
+            simplified_config.ProviderConfig(name="onnx", models=["small"], enabled=False),
+            simplified_config.ProviderConfig(name="google", models=["small"], enabled=False, api_key="fixture-key"),
+            simplified_config.ProviderConfig(name="local_api", models=["small"]),
+            simplified_config.ProviderConfig(name="openai", models=["small"], api_key="fixture-key"),
+            simplified_config.ProviderConfig(name="cohere", models=["small"]),
+        ],
+    )
+    monkeypatch.setattr(simplified_config, "get_config", lambda: config)
+    monkeypatch.setattr(hints, "should_enforce_embedding_policy", lambda _user=None: False)
+    response = await async_api_client.get(
+        "/api/v1/evaluations/recipes/embeddings_model_selection/candidates", headers=auth_headers,
+    )
+    assert response.status_code == 200
+    body = response.json()
+    current = body["current"]
+    assert current == body["candidates"][0]
+    assert (current["provider"], current["model"], current["default"]) == (current_provider, current_model, True)
+    candidates = {(item["provider"], item["model"]): item for item in body["candidates"]}
+    assert len(candidates) == len(body["candidates"])
+    for key, item in candidates.items():
+        if key[0] in {"onnx", "google"}:
+            assert item["status"] == "disallowed_provider"
+            assert "disabled" in item["status_reason"].lower()
+    assert {key for key, item in candidates.items() if item["status"] == "ready"} == {
+        ("local_api", "small"), ("openai", "small"),
+    }
+    assert candidates[("cohere", "small")]["status"] == "missing_key"
+    assert "fixture-key" not in response.text
 
 
 @pytest.mark.asyncio
@@ -1178,3 +1434,27 @@ async def test_recipe_run_endpoint_reuses_legacy_completed_run_without_owner_in_
     reused = response.json()
     assert reused["run_id"] == legacy_run_id
     assert reused["status"] == "completed"
+
+
+@pytest.mark.asyncio
+async def test_persisted_dataset_launch_exposes_hash_and_keeps_samples_private(async_api_client, auth_headers):
+    from tldw_Server_API.app.core.Evaluations.recipes.dataset_snapshot import build_dataset_content_hash
+
+    owner = get_single_user_instance().id_str
+    db = EvaluationsDatabase(os.environ["EVALUATIONS_TEST_DB_PATH"])
+    approved = _inline_dataset()
+    draft = {**approved[0], "synthetic_eval": {"review_state": "draft"}}
+    dataset_id = db.create_dataset("mixed", [draft, *approved], created_by=owner)
+    path = "/api/v1/evaluations/recipes/summarization_quality"
+    body = {"dataset_id": dataset_id, "run_config": _run_config()}
+    checked = await async_api_client.post(f"{path}/validate-dataset", json=body, headers=auth_headers)
+    assert checked.status_code == 200
+    assert checked.json()["sample_count"] == len(approved)
+    launch = await async_api_client.post(f"{path}/runs", json=body, headers=auth_headers)
+    assert launch.status_code == 202
+    record = launch.json()
+    assert (
+        record["dataset_content_hash"] == checked.json()["dataset_content_hash"] == build_dataset_content_hash(approved)
+    )
+    assert record["metadata"]["inline_dataset"] is None
+    assert db.get_recipe_run(record["run_id"]).metadata["inline_dataset"] == approved

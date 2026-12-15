@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from tldw_Server_API.app.core.CodeGraph.models import CodeGraphNode, codegraph_node_to_dict
+from tldw_Server_API.app.core.CodeGraph.python_source import read_python_lines
 
 _SNIPPET_CONTEXT_LINES = 3
 _TOKEN_RE = re.compile(r"[a-zA-Z0-9_]+")
@@ -79,7 +80,14 @@ class CodeGraphContextBuilder:
 
             if include_code and not truncated:
                 try:
-                    lines = resolved.read_text(encoding="utf-8", errors="replace").splitlines()
+                    if file_context["language"] == "python":
+                        lines = [line.removesuffix("\n") for line in read_python_lines(resolved.read_bytes())]
+                    else:
+                        lines = resolved.read_text(encoding="utf-8", errors="replace").splitlines()
+                except (SyntaxError, LookupError, ValueError) as exc:
+                    file_context["errors"].append(f"source file decoding failed: {exc}")
+                    files.append(file_context)
+                    continue
                 except OSError as exc:
                     file_context["errors"].append(f"source file read failed: {exc.strerror or exc.__class__.__name__}")
                     files.append(file_context)

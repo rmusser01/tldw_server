@@ -19,7 +19,11 @@ vi.mock("@/services/tldw/deployment-mode", () => ({
 const clientMock = vi.hoisted(() => ({ getConfig: vi.fn() }))
 vi.mock("@/services/tldw/TldwApiClient", () => ({ tldwClient: clientMock }))
 
-const authMock = vi.hoisted(() => ({ verifyMagicLink: vi.fn(), requestMagicLink: vi.fn() }))
+const authMock = vi.hoisted(() => ({
+  getCurrentUser: vi.fn(),
+  verifyMagicLink: vi.fn(),
+  requestMagicLink: vi.fn()
+}))
 vi.mock("@/services/tldw/TldwAuth", () => ({ tldwAuth: authMock }))
 
 import MagicLinkPage from "../../pages/auth/magic-link"
@@ -49,7 +53,9 @@ describe("/auth/magic-link", () => {
     deploymentMock.hosted = false
     routerMock.isReady = true
     routerMock.query = { token: link({ email: "alice@example.com", user_id: 7 }) }
+    routerMock.replace.mockReset().mockResolvedValue(true)
     clientMock.getConfig.mockResolvedValue({ serverUrl: "http://127.0.0.1:8000", authMode: "multi-user" })
+    authMock.getCurrentUser.mockReset()
     authMock.verifyMagicLink.mockResolvedValue({ access_token: "a", token_type: "bearer" })
     authMock.requestMagicLink.mockResolvedValue("If the account exists, a sign-in link has been sent")
   })
@@ -147,7 +153,8 @@ describe("/auth/magic-link", () => {
   it("says when this browser is signed in to another account", async () => {
     routerMock.query = { token: link({ email: "alice@example.com", user_id: 7 }) }
     clientMock.getConfig.mockResolvedValue({ serverUrl: "http://127.0.0.1:8000", authMode: "multi-user",
-      accessToken: link({ sub: "9", username: "mallory" }) })
+      accessToken: link({ sub: "9", username: "old-username" }) })
+    authMock.getCurrentUser.mockResolvedValue({ id: 9, username: "mallory", is_active: true })
     render(<MagicLinkPage />)
     expect(await screen.findByText(
       "This browser is signed in to mallory. Continuing signs it in to the account of this link instead.")).toBeInTheDocument()
@@ -156,6 +163,7 @@ describe("/auth/magic-link", () => {
   it("says when this browser is already signed in to the link's account", async () => {
     clientMock.getConfig.mockResolvedValue({ serverUrl: "http://127.0.0.1:8000", authMode: "multi-user",
       accessToken: link({ sub: "7", username: "alice" }) })
+    authMock.getCurrentUser.mockResolvedValue({ id: 7, username: "alice", is_active: true })
     render(<MagicLinkPage />)
     expect(await screen.findByText("This browser is already signed in to this account.")).toBeInTheDocument()
   })
@@ -310,6 +318,8 @@ describe("/auth/magic-link", () => {
     signInWith(field, "123456")
     expect(await screen.findByRole("alert")).toHaveTextContent(/This link cannot be used\./)
     expect(screen.queryByLabelText(CODE_LABEL)).toBeNull()
+    // The focused field is gone: focus goes to the refusal, not to the top of the page.
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveFocus())
     expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull()
   })
 
@@ -318,6 +328,122 @@ describe("/auth/magic-link", () => {
     await clickSignIn()
     expect(await screen.findByRole("alert")).toHaveTextContent("This account cannot sign in. Ask an administrator.")
     expect(screen.queryByLabelText(CODE_LABEL)).toBeNull()
+  })
+
+  const expired = () => refusal(400, "Magic link token has expired")
+
+  it("moves focus to the refusal", async () => {
+    authMock.verifyMagicLink.mockRejectedValue(expired())
+    await clickSignIn()
+    const line = await screen.findByText("This link has expired. Send yourself a new one.")
+    await waitFor(() => expect(line).toHaveFocus())
+  })
+
+  it("moves focus to the new-link form's error after a refused send", async () => {
+    authMock.verifyMagicLink.mockRejectedValue(expired())
+    authMock.requestMagicLink.mockRejectedValue(Object.assign(new Error("boom"), { status: 500 }))
+    await clickSignIn()
+    await screen.findByText("This link has expired. Send yourself a new one.")
+    fireEvent.change(screen.getByLabelText("Your email address"), { target: { value: "alice@example.com" } })
+    fireEvent.click(screen.getByRole("button", { name: "Send me a new link" }))
+    // Two alerts are on the page now, so this one is found by its text.
+    const line = await screen.findByText("Could not send the link. Try again in a minute.")
+    await waitFor(() => expect(line).toHaveFocus())
+  })
+
+  it("puts the keyboard in the address field when the new-link form is sent empty", async () => {
+    authMock.verifyMagicLink.mockRejectedValue(expired())
+    await clickSignIn()
+    await screen.findByText("This link has expired. Send yourself a new one.")
+    fireEvent.click(screen.getByRole("button", { name: "Send me a new link" }))
+    expect(await screen.findByText("Enter the email address of the account.")).toBeInTheDocument()
+    expect(screen.getByLabelText("Your email address")).toHaveFocus()
+    expect(authMock.requestMagicLink).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ["sign-in", undefined, "/", "Continue to tldw"],
+    ["unlock", "account_unlock", "/settings/sessions", "Open Active sessions"]
+  ])("offers a direct link after a successful %s when client navigation fails", async (_kind, purpose, href, label) => {
+    routerMock.query = { token: link({ email: "alice@example.com", user_id: 7, purpose }) }
+    routerMock.replace.mockImplementation(async (to: string) => {
+      if (to === href) throw new Error("navigation failed")
+      return true
+    })
+    await clickSignIn()
+    expect(await screen.findByRole("status")).toHaveTextContent("You’re signed in.")
+    expect(screen.getByRole("link", { name: label })).toHaveAttribute("href", href)
+    expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull()
+    expect(routerMock.replace).toHaveBeenLastCalledWith(href)
+    expect(authMock.verifyMagicLink).toHaveBeenCalledTimes(1)
+  })
+
+  it("opens a fresh sign-in flow when another link arrives on the same page", async () => {
+    routerMock.replace.mockResolvedValue(false)
+    const view = await clickSignIn()
+    await screen.findByRole("status")
+    routerMock.query = {}
+    view.rerender(<MagicLinkPage />)
+    const nextToken = link({ email: "bob@example.com", user_id: 8 })
+    routerMock.query = { token: nextToken }
+    view.rerender(<MagicLinkPage />)
+    expect(await screen.findByText(/^This link signs in to bob@example\.com\./)).toBeInTheDocument()
+    expect(screen.queryByRole("status")).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }))
+    await waitFor(() => expect(authMock.verifyMagicLink).toHaveBeenLastCalledWith(nextToken, undefined))
+  })
+
+  it("stays on the replacement link when the previous sign-in finishes in the same render", async () => {
+    let finishSignIn!: () => void
+    authMock.verifyMagicLink.mockReturnValueOnce(new Promise((resolve) => {
+      finishSignIn = () => resolve({ access_token: "a", token_type: "bearer" })
+    }))
+    const view = await clickSignIn()
+    await waitFor(() => expect(authMock.verifyMagicLink).toHaveBeenCalledOnce())
+    await act(async () => {
+      routerMock.query = { token: link({ email: "bob@example.com", user_id: 8 }) }
+      view.rerender(<MagicLinkPage />)
+      finishSignIn()
+    })
+    expect(await screen.findByText(/^This link signs in to bob@example\.com\./)).toBeInTheDocument()
+    expect(routerMock.replace).not.toHaveBeenCalledWith("/")
+  })
+
+  it("keeps the session line when the access token has expired and the refresh token has not", async () => {
+    // The usual state of a browser left alone for half an hour: the next request renews the access token.
+    clientMock.getConfig.mockResolvedValue({ serverUrl: "http://127.0.0.1:8000", authMode: "multi-user",
+      accessToken: link({ sub: "8", username: "bob", exp: 1 }),
+      refreshToken: link({ sub: "8", exp: Math.floor(Date.now() / 1000) + 600 }) })
+    authMock.getCurrentUser.mockResolvedValue({ id: 8, username: "bob", is_active: true })
+    render(<MagicLinkPage />)
+    expect(await screen.findByText(/This browser is signed in to bob\./)).toBeInTheDocument()
+  })
+
+  it.each([
+    ["has no refresh token", undefined],
+    ["has an expired refresh token", link({ sub: "8", exp: 2 })]
+  ])("shows no session line when this browser's token has expired and it %s", async (_case, refreshToken) => {
+    clientMock.getConfig.mockResolvedValue({ serverUrl: "http://127.0.0.1:8000", authMode: "multi-user",
+      accessToken: link({ sub: "8", username: "bob", exp: 1 }), refreshToken })
+    render(<MagicLinkPage />)
+    await screen.findByRole("button", { name: "Sign in" })
+    await waitFor(() => expect(clientMock.getConfig).toHaveBeenCalled())
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)))
+    expect(screen.queryByText(/This browser is signed in to/)).toBeNull()
+    expect(authMock.getCurrentUser).not.toHaveBeenCalled()
+  })
+
+  it("omits the session hint when the server has ended a locally unexpired session", async () => {
+    clientMock.getConfig.mockResolvedValue({ serverUrl: "http://127.0.0.1:8000", authMode: "multi-user",
+      accessToken: link({ sub: "7", username: "alice", exp: Math.floor(Date.now() / 1000) + 600 }) })
+    authMock.getCurrentUser.mockRejectedValue(refusal(401, "The session has ended"))
+    await act(async () => {
+      render(<MagicLinkPage />)
+    })
+    await act(() => vi.dynamicImportSettled())
+    expect(screen.queryByText("This browser is already signed in to this account.")).toBeNull()
+    expect(authMock.getCurrentUser).toHaveBeenCalledOnce()
+    expect(screen.getByRole("button", { name: "Sign in" })).toBeEnabled()
   })
 
   it("asks for the link again when the page has no token", async () => {

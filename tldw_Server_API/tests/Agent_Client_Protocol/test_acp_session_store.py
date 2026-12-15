@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import sqlite3
+
 import pytest
 
 from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB import ACPSessionsDB
@@ -176,3 +178,28 @@ async def test_fork_session_copies_lineage_config_and_bootstrap_state(tmp_path):
     assert forked.bootstrap_ready is True
     assert forked.needs_bootstrap is True
     assert forked.message_count == 2
+
+
+@pytest.mark.asyncio
+async def test_failed_fork_bootstrap_update_rolls_back_and_retries(tmp_path):
+    db = ACPSessionsDB(db_path=str(tmp_path / "fork.db"))
+    store = ACPSessionStore(db=db)
+    db.register_session("source", user_id=7)
+    db.record_prompt("source", [], {"detail": {"opaque": True}})
+    conn = db._get_conn()
+    conn.execute("""
+        CREATE TEMP TRIGGER fail_readiness BEFORE UPDATE OF bootstrap_ready ON sessions
+        WHEN NEW.session_id = 'child' BEGIN SELECT RAISE(ABORT, 'readiness failed'); END
+    """)
+    with pytest.raises(sqlite3.IntegrityError, match="readiness failed"):
+        await store.fork_session("source", "child", message_index=0, user_id=7)
+    assert db.get_session("child") is None
+    assert db.get_messages("child") == []
+    assert not conn.in_transaction
+
+    conn.execute("DROP TRIGGER fail_readiness")
+    child = await store.fork_session("source", "child", message_index=0, user_id=7)
+    assert child.message_count == 1
+    assert child.messages[0]["raw_result"] == {"detail": {"opaque": True}}
+    assert child.needs_bootstrap and not child.bootstrap_ready
+    assert db.get_session("child")["bootstrap_ready"] is False

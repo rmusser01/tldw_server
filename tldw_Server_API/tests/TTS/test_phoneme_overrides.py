@@ -130,6 +130,7 @@ async def test_kokoro_generate_applies_overrides_in_generate_flow(monkeypatch: p
     )
     adapter.use_onnx = True
     adapter._deferred_model_load = False
+    adapter.kokoro_instance = object()
 
     async def _ensure_initialized() -> bool:
         return True

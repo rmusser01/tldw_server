@@ -7,7 +7,7 @@ import {
   applyRefreshRotation,
   MANUAL_SESSION_KEY,
   resolveManualSessionCredential,
-  refreshSessionInvalidationKey,
+  refreshSessionInvalidationReadKeys,
   REFRESH_ROTATION_KEY
 } from "@/services/tldw/single-user-credential";
 import {
@@ -15,6 +15,7 @@ import {
   isCookieSessionBrowserTransport,
   isExactOriginCookieSessionConfig
 } from "@/services/tldw/browser-networking";
+import { bindVerifiedPrincipalGeneration } from "@/services/tldw/verified-principal-reuse";
 import { AUTH_CREDENTIALS_CHANGED_EVENT } from "@web/lib/auth-events";
 
 let runtimeApiKey: string | null = null;
@@ -107,9 +108,13 @@ type StoredAuthSnapshot = {
 };
 
 let storedAuthSnapshot: StoredAuthSnapshot | null = null;
+// Advances every time the snapshot is dropped, so callers can tell whether
+// anything auth-related changed since they looked (decision 25, XP-16).
+let storedAuthGeneration = 0;
 
 const dropStoredAuthSnapshot = (): void => {
   storedAuthSnapshot = null;
+  storedAuthGeneration += 1;
 };
 
 /** Test seam for suites that re-seed storage out-of-band between assertions. */
@@ -144,10 +149,7 @@ const buildStoredAuthSnapshot = (): StoredAuthSnapshot => {
         // Invalid rotation records are ignored by the canonical projection.
       }
       const effective = { ...applyRefreshRotation(stored as TldwConfig, rotation) };
-      const invalidationKey = typeof effective.accessToken === "string" &&
-        typeof effective.refreshToken === "string"
-        ? refreshSessionInvalidationKey(effective) : null;
-      if (invalidationKey && readStoredLocalValue(invalidationKey) === "true") {
+      if (refreshSessionInvalidationReadKeys(effective).some(key => readStoredLocalValue(key) === "true")) {
         delete effective.accessToken;
         delete effective.refreshToken;
       }
@@ -215,6 +217,18 @@ const currentStoredAuthSnapshot = (): StoredAuthSnapshot => {
   }
   return storedAuthSnapshot;
 };
+
+/**
+ * The stored-auth generation. It advances on every signal that drops the
+ * snapshot, which is what bounds a reused principal: a principal auth/me
+ * verified in one generation is handed out only in that generation.
+ */
+export const getStoredAuthGeneration = (): number => {
+  registerStoredAuthSnapshotInvalidation();
+  return storedAuthGeneration;
+};
+
+bindVerifiedPrincipalGeneration(getStoredAuthGeneration);
 
 /** Project the canonical rotation and rejection marker without rewriting storage. */
 export const getEffectiveStoredTldwConfig = (): StoredTldwConfig | null =>

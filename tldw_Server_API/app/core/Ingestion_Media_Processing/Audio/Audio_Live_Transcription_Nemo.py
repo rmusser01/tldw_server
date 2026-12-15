@@ -14,6 +14,7 @@
 ####################
 
 import logging
+import math
 import queue
 import threading
 import time
@@ -466,6 +467,8 @@ class NemoStreamingTranscriber:
 
         self.model = None
         self.buffer = []
+        self._buffer_samples = 0
+        self._context_samples = 0
         self.transcriptions = []
         self.sample_rate = 16000
 
@@ -485,80 +488,61 @@ class NemoStreamingTranscriber:
         logging.info(f"Initialized streaming transcriber with {self.model_name}")
 
     def process_chunk(self, audio_chunk: np.ndarray) -> Optional[str]:
-        """
-        Process an audio chunk and return transcription if available.
-
-        Args:
-            audio_chunk: Audio data chunk
-
-        Returns:
-            Transcription text if a segment is complete, None otherwise
-        """
-        self.buffer.append(audio_chunk)
-
-        # Check if we have enough data
-        buffer_samples = sum(len(c) for c in self.buffer)
-        buffer_duration = buffer_samples / self.sample_rate
-
-        if buffer_duration >= self.chunk_duration:
-            # Process buffer
-            audio_data = np.concatenate(self.buffer)
-
-            # Keep overlap for context
-            overlap_samples = int(self.overlap_duration * self.sample_rate)
-
-            # Transcribe current chunk
-            chunk_to_process = audio_data[:int(self.chunk_duration * self.sample_rate)]
-
-            text = transcribe_with_nemo(
-                chunk_to_process,
-                sample_rate=self.sample_rate,
-                model=self.model_name,
-                variant=self.variant,
-                language=self.language,
-            )
-
-            # Update buffer - keep overlap
-            if len(audio_data) > overlap_samples:
-                remaining = audio_data[-overlap_samples:]
-                self.buffer = [remaining]
-            else:
-                self.buffer.clear()
-
-            if isinstance(text, str) and is_transcription_error_message(text):
-                logger.error(f"NemoStreamingTranscriber STT error sentinel: {text}")
-            elif text:
-                self.transcriptions.append(text)
-                return text
-
-        return None
+        """Return the joined text of all windows completed by this push."""
+        if len(audio_chunk):
+            self.buffer.append(audio_chunk)
+            self._buffer_samples += len(audio_chunk)
+        return self._drain(final=False)
 
     def flush(self) -> Optional[str]:
-        """
-        Process any remaining audio in the buffer.
+        """Transcribe any final unread samples and discard overlap-only context."""
+        return self._drain(final=True)
 
-        Returns:
-            Final transcription text if buffer has audio, None otherwise
-        """
-        if self.buffer:
-            audio_data = np.concatenate(self.buffer)
-            self.buffer.clear()
+    def _drain(self, *, final: bool) -> Optional[str]:
+        """Advance by one hop per complete window, retaining unread audio on failure."""
+        if (self.sample_rate <= 0 or not math.isfinite(self.chunk_duration)
+                or not 0 <= self.overlap_duration < self.chunk_duration):
+            raise ValueError("Require a positive sample rate and 0 <= overlap < finite chunk duration")
+        window = int(self.chunk_duration * self.sample_rate)
+        overlap = int(self.overlap_duration * self.sample_rate)
+        if overlap >= window:
+            raise ValueError("Window must exceed overlap by at least one sample")
 
-            text = transcribe_with_nemo(
-                audio_data,
-                sample_rate=self.sample_rate,
-                model=self.model_name,
-                variant=self.variant,
-                language=self.language,
-            )
+        if not self.buffer or (not final and self._buffer_samples < window):
+            return None
+        audio = self.buffer[0] if len(self.buffer) == 1 else np.concatenate(self.buffer)
+        offset = 0
+        first_result = len(self.transcriptions)
+        try:
+            while len(audio) - offset >= window:
+                self._transcribe_window(audio[offset:offset + window])
+                offset += window - overlap
+                self._context_samples = overlap
+            if final:
+                if len(audio) - offset > self._context_samples:
+                    self._transcribe_window(audio[offset:])
+                offset = len(audio)
+                self._context_samples = 0
+        finally:
+            if offset:
+                self._buffer_samples = len(audio) - offset
+                self.buffer = [audio[offset:].copy()] if self._buffer_samples else []
 
-            if isinstance(text, str) and is_transcription_error_message(text):
-                logger.error(f"NemoStreamingTranscriber STT error sentinel on flush: {text}")
-            elif text:
-                self.transcriptions.append(text)
-                return text
+        return " ".join(self.transcriptions[first_result:]) or None
 
-        return None
+    def _transcribe_window(self, samples: np.ndarray) -> None:
+        """Append recognized text while suppressing the backend's error sentinel."""
+        text = transcribe_with_nemo(
+            samples,
+            sample_rate=self.sample_rate,
+            model=self.model_name,
+            variant=self.variant,
+            language=self.language,
+        )
+        if isinstance(text, str) and is_transcription_error_message(text):
+            logger.error(f"NemoStreamingTranscriber STT error sentinel: {text}")
+        elif text:
+            self.transcriptions.append(text)
 
     def get_full_transcription(self) -> str:
         """Get the complete transcription of all processed chunks."""
@@ -567,6 +551,8 @@ class NemoStreamingTranscriber:
     def reset(self):
         """Reset the transcriber state."""
         self.buffer.clear()
+        self._buffer_samples = 0
+        self._context_samples = 0
         self.transcriptions.clear()
 
 

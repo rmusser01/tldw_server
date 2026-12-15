@@ -1,8 +1,8 @@
 import asyncio
 import contextlib
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
@@ -231,25 +231,31 @@ def test_enumerate_user_ids_skips_non_int_dir_without_echoing_name(monkeypatch, 
     ]
 
 
+def _purge_store(monkeypatch, *, retention=None, deleted=None):
+    """Supply candidate rows or a failure at either repository read boundary."""
+    db = Mock(spec=scheduler.CollectionsDatabase)
+    db.user_id = "7"
+    db.backend.execute.return_value.rows = []
+
+    def list_paths(*, now_iso, soft_deleted_grace_days=None):
+        result = retention if soft_deleted_grace_days is None else deleted
+        if isinstance(result, Exception):
+            raise result
+        return result or {}
+
+    db.list_due_output_paths.side_effect = list_paths
+    monkeypatch.setattr(scheduler.CollectionsDatabase, "for_user", lambda user_id: contextlib.nullcontext(db))
+    return db
+
+
 @pytest.mark.asyncio
 async def test_purge_for_user_retention_candidate_query_warning_is_sanitized(monkeypatch):
-    class _FailingBackend:
-        def execute(self, query, params):
-            if "retention_until" in query:
-                raise RuntimeError("secret /tmp/retention-path sk-live-retention")
-            if "deleted = 1" in query:
-                return SimpleNamespace(rows=[])
-            raise AssertionError(f"Unexpected query: {query}")
+    _purge_store(monkeypatch, retention=RuntimeError("secret /tmp/retention-path sk-live-retention"))
 
     logger = _LoggerStub()
     metrics = _MetricsStub()
     monkeypatch.setattr(scheduler, "logger", logger)
     monkeypatch.setattr(scheduler, "get_metrics_registry", lambda: metrics)
-    monkeypatch.setattr(
-        scheduler.CollectionsDatabase,
-        "for_user",
-        lambda user_id: SimpleNamespace(backend=_FailingBackend()),
-    )
 
     removed, files_deleted = await scheduler._purge_for_user(user_id=7, delete_files=False, grace_days=30)
 
@@ -269,23 +275,12 @@ async def test_purge_for_user_retention_candidate_query_warning_is_sanitized(mon
 
 @pytest.mark.asyncio
 async def test_purge_for_user_deleted_candidate_query_warning_is_sanitized(monkeypatch):
-    class _FailingBackend:
-        def execute(self, query, params):
-            if "retention_until" in query:
-                return SimpleNamespace(rows=[])
-            if "deleted = 1" in query:
-                raise RuntimeError("secret /tmp/deleted-path sk-live-deleted")
-            raise AssertionError(f"Unexpected query: {query}")
+    _purge_store(monkeypatch, deleted=RuntimeError("secret /tmp/deleted-path sk-live-deleted"))
 
     logger = _LoggerStub()
     metrics = _MetricsStub()
     monkeypatch.setattr(scheduler, "logger", logger)
     monkeypatch.setattr(scheduler, "get_metrics_registry", lambda: metrics)
-    monkeypatch.setattr(
-        scheduler.CollectionsDatabase,
-        "for_user",
-        lambda user_id: SimpleNamespace(backend=_FailingBackend()),
-    )
 
     removed, files_deleted = await scheduler._purge_for_user(user_id=7, delete_files=False, grace_days=30)
 
@@ -303,312 +298,71 @@ async def test_purge_for_user_deleted_candidate_query_warning_is_sanitized(monke
     ]
 
 
-@pytest.mark.asyncio
-async def test_purge_for_user_invalid_output_path_warning_is_sanitized(monkeypatch):
-    class _Backend:
-        def execute(self, query, params):
-            if "retention_until" in query:
-                return SimpleNamespace(rows=[{"id": 12, "storage_path": "reports/file.txt"}])
-            if "deleted = 1" in query:
-                return SimpleNamespace(rows=[])
-            if query.startswith("DELETE FROM outputs"):
-                return SimpleNamespace(rows=[])
-            raise AssertionError(f"Unexpected query: {query}")
-
-    logger = _LoggerStub()
-    metrics = _MetricsStub()
-    monkeypatch.setattr(scheduler, "logger", logger)
-    monkeypatch.setattr(scheduler, "get_metrics_registry", lambda: metrics)
-    monkeypatch.setattr(
-        scheduler.CollectionsDatabase,
-        "for_user",
-        lambda user_id: SimpleNamespace(backend=_Backend()),
-    )
-    monkeypatch.setattr(
-        scheduler,
-        "normalize_output_storage_path",
-        lambda user_id, pth: (_ for _ in ()).throw(
-            scheduler.StoragePathValidationError("bad path /tmp/invalid-output-path sk-live-invalid")
-        ),
-    )
-    monkeypatch.setattr(scheduler.DatabasePaths, "get_media_db_path", lambda user_id: f"/tmp/media-{user_id}.db")
-
-    @contextlib.contextmanager
-    def _fake_managed_media_database(client_id, **kwargs):
-        yield SimpleNamespace(mark_tts_history_artifacts_deleted_for_output=lambda **kwargs: None)
-
-    monkeypatch.setattr(scheduler, "managed_media_database", _fake_managed_media_database, raising=False)
-
-    removed, files_deleted = await scheduler._purge_for_user(user_id=7, delete_files=True, grace_days=30)
-
-    assert (removed, files_deleted) == (1, 0)
-    assert logger.warnings[0] == "outputs_purge: invalid output path for output 12"
-    assert logger.binds[0] == {"error_type": "StoragePathValidationError"}
-    logged = "\n".join(logger.debugs + logger.infos + logger.warnings)
-    assert "/tmp/invalid-output-path" not in logged
-    assert "sk-live-invalid" not in logged
 
 
 @pytest.mark.asyncio
-async def test_purge_for_user_file_delete_warning_is_sanitized(monkeypatch, tmp_path):
-    class _Backend:
-        def execute(self, query, params):
-            if "retention_until" in query:
-                return SimpleNamespace(rows=[{"id": 12, "storage_path": "reports/file.txt"}])
-            if "deleted = 1" in query:
-                return SimpleNamespace(rows=[])
-            if query.startswith("DELETE FROM outputs"):
-                return SimpleNamespace(rows=[])
-            raise AssertionError(f"Unexpected query: {query}")
+@pytest.mark.parametrize(
+    ("failure", "event", "file_count"),
+    [
+        ("invalid_path", "file_delete_failed", 0),
+        ("unlink", "file_delete_failed", 0),
+        ("open_media", "open_media_failed", 1),
+        ("history", "history_update_failed", 1),
+        ("delete", "db_delete_failed", 1),
+    ],
+)
+async def test_failed_effect_keeps_locator_and_reports_safe_phase(monkeypatch, tmp_path, failure, event, file_count):
+    from tldw_Server_API.app.core.DB_Management.backends import DatabaseBackendFactory
+    from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
+    from tldw_Server_API.app.core.DB_Management.backends.factory import reset_managed_sqlite_backends
+    from tldw_Server_API.app.services import output_cleanup
 
-    logger = _LoggerStub()
-    metrics = _MetricsStub()
-    monkeypatch.setattr(scheduler, "logger", logger)
-    monkeypatch.setattr(scheduler, "get_metrics_registry", lambda: metrics)
-    monkeypatch.setattr(
-        scheduler.CollectionsDatabase,
-        "for_user",
-        lambda user_id: SimpleNamespace(backend=_Backend()),
+    backend = DatabaseBackendFactory.create_backend(
+        DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=str(tmp_path / "collections.db"))
     )
-    monkeypatch.setattr(scheduler, "normalize_output_storage_path", lambda user_id, pth: "reports/file.txt")
-    outputs_dir = tmp_path / "outputs"
-    outputs_dir.mkdir()
-    target = outputs_dir / "reports" / "file.txt"
-    target.parent.mkdir(parents=True)
-    target.write_text("payload")
-    monkeypatch.setattr(scheduler.DatabasePaths, "get_user_outputs_dir", lambda user_id: outputs_dir)
-    monkeypatch.setattr(scheduler.DatabasePaths, "get_media_db_path", lambda user_id: f"/tmp/media-{user_id}.db")
-
-    original_unlink = Path.unlink
-
-    def _patched_unlink(self, *args, **kwargs):
-        if self == target:
-            raise PermissionError("cannot unlink /tmp/output-delete-secret sk-live-delete")
-        return original_unlink(self, *args, **kwargs)
-
-    monkeypatch.setattr(Path, "unlink", _patched_unlink)
-
-    @contextlib.contextmanager
-    def _fake_managed_media_database(client_id, **kwargs):
-        yield SimpleNamespace(mark_tts_history_artifacts_deleted_for_output=lambda **kwargs: None)
-
-    monkeypatch.setattr(scheduler, "managed_media_database", _fake_managed_media_database, raising=False)
-
-    removed, files_deleted = await scheduler._purge_for_user(user_id=7, delete_files=True, grace_days=30)
-
-    assert (removed, files_deleted) == (1, 0)
-    assert logger.warnings[0] == "outputs_purge: failed to delete file for output 12"
-    assert logger.binds[0] == {"error_type": "PermissionError"}
-    logged = "\n".join(logger.debugs + logger.infos + logger.warnings)
-    assert "/tmp/output-delete-secret" not in logged
-    assert "sk-live-delete" not in logged
-    assert metrics.calls[0] == (
-        "app_warning_events_total",
-        {"labels": {"component": "outputs_purge", "event": "file_delete_failed"}},
-    )
-
-
-@pytest.mark.asyncio
-async def test_purge_for_user_tts_history_update_debug_is_sanitized(monkeypatch):
-    class _Backend:
-        def execute(self, query, params):
-            if "retention_until" in query:
-                return SimpleNamespace(rows=[{"id": 12, "storage_path": "reports/file.txt"}])
-            if "deleted = 1" in query:
-                return SimpleNamespace(rows=[])
-            if query.startswith("DELETE FROM outputs"):
-                return SimpleNamespace(rows=[])
-            raise AssertionError(f"Unexpected query: {query}")
-
-    logger = _LoggerStub()
-    metrics = _MetricsStub()
-    monkeypatch.setattr(scheduler, "logger", logger)
-    monkeypatch.setattr(scheduler, "get_metrics_registry", lambda: metrics)
-    monkeypatch.setattr(
-        scheduler.CollectionsDatabase,
-        "for_user",
-        lambda user_id: SimpleNamespace(backend=_Backend()),
-    )
-    monkeypatch.setattr(scheduler.DatabasePaths, "get_media_db_path", lambda user_id: f"/tmp/media-{user_id}.db")
-
-    @contextlib.contextmanager
-    def _fake_managed_media_database(client_id, **kwargs):
-        yield SimpleNamespace(
-            mark_tts_history_artifacts_deleted_for_output=lambda **kwargs: (_ for _ in ()).throw(
-                RuntimeError("cannot update /tmp/tts-history-secret sk-live-tts")
-            )
+    try:
+        db = scheduler.CollectionsDatabase.from_backend(7, backend)
+        monkeypatch.setattr(scheduler.CollectionsDatabase, "for_user", lambda uid: contextlib.nullcontext(db))
+        root = tmp_path / "files"
+        root.mkdir()
+        monkeypatch.setattr(scheduler.DatabasePaths, "get_user_outputs_dir", lambda uid: root)
+        history = str(tmp_path / "media.db")
+        monkeypatch.setattr(scheduler.DatabasePaths, "get_media_db_path", lambda uid: history)
+        with scheduler.managed_media_database("seed", db_path=history):
+            pass
+        output = db.create_output_artifact(
+            type_="speech", title="speech", format_="md", storage_path="voice.md", retention_until="2000-01-01",
         )
+        path = root / output.storage_path
+        path.write_bytes(b"audio")
+        driver_detail = "private failure detail"
+        from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 
-    monkeypatch.setattr(scheduler, "managed_media_database", _fake_managed_media_database, raising=False)
+        def denied(*args, **kwargs):
+            raise OSError(driver_detail)
 
-    removed, files_deleted = await scheduler._purge_for_user(user_id=7, delete_files=False, grace_days=30)
+        if failure == "invalid_path":
+            db.backend.execute("UPDATE outputs SET storage_path=? WHERE id=?", (str(tmp_path / driver_detail), output.id))
+        elif failure == "unlink":
+            monkeypatch.setattr(type(path), "unlink", denied)
+        elif failure == "open_media":
+            monkeypatch.setattr(scheduler, "managed_media_database", denied)
+        elif failure == "history":
+            with scheduler.managed_media_database(
+                "seed-history", db_path=str(scheduler.DatabasePaths.get_media_db_path(7))
+            ) as media:
+                media.create_tts_history_entry(user_id="7", output_id=output.id, text_hash="test")
+            monkeypatch.setattr(MediaDatabase, "mark_tts_history_artifacts_deleted_for_output", denied)
+        else:
+            monkeypatch.setattr(output_cleanup.store, "finish", denied)
 
-    assert (removed, files_deleted) == (1, 0)
-    assert logger.debugs[0] == "outputs_purge: failed to update tts_history for output 12"
-    assert logger.binds[0] == {"error_type": "RuntimeError"}
-    logged = "\n".join(logger.debugs + logger.infos + logger.warnings)
-    assert "/tmp/tts-history-secret" not in logged
-    assert "sk-live-tts" not in logged
-
-
-@pytest.mark.asyncio
-async def test_purge_for_user_media_db_open_debug_is_sanitized(monkeypatch):
-    class _Backend:
-        def execute(self, query, params):
-            if "retention_until" in query:
-                return SimpleNamespace(rows=[{"id": 12, "storage_path": "reports/file.txt"}])
-            if "deleted = 1" in query:
-                return SimpleNamespace(rows=[])
-            if query.startswith("DELETE FROM outputs"):
-                return SimpleNamespace(rows=[])
-            raise AssertionError(f"Unexpected query: {query}")
-
-    logger = _LoggerStub()
-    metrics = _MetricsStub()
-    monkeypatch.setattr(scheduler, "logger", logger)
-    monkeypatch.setattr(scheduler, "get_metrics_registry", lambda: metrics)
-    monkeypatch.setattr(
-        scheduler.CollectionsDatabase,
-        "for_user",
-        lambda user_id: SimpleNamespace(backend=_Backend()),
-    )
-    monkeypatch.setattr(scheduler.DatabasePaths, "get_media_db_path", lambda user_id: f"/tmp/media-{user_id}.db")
-
-    @contextlib.contextmanager
-    def _fake_managed_media_database(client_id, **kwargs):
-        raise RuntimeError("cannot open /tmp/media-db-secret sk-live-media-db")
-        yield
-
-    monkeypatch.setattr(scheduler, "managed_media_database", _fake_managed_media_database, raising=False)
-
-    removed, files_deleted = await scheduler._purge_for_user(user_id=7, delete_files=False, grace_days=30)
-
-    assert (removed, files_deleted) == (1, 0)
-    assert logger.debugs[0] == "outputs_purge: failed to open Media DB for history update"
-    assert logger.binds[0] == {"error_type": "RuntimeError"}
-    logged = "\n".join(logger.debugs + logger.infos + logger.warnings)
-    assert "/tmp/media-db-secret" not in logged
-    assert "sk-live-media-db" not in logged
-
-
-@pytest.mark.asyncio
-async def test_purge_for_user_db_delete_warning_is_sanitized(monkeypatch):
-    class _Backend:
-        def execute(self, query, params):
-            if "retention_until" in query:
-                return SimpleNamespace(rows=[{"id": 12, "storage_path": "reports/file.txt"}])
-            if "deleted = 1" in query:
-                return SimpleNamespace(rows=[])
-            if query.startswith("DELETE FROM outputs"):
-                raise RuntimeError("cannot delete /tmp/db-delete-secret sk-live-db-delete")
-            raise AssertionError(f"Unexpected query: {query}")
-
-    logger = _LoggerStub()
-    metrics = _MetricsStub()
-    monkeypatch.setattr(scheduler, "logger", logger)
-    monkeypatch.setattr(scheduler, "get_metrics_registry", lambda: metrics)
-    monkeypatch.setattr(
-        scheduler.CollectionsDatabase,
-        "for_user",
-        lambda user_id: SimpleNamespace(backend=_Backend()),
-    )
-    monkeypatch.setattr(scheduler.DatabasePaths, "get_media_db_path", lambda user_id: f"/tmp/media-{user_id}.db")
-
-    @contextlib.contextmanager
-    def _fake_managed_media_database(client_id, **kwargs):
-        yield SimpleNamespace(mark_tts_history_artifacts_deleted_for_output=lambda **kwargs: None)
-
-    monkeypatch.setattr(scheduler, "managed_media_database", _fake_managed_media_database, raising=False)
-
-    removed, files_deleted = await scheduler._purge_for_user(user_id=7, delete_files=False, grace_days=30)
-
-    assert (removed, files_deleted) == (0, 0)
-    assert logger.warnings[0] == "outputs_purge: DB delete failed for user 7"
-    assert logger.binds[0] == {"error_type": "RuntimeError"}
-    logged = "\n".join(logger.debugs + logger.infos + logger.warnings)
-    assert "/tmp/db-delete-secret" not in logged
-    assert "sk-live-db-delete" not in logged
-    assert metrics.calls[0] == (
-        "app_exception_events_total",
-        {"labels": {"component": "outputs_purge", "event": "db_delete_failed"}},
-    )
-
-
-@pytest.mark.asyncio
-async def test_purge_for_user_uses_managed_media_database(monkeypatch):
-    events = []
-
-    class _FakeBackend:
-        def __init__(self):
-            self.delete_calls = []
-
-        def execute(self, query, params):
-            if "retention_until" in query:
-                return SimpleNamespace(rows=[{"id": 12, "storage_path": "reports/file.txt"}])
-            if "deleted = 1" in query:
-                return SimpleNamespace(rows=[])
-            if query.startswith("DELETE FROM outputs"):
-                self.delete_calls.append((query, params))
-                return SimpleNamespace(rows=[])
-            raise AssertionError(f"Unexpected query: {query}")
-
-    class _FakeMediaDb:
-        def mark_tts_history_artifacts_deleted_for_output(self, **kwargs):
-            events.append(("mark", kwargs))
-
-    @contextlib.contextmanager
-    def _fake_managed_media_database(client_id, **kwargs):
-        events.append(("open", client_id, kwargs))
-        yield _FakeMediaDb()
-
-    fake_backend = _FakeBackend()
-    fake_cdb = SimpleNamespace(backend=fake_backend)
-
-    monkeypatch.setattr(
-        scheduler.CollectionsDatabase,
-        "for_user",
-        lambda user_id: fake_cdb,
-    )
-    monkeypatch.setattr(
-        scheduler.DatabasePaths,
-        "get_media_db_path",
-        lambda user_id: f"/tmp/media-{user_id}.db",
-    )
-    monkeypatch.setattr(
-        scheduler,
-        "MediaDatabase",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(
-            AssertionError("outputs_purge should not construct MediaDatabase directly")
-        ),
-        raising=False,
-    )
-    monkeypatch.setattr(
-        scheduler,
-        "managed_media_database",
-        _fake_managed_media_database,
-        raising=False,
-    )
-    monkeypatch.setattr(
-        scheduler,
-        "get_metrics_registry",
-        lambda: SimpleNamespace(increment=lambda *args, **kwargs: None),
-    )
-
-    removed, files_deleted = await scheduler._purge_for_user(
-        user_id=42,
-        delete_files=False,
-        grace_days=30,
-    )
-
-    assert (removed, files_deleted) == (1, 0)
-    assert events == [
-        ("open", "outputs_purge", {"db_path": "/tmp/media-42.db", "initialize": False}),
-        (
-            "mark",
-            {
-                "user_id": "42",
-                "output_id": 12,
-            },
-        ),
-    ]
-    assert len(fake_backend.delete_calls) == 1
+        logger = _LoggerStub()
+        metrics = _MetricsStub()
+        monkeypatch.setattr(output_cleanup, "logger", logger)
+        monkeypatch.setattr(output_cleanup, "get_metrics_registry", lambda: metrics)
+        assert await scheduler._purge_for_user(7, True, 30) == (0, file_count)  # nosec B101
+        assert logger.binds[-1]["event"] == event and driver_detail not in str(logger.binds + logger.warnings)  # nosec B101
+        assert metrics.calls[0][1]["labels"] == {"component": "outputs_purge", "event": event}  # nosec B101
+        assert db.get_output_artifact(output.id, include_deleted=True).id == output.id  # nosec B101
+    finally:
+        reset_managed_sqlite_backends(backends=[backend])

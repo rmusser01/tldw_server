@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -19,6 +20,8 @@ from tldw_Server_API.tests.AuthNZ_SQLite._sessions_http_fixtures import (
 
 pytestmark = pytest.mark.asyncio
 
+ZONE = re.compile(r"(Z|[+-]\d{2}:\d{2})$")  # a time that says which zone it is in
+
 
 @pytest.fixture
 def alice_sessions(two_user_client):
@@ -27,6 +30,16 @@ def alice_sessions(two_user_client):
     a = login(ctx.client, "alice", ctx.password, device="dev-aaaaaaaa", user_agent=CHROME_MAC)
     b = login(ctx.client, "alice", ctx.password, device="dev-bbbbbbbb", user_agent=SAFARI_IPHONE)
     return SimpleNamespace(ctx=ctx, client=ctx.client, A=a, B=b, pw=ctx.password)
+
+
+async def test_session_and_api_key_times_carry_a_zone_designator(alice_sessions):
+    client, A = alice_sessions.client, alice_sessions.A
+    api_key_for(client, A)
+    rows = client.get("/api/v1/auth/sessions", headers=bearer(A)).json()
+    assert rows and all(ZONE.search(r[f]) for r in rows for f in ("created_at", "last_activity", "expires_at"))
+    keys = client.get("/api/v1/users/api-keys", headers=bearer(A)).json()
+    # the key was never used: a missing time stays null
+    assert keys and all(ZONE.search(k["created_at"]) and k["last_used_at"] is None for k in keys)
 
 
 async def test_list_marks_exactly_the_callers_session_current(alice_sessions):

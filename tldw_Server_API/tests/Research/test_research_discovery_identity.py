@@ -50,6 +50,70 @@ def test_merge_records_preserves_all_provenance_and_primary_source():
     }
 
 
+def test_catalog_order_and_provider_rank_are_independent_across_input_orders():
+    from tldw_Server_API.app.core.Research.discovery.identity import normalize_and_merge_records, stable_result_id
+
+    openalex = {"source_id": "openalex", "title": "Primary", "doi": "10.1000/shared", "source_rank": "42"}
+    crossref = {"source_id": "crossref", "title": "Secondary with a longer title", "doi": "10.1000/shared", "rank": 1}
+    unranked = {"source_id": "openalex", "title": "Other", "doi": "10.1000/other"}
+    local = {"source_id": "local", "title": "Local", "doi": "10.1000/local", "source_priority": 0}
+    records = [crossref, unranked, local, openalex]
+    forward = normalize_and_merge_records(records, "test-catalog")
+    assert forward == normalize_and_merge_records(records[::-1], "test-catalog")  # nosec B101
+    assert forward[0].primary_source_id == "local"  # nosec B101
+    merged = next(item for item in forward if item.doi == "10.1000/shared")
+    assert merged.result_id == stable_result_id(merged.fingerprint, "openalex", "openalex")  # nosec B101
+    assert merged.ranking_signals["primary_source_priority"] == 10  # nosec B101
+    assert [(p.source_id, p.source_rank) for p in merged.merged_provenance] == [  # nosec B101
+        ("openalex", 42), ("crossref", 1)
+    ]
+    assert next(r for r in forward if r.doi == "10.1000/other").merged_provenance[0].source_rank is None  # nosec B101
+
+
+def test_provider_rank_accepts_nonnegative_positions_and_ignores_invalid_values():
+    from tldw_Server_API.app.core.Research.discovery.identity import normalize_and_merge_records
+
+    def rank(**metadata):
+        result, = normalize_and_merge_records([{"source_id": "openalex", "title": "Study", **metadata}], "test")
+        assert result.ranking_signals["primary_source_priority"] == 10  # nosec B101
+        return result.merged_provenance[0].source_rank
+
+    assert rank(source_rank=0, rank=9) == 0  # nosec B101
+    assert rank(source_rank="bad", rank="02") == 2  # nosec B101
+    for invalid in (True, -1, 1.5, "²"):
+        assert rank(source_rank=invalid) is None  # nosec B101
+
+
+def test_provider_rank_stays_out_of_merged_result_metadata():
+    from tldw_Server_API.app.core.Research.discovery.identity import normalize_and_merge_records
+
+    result, = normalize_and_merge_records(
+        [
+            {"source_id": "openalex", "doi": "10.1000/paper", "source_rank": 4, "category": "research"},
+            {"source_id": "crossref", "doi": "10.1000/paper", "rank": 1},
+        ],
+        "test",
+    )
+    assert not {"source_rank", "rank"}.intersection(result.safe_metadata)  # nosec B101
+    assert result.safe_metadata["category"] == "research"  # nosec B101
+    assert [p.source_rank for p in result.merged_provenance] == [4, 1]  # nosec B101
+
+
+def test_normalized_result_assigns_contiguous_candidate_ranks_after_deduplication():
+    from tldw_Server_API.app.core.Research.discovery.identity import normalize_and_merge_records
+
+    base = {"doi": "10.1000/shared", "title": "Shared"}
+    preferred = {**base, "source_id": "openalex", "pdf_url": "https://openalex.example/study.pdf"}
+    secondary = {**base, "source_id": "crossref", "pdf_url": "https://crossref.example/study.pdf"}
+    normalized, = normalize_and_merge_records([preferred, secondary, preferred.copy()], "test-catalog")
+    replay, = normalize_and_merge_records([secondary, preferred, preferred.copy()], "test-catalog")
+    candidates = normalized.oa_candidates
+    assert candidates == replay.oa_candidates  # nosec B101
+    assert len({item.candidate_id for item in candidates}) == 2  # nosec B101
+    assert [item.rank for item in candidates] == [1, 2]  # nosec B101
+    assert normalized.recommended_candidate_id == candidates[0].candidate_id  # nosec B101
+
+
 def test_safe_provider_metadata_drops_raw_url_containers():
     from tldw_Server_API.app.core.Research.discovery.identity import safe_provider_metadata
 

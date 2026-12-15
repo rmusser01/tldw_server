@@ -1,5 +1,5 @@
 import { Dropdown, Tooltip, Button, type MenuProps } from "antd"
-import { Pen, MoreHorizontal, PlayCircle, Copy, FolderInput } from "lucide-react"
+import { Pen, MoreHorizontal, PlayCircle, Copy, FolderInput, PauseCircle, Clock } from "lucide-react"
 import React from "react"
 import { useTranslation } from "react-i18next"
 
@@ -12,6 +12,8 @@ interface FlashcardActionsMenuProps {
   onReview: () => void
   onDuplicate: () => void
   onMove: () => void
+  onToggleSuspend?: () => void
+  onBury?: () => void
 }
 
 export const FlashcardActionsMenu: React.FC<FlashcardActionsMenuProps> = ({
@@ -20,9 +22,12 @@ export const FlashcardActionsMenu: React.FC<FlashcardActionsMenuProps> = ({
   onEdit,
   onReview,
   onDuplicate,
-  onMove
+  onMove,
+  onToggleSuspend,
+  onBury
 }) => {
   const { t } = useTranslation(["option", "common"])
+  const isSuspended = card.queue_state === "suspended"
 
   const menuItems: MenuProps["items"] = [
     {
@@ -45,7 +50,33 @@ export const FlashcardActionsMenu: React.FC<FlashcardActionsMenuProps> = ({
       icon: <FolderInput className="size-4" />,
       disabled,
       onClick: onMove
-    }
+    },
+    ...(onToggleSuspend
+      ? [
+          {
+            key: "suspend",
+            label: isSuspended
+              ? t("option:flashcards.unsuspendCard", { defaultValue: "Unsuspend card" })
+              : t("option:flashcards.suspendCard", { defaultValue: "Suspend card" }),
+            icon: <PauseCircle className="size-4" />,
+            disabled,
+            onClick: onToggleSuspend
+          }
+        ]
+      : []),
+    ...(onBury
+      ? [
+          {
+            key: "bury",
+            label: t("option:flashcards.buryUntilTomorrow", {
+              defaultValue: "Bury until tomorrow"
+            }),
+            icon: <Clock className="size-4" />,
+            disabled,
+            onClick: onBury
+          }
+        ]
+      : [])
   ]
 
   const handleEditPointerDown = React.useCallback(

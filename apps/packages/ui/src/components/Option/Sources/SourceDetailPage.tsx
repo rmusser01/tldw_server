@@ -15,6 +15,7 @@ import {
 } from "@/hooks/use-ingestion-sources"
 import { SourceForm } from "./SourceForm"
 import { SourceItemsTable, type SourceItemsFilter } from "./SourceItemsTable"
+import { SourceCursorPagination, useSourcePageHistory } from "./SourceCursorPagination"
 import { SourceStatusPanels } from "./SourceStatusPanels"
 
 type SourceDetailPageProps = {
@@ -69,7 +70,19 @@ function SourceQueryError({ error, items = false, cached, onRetry }: SourceQuery
 function TrackedItems({ sourceId }: { sourceId: string }) {
   const { t } = useTranslation(["sources"])
   const [filter, setFilter] = React.useState<SourceItemsFilter>("all")
-  const query = useIngestionSourceItemsQuery(sourceId)
+  const history = useSourcePageHistory()
+  const [serverFilter, setServerFilter] = React.useState<string>()
+  const query = useIngestionSourceItemsQuery(
+    sourceId,
+    history.cursor || serverFilter ? { cursor: history.cursor, sync_status: serverFilter } : undefined
+  )
+  const selectFilter = (next: SourceItemsFilter) => {
+    if (query.data?.next_cursor !== undefined) {
+      history.reset()
+      setServerFilter(next === "detached" ? "conflict_detached" : next === "degraded" ? "degraded" : undefined)
+    }
+    setFilter(next)
+  }
   const reattach = useReattachIngestionSourceItemMutation(sourceId)
   const data = query.data
   const items = React.useMemo(
@@ -91,11 +104,17 @@ function TrackedItems({ sourceId }: { sourceId: string }) {
         <SourceItemsTable
           items={items}
           filter={filter}
-          onFilterChange={setFilter}
+          onFilterChange={selectFilter}
+          serverPaged={data.next_cursor !== undefined}
           onReattach={itemId => reattach.mutate(itemId)}
           isReattaching={reattach.isPending}
         />
       )}
+      <SourceCursorPagination
+          history={history}
+          nextCursor={data?.next_cursor}
+          empty={data?.items.length === 0}
+        />
       {reattach.isError && (
         <Alert variant="error" title={t("sources:items.reattachError", "Could not reattach this item. Try again.")} />
       )}

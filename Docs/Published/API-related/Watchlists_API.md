@@ -131,6 +131,28 @@ Scoped list filters:
 
 `watchlist_id` filters return `404` when the Watchlist does not exist or has been deleted. The legacy `/{watchlist_id}/clusters` route currently uses a job id despite the path segment name; this route is preserved for compatibility.
 
+## Content alert rules
+
+Send the same body to preview as to create a rule. Preview samples up to 50 recent ingested items from this Watchlist's job history. It returns `checked`, `eligible` (after current feed restrictions), `matched` and up to three example excerpts. It creates no rules or alerts and sends no notifications. A match shows what the draft would find now, independent of past delivery or deduplication.
+
+The matcher joins nonempty title, summary, content, URL and space-separated item tags with newlines. Contains ignores case. Exact compares the complete combined text, including case. Regex in either rule kind or match mode selects a case-insensitive regular expression by default. Other kinds label the match and do not run a classifier.
+
+Omit `source_constraints` and `metadata` on PATCH to preserve them. Sending either replaces that entire object. Set `metadata.notification_snooze_until` to an ISO 8601 timestamp with a timezone to keep recording matches while skipping outbound notification attempts until that time. Clear the value to resume. Already queued messages are unaffected. Disabling the rule stops both matching and notifications for future items.
+
+Set `metadata.alert_expires_at` to a timezone-aware ISO 8601 timestamp such as `2027-06-01T15:00:00Z`. At or after that instant the evaluator stops creating alerts and sending notifications. The enabled flag is preserved. Clear the timestamp to resume an enabled rule or set a later time to extend it. A historical preview still tests the text and feed conditions.
+
+Each newly evaluated match can carry `evidence.notification` with `recorded_at` (UTC) and `outcome`. This describes the local notification service decision for that item. It cannot confirm delivery to a recipient. Older records and interrupted attempts may have no outcome.
+
+| Outcome | Meaning |
+| --- | --- |
+| `logged` | Written to the local notification log |
+| `failed` | Local logging failed. Other routing may still have occurred |
+| `batched` | Accepted into a digest queue |
+| `skipped` | Below the configured severity threshold |
+| `snoozed` | The rule suppressed the attempt |
+| `error` | The notification service raised an error |
+| `unknown` | No recognized result |
+
 ## Minimal payloads
 
 Create a Watchlist:
@@ -472,6 +494,8 @@ The batch payload may set `reviewed`, `status`, and/or `queued_for_briefing`. `l
 
 Saved item views are Watchlist-scoped and persist via `/{watchlist_id}/item-views`. Each view stores `name`, `filters`, `sort`, `is_default`, timestamps, and the owning `watchlist_id`. Filters are intentionally the same server-backed item filters used by the Updates queue.
 
+Each user can select one default item view per Watchlist and one default job output preset across their Watchlists. Creating or updating a preference with `is_default: true` switches that default in one transaction. A failed switch keeps the previous selection. Setting the current default to `false` or deleting it leaves the scope without a default. When upgrading data with multiple historical defaults, the first previously listed default survives, ordered by `updated_at` descending and then by `id` descending. The upgrade preserves all preferences and their timestamps.
+
 Report/briefing handoff remains the `queued_for_briefing` flag on items. Stage 4 supports selecting and queueing evidence; it does not create defensible report artifacts, immutable evidence snapshots, weak-evidence warnings, or a full report builder. Those are Stage 5 responsibilities.
 
 ## Ingestion and persistence
@@ -507,7 +531,7 @@ Create a base report from a run:
 }
 ```
 
-Outputs can render templates (Markdown or HTML). Set `template_name` to use a named template.
+Outputs can render templates (Markdown or HTML). Set `template_name` to use a named template. Each manual report has its own download and evidence snapshot. Submitting the same title and format again adds a short suffix to the new output title. Automatic retries of the same briefing occurrence and version return the original output and its saved content.
 
 Output provenance:
 - Generated Watchlists outputs include `metadata.origin="watchlists"`.
@@ -516,7 +540,8 @@ Output provenance:
 - `GET /outputs?run_id=<id>` and `GET /outputs?job_id=<id>` remain supported and can be combined with `watchlist_id`.
 
 Stage 5 defensible report fields on `POST /outputs`:
-- `item_ids`: explicit included item IDs from the run. Use queued Updates (`queued_for_briefing=true`) when generating a defensible report.
+- `item_ids` selects items from a single run by default. An empty list or a missing item returns HTTP 400 with `items_not_found`. Items from another run return `items_must_belong_to_run`. Omitting the field keeps the default selection of collected items.
+- Set `selection_watchlist_id` to combine updates from multiple runs in one owned Watchlist. Send unique `item_ids` in display order and use a contributing `run_id` for storage and versioning. Each evidence row records its source, run and monitor. The server rejects missing or out-of-scope updates. Combined reports include only selected material and use no inherited processing or delivery settings. They support text rendering only, with no excluded trail, external delivery, audio, enrichment or media ingestion.
 - `report_preset`: `auto`, `cti_osint`, `news_briefing`, or `general_research`. `auto` resolves from the Watchlist domain when available.
 - `include_evidence_table`: include immutable evidence rows in the render context. Default `true`.
 - `include_excluded_items`: capture same-run excluded/unselected items in the evidence snapshot. Default `true`.
@@ -524,6 +549,8 @@ Stage 5 defensible report fields on `POST /outputs`:
 - `allow_weak_evidence`: allow generation when readiness is `warning`. Set `false` to reject weak evidence with `422 report_readiness_warning`.
 - `template_name` and `template_version`: render a stored Watchlists template. Built-in Stage 5 templates include `cti_osint_report_markdown` and `news_briefing_markdown`.
 - `summarize` and `summarize_prompt`: summarize each included item with the LLM before rendering. In `summarize_prompt`, and in `briefing_summary.prompt` and `briefing_summary.per_group_prompt`, the first `{text}` marks where the text goes; without it the text is appended after the prompt. Other braces are literal. With `summarize`, a user over an LLM quota gets a 402 and no output is created, unless the summaries' provider (`llm_provider`, else the job's `output_prefs.llm.provider`) runs on a key the user stored that bills them (see `Docs/User_Guides/Server/BYOK_User_Guide.md`): then the summaries run on that key, do not count, and the output is created. Briefing summaries and topic grouping run after the response, on the server's key, so a refusal there sets the output's `metadata.enrichment_status` to `failed` and `metadata.enrichment_error` to the 402 text (see `Docs/Operations/Usage_Quotas.md`).
+- Article summaries use the stored full text when available, then the feed summary or title. If the provider returns no usable answer, templates can still display the original excerpt. A later request calls the provider again.
+- Deferred group and briefing summaries record a failed phase when the provider gives no usable answer. Successful group replies remain available in `metadata.enriched_groups`. The Scheduler can retry transient provider failures and rate limits once. A permanent provider error or quota/policy refusal leaves the output available with failed enrichment.
 
 Create a CTI/OSINT report from queued Updates:
 ```json

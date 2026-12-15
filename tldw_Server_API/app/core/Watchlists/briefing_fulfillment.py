@@ -8,9 +8,11 @@ import hashlib
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any
 
+from tldw_Server_API.app.core.Collections.output_files import publish_output_text
 from tldw_Server_API.app.core.Watchlists.audio_briefing_workflow import (
     apply_audio_briefing_result_metadata,
     trigger_audio_briefing,
@@ -529,13 +531,12 @@ async def _persist_text_output(
     output_dir = _outputs_dir_for_user(user_id)
     await asyncio.to_thread(output_dir.mkdir, parents=True, exist_ok=True)
     path: Path = _resolve_output_path_for_user(user_id, filename)
-    await asyncio.to_thread(path.write_text, content, encoding="utf-8")
-    artifact = await asyncio.to_thread(
+    register = partial(
         collections_db.create_output_artifact,
+        disambiguate_title=True,
         type_=output_type,
         title=title,
         format_=output_format,
-        storage_path=filename,
         metadata_json=json.dumps(metadata, ensure_ascii=False, sort_keys=True),
         job_id=int(job.id),
         run_id=int(run.id),
@@ -544,6 +545,7 @@ async def _persist_text_output(
             output_version=output_version,
         ),
     )
+    artifact = await asyncio.to_thread(publish_output_text, path, content, register, idempotent=True)
     return int(artifact.id)
 
 

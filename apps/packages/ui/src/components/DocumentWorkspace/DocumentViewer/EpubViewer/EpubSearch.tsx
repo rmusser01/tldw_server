@@ -113,6 +113,7 @@ function EpubSearchControls({ bookRef, renditionRef }: EpubSearchProps) {
           onClick={goToPreviousResult}
           disabled={matchCount === 0}
           title={t("option:documentWorkspace.previousMatch", "Previous (Shift+Enter)")}
+          aria-label={t("option:documentWorkspace.previousMatch", "Previous (Shift+Enter)")}
         />
         <Button
           type="text"
@@ -121,6 +122,7 @@ function EpubSearchControls({ bookRef, renditionRef }: EpubSearchProps) {
           onClick={goToNextResult}
           disabled={matchCount === 0}
           title={t("option:documentWorkspace.nextMatch", "Next (Enter)")}
+          aria-label={t("option:documentWorkspace.nextMatch", "Next (Enter)")}
         />
         <Button
           type="text"
@@ -128,6 +130,7 @@ function EpubSearchControls({ bookRef, renditionRef }: EpubSearchProps) {
           icon={<X className="h-4 w-4" />}
           onClick={closeSearch}
           title={t("common:close", "Close (Escape)")}
+          aria-label={t("common:close", "Close (Escape)")}
         />
       </div>
     </div>

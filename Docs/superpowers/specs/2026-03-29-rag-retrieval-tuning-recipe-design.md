@@ -307,12 +307,11 @@ Recipe execution must never overwrite or mutate the live serving index used by n
 - user id / tenant scope
 - recipe run or reusable artifact id
 
-The implementation should define:
+The Jobs worker resolves the base from the job owner's serving stores. A fixed Media vector or hybrid candidate requires its existing Media collection. Fixed Notes uses the serving text retriever, including its selected-note behavior. Each persisted candidate index plan records the actual mode per source in `source_modes` and distinguishes `owner_base` from `attempt_snapshot`.
 
-- when a prior candidate index can be reused
-- when a new temporary index must be built
-- how temporary indexes are cleaned up or expired
-- how index build failures surface without corrupting other candidates
+On first rebuild, the worker copies active, selected Media and Notes into private temporary SQLite storage. It reads each owner's SQLite source under a read transaction, or reads the shared PostgreSQL content database in a repeatable-read transaction scoped to that owner. The baseline and compact presets use 256 words with 32 words of overlap and 96 with 12, respectively. Each body passage retains its original record identity and half-open character offsets. A record with only a title contributes one searchable passage and embeds its title without claiming a span in the body. Rebuilt candidates search the private FTS5 index, an in-process Chroma collection using the configured embedder, or both. Hybrid retrieval combines the word and vector rankings using the requested weight. At weights zero and one the worker runs only the lexical or vector stage, respectively. A candidate sweep with fresh chunk boundaries requires record or span judgments. Opaque serving chunk IDs are accepted only when every candidate uses the serving index.
+
+Candidates with the same index signature share one build within an attempt. The index key in the report identifies that plan, and `materialized_chunks` gives its actual passage count. A fresh attempt reads a fresh source snapshot. The worker closes temporary files and removes its own Chroma collections on success or failure, and neither resource survives process termination. A successful search against an empty rebuilt corpus returns zero hits.
 
 The supported V1 candidate surface should be explicitly whitelisted rather than inferred from the full RAG API. The first implementation should choose a small supported subset such as:
 
@@ -408,6 +407,8 @@ If a candidate includes reranking, the report should show at least two stages:
 This prevents reranking gains from hiding a degraded first-pass retriever.
 
 If only one relevance level exists in the dataset, the scoring model should degrade cleanly to that level.
+
+Live tuning runs resolve the scoped owner's media, notes and vector identity together and disable generation and retrieval caching. Each query records the ordered identities and character offsets at first-pass retrieval and final evidence selection, up to the candidate's respective cutoffs. An observed empty list has zero hits. A run that cannot observe the first pass or encounters a pipeline error records a Jobs failure. This evaluation-only capture does not require the HTTP debug response or persist document bodies, titles, or paths.
 
 ### Hard Gates
 
@@ -551,3 +552,11 @@ Future follow-on work should include:
 - integration with real trace sampling and error-analysis workflows
 
 Keeping retrieval tuning and answer-quality evaluation separate is a design feature, not a temporary limitation.
+
+### Retrieval tuning metric version 2
+
+The tuning worker accepts integer or string target IDs, including objects with `id` or `record_id`. An omitted or null grade means 1. Explicit grades range from 0 to 3, and 0 records a negative judgment. Target identity includes its kind. A span also includes the source, record ID and half-open offsets. Repeated judgments for the same identity use the highest grade.
+
+First-pass recall is the fraction of distinct positive judgments matched within the configured first-pass cutoff. Post-rerank nDCG uses gains of `2^grade - 1`, discounted by `log2(rank + 1)`. The ideal ranking is the highest available judgment grades up to the post-rerank cutoff. One hit can match several targets, including overlapping spans. It covers each for recall and earns the highest newly matched grade at that rank for nDCG. Later hits receive no further credit for those targets. Empty rankings and queries without positive judgments score zero. Candidate scores average the per-query results.
+
+A version 2 candidate records its metric version, query judgments, matched target indices, stage cutoffs and grades alongside its existing metric names. Legacy results without a metric version use version 1. Their stored values remain readable. The recipe version participates in run reuse, so new submissions use the corrected scores.

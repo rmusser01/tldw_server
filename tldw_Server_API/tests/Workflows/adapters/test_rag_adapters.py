@@ -175,6 +175,39 @@ class TestRAGSearchAdapter:
                 await run_rag_search_adapter(config, base_context)
 
     @pytest.mark.asyncio
+    async def test_rag_search_adapter_reports_an_embeddings_refusal(self, monkeypatch, base_context):
+        """An admin-denied embedding model is the step's error code, not a raw HTTPException (TASK-13950.221)."""
+        from types import SimpleNamespace
+
+        from fastapi import HTTPException
+
+        from tldw_Server_API.app.core.DB_Management import db_path_utils
+        from tldw_Server_API.app.core.Embeddings.provider_runtime import is_embeddings_refusal
+        from tldw_Server_API.app.core.Workflows.adapters.rag import run_rag_search_adapter
+        from tldw_Server_API.app.core.Workflows.adapters.rag import search as search_module
+
+        refusal = HTTPException(
+            status_code=403,
+            detail={"error_code": "model_denied", "message": "The selected model is disabled by administrator policy."},
+        )
+        assert is_embeddings_refusal(refusal)
+        queries: list[str] = []
+
+        async def denied_pipeline(rcfg):
+            queries.append(rcfg.request.query)
+            raise refusal
+
+        monkeypatch.setattr(search_module, "run_rag_pipeline", denied_pipeline)
+        monkeypatch.setattr(
+            db_path_utils, "DatabasePaths", SimpleNamespace(get_media_db_path=lambda _user_id: "/path/to/media.db")
+        )
+
+        result = await run_rag_search_adapter({"query": "denied search"}, base_context)
+
+        assert result == {"documents": [], "metadata": {"error": "model_denied"}}
+        assert queries == ["denied search"]
+
+    @pytest.mark.asyncio
     async def test_rag_search_adapter_with_template(self, monkeypatch, mock_rag_result, base_context):
         """Test RAG search adapter with templated query."""
         from tldw_Server_API.app.core.Workflows.adapters.rag import run_rag_search_adapter
@@ -913,6 +946,71 @@ class TestWebSearchAdapter:
         assert truncated.startswith("abcde")
         assert truncated.endswith("\n...[truncated]")
 
+    @pytest.mark.asyncio
+    async def test_web_search_adapter_deepseek_validates_after_template_and_preserves_none_need_content(
+        self, monkeypatch, base_context
+    ):
+        from tldw_Server_API.app.core.Web_Scraping import WebSearch_APIs as ws
+        from tldw_Server_API.app.core.Workflows.adapters.rag.search import run_web_search_adapter
+
+        # Validation runs BEFORE is_test_mode() short-circuit
+        monkeypatch.setattr(
+            "tldw_Server_API.app.core.Workflows.adapters.rag.search.is_test_mode",
+            lambda: True,
+        )
+        overlong = await run_web_search_adapter(
+            {"engine": "deepseek", "query": "x" * 129},
+            base_context,
+        )
+        assert overlong["error"] == "validation_error"
+        assert "128-character limit" in overlong["detail"]
+
+        templated_overlong = await run_web_search_adapter(
+            {"engine": "deepseek", "query": "{{ long_query }}"},
+            {**base_context, "long_query": "y" * 129},
+        )
+        assert templated_overlong["error"] == "validation_error"
+        assert "128-character limit" in templated_overlong["detail"]
+
+        # When omitted, deepseek_need_content stays None (does not override server default)
+        monkeypatch.setattr(
+            "tldw_Server_API.app.core.Workflows.adapters.rag.search.is_test_mode",
+            lambda: False,
+        )
+        captured: dict = {}
+
+        def fake_perform_websearch(**kwargs):
+            captured.update(kwargs)
+            return {
+                "results": [
+                    {"title": "DS", "url": "https://api-docs.deepseek.com/", "content": "Summary"}
+                ]
+            }
+
+        monkeypatch.setattr(ws, "perform_websearch", fake_perform_websearch)
+        ok = await run_web_search_adapter(
+            {"engine": "deepseek", "query": "hello deepseek"},
+            base_context,
+        )
+        assert ok["count"] == 1
+        assert captured["search_engine"] == "deepseek"
+        assert captured["search_params"]["deepseek_need_content"] is None
+
+        # Explicit True and False forward faithfully without collapsing
+        captured.clear()
+        await run_web_search_adapter(
+            {"engine": "deepseek", "query": "hello deepseek", "deepseek_need_content": True},
+            base_context,
+        )
+        assert captured["search_params"]["deepseek_need_content"] is True
+
+        captured.clear()
+        await run_web_search_adapter(
+            {"engine": "deepseek", "query": "hello deepseek", "deepseek_need_content": False},
+            base_context,
+        )
+        assert captured["search_params"]["deepseek_need_content"] is False
+
 
 # ---------------------------------------------------------------------------
 # RSS Fetch Adapter Tests
@@ -1475,7 +1573,7 @@ class TestSemanticCacheCheckAdapter:
         )
         monkeypatch.setattr(
             "tldw_Server_API.app.core.Workflows.adapters.rag.query._build_semantic_cache_query_embedding",
-            lambda _query, _manager: [0.1, 0.2, 0.3],
+            AsyncMock(return_value=[0.1, 0.2, 0.3]),
         )
 
         config = {"query": "test query", "similarity_threshold": 0.9}
@@ -1505,7 +1603,7 @@ class TestSemanticCacheCheckAdapter:
         )
         monkeypatch.setattr(
             "tldw_Server_API.app.core.Workflows.adapters.rag.query._build_semantic_cache_query_embedding",
-            lambda _query, _manager: [0.1, 0.2, 0.3],
+            AsyncMock(return_value=[0.1, 0.2, 0.3]),
         )
 
         config = {"query": "unique query", "similarity_threshold": 0.9}
@@ -1602,7 +1700,7 @@ class TestSemanticCacheCheckAdapter:
         )
         monkeypatch.setattr(
             "tldw_Server_API.app.core.Workflows.adapters.rag.query._build_semantic_cache_query_embedding",
-            lambda _query, _manager: [0.1, 0.2, 0.3],
+            AsyncMock(return_value=[0.1, 0.2, 0.3]),
         )
 
         config = {"query": "test query", "max_age_seconds": 3600}  # 1 hour TTL

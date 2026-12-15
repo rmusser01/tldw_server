@@ -9,7 +9,9 @@ from typing import Any
 
 from fastapi import FastAPI
 from loguru import logger
+from starlette.concurrency import run_in_threadpool
 
+from tldw_Server_API.app.core.Logging.system_log_buffer import drain_system_log_on_shutdown
 from tldw_Server_API.app.services.lifecycle_worker_engine import LifecycleWorkerEngine
 from tldw_Server_API.app.services.lifecycle_workers import ShutdownPhase
 from tldw_Server_API.app.services.lifespan_worker_runtime_state import (
@@ -148,6 +150,7 @@ async def run_lifespan_shutdown_sequence(
 
     await run_shutdown_post_worker_non_worker_cleanup(
         guard_exceptions=startup_guard_exceptions,
+        personalization_lifecycle_owned=worker_lifecycle_session is not None,
     )
 
     from tldw_Server_API.app.services.shutdown_final_cleanup_tail import (
@@ -180,6 +183,8 @@ async def run_lifespan_shutdown_sequence(
         app,
         int((monotonic() - shutdown_started) * 1000),
     )
+    # The shutdown tail has already closed the asyncio default executor.
+    await run_in_threadpool(drain_system_log_on_shutdown)
 
 
 def _publish_stopped_names_for_phase(

@@ -482,16 +482,16 @@ async def test_stalled_settlement_notification_releases_admission_and_preserves_
                     await asyncio.sleep(0)
             await manager._client.call("release", {}, timeout_sec=2)
         await asyncio.wait_for(entered.wait(), 1)
-        operation = manager._active_prompts["owned"]
-        assert operation.capture_closed and not operation.task.done()  # nosec B101 # Reply read while bounded final notification still holds admission.
+        assert await asyncio.wait_for(asyncio.shield(task), 1) == raw  # nosec B101 - Reply settles while this sender remains stalled.
+        assert manager._active_prompts == {}  # nosec B101 - A slow browser cannot retain prompt admission.
         if transport == "sandbox":
             await emit(incoming, {"method": "session/update", "params": {"sessionId": "owned", "prompt_active": True, "update": {"sessionUpdate": "session_info_update"}}})
         else:
             await manager._client.call("metadata", {}, timeout_sec=2)
+        assert not metadata_received.is_set()  # nosec B101 - The same sender cannot overtake its stalled settlement message.
+        release.set()
         await asyncio.wait_for(metadata_received.wait(), 1)
-        assert metadata == [False]  # nosec B101 # Closed capture forbids adapter metadata from claiming a pending prompt.
-        assert await asyncio.wait_for(asyncio.shield(task), 2) == raw  # nosec B101 # Notification backpressure must not replace the exact RPC result.
-        assert manager._active_prompts == {}  # nosec B101 # A completed RPC must release admission despite a stalled browser.
+        assert metadata == [False]  # nosec B101 - Closed capture forbids adapter metadata from claiming a pending prompt.
         assert events == [{"type": "prompt_settled", "session_id": "owned"}]  # nosec B101 # Exactly one owned notification attempt.
     finally:
         release.set()

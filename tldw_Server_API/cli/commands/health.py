@@ -6,7 +6,6 @@ for all evaluation system components.
 """
 
 import asyncio
-import contextlib
 import sys
 from typing import Any
 
@@ -251,14 +250,16 @@ def _perform_health_check(config: dict[str, Any], detailed: bool = False) -> dic
     # Audit logging health (unified)
     try:
         from tldw_Server_API.app.core.Audit.unified_audit_service import UnifiedAuditService
-        svc = UnifiedAuditService()
-        import asyncio as _asyncio
-        with contextlib.suppress(RuntimeError):
-            _asyncio.run(svc.initialize())
-        try:
-            events = _asyncio.run(svc.query_events(limit=1))
-        except RuntimeError:
-            events = []
+
+        async def _probe_audit_logging() -> list[Any]:
+            svc = UnifiedAuditService(inline_io=True)
+            try:
+                await svc.initialize()
+                return await svc.query_events(limit=1)
+            finally:
+                await svc.stop()
+
+        events = asyncio.run(_probe_audit_logging())
         health_data['components']['audit_logging'] = {
             'status': 'ok',
             'message': 'Unified audit logging operational',

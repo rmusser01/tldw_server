@@ -102,7 +102,7 @@ Partial Frame
 }
 
 Final Frame
-- Emitted when `chunk_duration` is reached; includes detailed segment metadata.
+- Parakeet processes each complete window before considering a partial. If one audio message contains several complete windows, each recognized window produces a separate final frame with its own segment timing.
 
 {
   "type": "final",
@@ -122,6 +122,7 @@ Final Frame
 
 Commit & Full Transcript
 - After sending `{ "type": "commit" }`, the server flushes remaining audio and returns the full transcript.
+- Parakeet finalizes a tail only when it contains new samples. Overlap retained from the last final does not produce another transcript on commit.
 - When diarization is enabled and available, a `diarization_summary` frame is also emitted.
 
 // Flush response (if any pending text)

@@ -16,7 +16,7 @@ field_mappings:
 
 # Evaluation parameters
 evaluation_params:
-  # Scoring method: exact_match, contains, semantic, llm_judge
+  # Scoring method: exact_match, contains, similarity, llm_judge
   scoring_method: llm_judge
 
   # For exact_match scoring
@@ -26,7 +26,7 @@ evaluation_params:
   # For contains scoring
   required_keywords: []  # List of keywords that must appear
 
-  # For semantic scoring (requires embeddings)
+  # Similarity returns a string-similarity score. Add meets_threshold to output_fields to report this cutoff.
   similarity_threshold: 0.85
 
   # For LLM judge scoring
@@ -75,7 +75,7 @@ sampling:
 
   # Stratified sampling by category
   stratified: false
-  questions_per_category: 10
+  questions_per_category: null  # Optional per-category cap, with or without stratification
 
 # Model generation parameters
 generation_params:
@@ -126,7 +126,7 @@ metadata:
     2. Update the dataset_source path
     3. Adjust field_mappings to match your data structure
     4. Choose appropriate scoring method
-    5. Run with: tldw-evals run my_qa_benchmark
+    5. Run with: tldw-evals benchmark run --config-file path/to/your_benchmark.yaml
 
   question_format_example:
     question: "What is the capital of France?"

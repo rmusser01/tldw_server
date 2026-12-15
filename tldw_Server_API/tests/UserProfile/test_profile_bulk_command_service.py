@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from tldw_Server_API.app.core.UserProfiles.bulk_command_service import (
+    BulkProfileSnapshot,
     ProfileBulkCommandService,
 )
 
@@ -56,17 +57,15 @@ def test_requires_confirmation_only_for_non_dry_run_above_threshold() -> None:
     ) is False
 
 
-def test_build_diffs_defaults_missing_before_values_to_none() -> None:
+def test_build_diffs_masks_values_and_defaults_missing_before_values_to_none() -> None:
+    from tldw_Server_API.app.core.UserProfiles.update_service import AppliedProfileEntry
+
     service = ProfileBulkCommandService()
 
     diffs = service.build_diffs(
-        updates=[
-            ("limits.storage_quota_mb", 2048),
-            ("preferences.ui.theme", "paper"),
-        ],
-        applied_keys={"limits.storage_quota_mb"},
-        before_values={},
-        mask_value=lambda key, value: f"{key}:{value}",
+        entries=[AppliedProfileEntry("limits.storage_quota_mb", 2048)],
+        snapshot=BulkProfileSnapshot(),
+        mask_value=lambda key, value: f"{key}:{value}" if value is not None else None,
     )
 
     assert len(diffs) == 1
@@ -77,3 +76,19 @@ def test_build_diffs_defaults_missing_before_values_to_none() -> None:
             "after": "limits.storage_quota_mb:2048",
         }
     ]
+
+
+def test_repeated_secret_values_are_masked_on_both_sides_of_each_diff() -> None:
+    from types import SimpleNamespace
+
+    from tldw_Server_API.app.core.UserProfiles.service import UserProfileService
+    from tldw_Server_API.app.core.UserProfiles.update_service import AppliedProfileEntry
+
+    key = "preferences.private_value"
+    catalog = {key: SimpleNamespace(sensitivity="secret")}
+    diffs = ProfileBulkCommandService.build_diffs(
+        entries=[AppliedProfileEntry(key, "first"), AppliedProfileEntry(key, "second")],
+        snapshot=BulkProfileSnapshot(direct={key: "original"}),
+        mask_value=lambda k, v: UserProfileService._mask_value(k, v, catalog_map=catalog, mask_secrets=True)[0],
+    )
+    assert diffs == [{"key": key, "before": "[REDACTED]", "after": "[REDACTED]"}] * 2

@@ -88,6 +88,14 @@ async def test_codegraph_jobs_worker_syncs_workspace(tmp_path: Path) -> None:
     assert result["operation"] == "sync"
     assert result["counters"]["files_indexed"] == 1
 
+    warm = await handle_codegraph_index_job({"job_type": CODEGRAPH_INDEX_JOB_TYPE, "payload": payload})
+    assert warm["counters"]["files_unchanged"] == 1
+    assert warm["counters"]["files_indexed"] == 0
+    rebuilt = await handle_codegraph_index_job({
+        "job_type": CODEGRAPH_INDEX_JOB_TYPE, "payload": {**payload, "operation": "index", "force": True},
+    })
+    assert rebuilt["counters"]["files_indexed"] == 1
+
 
 @pytest.mark.asyncio
 async def test_codegraph_jobs_worker_wraps_indexer_failures(

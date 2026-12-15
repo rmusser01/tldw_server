@@ -20,7 +20,7 @@ def list_claim_review_rules(
     )
     params: list[Any] = [str(user_id)]
     if active_only:
-        sql += " AND active = 1"
+        sql += " AND active"
     sql += " ORDER BY priority DESC, id DESC"
     rows = self.execute_query(sql, tuple(params)).fetchall()
     return [dict(row) for row in rows]
@@ -52,7 +52,7 @@ def create_claim_review_rule(
             str(predicate_json),
             int(reviewer_id) if reviewer_id is not None else None,
             review_group,
-            1 if active else 0,
+            bool(active),
             now,
             now,
         ),
@@ -105,7 +105,7 @@ def update_claim_review_rule(
         params.append(str(review_group))
     if active is not None:
         update_parts.append("active = ?")
-        params.append(1 if active else 0)
+        params.append(bool(active))
 
     if not update_parts:
         return get_claim_review_rule(self, int(rule_id))

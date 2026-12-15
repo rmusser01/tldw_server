@@ -65,7 +65,7 @@ def create_claims_monitoring_config(
             slack_webhook_url,
             webhook_url,
             email_recipients,
-            1 if enabled else 0,
+            bool(enabled),
             now,
             now,
         ),
@@ -121,7 +121,7 @@ def update_claims_monitoring_config(
         params.append(str(email_recipients))
     if enabled is not None:
         update_parts.append("enabled = ?")
-        params.append(1 if enabled else 0)
+        params.append(bool(enabled))
 
     if not update_parts:
         return get_claims_monitoring_config(self, int(config_id))

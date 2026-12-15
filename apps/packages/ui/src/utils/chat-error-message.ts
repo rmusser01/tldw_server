@@ -20,6 +20,7 @@ export type ChatErrorPayload = {
   summary: string
   hint: string
   detail: string
+  provider?: string
   upgradeUrl?: string
   category?: string
   recoveryAction?: "open-model-selector" | "open-model-settings"
@@ -29,6 +30,9 @@ export type ChatErrorPayload = {
 
 export const encodeChatErrorPayload = (payload: ChatErrorPayload): string =>
   `${TLDW_ERROR_BUBBLE_PREFIX}${JSON.stringify(payload)}`
+
+const providerKey = (value: unknown): string | undefined =>
+  typeof value === "string" && /^[a-z0-9][a-z0-9._-]{0,63}$/i.test(value) ? value : undefined
 
 export const decodeChatErrorPayload = (
   message: string
@@ -46,6 +50,7 @@ export const decodeChatErrorPayload = (
       summary: parsed.summary,
       hint: parsed.hint,
       detail: typeof parsed.detail === "string" ? parsed.detail : "",
+      provider: providerKey(parsed.provider),
       upgradeUrl: typeof parsed.upgradeUrl === "string" ? parsed.upgradeUrl : undefined,
       category: typeof parsed.category === "string" ? parsed.category : undefined,
       recoveryAction:
@@ -101,6 +106,47 @@ const findRecoveryServerError = (error: unknown): unknown => {
 export type ChatErrorContext = {
   /** The model's one-line label, e.g. "gemma3:1b (Ollama)" (formatChatModelLabel). */
   modelLabel?: string
+  provider?: string
+}
+
+export const getChatProviderErrorPayload = (error: unknown, context: ChatErrorContext): ChatErrorPayload | null => {
+  const kind = chatProviderFailureKind(error, context.provider)
+  if (!kind) return null
+  const model = context.modelLabel?.trim()
+  const provider = kind === "gateway" ? undefined : providerKey(context.provider)
+  if (kind === "credentials" || kind === "rate-limit") {
+    const values = { model: model || translateErrorText("common:error.selectedModel", "the selected model") }
+    if (kind === "credentials") {
+      return {
+        provider,
+        summary: translateErrorText("common:error.providerKeySummary", "The provider rejected the credentials for {{model}}.", values),
+        hint: translateErrorText("common:error.providerKeyHint", "Check the provider key and its access to this model, then retry."),
+        detail: "",
+        recoveryAction: "open-model-settings",
+        recoveryLabel: translateErrorText("common:error.openModelSettings", "Open model settings")
+      }
+    }
+    return {
+      provider,
+      summary: translateErrorText("common:error.providerQuotaSummary", "The provider reached a rate limit or quota for {{model}}.", values),
+      hint: translateErrorText("common:error.providerQuotaHint", "Check the provider's quota or billing. For a temporary rate limit, retry later or switch models."),
+      detail: "",
+      recoveryAction: "open-model-selector",
+      recoveryLabel: translateErrorText("common:error.switchModel", "Switch model")
+    }
+  }
+  return {
+    provider,
+    summary: model
+      ? translateErrorText("common:error.providerUnavailableSummary", "Couldn't reach {{model}}.", { model })
+      : translateErrorText("common:error.providerUnavailableSummaryGeneric", "Couldn't reach this model's provider."),
+    hint: kind === "provider"
+      ? translateErrorText("common:error.providerUnavailableHint", "Your tldw server is fine, but this model's provider didn't respond. Start the provider or switch models.")
+      : translateErrorText("common:error.gatewayUnavailableHint", "The model's provider, or a proxy in front of your tldw server, didn't respond. Check that both are running, or switch models."),
+    detail: kind === "gateway" ? sanitizeServerErrorMessage(error, "Gateway unavailable.") : "",
+    recoveryAction: "open-model-selector",
+    recoveryLabel: translateErrorText("common:error.switchModel", "Switch model")
+  }
 }
 
 export const buildFriendlyErrorMessage = (
@@ -168,36 +214,8 @@ export const buildFriendlyErrorMessage = (
     })
   }
 
-  // The provider behind the model didn't answer (CC-N2). Only a tldw provider
-  // error code shows the tldw server itself answered.
-  const providerFailure = chatProviderFailureKind(rawError)
-  if (providerFailure) {
-    const modelLabel = context.modelLabel?.trim()
-    return encodeChatErrorPayload({
-      summary: modelLabel
-        ? translateErrorText(
-            "common:error.providerUnavailableSummary",
-            "Couldn't reach {{model}}.",
-            { model: modelLabel }
-          )
-        : translateErrorText(
-            "common:error.providerUnavailableSummaryGeneric",
-            "Couldn't reach this model's provider."
-          ),
-      hint: providerFailure === "provider"
-        ? translateErrorText(
-            "common:error.providerUnavailableHint",
-            "Your tldw server is fine, but this model's provider didn't respond. Start the provider or switch models."
-          )
-        : translateErrorText(
-            "common:error.gatewayUnavailableHint",
-            "The model's provider, or a proxy in front of your tldw server, didn't respond. Check that both are running, or switch models."
-          ),
-      detail: sanitizeServerErrorMessage(rawError, detail),
-      recoveryAction: "open-model-selector",
-      recoveryLabel: translateErrorText("common:error.switchModel", "Switch model")
-    })
-  }
+  const providerFailure = getChatProviderErrorPayload(rawError, context)
+  if (providerFailure) return encodeChatErrorPayload(providerFailure)
 
   let summary: string
   let hint: string
@@ -205,14 +223,9 @@ export const buildFriendlyErrorMessage = (
   let recoveryLabel: string | undefined
 
   if (lower.includes("invalid x-api-key")) {
-    summary = i18n.t(
-      "common:error.friendlyApiKeySummary",
-      "We couldn’t reach your tldw server."
-    )
-    hint = i18n.t(
-      "common:error.friendlyApiKeyHint",
-      "Your API key may be invalid. Open Settings → tldw server to check your URL and API key, then try again."
-    )
+    summary = translateErrorText("common:error.unattributedKeySummary", "An API key was rejected.")
+    hint = translateErrorText("common:error.unattributedKeyHint", "Check the key used for this request, then retry.")
+    detail = ""
   } else if (
     modelUnavailable ||
     lower.includes("model_not_available") ||

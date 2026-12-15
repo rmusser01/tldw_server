@@ -68,13 +68,15 @@ def _log_sync_event(
     operation: str,
     version: int,
     payload: dict | None = None,
+    *,
+    timestamp: str | None = None,
 ):
     """Insert a sync-log row for a completed mutation."""
     if not entity or not entity_uuid or not operation:
         logging.error("Sync log insertion skipped: missing event identifiers")
         return
 
-    current_time = self._get_current_utc_timestamp_str()
+    current_time = timestamp or self._get_current_utc_timestamp_str()
     client_id = self.client_id
     scope_org_id, scope_team_id = self._resolve_scope_ids()
 

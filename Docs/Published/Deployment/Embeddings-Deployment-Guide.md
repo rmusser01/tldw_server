@@ -174,7 +174,20 @@ export JOBS_DB_URL="sqlite:///Databases/jobs.db"  # optional; set Postgres URL f
 export REDIS_URL="redis://localhost:6379"
 ```
 
-Start the Redis Streams worker (stage workers controlled via env vars):
+Start the Redis Streams worker (stage workers controlled via env vars). The `embedding`, `content` and `all` stages
+load the admin provider overrides from the AuthNZ database before they take work, and do not start if it cannot be
+read; the `jobs_worker` does the same. Give these workers the API's `AUTH_MODE` and `DATABASE_URL` (on SQLite, a path
+to the API's `users.db`), or they enforce another store's provider and model denials, and the API's real
+`SINGLE_USER_API_KEY` (single-user) or `JWT_SECRET_KEY` (multi-user): AuthNZ settings do not load without it (the
+`change-me` placeholder included), and the worker stops with a message naming these settings. The `chunking` and
+`storage` stages make no provider call and need none of them.
+
+These workers also stop at start when SQLite is in use and no `users.db` exists at that path (AuthNZ would create an
+empty one that denies nothing). With the shipped compose files, run `Dockerfiles/docker-compose.embeddings.yml` next to
+`docker-compose.yml` in the same project: its workers mount the API's `app-data` and `chroma-data` volumes. For an API
+run on the host, mount the repo's `Databases` directory instead. With PostgreSQL (multi-user), set the workers'
+`DATABASE_URL` to `postgresql://<POSTGRES_USER>:<POSTGRES_PASSWORD>@postgres:5432/<POSTGRES_DB>` and put them on the
+API's network.
 
 ```bash
 export EMBEDDINGS_REDIS_WORKERS_CHUNKING=2
@@ -202,7 +215,7 @@ services:
       - OPENAI_API_KEY=${OPENAI_API_KEY}
       - REDIS_URL=redis://redis:6379
     volumes:
-      - ./Databases/user_databases:/app/Databases/user_databases
+      - ./Databases:/app/Databases  # users.db too: the worker reads the API's provider overrides from it
       - ./models/embedding_models_data:/app/models/embedding_models_data
 
   redis-worker:
@@ -211,6 +224,10 @@ services:
     environment:
       - REDIS_URL=redis://redis:6379
       - JOBS_DB_URL=sqlite:///Databases/jobs.db
+      - AUTH_MODE=${AUTH_MODE:-single_user}  # the API's
+      - DATABASE_URL=${DATABASE_URL:-sqlite:///./Databases/users.db}  # the API's AuthNZ database
+      - SINGLE_USER_API_KEY  # the API's real key (single-user); passed only when set
+      - JWT_SECRET_KEY  # the API's (multi-user); passed only when set
       - EMBEDDINGS_REDIS_WORKERS_CHUNKING=2
       - EMBEDDINGS_REDIS_WORKERS_EMBEDDING=2
       - EMBEDDINGS_REDIS_WORKERS_STORAGE=1

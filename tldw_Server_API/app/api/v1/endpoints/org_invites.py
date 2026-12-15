@@ -16,7 +16,7 @@ from tldw_Server_API.app.api.v1.API_Deps.Audit_DB_Deps import (
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     _authnz_busy_http_exception,
     get_auth_principal,
-    get_db_transaction,
+    get_login_db_connection,
 )
 from tldw_Server_API.app.api.v1.schemas.org_team_schemas import (
     OrgInvitePreviewResponse,
@@ -88,7 +88,8 @@ async def redeem_invite(
     body: OrgInviteRedeemRequest,
     request: Request,
     principal: AuthPrincipal = Depends(get_auth_principal),
-    db=Depends(get_db_transaction),
+    # pattern 1: one read; the invite service writes in its own transactions
+    db=Depends(get_login_db_connection),
 ):
     """
     Redeem an invite code to join an organization.

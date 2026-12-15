@@ -10,6 +10,7 @@ from mcp_unified.federation.resource_payloads import (
     normalize_external_resource_list,
     normalize_external_resource_read,
 )
+from mcp_unified.federation.tool_discovery import discover_tools
 
 from tldw_Server_API.app.core.Agent_Client_Protocol.stdio_client import (
     ACPResponseError,
@@ -65,11 +66,10 @@ class StdioExternalMCPAdapter(ExternalMCPTransportAdapter):
 
             self._client = await self._build_client()
             connect_timeout = float(self.server_config.timeouts.connect_seconds)
-            await asyncio.wait_for(self._client.start(), timeout=connect_timeout)
-            self._connected = True
-            self._initialized = False
-
             try:
+                await asyncio.wait_for(self._client.start(), timeout=connect_timeout)
+                self._connected = True
+                self._initialized = False
                 await self._request(
                     "initialize",
                     {
@@ -78,8 +78,8 @@ class StdioExternalMCPAdapter(ExternalMCPTransportAdapter):
                     },
                 )
                 self._initialized = True
-            except Exception:
-                await self.close()
+            except (Exception, asyncio.CancelledError):
+                await asyncio.shield(self.close())
                 raise
 
     async def close(self) -> None:
@@ -102,41 +102,7 @@ class StdioExternalMCPAdapter(ExternalMCPTransportAdapter):
 
     async def list_tools(self) -> list[ExternalToolDefinition]:
         await self._ensure_connected()
-        response = await self._request("tools/list", {})
-        result = response.get("result") or {}
-        raw_tools: list[Any]
-        if isinstance(result, dict):
-            raw_tools = result.get("tools") or []
-        elif isinstance(result, list):
-            raw_tools = result
-        else:
-            raw_tools = []
-
-        tools: list[ExternalToolDefinition] = []
-        for item in raw_tools:
-            if not isinstance(item, dict):
-                continue
-            name = item.get("name")
-            if not isinstance(name, str) or not name.strip():
-                continue
-            input_schema = item.get("inputSchema")
-            if not isinstance(input_schema, dict):
-                input_schema = {"type": "object"}
-            metadata = item.get("metadata")
-            if not isinstance(metadata, dict):
-                metadata = {}
-            description = item.get("description")
-            if not isinstance(description, str):
-                description = ""
-            tools.append(
-                ExternalToolDefinition(
-                    name=name,
-                    description=description,
-                    input_schema=input_schema,
-                    metadata=metadata,
-                )
-            )
-        return tools
+        return await discover_tools(self._request)
 
     async def list_resources(self) -> list[dict[str, Any]]:
         """Discover external resources and return normalized descriptors."""

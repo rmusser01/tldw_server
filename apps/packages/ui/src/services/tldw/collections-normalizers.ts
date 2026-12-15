@@ -274,7 +274,8 @@ export const normalizeIngestionSourceListResponse = (
   )
   return {
     sources,
-    total: toFiniteNumber(payload?.total, sources.length)
+    total: toFiniteNumber(payload?.total, sources.length),
+    ...(payload?.next_cursor !== undefined ? { next_cursor: toOptionalString(payload.next_cursor) } : {})
   }
 }
 
@@ -303,7 +304,8 @@ export const normalizeIngestionSourceItemsListResponse = (
   const items = rawItems.map((item: any) => normalizeIngestionSourceItem(item))
   return {
     items,
-    total: toFiniteNumber(payload?.total, items.length)
+    total: toFiniteNumber(payload?.total, items.length),
+    ...(payload?.next_cursor !== undefined ? { next_cursor: toOptionalString(payload.next_cursor) } : {})
   }
 }
 

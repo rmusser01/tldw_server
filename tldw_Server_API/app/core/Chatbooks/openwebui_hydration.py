@@ -6,15 +6,19 @@ import hashlib
 import json
 import shutil
 import sqlite3
-from collections.abc import Callable, MutableMapping
+import tempfile
+from collections.abc import Callable, Iterator, Mapping, MutableMapping
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, BinaryIO
 from urllib.parse import quote
 from uuid import uuid4
 
 from loguru import logger
 
+from tldw_Server_API.app.core.config import get_ingestion_source_allowed_roots
+from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
 from tldw_Server_API.app.core.DB_Management.OpenWebUI_DB import (
     load_openwebui_chat_file_rows_for_chats,
 )
@@ -22,8 +26,6 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.path_utils import (
     open_safe_local_path,
     resolve_safe_local_path,
 )
-from tldw_Server_API.app.core.config import get_ingestion_source_allowed_roots
-
 
 MAX_PREVIEW_WARNING_ITEMS = 1000
 
@@ -299,6 +301,18 @@ def extract_openwebui_hydration_references(
     )
 
 
+@contextmanager
+def _attachment_edit(chacha_db: Any, message_id: str) -> Iterator[tuple[Any, dict[str, Any]]]:
+    store = getattr(chacha_db, "message_store", None)
+    if store is not None:
+        with store.attachment_metadata_edit(message_id) as edit:
+            yield edit
+    else:
+        # Legacy database adapters can still supply their original transaction interface.
+        with chacha_db.transaction() if hasattr(chacha_db, "transaction") else nullcontext():
+            yield None, chacha_db.get_message_metadata(message_id) or {}
+
+
 def merge_openwebui_message_hydration_metadata(
     chacha_db: Any,
     message_id: str,
@@ -307,7 +321,22 @@ def merge_openwebui_message_hydration_metadata(
     job_id: str | None = None,
 ) -> bool:
     """Deep-merge one hydration item into message metadata without replacing import metadata."""
-    current = chacha_db.get_message_metadata(message_id) or {}
+    try:
+        with _attachment_edit(chacha_db, message_id) as (conn, current):
+            return _merge_hydration_metadata(chacha_db, message_id, current, item_update, job_id=job_id, conn=conn)
+    except Exception as exc:
+        logger.warning(
+            "Failed to merge OpenWebUI hydration metadata for message {}: {}",
+            message_id,
+            exc,
+        )
+        return False
+
+
+def _merge_hydration_metadata(
+    chacha_db: Any, message_id: str, current: dict[str, Any], item_update: dict[str, Any],
+    *, job_id: str | None, conn: Any,
+) -> bool:
     current_extra = current.get("extra") if isinstance(current, dict) else {}
     if not isinstance(current_extra, dict):
         current_extra = {}
@@ -349,6 +378,7 @@ def merge_openwebui_message_hydration_metadata(
             message_id,
             tool_calls=current.get("tool_calls") if isinstance(current, dict) else None,
             extra=new_extra,
+            **({"conn": conn} if conn is not None else {}),
         )
     )
 
@@ -386,61 +416,43 @@ def hydrate_image_reference(
         return _image_result_item(reference, "unsupported_file_type", job_id=job_id)
 
     source_key = _source_key_for_reference(reference, image_bytes)
-    existing_item = _existing_hydration_item(chacha_db, message_id, source_key)
-    if existing_item is not None and existing_item.get("message_image_position") is not None:
-        return _image_result_item(
-            reference,
-            "already_hydrated",
-            job_id=job_id,
-            source_key=source_key,
-            message_image_position=int(existing_item["message_image_position"]),
-            mime_type=str(existing_item.get("mime_type") or mime_type),
-        )
-
-    item_update = {
-        "source_key": source_key,
-        "source_file_id": reference.file_id,
-        "source_message_id": reference.source_message_id,
-        "status": "hydrated_image",
-        "message_image_position": None,
-        "mime_type": mime_type,
-        "job_id": job_id,
-    }
     try:
-        if hasattr(chacha_db, "transaction"):
-            with chacha_db.transaction():
-                position = int(
-                    chacha_db.append_message_image(
-                        message_id,
-                        image_bytes,
-                        mime_type,
-                        commit=False,
-                    )
-                )
-                item_update["message_image_position"] = position
-                if not merge_openwebui_message_hydration_metadata(
-                    chacha_db,
-                    message_id,
-                    item_update,
-                    job_id=job_id,
-                ):
-                    raise _OpenWebUIHydrationMetadataError("Failed to record OpenWebUI hydration metadata.")
-        else:
-            position = int(chacha_db.append_message_image(message_id, image_bytes, mime_type))
-            item_update["message_image_position"] = position
-            if not merge_openwebui_message_hydration_metadata(
-                chacha_db,
-                message_id,
-                item_update,
-                job_id=job_id,
-            ):
+        with _attachment_edit(chacha_db, message_id) as (conn, current):
+            existing = _existing_hydration_item(current, source_key)
+            if existing is not None and existing.get("message_image_position") is not None:
                 return _image_result_item(
-                    reference,
-                    "metadata_update_failed",
-                    job_id=job_id,
-                    source_key=source_key,
-                    mime_type=mime_type,
+                    reference, "already_hydrated", job_id=job_id, source_key=source_key,
+                    message_image_position=int(existing["message_image_position"]),
+                    mime_type=str(existing.get("mime_type") or mime_type),
                 )
+            append_kwargs = {"conn": conn} if conn is not None else {}
+            if conn is None and hasattr(chacha_db, "transaction"):
+                append_kwargs["commit"] = False
+            position = int(chacha_db.append_message_image(message_id, image_bytes, mime_type, **append_kwargs))
+            item_update = {
+                "source_key": source_key,
+                "source_file_id": reference.file_id,
+                "source_message_id": reference.source_message_id,
+                "status": "hydrated_image",
+                "message_image_position": position,
+                "mime_type": mime_type,
+                "job_id": job_id,
+            }
+            try:
+                metadata_saved = _merge_hydration_metadata(
+                    chacha_db, message_id, current, item_update, job_id=job_id, conn=conn
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Failed to record OpenWebUI hydration metadata for message {}: {}",
+                    message_id,
+                    exc,
+                )
+                raise _OpenWebUIHydrationMetadataError(
+                    "Failed to record OpenWebUI hydration metadata."
+                ) from exc
+            if not metadata_saved:
+                raise _OpenWebUIHydrationMetadataError("Failed to record OpenWebUI hydration metadata.")
     except _OpenWebUIHydrationMetadataError:
         return _image_result_item(
             reference,
@@ -483,28 +495,57 @@ def register_non_image_reference(
     if not resolved_file.path.is_file():
         return _media_result_item(reference, "missing_file", job_id=job_id)
 
-    try:
-        checksum = _sha256_file(resolved_file.path)
-    except Exception:
-        return _media_result_item(
-            reference,
-            "media_registration_failed",
-            job_id=job_id,
-            source_key=f"openwebui:file:{reference.file_id}" if reference.file_id else None,
-            warning_code="media_registration_failed",
-            mime_type=resolved_file.mime_type,
+    with ExitStack() as files:
+        try:
+            root = Path(storage_root).expanduser().resolve()
+            root.mkdir(parents=True, mode=0o700, exist_ok=True)
+            staged = files.enter_context(tempfile.TemporaryFile(dir=root))
+            checksum, size = _stage_original(resolved_file.path, staged)
+        except Exception:
+            return _media_result_item(
+                reference, "media_registration_failed", job_id=job_id,
+                source_key=f"openwebui:file:{reference.file_id}" if reference.file_id else None,
+                warning_code="media_registration_failed", mime_type=resolved_file.mime_type,
+            )
+        return _register_staged_original(
+            chacha_db, media_db, reference, resolved_file, message_id=message_id,
+            staged=staged, checksum=checksum, size=size, owner_user_id=owner_user_id,
+            storage_root=root, job_id=job_id, process_supported_files=process_supported_files,
+            processing_hook=processing_hook, run_dedupe_cache=run_dedupe_cache,
         )
+
+
+def _register_staged_original(
+    chacha_db: Any, media_db: Any, reference: OpenWebUIHydrationReference,
+    resolved_file: OpenWebUIHydrationResolvedFile, *, message_id: str, staged: BinaryIO,
+    checksum: str, size: int, owner_user_id: int, storage_root: Path, job_id: str | None,
+    process_supported_files: bool, processing_hook: Callable[..., Any] | None,
+    run_dedupe_cache: MutableMapping[tuple[str, str], int] | None,
+) -> OpenWebUIHydrationPreviewItem:
+    """Register the captured original or reuse an existing owned file."""
     source_key = _source_key_for_digest(reference, checksum)
-    existing_item = _existing_hydration_item(chacha_db, message_id, source_key)
+    existing_item = _existing_hydration_item(chacha_db.get_message_metadata(message_id) or {}, source_key)
     if existing_item is not None and existing_item.get("media_id") is not None:
+        media_id = int(existing_item["media_id"])
+        registered_checksum = _coerce_optional_text(existing_item.get("checksum"))
+        if registered_checksum is None:
+            try:
+                media_file = media_db.get_media_file(media_id, "original") or {}
+            except DatabaseError:
+                return _media_result_item(
+                    reference, "media_registration_failed", job_id=job_id, source_key=source_key,
+                    media_id=media_id, warning_code="media_registration_failed",
+                )
+            if media_file.get("uuid") == existing_item.get("media_file_id"):
+                registered_checksum = _coerce_optional_text(media_file.get("checksum"))
         return _media_result_item(
             reference,
             "already_registered_media",
             job_id=job_id,
             source_key=source_key,
-            media_id=int(existing_item["media_id"]),
+            media_id=media_id,
             media_file_id=_coerce_optional_text(existing_item.get("media_file_id")),
-            checksum=_coerce_optional_text(existing_item.get("checksum")) or checksum,
+            checksum=registered_checksum,
             storage_path=_coerce_optional_text(existing_item.get("storage_path")),
             mime_type=_coerce_optional_text(existing_item.get("mime_type")) or resolved_file.mime_type,
             processing_status=_coerce_optional_text(existing_item.get("processing_status")),
@@ -583,9 +624,10 @@ def register_non_image_reference(
         if media_file:
             media_file_id = str(media_file["uuid"])
             storage_path = str(media_file["storage_path"])
+            checksum = _coerce_optional_text(media_file.get("checksum"))
         else:
             storage_path = _copy_openwebui_attachment_to_storage(
-                source_path=resolved_file.path,
+                staged=staged,
                 storage_root=storage_root,
                 owner_user_id=owner_user_id,
                 media_id=media_id,
@@ -598,7 +640,7 @@ def register_non_image_reference(
                     file_type="original",
                     storage_path=storage_path,
                     original_filename=filename,
-                    file_size=resolved_file.path.stat().st_size,
+                    file_size=size,
                     mime_type=mime_type,
                     checksum=checksum,
                 )
@@ -679,7 +721,7 @@ def register_non_image_reference(
             mime_type=mime_type,
             processing_status=processing_status,
         )
-    if run_dedupe_cache is not None and not source_file_id:
+    if run_dedupe_cache is not None and not source_file_id and checksum is not None:
         run_dedupe_cache[(str(owner_user_id), checksum)] = media_id
 
     return _media_result_item(
@@ -769,8 +811,7 @@ def _source_key_for_digest(reference: OpenWebUIHydrationReference, digest: str) 
     return f"openwebui:hash:{digest}"
 
 
-def _existing_hydration_item(chacha_db: Any, message_id: str, source_key: str) -> dict[str, Any] | None:
-    metadata = chacha_db.get_message_metadata(message_id) or {}
+def _existing_hydration_item(metadata: dict[str, Any], source_key: str) -> dict[str, Any] | None:
     openwebui_import = _openwebui_import_metadata(metadata)
     if not openwebui_import:
         return None
@@ -847,15 +888,19 @@ def _media_result_item(
     )
 
 
-def _sha256_file(path: Path) -> str:
+def _stage_original(path: Path, staged: BinaryIO) -> tuple[str, int]:
+    """Copy one source stream and compute the identity of exactly those captured bytes."""
     digest = hashlib.sha256()
     handle = open_safe_local_path(path, path.parent, mode="rb")
     if handle is None:
         raise ValueError("OpenWebUI attachment source path is unsafe.")
     with handle:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            staged.write(chunk)
             digest.update(chunk)
-    return digest.hexdigest()
+    size = staged.tell()
+    staged.seek(0)
+    return digest.hexdigest(), size
 
 
 def _safe_storage_filename(filename: str | None) -> str:
@@ -957,7 +1002,7 @@ def _deduped_media_id_from_run_cache(
 
 def _copy_openwebui_attachment_to_storage(
     *,
-    source_path: Path,
+    staged: BinaryIO,
     storage_root: str | Path,
     owner_user_id: int,
     media_id: int,
@@ -971,24 +1016,20 @@ def _copy_openwebui_attachment_to_storage(
     if target_path is None:
         raise ValueError("OpenWebUI attachment storage path is unsafe.")
     target_path.parent.mkdir(parents=True, exist_ok=True)
-    source_handle = open_safe_local_path(source_path, source_path.parent, mode="rb")
-    if source_handle is None:
-        raise ValueError("OpenWebUI attachment source path is unsafe.")
-    with source_handle:
-        target_handle = open_safe_local_path(target_path, root, mode="wb")
-        if target_handle is None:
-            raise ValueError("OpenWebUI attachment storage path is unsafe.")
+    target_handle = open_safe_local_path(target_path, root, mode="xb")
+    if target_handle is None:
+        raise ValueError("OpenWebUI attachment storage path is unsafe.")
+    try:
+        with target_handle:
+            shutil.copyfileobj(staged, target_handle, length=1024 * 1024)
+    except Exception:
         try:
-            with target_handle:
-                shutil.copyfileobj(source_handle, target_handle, length=1024 * 1024)
-        except Exception:
-            try:
-                target_path.unlink(missing_ok=True)
-            except OSError:
-                logger.opt(exception=True).warning(
-                    "Failed to remove partial OpenWebUI original {}", target_path,
-                )
-            raise
+            target_path.unlink(missing_ok=True)
+        except OSError:
+            logger.opt(exception=True).warning(
+                "Failed to remove partial OpenWebUI original {}", target_path,
+            )
+        raise
     return str(relative_path)
 
 

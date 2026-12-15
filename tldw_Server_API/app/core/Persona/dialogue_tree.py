@@ -34,6 +34,7 @@ class TreeCandidate:
     text: str = ""
     tool_plan: dict[str, Any] | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
+    candidate_id: str | None = None
 
 
 @dataclass(frozen=True)

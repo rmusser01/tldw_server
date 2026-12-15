@@ -280,7 +280,11 @@ class UnifiedRAGRequest(BaseModel):
 
     expansion_strategies: Optional[list[str]] = Field(
         default=None,
-        description="Expansion strategies: acronym, synonym, domain, entity",
+        description=(
+            "Enable acronym, synonym, domain, entity, or semantic query expansion. "
+            "Entity expands dates, versions, and email addresses. Semantic adds a broader "
+            "WordNet concept when the corpus is installed. Defaults to acronym and synonym."
+        ),
         example=["acronym", "synonym"]
     )
 
@@ -747,6 +751,11 @@ class UnifiedRAGRequest(BaseModel):
         default=False,
         description="Generate a structured JSON verification report in the response",
         example=False,
+    )
+    answer_override: Optional[str] = Field(
+        default=None,
+        max_length=50000,
+        description="Existing answer text to verify via the claims stage when generation is disabled",
     )
 
     # ========== DOC-RESEARCHER FEATURES ==========

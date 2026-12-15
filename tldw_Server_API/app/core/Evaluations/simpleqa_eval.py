@@ -20,7 +20,7 @@ from typing import Any
 
 from loguru import logger
 
-from tldw_Server_API.app.core.Evaluations.benchmark_utils import BaseEvaluation
+from tldw_Server_API.app.core.Evaluations.benchmark_utils import BaseEvaluation, BenchmarkInput
 
 logger = logger
 
@@ -59,8 +59,8 @@ class SimpleQAEvaluation(BaseEvaluation):
             metadata = {}
 
         # SimpleQA uses a specific prompt format for evaluation
-        evaluation_prompt = self._create_grading_prompt(
-            question, expected_answer, "{model_response}"
+        evaluation_prompt = self.grading_prompt(
+            "{question}", "{expected_answer}", "{model_response}"
         )
 
         return {
@@ -70,7 +70,7 @@ class SimpleQAEvaluation(BaseEvaluation):
             "input_data": {
                 "question": question,
                 "expected_answer": expected_answer,
-                "model_response": "{model_response}",
+                "model_response": BenchmarkInput.MODEL_RESPONSE,
                 "topic": topic
             },
             "scoring_criteria": {
@@ -87,7 +87,7 @@ class SimpleQAEvaluation(BaseEvaluation):
             }
         }
 
-    def _create_grading_prompt(self, question: str, expected_answer: str,
+    def grading_prompt(self, question: str, expected_answer: str,
                               model_response: str) -> str:
         """Create the grading prompt for SimpleQA.
 
@@ -145,6 +145,8 @@ GRADE: [correct/incorrect/not_attempted]
 EXPLANATION: [brief explanation]"""
 
         return prompt
+
+    _create_grading_prompt = grading_prompt
 
     def parse_response(self, response: str) -> str:
         """Parse model response for SimpleQA.
@@ -250,7 +252,7 @@ EXPLANATION: [brief explanation]"""
 
         return text
 
-    def parse_grading_response(self, grading_response: str) -> dict[str, Any]:
+    def parse_grading_response(self, grading_response: str, *, require_grade: bool = False) -> dict[str, Any]:
         """Parse the grading response from LLM.
 
         Args:
@@ -260,14 +262,14 @@ EXPLANATION: [brief explanation]"""
             Dict with grade and explanation
         """
         result = {
-            "grade": "incorrect",  # Default
+            "grade": None if require_grade else "incorrect",
             "explanation": "",
             "score": 0.0
         }
 
         # Look for grade
         grade_match = re.search(
-            r'GRADE:\s*(correct|incorrect|not_attempted)',
+            r'GRADE:\s*(correct|incorrect|not_attempted)\b(?!/)',
             grading_response,
             re.IGNORECASE
         )

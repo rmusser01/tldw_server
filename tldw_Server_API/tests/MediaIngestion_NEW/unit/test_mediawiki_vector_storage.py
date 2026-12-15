@@ -38,15 +38,15 @@ def test_process_single_item_stores_vectors(monkeypatch):
 
     monkeypatch.setattr(mediawiki, "ChromaDBManager", FakeManager)
 
-    def fake_create_embeddings_batch(
-        *,
+    def fake_create_embeddings_batch_blocking(
         texts: list[str],
-        user_app_config: dict[str, Any],
-        model_id_override: str | None = None,
+        provider: str,
+        model_id: str | None = None,
+        **_kwargs: Any,
     ) -> list[list[float]]:
         return [[0.1, 0.2] for _ in texts]
 
-    monkeypatch.setattr(mediawiki, "create_embeddings_batch", fake_create_embeddings_batch)
+    monkeypatch.setattr(mediawiki, "create_embeddings_batch_blocking", fake_create_embeddings_batch_blocking)
 
     item = {
         "timestamp": datetime.now(timezone.utc),
@@ -100,8 +100,8 @@ def test_process_single_item_uses_request_user_for_vectors(monkeypatch):
     monkeypatch.setattr(mediawiki, "ChromaDBManager", FakeManager)
     monkeypatch.setattr(
         mediawiki,
-        "create_embeddings_batch",
-        lambda **kwargs: [[0.1, 0.2] for _ in kwargs["texts"]],
+        "create_embeddings_batch_blocking",
+        lambda texts, *_args, **_kwargs: [[0.1, 0.2] for _ in texts],
     )
 
     result = mediawiki.process_single_item(

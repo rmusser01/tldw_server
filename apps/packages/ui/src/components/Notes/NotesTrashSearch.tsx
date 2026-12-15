@@ -48,6 +48,13 @@ export const NotesTrashSearch: React.FC<NotesTrashSearchProps> = ({ value, onSea
       data-testid="notes-trash-search"
       onChange={(event) => setInput(event.target.value)}
       onPressEnter={() => onSearch(input.trim())}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape' && input) {
+          event.preventDefault()
+          setInput('')
+          onSearch('')
+        }
+      }}
     />
   )
 }

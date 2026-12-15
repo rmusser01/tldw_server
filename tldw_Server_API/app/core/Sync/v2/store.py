@@ -12,6 +12,7 @@ from typing import Any, Literal
 from tldw_Server_API.app.core.DB_Management.Sync_DB import (
     PersonalContextHistoryShredReceipt,
     SyncDatabase,
+    SyncRetentionAcknowledgments,
 )
 
 from .errors import SyncStoreError
@@ -113,6 +114,7 @@ class SyncV2Store:
     def __init__(self, db: SyncDatabase, *, connection: Any | None = None) -> None:
         self.db = db
         self._connection = connection
+        self._defer_projection_checkpoints = False
         self._trusted_notes_task_bootstrap_id: str | None = None
         self._trusted_notes_task_coordinator = False
 
@@ -133,7 +135,11 @@ class SyncV2Store:
                     envelopes,
                     connection=self._connection,
                 )
-            yield self
+            if self._defer_projection_checkpoints:
+                with self.db.pending_projection_checkpoint(connection=self._connection):
+                    yield self
+            else:
+                yield self
             return
         keys = [
             (envelope.dataset_id, envelope.domain, envelope.object_id)
@@ -162,6 +168,8 @@ class SyncV2Store:
         self,
         dataset_id: str,
         domains: Sequence[SyncDomain],
+        *,
+        defer_projection_checkpoints: bool = False,
     ) -> Iterator[SyncV2Store]:
         """Hold the dataset projection fence for a caller that commits its own projection.
 
@@ -179,6 +187,7 @@ class SyncV2Store:
         with self.db.materialization_transaction(keys) as connection:
             guarded = copy(self)
             guarded._connection = connection
+            guarded._defer_projection_checkpoints = defer_projection_checkpoints
             yield guarded
 
     @contextmanager
@@ -245,7 +254,7 @@ class SyncV2Store:
         """Hold the dataset ordering fence and one transaction for blob GC."""
 
         with self.db.materialization_transaction(
-            [(dataset_id, "attachment.ref", blob_id)]
+            [(dataset_id, "attachment.ref", blob_id)], retention=True
         ) as connection:
             guarded = copy(self)
             guarded._connection = connection
@@ -261,7 +270,7 @@ class SyncV2Store:
         """Hold one dataset fence while revalidating a domain checkpoint."""
 
         keys = [(dataset_id, domain, object_id) for object_id in object_ids]
-        with self.db.materialization_transaction(keys) as connection:
+        with self.db.materialization_transaction(keys, retention=True) as connection:
             guarded = copy(self)
             guarded._connection = connection
             yield guarded
@@ -570,6 +579,30 @@ class SyncV2Store:
             connection=self._connection,
         )
 
+    def retention_acknowledgments(
+        self,
+        dataset: SyncDataset,
+        *,
+        domain_versions: set[tuple[SyncDomain, int]] | None = None,
+        bindings: Sequence[SyncAttachmentRevisionBinding] = (),
+        blobs: Sequence[SyncBlobObject] = (),
+    ) -> SyncRetentionAcknowledgments:
+        """Snapshot the current page's evidence on this store's guarded connection."""
+
+        versions = set(domain_versions or ())
+        available = [blob for blob in blobs if blob.status == "available"]
+        if bindings or blobs:
+            versions.add(("attachment.ref", 2))
+        return self.db.retention_acknowledgments(
+            dataset.dataset_id,
+            dataset.owner_user_id,
+            domain_versions=versions,
+            attachment_ids={blob.attachment_id for blob in available},
+            blob_ids={blob.blob_id for blob in available}
+            | {binding.resolved_blob_id for binding in bindings if binding.resolved_blob_id is not None},
+            connection=self._connection,
+        )
+
     def list_device_acknowledgments(
         self,
         dataset_id: str,
@@ -615,8 +648,10 @@ class SyncV2Store:
         self,
         dataset_id: str,
         device_id: str,
+        *,
+        now: str | None = None,
     ) -> SyncBackgroundLease | None:
-        return self.db.get_background_lease(dataset_id, device_id)
+        return self.db.get_background_lease(dataset_id, device_id, now=now)
 
     def acquire_background_lease(
         self,
@@ -637,8 +672,14 @@ class SyncV2Store:
             domains=domains,
         )
 
-    def get_or_create_default_personal_dataset(self, user_id: str) -> SyncDataset:
-        return self.db.get_or_create_default_personal_dataset(user_id)
+    def get_or_create_default_personal_dataset(
+        self, user_id: str, *, reading_only: bool = False, device_id: str | None = None,
+        requested_domains: Sequence[SyncDomain] = (), chat_files: bool = False, expected_dataset_id: str | None = None,
+    ) -> SyncDataset:
+        return self.db.get_or_create_default_personal_dataset(
+            user_id, reading_only=reading_only, device_id=device_id, requested_domains=requested_domains,
+            chat_files=chat_files, expected_dataset_id=expected_dataset_id,
+        )
 
     def transition_notes_task_readiness(
         self,
@@ -989,6 +1030,10 @@ class SyncV2Store:
             source_key_hash=source_key_hash,
         )
 
+    def insert_chat_source_snapshot(self, envelope: SyncEnvelopeCreate, owner_id: str) -> SyncEnvelope:
+        """Insert the initial native product revision while holding the personal Chat projection fence."""
+        return self.db.insert_envelope(envelope, connection=self._connection, verified_chat_owner=owner_id)
+
     def insert_envelope(self, envelope: SyncEnvelopeCreate) -> SyncEnvelope:
         from .notes_provenance import expand_provenance_tombstone
         if envelope.domain == "notes.note" and envelope.operation == "tombstone":
@@ -1078,6 +1123,7 @@ class SyncV2Store:
 
         return self.db.insert_envelopes_atomic(
             envelopes,
+            connection=self._connection,
             trusted_notes_organization_bootstrap_id=trusted_notes_organization_bootstrap_id,
             trusted_notes_provenance_bootstrap=trusted_notes_provenance_bootstrap,
             trusted_notes_task_bootstrap_id=trusted_notes_task_bootstrap_id,
@@ -1096,6 +1142,21 @@ class SyncV2Store:
             mutation_group_id,
             connection=self._connection,
         )
+
+    def put_conversation_keyword_intent(self, dataset_id: str, group_id: str, intent: Mapping[str, Any]) -> None:
+        if self._connection is None:
+            raise SyncStoreError("Conversation recovery intent requires the dataset fence")
+        self.db.put_conversation_keyword_intent(dataset_id, group_id, intent, connection=self._connection)
+
+    @property
+    def projection_checkpoints_deferred(self) -> bool:
+        return self._defer_projection_checkpoints
+
+    def get_conversation_keyword_intent(self, dataset_id: str, group_id: str) -> dict[str, Any] | None:
+        return self.db.get_conversation_keyword_intent(dataset_id, group_id, connection=self._connection)
+
+    def clear_conversation_keyword_intent(self, dataset_id: str, group_id: str) -> None:
+        self.db.clear_conversation_keyword_intent(dataset_id, group_id, connection=self._connection)
 
     def get_existing_envelope_for_idempotency(
         self,
@@ -1377,6 +1438,13 @@ class SyncV2Store:
             connection=self._connection,
         )
 
+    def get_chat_first_link_frontier(self, dataset_id: str, device_id: str) -> int:
+        """Return the accepted cursor for the two personal Chat domains."""
+        return self.db.get_chat_first_link_frontier(dataset_id, device_id, connection=self._connection)
+
+    def get_notes_first_link_frontier(self, dataset_id: str) -> int:
+        return self.db.get_notes_first_link_frontier(dataset_id, connection=self._connection)
+
     def summarize_domain_envelopes(
         self,
         dataset_id: str,
@@ -1441,6 +1509,10 @@ class SyncV2Store:
             object_hash=object_hash,
             connection=self._connection,
         )
+
+    def get_applied_note_revision_at_cursor(self, envelope: SyncEnvelope) -> int | None:
+        """Read the exact projected revision at a note envelope's cursor."""
+        return self.db.get_applied_note_revision_at_cursor(envelope, connection=self._connection)
 
     def get_envelope_for_entity_at_or_before(
         self,
@@ -1555,6 +1627,12 @@ class SyncV2Store:
             apply_error_message=apply_error_message,
             connection=self._connection,
         )
+
+    def retire_unprojected_research_group(self, group: Sequence[SyncEnvelope]) -> list[SyncEnvelope]:
+        """Retire a rejected Research placement inside the existing dataset fence."""
+        if self._connection is None:
+            raise SyncStoreError("A materialization transaction is required")
+        return self.db.retire_unprojected_research_group(group, connection=self._connection)
 
     def has_pending_personal_context_authority(
         self,
@@ -1941,10 +2019,18 @@ class SyncV2Store:
             superseded_at=superseded_at,
         )
 
+    def require_attachment_writable(self, dataset_id, attachment_id, domain, entity_id, metadata, payload_hash):
+        """Check the Notes identity before writing bytes while holding the blob publication fence."""
+        from tldw_Server_API.app.core.DB_Management.notes_purge_attachments import require_attachment_writable
+
+        if self._connection is None:
+            raise SyncStoreError("Sync attachment admission requires a dataset guard")
+        require_attachment_writable(self.db, self._connection, dataset_id, attachment_id, domain, entity_id, metadata, payload_hash)
+
     def store_attachment(self, attachment: SyncAttachmentCreate) -> SyncAttachment:
         """Store or deduplicate an encrypted attachment through the DB layer."""
 
-        return self.db.store_attachment(attachment)
+        return self.db.store_attachment(attachment, connection=self._connection)
 
     def get_attachment_revision_binding(
         self,
@@ -2133,8 +2219,13 @@ class SyncV2Store:
     def create_blob_upload_session(
         self,
         session: SyncBlobUploadSessionCreate,
+        *,
+        quota_limit_bytes: int | None = None,
+        max_active_uploads: int | None = None,
     ) -> SyncBlobUploadSession:
-        return self.db.create_blob_upload_session(session)
+        return self.db.create_blob_upload_session(
+            session, quota_limit_bytes=quota_limit_bytes, max_active_uploads=max_active_uploads
+        )
 
     def get_blob_upload_session(
         self,
@@ -2143,6 +2234,14 @@ class SyncV2Store:
         dataset_id: str | None = None,
     ) -> SyncBlobUploadSession | None:
         return self.db.get_blob_upload_session(upload_id, dataset_id=dataset_id)
+
+    def blob_upload_key_metadata(
+        self, dataset_id: str, owner_user_id: str, device_id: str | None, key: str
+    ) -> dict[str, Any] | None:
+        return self.db.blob_upload_key_metadata(dataset_id, owner_user_id, device_id, key)
+
+    def completed_upload_blob(self, upload_id: str, dataset_id: str, owner_user_id: str) -> SyncBlobObject | None:
+        return self.db.completed_upload_blob(upload_id, dataset_id, owner_user_id, connection=self._connection)
 
     def cancel_blob_upload_session(
         self,
@@ -2168,19 +2267,35 @@ class SyncV2Store:
             dataset_id=dataset_id,
         )
 
-    def complete_blob_upload(self, blob: SyncBlobObjectCreate) -> SyncBlobObject:
-        return self.db.complete_blob_upload(blob, connection=self._connection)
+    def complete_blob_upload(
+        self,
+        blob: SyncBlobObjectCreate,
+        *,
+        upload_id: str | None = None,
+        inline: bool = False,
+        quota_limit_bytes: int | None = None,
+    ) -> SyncBlobObject:
+        return self.db.complete_blob_upload(
+            blob,
+            upload_id=upload_id,
+            inline=inline,
+            quota_limit_bytes=quota_limit_bytes,
+            connection=self._connection,
+        )
 
     def require_blob_upload_completion_allowed(
         self,
-        blob: SyncBlobObjectCreate,
+        blob: SyncBlobObjectCreate, *, upload_id: str | None = None,
     ) -> None:
         if self._connection is None:
             raise SyncStoreError("Sync blob completion requires a dataset guard")
         self.db.require_blob_upload_completion_allowed(
-            blob,
+            blob, upload_id=upload_id,
             connection=self._connection,
         )
+
+    def product_blob_binding(self, **binding) -> SyncBlobObject | None:
+        return self.db.product_blob_binding(**binding, connection=self._connection)
 
     def get_blob_object(
         self,

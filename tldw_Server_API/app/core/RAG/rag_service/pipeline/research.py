@@ -21,19 +21,29 @@ async def run_research_loop(rcfg: RagRunConfig, state: "PipelineState") -> None:
         and not state._classification.skip_search
     ):
         try:
+            if state._classification.search_local_db and {"sql", "claims"}.intersection(state.retrieval_sources):
+                # These sources use the standard pipeline's SQL service and claims retrieval stage.
+                return
             _research_start = time.time()
             _research_mode = rcfg.request.search_depth_mode or "balanced"
             _db_ctx = {
                 "user_id": rcfg.scope.user_id or "0",
-                "media_db_path": state.media_db_path,
-                "notes_db_path": rcfg.runtime.notes_db_path,
-                "character_db_path": rcfg.runtime.character_db_path,
-                "kanban_db_path": rcfg.runtime.kanban_db_path,
+                "allowed_sources": state.retrieval_sources,
+                "allowed_media_ids": rcfg.scope.include_media_ids,
+                "allowed_note_ids": rcfg.scope.include_note_ids,
+                "search_mode": state.retrieval_search_mode,
+                "max_results": state.retrieval_top_k,
+                "index_namespace": state.retrieval_index_namespace,
+                "workspace_id": state.workspace_id,
+                "min_score": state.retrieval_min_score,
+                "db_paths": state.build_pipeline_db_paths(),
             }
             if rcfg.runtime.media_db is not None:
                 _db_ctx["media_db"] = rcfg.runtime.media_db
             if rcfg.runtime.chacha_db is not None:
                 _db_ctx["chacha_db"] = rcfg.runtime.chacha_db
+            if rcfg.runtime.prompts_db is not None:
+                _db_ctx["prompts_db"] = rcfg.runtime.prompts_db
 
             def _positive_int_or_none(value: Any) -> Optional[int]:
                 try:
@@ -58,6 +68,8 @@ async def run_research_loop(rcfg: RagRunConfig, state: "PipelineState") -> None:
                     _effective_max_iterations = _positive_int_or_none(_os.getenv(_env_key))
 
             _progress_cb = rcfg.runtime.research_progress_callback if rcfg.research.enable_research_progress else None
+            llm_provider = rcfg.research.classifier_provider or rcfg.generation.generation_provider or "openai"
+            llm_model = rcfg.research.classifier_model or rcfg.generation.generation_model
             _registry = None
             if up.create_default_registry is not None:
                 with contextlib.suppress(TypeError, ValueError):
@@ -67,6 +79,8 @@ async def run_research_loop(rcfg: RagRunConfig, state: "PipelineState") -> None:
                         enable_image_search=bool(rcfg.generation.enable_image_search),
                         enable_video_search=bool(rcfg.generation.enable_video_search),
                         on_progress=_progress_cb,
+                        llm_provider=llm_provider,
+                        llm_model=llm_model,
                         **(
                             {"credential_runtime": rcfg.runtime.credential_runtime}
                             if rcfg.runtime.credential_runtime is not None
@@ -78,8 +92,8 @@ async def run_research_loop(rcfg: RagRunConfig, state: "PipelineState") -> None:
                 query=state.query,
                 classification=state._classification,
                 mode=_research_mode,
-                llm_provider=rcfg.research.classifier_provider or rcfg.generation.generation_provider or "openai",
-                llm_model=rcfg.research.classifier_model or rcfg.generation.generation_model,
+                llm_provider=llm_provider,
+                llm_model=llm_model,
                 max_iterations=_effective_max_iterations,
                 on_progress=_progress_cb,
                 registry=_registry,
@@ -101,21 +115,24 @@ async def run_research_loop(rcfg: RagRunConfig, state: "PipelineState") -> None:
 
             _research_docs = []
             for r_item in _research_output.all_results:
+                source = r_item.get("source")
+                try:
+                    data_source = _DS(source)
+                except ValueError:
+                    data_source = _DS.WEB_CONTENT if source in ("web", "discussion", "academic", "scraped_url") else _DS.MEDIA_DB
+                row_metadata = r_item.get("metadata") or {}
                 _research_docs.append(
                     _Doc(
                         id=str(r_item.get("id", r_item.get("url", ""))),
-                        content=str(r_item.get("content", "")),
+                        content=r_item["content"] if isinstance(r_item.get("content"), str) else "",
                         metadata={
-                            "title": r_item.get("title", ""),
-                            "url": r_item.get("url", ""),
+                            **row_metadata,
+                            "title": r_item.get("title") or row_metadata.get("title", ""),
+                            "url": r_item.get("url") or row_metadata.get("url", ""),
                             "source_type": r_item.get("source", "research"),
                             "platform": r_item.get("platform", ""),
                         },
-                        source=(
-                            _DS.WEB_CONTENT
-                            if r_item.get("source") in ("web", "discussion", "academic", "scraped_url")
-                            else _DS.MEDIA_DB
-                        ),
+                        source=data_source,
                         score=float(r_item.get("score", 0.5)),
                     )
                 )
@@ -151,6 +168,9 @@ async def run_research_loop(rcfg: RagRunConfig, state: "PipelineState") -> None:
                     for s in _research_output.steps
                 ],
             }
+
+            if "terminal_reason" in _research_output.metadata:
+                state.result.metadata["research"]["terminal_reason"] = _research_output.metadata["terminal_reason"]
 
             # Collect media search results from research steps
             if rcfg.generation.enable_image_search or rcfg.generation.enable_video_search:
@@ -204,19 +224,21 @@ async def run_research_loop(rcfg: RagRunConfig, state: "PipelineState") -> None:
                     )
 
             up.logger.info(
-                f"Research loop completed: {_research_output.total_iterations} iterations, "
+                f"Research loop ended: {_research_output.total_iterations} iterations, "
                 f"{_research_output.total_results} results in "
                 f"{_research_output.total_duration_sec:.2f}s"
             )
 
-            # Skip cache/retrieval after a successful research loop so the
-            # assembled research evidence remains the source of truth.
+            # Keep evidence from successful steps, including when a later planner call fails.
             _research_provider_stage = _research_output.metadata.get("provider_stage")
             _research_available = not (
                 isinstance(_research_provider_stage, dict)
                 and _research_provider_stage.get("verification_available") is False
             )
-            if _research_available:
+            if not _research_available:
+                # Media-only results are already in metadata and cannot ground an answer.
+                state.result.documents = [doc for doc in _research_docs if doc.content.strip()]
+            if _research_available or state.result.documents:
                 state._skip_retrieval_stack = True
                 state._skip_retrieval_reason = "research_loop"
                 state.result.metadata["research_retrieval_bypassed"] = True

@@ -362,7 +362,7 @@ describe("sidepanel flashcards route", { timeout: 60_000 }, () => {
     ).toBeInTheDocument()
     expect(
       screen.getByText(
-        "Create one editable card, generate a small draft batch, apply templates to queued drafts, review due cards here, or use full Flashcards for imports and management."
+        "Quick Draft creates 3 editable cards right here; Open Full Generator sends your selection to full Flashcards for custom mixes and Study Packs."
       )
     ).toBeInTheDocument()
     expect(
@@ -664,13 +664,11 @@ describe("sidepanel flashcards route", { timeout: 60_000 }, () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Apply" }))
   }
 
-  it("describes native template application in the sidepanel hint", () => {
+  it("distinguishes Quick Draft vs Open Full Generator in the sidepanel hint", () => {
     render(<SidepanelFlashcards />)
 
-    expect(
-      screen.getByText(/apply templates to queued drafts/)
-    ).toBeInTheDocument()
-    expect(screen.getByText(/review due cards here/)).toBeInTheDocument()
+    expect(screen.getByText(/Quick Draft creates 3 editable cards right here/)).toBeInTheDocument()
+    expect(screen.getByText(/Open Full Generator sends your selection to full Flashcards/)).toBeInTheDocument()
     expect(
       screen.queryByText(/for templates, imports, and review/)
     ).not.toBeInTheDocument()

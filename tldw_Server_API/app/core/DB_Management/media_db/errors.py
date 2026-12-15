@@ -9,12 +9,20 @@ class DatabaseError(Exception):
     """Base exception for database related errors."""
 
 
+class MediaDatabaseFileNotFound(FileNotFoundError):
+    """An existing-only SQLite open verified that its database path is absent."""
+
+
 class SchemaError(DatabaseError):
     """Exception for schema version mismatches or migration failures."""
 
 
 class InputError(ValueError):
     """Custom exception for input validation errors."""
+
+
+class InactiveMediaParentError(InputError):
+    """The requested media parent is unavailable for a public content write."""
 
 
 class ConflictError(DatabaseError):
@@ -38,3 +46,10 @@ class ConflictError(DatabaseError):
         if self.identifier is not None:
             details.append(f"ID: {self.identifier}")
         return f"{base} ({', '.join(details)})" if details else base
+
+
+class TemplateNameConflict(InputError):
+    """An active chunking template already owns this name."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(f"Template with name '{name}' already exists")

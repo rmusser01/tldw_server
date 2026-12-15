@@ -1,11 +1,14 @@
 from __future__ import annotations
 
-from typing import Any, Dict
 from types import SimpleNamespace
+from typing import Any, Dict
 
 import pytest
 
 from tldw_Server_API.app.core.Web_Scraping import WebSearch_APIs as web_search
+from tldw_Server_API.app.core.Web_Scraping import search_support
+from tldw_Server_API.app.core.Web_Scraping.search import dispatch, workflow
+from tldw_Server_API.app.core.Web_Scraping.search_providers import brave, duckduckgo, google, kagi, serper, tavily
 
 
 def test_aggregate_results_returns_structured_payload(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -15,8 +18,8 @@ def test_aggregate_results_returns_structured_payload(monkeypatch: pytest.Monkey
     def fake_summarize(**_: Any) -> str:
         return "Chunk summary"
 
-    monkeypatch.setattr(web_search, "summarize", fake_summarize)
-    monkeypatch.setattr(web_search, "chat_api_call", fake_chat_api_call)
+    monkeypatch.setattr(workflow, "summarize", fake_summarize)
+    monkeypatch.setattr(workflow, "chat_api_call", fake_chat_api_call)
 
     relevant_results = {
         "0": {"content": "Summary content", "reasoning": "Contains the answer"}
@@ -47,8 +50,8 @@ def test_aggregate_results_handles_large_context(monkeypatch: pytest.MonkeyPatch
     def fake_chat_api_call(**_: Any) -> str:
         return "Final aggregated answer."
 
-    monkeypatch.setattr(web_search, "summarize", fake_summarize)
-    monkeypatch.setattr(web_search, "chat_api_call", fake_chat_api_call)
+    monkeypatch.setattr(workflow, "summarize", fake_summarize)
+    monkeypatch.setattr(workflow, "chat_api_call", fake_chat_api_call)
 
     large_snippet = "Paris is the capital of France. " * 300  # ~8400 characters
     relevant_results = {
@@ -92,11 +95,11 @@ async def test_search_result_relevance_filters_irrelevant_results(monkeypatch: p
     async def instant_sleep(_: float) -> None:
         return None
 
-    monkeypatch.setattr(web_search, "scrape_article", fake_scrape_article)
-    monkeypatch.setattr(web_search, "summarize", fake_summarize)
-    monkeypatch.setattr(web_search, "chat_api_call", fake_chat_api_call)
-    monkeypatch.setattr(web_search.asyncio, "sleep", instant_sleep)
-    monkeypatch.setattr(web_search, "get_loaded_config", lambda: {})
+    monkeypatch.setattr(workflow, "scrape_article", fake_scrape_article)
+    monkeypatch.setattr(workflow, "summarize", fake_summarize)
+    monkeypatch.setattr(workflow, "chat_api_call", fake_chat_api_call)
+    monkeypatch.setattr(workflow.asyncio, "sleep", instant_sleep)
+    monkeypatch.setattr(workflow, "get_loaded_config", lambda: {})
 
     search_results = [
         {"id": "keep", "url": "https://example.com/keep", "content": "Snippet keep"},
@@ -131,8 +134,7 @@ def test_search_web_brave_builds_expected_request(monkeypatch: pytest.MonkeyPatc
         fake_get.last_request = {"url": url, "headers": headers, "params": params}  # type: ignore[attr-defined]
         return DummyResponse()
 
-    # Patch the Brave wrapper seam instead of requests.get
-    monkeypatch.setattr(web_search, "brave_http_get", fake_get)
+    monkeypatch.setattr(brave, "brave_http_get", fake_get)
     from tldw_Server_API.app.core.Security import egress as egress_module
     monkeypatch.setattr(
         egress_module,
@@ -140,7 +142,7 @@ def test_search_web_brave_builds_expected_request(monkeypatch: pytest.MonkeyPatc
         lambda url: SimpleNamespace(allowed=True),
     )
     monkeypatch.setattr(
-        web_search,
+        brave,
         "get_loaded_config",
         lambda: {
             "search_engines": {
@@ -183,7 +185,7 @@ def test_search_web_brave_blocks_with_shared_policy_reason(monkeypatch: pytest.M
     )
 
     monkeypatch.setattr(
-        web_search,
+        search_support,
         "decide_web_outbound_policy_sync",
         lambda *args, **kwargs: WebOutboundPolicyDecision(
             allowed=False,
@@ -192,17 +194,16 @@ def test_search_web_brave_blocks_with_shared_policy_reason(monkeypatch: pytest.M
             stage=kwargs.get("stage", "provider_request"),
             source=kwargs.get("source", "websearch_brave"),
         ),
-        raising=False,
     )
     monkeypatch.setattr(
-        web_search,
+        brave,
         "brave_http_get",
         lambda *args, **kwargs: (_ for _ in ()).throw(
             AssertionError("provider HTTP call should not run when outbound policy blocks")
         ),
     )
     monkeypatch.setattr(
-        web_search,
+        brave,
         "get_loaded_config",
         lambda: {"search_engines": {"brave_search_ai_api_key": "ai-key"}},
     )
@@ -223,7 +224,7 @@ def test_perform_websearch_duckduckgo_surfaces_policy_denial(monkeypatch: pytest
     )
 
     monkeypatch.setattr(
-        web_search,
+        search_support,
         "decide_web_outbound_policy_sync",
         lambda *args, **kwargs: WebOutboundPolicyDecision(
             allowed=False,
@@ -232,10 +233,9 @@ def test_perform_websearch_duckduckgo_surfaces_policy_denial(monkeypatch: pytest
             stage=kwargs.get("stage", "provider_request"),
             source=kwargs.get("source", "websearch_duckduckgo_html"),
         ),
-        raising=False,
     )
     monkeypatch.setattr(
-        web_search,
+        duckduckgo,
         "fetch",
         lambda *args, **kwargs: (_ for _ in ()).throw(
             AssertionError("provider fetch should not run when outbound policy blocks")
@@ -258,7 +258,7 @@ def test_perform_websearch_sanitizes_provider_failures(monkeypatch: pytest.Monke
     def fail_search(*_args: Any, **_kwargs: Any) -> Dict[str, Any]:
         raise RuntimeError("provider failed at /private/websearch/token")
 
-    monkeypatch.setattr(web_search, "search_web_tavily", fail_search)
+    monkeypatch.setattr(dispatch, "search_web_tavily", fail_search)
 
     result = web_search.perform_websearch(
         "tavily",
@@ -282,7 +282,7 @@ def test_generate_and_search_propagates_searx_overrides(monkeypatch: pytest.Monk
         captured.update(kwargs)
         return {"results": []}
 
-    monkeypatch.setattr(web_search, "search_web_searx", fake_search_web_searx)
+    monkeypatch.setattr(dispatch, "search_web_searx", fake_search_web_searx)
 
     result = web_search.generate_and_search(
         "test query",
@@ -305,11 +305,11 @@ def test_generate_and_search_propagates_searx_overrides(monkeypatch: pytest.Monk
 
 def test_analyze_question_accepts_json_array_response(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
-        web_search,
+        workflow,
         "_call_adapter_text",
         lambda **_kwargs: '["alpha", " beta ", "", "ALPHA"]',
     )
-    monkeypatch.setattr(web_search, "get_loaded_config", lambda: {})
+    monkeypatch.setattr(workflow, "get_loaded_config", lambda: {})
 
     result = web_search.analyze_question("main query", "openai")
 
@@ -319,11 +319,11 @@ def test_analyze_question_accepts_json_array_response(monkeypatch: pytest.Monkey
 
 def test_analyze_question_accepts_json_object_response(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
-        web_search,
+        workflow,
         "_call_adapter_text",
         lambda **_kwargs: '{"sub_questions": ["one", "two"]}',
     )
-    monkeypatch.setattr(web_search, "get_loaded_config", lambda: {})
+    monkeypatch.setattr(workflow, "get_loaded_config", lambda: {})
 
     result = web_search.analyze_question("main query", "openai")
 
@@ -332,8 +332,8 @@ def test_analyze_question_accepts_json_object_response(monkeypatch: pytest.Monke
 
 
 def test_analyze_question_empty_response_falls_back_to_no_subquestions(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(web_search, "_call_adapter_text", lambda **_kwargs: "{}")
-    monkeypatch.setattr(web_search, "get_loaded_config", lambda: {})
+    monkeypatch.setattr(workflow, "_call_adapter_text", lambda **_kwargs: "{}")
+    monkeypatch.setattr(workflow, "get_loaded_config", lambda: {})
 
     result = web_search.analyze_question("main query", "openai")
 
@@ -363,9 +363,9 @@ def test_generate_and_search_dedupes_and_sanitizes_subqueries(monkeypatch: pytes
         captured_queries.append(str(kwargs.get("search_query")))
         return {"results": [], "total_results_found": 0, "search_time": 0.0}
 
-    monkeypatch.setattr(web_search, "analyze_question", fake_analyze_question)
-    monkeypatch.setattr(web_search, "perform_websearch", fake_perform_websearch)
-    monkeypatch.setattr(web_search.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(workflow, "analyze_question", fake_analyze_question)
+    monkeypatch.setattr(workflow, "perform_websearch", fake_perform_websearch)
+    monkeypatch.setattr(workflow.time, "sleep", lambda _seconds: None)
 
     result = web_search.generate_and_search(
         "Main Query",
@@ -387,11 +387,11 @@ def test_generate_and_search_dedupes_and_sanitizes_subqueries(monkeypatch: pytes
 
 def test_generate_and_search_surfaces_processing_errors_when_no_results(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
-        web_search,
+        workflow,
         "perform_websearch",
         lambda **_kwargs: {"processing_error": "provider failed"},
     )
-    monkeypatch.setattr(web_search.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(workflow.time, "sleep", lambda _seconds: None)
 
     result = web_search.generate_and_search(
         "Main Query",
@@ -421,7 +421,7 @@ def test_perform_websearch_tavily_forwards_site_whitelist(monkeypatch: pytest.Mo
         captured["site_blacklist"] = site_blacklist
         return {"results": []}
 
-    monkeypatch.setattr(web_search, "search_web_tavily", fake_search_web_tavily)
+    monkeypatch.setattr(dispatch, "search_web_tavily", fake_search_web_tavily)
 
     result = web_search.perform_websearch(
         search_engine="tavily",
@@ -446,12 +446,12 @@ def test_search_web_tavily_sanitizes_fetch_errors(monkeypatch: pytest.MonkeyPatc
     from tldw_Server_API.app.core import http_client
 
     monkeypatch.setattr(
-        web_search,
+        tavily,
         "get_loaded_config",
         lambda: {"search_engines": {"tavily_search_api_key": "test-key"}},
     )
     monkeypatch.setattr(
-        web_search,
+        tavily,
         "_enforce_provider_outbound_policy",
         lambda *_args, **_kwargs: None,
     )
@@ -475,10 +475,10 @@ def test_perform_websearch_google_forwards_google_domain(monkeypatch: pytest.Mon
         captured.update(kwargs)
         return {}
 
-    monkeypatch.setattr(web_search, "search_web_google", fake_search_web_google)
-    monkeypatch.setattr(web_search, "process_web_search_results", lambda *_args, **_kwargs: {"search_engine": "google"})
+    monkeypatch.setattr(dispatch, "search_web_google", fake_search_web_google)
+    monkeypatch.setattr(dispatch, "process_web_search_results", lambda *_args, **_kwargs: {"search_engine": "google"})
     monkeypatch.setattr(
-        web_search,
+        dispatch,
         "get_loaded_config",
         lambda: {
             "search_engines": {
@@ -509,10 +509,10 @@ def test_perform_websearch_google_multi_blacklist_does_not_set_site_search(monke
         captured.update(kwargs)
         return {}
 
-    monkeypatch.setattr(web_search, "search_web_google", fake_search_web_google)
-    monkeypatch.setattr(web_search, "process_web_search_results", lambda *_args, **_kwargs: {"search_engine": "google"})
+    monkeypatch.setattr(dispatch, "search_web_google", fake_search_web_google)
+    monkeypatch.setattr(dispatch, "process_web_search_results", lambda *_args, **_kwargs: {"search_engine": "google"})
     monkeypatch.setattr(
-        web_search,
+        dispatch,
         "get_loaded_config",
         lambda: {
             "search_engines": {
@@ -546,8 +546,8 @@ def test_perform_websearch_searx_maps_safesearch(monkeypatch: pytest.MonkeyPatch
         captured.update(kwargs)
         return {"results": []}
 
-    monkeypatch.setattr(web_search, "search_web_searx", fake_search_web_searx)
-    monkeypatch.setattr(web_search, "process_web_search_results", lambda *_args, **_kwargs: {"search_engine": "searx"})
+    monkeypatch.setattr(dispatch, "search_web_searx", fake_search_web_searx)
+    monkeypatch.setattr(dispatch, "process_web_search_results", lambda *_args, **_kwargs: {"search_engine": "searx"})
 
     result = web_search.perform_websearch(
         search_engine="searx",
@@ -570,7 +570,7 @@ def test_perform_websearch_serper_forwards_arguments(monkeypatch: pytest.MonkeyP
         captured.update(kwargs)
         return {"organic": []}
 
-    monkeypatch.setattr(web_search, "search_web_serper", fake_search_web_serper)
+    monkeypatch.setattr(dispatch, "search_web_serper", fake_search_web_serper)
 
     result = web_search.perform_websearch(
         search_engine="serper",
@@ -633,7 +633,7 @@ def test_search_web_serper_builds_expected_request(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(http_client, "fetch_json", fake_fetch_json)
     monkeypatch.setattr(egress_module, "evaluate_url_policy", lambda _url: SimpleNamespace(allowed=True))
     monkeypatch.setattr(
-        web_search,
+        serper,
         "get_loaded_config",
         lambda: {
             "search_engines": {
@@ -643,7 +643,7 @@ def test_search_web_serper_builds_expected_request(monkeypatch: pytest.MonkeyPat
         },
     )
 
-    result = web_search.search_web_serper(
+    result = serper.search_web_serper(
         search_query="capital of france",
         result_count=7,
         content_country="FR",
@@ -693,7 +693,7 @@ def test_search_web_google_forwards_google_domain_to_googlehost(monkeypatch: pyt
     monkeypatch.setattr(http_client, "fetch_json", fake_fetch_json)
     monkeypatch.setattr(egress_module, "evaluate_url_policy", lambda _url: SimpleNamespace(allowed=True))
     monkeypatch.setattr(
-        web_search,
+        google,
         "get_loaded_config",
         lambda: {"search_engines": {"google_search_api_url": "https://example.com/customsearch/v1"}},
     )
@@ -731,7 +731,7 @@ def test_search_web_google_applies_multi_domain_blacklist_to_query(monkeypatch: 
     monkeypatch.setattr(http_client, "fetch_json", fake_fetch_json)
     monkeypatch.setattr(egress_module, "evaluate_url_policy", lambda _url: SimpleNamespace(allowed=True))
     monkeypatch.setattr(
-        web_search,
+        google,
         "get_loaded_config",
         lambda: {"search_engines": {"google_search_api_url": "https://example.com/customsearch/v1"}},
     )
@@ -768,7 +768,7 @@ def test_search_web_kagi_uses_correct_endpoint(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(http_client, "fetch_json", fake_fetch_json)
     monkeypatch.setattr(egress_module, "evaluate_url_policy", lambda _url: SimpleNamespace(allowed=True))
     monkeypatch.setattr(
-        web_search,
+        kagi,
         "get_loaded_config",
         lambda: {"search_engines": {"kagi_search_api_key": "kagi-key"}},
     )
@@ -779,8 +779,10 @@ def test_search_web_kagi_uses_correct_endpoint(monkeypatch: pytest.MonkeyPatch) 
     assert captured["method"] == "GET"
     assert captured["url"] == "https://kagi.com/api/v0/search"
     assert "/search/search" not in captured["url"]
+    assert captured["headers"] == {"Authorization": "Bot kagi-key"}
     assert captured["params"]["q"] == "capital of france"
     assert captured["params"]["limit"] == 4
+    assert captured["timeout"] == 15.0
 
 
 def test_search_web_serper_uses_env_key_when_config_missing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -800,7 +802,7 @@ def test_search_web_serper_uses_env_key_when_config_missing(monkeypatch: pytest.
     monkeypatch.setattr(http_client, "fetch_json", fake_fetch_json)
     monkeypatch.setattr(egress_module, "evaluate_url_policy", lambda _url: SimpleNamespace(allowed=True))
     monkeypatch.setattr(
-        web_search,
+        serper,
         "get_loaded_config",
         lambda: {
             "search_engines": {
@@ -811,7 +813,7 @@ def test_search_web_serper_uses_env_key_when_config_missing(monkeypatch: pytest.
     monkeypatch.delenv("SEARCH_ENGINE_API_KEY_SERPER", raising=False)
     monkeypatch.setenv("SERPER_API_KEY", "env-serper-key")
 
-    result = web_search.search_web_serper(search_query="capital of france")
+    result = serper.search_web_serper(search_query="capital of france")
 
     assert result == {"organic": []}
     assert captured["method"] == "POST"
@@ -826,7 +828,7 @@ def test_generate_and_search_propagates_include_domains_alias(monkeypatch: pytes
         captured.update(kwargs)
         return {"results": [], "total_results_found": 0, "search_time": 0.0}
 
-    monkeypatch.setattr(web_search, "perform_websearch", fake_perform_websearch)
+    monkeypatch.setattr(workflow, "perform_websearch", fake_perform_websearch)
 
     result = web_search.generate_and_search(
         "test query",
@@ -856,7 +858,7 @@ def test_generate_and_search_propagates_provider_warnings_and_error(monkeypatch:
             "processing_error": None,
         }
 
-    monkeypatch.setattr(web_search, "perform_websearch", fake_perform_websearch)
+    monkeypatch.setattr(workflow, "perform_websearch", fake_perform_websearch)
 
     result = web_search.generate_and_search(
         "rust memory safety",
@@ -919,9 +921,9 @@ def test_generate_and_search_surfaces_provider_error_as_warning_when_results_exi
             }
         raise AssertionError(f"Unexpected query: {search_query}")
 
-    monkeypatch.setattr(web_search, "analyze_question", fake_analyze_question)
-    monkeypatch.setattr(web_search, "perform_websearch", fake_perform_websearch)
-    monkeypatch.setattr(web_search.time, "sleep", fake_sleep)
+    monkeypatch.setattr(workflow, "analyze_question", fake_analyze_question)
+    monkeypatch.setattr(workflow, "perform_websearch", fake_perform_websearch)
+    monkeypatch.setattr(workflow.time, "sleep", fake_sleep)
 
     result = web_search.generate_and_search(
         "rust memory safety",
@@ -965,10 +967,10 @@ async def test_search_result_relevance_uses_fallback_content_when_scrape_fails(
     def fake_chat_api_call(**_: Any) -> str:
         return "Selected Answer: True\nReasoning: Snippet is relevant."
 
-    monkeypatch.setattr(web_search, "scrape_article", failing_scrape_article)
-    monkeypatch.setattr(web_search, "summarize", fake_summarize)
-    monkeypatch.setattr(web_search, "chat_api_call", fake_chat_api_call)
-    monkeypatch.setattr(web_search, "get_loaded_config", lambda: {})
+    monkeypatch.setattr(workflow, "scrape_article", failing_scrape_article)
+    monkeypatch.setattr(workflow, "summarize", fake_summarize)
+    monkeypatch.setattr(workflow, "chat_api_call", fake_chat_api_call)
+    monkeypatch.setattr(workflow, "get_loaded_config", lambda: {})
 
     relevant = await web_search.search_result_relevance(
         search_results=[
@@ -1049,9 +1051,9 @@ async def test_search_discussions_uses_preprocessed_results_without_reprocessing
         captured["to_thread_calls"] += 1
         return func(*args, **kwargs)
 
-    monkeypatch.setattr(web_search, "perform_websearch", fake_perform_websearch)
-    monkeypatch.setattr(web_search, "process_web_search_results", fail_process_results)
-    monkeypatch.setattr(web_search.asyncio, "to_thread", fake_to_thread)
+    monkeypatch.setattr(workflow, "perform_websearch", fake_perform_websearch)
+    monkeypatch.setattr(workflow, "process_web_search_results", fail_process_results)
+    monkeypatch.setattr(workflow.asyncio, "to_thread", fake_to_thread)
 
     docs = await web_search.search_discussions(
         query="rag feedback",
@@ -1089,9 +1091,9 @@ async def test_analyze_and_aggregate_runs_aggregation_off_the_event_loop_thread(
         seen["chat"] = threading.get_ident()
         return "Aggregated answer text."
 
-    monkeypatch.setattr(web_search, "search_result_relevance", fake_relevance)
-    monkeypatch.setattr(web_search, "summarize", fake_summarize)
-    monkeypatch.setattr(web_search, "chat_api_call", fake_chat_api_call)
+    monkeypatch.setattr(workflow, "search_result_relevance", fake_relevance)
+    monkeypatch.setattr(workflow, "summarize", fake_summarize)
+    monkeypatch.setattr(workflow, "chat_api_call", fake_chat_api_call)
 
     result = await web_search.analyze_and_aggregate(
         {"results": []},

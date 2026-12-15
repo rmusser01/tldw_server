@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 from typing import Any
 
 from tldw_Server_API.app.core.Slides.visual_style_catalog import (
@@ -175,7 +176,7 @@ def apply_visual_block_fallback(slide: dict[str, Any]) -> dict[str, Any]:
         block_type = str(block.get("type") or "generic").strip() or "generic"
         block["type"] = block_type
         normalized_blocks.append(block)
-        fallback_lines.extend(_compile_block_fallback(block))
+        fallback_lines.extend(compile_block_fallback(block))
 
     metadata["visual_blocks"] = normalized_blocks
     slide["metadata"] = metadata
@@ -184,10 +185,37 @@ def apply_visual_block_fallback(slide: dict[str, Any]) -> dict[str, Any]:
     return slide
 
 
-def _compile_block_fallback(block: dict[str, Any]) -> list[str]:
+def visual_blocks(metadata: Any) -> list[dict[str, Any]]:
+    """Read visual blocks from model or stored slide metadata without mutating it."""
+    blocks = metadata.get("visual_blocks") if isinstance(metadata, dict) else None
+    return [block for block in blocks if isinstance(block, dict)] if isinstance(blocks, list) else []
+
+
+def slide_body_with_visuals(content: str, blocks: list[dict[str, Any]]) -> str:
+    """Append missing supported visual lines while preserving the authored body."""
+    if not blocks:
+        return content
+    represented = Counter(" ".join(line.split()) for line in content.splitlines())
+    missing: list[str] = []
+    for block in blocks:
+        if str(block.get("type") or "").strip() not in _SUPPORTED_VISUAL_BLOCK_TYPES:
+            continue
+        for line in compile_block_fallback(block):
+            normalized = " ".join(line.split())
+            if represented[normalized] > 0:
+                represented[normalized] -= 1
+            else:
+                missing.append(line)
+    if not missing:
+        return content
+    fallback = "\n".join(missing)
+    return f"{content}\n\n{fallback}" if content.strip() else fallback
+
+
+def compile_block_fallback(block: dict[str, Any]) -> list[str]:
     """Compile a structured visual block into readable markdown fallback lines."""
 
-    block_type = block.get("type")
+    block_type = str(block.get("type") or "").strip()
     if block_type == "timeline":
         return _compile_timeline(block)
     if block_type == "comparison_matrix":
@@ -264,6 +292,14 @@ def _compile_process_flow(block: dict[str, Any]) -> list[str]:
     return lines or _compile_generic_block(block)
 
 
+def stat_value_text(item: dict[str, Any]) -> str:
+    """Use the provided value, including zero, or the legacy stat alias."""
+    value = item.get("value")
+    if value is None:
+        value = item.get("stat")
+    return "" if value is None else str(value).strip()
+
+
 def _compile_stat_group(block: dict[str, Any]) -> list[str]:
     """Compile a stat group block into metric bullets."""
 
@@ -275,7 +311,7 @@ def _compile_stat_group(block: dict[str, Any]) -> list[str]:
         if not isinstance(item, dict):
             continue
         label = str(item.get("label") or item.get("name") or "Metric").strip()
-        value = str(item.get("value") or item.get("stat") or "").strip()
+        value = stat_value_text(item)
         context = str(item.get("context") or item.get("description") or "").strip()
         line = f"- {label}"
         if value:

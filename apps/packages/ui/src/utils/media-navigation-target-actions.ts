@@ -1,4 +1,5 @@
 import type { MediaNavigationTargetLike } from "@/utils/media-navigation-target"
+import { smoothScrollBehavior } from "@/utils/reduced-motion"
 
 export const MEDIA_NAVIGATION_TARGET_EVENT = "tldw:media-navigation:target"
 
@@ -93,7 +94,7 @@ const scrollElementIntoView = (
 ): boolean => {
   if (typeof node.scrollIntoView !== "function") return false
   node.scrollIntoView({
-    behavior: smoothScroll ? "smooth" : "auto",
+    behavior: smoothScroll ? smoothScrollBehavior() : "auto",
     block: "start",
     inline: "nearest"
   })

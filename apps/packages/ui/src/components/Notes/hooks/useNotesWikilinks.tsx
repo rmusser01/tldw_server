@@ -104,6 +104,9 @@ export function useNotesWikilinks(deps: UseNotesWikilinksDeps) {
   } = deps
 
   const [wikilinkSelectionIndex, setWikilinkSelectionIndex] = React.useState(0)
+  const [dismissedWikilinkKey, setDismissedWikilinkKey] = React.useState<string | null>(null)
+  // The Rich editor's [[query, so its suggestions search the whole library too (R2-LNK-01).
+  const [richWikilinkQueryText, setRichWikilinkQueryText] = React.useState('')
   const [largePreviewReady, setLargePreviewReady] = React.useState(true)
 
   const wikilinkCandidates = React.useMemo(() => {
@@ -151,17 +154,27 @@ export function useNotesWikilinks(deps: UseNotesWikilinksDeps) {
     [wikilinkCandidates]
   )
 
-  const activeWikilinkQuery = React.useMemo<ActiveWikilinkQuery | null>(() => {
+  const rawActiveWikilinkQuery = React.useMemo<ActiveWikilinkQuery | null>(() => {
     if (editorDisabled) return null
     if (editorCursorIndex == null) return null
     return getActiveWikilinkQuery(content, editorCursorIndex)
   }, [content, editorCursorIndex, editorDisabled])
 
+  const rawWikilinkKey = rawActiveWikilinkQuery
+    ? `${rawActiveWikilinkQuery.start}:${rawActiveWikilinkQuery.query}`
+    : null
+
+  const activeWikilinkQuery = React.useMemo<ActiveWikilinkQuery | null>(() => {
+    if (!rawActiveWikilinkQuery) return null
+    if (dismissedWikilinkKey && dismissedWikilinkKey === rawWikilinkKey) return null
+    return rawActiveWikilinkQuery
+  }, [dismissedWikilinkKey, rawActiveWikilinkQuery, rawWikilinkKey])
+
   const serverLookupsEnabled = isOnline && authorityScope != null
 
   // Autocomplete searches titles across the whole library, not just the
   // loaded list page (NE-02).
-  const wikilinkQueryText = activeWikilinkQuery?.query.trim() ?? ''
+  const wikilinkQueryText = activeWikilinkQuery?.query.trim() || richWikilinkQueryText.trim()
   const debouncedWikilinkQueryText = useDebounce(wikilinkQueryText, WIKILINK_SUGGEST_DEBOUNCE_MS)
   const { data: serverWikilinkCandidates } = useQuery({
     queryKey: ['notes-wikilink-suggest', authorityScope, debouncedWikilinkQueryText],
@@ -342,23 +355,21 @@ export function useNotesWikilinks(deps: UseNotesWikilinksDeps) {
       }
       if (event.key === 'Escape') {
         event.preventDefault()
-        const closeCursor = activeWikilinkQuery.start
-        setEditorCursorIndex(closeCursor)
-        window.requestAnimationFrame(() => {
-          const textarea = contentTextareaRef.current
-          if (!textarea) return
-          textarea.focus()
-          textarea.setSelectionRange(closeCursor, closeCursor)
-        })
+        // Dismiss the suggestion popover in place without jumping the caret backwards.
+        if (rawWikilinkKey) {
+          setDismissedWikilinkKey(rawWikilinkKey)
+        }
+        return
       }
     },
-    [activeWikilinkQuery, applyWikilinkSuggestion, content, contentTextareaRef, editorDisabled, resizeEditorTextarea, setContentDirty, setEditorCursorIndex, wikilinkSelectionIndex, wikilinkSuggestions]
+    [activeWikilinkQuery, applyWikilinkSuggestion, content, contentTextareaRef, editorDisabled, rawWikilinkKey, resizeEditorTextarea, setContentDirty, setEditorCursorIndex, wikilinkSelectionIndex, wikilinkSuggestions]
   )
 
   // Effects
   React.useEffect(() => {
     setWikilinkSelectionIndex(0)
-  }, [activeWikilinkQuery?.start, activeWikilinkQuery?.query])
+    setDismissedWikilinkKey((current) => (current && current === rawWikilinkKey ? current : null))
+  }, [rawWikilinkKey])
 
   React.useEffect(() => {
     if (wikilinkSuggestions.length === 0) return
@@ -398,5 +409,7 @@ export function useNotesWikilinks(deps: UseNotesWikilinksDeps) {
     largePreviewReady,
     applyWikilinkSuggestion,
     handleEditorKeyDown,
+    serverWikilinkCandidates: serverLookupsEnabled ? serverWikilinkCandidates : undefined,
+    setRichWikilinkQueryText,
   }
 }

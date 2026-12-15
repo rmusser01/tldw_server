@@ -21,14 +21,16 @@ The lifetime assertion is made *inside* the stubbed `fetch_json`, which is the o
 moment that matters: the file has to exist when the request is made, not merely at some
 point during the call.
 
-These tests call `_ocr_via_vllm` directly. That is deliberate: it is the unit whose
-temp-file contract is under test, and the public `ocr_image` wraps it in a CLI or
+These tests call the OpenAI-compatible HTTP adapters directly. They are the units whose
+temp-file contract is under test. The public `ocr_image` wraps them in a CLI or
 transformers fallback that swallows the failure and would mask every assertion here.
 """
 
 from __future__ import annotations
 
+import base64
 import os
+from pathlib import Path
 from typing import Any, Callable
 
 import pytest
@@ -41,22 +43,24 @@ _PNG = (
     b"\x01\x00\x00\x05\x00\x01\x0d\n\x2d\xb4\x00\x00\x00\x00IEND\xaeB`\x82"
 )
 
-# (module path, env prefix, extra positional args for _ocr_via_vllm)
+# The byte-oriented adapters own staged files for one synchronous request.
 _BACKENDS = [
     ("dots_ocr", "DOTS_VLLM", ()),
     ("hunyuan_ocr", "HUNYUAN_VLLM", ()),
     ("nemotron_parse", "NEMOTRON_VLLM", (False,)),
+    ("dolphin_ocr", "DOLPHIN", ()),
 ]
 
 
-def _load(module_name: str):
-    """Import one OCR backend module by its short name."""
+def _load_request(module_name: str):
+    """Load the adapter's OpenAI-compatible request function."""
     import importlib
 
-    return importlib.import_module(
+    module = importlib.import_module(
         "tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.backends."
         f"{module_name}"
     )
+    return module._ocr_via_openai if module_name == "dolphin_ocr" else module._ocr_via_vllm
 
 
 def _run_path_url_request(
@@ -66,9 +70,9 @@ def _run_path_url_request(
     extra_args: tuple[Any, ...],
     on_request: Callable[[str], None],
 ) -> None:
-    """Drive `_ocr_via_vllm` down its path-URL branch with a stubbed transport."""
-    module = _load(module_name)
-    monkeypatch.setenv(f"{env_prefix}_URL", "http://ocr.invalid/v1/chat/completions")
+    """Send an image by shared path through a stubbed transport."""
+    request = _load_request(module_name)
+    monkeypatch.setenv(f"{env_prefix}_URL", "http://localhost/v1/chat/completions")
     monkeypatch.setenv(f"{env_prefix}_USE_DATA_URL", "false")
     # nemotron reads its flag through _env_bool, which accepts the same spelling.
 
@@ -77,6 +81,7 @@ def _run_path_url_request(
         image_url = next(
             part["image_url"]["url"] for part in content if part["type"] == "image_url"
         )
+        assert Path(image_url).read_bytes() == _PNG
         on_request(image_url)
         return {"choices": [{"message": {"content": "page text"}}]}
 
@@ -84,7 +89,7 @@ def _run_path_url_request(
         "tldw_Server_API.app.core.http_client.fetch_json", _fake_fetch_json
     )
 
-    module._ocr_via_vllm(_PNG, "prompt", *extra_args)
+    request(_PNG, "prompt", *extra_args)
 
 
 @pytest.mark.parametrize(("module_name", "env_prefix", "extra_args"), _BACKENDS)
@@ -181,8 +186,8 @@ def test_a_failed_write_does_not_leak_the_temp_file(
     write and cleaned up if it raises -- otherwise a full or read-only filesystem leaves
     one partial image per page attempt.
     """
-    module = _load(module_name)
-    monkeypatch.setenv(f"{env_prefix}_URL", "http://ocr.invalid/v1/chat/completions")
+    request = _load_request(module_name)
+    monkeypatch.setenv(f"{env_prefix}_URL", "http://localhost/v1/chat/completions")
     monkeypatch.setenv(f"{env_prefix}_USE_DATA_URL", "false")
 
     created: list[str] = []
@@ -230,7 +235,7 @@ def test_a_failed_write_does_not_leak_the_temp_file(
     monkeypatch.setattr(runtime_support.os, "unlink", _windows_unlink)
 
     with pytest.raises(OSError):
-        module._ocr_via_vllm(_PNG, "prompt", *extra_args)
+        request(_PNG, "prompt", *extra_args)
 
     assert created, f"{module_name} never created a temp file"
     assert not os.path.exists(created[0]), (
@@ -247,9 +252,13 @@ def test_data_url_mode_writes_no_temp_file(
     extra_args: tuple[Any, ...],
 ) -> None:
     """Control: the default branch is unaffected by the fix."""
-    module = _load(module_name)
-    monkeypatch.setenv(f"{env_prefix}_URL", "http://ocr.invalid/v1/chat/completions")
+    request = _load_request(module_name)
+    monkeypatch.setenv(f"{env_prefix}_URL", "http://localhost/v1/chat/completions")
     monkeypatch.setenv(f"{env_prefix}_USE_DATA_URL", "true")
+    def reject_temp_file(*args, **kwargs):
+        pytest.fail("inline mode staged a file")
+
+    monkeypatch.setattr("tempfile.NamedTemporaryFile", reject_temp_file)
     seen: dict[str, str] = {}
 
     def _fake_fetch_json(*, method: str, url: str, json: dict, timeout: int) -> dict:
@@ -262,6 +271,6 @@ def test_data_url_mode_writes_no_temp_file(
     monkeypatch.setattr(
         "tldw_Server_API.app.core.http_client.fetch_json", _fake_fetch_json
     )
-    module._ocr_via_vllm(_PNG, "prompt", *extra_args)
+    request(_PNG, "prompt", *extra_args)
 
-    assert seen["url"].startswith("data:image/png;base64,"), module_name
+    assert seen["url"] == "data:image/png;base64," + base64.b64encode(_PNG).decode("ascii"), module_name

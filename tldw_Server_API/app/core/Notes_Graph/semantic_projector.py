@@ -34,6 +34,7 @@ from .graph_service import (
     SemanticGraphCandidateResult,
     _decode_cursor,
     bind_semantic_cursor,
+    set_retained_edge_metadata,
 )
 from .semantic_capabilities import (
     semantic_capability_binding_matches,
@@ -190,7 +191,8 @@ def compose_semantic_graph(
         selected_node_ids.append(node.id)
         selected_node_set.add(node.id)
 
-    nodes = [node_map[node_id].model_copy(update={"degree": degrees[node_id]}) for node_id in selected_node_ids]
+    nodes = [node_map[node_id].model_copy() for node_id in selected_node_ids]
+    set_retained_edge_metadata(nodes, selected_edges)
     return public_graph.model_copy(
         update={
             "nodes": nodes,

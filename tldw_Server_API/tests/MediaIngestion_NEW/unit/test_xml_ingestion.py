@@ -71,7 +71,7 @@ def test_import_xml_handler_sanitizes_unexpected_processing_failure(monkeypatch)
 
 
 @pytest.mark.unit
-def test_import_xml_handler_uses_managed_media_database(monkeypatch):
+def test_import_xml_handler_uses_managed_media_database(monkeypatch, tmp_path):
     if not xml_lib._DEFUSED_AVAILABLE:
         pytest.skip("defusedxml not installed")
 
@@ -116,7 +116,9 @@ def test_import_xml_handler_uses_managed_media_database(monkeypatch):
         raising=False,
     )
 
-    xml_file = io.BytesIO(b"<root><item>Hello</item><item>World</item></root>")
+    source = '<?xml version="1.0"?>\r\n<root a="Hello"><item><![CDATA[Héllo]]></item><item>A&#38;B</item></root>'
+    xml_file = tmp_path / "uploaded.xml"
+    xml_file.write_bytes(source.encode("utf-8"))
 
     result = xml_lib.import_xml_handler(
         import_file=xml_file,
@@ -144,3 +146,8 @@ def test_import_xml_handler_uses_managed_media_database(monkeypatch):
     assert captured_add_calls[0]["url"] == "uploaded.xml"
     assert captured_add_calls[0]["info_dict"]["title"] == "XML Title"
     assert captured_add_calls[0]["keywords"] == ["xml", "import"]
+    segment, = captured_add_calls[0]["segments"]
+    assert segment["Text"] == "Héllo\nA&B"
+    assert (segment["metadata"]["start_index"], segment["metadata"]["end_index"]) == (
+        source.index("Héllo"), source.index("A&#38;B") + len("A&#38;B")
+    )

@@ -86,7 +86,7 @@ def test_nothing_else_in_the_workflow_depends_on_who_dispatched_it():
 def test_gate_job_judges_its_unit_shards_whatever_they_concluded():
     jobs = _jobs()
     assert _normalized(jobs[GATE]["if"]) == "always()&&!cancelled()"
-    assert _needs(jobs[GATE]) == ["frontend-unit-tests"]
+    assert _needs(jobs[GATE]) == ["frontend-unit-tests", "outbound-browser"]
     assert "continue-on-error" not in jobs[GATE]
     assert not {"changes", "await_license", "admission"} & set(jobs)
     names = [step.get("name") for step in jobs[GATE]["steps"]]

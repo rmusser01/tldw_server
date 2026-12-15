@@ -11,11 +11,9 @@ import {
   normalizeVoiceConversationRuntimeError
 } from "@/services/tldw/voice-conversation"
 import { arrayBufferToBase64 } from "@/utils/compress"
-import {
-  DEFAULT_TLDW_TTS_MODEL,
-  DEFAULT_TLDW_TTS_VOICE,
-  DEFAULT_TTS_PROVIDER
-} from "@/services/tts"
+import { DEFAULT_TTS_PROVIDER } from "@/services/tts"
+import { readSavedTtsSelection } from "@/services/settings/tts-backend-preferences"
+import { getAuthConnectionRevision } from "@/services/tldw/auth-connection-target"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import { getRuntimeSingleUserApiKeyOverride } from "@/services/tldw/runtime-auth-override"
 import { resolveApiProviderForModel } from "@/utils/resolve-api-provider"
@@ -31,11 +29,25 @@ export type VoiceChatState =
 
 export type VoiceChatStreamMode = "voice_chat" | "push_to_talk"
 
+export type VoiceChatContextSeed = {
+  conversationId?: string | null
+  systemPrompt?: string | null
+  history?: Array<{ role: string; content: string }>
+}
+
 type VoiceChatCallbacks = {
   onPartial?: (text: string) => void
-  onTranscript?: (text: string, meta?: { autoCommit?: boolean }) => void
-  onAssistantDelta?: (delta: string) => void
-  onAssistantMessage?: (text: string) => void
+  onTranscript?: (
+    text: string,
+    meta?: { autoCommit?: boolean; turnId?: string }
+  ) => void
+  onAssistantDelta?: (delta: string, turnId?: string) => void
+  onAssistantMessage?: (text: string, turnId?: string) => void
+  onInterrupted?: (meta: {
+    turnId?: string
+    reason?: string
+    partialText?: string
+  }) => void
   onError?: (message: string) => void
   onWarning?: (message: string) => void
   onStateChange?: (state: VoiceChatState) => void
@@ -44,6 +56,7 @@ type VoiceChatCallbacks = {
 type VoiceChatOptions = VoiceChatCallbacks & {
   active: boolean
   mode?: VoiceChatStreamMode
+  chatContext?: VoiceChatContextSeed
 }
 
 // Drop mic frames once the socket's outbound buffer backs up past this many
@@ -112,10 +125,12 @@ const detectTriggerPhrase = (text: string, phrases: string[]): boolean => {
 export const useVoiceChatStream = ({
   active,
   mode = "voice_chat",
+  chatContext,
   onPartial,
   onTranscript,
   onAssistantDelta,
   onAssistantMessage,
+  onInterrupted,
   onError,
   onWarning,
   onStateChange
@@ -142,9 +157,6 @@ export const useVoiceChatStream = ({
   } = useAudioSourceCatalog()
 
   const [ttsProvider] = useStorage("ttsProvider", DEFAULT_TTS_PROVIDER)
-  const [tldwTtsModel] = useStorage("tldwTtsModel", DEFAULT_TLDW_TTS_MODEL)
-  const [tldwTtsVoice] = useStorage("tldwTtsVoice", DEFAULT_TLDW_TTS_VOICE)
-  const [tldwTtsResponseFormat] = useStorage("tldwTtsResponseFormat", "mp3")
   const [tldwTtsSpeed] = useStorage("tldwTtsSpeed", 1)
   const [openAITTSModel] = useStorage("openAITTSModel", "tts-1")
   const [openAITTSVoice] = useStorage("openAITTSVoice", "alloy")
@@ -174,14 +186,20 @@ export const useVoiceChatStream = ({
     onTranscript,
     onAssistantDelta,
     onAssistantMessage,
+    onInterrupted,
     onError,
     onWarning,
     onStateChange
   })
+  const chatContextRef = React.useRef<VoiceChatContextSeed | undefined>(chatContext)
   const stateRef = React.useRef<VoiceChatState>(state)
   const activeRef = React.useRef(active)
   const streamMode: VoiceChatStreamMode =
     mode === "push_to_talk" ? "push_to_talk" : "voice_chat"
+
+  React.useEffect(() => {
+    chatContextRef.current = chatContext
+  }, [chatContext])
 
   React.useEffect(() => {
     callbacksRef.current = {
@@ -189,6 +207,7 @@ export const useVoiceChatStream = ({
       onTranscript,
       onAssistantDelta,
       onAssistantMessage,
+      onInterrupted,
       onError,
       onWarning,
       onStateChange
@@ -198,6 +217,7 @@ export const useVoiceChatStream = ({
     onTranscript,
     onAssistantDelta,
     onAssistantMessage,
+    onInterrupted,
     onError,
     onWarning,
     onStateChange
@@ -399,12 +419,19 @@ export const useVoiceChatStream = ({
       if (msgType === "full_transcript") {
         const raw = String(data.text || "")
         const cleaned = stripTriggerPhrases(raw, normalizedTriggers)
+        const turnId =
+          typeof data.turn_id === "string" && data.turn_id.trim().length > 0
+            ? data.turn_id.trim()
+            : undefined
         triggeredRef.current = false
         if (!cleaned) {
           updateState("listening")
           return
         }
-        callbacks.onTranscript?.(cleaned, { autoCommit: Boolean(data.auto_commit) })
+        callbacks.onTranscript?.(cleaned, {
+          autoCommit: Boolean(data.auto_commit),
+          turnId
+        })
         updateState("thinking")
         if (!voiceChatBargeIn) {
           try {
@@ -416,8 +443,12 @@ export const useVoiceChatStream = ({
 
       if (msgType === "llm_delta") {
         const delta = String(data.delta || "")
+        const turnId =
+          typeof data.turn_id === "string" && data.turn_id.trim().length > 0
+            ? data.turn_id.trim()
+            : undefined
         if (delta) {
-          callbacks.onAssistantDelta?.(delta)
+          callbacks.onAssistantDelta?.(delta, turnId)
         }
         if (stateRef.current !== "speaking") {
           updateState("thinking")
@@ -427,7 +458,11 @@ export const useVoiceChatStream = ({
 
       if (msgType === "llm_message") {
         const text = String(data.text || "")
-        callbacks.onAssistantMessage?.(text)
+        const turnId =
+          typeof data.turn_id === "string" && data.turn_id.trim().length > 0
+            ? data.turn_id.trim()
+            : undefined
+        callbacks.onAssistantMessage?.(text, turnId)
         return
       }
 
@@ -454,6 +489,17 @@ export const useVoiceChatStream = ({
       if (msgType === "interrupted") {
         pendingResumeRef.current = false
         bargeInSentRef.current = false
+        const turnId =
+          typeof data.turn_id === "string" && data.turn_id.trim().length > 0
+            ? data.turn_id.trim()
+            : undefined
+        const reason =
+          typeof data.reason === "string" && data.reason.trim().length > 0
+            ? data.reason.trim()
+            : "barge_in"
+        const partialText =
+          typeof data.partial_text === "string" ? data.partial_text : undefined
+        callbacks.onInterrupted?.({ turnId, reason, partialText })
         // Barge-in: stop the already-buffered assistant audio immediately so it
         // does not keep playing over the user.
         try {
@@ -501,7 +547,10 @@ export const useVoiceChatStream = ({
     updateState("connecting")
 
     try {
+      const revision = getAuthConnectionRevision()
       const config = await tldwClient.getConfig()
+      const speech = await readSavedTtsSelection(undefined, "legacy")
+      if (revision !== getAuthConnectionRevision()) throw new Error("The voice account changed.")
       const token =
         config?.authMode === "multi-user"
           ? String(config?.accessToken || "").trim()
@@ -516,10 +565,10 @@ export const useVoiceChatStream = ({
         authSource: config?.authSource,
         requestedModel,
         ttsProvider,
-        tldwTtsModel,
-        tldwTtsVoice,
+        tldwTtsModel: speech.model,
+        tldwTtsVoice: speech.voice,
         tldwTtsSpeed,
-        tldwTtsResponseFormat,
+        tldwTtsResponseFormat: speech.format,
         openAITTSModel,
         openAITTSVoice,
         elevenLabsModel,
@@ -534,6 +583,7 @@ export const useVoiceChatStream = ({
       if (!isStartAttemptCurrent(attemptId)) {
         return
       }
+      if (revision !== getAuthConnectionRevision()) throw new Error("The voice account changed.")
       resolvedTtsFormatRef.current = isPlayableFormat(preflight.tts.format)
         ? preflight.tts.format
         : "mp3"
@@ -660,6 +710,14 @@ export const useVoiceChatStream = ({
               }
             }
 
+            const activeContext = chatContextRef.current
+            const llmConfigPayload =
+              activeContext?.systemPrompt && activeContext.systemPrompt.trim()
+                ? {
+                    ...preflight.llm,
+                    system_prompt: activeContext.systemPrompt.trim()
+                  }
+                : preflight.llm
             ws.send(
               JSON.stringify({
                 type: "config",
@@ -668,8 +726,14 @@ export const useVoiceChatStream = ({
                 audio_format: "pcm16",
                 sample_rate: 16000,
                 channels: 1,
+                ...(activeContext?.conversationId
+                  ? { conversation_id: activeContext.conversationId }
+                  : {}),
+                ...(activeContext?.history && activeContext.history.length > 0
+                  ? { history: activeContext.history.slice(-24) }
+                  : {}),
                 stt: sttConfig,
-                llm: preflight.llm,
+                llm: llmConfigPayload,
                 tts: preflight.tts
               })
             )
@@ -713,10 +777,7 @@ export const useVoiceChatStream = ({
     normalizeStartupErrorMessage,
     normalizeVoiceConversationRuntimeError,
     ttsProvider,
-    tldwTtsModel,
-    tldwTtsVoice,
     tldwTtsSpeed,
-    tldwTtsResponseFormat,
     openAITTSModel,
     openAITTSVoice,
     elevenLabsModel,

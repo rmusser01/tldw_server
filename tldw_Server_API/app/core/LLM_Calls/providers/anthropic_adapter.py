@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 from collections.abc import AsyncIterator, Iterable
+from dataclasses import dataclass
 from typing import Any
 
 from tldw_Server_API.app.core.LLM_Calls.anthropic_model_ids import canonical_anthropic_model_id
@@ -18,7 +19,6 @@ from tldw_Server_API.app.core.LLM_Calls.sse import (
     is_done_line,
     normalize_provider_line,
     sse_data,
-    sse_done,
 )
 from tldw_Server_API.app.core.LLM_Calls.streaming import wrap_sync_stream
 from tldw_Server_API.app.core.testing import is_truthy
@@ -64,6 +64,40 @@ from tldw_Server_API.app.core.http_client import (
 )
 
 http_client_factory = _hc_create_client
+
+
+@dataclass
+class _ToolBlock:
+    """Track the OpenAI call index and any complete input awaiting block completion."""
+
+    position: int
+    name: str | None
+    fallback_input: Any
+
+    def chunk(
+        self,
+        arguments: str,
+        *,
+        tool_id: str | None = None,
+        name: str | None = None,
+        provider_response: dict[str, Any] | None = None,
+    ) -> str:
+        """Emit only the metadata and arguments introduced by this delta."""
+        function = {"arguments": arguments}
+        if name is not None:
+            function["name"] = name
+        call: dict[str, Any] = {"index": self.position, "function": function}
+        if tool_id is not None:
+            call.update(id=tool_id, type="function")
+        payload: dict[str, Any] = {"choices": [{"index": 0, "delta": {"tool_calls": [call]}}]}
+        if provider_response is not None:
+            payload["provider_response"] = provider_response
+        return sse_data(payload)
+
+    def finish(self, provider_response: dict[str, Any] | None = None) -> Iterable[str]:
+        """Emit a complete input only if no incremental arguments were sent."""
+        if self.fallback_input is not None:
+            yield self.chunk(json.dumps(self.fallback_input), provider_response=provider_response)
 
 
 class AnthropicAdapter(ChatProvider):
@@ -326,8 +360,9 @@ class AnthropicAdapter(ChatProvider):
             ]
             if converted:
                 payload["tools"] = converted
-        # tool_choice mapping (force a specific tool when requested)
-        if isinstance(tool_choice, dict):
+        if tool_choice == "required" and payload.get("tools"):
+            payload["tool_choice"] = {"type": "any"}
+        elif isinstance(tool_choice, dict):
             try:
                 if tool_choice.get("type") == "function" and isinstance(tool_choice.get("function"), dict):
                     name = tool_choice["function"].get("name")
@@ -435,31 +470,6 @@ class AnthropicAdapter(ChatProvider):
         # delegating to legacy paths to avoid recursion and mixed behaviors.
         raise RuntimeError("AnthropicAdapter native HTTP disabled by configuration")
 
-    def _tool_delta_chunk(
-        self,
-        tool_index: int,
-        tool_id: str,
-        tool_name: str | None,
-        arguments: str,
-        provider_response: dict[str, Any] | None = None,
-    ) -> str:
-        payload = {
-            "choices": [{
-                "index": 0,
-                "delta": {
-                    "tool_calls": [{
-                        "index": tool_index,
-                        "id": tool_id,
-                        "type": "function",
-                        "function": {"name": tool_name or "", "arguments": arguments},
-                    }]
-                },
-            }]
-        }
-        if provider_response is not None:
-            payload["provider_response"] = provider_response
-        return sse_data(payload)
-
     def stream(self, request: dict[str, Any], *, timeout: float | None = None) -> Iterable[str]:
         request = self._bind_request_credentials({**request, "stream": True})
         request = validate_payload(self.name, request or {})
@@ -477,9 +487,8 @@ class AnthropicAdapter(ChatProvider):
                 with http_client_factory(timeout=resolved_timeout) as client:
                     with client.stream("POST", url, headers=headers, json=payload) as resp:
                         resp.raise_for_status()
-                        tool_states: dict[int, dict[str, Any]] = {}
+                        tool_states: dict[int, _ToolBlock] = {}
                         tool_counter = 0
-                        done_sent = False
                         # Own loop (TASK-13373): translates Anthropic events into OpenAI deltas;
                         # the shared SSE helpers only pass lines through.
                         for raw in resp.iter_lines():
@@ -494,10 +503,7 @@ class AnthropicAdapter(ChatProvider):
                                 phase="stream_response",
                             )
                             if is_done_line(line):
-                                if not done_sent:
-                                    done_sent = True
-                                    yield sse_done()
-                                continue
+                                break
                             ls = line.strip()
                             if not ls or not ls.startswith("data:"):
                                 # Drop provider control lines/comments by default
@@ -509,7 +515,7 @@ class AnthropicAdapter(ChatProvider):
                             if not event_data:
                                 continue
                             try:
-                                ev = __import__("json").loads(event_data)
+                                ev = json.loads(event_data)
                             except _ANTHROPIC_NONCRITICAL_EXCEPTIONS:
                                 continue
                             ev_type = ev.get("type")
@@ -518,23 +524,12 @@ class AnthropicAdapter(ChatProvider):
                                 if cb.get("type") == "tool_use":
                                     idx = int(ev.get("index", 0))
                                     tool_id = cb.get("id") or f"anthropic_tool_{tool_counter}"
-                                    tool_name = cb.get("name")
-                                    initial_input = cb.get("input")
-                                    buf = ""
-                                    if initial_input is not None:
-                                        try:
-                                            buf = __import__("json").dumps(initial_input)
-                                        except _ANTHROPIC_NONCRITICAL_EXCEPTIONS:
-                                            buf = str(initial_input)
-                                    tool_states[idx] = {"id": tool_id, "name": tool_name, "buffer": buf, "position": tool_counter}
+                                    tool_name = cb.get("name") or None
+                                    # A start object (usually {}) is a fallback when no JSON fragments arrive.
+                                    block = _ToolBlock(tool_counter, tool_name, cb.get("input") or {})
+                                    tool_states[idx] = block
                                     tool_counter += 1
-                                    yield self._tool_delta_chunk(
-                                        tool_states[idx]["position"],
-                                        tool_id,
-                                        tool_name,
-                                        buf,
-                                        provider_response=ev,
-                                    )
+                                    yield block.chunk("", tool_id=tool_id, name=tool_name, provider_response=ev)
                             elif ev_type == "content_block_delta":
                                 delta = ev.get("delta", {})
                                 idx = int(ev.get("index", 0))
@@ -548,41 +543,38 @@ class AnthropicAdapter(ChatProvider):
                                 elif dt == "input_json_delta" and idx in tool_states:
                                     partial = delta.get("partial_json", "")
                                     if partial:
-                                        st = tool_states[idx]
-                                        st["buffer"] += partial
-                                        yield self._tool_delta_chunk(
-                                            st["position"],
-                                            st["id"],
-                                            st["name"],
-                                            st["buffer"],
-                                            provider_response=ev,
-                                        )
+                                        if not isinstance(partial, str):
+                                            raise TypeError("Expected a string partial_json in Anthropic tool delta")
+                                        block = tool_states[idx]
+                                        block.fallback_input = None
+                                        yield block.chunk(partial, provider_response=ev)
                                 elif dt == "tool_use_delta" and idx in tool_states:
-                                    st = tool_states[idx]
-                                    if "name" in delta and delta["name"]:
-                                        st["name"] = delta["name"]
-                                    if "input" in delta and delta["input"] is not None:
-                                        try:
-                                            st["buffer"] = __import__("json").dumps(delta["input"])
-                                        except _ANTHROPIC_NONCRITICAL_EXCEPTIONS:
-                                            st["buffer"] = str(delta["input"])
-                                    yield self._tool_delta_chunk(
-                                        st["position"],
-                                        st["id"],
-                                        st["name"],
-                                        st["buffer"],
-                                        provider_response=ev,
-                                    )
+                                    block = tool_states[idx]
+                                    if block.fallback_input is not None and delta.get("input") is not None:
+                                        block.fallback_input = delta["input"]
+                                    if not block.name and delta.get("name"):
+                                        block.name = delta["name"]
+                                        yield block.chunk("", name=block.name, provider_response=ev)
+                            elif ev_type == "content_block_stop":
+                                block = tool_states.pop(int(ev.get("index", 0)), None)
+                                if block is not None:
+                                    yield from block.finish(ev)
                             elif ev_type == "message_delta":
                                 stop_reason = (ev.get("delta") or {}).get("stop_reason")
                                 if stop_reason:
+                                    # Compatible peers may omit individual content_block_stop events.
+                                    for block in tool_states.values():
+                                        yield from block.finish()
+                                    tool_states.clear()
                                     fr_map = {"end_turn": "stop", "max_tokens": "length", "stop_sequence": "stop", "tool_use": "tool_calls"}
                                     finish_reason = fr_map.get(stop_reason, stop_reason)
                                     yield sse_data({
                                         "choices": [{"index": 0, "delta": {}, "finish_reason": finish_reason}],
                                         "provider_response": ev,
                                     })
-                        yield from finalize_stream(response=resp, done_already=done_sent)
+                        for block in tool_states.values():
+                            yield from block.finish()
+                        yield from finalize_stream(response=resp)
                 return
             except _ANTHROPIC_NONCRITICAL_EXCEPTIONS as e:
                 self._raise_sanitized_provider_failure(e, phase="stream")

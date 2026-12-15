@@ -90,7 +90,7 @@ const ReferenceCard: React.FC<{
   }
 
   const cardContent = (
-    <div className="rounded-lg border border-border bg-surface-alt p-3 text-sm transition-shadow hover:shadow-md">
+    <div className="rounded-lg border border-border bg-surface2/60 p-3 text-sm transition-shadow hover:shadow-sm">
       {contextHolder}
       {/* Reference number */}
       <div className="flex items-start gap-2">
@@ -117,11 +117,25 @@ const ReferenceCard: React.FC<{
           {/* Title */}
           <div
             className={`font-medium leading-snug ${
-              isRawText ? "text-text-secondary text-xs" : "text-text"
+              isRawText ? "text-xs text-text-muted" : "text-text"
             }`}
           >
-            {displayTitle}
-            {isRawText && displayTitle.length >= 150 && "..."}
+            {url ? (
+              <a
+                href={url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-current hover:text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              >
+                {displayTitle}
+                {isRawText && displayTitle.length >= 150 && "..."}
+              </a>
+            ) : (
+              <>
+                {displayTitle}
+                {isRawText && displayTitle.length >= 150 && "..."}
+              </>
+            )}
           </div>
 
           {/* Authors */}
@@ -142,7 +156,7 @@ const ReferenceCard: React.FC<{
                 </span>
               )}
               {reference.venue && (
-                <span className="truncate text-text-secondary">
+                <span className="truncate text-text-muted">
                   {reference.venue}
                 </span>
               )}
@@ -154,14 +168,11 @@ const ReferenceCard: React.FC<{
             {/* Citation count */}
             {showCitations && (
               <Tooltip title={t("option:documentWorkspace.citations", "Citations")}>
-                <Tag
-                  color="blue"
-                  className="m-0 flex items-center gap-1 text-xs"
-                >
-                  <Quote className="h-3 w-3" />
+                <span className="inline-flex items-center gap-1 rounded bg-surface px-1.5 py-0.5 text-xs font-medium text-text">
+                  <Quote className="h-3 w-3 text-primary" />
                   {formatCitationCount(reference.citation_count)}{" "}
                   {t("option:documentWorkspace.citesShort", "cites")}
-                </Tag>
+                </span>
               </Tooltip>
             )}
 
@@ -180,29 +191,25 @@ const ReferenceCard: React.FC<{
 
             {/* arXiv link */}
             {reference.arxiv_id && (
-              <Tag color="geekblue" className="m-0 px-1.5 py-0.5 text-xs">
-                <a
-                  href={`https://arxiv.org/abs/${reference.arxiv_id}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-current"
-                >
-                  arXiv
-                </a>
-              </Tag>
+              <a
+                href={`https://arxiv.org/abs/${reference.arxiv_id}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="rounded border border-border bg-surface px-1.5 py-0.5 text-xs text-primary hover:bg-surface2"
+              >
+                arXiv
+              </a>
             )}
 
             {reference.semantic_scholar_id && (
-              <Tag color="purple" className="m-0 px-1.5 py-0.5 text-xs">
-                <a
-                  href={`https://www.semanticscholar.org/paper/${reference.semantic_scholar_id}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-current"
-                >
-                  S2
-                </a>
-              </Tag>
+              <a
+                href={`https://www.semanticscholar.org/paper/${reference.semantic_scholar_id}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="rounded border border-border bg-surface px-1.5 py-0.5 text-xs text-text-muted hover:bg-surface2 hover:text-text"
+              >
+                S2
+              </a>
             )}
 
             {/* Open Access PDF */}
@@ -236,68 +243,38 @@ const ReferenceCard: React.FC<{
             )}
           </div>
         </div>
-        <div className="mt-1 flex shrink-0 items-center gap-2">
+        <div className="mt-0.5 flex shrink-0 items-center gap-1">
           <Tooltip title={t("option:documentWorkspace.copyReference", "Copy reference")}>
             <button
               type="button"
               onClick={handleCopy}
-              className="rounded p-1 text-muted hover:bg-hover hover:text-text"
+              className="rounded p-1.5 text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
               aria-label={t("option:documentWorkspace.copyReference", "Copy reference")}
             >
               <Copy className="h-4 w-4" />
             </button>
           </Tooltip>
           {url && (
-            <ExternalLink className="h-4 w-4 text-muted" />
+            <Tooltip title={t("option:documentWorkspace.openReference", "Open reference")}>
+              <a
+                href={url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="rounded p-1.5 text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                aria-label={t(
+                  "option:documentWorkspace.referenceOpenAriaLabel",
+                  "Open reference: {{title}}",
+                  { title: displayTitle }
+                )}
+              >
+                <ExternalLink className="h-4 w-4" />
+              </a>
+            </Tooltip>
           )}
         </div>
       </div>
     </div>
   )
-
-  if (url) {
-    const handleCardClick = (event: React.MouseEvent<HTMLDivElement>) => {
-      const target = event.target as HTMLElement | null
-      if (event.defaultPrevented) {
-        return
-      }
-      if (target?.closest("a, button, [role='button'], input, textarea, select")) {
-        return
-      }
-      window.open(url, "_blank", "noopener,noreferrer")
-    }
-
-    const handleCardKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-      const target = event.target as HTMLElement | null
-      if (event.defaultPrevented) {
-        return
-      }
-      if (target?.closest("a, button, [role='button'], input, textarea, select")) {
-        return
-      }
-      if (event.key === "Enter" || event.key === " ") {
-        event.preventDefault()
-        window.open(url, "_blank", "noopener,noreferrer")
-      }
-    }
-
-    return (
-      <div
-        role="link"
-        tabIndex={0}
-        onClick={handleCardClick}
-        onKeyDown={handleCardKeyDown}
-        aria-label={t(
-          "option:documentWorkspace.referenceOpenAriaLabel",
-          "Open reference: {{title}}",
-          { title: displayTitle }
-        )}
-        className="block focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-      >
-        {cardContent}
-      </div>
-    )
-  }
 
   return cardContent
 }
@@ -361,17 +338,24 @@ const ServerUnavailableState: React.FC = () => {
 /**
  * Empty state when filters hide all references.
  */
-const NoFilteredReferencesState: React.FC = () => {
+const NoFilteredReferencesState: React.FC<{ onClear?: () => void }> = ({
+  onClear,
+}) => {
   const { t } = useTranslation(["option", "common"])
   return (
-    <div className="flex h-full items-center justify-center p-4">
+    <div className="flex flex-col items-center justify-center gap-3 py-8 text-center">
       <Empty
-        image={<FileText className="h-10 w-10 text-muted mx-auto mb-2" />}
+        image={<FileText className="mx-auto mb-2 h-10 w-10 text-muted" />}
         description={t(
           "option:documentWorkspace.noReferencesMatchFilters",
           "No references match your search"
         )}
       />
+      {onClear && (
+        <Button size="small" onClick={onClear}>
+          {t("option:documentWorkspace.clearSearch", "Clear search")}
+        </Button>
+      )}
     </div>
   )
 }
@@ -417,7 +401,7 @@ const ErrorState: React.FC<{ error: Error }> = ({ error }) => {
         variant="inline"
         size="md"
         icon={FileText}
-        iconClassName="text-error"
+        iconClassName="text-danger text-error"
         title={t(
           "option:documentWorkspace.referencesError",
           "Failed to load references"
@@ -443,6 +427,7 @@ export const ReferencesTab: React.FC = () => {
   const { t } = useTranslation(["option", "common"])
   const activeDocumentId = useDocumentWorkspaceStore((s) => s.activeDocumentId)
   const [searchQuery, setSearchQuery] = React.useState("")
+  const [debouncedSearchQuery, setDebouncedSearchQuery] = React.useState("")
   const [enrich, setEnrich] = React.useState(false)
   const [offset, setOffset] = React.useState(0)
   const [pageSize, setPageSize] = React.useState(50)
@@ -454,9 +439,22 @@ export const ReferencesTab: React.FC = () => {
   const [enrichingRefs, setEnrichingRefs] = React.useState<Record<string, boolean>>({})
 
   React.useEffect(() => {
+    const trimmed = searchQuery.trim()
+    if (!trimmed) {
+      setDebouncedSearchQuery("")
+      return
+    }
+    const timer = window.setTimeout(() => {
+      setDebouncedSearchQuery(searchQuery)
+    }, 220)
+    return () => window.clearTimeout(timer)
+  }, [searchQuery])
+
+  React.useEffect(() => {
     setEnrich(false)
     setEnrichingRefs({})
     setSearchQuery("")
+    setDebouncedSearchQuery("")
     setOffset(0)
     setPageSize(50)
     setParseCap(undefined)
@@ -470,7 +468,7 @@ export const ReferencesTab: React.FC = () => {
       offset,
       limit: pageSize,
       parseCap,
-      search: searchQuery,
+      search: debouncedSearchQuery,
     }
   )
 
@@ -503,7 +501,8 @@ export const ReferencesTab: React.FC = () => {
     exportReferencesBibTeX(bibRefs, docTitle)
   }, [activeDocumentId, references])
 
-  const normalizedSearchQuery = searchQuery.trim()
+  const normalizedSearchQuery = debouncedSearchQuery.trim()
+  const hasAnySearchText = searchQuery.trim().length > 0
 
   // No document selected
   if (!activeDocumentId) {
@@ -529,11 +528,8 @@ export const ReferencesTab: React.FC = () => {
   const totalAvailable = data.total_available ?? totalCount
   const detectedCount = data.total_detected ?? totalAvailable
 
-  // No references found
-  if (totalAvailable === 0) {
-    if (normalizedSearchQuery.length > 0 && detectedCount > 0) {
-      return <NoFilteredReferencesState />
-    }
+  // No references at all in the document (keep UI mounted when a search query is active!)
+  if (totalAvailable === 0 && !hasAnySearchText && detectedCount === 0) {
     return <NoReferencesState />
   }
 
@@ -626,6 +622,10 @@ export const ReferencesTab: React.FC = () => {
           <div className="flex items-center gap-2">
             <Select
               size="small"
+              aria-label={t(
+                "option:documentWorkspace.referencesParseCap",
+                "Reference parse limit"
+              )}
               value={parseCap === undefined ? "all" : String(parseCap)}
               options={[
                 { value: "all", label: t("option:documentWorkspace.referencesCapAll", "All") },
@@ -801,6 +801,10 @@ export const ReferencesTab: React.FC = () => {
           <div className="flex items-center gap-2">
             <Select
               size="small"
+              aria-label={t(
+                "option:documentWorkspace.referencesPerPage",
+                "References per page"
+              )}
               value={String(pageSize)}
               options={[
                 { value: "25", label: "25" },
@@ -835,7 +839,17 @@ export const ReferencesTab: React.FC = () => {
 
         {/* References list */}
         {referencesWithIndex.length === 0 ? (
-          <NoFilteredReferencesState />
+          <NoFilteredReferencesState
+            onClear={
+              hasAnySearchText
+                ? () => {
+                    setSearchQuery("")
+                    setDebouncedSearchQuery("")
+                    setOffset(0)
+                  }
+                : undefined
+            }
+          />
         ) : (
           <div className="space-y-2">
             {referencesWithIndex.map(({ ref, globalIndex }) => {

@@ -2,6 +2,7 @@ import IconButton from "@/components/Common/IconButton"
 import { useConfirmDanger } from "@/components/Common/confirm-danger"
 import type {
   NotesGraphEdge,
+  NotesGraphEdgeType,
   NotesGraphResponse,
   NotesGraphSuggestion
 } from "@/services/note-graph-suggestions"
@@ -29,8 +30,10 @@ import { getNotesGraphEdgeLabel } from "./notes-manager-utils"
 
 type NotesGraphInspectorProps = {
   graph: NotesGraphResponse
+  visibleEdgeTypes?: ReadonlySet<NotesGraphEdgeType>
   selectedNodeId: string | null
   selectedEdgeId?: string | null
+  requestedTab?: { tab: "details" | "semantic" | "suggestions"; nonce: number } | null
   suggestionsAuthorized: boolean
   manualLinkAuthorized?: boolean
   isOnline: boolean
@@ -39,7 +42,7 @@ type NotesGraphInspectorProps = {
   semanticEnabled?: boolean
   onSemanticEnabledChange?: (enabled: boolean) => void
   onSelectNode: (nodeId: string) => void
-  onSelectEdge?: (edgeId: string) => void
+  onSelectEdge?: (edgeId: string | null) => void
   onCreateManualLink?: NotesGraphManualLinkHandler
   manualLinkPendingEdgeIds?: ReadonlySet<string>
   onAnnounce: (message: string) => void
@@ -192,8 +195,10 @@ const semanticMutationErrorKey = (error: unknown): string => {
 
 const NotesGraphInspector: React.FC<NotesGraphInspectorProps> = ({
   graph,
+  visibleEdgeTypes,
   selectedNodeId,
   selectedEdgeId = null,
+  requestedTab = null,
   suggestionsAuthorized,
   manualLinkAuthorized = false,
   isOnline,
@@ -217,6 +222,10 @@ const NotesGraphInspector: React.FC<NotesGraphInspectorProps> = ({
   const [semanticActionError, setSemanticActionError] = React.useState<
     string | null
   >(null)
+  const [suggestionActionError, setSuggestionActionError] = React.useState<
+    string | null
+  >(null)
+  const menuContainerRef = React.useRef<HTMLDivElement | null>(null)
   const inspectorRef = React.useRef<HTMLElement | null>(null)
   const detailsTabRef = React.useRef<HTMLButtonElement | null>(null)
   const suggestionsTabRef = React.useRef<HTMLButtonElement | null>(null)
@@ -270,6 +279,32 @@ const NotesGraphInspector: React.FC<NotesGraphInspectorProps> = ({
   React.useEffect(() => {
     if (selectedEdgeId) setTab("details")
   }, [selectedEdgeId])
+
+  React.useEffect(() => {
+    if (!requestedTab) return
+    if (requestedTab.tab === "suggestions" && !suggestionsAuthorized) return
+    if (requestedTab.tab === "semantic" && !semanticController) return
+    setTab(requestedTab.tab)
+  }, [requestedTab, semanticController, suggestionsAuthorized])
+
+  React.useEffect(() => {
+    setSuggestionActionError(null)
+  }, [selectedNodeId])
+
+  React.useEffect(() => {
+    if (!menuOpen) return
+    const handlePointerDown = (event: PointerEvent) => {
+      if (
+        menuContainerRef.current &&
+        event.target instanceof Node &&
+        !menuContainerRef.current.contains(event.target)
+      ) {
+        setMenuOpen(false)
+      }
+    }
+    document.addEventListener("pointerdown", handlePointerDown)
+    return () => document.removeEventListener("pointerdown", handlePointerDown)
+  }, [menuOpen])
 
   const semanticStatus = semanticController?.status ?? null
   const semanticCapabilities = semanticController?.capabilities ?? null
@@ -365,10 +400,11 @@ const NotesGraphInspector: React.FC<NotesGraphInspectorProps> = ({
       buildNotesGraphRelationshipGroups({
         graph,
         selectedNodeId,
+        visibleEdgeTypes,
         provisionalOverlays: [],
         suggestions: []
       }),
-    [graph, selectedNodeId]
+    [graph, selectedNodeId, visibleEdgeTypes]
   )
   const connectedNodes = React.useMemo(() => {
     if (!selectedNodeId) return []
@@ -422,20 +458,26 @@ const NotesGraphInspector: React.FC<NotesGraphInspectorProps> = ({
   }
 
   const runGenerate = async () => {
+    setSuggestionActionError(null)
     try {
       await controller.generate()
       onAnnounce(t("notesSearch.graphGenerationStarted"))
     } catch {
-      onAnnounce(t("notesSearch.graphGenerationFailed"))
+      const msg = t("notesSearch.graphGenerationFailed")
+      setSuggestionActionError(msg)
+      onAnnounce(msg)
     }
   }
 
   const runCancel = async () => {
+    setSuggestionActionError(null)
     try {
       await controller.cancel()
       onAnnounce(t("notesSearch.graphCancellationRequested"))
     } catch {
-      onAnnounce(t("notesSearch.graphCancellationFailed"))
+      const msg = t("notesSearch.graphCancellationFailed")
+      setSuggestionActionError(msg)
+      onAnnounce(msg)
     }
   }
 
@@ -448,11 +490,14 @@ const NotesGraphInspector: React.FC<NotesGraphInspectorProps> = ({
       cancelText: t("notesSearch.graphCancel")
     })
     if (!confirmed) return
+    setSuggestionActionError(null)
     try {
       await controller.resetRejections()
       onAnnounce(t("notesSearch.graphDismissedReset"))
     } catch {
-      onAnnounce(t("notesSearch.graphDismissedResetFailed"))
+      const msg = t("notesSearch.graphDismissedResetFailed")
+      setSuggestionActionError(msg)
+      onAnnounce(msg)
     }
   }
 
@@ -555,6 +600,17 @@ const NotesGraphInspector: React.FC<NotesGraphInspectorProps> = ({
           className="p-3">
           {selectedSemanticEdge ? (
             <div className="min-w-0">
+              {onSelectEdge ? (
+                <button
+                  type="button"
+                  className="mb-2 inline-flex min-h-8 items-center text-xs text-primary underline hover:no-underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+                  onClick={() => onSelectEdge(null)}
+                  data-testid="notes-graph-edge-back">
+                  {t("notesSearch.graphBackToNode", {
+                    defaultValue: "Back to node"
+                  })}
+                </button>
+              ) : null}
               <h2 className="break-words text-base font-semibold">
                 {t("notesSearch.graphSimilarContent")}
               </h2>
@@ -689,7 +745,7 @@ const NotesGraphInspector: React.FC<NotesGraphInspectorProps> = ({
             </p>
           ) : semanticController.capabilitiesQuery.error ||
             semanticController.statusQuery.error ? (
-            <p className="mt-3 text-sm text-error" role="alert">
+            <p className="mt-3 text-sm text-danger" role="alert">
               {t("notesSearch.semanticLoadFailed")}
             </p>
           ) : null}
@@ -828,14 +884,14 @@ const NotesGraphInspector: React.FC<NotesGraphInspectorProps> = ({
                       (semanticProgress?.pending_notes ?? 0)
                 })}
               </p>
-              {semanticStatus.detail_reason ? (
+              {semanticDetail ? (
                 <p className="mt-2 text-sm text-text-muted">{semanticDetail}</p>
               ) : null}
             </>
           ) : null}
 
           {semanticCapabilities && !semanticCapabilities.indexing_available ? (
-            <p className="mt-3 text-sm text-error">
+            <p className="mt-3 text-sm text-danger">
               {t("notesSearch.semanticUnavailable")}
             </p>
           ) : null}
@@ -850,7 +906,7 @@ const NotesGraphInspector: React.FC<NotesGraphInspectorProps> = ({
             </p>
           ) : null}
           {semanticActionError ? (
-            <p className="mt-3 text-sm text-error" role="alert">
+            <p className="mt-3 text-sm text-danger" role="alert">
               {t(semanticActionError)}
             </p>
           ) : null}
@@ -944,7 +1000,7 @@ const NotesGraphInspector: React.FC<NotesGraphInspectorProps> = ({
               {semanticActions.has("deleteIndex") ? (
                 <button
                   type="button"
-                  className="min-h-11 border border-error bg-surface px-3 text-sm text-error disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+                  className="min-h-11 border border-danger bg-surface px-3 text-sm text-danger disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
                   disabled={
                     !isOnline ||
                     pending(semanticController.mutations.deleteIndex)
@@ -970,7 +1026,7 @@ const NotesGraphInspector: React.FC<NotesGraphInspectorProps> = ({
                 {t("notesSearch.graphGroundedSuggestions")}
               </h2>
               {allowedActions.has("reset_rejections") ? (
-                <div className="relative">
+                <div ref={menuContainerRef} className="relative">
                   <IconButton
                     ref={menuTriggerRef}
                     ariaLabel={t("notesSearch.graphSuggestionMenu")}
@@ -989,7 +1045,7 @@ const NotesGraphInspector: React.FC<NotesGraphInspectorProps> = ({
                         ref={menuItemRef}
                         type="button"
                         role="menuitem"
-                        className="min-h-11 w-full px-3 text-left text-sm text-error focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+                        className="min-h-11 w-full px-3 text-left text-sm text-danger focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
                         disabled={
                           !isOnline || pending(controller.mutations?.reset)
                         }
@@ -1014,7 +1070,7 @@ const NotesGraphInspector: React.FC<NotesGraphInspectorProps> = ({
                 {t("notesSearch.graphLoadingCapabilities")}
               </p>
             ) : controller.capabilitiesQuery?.error ? (
-              <p className="mt-3 text-sm text-error">
+              <p className="mt-3 text-sm text-danger">
                 {t("notesSearch.graphCapabilitiesFailed")}
               </p>
             ) : capabilities ? (
@@ -1052,7 +1108,7 @@ const NotesGraphInspector: React.FC<NotesGraphInspectorProps> = ({
               </div>
             ) : null}
             {capabilities?.unavailable_reason ? (
-              <p className="mt-3 text-sm text-error">
+              <p className="mt-3 text-sm text-danger">
                 {t(
                   `notesSearch.graphUnavailable.${capabilities.unavailable_reason}`
                 )}
@@ -1063,11 +1119,20 @@ const NotesGraphInspector: React.FC<NotesGraphInspectorProps> = ({
                 {t("notesSearch.graphSuggestionOffline")}
               </p>
             ) : null}
+            {suggestionActionError ? (
+              <p
+                className="mt-3 text-sm text-danger"
+                role="alert"
+                data-testid="notes-graph-suggestion-action-error">
+                {suggestionActionError}
+              </p>
+            ) : null}
             {visibleRun ? (
               <p
                 className="mt-3 text-sm font-medium"
                 data-testid="notes-graph-suggestion-run-status">
                 {t(`notesSearch.graphRunState.${visibleRun.state}`)}
+                {visibleRun.error_code ? ` (${visibleRun.error_code})` : ""}
               </p>
             ) : null}
             <div className="mt-4 flex flex-wrap gap-2">
@@ -1108,7 +1173,7 @@ const NotesGraphInspector: React.FC<NotesGraphInspectorProps> = ({
             </p>
           ) : null}
           {controller.suggestionsQuery?.error ? (
-            <p className="p-3 text-sm text-error">
+            <p className="p-3 text-sm text-danger">
               {t("notesSearch.graphSuggestionsFailed")}
             </p>
           ) : null}

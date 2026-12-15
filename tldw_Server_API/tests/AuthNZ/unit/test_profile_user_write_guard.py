@@ -1420,3 +1420,21 @@ def test_driver_rollback_aliases_do_not_bypass_exact_command_check(statement: st
         _guard_sql(
             statement, backend="postgres", connection_identity=object(), operation="execute",
         )
+
+
+def test_evaluation_guard_schema_is_limited_to_the_exact_backend_statements():
+    from tldw_Server_API.app.core.Security.evaluation_ledger_guard_sql import (
+        PG_EVAL_GUARD_FUNCTION,
+        PG_EVAL_GUARD_TRIGGER,
+        SQLITE_EVAL_GUARD,
+    )
+
+    identity = object()
+    for backend, statement in (
+        ("sqlite", SQLITE_EVAL_GUARD), ("postgres", PG_EVAL_GUARD_FUNCTION), ("postgres", PG_EVAL_GUARD_TRIGGER),
+    ):
+        options = {"backend": backend, "connection_identity": identity, "operation": "execute"}
+        assert _guard_sql(statement, **options) == statement  # nosec B101
+        # An unrelated table declaration cannot inherit approval from the ledger schema.
+        with pytest.raises(ProfileUserWriteRejected):
+            _guard_sql(statement.replace("resource_daily_ledger", "fixture_unrelated_ledger"), **options)

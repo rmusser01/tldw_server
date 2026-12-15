@@ -15,6 +15,7 @@ import {
 } from "lucide-react"
 import { Button, Input, Select, Typography } from "antd"
 import { browser } from "wxt/browser"
+import { Alert } from "@/components/ui/primitives"
 import {
   useCreateFlashcardMutation,
   useDecksQuery,
@@ -24,6 +25,8 @@ import {
   useReviewQuery
 } from "@/components/Flashcards/hooks"
 import { FlashcardTemplateValueModal } from "@/components/Flashcards/components/FlashcardTemplateValueModal"
+import { MarkdownWithBoundary } from "@/components/Flashcards/components/MarkdownWithBoundary"
+import { calculateIntervals } from "@/components/Flashcards/utils/calculateIntervals"
 import type { GeneratedCardDraft } from "@/components/Flashcards/tabs/ImportExport/shared"
 import { normalizeGeneratedCards } from "@/components/Flashcards/tabs/ImportExport/shared"
 import { normalizeFlashcardTemplateFields } from "@/components/Flashcards/utils/template-helpers"
@@ -224,26 +227,40 @@ function SidepanelFlashcardsBody({
   const isReviewAdvanceFailed =
     submittedReviewUuid != null && reviewQuery.isError
 
+  const isBackFirstPrompt = selectedDeck?.review_prompt_side === "back"
+  const reviewIntervals = React.useMemo(
+    () => (reviewCard ? calculateIntervals(reviewCard) : null),
+    [reviewCard]
+  )
+
   const sidepanelRatingOptions = React.useMemo(
     () => [
       {
         value: 0,
-        label: t("option:flashcards.ratingAgain", { defaultValue: "Again" })
+        key: "again" as const,
+        label: t("option:flashcards.ratingAgain", { defaultValue: "Again" }),
+        interval: reviewIntervals?.again
       },
       {
         value: 2,
-        label: t("option:flashcards.ratingHard", { defaultValue: "Hard" })
+        key: "hard" as const,
+        label: t("option:flashcards.ratingHard", { defaultValue: "Hard" }),
+        interval: reviewIntervals?.hard
       },
       {
         value: 3,
-        label: t("option:flashcards.ratingGood", { defaultValue: "Good" })
+        key: "good" as const,
+        label: t("option:flashcards.ratingGood", { defaultValue: "Good" }),
+        interval: reviewIntervals?.good
       },
       {
         value: 5,
-        label: t("option:flashcards.ratingEasy", { defaultValue: "Easy" })
+        key: "easy" as const,
+        label: t("option:flashcards.ratingEasy", { defaultValue: "Easy" }),
+        interval: reviewIntervals?.easy
       }
     ],
-    [t]
+    [reviewIntervals, t]
   )
 
   React.useEffect(() => {
@@ -1117,11 +1134,15 @@ function SidepanelFlashcardsBody({
           loading={draftGenerateLoading}
           disabled={!isCurrent(scope) || isSaving || captureLoading || generateHandoffLoading}
           icon={<WandSparkles className="size-4" aria-hidden="true" />}
+          aria-label={t(
+            "sidepanel:flashcards.generateDraftCards",
+            "Generate draft cards"
+          )}
           onClick={() => void handleGenerateDraftCards()}
         >
           {t(
-            "sidepanel:flashcards.generateDraftCards",
-            "Generate draft cards"
+            "sidepanel:flashcards.quickDraftHere",
+            "Quick Draft (Here)"
           )}
         </Button>
         <Button
@@ -1129,20 +1150,37 @@ function SidepanelFlashcardsBody({
           loading={generateHandoffLoading}
           disabled={!isCurrent(scope) || isSaving || captureLoading || draftGenerateLoading}
           icon={<Sparkles className="size-4" aria-hidden="true" />}
+          aria-label={t(
+            "sidepanel:flashcards.generateFromSelection",
+            "Generate from selection"
+          )}
           onClick={() => void handleGenerateFromSelection()}
         >
           {t(
-            "sidepanel:flashcards.generateFromSelection",
-            "Generate from selection"
+            "sidepanel:flashcards.openFullGenerator",
+            "Open Full Generator ↗"
           )}
         </Button>
       </div>
       <Text type="secondary" className="text-xs">
         {t(
           "sidepanel:flashcards.selectionHint",
-          "Create one editable card, generate a small draft batch, apply templates to queued drafts, review due cards here, or use full Flashcards for imports and management."
+          "Quick Draft creates 3 editable cards right here; Open Full Generator sends your selection to full Flashcards for custom mixes and Study Packs."
         )}
       </Text>
+      {saveStatus ? (
+        <Alert
+          variant={saveStatus.type === "error" ? "error" : "success"}
+          role="status"
+        >
+          {saveStatus.message}
+        </Alert>
+      ) : null}
+      {captureError ? (
+        <Alert variant="error" role="status">
+          {captureError}
+        </Alert>
+      ) : null}
       {reviewOpen ? (
         <section
           className="flex flex-col gap-3 rounded-lg border border-border bg-surface p-3"
@@ -1248,22 +1286,37 @@ function SidepanelFlashcardsBody({
             <div className="flex flex-col gap-3">
               <div className="flex flex-col gap-1">
                 <Text type="secondary" className="text-xs">
-                  {t("sidepanel:flashcards.frontLabel", "Front")}
+                  {isBackFirstPrompt
+                    ? t("sidepanel:flashcards.backLabel", "Back")
+                    : t("sidepanel:flashcards.frontLabel", "Front")}
                 </Text>
-                <div className="whitespace-pre-wrap rounded-md border border-border bg-surface2 p-3 text-sm">
-                  {reviewCard.front}
+                <div className="rounded-md border border-border bg-surface2 p-3 text-sm">
+                  <MarkdownWithBoundary
+                    content={isBackFirstPrompt ? reviewCard.back : reviewCard.front}
+                    size="sm"
+                  />
                 </div>
               </div>
               {reviewAnswerRevealed ? (
                 <>
                   <div className="flex flex-col gap-1">
                     <Text type="secondary" className="text-xs">
-                      {t("sidepanel:flashcards.backLabel", "Back")}
+                      {isBackFirstPrompt
+                        ? t("sidepanel:flashcards.frontLabel", "Front")
+                        : t("sidepanel:flashcards.backLabel", "Back")}
                     </Text>
-                    <div className="whitespace-pre-wrap rounded-md border border-border bg-surface2 p-3 text-sm">
-                      {reviewCard.back}
+                    <div className="rounded-md border border-border bg-surface2 p-3 text-sm">
+                      <MarkdownWithBoundary
+                        content={isBackFirstPrompt ? reviewCard.front : reviewCard.back}
+                        size="sm"
+                      />
                     </div>
                   </div>
+                  {reviewCard.extra ? (
+                    <div className="rounded-md border border-border/60 bg-surface p-2 text-xs text-text-muted">
+                      <MarkdownWithBoundary content={reviewCard.extra} size="xs" />
+                    </div>
+                  ) : null}
                   <div
                     className="grid grid-cols-2 gap-2"
                     role="group"
@@ -1277,11 +1330,20 @@ function SidepanelFlashcardsBody({
                         key={option.value}
                         loading={isReviewSubmitting}
                         disabled={isReviewSubmitting}
+                        aria-label={option.label}
+                        className="!h-auto !py-1.5"
                         onClick={() =>
                           void handleSubmitSidepanelReview(option.value)
                         }
                       >
-                        {option.label}
+                        <span className="flex flex-col items-center leading-tight">
+                          <span>{option.label}</span>
+                          {option.interval ? (
+                            <span className="text-[10px] opacity-75">
+                              {option.interval}
+                            </span>
+                          ) : null}
+                        </span>
                       </Button>
                     ))}
                   </div>
@@ -1457,20 +1519,6 @@ function SidepanelFlashcardsBody({
             </section>
           ))}
         </section>
-      ) : null}
-      {saveStatus ? (
-        <Text
-          type={saveStatus.type === "error" ? "danger" : "success"}
-          className="text-xs"
-          role="status"
-        >
-          {saveStatus.message}
-        </Text>
-      ) : null}
-      {captureError ? (
-        <Text type="danger" className="text-xs" role="status">
-          {captureError}
-        </Text>
       ) : null}
       {templateTargetDraft ? (
         <FlashcardTemplateValueModal

@@ -129,8 +129,10 @@ it("announces the pending graph once in the current language and removes the ann
   render(tree())
   const dialog = await screen.findByRole("dialog", { name: "Connection Web" })
   await waitFor(() => expect(request).toHaveBeenCalledTimes(3))
-  expect(within(dialog).getAllByRole("status")).toHaveLength(1)
-  expect(within(dialog).getByRole("status")).toHaveTextContent(t("common:loading.content"))
+  const loading = within(dialog).getByRole("status")
+  expect(loading).toHaveAttribute("data-ds-component", "LoadingState")
+  expect(loading).toHaveClass("h-[520px]", "justify-center")
+  expect(loading).toHaveTextContent(t("common:loading.content"))
   await act(async () => pending.resolve())
   await waitFor(() =>
     expect(
@@ -184,7 +186,10 @@ it("keeps healthy nodes while the user retries only the missing relationship sou
   await retry()
   await waitFor(() => expect(calls().filter((s) => s === "relationships")).toHaveLength(2))
   expect(original.destroyed()).toBe(false)
-  expect(screen.getAllByRole("status")).toHaveLength(1)
+  const loading = screen.getByRole("status")
+  expect(loading).toHaveAttribute("data-ds-component", "LoadingState")
+  expect(loading).toHaveClass("inline-flex", "w-full", "py-2")
+  expect(loading).toHaveTextContent(t("common:loading.content"))
   await act(async () => held.resolve())
   await waitFor(() =>
     expect(

@@ -467,6 +467,88 @@ def test_export_markdown_keeps_text_fallback_for_supported_visual_blocks():
     assert 'data-visual-block-type="' not in md
 
 
+@pytest.mark.parametrize("body", ["", "Observations", "Observations\n- 2026: Launch"])
+def test_text_exports_include_manual_visual_blocks_once(body):
+    from tldw_Server_API.app.api.v1.endpoints.slides import _flatten_slides_text
+    from tldw_Server_API.app.api.v1.schemas.slides_schemas import Slide
+
+    slide = Slide.model_validate(
+        {
+            "order": 0,
+            "layout": "content",
+            "content": body,
+            "metadata": {
+                "visual_blocks": [
+                    {"type": "timeline", "items": [{"year": 2026, "title": "Launch"}]},
+                    {"type": "comparison_matrix", "rows": [{"label": "Models", "values": ["A", "B"]}]},
+                    {"type": "process_flow", "steps": [{"title": "Sample", "description": "Measure"}]},
+                    {"type": "stat_group", "items": [{"label": "Failures", "value": 0, "stat": 12}]},
+                ]
+            },
+        }
+    )
+    for output in (
+        export_presentation_markdown(title="Deck", slides=[slide], theme="black"),
+        _flatten_slides_text([slide]),
+    ):
+        if body:
+            assert body in output
+        for line in ("- 2026: Launch", "- Models: A, B", "1. Sample - Measure", "- Failures: 0"):
+            assert output.count(line) == 1
+    assert slide.content == body
+
+
+def test_reveal_statistics_preserve_zero_and_keep_structured_layout(tmp_path):
+    block = {
+        "type": "stat_group",
+        "items": [
+            {"label": "Errors", "value": 0, "stat": 2},
+            {"label": "Rate", "value": 0.0},
+            {"label": "Alias", "value": None, "stat": 0},
+            {"label": "Missing"},
+        ],
+    }
+    slide = {"order": 0, "layout": "content", "metadata": {"visual_blocks": [block]}}
+    fallback = "- Errors: 0\n- Rate: 0.0\n- Alias: 0\n- Missing"
+    bundle = export_presentation_bundle(
+        title="Deck",
+        slides=[{**slide, "content": fallback}, {**slide, "content": "Author prose"}],
+        theme="black",
+        settings=None,
+        custom_css=None,
+        assets_dir=_build_assets(tmp_path),
+    )
+    with zipfile.ZipFile(io.BytesIO(bundle)) as archive:
+        html = archive.read("index.html").decode("utf-8")
+    for label, value in (("Errors", "0"), ("Rate", "0.0"), ("Alias", "0")):
+        assert html.count(f"<dt>{label}</dt><dd>{value}</dd>") == 2
+    assert html.count("<dt>Missing</dt></div>") == 2
+    assert "Author prose" in html
+    assert "- Errors" not in html
+
+
+def test_unknown_visual_block_preserves_existing_html_body(tmp_path):
+    slide = {
+        "order": 0,
+        "layout": "content",
+        "content": "Custom layout caption",
+        "metadata": {"visual_blocks": [{"type": "external_widget", "title": "Private layout hint"}]},
+    }
+    bundle = export_presentation_bundle(
+        title="Deck",
+        slides=[slide],
+        theme="black",
+        settings=None,
+        custom_css=None,
+        assets_dir=_build_assets(tmp_path),
+    )
+    with zipfile.ZipFile(io.BytesIO(bundle)) as archive:
+        html = archive.read("index.html").decode("utf-8")
+    for output in (html, export_presentation_markdown(title="Deck", slides=[slide], theme="black")):
+        assert output.count("Custom layout caption") == 1
+        assert "Private layout hint" not in output
+
+
 def test_export_bundle_resolves_output_asset_ref(tmp_path, monkeypatch):
     assets_dir = _build_assets(tmp_path)
     monkeypatch.setattr(

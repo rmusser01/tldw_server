@@ -5,6 +5,7 @@ import { SourceFormModal } from "../SourceFormModal"
 import { setViewport } from "../../__tests__/test-utils/viewport"
 
 const formApi = {
+  setFields: vi.fn(),
   setFieldsValue: vi.fn(),
   resetFields: vi.fn(),
   validateFields: vi.fn()
@@ -96,6 +97,14 @@ vi.mock("antd", () => {
         {children}
       </button>
     ),
+    Switch: ({ checked, onChange, ...rest }: any) => (
+      <input
+        type="checkbox"
+        checked={Boolean(checked)}
+        onChange={(e) => onChange?.(e.target.checked)}
+        {...rest}
+      />
+    ),
     Alert: ({ title, message, description, action }: any) => (
       <div>
         <span>{title ?? message}</span>
@@ -113,6 +122,7 @@ vi.mock("antd", () => {
 })
 
 vi.mock("@/services/watchlists", () => ({
+  fetchWatchlistGroups: vi.fn().mockResolvedValue({ items: [], total: 0 }),
   testWatchlistSource: (...args: unknown[]) => mocks.testWatchlistSource(...args),
   testWatchlistSourceDraft: (...args: unknown[]) => mocks.testWatchlistSourceDraft(...args)
 }))
@@ -132,6 +142,18 @@ describe("SourceFormModal test-source preflight", () => {
       source_top_n: null,
       discover_method: "auto"
     })
+  })
+
+  it("keeps a rejected draft and displays the server's explanation at the URL", async () => {
+    const detail = "Enter a direct RSS or Atom feed URL, or choose Website for this page."
+    const error = Object.assign(new Error("Request failed"), { status: 422, details: { detail } })
+    render(
+      <SourceFormModal open onClose={vi.fn()} onSubmit={vi.fn().mockRejectedValue(error)} existingTags={[]} />
+    )
+    formApi.resetFields.mockClear()
+    fireEvent.click(screen.getByRole("button", { name: "Create" }))
+    await waitFor(() => expect(formApi.setFields).toHaveBeenCalledWith([{ name: "url", errors: [detail] }]))
+    expect(formApi.resetFields).not.toHaveBeenCalled()
   })
 
   it("tests a saved feed and renders summary", async () => {

@@ -308,6 +308,7 @@ async def test_media_ingest_worker_marks_planned_collection_item_completed(monke
     )
 
     assert result["media_id"] == 456
+    await worker._sync_settled_media_job(row, result)
     assert recorder.status_updates == [
         {
             "item_id": 101,
@@ -384,7 +385,8 @@ async def test_media_ingest_worker_marks_duplicate_result_skipped_existing(monke
         owner_user_id="1",
     )
 
-    await worker._handle_job(jm.get_job(int(row.get("id"))), jm, worker._ProgressState())
+    result = await worker._handle_job(jm.get_job(int(row.get("id"))), jm, worker._ProgressState())
+    await worker._sync_settled_media_job(row, result)
 
     assert recorder.resolutions == [
         {
@@ -454,11 +456,14 @@ async def test_media_ingest_worker_marks_missing_media_id_failed(monkeypatch, tm
         owner_user_id="1",
     )
 
-    await worker._handle_job(jm.get_job(int(row.get("id"))), jm, worker._ProgressState())
+    with pytest.raises(worker.MediaIngestJobError, match="No media id returned") as failed:
+        await worker._handle_job(jm.get_job(int(row.get("id"))), jm, worker._ProgressState())
+    await worker._sync_settled_media_job(row, failed.value)
 
     assert recorder.resolutions == []
     assert recorder.status_updates[-1] == {
         "item_id": 104,
+        "acknowledged_job": True,
         "status": "failed",
         "latest_job_id": str(row.get("id")),
         "error_summary": "No media id returned",
@@ -668,11 +673,13 @@ async def test_media_ingest_worker_marks_planned_collection_item_failed_on_excep
         owner_user_id="1",
     )
 
-    with pytest.raises(RuntimeError, match="private video"):
+    with pytest.raises(RuntimeError, match="private video") as failed:
         await worker._handle_job(jm.get_job(int(row.get("id"))), jm, worker._ProgressState())
+    await worker._sync_settled_media_job(row, failed.value)
 
     assert recorder.status_updates[-1] == {
         "item_id": 103,
+        "acknowledged_job": True,
         "status": "failed",
         "latest_job_id": str(row.get("id")),
         "error_summary": "private video",

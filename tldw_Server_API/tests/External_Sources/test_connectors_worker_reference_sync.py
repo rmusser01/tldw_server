@@ -103,6 +103,8 @@ async def test_worker_reference_manager_sync_uses_merged_account_loader_and_pers
         media_db,
         job_id,
         convert_bytes_to_text,
+        allowed_file_types,
+        max_bytes,
     ):
         sync_calls.append(
             {
@@ -120,6 +122,8 @@ async def test_worker_reference_manager_sync_uses_merged_account_loader_and_pers
         assert account["tokens"]["access_token"] == "tok"
         assert account["provider_user_id"] == "123456"
         assert account["username"] == "researcher"
+        assert allowed_file_types == [".pdf"]
+        assert max_bytes == 3 * 1024 * 1024
         assert source["remote_id"] == "COLL1234"
         assert sync_state["cursor"] == "cursor-0"
         return {
@@ -130,6 +134,7 @@ async def test_worker_reference_manager_sync_uses_merged_account_loader_and_pers
             "duplicates": 1,
             "metadata_only": 0,
             "cursor": "cursor-1",
+            "attachment_skips": {"file_too_large": 1},
         }
 
     class _FakeMDB:
@@ -143,7 +148,13 @@ async def test_worker_reference_manager_sync_uses_merged_account_loader_and_pers
 
     monkeypatch.setattr(dbmod, "get_db_pool", _fake_get_db_pool)
     async def _fake_list_memberships_for_user(user_id: int):
-        return []
+        return [{"org_id": 19}]
+
+    async def _fake_get_policy(db, org_id):
+        assert org_id == 19
+        return {"allowed_file_types": [".PDF"], "max_file_size_mb": 3}
+
+    monkeypatch.setattr(svc, "get_policy", _fake_get_policy)
 
     monkeypatch.setattr(orgs, "list_memberships_for_user", _fake_list_memberships_for_user)
     monkeypatch.setattr(ext_pkg, "get_connector_by_name", lambda name: _FakeZoteroConnector())
@@ -189,6 +200,7 @@ async def test_worker_reference_manager_sync_uses_merged_account_loader_and_pers
     assert jm.completed["result"]["processed"] == 2
     assert jm.completed["result"]["imported"] == 1
     assert jm.completed["result"]["duplicates"] == 1
+    assert jm.completed["result"]["attachment_skips"] == {"file_too_large": 1}
     assert created_media_db.closed is True
 
 

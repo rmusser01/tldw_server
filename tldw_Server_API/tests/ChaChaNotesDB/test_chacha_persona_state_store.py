@@ -221,6 +221,105 @@ def test_persona_profile_rules_soft_delete_and_restore_roundtrip(store):
     assert restored["is_active"] is True
 
 
+def test_current_persona_policy_distinguishes_empty_unavailable_and_tombstones(store) -> None:
+    owner = "user-1"
+    persona_id = store.create_persona_profile({"user_id": owner, "name": "Owned source"})
+    current = store.list_current_persona_policy_rules
+
+    assert current(persona_id=persona_id, user_id=owner) == []
+    assert current(persona_id=persona_id, user_id="user-2") is None
+    assert current(persona_id="missing", user_id=owner) is None
+
+    store.replace_persona_policy_rules(
+        persona_id=persona_id,
+        user_id=owner,
+        rules=[{"rule_kind": "mcp_tool", "rule_name": "media.search", "allowed": False}],
+    )
+    store.replace_persona_policy_rules(persona_id=persona_id, user_id=owner, rules=[])
+    assert current(persona_id=persona_id, user_id=owner) == []
+
+    assert store.update_persona_profile(persona_id=persona_id, user_id=owner, update_data={"is_active": False})
+    assert current(persona_id=persona_id, user_id=owner) is None
+
+    assert store.soft_delete_persona_profile(persona_id=persona_id, user_id=owner)
+    assert current(persona_id=persona_id, user_id=owner) is None
+
+
+def test_current_persona_policy_refuses_active_profile_tombstone(store) -> None:
+    owner = "user-1"
+    persona_id = store.create_persona_profile(
+        {
+            "user_id": owner,
+            "name": "Active tombstone",
+            "is_active": True,
+            "deleted": True,
+        }
+    )
+    profile = store.get_persona_profile(persona_id, user_id=owner, include_deleted=True)
+    assert profile is not None and profile["is_active"] and profile["deleted"]
+
+    assert store.list_current_persona_policy_rules(persona_id=persona_id, user_id=owner) is None
+
+
+@pytest.mark.parametrize(
+    ("statement", "invalid_value"),
+    [
+        ("UPDATE persona_policy_rules SET allowed = ? WHERE persona_id = ? AND rule_name = ?", 2),
+        ("UPDATE persona_policy_rules SET require_confirmation = ? WHERE persona_id = ? AND rule_name = ?", "unknown"),
+        ("UPDATE persona_policy_rules SET deleted = ? WHERE persona_id = ? AND rule_name = ?", 2),
+        ("UPDATE persona_policy_rules SET max_calls_per_turn = ? WHERE persona_id = ? AND rule_name = ?", "unknown"),
+        ("UPDATE persona_policy_rules SET max_calls_per_turn = ? WHERE persona_id = ? AND rule_name = ?", 0),
+        ("UPDATE persona_policy_rules SET max_calls_per_turn = ? WHERE persona_id = ? AND rule_name = ?", 1.5),
+        ("UPDATE persona_policy_rules SET rule_name = ? WHERE persona_id = ? AND rule_name = ?", " "),
+    ],
+)
+def test_current_persona_policy_rejects_entire_read_for_malformed_owned_rule(
+    db,
+    store,
+    statement: str,
+    invalid_value: object,
+) -> None:
+    owner = "user-1"
+    persona_id = store.create_persona_profile({"user_id": owner, "name": "Malformed source fixture"})
+    store.replace_persona_policy_rules(
+        persona_id=persona_id,
+        user_id=owner,
+        rules=[
+            {"rule_kind": "mcp_tool", "rule_name": "media.get"},
+            {"rule_kind": "mcp_tool", "rule_name": "media.search", "allowed": False},
+        ],
+    )
+    with db.transaction() as conn:
+        conn.execute(statement, (invalid_value, persona_id, "media.search"))
+
+    assert store.list_current_persona_policy_rules(persona_id=persona_id, user_id=owner) is None
+
+
+def test_current_persona_policy_ignores_rows_owned_by_someone_else(db, store) -> None:
+    owner = "user-1"
+    persona_id = store.create_persona_profile({"user_id": owner, "name": "Scoped rule source"})
+    store.replace_persona_policy_rules(
+        persona_id=persona_id,
+        user_id=owner,
+        rules=[{"rule_kind": "mcp_tool", "rule_name": "media.search", "allowed": False}],
+    )
+    with db.transaction() as conn:
+        conn.execute("UPDATE persona_policy_rules SET user_id = ? WHERE persona_id = ?", ("user-2", persona_id))
+
+    assert store.list_current_persona_policy_rules(persona_id=persona_id, user_id=owner) == []
+    assert store.list_current_persona_policy_rules(persona_id=persona_id, user_id="user-2") is None
+
+
+def test_current_persona_policy_does_not_convert_read_failure_to_empty(store, monkeypatch) -> None:
+    def unavailable(*args, **kwargs):
+        raise RuntimeError("Fixture policy read failed")
+
+    monkeypatch.setattr(store, "execute_query", unavailable)
+
+    with pytest.raises(RuntimeError, match="Fixture policy read failed"):
+        store.list_current_persona_policy_rules(persona_id="persona", user_id="user-1")
+
+
 def test_persona_session_and_memory_roundtrip(store):
     persona_id = store.create_persona_profile({"user_id": "user-1", "name": "Memory Persona"})
 

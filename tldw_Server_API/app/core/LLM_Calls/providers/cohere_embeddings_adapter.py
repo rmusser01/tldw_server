@@ -14,7 +14,6 @@ class CohereEmbeddingsAdapter(EmbeddingsProvider):
     """Cohere embeddings over the shared async HTTP call; there is no sync path."""
 
     name = "cohere-embeddings"
-    supports_sync_embed = False
 
     def capabilities(self) -> dict[str, Any]:
         return {

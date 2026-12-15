@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import hashlib
 import inspect
 import json as _json
 import os
@@ -20,32 +21,35 @@ import re
 import threading
 import time
 import uuid as _uuid
-from collections.abc import AsyncIterator, Awaitable, Iterator, Mapping
+from collections.abc import Awaitable, Mapping
 from dataclasses import dataclass
 from functools import partial
 from typing import Any, Callable
 
 from fastapi import HTTPException, status
-from fastapi.encoders import jsonable_encoder
+from fastapi.encoders import jsonable_encoder as jsonable_encoder
 from loguru import logger
 from starlette.responses import StreamingResponse
 
+import tldw_Server_API.app.core.LLM_Calls.structured_generation as _structured_generation
+import tldw_Server_API.app.core.Usage.usage_tracker as _usage_tracker
 from tldw_Server_API.app.core.Audit.unified_audit_service import (
-    AuditEventType,
     MandatoryAuditWriteError,
 )
 from tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade import replace_placeholders
 from tldw_Server_API.app.core.Character_Chat.constants import DEFAULT_CHARACTER_NAME
 from tldw_Server_API.app.core.Character_Chat.modules.character_utils import (
     map_sender_to_role,
-    sanitize_sender_name,
 )
 from tldw_Server_API.app.core.Chat.bounded_daemon import (
-    SYNC_ADAPTER_CALL_POOL,
+    SYNC_ADAPTER_CALL_POOL as SYNC_ADAPTER_CALL_POOL,
+)
+from tldw_Server_API.app.core.Chat.bounded_daemon import (
     DaemonCapacityError,
-    await_bounded_sync_call,
-    await_owned_worker,
     start_bounded_stream_daemon,
+)
+from tldw_Server_API.app.core.Chat.bounded_daemon import (
+    await_bounded_sync_call as await_bounded_sync_call,
 )
 from tldw_Server_API.app.core.Chat.Chat_Deps import (
     ChatAPIError,
@@ -61,9 +65,8 @@ from tldw_Server_API.app.core.Chat.chat_exceptions import get_request_id
 
 # Reuse existing helpers from chat_helpers and prompt templating
 from tldw_Server_API.app.core.Chat.chat_helpers import (
-    first_user_message_text,
     get_or_create_character_context,
-    get_or_create_conversation,
+    lookup_default_character_card_cached,
 )
 from tldw_Server_API.app.core.Chat.chat_logging import (
     exception_summary,
@@ -75,27 +78,18 @@ from tldw_Server_API.app.core.Chat.generation_metadata import (
     GENERATION_STATUS_COMPLETE,
     GENERATION_STATUS_LENGTH,
     build_generation_metadata,
-    moonshot_reasoning_event,
 )
 from tldw_Server_API.app.core.Chat.history_selection import (
-    REPLY_ACTION_REFUSED_QUESTION,
-    REPLY_ACTION_REFUSED_REQUEST,
     HistorySelectionError,
-    HistorySelectionSnapshotV1,
-    reply_action_refusal,
 )
 from tldw_Server_API.app.core.Chat.knowledge_save import strip_reasoning_blocks
-from tldw_Server_API.app.core.Chat.message_utils import should_persist_message_role
 from tldw_Server_API.app.core.Chat.moderation_pipeline import (
-    OutputModerationRuntime,
-    apply_output_safety_to_choices,
-    prepare_saved_stream_reply,
+    write_mandatory_moderation_audit as write_mandatory_moderation_audit,
 )
 from tldw_Server_API.app.core.Chat.persistence_service import (
     NativeStreamPersistence,
     build_assistant_message_payload,
-    save_assistant_message,
-    save_tool_messages,
+    is_saved_call_placeholder,
 )
 from tldw_Server_API.app.core.Chat.prompt_cost_envelope import (
     build_prompt_cost_envelope,
@@ -111,51 +105,35 @@ from tldw_Server_API.app.core.Chat.prompt_template_manager import (
     apply_template_to_string,
     load_template,
 )
-from tldw_Server_API.app.core.Chat.request_queue import (
-    QueueStreamChannel,
-    QueueStreamTerminalError,
-    RequestPriority,
-    get_request_queue,
-)
 from tldw_Server_API.app.core.Chat.response_processor import (
     NonStreamChoice,
-    collect_non_stream_choices,
-    estimate_completion_tokens_from_choices,
     extract_text_from_content,
-    inject_assistant_name_into_choices,
-    primary_choice,
-    validate_structured_choices,
+)
+from tldw_Server_API.app.core.Chat.retained_thinking import (
+    PROVIDER_CONTINUATION_KEY,
+    RETAINED_THINKING_KEY,
+    build_thinking_replay_fields,
+    extract_provider_continuation_from_response,
+    extract_retained_thinking_from_choice_message,
+    sanitize_provider_continuation,
+    sanitize_retained_thinking,
 )
 from tldw_Server_API.app.core.Chat.run_first_presentation import (
     present_chat_tools,
     tool_names_from_definitions,
 )
-from tldw_Server_API.app.core.Chat.streaming_pipeline import (
-    StreamingPipelineRequest,
-    create_chat_streaming_response,
-)
 from tldw_Server_API.app.core.Chat.streaming_utils import (
-    CHAT_STREAM_INCLUDE_METADATA,
     await_stream_operation_bounded,
-    cancel_stream_tasks_bounded,
-    create_streaming_response_with_timeout,
     invoke_stream_close_bounded,
-    is_trusted_local_stream_frame,
     normalize_provider_stream_error,
     provider_payload_has_structural_error,
     provider_result_contains_error,
     provider_stream_error_allows_replay,
-    provider_stream_error_payload,
     sanitized_provider_stream_exception,
-    trusted_local_stream_error_frame,
 )
 from tldw_Server_API.app.core.Chat.streaming_utils import (
-    HEARTBEAT_INTERVAL as CHAT_HEARTBEAT_INTERVAL,
+    provider_stream_error_payload as provider_stream_error_payload,
 )
-from tldw_Server_API.app.core.Chat.streaming_utils import (
-    STREAMING_IDLE_TIMEOUT as CHAT_IDLE_TIMEOUT,
-)
-from tldw_Server_API.app.core.Chat.tool_auto_exec import execute_assistant_tool_calls
 from tldw_Server_API.app.core.Chat.tool_execution_service import (
     UnsupportedMultiChoiceToolAutoexecError,
     ensure_tool_autoexec_supports_request,
@@ -167,11 +145,13 @@ from tldw_Server_API.app.core.config import (
     resolve_chat_run_first_rollout_mode,
     resolve_run_first_cohort_label,
 )
+from tldw_Server_API.app.core.config_sections.chat import chat_max_tool_calls_cap_env
 from tldw_Server_API.app.core.custom_openai_providers import (
     custom_openai_config_option_names,
     custom_openai_provider_name,
     iter_custom_openai_provider_numbers,
 )
+from tldw_Server_API.app.core.exception_types import ModerationExecutionError
 from tldw_Server_API.app.core.exceptions import (
     ChatModelNotAvailableError,
     LLMPolicyRefusal,
@@ -187,13 +167,17 @@ from tldw_Server_API.app.core.LLM_Calls.gateway import (  # noqa: F401 - re-expo
     resolve_provider_and_model,
     resolve_provider_api_key,
 )
+from tldw_Server_API.app.core.Moderation.async_execution import run_moderation_async
+from tldw_Server_API.app.core.Moderation.execution_models import FailureMetadata, execution_scope
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResolutionError
 
 # isort: split
+from tldw_Server_API.app.core.Chat import call_state as _call_state
+from tldw_Server_API.app.core.Chat import completion_pipeline as _completion_pipeline
+from tldw_Server_API.app.core.Chat import streaming_pipeline as _streaming_pipeline
 from tldw_Server_API.app.core.LLM_Calls.gateway import (  # used by build_call_params_from_request and the known-models helpers
     _provider_inventory_endpoint,
     _raise_inventory_failure,
-    official_moonshot_chat_base_url,
 )
 from tldw_Server_API.app.core.LLM_Calls.llamacpp_request_extensions import (
     resolve_llamacpp_request_extensions,
@@ -209,10 +193,10 @@ from tldw_Server_API.app.core.LLM_Calls.provider_model_inventory import (
 )
 from tldw_Server_API.app.core.LLM_Calls.provider_readiness import normalize_catalog_provider_for_chat
 from tldw_Server_API.app.core.LLM_Calls.provider_results import MOONSHOT_REASONING_KEY, bounded_moonshot_reasoning
-from tldw_Server_API.app.core.LLM_Calls.sse import is_done_line, sse_data, sse_done
-from tldw_Server_API.app.core.LLM_Calls.streaming import wrap_sync_stream
+from tldw_Server_API.app.core.LLM_Calls.sse import is_done_line
+from tldw_Server_API.app.core.LLM_Calls.sse import sse_data as sse_data
+from tldw_Server_API.app.core.LLM_Calls.sse import sse_done as sse_done
 from tldw_Server_API.app.core.LLM_Calls.structured_generation import (
-    StructuredGenerationCapabilityError,
     StructuredGenerationError,
     StructuredGenerationParseError,
     StructuredGenerationSchemaError,
@@ -221,29 +205,17 @@ from tldw_Server_API.app.core.LLM_Calls.structured_generation import (
     parse_and_validate_structured_output,
 )
 from tldw_Server_API.app.core.LLM_Calls.usage_accounting import _approx_tokens, _StreamUsage, _usage_tokens
-from tldw_Server_API.app.core.Moderation.moderation_service import get_moderation_service
 from tldw_Server_API.app.core.Moderation.review_service import (
     capture_moderation_review_item,
     is_moderation_review_capture_enabled,
 )
-from tldw_Server_API.app.core.Monitoring.topic_monitoring_service import get_topic_monitoring_service
 from tldw_Server_API.app.core.Persona.conversation_admission import require_current_persona
 from tldw_Server_API.app.core.testing import (
     is_truthy as _shared_is_truthy,
 )
-from tldw_Server_API.app.core.Usage.llm_accounting import submit_accounting
-from tldw_Server_API.app.core.Usage.llm_call_context import call_credential_source
-from tldw_Server_API.app.core.Usage.llm_usage_normalizer import normalize_llm_usage, usage_with_service_tier
 from tldw_Server_API.app.core.Usage.pricing_catalog import (
     list_provider_models,
 )
-from tldw_Server_API.app.core.Usage.usage_tracker import log_llm_usage
-from tldw_Server_API.app.core.Utils.cpu_bound_handler import process_large_json_async
-from tldw_Server_API.app.core.Chat import call_state as _call_state
-from tldw_Server_API.app.core.Chat import completion_pipeline as _completion_pipeline
-import functools
-from tldw_Server_API.app.core.Chat import streaming_pipeline as _streaming_pipeline
-from tldw_Server_API.app.core.Chat.history_context import build_context_and_messages  # noqa: F401 - re-export (TASK-13950.25)
 
 _CHAT_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
     ChatAPIError,
@@ -633,7 +605,10 @@ def _coerce_int_bounded(
 _TOOL_ALLOW_CATALOG_TOKEN_RE = re.compile(r"^[A-Za-z0-9._:-]+(?:\*)?$")
 _TOOL_ALLOW_CATALOG_DEFAULT = ""
 _CHAT_TOOL_CALLS_MIN = 1
-_CHAT_TOOL_CALLS_MAX = 20
+_CHAT_TOOL_CALLS_DEFAULT = 250
+_CHAT_TOOL_CALLS_CAP_DEFAULT = 1000
+_CHAT_TOOL_CALLS_CAP_MAX = 10_000
+_CHAT_TOOL_CALLS_MAX = _CHAT_TOOL_CALLS_CAP_MAX
 _CHAT_TOOL_TIMEOUT_MS_MIN = 1000
 _CHAT_TOOL_TIMEOUT_MS_MAX = 120_000
 
@@ -782,14 +757,20 @@ async def _resolve_default_character_id(
     chat_db: Any,
     loop: Any,
 ) -> int | None:
-    """Return the persisted default assistant character ID when available."""
+    """Return the persisted default assistant character ID when available.
+
+    Uses the per-db-instance card cache in chat_helpers so a single request
+    performs at most one default-character DB lookup across moderation chat
+    type resolution, assistant-context resolution, and character-context setup.
+    """
     get_character_card_by_name = getattr(chat_db, "get_character_card_by_name", None)
     if not callable(get_character_card_by_name):
         return None
 
     try:
-        default_character = await asyncio.to_thread(get_character_card_by_name,
-            DEFAULT_CHARACTER_NAME,
+        default_character = await asyncio.to_thread(
+            lookup_default_character_card_cached,
+            chat_db,
         )
     except _CHAT_NONCRITICAL_EXCEPTIONS:
         return None
@@ -1083,11 +1064,27 @@ if _env_chat_auto_execute_tools is not None:
     _chat_auto_execute_tools = _coerce_bool(_env_chat_auto_execute_tools, _chat_auto_execute_tools)
 CHAT_AUTO_EXECUTE_TOOLS = _chat_auto_execute_tools
 
+_chat_max_tool_calls_cap = _coerce_int_bounded(
+    _chat_config.get("chat_max_tool_calls_cap"),
+    _CHAT_TOOL_CALLS_CAP_DEFAULT,
+    minimum=_CHAT_TOOL_CALLS_MIN,
+    maximum=_CHAT_TOOL_CALLS_CAP_MAX,
+)
+_env_chat_max_tool_calls_cap = chat_max_tool_calls_cap_env()
+if _env_chat_max_tool_calls_cap is not None:
+    _chat_max_tool_calls_cap = _coerce_int_bounded(
+        _env_chat_max_tool_calls_cap,
+        _chat_max_tool_calls_cap,
+        minimum=_CHAT_TOOL_CALLS_MIN,
+        maximum=_CHAT_TOOL_CALLS_CAP_MAX,
+    )
+CHAT_MAX_TOOL_CALLS_CAP = _chat_max_tool_calls_cap
+
 _chat_max_tool_calls = _coerce_int_bounded(
     _chat_config.get("chat_max_tool_calls"),
-    3,
+    _CHAT_TOOL_CALLS_DEFAULT,
     minimum=_CHAT_TOOL_CALLS_MIN,
-    maximum=_CHAT_TOOL_CALLS_MAX,
+    maximum=CHAT_MAX_TOOL_CALLS_CAP,
 )
 _env_chat_max_tool_calls = os.getenv("CHAT_MAX_TOOL_CALLS")
 if _env_chat_max_tool_calls is not None:
@@ -1095,7 +1092,7 @@ if _env_chat_max_tool_calls is not None:
         _env_chat_max_tool_calls,
         _chat_max_tool_calls,
         minimum=_CHAT_TOOL_CALLS_MIN,
-        maximum=_CHAT_TOOL_CALLS_MAX,
+        maximum=CHAT_MAX_TOOL_CALLS_CAP,
     )
 CHAT_MAX_TOOL_CALLS = _chat_max_tool_calls
 
@@ -1160,17 +1157,45 @@ def should_run_legacy_tool_autoexec(cleaned_args: dict[str, Any] | None) -> bool
     return should_auto_execute_tools()
 
 
+def get_chat_max_tool_calls_cap() -> int:
+    """Return configured hard server ceiling for per-response auto-executed tool calls."""
+    raw = chat_max_tool_calls_cap_env()
+    if raw is not None:
+        return _coerce_int_bounded(
+            raw,
+            CHAT_MAX_TOOL_CALLS_CAP,
+            minimum=_CHAT_TOOL_CALLS_MIN,
+            maximum=_CHAT_TOOL_CALLS_CAP_MAX,
+        )
+    return CHAT_MAX_TOOL_CALLS_CAP
+
+
 def get_chat_max_tool_calls() -> int:
-    """Return configured per-response cap for auto-executed tool calls."""
+    """Return configured default per-response cap for auto-executed tool calls."""
+    cap = get_chat_max_tool_calls_cap()
     raw = os.getenv("CHAT_MAX_TOOL_CALLS")
     if raw is not None:
         return _coerce_int_bounded(
             raw,
             CHAT_MAX_TOOL_CALLS,
             minimum=_CHAT_TOOL_CALLS_MIN,
-            maximum=_CHAT_TOOL_CALLS_MAX,
+            maximum=cap,
         )
-    return CHAT_MAX_TOOL_CALLS
+    return max(_CHAT_TOOL_CALLS_MIN, min(cap, CHAT_MAX_TOOL_CALLS))
+
+
+def resolve_chat_max_tool_calls(requested: Any = None) -> int:
+    """Resolve effective per-response tool-call cap, honoring an optional request override."""
+    if requested is None:
+        return get_chat_max_tool_calls()
+    cap = get_chat_max_tool_calls_cap()
+    default_value = get_chat_max_tool_calls()
+    return _coerce_int_bounded(
+        requested,
+        default_value,
+        minimum=_CHAT_TOOL_CALLS_MIN,
+        maximum=cap,
+    )
 
 
 def get_chat_tool_timeout_ms() -> int:
@@ -1575,6 +1600,21 @@ def _is_client_like_error(exc: Exception) -> bool:
     ))
 
 
+def _select_chat_fallback_provider(
+    cst: _call_state.NonStreamCall | _call_state.StreamCall, error: Exception
+) -> str | None:
+    """Pick an available alternative only for a replay-certified provider error."""
+    if (
+        cst.provider_manager
+        and cst.enable_provider_fallback
+        and isinstance(error, (ChatProviderError, ChatAPIError))
+        and not _is_client_like_error(error)
+        and provider_stream_error_allows_replay(error)
+    ):
+        return cst.provider_manager.get_available_provider(exclude=[cst.selected_provider])
+    return None
+
+
 def merge_api_keys_for_provider(
     provider: str,
     module_keys: dict[str, str | None] | None,
@@ -1642,6 +1682,7 @@ def build_call_params_from_request(
             "tldw_history_admission_v1",
             "history_message_limit",
             "history_message_order",
+            "max_tool_calls",
             "research_context",
             "slash_command_injection_mode",
             "persona_exemplar_budget_tokens",
@@ -1670,6 +1711,9 @@ def build_call_params_from_request(
     request_metadata = getattr(request_data, "metadata", None)
     if isinstance(request_metadata, dict) and request_metadata.get("tldw_moonshot_reasoning_history_v1") is True:
         call_params["_chat_moonshot_reasoning_history"] = True
+    requested_max_tool_calls = getattr(request_data, "max_tool_calls", None)
+    if requested_max_tool_calls is not None:
+        call_params["_chat_max_tool_calls"] = requested_max_tool_calls
 
     call_model = resolved_model if resolved_model is not None else call_params.get("model")
     if isinstance(call_model, str) and call_model.strip():
@@ -1893,6 +1937,33 @@ def estimate_tokens_from_json(request_json: str) -> int:
         return max(1, estimate_segment_tokens(request_json))
     except _CHAT_NONCRITICAL_EXCEPTIONS:
         return 1
+
+
+def _queue_token_estimate(request_json: str, estimated_request_tokens: int | None) -> int:
+    """The endpoint's estimate of this request when it supplied one, else a fresh one.
+
+    The endpoint estimates a request body once and threads the result into the
+    executors, so queue admission does not estimate the same body again.
+    """
+    if estimated_request_tokens is not None:
+        return estimated_request_tokens
+    return estimate_tokens_from_json(request_json)
+
+
+async def _message_metadata_map(chat_db: Any, message_ids: list[Any]) -> dict[str, dict[str, Any]]:
+    """Metadata for each message id, read in one batched lookup.
+
+    DB objects exposing only the per-message API (unit-test fakes, alternative
+    backends) fall back to one read per id.
+    """
+    if not message_ids:
+        return {}
+    if hasattr(chat_db, "get_message_metadata_map"):
+        return await asyncio.to_thread(chat_db.get_message_metadata_map, message_ids)
+    return {
+        message_id: await asyncio.to_thread(chat_db.get_message_metadata, message_id)
+        for message_id in message_ids
+    }
 
 
 def _estimate_tokens_from_messages(messages: list[dict[str, Any]]) -> int:
@@ -2367,13 +2438,30 @@ def _stream_generation_metadata(
 ) -> dict[str, Any]:
     """Combine what the stream observed with the model and provider that produced it."""
     observed = generation if isinstance(generation, dict) else {}
-    return build_generation_metadata(
+    metadata = build_generation_metadata(
         generation_status=observed.get("generation_status", GENERATION_STATUS_COMPLETE),
         model_id=model,
         provider=provider,
         finish_reason=observed.get("finish_reason"),
         usage=observed.get("usage"),
     )
+    raw_thinking = observed.get(RETAINED_THINKING_KEY)
+    if isinstance(raw_thinking, dict):
+        enriched_thinking = dict(raw_thinking)
+        enriched_thinking.setdefault("provider", provider)
+        enriched_thinking.setdefault("model_id", model)
+        cleaned_thinking = sanitize_retained_thinking(enriched_thinking)
+        if cleaned_thinking is not None:
+            metadata[RETAINED_THINKING_KEY] = cleaned_thinking
+    raw_continuation = observed.get(PROVIDER_CONTINUATION_KEY)
+    if isinstance(raw_continuation, dict):
+        enriched_cont = dict(raw_continuation)
+        enriched_cont.setdefault("provider", provider)
+        enriched_cont.setdefault("model_id", model)
+        cleaned_cont = sanitize_provider_continuation(enriched_cont)
+        if cleaned_cont is not None:
+            metadata[PROVIDER_CONTINUATION_KEY] = cleaned_cont
+    return metadata
 
 
 def _nonstream_generation_metadata(
@@ -2383,12 +2471,12 @@ def _nonstream_generation_metadata(
     model: str,
     provider: str,
 ) -> dict[str, Any]:
-    """Describe how a non-streamed reply was produced, for settlement (D7 P2)."""
+    """Describe how a non-streamed reply was produced, for settlement (D7 P2 / D03)."""
 
     raw_choice = choice.choice if choice is not None else None
     finish_reason = raw_choice.get("finish_reason") if isinstance(raw_choice, dict) else None
     usage = llm_response.get("usage") if isinstance(llm_response, dict) else None
-    return build_generation_metadata(
+    metadata = build_generation_metadata(
         generation_status=(
             GENERATION_STATUS_LENGTH if finish_reason == "length" else GENERATION_STATUS_COMPLETE
         ),
@@ -2397,40 +2485,22 @@ def _nonstream_generation_metadata(
         finish_reason=finish_reason,
         usage=usage,
     )
-
-
-async def write_mandatory_moderation_audit(
-    *,
-    audit_service: Any | None,
-    audit_context: Any | None,
-    audit_event_type: Any | None,
-    action: str,
-    result: str,
-    metadata: dict[str, Any],
-) -> None:
-    """Write a moderation audit event and fail closed if persistence is unavailable."""
-    if audit_service is None or audit_context is None:
-        raise MandatoryAuditWriteError("Mandatory audit persistence unavailable")
-
-    try:
-        await audit_service.log_event(
-            event_type=audit_event_type or AuditEventType.SECURITY_VIOLATION,
-            context=audit_context,
-            action=action,
-            result=result,
-            metadata=metadata,
-        )
-        await audit_service.flush(raise_on_failure=True)
-    except MandatoryAuditWriteError:
-        raise
-    except Exception as exc:
-        logger.error(
-            "Mandatory moderation audit write failed for {} ({}) error_type={}",
-            action,
-            result,
-            type(exc).__name__,
-        )
-        raise MandatoryAuditWriteError("Mandatory audit persistence unavailable") from exc
+    choice_message = raw_choice.get("message") if isinstance(raw_choice, dict) else None
+    retained_thinking = extract_retained_thinking_from_choice_message(
+        choice_message,
+        provider=provider,
+        model_id=model,
+    )
+    if retained_thinking is not None:
+        metadata[RETAINED_THINKING_KEY] = retained_thinking
+    provider_continuation = extract_provider_continuation_from_response(
+        llm_response,
+        provider=provider,
+        model_id=model,
+    )
+    if provider_continuation is not None:
+        metadata[PROVIDER_CONTINUATION_KEY] = provider_continuation
+    return metadata
 
 
 def _capture_moderation_review_item_safely(
@@ -2476,6 +2546,250 @@ async def _capture_moderation_review_item_safely_async(**kwargs: Any) -> None:
     await asyncio.to_thread(partial(_capture_moderation_review_item_safely, **kwargs))
 
 
+def _hash_message_signature(payload: dict[str, Any]) -> bytes:
+    """Hash a message-signature payload into a compact 16-byte blake2b digest.
+
+    Deterministic across dict key ordering (``sort_keys=True``) so signatures
+    compare equal regardless of how the payload was assembled.
+    """
+    try:
+        encoded = _json.dumps(payload, sort_keys=True, default=str)
+    except _CHAT_NONCRITICAL_EXCEPTIONS:
+        encoded = str(payload)
+    return hashlib.blake2b(encoded.encode("utf-8", "replace"), digest_size=16).digest()
+
+
+def _find_history_tail_overlap(
+    hist_sigs: list[Any], req_sigs: list[Any]
+) -> tuple[int | None, int]:
+    """Find the longest history-tail overlap inside the request messages.
+
+    Returns ``(start, k)`` such that ``req_sigs[start:start + k] ==
+    hist_sigs[-k:]`` for the largest possible ``k`` (smallest ``start`` on
+    ties), or ``(None, 0)`` when no overlap exists. Semantically identical to
+    the legacy O(m^2) (k, i) slice enumeration, computed with a single KMP
+    scan over the reversed digest lists: the longest suffix of ``hist_sigs``
+    occurring anywhere in ``req_sigs`` is the longest prefix of the reversed
+    history occurring in the reversed request.
+    """
+    n_hist = len(hist_sigs)
+    n_req = len(req_sigs)
+    if n_hist == 0 or n_req == 0:
+        return None, 0
+    pattern = hist_sigs[::-1]
+    text = req_sigs[::-1]
+    # KMP failure function for the reversed history.
+    fail = [0] * n_hist
+    state = 0
+    for idx in range(1, n_hist):
+        while state and pattern[idx] != pattern[state]:
+            state = fail[state - 1]
+        if pattern[idx] == pattern[state]:
+            state += 1
+        fail[idx] = state
+    # Single scan over the reversed request. The KMP state after each item is
+    # the longest prefix of `pattern` matching a suffix of the scanned text,
+    # so the largest state seen is the longest overlap length. The last
+    # position reaching that maximum is the latest start in reversed
+    # coordinates, i.e. the smallest start index in the original request.
+    best_len = 0
+    best_end = -1
+    state = 0
+    for j, item in enumerate(text):
+        while state and item != pattern[state]:
+            state = fail[state - 1]
+        if item == pattern[state]:
+            state += 1
+        if state >= best_len:
+            best_len = state
+            best_end = j
+        if state == n_hist:
+            state = fail[state - 1]
+    if best_len == 0:
+        return None, 0
+    return n_req - 1 - best_end, best_len
+
+
+def _longest_request_prefix_in_history(
+    hist_sigs: list[Any],
+    req_sigs: list[Any],
+    has_assistant_prefix: list[bool] | None = None,
+) -> int:
+    """Longest k where ``req_sigs[:k]`` occurs in ``hist_sigs``.
+
+    Only prefixes flagged in ``has_assistant_prefix`` (indexed by ``k - 1``)
+    qualify. Prefix-occurrence lengths are downward-closed (any occurrence of
+    a length-k prefix contains one of every shorter prefix), so a single KMP
+    scan for the longest occurring prefix bounds the answer; the largest
+    flagged length up to that bound is returned. Mirrors the legacy
+    per-(k, i) slice scan exactly.
+    """
+    n_req = len(req_sigs)
+    n_hist = len(hist_sigs)
+    if n_req == 0 or n_hist == 0 or not has_assistant_prefix:
+        return 0
+    fail = [0] * n_req
+    state = 0
+    for idx in range(1, n_req):
+        while state and req_sigs[idx] != req_sigs[state]:
+            state = fail[state - 1]
+        if req_sigs[idx] == req_sigs[state]:
+            state += 1
+        fail[idx] = state
+    state = 0
+    longest = 0
+    for item in hist_sigs:
+        while state and item != req_sigs[state]:
+            state = fail[state - 1]
+        if item == req_sigs[state]:
+            state += 1
+        if state > longest:
+            longest = state
+        if state == n_req:
+            state = fail[state - 1]
+    for k in range(min(longest, len(has_assistant_prefix)), 0, -1):
+        if has_assistant_prefix[k - 1]:
+            return k
+    return 0
+
+
+async def _moderation_resend_boundary(
+    request_data: Any,
+    chat_db: Any,
+    loop: Any | None,
+    *,
+    supervised_policy_engine: Any | None = None,
+    self_monitoring_service: Any | None = None,
+) -> int:
+    """Index of the first request message that still needs input moderation.
+
+    Chat clients routinely resend the whole conversation; turns already
+    persisted in the conversation history passed moderation on their original
+    submission, so re-running moderation over them is wasted work. This
+    computes the history-tail overlap boundary (the same matching used for
+    request trimming) and returns the first index after it. Returns 0
+    (moderate everything) whenever the boundary cannot be established — the
+    safe pre-existing behavior.
+    """
+    try:
+        if supervised_policy_engine or self_monitoring_service:
+            return 0
+        conv_id = getattr(request_data, "conversation_id", None)
+        messages = getattr(request_data, "messages", None)
+        if not conv_id or not messages or len(messages) <= 1 or chat_db is None:
+            return 0
+        if (
+            getattr(request_data, "tldw_history_selection_v1", None) is not None
+            or getattr(request_data, "tldw_history_server_existing_input_v1", None) is not None
+            or getattr(request_data, "tldw_continuation", None) is not None
+        ):
+            return 0
+        requested_history_limit = getattr(request_data, "history_message_limit", None)
+        parsed_history_limit: int | None = None
+        if requested_history_limit is not None:
+            try:
+                parsed_history_limit = int(requested_history_limit)
+            except _CHAT_NONCRITICAL_EXCEPTIONS:
+                parsed_history_limit = None
+            if parsed_history_limit is not None and parsed_history_limit <= 0:
+                return 0
+        # Match history_context.py overlap trimming: user-only resends are not
+        # trimmed by default (CHAT_TRIM_USER_ONLY_OVERLAP=false), so moderate
+        # every message without paying a DB round-trip.
+        has_non_user_role = any(
+            getattr(msg, "role", None) in {"assistant", "tool"} for msg in messages
+        )
+        if not has_non_user_role:
+            return 0
+
+        def _normalize(value: Any) -> Any:
+            if isinstance(value, str):
+                return [{"type": "text", "text": value}]
+            if isinstance(value, list):
+                return [
+                    (part.model_dump(exclude_none=True) if hasattr(part, "model_dump") else part)
+                    for part in value
+                ]
+            return value
+
+        def _payload_sig(payload: dict[str, Any]) -> bytes:
+            return _hash_message_signature({
+                "role": payload.get("role"),
+                "content": _normalize(payload.get("content")),
+                "tool_calls": payload.get("tool_calls"),
+                "function_call": payload.get("function_call"),
+                "tool_call_id": payload.get("tool_call_id"),
+            })
+
+        # The boundary only needs as many newest history rows as there are
+        # request messages to match against (bounded by history_message_limit).
+        fetch_limit = max(1, len(messages))
+        if parsed_history_limit is not None:
+            fetch_limit = min(fetch_limit, parsed_history_limit)
+        raw_rows = await asyncio.to_thread(
+            chat_db.get_messages_for_conversation, conv_id, fetch_limit, 0, "DESC"
+        )
+        if not raw_rows:
+            return 0
+        metadata_map: dict[str, dict[str, Any]] = {}
+        row_ids = [row.get("id") for row in raw_rows if row.get("id")]
+        if row_ids and hasattr(chat_db, "get_message_metadata_map"):
+            try:
+                metadata_map = await asyncio.to_thread(chat_db.get_message_metadata_map, row_ids)
+            except _CHAT_NONCRITICAL_EXCEPTIONS as meta_err:
+                logger.debug("Moderation boundary metadata lookup failed: {}", exception_summary(meta_err))
+        hist_sigs: list[bytes] = []
+        # Rows arrive newest-first; restore chronological order for matching.
+        for row in reversed(raw_rows):
+            metadata = metadata_map.get(row.get("id")) if row.get("id") else None
+            extra = (metadata or {}).get("extra") or {} if metadata else {}
+            if not isinstance(extra, dict):
+                extra = {}
+            stored_role = extra.get("sender_role")
+            role = stored_role if stored_role in {"user", "assistant", "system", "tool"} else map_sender_to_role(
+                str(row.get("sender", "") or ""), None
+            )
+            hist_sigs.append(_payload_sig({
+                "role": role,
+                "content": row.get("content"),
+                "tool_calls": (metadata or {}).get("tool_calls") if metadata else None,
+                "function_call": extra.get("function_call"),
+                "tool_call_id": extra.get("tool_call_id"),
+            }))
+        req_sigs = [
+            _payload_sig({
+                "role": getattr(msg, "role", None),
+                "content": getattr(msg, "content", None),
+                "tool_calls": getattr(msg, "tool_calls", None),
+                "function_call": getattr(msg, "function_call", None),
+                "tool_call_id": getattr(msg, "tool_call_id", None),
+            })
+            for msg in messages
+        ]
+        # The trailing user or tool message is the new turn even when its text
+        # repeats a persisted turn; it must still be moderated.
+        if getattr(messages[-1], "role", None) in {"user", "tool"}:
+            req_sigs = req_sigs[:-1]
+        if not req_sigs:
+            return 0
+        start, k = _find_history_tail_overlap(hist_sigs, req_sigs)
+        # Only skip a strict prefix anchored at index 0; returning start + k
+        # when start > 0 would skip unpersisted messages at 0..start-1.
+        if start != 0 or k == 0:
+            return 0
+        return k
+    except _CHAT_NONCRITICAL_EXCEPTIONS as e:
+        logger.debug("Moderation resend boundary skipped: {}", exception_summary(e))
+        return 0
+
+
+def _moderation_unavailable_http_error() -> HTTPException:
+    return HTTPException(
+        status_code=503,
+        detail={"error_code": "moderation_unavailable", "message": "Moderation is currently unavailable"},
+    )
+
+
 async def moderate_input_messages(
     request_data: Any,
     request: Any,
@@ -2490,6 +2804,8 @@ async def moderate_input_messages(
     self_monitoring_service: Any | None = None,
     dependent_user_id: str | None = None,
     chat_type: str | None = None,
+    chat_db: Any | None = None,
+    loop: Any | None = None,
 ) -> None:
     """Apply input moderation and redaction to user message text parts in-place.
 
@@ -2497,6 +2813,8 @@ async def moderate_input_messages(
     - Tracks moderation metrics and audit events.
     - Optionally overlays guardian supervised policies when engine is provided.
     - Optionally runs self-monitoring checks when service is provided.
+    - Skips re-moderating resent history when ``chat_db`` is provided and the
+      conversation tail overlap boundary can be established.
     - Raises HTTPException(400) when input is blocked by policy.
     """
     # Determine user id context for policy and telemetry
@@ -2516,6 +2834,8 @@ async def moderate_input_messages(
             eff_policy = supervised_policy_engine.build_moderation_policy_overlay(
                 dependent_user_id, eff_policy, chat_type=chat_type,
             )
+        except ModerationExecutionError:
+            raise _moderation_unavailable_http_error() from None
         except _CHAT_NONCRITICAL_EXCEPTIONS as e:
             logger.debug("Guardian policy overlay skipped: {}", exception_summary(e))
         # Guardian notification dispatch: check supervised policies directly
@@ -2534,13 +2854,18 @@ async def moderate_input_messages(
                             _first_text = _mt
                             break
             if _first_text:
-                _sup_result = supervised_policy_engine.check_text(
-                    _first_text, dependent_user_id, phase="input", chat_type=chat_type,
+                _sup_result = await supervised_policy_engine.check_text_async(
+                    _first_text,
+                    dependent_user_id,
+                    phase="input",
+                    chat_type=chat_type,
                 )
                 if _sup_result.rule_name_visible:
                     _guardian_rule_name_visible = _sup_result.rule_name_visible
                 if _sup_result.notify_guardian and _sup_result.action != "pass":
                     dispatch_guardian_notification(_sup_result, dependent_user_id)
+        except ModerationExecutionError:
+            raise _moderation_unavailable_http_error() from None
         except _CHAT_NONCRITICAL_EXCEPTIONS as e:
             logger.debug("Guardian notification dispatch skipped: {}", exception_summary(e))
     conv_id = None
@@ -2550,6 +2875,10 @@ async def moderate_input_messages(
         conv_id = None
 
     async def _moderate_text_in_place(text: str) -> str:
+        with execution_scope():
+            return await _moderate_text_in_place_scoped(text)
+
+    async def _moderate_text_in_place_scoped(text: str) -> str:
         # Topic monitoring (non-blocking)
         try:
             mon = topic_monitoring_service
@@ -2612,42 +2941,65 @@ async def moderate_input_messages(
         match_span = None
         if hasattr(moderation_service, "evaluate_action_with_match"):
             try:
-                eval_res = moderation_service.evaluate_action_with_match(text, eff_policy, "input")
+                eval_res = await run_moderation_async(
+                    lambda: moderation_service.evaluate_action_with_match(text, eff_policy, "input"),
+                    metadata=FailureMetadata("evaluate", "input", len(text)),
+                )
                 if isinstance(eval_res, tuple) and len(eval_res) >= 3:
                     resolved_action, redacted, matched_pattern = eval_res[0], eval_res[1], eval_res[2]
                     category = eval_res[3] if len(eval_res) >= 4 else None
                     match_span = eval_res[4] if len(eval_res) >= 5 else None
                 else:
                     resolved_action, redacted, matched_pattern = eval_res  # type: ignore
+            except ModerationExecutionError:
+                raise
             except _CHAT_NONCRITICAL_EXCEPTIONS:
                 resolved_action = None
             if match_span and hasattr(moderation_service, "build_sanitized_snippet"):
                 try:
                     sample = moderation_service.build_sanitized_snippet(text, eff_policy, match_span, matched_pattern)
+                except ModerationExecutionError:
+                    raise
                 except _CHAT_NONCRITICAL_EXCEPTIONS:
                     sample = None
         elif hasattr(moderation_service, "evaluate_action"):
             try:
-                eval_res = moderation_service.evaluate_action(text, eff_policy, "input")
+                eval_res = await run_moderation_async(
+                    lambda: moderation_service.evaluate_action(text, eff_policy, "input"),
+                    metadata=FailureMetadata("evaluate", "input", len(text)),
+                )
                 if isinstance(eval_res, tuple) and len(eval_res) >= 3:
                     resolved_action, redacted, matched_pattern = eval_res[0], eval_res[1], eval_res[2]
                     category = eval_res[3] if len(eval_res) >= 4 else None
                 else:
                     resolved_action, redacted, matched_pattern = eval_res  # type: ignore
+            except ModerationExecutionError:
+                raise
             except _CHAT_NONCRITICAL_EXCEPTIONS:
                 resolved_action = None
             if resolved_action and resolved_action != "pass" and sample is None:
                 try:
-                    _, sample = moderation_service.check_text(text, eff_policy, "input")
+                    _, sample = await run_moderation_async(
+                        lambda: moderation_service.check_text(text, eff_policy, "input"),
+                        metadata=FailureMetadata("evaluate", "input", len(text)),
+                    )
+                except ModerationExecutionError:
+                    raise
                 except _CHAT_NONCRITICAL_EXCEPTIONS:
                     sample = None
         if not resolved_action:
-            flagged, sample = moderation_service.check_text(text, eff_policy, "input")
+            flagged, sample = await run_moderation_async(
+                lambda: moderation_service.check_text(text, eff_policy, "input"),
+                metadata=FailureMetadata("evaluate", "input", len(text)),
+            )
             if not flagged:
                 return text
             resolved_action = eff_policy.input_action
             redacted = (
-                moderation_service.redact_text(text, eff_policy)
+                await run_moderation_async(
+                    lambda: moderation_service.redact_text(text, eff_policy),
+                    metadata=FailureMetadata("redact", "input", len(text)),
+                )
                 if resolved_action == "redact"
                 else None
             )
@@ -2685,7 +3037,12 @@ async def moderate_input_messages(
                 block_detail = f"[{_guardian_rule_name_visible}] {block_detail}"
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=block_detail)
         if resolved_action == "redact":
-            return redacted if isinstance(redacted, str) else moderation_service.redact_text(text, eff_policy)
+            if isinstance(redacted, str):
+                return redacted
+            return await run_moderation_async(
+                lambda: moderation_service.redact_text(text, eff_policy),
+                metadata=FailureMetadata("redact", "input", len(text)),
+            )
         return text
 
     # Apply moderation across request messages
@@ -2695,7 +3052,24 @@ async def moderate_input_messages(
     _should_moderate = (eff_policy.enabled and eff_policy.input_enabled) or self_monitoring_service
     try:
         if _should_moderate and request_data and request_data.messages:
-            for m in request_data.messages:
+            # Resent history was moderated on its original submission; only
+            # messages past the conversation overlap boundary are new.
+            boundary_index = (
+                await _moderation_resend_boundary(
+                    request_data,
+                    chat_db,
+                    loop,
+                    supervised_policy_engine=supervised_policy_engine,
+                    self_monitoring_service=self_monitoring_service,
+                )
+                if (
+                    chat_db is not None
+                    and not supervised_policy_engine
+                    and not self_monitoring_service
+                )
+                else 0
+            )
+            for m in request_data.messages[boundary_index:]:
                 if getattr(m, "role", None) not in MODERATED_ROLES:
                     continue
                 if isinstance(m.content, str):
@@ -2711,6 +3085,8 @@ async def moderate_input_messages(
         raise
     except MandatoryAuditWriteError:
         raise
+    except ModerationExecutionError:
+        raise _moderation_unavailable_http_error() from None
     except _CHAT_NONCRITICAL_EXCEPTIONS as e:
         logger.warning("Moderation input processing error: {}", exception_summary(e))
 
@@ -2781,6 +3157,10 @@ async def _resolve_tldw_continuation_history(
     chain_reversed: list[dict[str, Any]] = []
     visited_ids: set[str] = set()
     current_record = anchor_record
+    # Parent links are chronological, so the final slice keeps the most recent
+    # `history_limit` records; walking further would only fetch records the
+    # slice discards. Bound the walk to that many fetches.
+    max_chain_records = history_limit if history_limit > 0 else 0
     while current_record:
         message_id = str(current_record.get("id") or "")
         if not message_id:
@@ -2792,6 +3172,8 @@ async def _resolve_tldw_continuation_history(
             )
         visited_ids.add(message_id)
         chain_reversed.append(current_record)
+        if len(chain_reversed) >= max_chain_records:
+            break
 
         parent_id_raw = current_record.get("parent_message_id")
         parent_id = parent_id_raw.strip() if isinstance(parent_id_raw, str) else ""
@@ -2964,6 +3346,9 @@ def _history_for_request(
     content: Any,
     character_card: dict[str, Any],
     continue_prefix: str | None,
+    *,
+    target_provider: str | None = None,
+    target_model: str | None = None,
 ) -> list[dict[str, Any]]:
     """Format the selected rows for this request.
 
@@ -2971,7 +3356,13 @@ def _history_for_request(
     providers (for example Anthropic) refuse a final message that ends in whitespace,
     so it goes out without its trailing whitespace.
     """
-    formatted = _format_selected_history_messages(snapshot, content, character_card)
+    formatted = _format_selected_history_messages(
+        snapshot,
+        content,
+        character_card,
+        target_provider=target_provider,
+        target_model=target_model,
+    )
     if continue_prefix is not None:
         formatted[-1]["content"] = formatted[-1]["content"].rstrip()
     return formatted
@@ -2993,6 +3384,8 @@ def _format_selected_history_messages(
     *,
     user_name: str = "User",
     replace_user_placeholders: bool = True,
+    target_provider: str | None = None,
+    target_model: str | None = None,
 ) -> list[dict[str, Any]]:
     """Format only detached owner-selected rows; never reload current sources."""
     output: list[dict[str, Any]] = []
@@ -3041,7 +3434,9 @@ def _format_selected_history_messages(
                 {"type": "image_url", "image_url": {"url": image, "detail": detail}}
                 for image, detail in zip(item["images"], image_details)
             ]
-        if extra.get("content_placeholder_reason") in ("tool_calls", "function_call"):
+        if role == "assistant" and is_saved_call_placeholder(
+            item["message"], placeholder, item.get("tool_calls"), extra.get("function_call")
+        ):
             entry["content"] = None
         _attach_saved_moonshot_reasoning(entry, extra)
         if item.get("tool_calls") is not None:
@@ -3051,6 +3446,14 @@ def _format_selected_history_messages(
                 entry[key] = extra[key]
         if extra.get("sender_name") or extra.get("tool_name"):
             entry["name"] = extra.get("sender_name") or extra.get("tool_name")
+        if role == "assistant" and RETAINED_THINKING_KEY in extra:
+            replay_fields = build_thinking_replay_fields(
+                extra.get(RETAINED_THINKING_KEY),
+                target_provider=target_provider,
+                target_model=target_model,
+            )
+            if replay_fields:
+                entry.update(replay_fields)
         output.append(entry)
     return output
 
@@ -3069,61 +3472,27 @@ def _normalize_history_overlap_content(value: Any, *, assistant: bool) -> Any:
     return value
 
 
-def _extract_system_messages(messages: list[dict[str, Any]]) -> list[str]:
-    """Extract system message text content from OpenAI-style message payloads."""
-    system_messages: list[str] = []
-    for msg in messages or []:
-        if not isinstance(msg, dict):
-            continue
-        if msg.get("role") != "system":
-            continue
-        content = msg.get("content")
-        if isinstance(content, str):
-            text_val = content.strip()
-            if text_val:
-                system_messages.append(text_val)
-            continue
-        if isinstance(content, list):
-            text_parts: list[str] = []
-            for part in content:
-                if not isinstance(part, dict):
-                    continue
-                if part.get("type") == "text":
-                    text_val = part.get("text")
-                    if isinstance(text_val, str) and text_val.strip():
-                        text_parts.append(text_val)
-            combined = "\n".join(text_parts).strip()
-            if combined:
-                system_messages.append(combined)
-    return system_messages
+def _extract_system_messages(messages: list[Any], *, preserve_whitespace: bool = False) -> list[str]:
+    """Read system text from request models or provider dictionaries."""
+    def field(obj: Any, name: str) -> Any:
+        return obj.get(name) if isinstance(obj, dict) else getattr(obj, name, None)
 
-
-def _extract_system_messages_from_request(messages: list[Any]) -> list[str]:
-    """Extract system messages from request model objects."""
     system_messages: list[str] = []
     for msg in messages or []:
         try:
-            if getattr(msg, "role", None) != "system":
+            if field(msg, "role") != "system":
                 continue
-            content = getattr(msg, "content", None)
-            if isinstance(content, str):
-                text_val = content.strip()
-                if text_val:
-                    system_messages.append(text_val)
-                continue
+            content = field(msg, "content")
             if isinstance(content, list):
-                text_parts: list[str] = []
+                parts = []
                 for part in content:
-                    try_type = getattr(part, "type", None)
-                    if try_type is None and isinstance(part, dict):
-                        try_type = part.get("type")
-                    if try_type == "text":
-                        text_val = getattr(part, "text", None) if not isinstance(part, dict) else part.get("text")
-                        if isinstance(text_val, str) and text_val.strip():
-                            text_parts.append(text_val)
-                combined = "\n".join(text_parts).strip()
-                if combined:
-                    system_messages.append(combined)
+                    if field(part, "type") == "text":
+                        text = field(part, "text")
+                        if isinstance(text, str) and text and (preserve_whitespace or text.strip()):
+                            parts.append(text)
+                content = "\n".join(parts)
+            if isinstance(content, str) and content.strip():
+                system_messages.append(content if preserve_whitespace else content.strip())
         except _CHAT_NONCRITICAL_EXCEPTIONS:
             continue
     return system_messages
@@ -3147,11 +3516,16 @@ def apply_prompt_templating(
         template_data["char_name"] = character_card.get("name", "Character")
         template_data["character_system_prompt"] = character_card.get("system_prompt", "")
 
-    system_msgs_from_request = _extract_system_messages_from_request(getattr(request_data, "messages", []))
+    preserve_system_text = active_template is DEFAULT_RAW_PASSTHROUGH_TEMPLATE or not (
+        active_template and active_template.system_message_template
+    )
+    system_msgs_from_request = _extract_system_messages(
+        getattr(request_data, "messages", []), preserve_whitespace=preserve_system_text,
+    )
     sys_msg_from_req = system_msgs_from_request[0] if system_msgs_from_request else None
     template_data["original_system_message_from_request"] = sys_msg_from_req or ""
     template_data["system_messages_from_request"] = "\n\n".join(system_msgs_from_request) if system_msgs_from_request else ""
-    system_msgs_from_payload = _extract_system_messages(llm_payload_messages)
+    system_msgs_from_payload = _extract_system_messages(llm_payload_messages, preserve_whitespace=preserve_system_text)
     payload_system_message = system_msgs_from_payload[-1] if system_msgs_from_payload else None
     template_data["system_messages_from_payload"] = "\n\n".join(system_msgs_from_payload) if system_msgs_from_payload else ""
     template_data["system_messages_combined"] = (
@@ -3178,8 +3552,8 @@ def apply_prompt_templating(
         if not final_system_message and character_card and character_card.get("system_prompt"):
             final_system_message = character_card.get("system_prompt")
             logger.debug("Template empty, using character system prompt summary {}", text_summary(final_system_message))
-    elif sys_msg_from_req:
-        final_system_message = sys_msg_from_req
+    elif system_msgs_from_request:
+        final_system_message = template_data["system_messages_from_request"]
     elif payload_system_message:
         final_system_message = payload_system_message
     elif character_card and character_card.get("system_prompt"):
@@ -3290,7 +3664,7 @@ async def _record_stream_usage(
         except _CHAT_NONCRITICAL_EXCEPTIONS:
             pass
         total_tokens = int(prompt_tokens + completion_tokens)
-        await log_llm_usage(
+        await _usage_tracker.log_llm_usage(
             user_id=user_id,
             key_id=api_key_id,
             request=request,
@@ -3411,6 +3785,70 @@ def _check_fallback_prompt_cost(
     )
 
 
+def _prepare_chat_request(
+    cst: _call_state.NonStreamCall | _call_state.StreamCall, *, streaming: bool
+) -> PromptCostGuardrailDecision | None:
+    """Apply structured output, tool eligibility, and prompt cost checks before dispatch."""
+    try:
+        if cst.structured_request_context is None:
+            cst.structured_request_context = prepare_structured_response_request(
+                provider=cst.selected_provider,
+                response_format=cst.cleaned_args.get("response_format"),
+                requested_response_format=cst.cleaned_args.get("_structured_requested_response_format"),
+            )
+        apply_structured_response_request(
+            cleaned_args=cst.cleaned_args,
+            structured_request_context=cst.structured_request_context,
+        )
+        ensure_tool_autoexec_supports_request(
+            cleaned_args=cst.cleaned_args,
+            should_run_tool_autoexec=should_run_legacy_tool_autoexec,
+        )
+        return _evaluate_chat_prompt_cost_guardrails(
+            cleaned_args=cst.cleaned_args,
+            templated_llm_payload=cst.templated_llm_payload,
+            selected_provider=cst.selected_provider,
+            model=cst.model,
+            streaming=streaming,
+            continuation_metadata=cst.normalized_continuation_metadata,
+        )
+    except (
+        _structured_generation.StructuredGenerationCapabilityError,
+        StructuredGenerationParseError,
+        StructuredGenerationSchemaError,
+    ) as structured_exc:
+        raise_detached_error(build_structured_http_exception(structured_exc))
+
+
+def _prepare_chat_fallback_request(
+    cst: _call_state.NonStreamCall | _call_state.StreamCall, provider: str, args: Any
+) -> None:
+    """Validate refreshed arguments and negotiate the original schema for the fallback provider."""
+    if not isinstance(args, dict) or "messages_payload" not in args:
+        raise ValueError(f"Invalid refreshed params for {provider}: missing required fields")
+
+    try:
+        cst.structured_request_context = prepare_structured_response_request(
+            provider=provider,
+            response_format=args.get("response_format"),
+            requested_response_format=(
+                cst.structured_request_context.requested_response_format
+                if cst.structured_request_context is not None
+                else args.get("_structured_requested_response_format")
+            ),
+        )
+    except (
+        _structured_generation.StructuredGenerationCapabilityError,
+        StructuredGenerationParseError,
+        StructuredGenerationSchemaError,
+    ) as structured_exc:
+        raise_detached_error(build_structured_http_exception(structured_exc))
+    apply_structured_response_request(
+        cleaned_args=args,
+        structured_request_context=cst.structured_request_context,
+    )
+
+
 def _extract_previous_prompt_guardrail_fingerprints(
     *,
     cleaned_args: Mapping[str, Any],
@@ -3479,6 +3917,7 @@ async def execute_streaming_call(
     provider_factory_timeout: float | None = None,
     native_persistence: NativeStreamPersistence | None = None,
     forward_usage_chunk: bool = False,
+    estimated_request_tokens: int | None = None,
 ) -> StreamingResponse:
     """Execute a streaming LLM call with queue, failover, moderation, and persistence.
 
@@ -3523,6 +3962,7 @@ async def _execute_non_stream_call_impl(
     self_monitoring_service: Any | None = None,
     assistant_parent_message_id: str | None = None,
     continuation_metadata: dict[str, Any] | None = None,
+    estimated_request_tokens: int | None = None,
 ) -> dict[str, Any]:
     """Execute a non-streaming LLM call with queue, failover, moderation, and persistence.
 
@@ -3533,3 +3973,9 @@ async def _execute_non_stream_call_impl(
 
 async def execute_non_stream_call(**kwargs: Any) -> dict[str, Any]:
     return await _execute_non_stream_call_impl(**kwargs)
+
+
+# This export follows the helper definitions used to build history.
+from tldw_Server_API.app.core.Chat.history_context import (  # noqa: E402
+    build_context_and_messages as build_context_and_messages,
+)

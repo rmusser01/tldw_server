@@ -451,7 +451,7 @@ def search_email_messages(
         if cursor is not None:
             ordering = " ORDER BY em.internal_date DESC NULLS LAST, em.id DESC "
 
-        with self.transaction() as conn:
+        with self.read_transaction() as conn:
             if self.backend_type == BackendType.POSTGRESQL:
                 # Repeated parameterized searches must retain label/text
                 # selectivity; a generic prepared plan can become a large
@@ -590,7 +590,7 @@ def get_email_message_detail(
     resolved_tenant = self._resolve_email_tenant_id(tenant_id)
 
     deleted_clause = "" if include_deleted else "AND m.deleted = 0 "
-    with self.transaction() as conn:
+    with self.read_transaction() as conn:
         message_row = self._fetchone_with_connection(
             conn,
             (

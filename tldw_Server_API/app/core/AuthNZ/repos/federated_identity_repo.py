@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -7,6 +8,7 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
+from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError
 from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import affected_rows, row_dict
 
 
@@ -79,7 +81,13 @@ class FederatedIdentityRepo:
         last_claims_hash: str | None = None,
         status: str = "active",
         last_seen_at: datetime | None = None,
+        conn: Any | None = None,
     ) -> dict[str, Any]:
+        """Insert or update the subject's link to ``user_id``; the link as stored.
+
+        With ``conn`` the write runs on the caller's connection, inside its transaction when one is open (TASK-15685),
+        and driver errors are raised as ``DatabaseError``. The pre-read of the subject stays on the pool.
+        """
         status_value = _normalize_status(status)
         seen_at = last_seen_at or datetime.now(timezone.utc)
         normalized_subject = external_subject.strip()
@@ -91,77 +99,83 @@ class FederatedIdentityRepo:
         if existing is not None and int(existing.get("user_id") or 0) != int(user_id):
             raise ValueError("Federated subject is already linked to a different local user")
 
+        db = self.db_pool if conn is None else conn
         try:
-            if getattr(self.db_pool, "pool", None) is not None:
-                row = await self.db_pool.fetchone(
+            async with nullcontext() if conn is None else conn.transaction():
+                if getattr(self.db_pool, "pool", None) is not None:
+                    row = await db.fetchrow(  # DatabasePool.fetchrow is its fetchone
+                        """
+                        INSERT INTO federated_identities (
+                            identity_provider_id, external_subject, user_id, external_username,
+                            external_email, last_claims_hash, last_seen_at, status
+                        )
+                        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                        ON CONFLICT (identity_provider_id, external_subject) DO UPDATE SET
+                            user_id = EXCLUDED.user_id,
+                            external_username = EXCLUDED.external_username,
+                            external_email = EXCLUDED.external_email,
+                            last_claims_hash = EXCLUDED.last_claims_hash,
+                            last_seen_at = EXCLUDED.last_seen_at,
+                            status = EXCLUDED.status,
+                            updated_at = CURRENT_TIMESTAMP
+                        RETURNING id, identity_provider_id, external_subject, user_id, external_username,
+                                  external_email, last_claims_hash, last_seen_at, status, created_at, updated_at
+                        """,
+                        int(identity_provider_id),
+                        normalized_subject,
+                        int(user_id),
+                        external_username,
+                        external_email,
+                        last_claims_hash,
+                        self._normalize_datetime_for_postgres(seen_at),
+                        status_value,
+                    )
+                    return self._normalize_row(row) if row else {}
+
+                await db.execute(
                     """
                     INSERT INTO federated_identities (
                         identity_provider_id, external_subject, user_id, external_username,
                         external_email, last_claims_hash, last_seen_at, status
                     )
-                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-                    ON CONFLICT (identity_provider_id, external_subject) DO UPDATE SET
-                        user_id = EXCLUDED.user_id,
-                        external_username = EXCLUDED.external_username,
-                        external_email = EXCLUDED.external_email,
-                        last_claims_hash = EXCLUDED.last_claims_hash,
-                        last_seen_at = EXCLUDED.last_seen_at,
-                        status = EXCLUDED.status,
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(identity_provider_id, external_subject) DO UPDATE SET
+                        user_id = excluded.user_id,
+                        external_username = excluded.external_username,
+                        external_email = excluded.external_email,
+                        last_claims_hash = excluded.last_claims_hash,
+                        last_seen_at = excluded.last_seen_at,
+                        status = excluded.status,
                         updated_at = CURRENT_TIMESTAMP
-                    RETURNING id, identity_provider_id, external_subject, user_id, external_username,
-                              external_email, last_claims_hash, last_seen_at, status, created_at, updated_at
                     """,
-                    int(identity_provider_id),
-                    normalized_subject,
-                    int(user_id),
-                    external_username,
-                    external_email,
-                    last_claims_hash,
-                    self._normalize_datetime_for_postgres(seen_at),
-                    status_value,
+                    (
+                        int(identity_provider_id),
+                        normalized_subject,
+                        int(user_id),
+                        external_username,
+                        external_email,
+                        last_claims_hash,
+                        seen_at.isoformat(),
+                        status_value,
+                    ),
                 )
+                read_back = """
+                    SELECT id, identity_provider_id, external_subject, user_id, external_username,
+                           external_email, last_claims_hash, last_seen_at, status, created_at, updated_at
+                    FROM federated_identities
+                    WHERE identity_provider_id = ? AND external_subject = ?
+                    """
+                key = (int(identity_provider_id), normalized_subject)
+                if conn is None:
+                    row = await self.db_pool.fetchone(read_back, key)
+                else:
+                    row = await (await conn.execute(read_back, key)).fetchone()
                 return self._normalize_row(row) if row else {}
-
-            await self.db_pool.execute(
-                """
-                INSERT INTO federated_identities (
-                    identity_provider_id, external_subject, user_id, external_username,
-                    external_email, last_claims_hash, last_seen_at, status
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(identity_provider_id, external_subject) DO UPDATE SET
-                    user_id = excluded.user_id,
-                    external_username = excluded.external_username,
-                    external_email = excluded.external_email,
-                    last_claims_hash = excluded.last_claims_hash,
-                    last_seen_at = excluded.last_seen_at,
-                    status = excluded.status,
-                    updated_at = CURRENT_TIMESTAMP
-                """,
-                (
-                    int(identity_provider_id),
-                    normalized_subject,
-                    int(user_id),
-                    external_username,
-                    external_email,
-                    last_claims_hash,
-                    seen_at.isoformat(),
-                    status_value,
-                ),
-            )
-            row = await self.db_pool.fetchone(
-                """
-                SELECT id, identity_provider_id, external_subject, user_id, external_username,
-                       external_email, last_claims_hash, last_seen_at, status, created_at, updated_at
-                FROM federated_identities
-                WHERE identity_provider_id = ? AND external_subject = ?
-                """,
-                (int(identity_provider_id), normalized_subject),
-            )
-            return self._normalize_row(row) if row else {}
         except Exception as exc:
             logger.error(f"FederatedIdentityRepo.upsert_identity failed: {exc}")
-            raise
+            if conn is None or isinstance(exc, DatabaseError):
+                raise
+            raise DatabaseError("Failed to write the federated identity link") from exc
 
     async def get_by_provider_subject(
         self,

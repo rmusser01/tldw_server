@@ -508,6 +508,7 @@ async def test_counter_evidence_from_a_real_hybrid_retriever_is_kept(tmp_path, m
     """
     from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
     from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
+    from tldw_Server_API.app.core.Embeddings import provider_runtime
     from tldw_Server_API.app.core.Embeddings.Embeddings_Server import Embeddings_Create
     from tldw_Server_API.app.core.RAG.rag_service import database_retrievers
     from tldw_Server_API.app.core.RAG.rag_service.vector_stores.base import VectorSearchResult
@@ -532,7 +533,11 @@ async def test_counter_evidence_from_a_real_hybrid_retriever_is_kept(tmp_path, m
         database_retrievers, "create_from_settings_for_user", lambda settings, user_id="0": store if with_vector_store else None
     )
     monkeypatch.setattr(Embeddings_Create, "get_embedding_config", lambda: {})
-    monkeypatch.setattr(Embeddings_Create, "create_embeddings_batch", lambda texts, *a, **k: [[0.1, 0.2, 0.3] for _ in texts])
+
+    async def _embed(texts, *_args, **_kwargs):  # the embeddings runtime's batch function
+        return [[0.1, 0.2, 0.3] for _ in texts]
+
+    monkeypatch.setattr(provider_runtime, "create_embeddings_batch_async", _embed)
     retriever = database_retrievers.MultiDatabaseRetriever({}, user_id="7", media_db=db)
     try:
         with scoped_context(user_id=7, is_admin=False):

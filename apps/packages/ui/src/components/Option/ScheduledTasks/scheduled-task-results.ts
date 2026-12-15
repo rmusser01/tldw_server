@@ -113,6 +113,11 @@ export interface ScheduledTaskAutomationHomeItem {
   updatedAt: string | null
   severity: ScheduledTaskResultSeverity
   dedupeKey: string
+  taskId?: string | null
+  resultId?: string | null
+  notificationId?: number | null
+  retryAvailable?: boolean
+  reviewAvailable?: boolean
 }
 
 export interface ScheduledTaskResultRouteTarget {
@@ -908,7 +913,11 @@ export const buildScheduledTaskAutomationHomeItems = (
       href: result.primaryHref,
       updatedAt: result.occurredAt,
       severity: result.severity,
-      dedupeKey: result.dedupeKey
+      dedupeKey: result.dedupeKey,
+      taskId: result.taskId,
+      resultId: result.resultId,
+      retryAvailable: result.retryAvailable,
+      reviewAvailable: result.reviewAvailable
     }))
 }
 
@@ -998,7 +1007,13 @@ export const buildScheduledTaskAutomationHomeItemsFromNotifications = (
         href: target.href,
         updatedAt: target.createdAt || notification?.created_at || null,
         severity,
-        dedupeKey: target.dedupeKey
+        dedupeKey: target.dedupeKey,
+        taskId: notification?.source_task_id ?? null,
+        resultId:
+          notification?.link_type === "scheduled_task_result"
+            ? notification?.link_id ?? null
+            : null,
+        notificationId: target.notificationId
       }
     })
 }

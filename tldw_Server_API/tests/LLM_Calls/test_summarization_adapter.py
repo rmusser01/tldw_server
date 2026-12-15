@@ -93,6 +93,38 @@ def test_analysis_uses_current_provider_model_after_setup_changes(monkeypatch):
     assert adapter.requests[0][0]["model"] == "configured-model"
 
 
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("model_override", "default", "expected"),
+    [
+        ("reader-model", "server-model", "reader-model"),
+        ("reader-model", None, "reader-model"),
+        (None, "server-model", "server-model"),
+    ],
+)
+def test_recursive_steps_use_the_readers_model(monkeypatch, model_override, default, expected):
+    adapter = _Adapter(response={"choices": [{"message": {"content": "Earlier summary"}}]})
+    monkeypatch.setattr(sgl, "get_registry", lambda: _Registry(adapter))
+    monkeypatch.delenv("DEFAULT_MODEL_OPENAI", raising=False)
+    monkeypatch.setattr(sgl, "improved_chunking_process", lambda *_: [{"text": "First."}, {"text": "Second."}])
+
+    summary = sgl.analyze(
+        "openai",
+        "First. Second.",
+        None,
+        model_override=model_override,
+        recursive_summarization=True,
+        app_config={"openai_api": {"model": default}},
+        raise_on_error=True,
+    )
+
+    assert summary == "Earlier summary"
+    assert [(r["model"], r["messages"][0]["content"]) for r, _ in adapter.requests] == [
+        (expected, "First."),
+        (expected, "Earlier summary\n\n---\n\nSecond."),
+    ]
+
+
 def _disable_server_resolution(monkeypatch):
     monkeypatch.setattr(
         sgl,

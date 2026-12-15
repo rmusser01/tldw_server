@@ -40,7 +40,7 @@ def test_enumerate_user_ids_base_dir_failure_log_is_sanitized(
     monkeypatch.setattr(service, "logger", logger)
     monkeypatch.setattr(
         service.DatabasePaths,
-        "get_user_db_base_dir",
+        "resolve_user_db_base_dir",
         lambda: (_ for _ in ()).throw(RuntimeError("secret /tmp/kanban-purge-base sk-live-base")),
     )
 
@@ -58,7 +58,7 @@ async def test_start_kanban_purge_scheduler_loop_error_log_is_sanitized(
     logger = _LoggerStub()
     sleep_calls = {"count": 0}
 
-    def _failing_purge(_user_id: int, _grace_days: int) -> dict[str, int]:
+    def _failing_purge(_user_id: int, grace_days: int) -> dict[str, int]:
         raise RuntimeError("secret /tmp/kanban-purge-loop sk-live-loop")
 
     async def _fake_sleep(_seconds: float) -> None:

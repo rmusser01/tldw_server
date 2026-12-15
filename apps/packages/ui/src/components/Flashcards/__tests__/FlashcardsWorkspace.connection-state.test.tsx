@@ -146,7 +146,7 @@ describe("FlashcardsWorkspace connection states", () => {
     expect(mocks.scrollToServerCard).toHaveBeenCalled()
   })
 
-  it("preserves study workspace identity and modes while setup is required", () => {
+  it("preserves study workspace identity without inert duplicate mode pills (ADR-144)", () => {
     mocks.isOnline = false
     mocks.demoEnabled = false
     mocks.uxState = "unconfigured"
@@ -155,13 +155,7 @@ describe("FlashcardsWorkspace connection states", () => {
 
     expect(screen.getByRole("heading", { level: 1, name: "Flashcards" })).toBeInTheDocument()
     expect(screen.getByText("Study workspace")).toBeInTheDocument()
-
-    const modes = within(screen.getByRole("navigation", { name: "Flashcards modes" }))
-    for (const mode of ["Study", "Manage", "Import / Export", "Templates", "Scheduler"]) {
-      expect(modes.getByText(mode)).toBeInTheDocument()
-    }
-    expect(mocks.translationKeys).toContain("option:flashcards.importExport")
-    expect(mocks.translationKeys).not.toContain("option:flashcards.tabImportExport")
+    expect(screen.queryByRole("navigation", { name: "Flashcards modes" })).not.toBeInTheDocument()
   })
 
   it("keeps demo preview visible while surfacing unreachable guidance", () => {

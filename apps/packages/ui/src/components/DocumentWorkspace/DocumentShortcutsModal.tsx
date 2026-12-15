@@ -77,49 +77,50 @@ export function DocumentShortcutsModal({
   const shortcutGroups: ShortcutGroup[] = useMemo(
     () => [
       {
-        title: "Navigation",
+        title: t("option:documentWorkspace.shortcutsNavigation", "Navigation"),
         shortcuts: [
-          { label: "Next page", keys: "→ or Page Down" },
-          { label: "Previous page", keys: "← or Page Up" },
-          { label: "First page (PDF)", keys: "Home" },
-          { label: "Last page (PDF)", keys: "End" },
-          { label: "Go to page", keys: `${modKey} + G` }
+          { label: t("option:documentWorkspace.shortcutNextPage", "Next page"), keys: "→ or Page Down" },
+          { label: t("option:documentWorkspace.shortcutPrevPage", "Previous page"), keys: "← or Page Up" },
+          { label: t("option:documentWorkspace.shortcutFirstPage", "First page (PDF)"), keys: "Home" },
+          { label: t("option:documentWorkspace.shortcutLastPage", "Last page (PDF)"), keys: "End" },
+          { label: t("option:documentWorkspace.shortcutGoToPage", "Go to page (PDF)"), keys: `${modKey} + G` }
         ]
       },
       {
-        title: "View",
+        title: t("option:documentWorkspace.shortcutsView", "View"),
         shortcuts: [
-          { label: "Zoom in", keys: `${modKey} + +` },
-          { label: "Zoom out", keys: `${modKey} + -` },
-          { label: "Reset zoom", keys: `${modKey} + 0` },
-          { label: "Toggle fullscreen", keys: "F" }
+          { label: t("option:documentWorkspace.shortcutZoomIn", "Zoom in / Larger text"), keys: `${modKey} + +` },
+          { label: t("option:documentWorkspace.shortcutZoomOut", "Zoom out / Smaller text"), keys: `${modKey} + -` },
+          { label: t("option:documentWorkspace.shortcutResetZoom", "Reset zoom / text size"), keys: `${modKey} + 0` },
+          { label: t("option:documentWorkspace.shortcutZenMode", "Toggle Focus / Zen mode"), keys: "Z" },
+          { label: t("option:documentWorkspace.shortcutFullscreen", "Toggle fullscreen"), keys: "F" }
         ]
       },
       {
-        title: "Search",
+        title: t("option:documentWorkspace.shortcutsSearch", "Search"),
         shortcuts: [
-          { label: "Find in document", keys: `${modKey} + F` },
-          { label: "Next result", keys: "Enter" },
-          { label: "Previous result", keys: "Shift + Enter" },
-          { label: "Close search", keys: "Escape" }
+          { label: t("option:documentWorkspace.shortcutFind", "Find in document"), keys: `${modKey} + F` },
+          { label: t("option:documentWorkspace.shortcutNextResult", "Next result"), keys: "Enter" },
+          { label: t("option:documentWorkspace.shortcutPrevResult", "Previous result"), keys: "Shift + Enter" },
+          { label: t("option:documentWorkspace.shortcutCloseSearch", "Close search"), keys: "Escape" }
         ]
       },
       {
-        title: "Panels",
+        title: t("option:documentWorkspace.shortcutsPanels", "Panels"),
         shortcuts: [
-          { label: "Toggle left sidebar", keys: `${modKey} + [` },
-          { label: "Toggle right panel", keys: `${modKey} + ]` },
-          { label: "Focus chat input", keys: `${modKey} + /` }
+          { label: t("option:documentWorkspace.shortcutToggleLeft", "Toggle Explore sidebar"), keys: `${modKey} + [` },
+          { label: t("option:documentWorkspace.shortcutToggleRight", "Toggle Tools panel"), keys: `${modKey} + ]` },
+          { label: t("option:documentWorkspace.shortcutFocusChat", "Focus document chat"), keys: `${modKey} + /` }
         ]
       },
       {
-        title: "General",
+        title: t("option:documentWorkspace.shortcutsGeneral", "General"),
         shortcuts: [
-          { label: "Show shortcuts", keys: "?" }
+          { label: t("option:documentWorkspace.shortcutShowHelp", "Show shortcuts"), keys: "?" }
         ]
       }
     ],
-    [modKey]
+    [modKey, t]
   )
 
   const handleKeyDownInModal = useCallback(

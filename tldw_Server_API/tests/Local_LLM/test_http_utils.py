@@ -125,7 +125,7 @@ async def test_wait_for_http_ready_accepts_200(monkeypatch):
     """Test that 200 OK is accepted as ready."""
     call_count = {"n": 0}
 
-    async def mock_afetch(method, url, client, *, configured_endpoint):
+    async def mock_afetch(method, url, client, *, configured_endpoint, retry):
         call_count["n"] += 1
         req = httpx.Request(method, url)
         return httpx.Response(200, request=req)
@@ -144,7 +144,7 @@ async def test_wait_for_http_ready_rejects_404_by_default(monkeypatch):
     """Test that 404 is NOT accepted as ready by default (stricter check)."""
     call_count = {"n": 0}
 
-    async def mock_afetch(method, url, client, *, configured_endpoint):
+    async def mock_afetch(method, url, client, *, configured_endpoint, retry):
         call_count["n"] += 1
         req = httpx.Request(method, url)
         return httpx.Response(404, request=req)
@@ -162,7 +162,7 @@ async def test_wait_for_http_ready_legacy_accepts_404(monkeypatch):
     """Test that legacy mode (accept_any_non_5xx=True) accepts 404."""
     call_count = {"n": 0}
 
-    async def mock_afetch(method, url, client, *, configured_endpoint):
+    async def mock_afetch(method, url, client, *, configured_endpoint, retry):
         call_count["n"] += 1
         req = httpx.Request(method, url)
         return httpx.Response(404, request=req)
@@ -181,7 +181,7 @@ async def test_wait_for_http_ready_legacy_accepts_404(monkeypatch):
 async def test_wait_for_http_ready_rejects_5xx(monkeypatch):
     """Test that 5xx errors are not accepted in any mode."""
 
-    async def mock_afetch(method, url, client, *, configured_endpoint):
+    async def mock_afetch(method, url, client, *, configured_endpoint, retry):
         req = httpx.Request(method, url)
         return httpx.Response(503, request=req)
 

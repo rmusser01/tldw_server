@@ -40,7 +40,12 @@ outputs, reading highlights, and reading digest/import sidecar workers.
 ## How It Connects
 
 - DB adapters live in `app/core/DB_Management/Collections_DB.py`.
-- Jobs tracks reading import/digest/embedding work.
+- Jobs tracks reading import/digest/embedding work. The import worker retains each
+  upload until Jobs confirms completion or a terminal failure. A worker restart
+  checks staged inputs against active and archived Jobs to recover missed cleanup.
+  Content writes and the original import counts commit together in the owner's
+  Collections database. Redelivery returns those counts and preserves subsequent
+  edits, including when the upload originally replaced tags.
 - Web scraping/article extraction can hydrate reading content.
 - Outputs and templates are exposed through API endpoints and may create files or
   notification-ready artifacts.

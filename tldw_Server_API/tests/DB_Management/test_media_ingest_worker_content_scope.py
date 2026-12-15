@@ -112,7 +112,6 @@ def ingest_store(request, monkeypatch, tmp_path):
     monkeypatch.setattr(persistence, "create_media_database", factory)
     monkeypatch.setattr(worker.DatabasePaths, "get_media_db_path", lambda owner: tmp_path / f"media-{owner}.db")
     monkeypatch.setattr(worker, "_mark_collection_item_status", lambda **_: None)
-    monkeypatch.setattr(worker, "_sync_collection_item_terminal_result", lambda **_: None)
     monkeypatch.setenv("JOBS_DB_PATH", str(tmp_path / "jobs.db"))
     monkeypatch.delenv("JOBS_DB_URL", raising=False)
     try:
@@ -209,14 +208,29 @@ async def test_document_terminal_warnings_are_not_duplicated_or_mutated(ingest_s
     supplied = list(warnings)
     status, error = ("Error", "controlled analysis failure") if failed else ("Warning", None)
     result_from_processor = processor(monkeypatch, supplied, status=status, error=error)
+    converted = []
+    process_document = worker.process_document_like_item
+
+    async def observe(**kwargs):
+        result = await process_document(**kwargs)
+        converted.append(result)
+        return result
+
+    monkeypatch.setattr(worker, "process_document_like_item", observe)
     jm, job = queued_job(ingest_store)
     with scoped_context(user_id=1):
-        result = await worker._handle_job(job, jm, worker._ProgressState())
-    assert result["warnings"] == (warnings or None)
+        if failed:
+            with pytest.raises(worker.MediaIngestJobError, match=error):
+                await worker._handle_job(job, jm, worker._ProgressState())
+        else:
+            result = await worker._handle_job(job, jm, worker._ProgressState())
+            assert result["media_id"] == converted[0]["db_id"]  # nosec B101
+            assert result["warnings"] == (warnings or None)
+    [item] = converted
+    assert item["warnings"] == (warnings or None)  # nosec B101
     assert result_from_processor["warnings"] == warnings
-    assert result["status"] == status
-    assert result["error"] == error
-    assert (result["media_id"] is None) is failed
+    assert (item["status"], item["error"]) == (status, error)  # nosec B101
+    assert (item["db_id"] is None) is failed  # nosec B101
 
 
 @pytest.mark.asyncio
@@ -323,9 +337,8 @@ async def test_worker_scope_retires_after_failed_or_cancelled_executor(ingest_st
             assert jm.get_job(job["id"])["status"] == "cancelled"
         release.set()
         if exit_kind == "error":
-            result = await task
-            assert result["media_id"] is None
-            assert "controlled persistence failure" in result["error"]
+            with pytest.raises(worker.MediaIngestJobError, match="controlled persistence failure"):
+                await task
         await original_submit(executor, finished.wait, 5)
         assert observed[0] is not None and observed[0].user_id == 1
         assert observed[0].is_admin is False
@@ -376,6 +389,7 @@ async def test_direct_authorized_persistence_preserves_scope_for_primary_and_chi
     if path == "pdf":
         from tldw_Server_API.app.core.Ingestion_Media_Processing import visual_ingestion
 
+        result["analysis_details"] = {"vlm": {"by_page": [{"page": 1, "detections": [{"label": "table"}]}]}}
         original_visual = visual_ingestion.persist_visual_documents_from_analysis
 
         def observe_visual(**kwargs):
@@ -393,14 +407,14 @@ async def test_direct_authorized_persistence_preserves_scope_for_primary_and_chi
             "loop": asyncio.get_running_loop(),
             "claims_context": None,
         }
-        if path in {"audio", "pdf"}:
+        if path == "audio":
             await persistence.persist_primary_av_item(
                 process_result=result, media_type=path, original_input_ref="direct.wav", **common
             )
         else:
             await persistence.persist_doc_item_and_children(
                 final_result=result,
-                media_type="document" if path == "document" else "email",
+                media_type=path if path in {"pdf", "document"} else "email",
                 item_input_ref="direct.eml",
                 processing_filename="direct.eml",
                 **common,
@@ -424,12 +438,19 @@ async def test_failed_keyword_write_rolls_back_media_and_scope(ingest_store, mon
     processor(monkeypatch)
     jm, job = queued_job(store)
     if store.backend is None:
-        # Keep this transaction fault at the same real repository boundary on SQLite.
-        from tldw_Server_API.app.core.DB_Management.media_db.repositories.keywords_repository import KeywordsRepository
+        # Keep this transaction fault at the same real boundary on SQLite: the
+        # keyword INSERT itself. The repository writes keywords in one batch
+        # rather than through its single-keyword ``add``.
+        from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 
-        monkeypatch.setattr(
-            KeywordsRepository, "add", lambda *_, **__: (_ for _ in ()).throw(DatabaseError("fixture keyword failure"))
-        )
+        execute_with_connection = MediaDatabase._execute_with_connection
+
+        def fail_keyword(db_self, conn, query, params=None):
+            if str(query).strip().lower().startswith("insert into keywords"):
+                raise DatabaseError("fixture keyword failure")
+            return execute_with_connection(db_self, conn, query, params)
+
+        monkeypatch.setattr(MediaDatabase, "_execute_with_connection", fail_keyword)
     else:
         execute = store.backend.execute
 
@@ -445,8 +466,8 @@ async def test_failed_keyword_write_rolls_back_media_and_scope(ingest_store, mon
     payload = job["payload"] if isinstance(job["payload"], dict) else json.loads(job["payload"])
     payload["options"]["keywords"] = "rollback-fixture"
     job["payload"] = payload
-    result = await worker._handle_job(job, jm, worker._ProgressState())
-    assert result["media_id"] is None
+    with pytest.raises(worker.MediaIngestJobError, match="fixture keyword failure"):
+        await worker._handle_job(job, jm, worker._ProgressState())
     db = store.factory("1", db_path=store.root / "media-1.db")
     with scoped_context(user_id=1):
         assert search_media(db, "Amber", search_fields=["title"])[0] == []

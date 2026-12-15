@@ -36,6 +36,7 @@ Voice clones (`file_category == voice_clone`) are resolved under the voices dire
   - Anchors: `tldw_Server_API/app/api/v1/endpoints/storage_user_files.py:207`, `tldw_Server_API/app/services/storage_quota_service.py:986`
 - `PATCH /files/{file_id}`
   - Update metadata such as tags, folder tag, or retention fields.
+  - `expires_at` accepts an ISO 8601 timestamp. An explicit offset identifies the instant, and timestamps without an offset are interpreted as UTC. File metadata returns the expiry in UTC. The cleanup worker selects live files after that instant.
   - Anchor: `tldw_Server_API/app/api/v1/endpoints/storage_user_files.py:238`
 
 ## Bulk Operations
@@ -189,11 +190,15 @@ curl -sS -X PUT "$BASE_URL/api/v1/admin/storage-quotas/users/42" \
   -H "X-API-KEY: $API_KEY" -H "Content-Type: application/json" -d '{"quota_mb": null}'
 ```
 
+The first team or organization quota includes active generated files already stored for that scope. Files in the trash are excluded. Later limit changes preserve the usage counter, including registrations that commit while the administrator sets the limit.
+
 ### Nullable quota fields
 
 `quota_mb` and `storage_quota_mb` in storage responses (`/usage`, `/usage/breakdown`, `/users/storage`, the admin quota responses, the profile `quotas` section) are nullable. `null` means unlimited: no quota applies to that user. Example values such as `"storage_quota_mb": 5120` show a quota that was set; they are not a default.
 
 ## Background Cleanup Worker
+
+SQLite can use its existing expiry index to skip later dates. The worker converts the remaining live deadlines to UTC and sorts them before applying the batch limit. This preserves microsecond order for historical rows with different offsets. A malformed deadline is excluded from expiry cleanup.
 
 A background cleanup worker can be enabled to purge expired files, old trash, and temp directories:
 - Cleanup cycle: `tldw_Server_API/app/services/storage_cleanup_service.py:224`

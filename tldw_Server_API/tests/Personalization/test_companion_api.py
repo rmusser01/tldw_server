@@ -703,3 +703,58 @@ def test_companion_endpoints_require_personalization_opt_in(
     assert response.json() == {
         "detail": "Enable personalization before using companion."
     }
+
+
+@pytest.mark.asyncio
+async def test_reflection_retains_its_knowledge_links_across_consolidation_and_rebuild(
+    client_with_companion_db, monkeypatch
+):
+    import asyncio
+
+    from tldw_Server_API.app.core.Personalization.companion_lifecycle import rebuild_companion_scope
+    from tldw_Server_API.app.core.Personalization.companion_reflection_jobs import run_companion_reflection_job
+    from tldw_Server_API.app.services.personalization_consolidation import (
+        ConsolidationTarget,
+        PersonalizationConsolidationService,
+    )
+
+    client, db = client_with_companion_db
+    for source_id in ("11", "12"):
+        db.insert_companion_activity_event(
+            user_id="1",
+            event_type="reading.saved",
+            source_type="reading_item",
+            source_id=source_id,
+            surface="reading",
+            dedupe_key=source_id,
+            tags=["research"],
+            provenance={"capture_mode": "explicit"},
+            metadata={"title": source_id},
+        )
+    rebuild_companion_scope(user_id="1", scope="knowledge", personalization_db=db)
+    reflection = run_companion_reflection_job(
+        user_id="1",
+        cadence="daily",
+        personalization_db=db,
+        collections_db=CollectionsDatabase.for_user(user_id="1"),
+    )
+    url = "/api/v1/companion/reflections/" + reflection["reflection_id"]
+    original = client.get(url)
+    assert original.status_code == 200  # nosec B101
+    referenced = {c["id"] for c in original.json()["knowledge_cards"]}
+    assert referenced  # nosec B101
+    service = PersonalizationConsolidationService()
+    monkeypatch.setattr(service, "_get_user_db", lambda *args, **kwargs: db)
+    monkeypatch.setattr(service, "_enumerate_user_targets", lambda: [ConsolidationTarget("1", "1")])
+    await service.start()
+    try:
+        async with asyncio.timeout(3):
+            while "1" not in service.get_status()["last_ticks"]:
+                await asyncio.sleep(0.01)
+    finally:
+        await service.stop()
+    assert {c["id"] for c in client.get(url).json()["knowledge_cards"]} == referenced  # nosec B101
+    rebuild_companion_scope(user_id="1", scope="knowledge", personalization_db=db)
+    after = client.get(url)
+    assert after.status_code == 200  # nosec B101
+    assert {c["id"] for c in after.json()["knowledge_cards"]} == referenced  # nosec B101

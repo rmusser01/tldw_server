@@ -14,7 +14,6 @@ import FeatureEmptyState from "@/components/Common/FeatureEmptyState"
 import ConnectionProblemBanner from "@/components/Common/ConnectionProblemBanner"
 import { StatusBadge } from "@/components/Common/StatusBadge"
 import { getDesignSystemState } from "@/design-system"
-import { getDemoFlashcardDecks } from "@/utils/demo-content"
 const FlipCardDemo = React.lazy(() =>
   import("./components/FlipCardDemo").then((m) => ({ default: m.FlipCardDemo }))
 )
@@ -25,57 +24,35 @@ const FlashcardsManager = React.lazy(() =>
 const FlashcardsStudyFrame = ({
   children,
   stateLabel,
-  constrainContent = false
+  constrainContent = false,
+  hideHeader = false
 }: {
   children: React.ReactNode
   stateLabel?: React.ReactNode
   constrainContent?: boolean
+  hideHeader?: boolean
 }) => {
   const { t } = useTranslation(["option", "common"])
-  const studyModes = [
-    {
-      key: "study",
-      label: t("option:flashcards.tabStudy", { defaultValue: "Study" })
-    },
-    {
-      key: "manage",
-      label: t("option:flashcards.tabManage", { defaultValue: "Manage" })
-    },
-    {
-      key: "importExport",
-      label: t("option:flashcards.importExport", {
-        defaultValue: "Import / Export"
-      })
-    },
-    {
-      key: "templates",
-      label: t("option:flashcards.tabTemplates", { defaultValue: "Templates" })
-    },
-    {
-      key: "scheduler",
-      label: t("option:flashcards.tabScheduler", { defaultValue: "Scheduler" })
-    }
-  ]
 
   return (
-    <div className="space-y-4" data-testid="flashcards-study-workspace">
-      <header
-        className="mx-auto max-w-6xl px-4 pt-4"
-        data-testid="flashcards-study-header"
-      >
-        <div className="rounded-lg border border-border bg-surface px-4 py-3 shadow-sm">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-            <div>
-              <div className="text-xs font-semibold text-text-muted">
-                {t("option:flashcards.studyWorkspaceLabel", {
-                  defaultValue: "Study workspace"
-                })}
-              </div>
-              <h1 className="mt-1 text-2xl font-semibold text-text">
+    <div className="space-y-3" data-testid="flashcards-study-workspace">
+      {!hideHeader ? (
+        <header
+          className="mx-auto max-w-6xl px-4 pt-3"
+          data-testid="flashcards-study-header"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-baseline gap-2.5">
+              <h1 className="m-0 text-xl font-semibold text-text">
                 {t("option:header.modeFlashcards", {
                   defaultValue: "Flashcards"
                 })}
               </h1>
+              <span className="text-xs font-medium text-text-muted">
+                {t("option:flashcards.studyWorkspaceLabel", {
+                  defaultValue: "Study workspace"
+                })}
+              </span>
             </div>
             {stateLabel ? (
               <div className="flex shrink-0 flex-wrap items-center gap-2">
@@ -83,23 +60,8 @@ const FlashcardsStudyFrame = ({
               </div>
             ) : null}
           </div>
-          <nav
-            aria-label={t("option:flashcards.modesAriaLabel", {
-              defaultValue: "Flashcards modes"
-            })}
-            className="mt-3 flex flex-wrap gap-2"
-          >
-            {studyModes.map((mode) => (
-              <span
-                key={mode.key}
-                className="rounded-full border border-border bg-bg px-2.5 py-1 text-xs font-medium text-text-muted"
-              >
-                {mode.label}
-              </span>
-            ))}
-          </nav>
-        </div>
-      </header>
+        </header>
+      ) : null}
       <div
         className={constrainContent ? "mx-auto max-w-6xl px-4 pb-4" : undefined}
       >
@@ -156,10 +118,9 @@ export const FlashcardsWorkspace: React.FC = () => {
   const scrollToServerCard = useScrollToServerCard("/flashcards")
   const { checkOnce } = useConnectionActions()
   const [checkingConnection, setCheckingConnection] = React.useState(false)
+  const [focusModeActive, setFocusModeActive] = React.useState(false)
 
   const flashcardsUnsupported = !capsLoading && !!capabilities && !capabilities.hasFlashcards
-
-  const demoDecks = React.useMemo(() => getDemoFlashcardDecks(t), [t])
 
   const handleRetryConnection = React.useCallback(() => {
     if (checkingConnection) return
@@ -189,11 +150,11 @@ export const FlashcardsWorkspace: React.FC = () => {
         examples: [
           t("option:flashcards.authExample1", {
             defaultValue:
-              "Use the connection card at the top of this page to repair your server URL or API key."
+              "Open Server Settings to repair your server URL or API key."
           })
         ],
-        primaryActionLabel: t("option:connectionCard.buttonGoToServerCard", {
-          defaultValue: "Go to server card"
+        primaryActionLabel: t("option:connectionCard.buttonOpenServerSettings", {
+          defaultValue: "Open Server Settings"
         }),
         onPrimaryAction: scrollToServerCard
       }
@@ -464,7 +425,7 @@ export const FlashcardsWorkspace: React.FC = () => {
 
   // Online and feature supported - render main manager
   return (
-    <FlashcardsStudyFrame>
+    <FlashcardsStudyFrame hideHeader={focusModeActive}>
       <React.Suspense
         fallback={
           <div className="flex justify-center py-8">
@@ -472,7 +433,7 @@ export const FlashcardsWorkspace: React.FC = () => {
           </div>
         }
       >
-        <FlashcardsManager />
+        <FlashcardsManager onFocusModeChange={setFocusModeActive} />
       </React.Suspense>
     </FlashcardsStudyFrame>
   )

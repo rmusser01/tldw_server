@@ -9,12 +9,20 @@ type Props = {
   syncFilter: string
   onSyncFilterChange: (v: string) => void
   syncCounts: Record<string, number>
+  usageFilter?: "all" | "used" | "unused"
+  onUsageFilterChange?: (v: "all" | "used" | "unused") => void
   tagFilter: string[]
   onTagFilterChange: (v: string[]) => void
   tagMatchMode: TagMatchMode
   onTagMatchModeChange: (v: TagMatchMode) => void
   tagCounts: Record<string, number>
 }
+
+const USAGE_OPTIONS: Array<{ value: "all" | "used" | "unused"; label: string }> = [
+  { value: "all", label: "All" },
+  { value: "used", label: "Used" },
+  { value: "unused", label: "Unused" }
+]
 
 const TYPE_OPTIONS = [
   { value: "all", label: "All" },
@@ -44,6 +52,7 @@ const SYNC_OPTIONS = [
   { value: "synced", label: "Synced" },
   { value: "pending", label: "Pending" },
   { value: "conflict", label: "Conflict" },
+  { value: "error", label: "Sync error" },
 ]
 
 const INITIAL_TAG_LIMIT = 5
@@ -55,6 +64,8 @@ export const FacetedFilters: React.FC<Props> = ({
   syncFilter,
   onSyncFilterChange,
   syncCounts,
+  usageFilter,
+  onUsageFilterChange,
   tagFilter,
   onTagFilterChange,
   tagMatchMode,
@@ -90,10 +101,11 @@ export const FacetedFilters: React.FC<Props> = ({
               key={opt.value}
               type="button"
               data-testid={`facet-type-${opt.value}`}
+              aria-pressed={typeFilter === opt.value}
               onClick={() => onTypeFilterChange(opt.value)}
               className={`flex w-full items-center justify-between rounded px-2 py-1 text-sm transition-colors ${
                 typeFilter === opt.value
-                  ? "bg-primary/10 text-primary font-medium"
+                  ? "bg-primary/10 text-primary-text font-medium"
                   : "text-text-muted hover:bg-surface2 hover:text-text"
               }`}
             >
@@ -123,10 +135,11 @@ export const FacetedFilters: React.FC<Props> = ({
               key={opt.value}
               type="button"
               data-testid={`facet-sync-${opt.value}`}
+              aria-pressed={syncFilter === opt.value}
               onClick={() => onSyncFilterChange(opt.value)}
               className={`flex w-full items-center justify-between rounded px-2 py-1 text-sm transition-colors ${
                 syncFilter === opt.value
-                  ? "bg-primary/10 text-primary font-medium"
+                  ? "bg-primary/10 text-primary-text font-medium"
                   : "text-text-muted hover:bg-surface2 hover:text-text"
               }`}
             >
@@ -141,11 +154,38 @@ export const FacetedFilters: React.FC<Props> = ({
         </div>
       </div>
 
+      {/* Usage filter */}
+      {usageFilter && onUsageFilterChange && (
+        <div>
+          <h4 className="mb-1.5 text-xs font-semibold uppercase tracking-wider text-text-muted">
+            Usage
+          </h4>
+          <div className="space-y-0.5">
+            {USAGE_OPTIONS.map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                data-testid={`facet-usage-${opt.value}`}
+                aria-pressed={usageFilter === opt.value}
+                onClick={() => onUsageFilterChange(opt.value)}
+                className={`flex w-full items-center justify-between rounded px-2 py-1 text-sm transition-colors ${
+                  usageFilter === opt.value
+                    ? "bg-primary/10 text-primary-text font-medium"
+                    : "text-text-muted hover:bg-surface2 hover:text-text"
+                }`}
+              >
+                <span>{opt.label}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Tag filter */}
       {sortedTags.length > 0 && (
         <div>
           <div className="mb-1.5 flex items-center justify-between">
-            <h4 className="text-xs font-semibold uppercase tracking-wider text-text-muted">
+            <h4 className="mb-1.5 text-xs font-semibold uppercase tracking-wider text-text-muted">
               Tags
             </h4>
             {tagFilter.length > 0 && (
@@ -156,7 +196,7 @@ export const FacetedFilters: React.FC<Props> = ({
                     tagMatchMode === "any" ? "all" : "any"
                   )
                 }
-                className="text-xs text-primary hover:underline"
+                className="text-xs text-primary-text hover:underline"
                 data-testid="facet-tag-match-toggle"
               >
                 {tagMatchMode === "any" ? "Any" : "All"}
@@ -169,10 +209,11 @@ export const FacetedFilters: React.FC<Props> = ({
                 key={tag}
                 type="button"
                 data-testid={`facet-tag-${tag}`}
+                aria-pressed={tagFilter.includes(tag)}
                 onClick={() => toggleTag(tag)}
                 className={`flex w-full items-center justify-between rounded px-2 py-1 text-sm transition-colors ${
                   tagFilter.includes(tag)
-                    ? "bg-primary/10 text-primary font-medium"
+                    ? "bg-primary/10 text-primary-text font-medium"
                     : "text-text-muted hover:bg-surface2 hover:text-text"
                 }`}
               >
@@ -180,14 +221,14 @@ export const FacetedFilters: React.FC<Props> = ({
                 <span className="text-xs tabular-nums">{count}</span>
               </button>
             ))}
-            {hiddenCount > 0 && !showAllTags && (
+            {hiddenCount > 0 && (
               <button
                 type="button"
-                onClick={() => setShowAllTags(true)}
-                className="w-full px-2 py-1 text-xs text-primary hover:underline text-left"
+                onClick={() => setShowAllTags((prev) => !prev)}
+                className="w-full px-2 py-1 text-xs text-primary-text hover:underline text-left"
                 data-testid="facet-tags-show-more"
               >
-                Show {hiddenCount} more...
+                {showAllTags ? "Show less" : `Show ${hiddenCount} more...`}
               </button>
             )}
           </div>

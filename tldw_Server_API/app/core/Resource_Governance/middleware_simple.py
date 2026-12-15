@@ -22,6 +22,8 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from tldw_Server_API.app.core.AuthNZ.bearer_only_ingress import bearer_only_ingress_path, select_bearer_jwt
+
 from .deps import derive_client_ip, derive_entity_key, tenant_claims_from_state
 from .governor import RGRequest
 from .policy_eval import requests_window
@@ -86,6 +88,23 @@ def _identity(entity: str, org_ids: object, tenant_id: object) -> _Identity:
     return _Identity(entity, orgs, None if tenant_id is None else str(tenant_id))
 
 
+def _jwt_ingress_identity(token: str, *, bearer_only: bool = False) -> _Identity | None:
+    from tldw_Server_API.app.core.AuthNZ.jwt_service import get_jwt_service
+
+    if bearer_only:
+        from tldw_Server_API.app.core.AuthNZ.settings import get_settings
+
+        if get_settings().AUTH_MODE != "multi_user":
+            return None
+    jwt_service = get_jwt_service()
+    if bearer_only and not jwt_service.has_multi_user_signing_authority:
+        return None
+    # Signature-verified org claims only; canonical auth rechecks membership and revocation.
+    payload = jwt_service.decode_access_token(token)
+    sub = payload.get("sub")
+    return _identity(f"user:{sub}", payload.get("org_ids"), payload.get("active_org_id")) if sub else None
+
+
 class RGSimpleMiddleware:
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
@@ -125,13 +144,13 @@ class RGSimpleMiddleware:
             # Best-effort only; never block the request
             pass
 
-    def _derive_policy_id(self, request: Request) -> str | None:
+    def _derive_policy_id(self, request: Request, *, ingress_path: str | None = None) -> str | None:
         """Path, then the innermost mapped tag, then default (ADR-056)."""
         from .policy_resolver import get_policy_resolver
 
         try:
             resolver = get_policy_resolver(request.app)
-            return resolver.resolve(request.url.path or "/", request.method) if resolver else None
+            return resolver.resolve(ingress_path or request.url.path or "/", request.method) if resolver else None
         except _RG_MIDDLEWARE_NONCRITICAL_EXCEPTIONS as exc:
             logger.debug("RGSimpleMiddleware: policy resolution failed: {}", exc)
             return None
@@ -241,20 +260,13 @@ class RGSimpleMiddleware:
     ) -> _Identity | None | object:
         token = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
         if token and token.count(".") == 2 and settings.AUTH_MODE != "single_user":
-            from tldw_Server_API.app.core.AuthNZ.jwt_service import get_jwt_service
-
             try:
-                payload = get_jwt_service().decode_access_token(token)
-                sub = payload.get("sub")
+                return _jwt_ingress_identity(token)
             except Exception as exc:  # noqa: BLE001 - identity is best-effort; route auth still decides
                 logger.debug("RG ingress JWT identity failed: {}", type(exc).__name__)
                 # get_auth_principal drops a failed JWT for X-API-KEY; charge whom the route will.
                 if not request.headers.get("X-API-KEY"):
                     return None
-            else:
-                # Signature-verified org claims; route auth re-checks the memberships. Route
-                # JWT auth exposes only the active org, so that is the JWT's own tenant.
-                return _identity(f"user:{sub}", payload.get("org_ids"), payload.get("active_org_id")) if sub else None
         # Only this path costs a DB lookup and a key derivation, so only it spends the budget.
         if not self._spend_resolve_budget(client_ip, now):
             return _BUDGET_SPENT
@@ -280,7 +292,7 @@ class RGSimpleMiddleware:
         tenant_id = tenant_claims_from_state(request).get("tenant_id", getattr(principal, "active_org_id", None))
         return _identity(entity, getattr(principal, "org_ids", None), tenant_id)
 
-    def _derive_entity(self, request: Request) -> str:
+    def _derive_entity(self, request: Request, *, bearer_only: bool = False) -> str:
         """Derive the RG entity key for this request.
 
         Enforcement details:
@@ -293,12 +305,15 @@ class RGSimpleMiddleware:
         The resolved client IP is also attached to request.state.rg_client_ip for
         downstream diagnostics.
         """
+        ip = "unknown"
         try:
             # Always compute and attach normalized client IP for diagnostics
-            request.state.rg_client_ip = derive_client_ip(request)
+            ip = request.state.rg_client_ip = derive_client_ip(request)
         except _RG_MIDDLEWARE_NONCRITICAL_EXCEPTIONS:
             # best-effort only
             pass
+        if bearer_only:
+            return f"ip:{ip}"
         return derive_entity_key(request, tenant_config=self._derive_tenant_config(request))
 
     def _effective_fail_mode(self, request: Request, policy_id: str | None) -> str:
@@ -340,9 +355,13 @@ class RGSimpleMiddleware:
         request = Request(scope, receive=receive)
         # Make sure loader (and its route_map) tracks current env path
         await self._ensure_loader_matches_env(request)
-        policy_id = self._derive_policy_id(request)
+        ingress_path = bearer_only_ingress_path(request)
+        policy_id = self._derive_policy_id(request, ingress_path=ingress_path)
         if not policy_id:
-            await self.app(scope, receive, send)
+            if ingress_path is not None:
+                await self._enforcement_unavailable(scope, receive, send, policy_id=None, reason="policy_unresolved")
+            else:
+                await self.app(scope, receive, send)
             return
 
         # If governor not initialized, lazily create one using loader + backend env
@@ -383,16 +402,28 @@ class RGSimpleMiddleware:
 
         # Build RG request. Always include 'requests'. Specialized categories
         # (tokens/streams/jobs/minutes/etc.) are enforced at endpoint level.
-        entity = self._derive_entity(request)
-        # The principal (or its tenant) when a credential validates, else the IP (TASK-13402).
-        entity = await self._principal_entity(request) or entity
+        bearer_only = ingress_path is not None
+        entity = self._derive_entity(request, bearer_only=bearer_only)
+        if bearer_only:
+            # Never consult the generic credential resolver, its cache, or preexisting auth state.
+            token = select_bearer_jwt(request)
+            if token is not None:
+                try:
+                    entity = self._charge_entity(request, _jwt_ingress_identity(token, bearer_only=True)) or entity
+                except Exception as exc:  # noqa: BLE001 - unrecognized bearer is charged to IP
+                    logger.debug("RG ingress JWT identity failed: {}", type(exc).__name__)
+        else:
+            # The principal (or its tenant) when a credential validates, else the IP (TASK-13402).
+            entity = await self._principal_entity(request) or entity
         # Never derive the op_id from a client header: a repeated op_id replays the
         # cached decision without charging, so a fixed X-Request-ID would bypass limits.
         op_id = str(uuid.uuid4())
         cats: dict[str, dict[str, int]] = {"requests": {"units": 1}}
         # Note: tokens/streams/jobs require correct per-request units and are enforced
         # at the endpoint level (reserve/commit) rather than in this minimal middleware.
-        rg_req = RGRequest(entity=entity, categories=cats, tags={"policy_id": policy_id, "endpoint": request.url.path})
+        rg_req = RGRequest(
+            entity=entity, categories=cats, tags={"policy_id": policy_id, "endpoint": ingress_path or request.url.path},
+        )
 
         try:
             decision, handle_id = await gov.reserve(rg_req, op_id=op_id)

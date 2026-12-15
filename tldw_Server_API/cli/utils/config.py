@@ -6,11 +6,17 @@ error handling and defaults.
 """
 
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from stat import S_IMODE
 from typing import Any, Optional
 
 import yaml
 from loguru import logger
+
+from tldw_Server_API.app.core.Infrastructure.distributed_lock import FileLock
+from tldw_Server_API.cli.wizard.utils.files import atomic_write
 
 
 class ConfigError(Exception):
@@ -32,19 +38,8 @@ def load_cli_config(config_path: Optional[str] = None, db_path_override: Optiona
     Raises:
         ConfigError: If configuration cannot be loaded or is invalid
     """
-    config = {}
-
-    # Load from evaluations config file
     eval_config_path = _find_evaluations_config(config_path)
-    if eval_config_path and eval_config_path.exists():
-        try:
-            with open(eval_config_path) as f:
-                eval_config = yaml.safe_load(f)
-                if eval_config:
-                    config.update(eval_config)
-                    logger.debug(f"Loaded evaluations config from {eval_config_path}")
-        except Exception as e:
-            raise ConfigError(f"Failed to load evaluations config from {eval_config_path}: {e}") from e
+    config = _read_evaluations_document(eval_config_path) if eval_config_path else {}
 
     # Load from main tldw config file
     main_config_path = _find_main_config()
@@ -79,6 +74,22 @@ def load_cli_config(config_path: Optional[str] = None, db_path_override: Optiona
     _validate_config(config)
 
     return config
+
+
+def _read_evaluations_document(path: Path) -> dict[str, Any]:
+    """Read only the values owned by the evaluation YAML file."""
+    try:
+        with path.open(encoding="utf-8") as stream:
+            document = yaml.safe_load(stream)
+    except FileNotFoundError:
+        return {}
+    except (OSError, UnicodeError, yaml.YAMLError) as exc:
+        raise ConfigError(f"Failed to load evaluations config from {path}: {exc}") from exc
+    if document is None:
+        return {}
+    if not isinstance(document, dict):
+        raise ConfigError(f"Expected a configuration mapping in {path}")
+    return document
 
 
 def _find_evaluations_config(explicit_path: Optional[str] = None) -> Optional[Path]:
@@ -184,16 +195,16 @@ def _apply_defaults(config: dict[str, Any]) -> dict[str, Any]:
     }
 
     # Deep merge defaults with config
-    return _deep_merge(defaults, config)
+    return merge_config(defaults, config)
 
 
-def _deep_merge(default: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+def merge_config(default: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
     """Recursively merge configuration dictionaries."""
     result = default.copy()
 
     for key, value in override.items():
         if key in result and isinstance(result[key], dict) and isinstance(value, dict):
-            result[key] = _deep_merge(result[key], value)
+            result[key] = merge_config(result[key], value)
         else:
             result[key] = value
 
@@ -273,7 +284,23 @@ def get_config_value(config: dict[str, Any], path: str, default: Any = None) -> 
     return current
 
 
-def save_config(config: dict[str, Any], config_path: Optional[str] = None):
+def _write_path(config_path: str | None) -> Path:
+    """Follow the selected file just as a normal open would, including symlinks."""
+    path = _find_evaluations_config(config_path) or Path.cwd() / "evaluations_config.yaml"
+    return path.resolve()
+
+
+@contextmanager
+def edit_cli_config(config_path: str | None) -> Iterator[dict[str, Any]]:
+    """Edit the selected YAML document under a stable cross-process lock."""
+    target = _write_path(config_path)
+    with FileLock(target.with_name(target.name + ".lock")):
+        document = _read_evaluations_document(target)
+        yield document
+        save_config(document, str(target))
+
+
+def save_config(config: dict[str, Any], config_path: Optional[str] = None) -> None:
     """
     Save configuration to file.
 
@@ -281,20 +308,14 @@ def save_config(config: dict[str, Any], config_path: Optional[str] = None):
         config: Configuration dictionary to save
         config_path: Path to save config file (defaults to evaluations_config.yaml)
     """
-    if not config_path:
-        config_path = _find_evaluations_config()
-        if not config_path:
-            config_path = Path.cwd() / "evaluations_config.yaml"
-    else:
-        config_path = Path(config_path)
-
+    target = _write_path(config_path)
     try:
-        # Ensure directory exists
-        config_path.parent.mkdir(parents=True, exist_ok=True)
-
-        with open(config_path, 'w') as f:
-            yaml.dump(config, f, default_flow_style=False, indent=2, sort_keys=False)
-
-        logger.info(f"Configuration saved to {config_path}")
-    except Exception as e:
-        raise ConfigError(f"Failed to save configuration to {config_path}: {e}") from e
+        try:
+            mode = S_IMODE(target.stat().st_mode)
+        except FileNotFoundError:
+            mode = None
+        data = yaml.safe_dump(config, default_flow_style=False, indent=2, sort_keys=False)
+        atomic_write(target, data, mode=mode)
+    except (OSError, UnicodeError, yaml.YAMLError) as exc:
+        raise ConfigError(f"Failed to save configuration to {target}: {exc}") from exc
+    logger.info("Configuration saved to {}", target)

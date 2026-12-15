@@ -454,6 +454,25 @@ def test_embeddings_section_loader_prefers_env_and_parses_bool() -> None:
     assert cfg.enable_contextual_chunking is True
 
 
+def test_embeddings_section_loader_reads_the_sync_bridge_settings() -> None:
+    """The bridge settings take ``EMBEDDINGS_SYNC_BRIDGE_*`` env keys over ``[Embeddings]``, then defaults."""
+    parser = ConfigParser()
+    parser.add_section("Embeddings")
+    parser.set("Embeddings", "sync_bridge_timeout_seconds", "120")
+    parser.set("Embeddings", "sync_bridge_workers", "2")
+    parser.set("Embeddings", "sync_bridge_max_inflight", "not-a-number")
+
+    cfg = load_embeddings_config(parser, env={"EMBEDDINGS_SYNC_BRIDGE_WORKERS": "6", "EMBEDDING_SYNC_BRIDGE_WORKERS": "9"})
+    defaults = load_embeddings_config(ConfigParser(), env={})
+
+    assert (cfg.sync_bridge_timeout_seconds, cfg.sync_bridge_workers, cfg.sync_bridge_max_inflight) == (120, 6, 8)
+    assert (defaults.sync_bridge_timeout_seconds, defaults.sync_bridge_workers, defaults.sync_bridge_max_inflight) == (
+        300,
+        4,
+        8,
+    )
+
+
 def test_embeddings_section_loader_uses_canonical_api_url_env() -> None:
     parser = ConfigParser()
     parser.add_section("Embeddings")
@@ -764,3 +783,37 @@ def test_max_request_size_chars_keeps_its_precedence(env, cfg, expected) -> None
         parser.add_section("Chat-Module")
         parser.set("Chat-Module", "max_request_size_chars", cfg)
     assert max_request_size_chars(parser, env=env) == expected
+
+
+def test_chat_database_and_watchlists_env_section_helpers() -> None:
+    from tldw_Server_API.app.core.config_sections.chat import chat_max_tool_calls_cap_env
+    from tldw_Server_API.app.core.config_sections.database import content_db_backend_env
+    from tldw_Server_API.app.core.config_sections.watchlists import (
+        get_watchlists_forum_default_top_n,
+        get_watchlists_forums_enabled,
+        get_watchlists_starter_lists_file,
+    )
+
+    assert chat_max_tool_calls_cap_env(env={}) is None
+    assert chat_max_tool_calls_cap_env(env={"CHAT_MAX_TOOL_CALLS_CAP": ""}) == ""
+    assert chat_max_tool_calls_cap_env(env={"CHAT_MAX_TOOL_CALLS_CAP": "2000"}) == "2000"
+
+    assert content_db_backend_env(env={}) is None
+    assert content_db_backend_env(env={"TLDW_CONTENT_DB_BACKEND": "postgresql"}) == "postgresql"
+
+    assert get_watchlists_starter_lists_file(env={}) is None
+    assert get_watchlists_starter_lists_file(env={"WATCHLISTS_STARTER_LISTS_FILE": "  "}) is None
+    assert (
+        get_watchlists_starter_lists_file(env={"WATCHLISTS_STARTER_LISTS_FILE": " /tmp/starter.yaml "})
+        == "/tmp/starter.yaml"
+    )
+
+    assert get_watchlists_forums_enabled(env={}) is False
+    assert get_watchlists_forums_enabled(env={"WATCHLIST_FORUMS_ENABLED": "true"}) is True
+    assert get_watchlists_forums_enabled(env={"WATCHLIST_FORUMS_ENABLED": "0"}) is False
+
+    assert get_watchlists_forum_default_top_n(env={}) == 20
+    assert get_watchlists_forum_default_top_n(env={"WATCHLIST_FORUM_DEFAULT_TOP_N": "0"}) == 20
+    assert get_watchlists_forum_default_top_n(env={"WATCHLIST_FORUM_DEFAULT_TOP_N": "abc"}) == 20
+    assert get_watchlists_forum_default_top_n(env={"WATCHLIST_FORUM_DEFAULT_TOP_N": "50"}) == 50
+    assert get_watchlists_forum_default_top_n(env={"WATCHLIST_FORUM_DEFAULT_TOP_N": "999"}) == 200

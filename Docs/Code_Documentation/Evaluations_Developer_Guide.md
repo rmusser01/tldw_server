@@ -145,7 +145,8 @@ The unified service also manages auxiliary tables used by evaluation features:
   - `embedding_abtest_arms`: per-arm provider/model settings and stats
   - `embedding_abtest_queries`: queries and optional ground-truth ids
   - `embedding_abtest_results`: per-arm per-query results/metrics/latency
-  - Persistence: SQLite uses the SQLAlchemy repository (`embeddings_abtest_repository.py`) with `create_all` (no separate migrations yet); Postgres falls back to the legacy adapter. Override with `EVALS_ABTEST_PERSISTENCE`.
+  - HTTP creation publishes the name, config, arms, queries and optional owner-scoped `Idempotency-Key` in one Evaluations database transaction on SQLite and PostgreSQL. Repeating the same name and configuration returns the original test ID with `X-Idempotent-Replay: true`. Changing either returns HTTP 409. An embeddings recipe binds its definition to the owner and recipe run ID before vector work. This binding lasts until experiment deletion.
+  - Submit the saved configuration to `POST /embeddings/abtest/{test_id}/run`. The API applies historical defaults, verifies the stored arm and query rows, and checks quotas against the accepted configuration. A changed definition or inconsistent historical rows return HTTP 409. To evaluate different queries, labels or arms, create another test. Status and results remain readable for historical experiments.
   - v2 highlights: Jobs backend with retry/backoff, deterministic collection reuse via hashing, allowlist/quota enforcement at API/worker, structured logs + Prometheus metrics, stable JSON/CSV export schema.
 
 ## Internal API Usage

@@ -69,7 +69,7 @@ async def test_process_audio_command_sanitizes_transcription_failure_log(
     websocket = WebSocketRecorder()
     await voice_assistant._process_audio_command(
         websocket=websocket,
-        audio_buffer=[b"audio"],
+        audio_bytes=bytearray(b"audio"),
         user_id=1,
         session_id="session-1",
         config={},

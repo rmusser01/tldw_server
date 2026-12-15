@@ -48,6 +48,7 @@ async def await_owned_worker(
     awaitable: Awaitable[_WorkerResult],
     *,
     on_cancel_success: Callable[[], Awaitable[None] | None] | None = None,
+    cancel_event: threading.Event | None = None,
     on_cancel_result: Callable[[_WorkerResult], Awaitable[None] | None] | None = None,
 ) -> _WorkerResult:
     """Keep owned work alive through caller cancellation, then re-raise it.
@@ -55,6 +56,7 @@ async def await_owned_worker(
     This is for work whose surrounding async scope owns resources used by a
     non-cooperative worker.  Shielding prevents cancellation from abandoning
     that worker; draining keeps the resource scope open until it really exits.
+    Set cancel_event before draining so a cooperative worker can skip later calls.
     """
 
     task = asyncio.ensure_future(awaitable)
@@ -66,6 +68,8 @@ async def await_owned_worker(
             # The owned task itself was cancelled rather than its caller.
             raise
 
+        if cancel_event is not None:
+            cancel_event.set()
         succeeded, result = await _drain_owned_task(task)
         if succeeded and on_cancel_result is not None:
             # Late-result cleanup is deliberately best effort during cancellation.
@@ -165,8 +169,9 @@ async def await_bounded_sync_call(
     pool: BoundedDaemonPool,
     exhaustion_message: str,
     on_cancel_result: Callable[[Any], Awaitable[None] | None] | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> Any:
-    """Dispatch one bounded sync call directly and drain it on cancellation."""
+    """Dispatch one bounded sync call, signal cooperative cancellation and drain the worker."""
 
     result: Future[Any] = Future()
     released = threading.Event()
@@ -200,6 +205,7 @@ async def await_bounded_sync_call(
     return await await_owned_worker(
         await_result_and_release(),
         on_cancel_result=on_cancel_result,
+        cancel_event=cancel_event,
     )
 
 

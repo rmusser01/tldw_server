@@ -128,7 +128,7 @@ class FeedbackStore:
 
             # Create indexes for efficient queries
             conn.execute("CREATE INDEX IF NOT EXISTS idx_query ON feedback(query)")
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_document ON feedback(document_id)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_feedback_document_time ON feedback(document_id, timestamp DESC)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_user ON feedback(user_id)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_timestamp ON feedback(timestamp)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_type ON feedback(feedback_type)")
@@ -224,80 +224,64 @@ class FeedbackStore:
             )
             return [dict(row) for row in cursor.fetchall()]
 
+    def get_document_feedback_batch(self, document_ids: list[str]) -> dict[str, list[dict[str, Any]]]:
+        """Fetch the latest 100 entries per candidate using bounded indexed lookups."""
+        entries: dict[str, list[dict[str, Any]]] = {}
+        unique_ids = list(dict.fromkeys(document_ids))
+        # Each arm stops at the historical scoring window using the document/time index.
+        lookup = """SELECT * FROM (
+            SELECT document_id, feedback_type, value FROM feedback WHERE document_id = ?
+            ORDER BY timestamp DESC, rowid LIMIT 100
+        )"""
+        with sqlite3.connect(self.db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            for offset in range(0, len(unique_ids), 100):
+                batch = unique_ids[offset:offset + 100]
+                sql = " UNION ALL ".join([lookup] * len(batch))
+                for row in conn.execute(sql, batch):
+                    entries.setdefault(row["document_id"], []).append(dict(row))
+        return entries
+
     def get_aggregated_stats(
         self,
         start_time: Optional[datetime] = None,
-        end_time: Optional[datetime] = None
+        end_time: Optional[datetime] = None,
+        *,
+        include_top_queries: bool = False,
     ) -> dict[str, Any]:
-        """Get aggregated feedback statistics."""
+        """Summarize one inclusive time window, optionally returning its best-rated queries."""
+        conditions = []
+        params = []
+        if start_time:
+            conditions.append("timestamp >= ?")
+            params.append(start_time.isoformat())
+        if end_time:
+            conditions.append("timestamp <= ?")
+            params.append(end_time.isoformat())
+        window = " WHERE " + " AND ".join(conditions) if conditions else ""
+        # The only fragments are the fixed timestamp predicates above. Dates are bound separately.
+        scoped = "WITH scoped AS (SELECT * FROM feedback" + window + ") "  # nosec B608
         with sqlite3.connect(self.db_path) as conn:
-            # Build time filter
-            time_filter = ""
-            params = []
+            conn.row_factory = sqlite3.Row
+            # Keep the aggregates on one read snapshot while feedback arrives.
+            conn.execute("BEGIN")
+            def aggregate(query: str) -> sqlite3.Cursor:
+                return conn.execute(" ".join((scoped, query)), params)
 
-            if start_time:
-                time_filter = "WHERE timestamp >= ?"
-                params.append(start_time.isoformat())
-
-            if end_time:
-                if time_filter:
-                    time_filter += " AND timestamp <= ?"
-                else:
-                    time_filter = "WHERE timestamp <= ?"
-                params.append(end_time.isoformat())
-
-            # Get overall stats
-            overall_stats_sql_template = """
-                SELECT
-                    COUNT(*) as total_feedback,
-                    COUNT(DISTINCT query) as unique_queries,
-                    COUNT(DISTINCT document_id) as unique_documents,
-                    COUNT(DISTINCT user_id) as unique_users
-                FROM feedback
-                {time_filter}
-                """
-            overall_stats_sql = overall_stats_sql_template.format_map(locals())  # nosec B608
-            cursor = conn.execute(
-                overall_stats_sql,
-                params
-            )
-            overall = dict(cursor.fetchone())
-
-            # Get feedback type breakdown
-            by_type_sql_template = """
-                SELECT
-                    feedback_type,
-                    COUNT(*) as count
-                FROM feedback
-                {time_filter}
-                GROUP BY feedback_type
-                """
-            by_type_sql = by_type_sql_template.format_map(locals())  # nosec B608
-            cursor = conn.execute(
-                by_type_sql,
-                params
-            )
-            by_type = {row[0]: row[1] for row in cursor.fetchall()}
-
-            # Get average relevance scores
-            relevance_filter = (" AND " + time_filter) if time_filter else ""
-            avg_relevance_sql_template = """
-                SELECT AVG(CAST(value AS REAL)) as avg_relevance
-                FROM feedback
-                WHERE feedback_type = 'relevance'{relevance_filter}
-                """
-            avg_relevance_sql = avg_relevance_sql_template.format_map(locals())  # nosec B608
-            cursor = conn.execute(
-                avg_relevance_sql,
-                params if time_filter else []
-            )
-            avg_relevance = cursor.fetchone()[0] or 0.0
-
-            return {
-                "overall": overall,
-                "by_type": by_type,
-                "avg_relevance": avg_relevance
-            }
+            overall = dict(aggregate("""
+                SELECT COUNT(*) AS total_feedback, COUNT(DISTINCT query) AS unique_queries,
+                       COUNT(DISTINCT document_id) AS unique_documents, COUNT(DISTINCT user_id) AS unique_users,
+                       AVG(CASE WHEN feedback_type = 'relevance' THEN CAST(value AS REAL) END) AS avg_relevance
+                  FROM scoped""").fetchone())
+            by_type = dict(aggregate("SELECT feedback_type, COUNT(*) FROM scoped GROUP BY feedback_type"))
+            stats = {"avg_relevance": overall.pop("avg_relevance") or 0.0, "overall": overall, "by_type": by_type}
+            if include_top_queries and overall["unique_queries"]:
+                rows = aggregate(
+                    """SELECT query, AVG(CAST(value AS REAL)) AS avg_score FROM scoped
+                       WHERE feedback_type = 'relevance' GROUP BY query ORDER BY avg_score DESC, query LIMIT 10"""
+                )
+                stats["top_queries"] = [dict(row) for row in rows]
+            return stats
 
 
 class FeedbackAnalyzer:
@@ -324,7 +308,11 @@ class FeedbackAnalyzer:
         Returns:
             Quality score (0-1)
         """
-        feedback = self.store.get_document_feedback(document_id)
+        return self._score_feedback(self.store.get_document_feedback(document_id))
+
+    @staticmethod
+    def _score_feedback(feedback: list[dict[str, Any]]) -> float:
+        """Combine the existing relevance, helpfulness, click and dwell signals."""
 
         if not feedback:
             return 0.5  # Neutral score for no feedback
@@ -465,32 +453,28 @@ class FeedbackAnalyzer:
         Returns:
             Dictionary of document_id -> weight multiplier
         """
-        weights = {}
-
-        for doc_id in document_ids:
-            # Get document quality score
-            doc_score = self.calculate_document_score(doc_id)
-
-            # Get query-specific feedback
-            query_feedback = self.store.get_feedback_for_query(query)
-            query_doc_score = 0.5  # Default
-
-            for entry in query_feedback:
-                if entry["document_id"] == doc_id and entry["feedback_type"] == "relevance":
-                    try:
-                        score = float(json.loads(entry["value"]) if isinstance(entry["value"], str) else entry["value"])
-                        query_doc_score = (score - 1) / 4  # Normalize to 0-1
-                        break
-                    except (TypeError, ValueError, json.JSONDecodeError):
-                        logger.debug("Failed to parse relevance score for query document")
-
-            # Combine document and query-specific scores
-            combined_score = 0.7 * doc_score + 0.3 * query_doc_score
-
-            # Convert to weight multiplier (0.5 to 1.5)
-            weights[doc_id] = 0.5 + combined_score
-
-        return weights
+        if not document_ids:
+            return {}
+        histories = self.store.get_document_feedback_batch(document_ids)
+        document_scores = {
+            doc_id: self._score_feedback(histories.get(str(doc_id), []))
+            for doc_id in dict.fromkeys(document_ids)
+        }
+        query_scores: dict[str, float] = {}
+        for entry in self.store.get_feedback_for_query(query):
+            doc_id = entry["document_id"]
+            if doc_id not in document_scores or doc_id in query_scores or entry["feedback_type"] != "relevance":
+                continue
+            try:
+                value = entry["value"]
+                score = float(json.loads(value) if isinstance(value, str) else value)
+                query_scores[doc_id] = (score - 1) / 4
+            except (TypeError, ValueError, json.JSONDecodeError):
+                logger.debug("Failed to parse relevance score for query document")
+        return {
+            doc_id: 0.5 + (0.7 * score + 0.3 * query_scores.get(doc_id, 0.5))
+            for doc_id, score in document_scores.items()
+        }
 
     def identify_poor_performers(
         self,
@@ -697,28 +681,7 @@ class FeedbackSystem:
         Returns:
             Statistics dictionary
         """
-        stats = self.store.get_aggregated_stats(start_time, end_time)
-
-        # Add performance insights
-        if stats["overall"]["unique_queries"] > 0:
-            # Get top performing queries
-            with sqlite3.connect(self.store.db_path) as conn:
-                cursor = conn.execute(
-                    """
-                    SELECT query, AVG(CAST(value AS REAL)) as avg_score
-                    FROM feedback
-                    WHERE feedback_type = 'relevance'
-                    GROUP BY query
-                    ORDER BY avg_score DESC
-                    LIMIT 10
-                    """
-                )
-                stats["top_queries"] = [
-                    {"query": row[0], "avg_score": row[1]}
-                    for row in cursor.fetchall()
-                ]
-
-        return stats
+        return self.store.get_aggregated_stats(start_time, end_time, include_top_queries=True)
 
     def apply_feedback_reranking(
         self,

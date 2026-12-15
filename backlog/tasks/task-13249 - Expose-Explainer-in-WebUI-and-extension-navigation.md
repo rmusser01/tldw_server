@@ -1,16 +1,16 @@
 ---
 id: TASK-13249
 title: Expose Explainer in WebUI and extension navigation
-status: In Progress
+status: Done
 assignee: []
-created_date: '2026-09-13 18:22'
-updated_date: '2026-09-13 19:02'
+created_date: 2026-09-13 18:22
+updated_date: 2026-09-13 19:02
 labels:
-  - frontend
-  - explainer
+- frontend
+- explainer
 dependencies: []
 references:
-  - 'https://github.com/rmusser01/tldw_server/pull/2953'
+- https://github.com/rmusser01/tldw_server/pull/2953
 priority: medium
 ---
 
@@ -55,6 +55,7 @@ Frontend shard 8/8 failed: all 22 assertions also failed on exact dev, but one S
 Deeper investigation found the context replay also requires identical test identities, so test consolidation is not a sufficient root fix and will be reverted. CI Skills live-region test asserts Loading skills before async scope resolution starts the query; when it fails, clearAllMocks leaves its unconsumed mockImplementationOnce for the next empty-state test. The different Ant Design css-var IDs in that subsequent failure produce the ratchet mismatch. Fix only the live-region test synchronization, preserving all assertions and production behavior.
 
 Verified the final CI fix: replaced only the premature Loading skills assertion with waitFor; original Explainer route test layout restored. All 83 SkillsManager tests pass (116.98s); 106 navigation tests pass in both WebUI and extension configs; extension compile passes; git diff --check passes. Shared UI ESLint uses the repository-pinned frontend binary: zero errors, 18 pre-existing no-explicit-any warnings on unchanged Skills test lines. Bandit remains not applicable to TS/TSX/JSON. Latest origin/dev remains c70387f496. No application behavior or CI gate policy was changed by this follow-up; awaiting new-head CI/Qodo and human rationale before merge.
+Confirmed that [#2953](https://github.com/rmusser01/tldw_server/pull/2953) merged into dev at e157b6d1306a. On dev 059ac320c0a2 the same 59 tests passed in both the WebUI and extension Vitest configurations. They covered search in the current and legacy launchers, route resolution, page metadata, default shortcuts and preservation of saved custom choices. Both tracked smoke inventories contain /explainer. Verification used the client test configurations. An installed-extension browser session was outside this closeout.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

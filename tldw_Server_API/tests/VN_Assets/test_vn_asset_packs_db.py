@@ -23,6 +23,7 @@ from tldw_Server_API.app.core.VN_Assets.jobs import (
     create_generate_variant_job,
     vn_asset_generation_jobs_queue,
 )
+from tldw_Server_API.tests.VN_Assets._legacy_progress import publish_legacy_item
 
 pytestmark = pytest.mark.integration
 
@@ -1577,21 +1578,15 @@ def test_legacy_provenance_remaining_success_preserves_failure(
             batch_id, error=error, planned_count=2, enqueued_count=1, failed_slot_ids=[slot_id],
         )
     else:
-        repo.record_batch_variant_failure(batch_id, slot_id=slot_id, error=error)
+        repo.record_batch_variant_failure(batch_id, slot_id=slot_id, variant_index=1, error=error)
     failure_before = repo.get_slot(slot_id)
     assert (failure_before["status"], failure_before["last_error"], failure_before["last_failed_batch_id"]) == (
         "failed", error, batch_id,
     )
 
     repo.mark_slot_generation_started(slot_id, batch_id)
-    item = repo.create_item(
-        pack_id=state["pack"]["id"], slot_id=slot_id, variant_index=0, generated_file_id=18,
-        source_context_snapshot={"batch_id": batch_id, "variant_index": 0},
-    )
+    item = publish_legacy_item(repo, batch_id, slot_id, 0)
     assert repo.get_slot(slot_id)["status"] == "failed"
-    repo.mark_slot_generation_succeeded(slot_id, batch_id)
-    assert repo.get_slot(slot_id)["status"] == "failed"
-    repo.record_batch_variant_success(batch_id)
     repo.finish_legacy_display(batch_id, slot_id, inline=True, fallback_status="reviewing")
 
     stored = repo.get_slot(slot_id)
@@ -1615,19 +1610,14 @@ def test_legacy_provenance_older_success_preserves_newer_failed_owner(chacha_db:
         pack_id=state["pack"]["id"], requested_by_user_id=1, status="queued", total_variants=1,
         recipe={"slots": [{"slot_id": slot_id, "variant_count": 1}]},
     )
-    repo.record_batch_variant_failure(newer["id"], slot_id=slot_id, error="newer actual failure")
+    repo.record_batch_variant_failure(newer["id"], slot_id=slot_id, variant_index=0, error="newer actual failure")
     slot_before, newer_before = repo.get_slot(slot_id), repo.get_batch(newer["id"])
 
     repo.fail_batch_fanout_if_active(
         batch_id, error="older fanout failure", planned_count=2, enqueued_count=1, failed_slot_ids=[slot_id],
     )
     repo.mark_slot_generation_started(slot_id, batch_id)
-    repo.create_item(
-        pack_id=state["pack"]["id"], slot_id=slot_id, generated_file_id=18,
-        source_context_snapshot={"batch_id": batch_id, "variant_index": 0},
-    )
-    repo.mark_slot_generation_succeeded(slot_id, batch_id)
-    repo.record_batch_variant_success(batch_id)
+    publish_legacy_item(repo, batch_id, slot_id, 0)
     repo.finish_legacy_display(batch_id, slot_id, inline=False, fallback_status="reviewing")
 
     assert repo.get_slot(slot_id) == slot_before
@@ -1890,12 +1880,7 @@ def test_active_legacy_cancel_preserves_verified_progress_and_history(
         if approved_item is not None:
             assert repo.get_item(approved_item["id"]) == approved_item
             assert Path(approved_item["storage_ref"]).read_bytes() == b"approved history"
-        repo.create_item(
-            pack_id=pack["id"], slot_id=slot["id"], generated_file_id=18,
-            source_context_snapshot={"batch_id": legacy["id"], "variant_index": 0},
-        )
-        repo.mark_slot_generation_succeeded(slot["id"], legacy["id"])
-        repo.record_batch_variant_success(legacy["id"])
+        publish_legacy_item(repo, legacy["id"], slot["id"], 0)
     finally:
         if job is not None:
             assert jobs.complete_job(job["id"], result={}, worker_id="active-legacy", lease_id=job["lease_id"])

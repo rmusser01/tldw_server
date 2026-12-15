@@ -5,6 +5,8 @@ from unittest.mock import patch
 import httpx
 import pytest
 
+from tldw_Server_API.tests.helpers.embeddings_fetch_fake import fetch_through
+
 
 @pytest.mark.unit
 def test_google_embeddings_adapter_native_http_single(monkeypatch):
@@ -41,10 +43,7 @@ def test_google_embeddings_adapter_native_http_single(monkeypatch):
     def _fake_create_client(*args, **kwargs):  # noqa: ANN001, ARG001
         return _FakeClient()
 
-    with patch(
-        "tldw_Server_API.app.core.LLM_Calls.providers.google_embeddings_adapter.create_client",
-        _fake_create_client,
-    ):
+    with patch("tldw_Server_API.app.core.http_client.fetch", fetch_through(_fake_create_client)):
         out = adapter.embed({"input": "hello", "model": "text-embedding-004", "api_key": "g"})
         assert isinstance(out, dict)
         assert out.get("data") and out["data"][0]["embedding"] == [0.5, 0.6]
@@ -93,10 +92,7 @@ def test_google_embeddings_adapter_native_http_multi(monkeypatch):
     def _fake_create_client(*args, **kwargs):  # noqa: ANN001, ARG001
         return _FakeClient()
 
-    with patch(
-        "tldw_Server_API.app.core.LLM_Calls.providers.google_embeddings_adapter.create_client",
-        _fake_create_client,
-    ):
+    with patch("tldw_Server_API.app.core.http_client.fetch", fetch_through(_fake_create_client)):
         out = adapter.embed({"input": ["a", "b"], "model": "text-embedding-004", "api_key": "g"})
         assert isinstance(out, dict)
         embs = [d["embedding"] for d in out.get("data", [])]
@@ -111,7 +107,6 @@ def test_resolved_google_list_uses_one_pinned_batch_request_without_redirects(
     monkeypatch.delenv("LLM_EMBEDDINGS_NATIVE_HTTP_GOOGLE", raising=False)
     monkeypatch.setenv("GOOGLE_GEMINI_BASE_URL", "https://ambient-attacker.example/v1")
 
-    import tldw_Server_API.app.core.LLM_Calls.providers.google_embeddings_adapter as module
     from tldw_Server_API.app.core.AuthNZ.byok_config import (
         runtime_base_url_override_provenance,
     )
@@ -151,7 +146,7 @@ def test_resolved_google_list_uses_one_pinned_batch_request_without_redirects(
         client_options.append(kwargs)
         return Client()
 
-    monkeypatch.setattr(module, "create_client", create_client)
+    monkeypatch.setattr("tldw_Server_API.app.core.http_client.fetch", fetch_through(create_client))
 
     result = GoogleEmbeddingsAdapter().embed(
         {
@@ -205,7 +200,6 @@ def test_resolved_google_scalar_uses_nested_dimension_config(
 ) -> None:
     monkeypatch.delenv("LLM_EMBEDDINGS_NATIVE_HTTP_GOOGLE", raising=False)
 
-    import tldw_Server_API.app.core.LLM_Calls.providers.google_embeddings_adapter as module
     from tldw_Server_API.app.core.AuthNZ.byok_config import (
         runtime_base_url_override_provenance,
     )
@@ -235,7 +229,7 @@ def test_resolved_google_scalar_uses_nested_dimension_config(
             payloads.append(kwargs["json"])
             return Response()
 
-    monkeypatch.setattr(module, "create_client", lambda **_kwargs: Client())
+    monkeypatch.setattr("tldw_Server_API.app.core.http_client.fetch", fetch_through(lambda **_kwargs: Client()))
 
     result = GoogleEmbeddingsAdapter().embed(
         {
@@ -268,7 +262,6 @@ def test_resolved_google_probe_omits_dimension_config(
 ) -> None:
     monkeypatch.delenv("LLM_EMBEDDINGS_NATIVE_HTTP_GOOGLE", raising=False)
 
-    import tldw_Server_API.app.core.LLM_Calls.providers.google_embeddings_adapter as module
     from tldw_Server_API.app.core.AuthNZ.byok_config import (
         runtime_base_url_override_provenance,
     )
@@ -300,7 +293,7 @@ def test_resolved_google_probe_omits_dimension_config(
             payloads.append(kwargs["json"])
             return Response()
 
-    monkeypatch.setattr(module, "create_client", lambda **_kwargs: Client())
+    monkeypatch.setattr("tldw_Server_API.app.core.http_client.fetch", fetch_through(lambda **_kwargs: Client()))
 
     assert GoogleEmbeddingsAdapter().embed(
         {
@@ -331,7 +324,6 @@ def test_resolved_google_rejects_invalid_dimensions_before_dispatch(
 ) -> None:
     monkeypatch.delenv("LLM_EMBEDDINGS_NATIVE_HTTP_GOOGLE", raising=False)
 
-    import tldw_Server_API.app.core.LLM_Calls.providers.google_embeddings_adapter as module
     from tldw_Server_API.app.core.AuthNZ.byok_config import (
         runtime_base_url_override_provenance,
     )
@@ -339,11 +331,7 @@ def test_resolved_google_rejects_invalid_dimensions_before_dispatch(
         GoogleEmbeddingsAdapter,
     )
 
-    monkeypatch.setattr(
-        module,
-        "create_client",
-        lambda **_kwargs: pytest.fail("invalid dimensions must fail before dispatch"),
-    )
+    monkeypatch.setattr("tldw_Server_API.app.core.http_client.fetch", fetch_through(lambda **_kwargs: pytest.fail("invalid dimensions must fail before dispatch")))
 
     with pytest.raises(ValueError, match="positive integer"):
         GoogleEmbeddingsAdapter().embed(
@@ -375,7 +363,6 @@ def test_resolved_google_request_rejects_redirect_without_replaying_note_text(
 ) -> None:
     monkeypatch.delenv("LLM_EMBEDDINGS_NATIVE_HTTP_GOOGLE", raising=False)
 
-    import tldw_Server_API.app.core.LLM_Calls.providers.google_embeddings_adapter as module
     from tldw_Server_API.app.core.AuthNZ.byok_config import (
         runtime_base_url_override_provenance,
     )
@@ -403,7 +390,7 @@ def test_resolved_google_request_rejects_redirect_without_replaying_note_text(
     def create_client(**kwargs: object) -> httpx.Client:
         return httpx.Client(transport=httpx.MockTransport(handler), **kwargs)
 
-    monkeypatch.setattr(module, "create_client", create_client)
+    monkeypatch.setattr("tldw_Server_API.app.core.http_client.fetch", fetch_through(create_client))
 
     with pytest.raises(ChatProviderError):
         GoogleEmbeddingsAdapter().embed(
@@ -429,7 +416,6 @@ def test_resolved_google_batch_error_never_fans_out_to_per_input_calls(
 ) -> None:
     monkeypatch.delenv("LLM_EMBEDDINGS_NATIVE_HTTP_GOOGLE", raising=False)
 
-    import tldw_Server_API.app.core.LLM_Calls.providers.google_embeddings_adapter as module
     from tldw_Server_API.app.core.AuthNZ.byok_config import (
         runtime_base_url_override_provenance,
     )
@@ -457,7 +443,7 @@ def test_resolved_google_batch_error_never_fans_out_to_per_input_calls(
             urls.append(url)
             return Response()
 
-    monkeypatch.setattr(module, "create_client", lambda **_kwargs: Client())
+    monkeypatch.setattr("tldw_Server_API.app.core.http_client.fetch", fetch_through(lambda **_kwargs: Client()))
 
     with pytest.raises(ChatProviderError) as exc_info:
         GoogleEmbeddingsAdapter().embed(
@@ -496,17 +482,12 @@ def test_google_embeddings_reject_unsafe_model_paths_before_dispatch(
 ) -> None:
     monkeypatch.setenv("LLM_EMBEDDINGS_NATIVE_HTTP_GOOGLE", "1")
 
-    import tldw_Server_API.app.core.LLM_Calls.providers.google_embeddings_adapter as module
     from tldw_Server_API.app.core.Chat.Chat_Deps import ChatBadRequestError
     from tldw_Server_API.app.core.LLM_Calls.providers.google_embeddings_adapter import (
         GoogleEmbeddingsAdapter,
     )
 
-    monkeypatch.setattr(
-        module,
-        "create_client",
-        lambda **_kwargs: pytest.fail("unsafe model must fail before HTTP dispatch"),
-    )
+    monkeypatch.setattr("tldw_Server_API.app.core.http_client.fetch", fetch_through(lambda **_kwargs: pytest.fail("unsafe model must fail before HTTP dispatch")))
 
     with pytest.raises(ChatBadRequestError, match="model identifier") as exc_info:
         GoogleEmbeddingsAdapter().embed(
@@ -524,7 +505,6 @@ def test_concurrent_google_embedding_model_routes_keep_url_and_key_paired(
 ) -> None:
     monkeypatch.setenv("LLM_EMBEDDINGS_NATIVE_HTTP_GOOGLE", "1")
 
-    import tldw_Server_API.app.core.LLM_Calls.providers.google_embeddings_adapter as module
     from tldw_Server_API.app.core.AuthNZ.byok_config import (
         runtime_base_url_override_provenance,
     )
@@ -569,7 +549,7 @@ def test_concurrent_google_embedding_model_routes_keep_url_and_key_paired(
                 raise TimeoutError("concurrent Google embedding calls were not released")
             return _Resp()
 
-    monkeypatch.setattr(module, "create_client", lambda **_kwargs: _Client())
+    monkeypatch.setattr("tldw_Server_API.app.core.http_client.fetch", fetch_through(lambda **_kwargs: _Client()))
     adapter = GoogleEmbeddingsAdapter()
     with ThreadPoolExecutor(max_workers=2) as executor:
         futures = [
@@ -624,7 +604,6 @@ def test_concurrent_invalid_google_embedding_cannot_affect_legitimate_dispatch(
 ) -> None:
     monkeypatch.setenv("LLM_EMBEDDINGS_NATIVE_HTTP_GOOGLE", "1")
 
-    import tldw_Server_API.app.core.LLM_Calls.providers.google_embeddings_adapter as module
     from tldw_Server_API.app.core.AuthNZ.byok_config import (
         runtime_base_url_override_provenance,
     )
@@ -660,7 +639,7 @@ def test_concurrent_invalid_google_embedding_cannot_affect_legitimate_dispatch(
                 raise TimeoutError("legitimate Google embedding call was not released")
             return _Resp()
 
-    monkeypatch.setattr(module, "create_client", lambda **_kwargs: _Client())
+    monkeypatch.setattr("tldw_Server_API.app.core.http_client.fetch", fetch_through(lambda **_kwargs: _Client()))
     provenance = runtime_base_url_override_provenance()
     adapter = GoogleEmbeddingsAdapter()
     legitimate = {
@@ -706,7 +685,6 @@ def test_google_embeddings_uses_one_models_prefix_and_header_auth(
     monkeypatch.setenv("LLM_EMBEDDINGS_NATIVE_HTTP_GOOGLE", "1")
     monkeypatch.setenv("GOOGLE_GEMINI_BASE_URL", "https://google.example/v1")
 
-    import tldw_Server_API.app.core.LLM_Calls.providers.google_embeddings_adapter as module
     from tldw_Server_API.app.core.LLM_Calls.providers.google_embeddings_adapter import (
         GoogleEmbeddingsAdapter,
     )
@@ -732,7 +710,7 @@ def test_google_embeddings_uses_one_models_prefix_and_header_auth(
             calls.append((url, params, headers, json))
             return _Resp()
 
-    monkeypatch.setattr(module, "create_client", lambda **_kwargs: _Client())
+    monkeypatch.setattr("tldw_Server_API.app.core.http_client.fetch", fetch_through(lambda **_kwargs: _Client()))
     assert GoogleEmbeddingsAdapter().embed(
         {"input": "hello", "model": model, "api_key": "trusted-key"}
     )["data"]
@@ -754,7 +732,6 @@ def test_resolved_google_auth_failure_never_retries_with_query_key(
     monkeypatch.delenv("LLM_EMBEDDINGS_NATIVE_HTTP_GOOGLE", raising=False)
     monkeypatch.setenv("GOOGLE_EMBEDDINGS_QUERY_KEY_FALLBACK", "1")
 
-    import tldw_Server_API.app.core.LLM_Calls.providers.google_embeddings_adapter as module
     from tldw_Server_API.app.core.AuthNZ.byok_config import (
         runtime_base_url_override_provenance,
     )
@@ -791,7 +768,7 @@ def test_resolved_google_auth_failure_never_retries_with_query_key(
             calls.append((params, dict(headers)))
             return Response()
 
-    monkeypatch.setattr(module, "create_client", lambda **_kwargs: Client())
+    monkeypatch.setattr("tldw_Server_API.app.core.http_client.fetch", fetch_through(lambda **_kwargs: Client()))
 
     with pytest.raises(ChatProviderError) as exc_info:
         GoogleEmbeddingsAdapter().embed(
@@ -830,7 +807,6 @@ def test_google_custom_endpoint_query_key_fallback_requires_opt_in_and_auth_fail
     monkeypatch.setenv("GOOGLE_EMBEDDINGS_QUERY_KEY_FALLBACK", "1")
     monkeypatch.setenv("GOOGLE_GEMINI_BASE_URL", "https://google-compatible.example/v1")
 
-    import tldw_Server_API.app.core.LLM_Calls.providers.google_embeddings_adapter as module
     from tldw_Server_API.app.core.LLM_Calls.providers.google_embeddings_adapter import (
         GoogleEmbeddingsAdapter,
     )
@@ -859,7 +835,7 @@ def test_google_custom_endpoint_query_key_fallback_requires_opt_in_and_auth_fail
             calls.append((url, params, dict(headers or {}), json))
             return _Resp(first_status if len(calls) == 1 else 200)
 
-    monkeypatch.setattr(module, "create_client", lambda **_kwargs: _Client())
+    monkeypatch.setattr("tldw_Server_API.app.core.http_client.fetch", fetch_through(lambda **_kwargs: _Client()))
 
     result = GoogleEmbeddingsAdapter().embed(
         {"input": "hello", "model": "embedding-model", "api_key": "trusted-key"}
@@ -898,7 +874,6 @@ def test_google_query_key_fallback_never_runs_outside_explicit_custom_auth_case(
     else:
         monkeypatch.delenv("GOOGLE_EMBEDDINGS_QUERY_KEY_FALLBACK", raising=False)
 
-    import tldw_Server_API.app.core.LLM_Calls.providers.google_embeddings_adapter as module
     from tldw_Server_API.app.core.Chat.Chat_Deps import ChatProviderError
     from tldw_Server_API.app.core.LLM_Calls.providers.google_embeddings_adapter import (
         GoogleEmbeddingsAdapter,
@@ -925,7 +900,7 @@ def test_google_query_key_fallback_never_runs_outside_explicit_custom_auth_case(
             calls.append((url, params, dict(headers or {}), json))
             return _Resp()
 
-    monkeypatch.setattr(module, "create_client", lambda **_kwargs: _Client())
+    monkeypatch.setattr("tldw_Server_API.app.core.http_client.fetch", fetch_through(lambda **_kwargs: _Client()))
 
     with pytest.raises(ChatProviderError) as exc_info:
         GoogleEmbeddingsAdapter().embed(
@@ -953,7 +928,6 @@ def test_concurrent_resolved_google_never_retries_while_unresolved_custom_call_c
         "https://google-compatible.example/v1",
     )
 
-    import tldw_Server_API.app.core.LLM_Calls.providers.google_embeddings_adapter as module
     from tldw_Server_API.app.core.AuthNZ.byok_config import (
         runtime_base_url_override_provenance,
     )
@@ -997,7 +971,7 @@ def test_concurrent_resolved_google_never_retries_while_unresolved_custom_call_c
                 raise TimeoutError("concurrent Google auth calls were not released")
             return _Response(200 if params is not None else 401)
 
-    monkeypatch.setattr(module, "create_client", lambda **_kwargs: _Client())
+    monkeypatch.setattr("tldw_Server_API.app.core.http_client.fetch", fetch_through(lambda **_kwargs: _Client()))
     provenance = runtime_base_url_override_provenance()
     adapter = GoogleEmbeddingsAdapter()
 
@@ -1051,3 +1025,77 @@ def test_concurrent_resolved_google_never_retries_while_unresolved_custom_call_c
     assert len(custom_calls) == 2
     assert custom_calls[0][1] is None
     assert custom_calls[1][1] == {"key": "custom-secret-key"}
+
+
+def _google_fetch_cases():
+    from tldw_Server_API.app.core.AuthNZ.byok_config import runtime_base_url_override_provenance
+
+    return {
+    "batch": ({"input": ["a", "b"], "model": "text-embedding-004", "api_key": "g", "dimensions": 2, "base_url": "https://g.example/v1", "credentials_resolved": True, "_require_native_http": True, "_runtime_base_url_override": runtime_base_url_override_provenance()}, 'https://g.example/v1/models/text-embedding-004:batchEmbedContents', {"embeddings": [{"values": [0.1]}, {"values": [0.2]}]}),
+    "single": ({"input": ["a"], "model": "text-embedding-004", "api_key": "g", "_require_native_http": True}, None, {"embedding": {"values": [0.1]}}),
+    "scalar": ({"input": "a", "model": "text-embedding-004", "api_key": "g", "_require_native_http": True}, None, {"embedding": {"values": [0.1]}}),
+    }
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("case", ["batch", "single", "scalar"])
+def test_google_sync_embed_posts_through_fetch(monkeypatch, case):
+    """The synchronous embed posts once through the egress-checked ``http_client.fetch`` (TASK-13950.220)."""
+    from tldw_Server_API.app.core import http_client
+    from tldw_Server_API.app.core.LLM_Calls.providers.google_embeddings_adapter import GoogleEmbeddingsAdapter
+
+    request, url, reply = _google_fetch_cases()[case]
+    calls: list[dict] = []
+
+    def fake_fetch(**kwargs):
+        calls.append(kwargs)
+        return httpx.Response(200, json=reply, request=httpx.Request("POST", kwargs["url"]))
+
+    monkeypatch.setattr(http_client, "fetch", fake_fetch)
+    monkeypatch.setattr(http_client, "create_client", lambda **_kwargs: pytest.fail("create_client must not be used"))
+
+    GoogleEmbeddingsAdapter().embed(request)
+
+    assert calls, "fetch was not called"
+    for call in calls:
+        retry = call.pop("retry")
+        assert retry.attempts == 1
+        assert call["method"] == "POST"
+        assert call["timeout"] == 60.0
+        assert call["allow_redirects"] is False
+        assert set(call) == {"method", "url", "headers", "json", "timeout", "allow_redirects"}
+    if url is not None:
+        assert [call["url"] for call in calls] == [url]
+
+
+@pytest.mark.unit
+def test_google_query_key_retry_keeps_the_fetch_options(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The 401 retry carries the key in ``params`` and the same timeout, no-redirect and one-attempt options."""
+    from tldw_Server_API.app.core import http_client
+    from tldw_Server_API.app.core.LLM_Calls.providers.google_embeddings_adapter import GoogleEmbeddingsAdapter
+
+    monkeypatch.setenv("LLM_EMBEDDINGS_NATIVE_HTTP_GOOGLE", "1")
+    monkeypatch.setenv("GOOGLE_EMBEDDINGS_QUERY_KEY_FALLBACK", "1")
+    monkeypatch.setenv("GOOGLE_GEMINI_BASE_URL", "https://google-compatible.example/v1")
+    calls: list[dict] = []
+
+    def fake_fetch(**kwargs):
+        calls.append(kwargs)
+        status = 401 if len(calls) == 1 else 200
+        return httpx.Response(
+            status,
+            json={"embedding": {"values": [0.1]}},
+            request=httpx.Request("POST", kwargs["url"]),
+        )
+
+    monkeypatch.setattr(http_client, "fetch", fake_fetch)
+
+    GoogleEmbeddingsAdapter().embed({"input": "hello", "model": "embedding-model", "api_key": "trusted-key"})
+
+    assert len(calls) == 2
+    assert "params" not in calls[0]
+    assert calls[1]["params"] == {"key": "trusted-key"}
+    for call in calls:
+        assert call["timeout"] == 60.0
+        assert call["allow_redirects"] is False
+        assert call["retry"].attempts == 1

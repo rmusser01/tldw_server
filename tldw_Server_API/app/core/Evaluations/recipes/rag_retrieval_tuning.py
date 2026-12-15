@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import statistics
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from tldw_Server_API.app.core.Evaluations.evaluation_recipe_schemas import (
@@ -14,6 +14,7 @@ from tldw_Server_API.app.core.Evaluations.evaluation_recipe_schemas import (
 )
 from tldw_Server_API.app.core.Evaluations.recipes.base import RecipeDefinition
 
+from .rag_retrieval_judgments import parse_judgments
 from .rag_retrieval_tuning_candidates import (
     build_auto_sweep,
     normalize_candidate_config,
@@ -22,6 +23,7 @@ from .rag_retrieval_tuning_execution import (
     CandidateIndexPlan,
     build_unified_rag_request as build_unified_rag_request_helper,
     plan_candidate_indexes as plan_candidate_indexes_helper,
+    requires_index_build,
     summarize_candidate_metrics as summarize_candidate_metrics_helper,
 )
 
@@ -33,13 +35,6 @@ _DEFAULT_WEAK_SUPERVISION_BUDGET = {
     "min_review_samples": 3,
     "synthetic_query_limit": 20,
 }
-_TARGET_KEYS = {
-    "relevant_media_ids",
-    "relevant_note_ids",
-    "relevant_chunk_ids",
-    "relevant_spans",
-}
-_ALLOWED_SPAN_SOURCES = {"media_db", "notes"}
 _TRUE_VALUES = {"1", "true", "yes", "on"}
 _FALSE_VALUES = {"0", "false", "no", "off"}
 _GRADE_MIN = 0
@@ -52,7 +47,7 @@ class RAGRetrievalTuningRecipe(RecipeDefinition):
 
     manifest = RecipeManifest(
         recipe_id="rag_retrieval_tuning",
-        recipe_version="1",
+        recipe_version="2",
         name="RAG Retrieval Tuning",
         description="Tune retrieval candidates against run-level media_db and notes corpora.",
         launchable=True,
@@ -123,6 +118,12 @@ class RAGRetrievalTuningRecipe(RecipeDefinition):
                 "Dataset must use a consistent labeling mode; do not mix labeled and unlabeled samples."
             )
 
+        if (
+            dataset_mode == "unlabeled"
+            and len(set(sample_ids)) != len(sample_ids)
+            and any(isinstance(sample, Mapping) and sample.get("review_action_id") for sample in raw_samples)
+        ):
+            errors.append("Submitted review actions require unique sample IDs.")
         review_sample = (
             self._reserve_review_sample(sample_ids, weak_supervision_budget)
             if dataset_mode == "unlabeled"
@@ -137,6 +138,72 @@ class RAGRetrievalTuningRecipe(RecipeDefinition):
             corpus_scope=normalized_scope,
             weak_supervision_budget=weak_supervision_budget,
         )
+
+    def resolve_review_sample(
+        self,
+        samples: list[dict[str, Any]],
+        validation: dict[str, Any],
+        run_config: dict[str, Any],
+        read_review: Callable[[str, str], dict[str, Any] | None],
+    ) -> dict[str, Any]:
+        """Snapshot only submitted, matching approvals in the deterministic review slice."""
+        review_sample = dict(validation["review_sample"])
+        size = review_sample["sample_size"]
+        minimum = min(len(samples), validation["weak_supervision_budget"]["min_review_samples"])
+        judgments = {}
+        for index, sample in enumerate(samples[:size]):
+            action_id = sample.get("review_action_id")
+            if not isinstance(action_id, str) or not action_id:
+                continue
+            sample_id = self._extract_sample_id(sample, index)
+            review = read_review(action_id, sample_id)
+            if review is None:
+                continue
+            payload = review["action_payload"]
+            draft = review["sample_payload"]
+            query = self._extract_query(sample)
+            if (
+                not isinstance(payload, dict) or payload.get("query") != query
+                or not isinstance(draft, dict) or self._extract_query(draft) != query
+            ):
+                continue
+            targets = payload.get("targets")
+            errors: list[str] = []
+            has_targets = self._validate_targets(
+                targets, validation["corpus_scope"], errors, index=index, run_config=run_config
+            )
+            if has_targets and not errors and self._has_explicit_review_grades(targets):
+                judgments[sample_id] = {
+                    "action_id": action_id,
+                    "query": payload["query"],
+                    "index": index,
+                    "reviewer_id": review["reviewer_id"],
+                    "targets": targets,
+                }
+        if len(judgments) >= minimum:
+            status = "reviewed"
+        elif size < minimum:
+            status = "budget_exhausted"
+        else:
+            status = "pending_review"
+        return {
+            **review_sample,
+            "minimum_reviewed": minimum,
+            "judgments": judgments,
+            "status": status,
+        }
+
+    @staticmethod
+    def _has_explicit_review_grades(targets: dict[str, Any]) -> bool:
+        """Human review payloads attach an actual grade to each identified target."""
+        for kind, items in targets.items():
+            id_field = "record_id" if kind == "relevant_spans" else "id"
+            for item in items:
+                if not isinstance(item, dict) or type(item.get("grade")) is not int:
+                    return False
+                if item.get(id_field) is None or not str(item[id_field]).strip():
+                    return False
+        return True
 
     def normalize_run_config(self, run_config: dict[str, Any]) -> dict[str, Any]:
         """Normalize the bounded run config for the V1 recipe."""
@@ -209,11 +276,19 @@ class RAGRetrievalTuningRecipe(RecipeDefinition):
         *,
         first_pass_hits: list[Mapping[str, Any]],
         reranked_hits: list[Mapping[str, Any]],
+        observed_rankings: bool = False,
+        target_grades: list[int] | None = None,
+        first_pass_k: int | None = None,
+        rerank_k: int | None = None,
     ) -> dict[str, Any]:
         """Summarize first-pass and post-rerank metrics for a candidate."""
         return summarize_candidate_metrics_helper(
             first_pass_hits=first_pass_hits,
             reranked_hits=reranked_hits,
+            observed_rankings=observed_rankings,
+            target_grades=target_grades,
+            first_pass_k=first_pass_k,
+            rerank_k=rerank_k,
         )
 
     def build_report(
@@ -224,33 +299,36 @@ class RAGRetrievalTuningRecipe(RecipeDefinition):
         corpus_scope: dict[str, Any],
         candidate_results: list[dict[str, Any]],
     ) -> dict[str, Any]:
+        reviewed_run = dataset_mode == "unlabeled" and "judgments" in review_sample
         candidate_summaries = [
-            self._summarize_candidate(candidate_result)
+            self._summarize_candidate(candidate_result, reviewed_run=reviewed_run)
             for candidate_result in candidate_results
         ]
         candidate_summaries = [summary for summary in candidate_summaries if summary is not None]
-        candidate_summaries.sort(
-            key=lambda summary: (
-                -float(summary["metrics"]["retrieval_quality_score"]),
-                float(summary["latency_ms"] or 0.0),
-                str(summary["candidate_id"]),
+        quality_available = not reviewed_run or review_sample["status"] == "reviewed"
+        if quality_available:
+            candidate_summaries.sort(
+                key=lambda summary: (
+                    -float(summary["metrics"]["retrieval_quality_score"] or 0.0),
+                    float(summary["latency_ms"] or 0.0),
+                    str(summary["candidate_id"]),
+                )
             )
-        )
-
-        best_overall = self._pick_best_overall(candidate_summaries)
+        eligible = candidate_summaries if quality_available else []
+        best_overall = self._pick_best_overall(eligible)
         best_cheap = self._pick_best_cheap(candidate_summaries)
-        best_local = self._pick_best_local(candidate_summaries)
+        best_local = self._pick_best_local(eligible)
 
         quality_scores = [
             float(summary["metrics"]["retrieval_quality_score"])
-            for summary in candidate_summaries
+            for summary in eligible
         ]
         sample_count = min(
             (int(summary["sample_count"]) for summary in candidate_summaries),
             default=0,
         )
         spread = statistics.pstdev(quality_scores) if len(quality_scores) > 1 else 0.0
-        winner_margin = self._winner_margin(candidate_summaries)
+        winner_margin = self._winner_margin(eligible)
         confidence_summary = ConfidenceSummary(
             kind="aggregate",
             confidence=self._confidence_score(
@@ -273,7 +351,7 @@ class RAGRetrievalTuningRecipe(RecipeDefinition):
                 "best_overall",
                 best_overall,
                 reason_code="highest_retrieval_quality",
-                confidence=confidence_summary.confidence,
+                confidence=confidence_summary.confidence if eligible else None,
             ),
             "best_cheap": self._build_slot(
                 "best_cheap",
@@ -286,6 +364,12 @@ class RAGRetrievalTuningRecipe(RecipeDefinition):
                 reason_code="best_local_retrieval_quality",
             ),
         }
+        if not quality_available:
+            for slot_name in ("best_overall", "best_local"):
+                recommendation_slots[slot_name] = RecommendationSlot(
+                    reason_code=review_sample["status"],
+                    explanation="The required sample of relevance judgments is unavailable.",
+                )
         for slot_name in _RECOMMENDATION_SLOTS:
             recommendation_slots.setdefault(
                 slot_name,
@@ -304,7 +388,7 @@ class RAGRetrievalTuningRecipe(RecipeDefinition):
                 slot_name: slot.model_dump(mode="json")
                 for slot_name, slot in recommendation_slots.items()
             },
-            "confidence_summary": confidence_summary.model_dump(mode="json"),
+            "confidence_summary": confidence_summary.model_dump(mode="json") if quality_available else None,
         }
 
     def _build_validation_result(
@@ -329,12 +413,14 @@ class RAGRetrievalTuningRecipe(RecipeDefinition):
             "graded_relevance": {"min": _GRADE_MIN, "max": _GRADE_MAX},
         }
 
-    def _summarize_candidate(self, candidate_result: dict[str, Any]) -> dict[str, Any] | None:
+    def _summarize_candidate(
+        self, candidate_result: dict[str, Any], *, reviewed_run: bool = False
+    ) -> dict[str, Any] | None:
         metrics = dict(candidate_result.get("metrics") or {})
         query_results = [
             dict(query_result)
             for query_result in (candidate_result.get("query_results") or [])
-            if isinstance(query_result, dict)
+            if isinstance(query_result, dict) and (not reviewed_run or query_result.get("review_action_id"))
         ]
         pre_rerank = metrics.get("first_pass_recall_score", metrics.get("pre_rerank_recall_at_k"))
         post_rerank = metrics.get(
@@ -377,10 +463,15 @@ class RAGRetrievalTuningRecipe(RecipeDefinition):
         pre_rerank = float(pre_rerank)
         post_rerank = float(post_rerank)
         retrieval_quality_score = (0.6 * pre_rerank) + (0.4 * post_rerank)
-        sample_count = len(query_results) or int(candidate_result.get("sample_count") or 0)
+        sample_count = len(query_results)
+        if not reviewed_run and not sample_count:
+            sample_count = int(candidate_result.get("sample_count") or 0)
+        if reviewed_run and not sample_count:
+            pre_rerank = post_rerank = retrieval_quality_score = None
 
         return {
             "candidate_id": candidate_result.get("candidate_id"),
+            "metrics_version": candidate_result.get("metrics_version", 1),
             "candidate_run_id": candidate_result.get("candidate_run_id"),
             "provider": candidate_result.get("provider"),
             "model": candidate_result.get("model"),
@@ -414,7 +505,7 @@ class RAGRetrievalTuningRecipe(RecipeDefinition):
             priced,
             key=lambda summary: (
                 float(summary["cost_usd"]),
-                -float(summary["metrics"]["retrieval_quality_score"]),
+                -float(summary["metrics"]["retrieval_quality_score"] or 0.0),
                 float(summary["latency_ms"] or 0.0),
             ),
         )
@@ -460,13 +551,17 @@ class RAGRetrievalTuningRecipe(RecipeDefinition):
                 reason_code="not_available",
                 explanation=f"No recommendation is available for '{slot_name}'.",
             )
+        if slot_name == "best_cheap" and summary["metrics"]["retrieval_quality_score"] is None:
+            explanation = f"Selected '{summary['candidate_id']}' for its recorded cost of {summary['cost_usd']} USD."
+        else:
+            explanation = (
+                f"Selected '{summary.get('candidate_id')}' for {slot_name} "
+                f"with retrieval quality {summary['metrics']['retrieval_quality_score']:.3f}."
+            )
         return RecommendationSlot(
             candidate_run_id=summary.get("candidate_run_id"),
             reason_code=reason_code,
-            explanation=(
-                f"Selected '{summary.get('candidate_id')}' for {slot_name} "
-                f"with retrieval quality {summary['metrics']['retrieval_quality_score']:.3f}."
-            ),
+            explanation=explanation,
             confidence=confidence,
         )
 
@@ -554,7 +649,7 @@ class RAGRetrievalTuningRecipe(RecipeDefinition):
             1.0,
             max(0.0, float(normalized["review_sample_fraction"])),
         )
-        normalized["max_review_samples"] = max(1, int(normalized["max_review_samples"]))
+        normalized["max_review_samples"] = max(0, int(normalized["max_review_samples"]))
         normalized["min_review_samples"] = max(1, int(normalized["min_review_samples"]))
         normalized["synthetic_query_limit"] = max(0, int(normalized["synthetic_query_limit"]))
         return normalized
@@ -590,175 +685,30 @@ class RAGRetrievalTuningRecipe(RecipeDefinition):
             )
             return False
 
-        unknown_target_keys = sorted(set(targets) - _TARGET_KEYS)
-        if unknown_target_keys:
-            errors.append(f"Dataset sample {index} contains unsupported target fields.")
-
-        labeled = False
-        if "relevant_media_ids" in targets:
-            labeled = True
-            self._validate_target_list(
-                targets["relevant_media_ids"],
-                index=index,
-                target_name="relevant_media_ids",
-                errors=errors,
-                normalized_scope=normalized_scope,
-                scope_field="media_ids",
-            )
-            self._require_scope_source(normalized_scope, "media_db", errors, index=index)
-        if "relevant_note_ids" in targets:
-            labeled = True
-            self._validate_target_list(
-                targets["relevant_note_ids"],
-                index=index,
-                target_name="relevant_note_ids",
-                errors=errors,
-                normalized_scope=normalized_scope,
-                scope_field="note_ids",
-            )
-            self._require_scope_source(normalized_scope, "notes", errors, index=index)
-        if "relevant_spans" in targets:
-            labeled = True
-            self._validate_spans(
-                targets["relevant_spans"],
-                normalized_scope,
-                errors,
-                index=index,
-            )
-        if "relevant_chunk_ids" in targets:
-            labeled = True
-            if not self._is_fixed_indexing(
-                run_config,
-                normalized_scope,
-                errors=errors,
-                index=index,
-            ):
-                errors.append(
-                    f"Dataset sample {index} chunk-level targets require stable spans or fixed indexing."
-                )
-            self._validate_target_list(
-                targets["relevant_chunk_ids"],
-                index=index,
-                target_name="relevant_chunk_ids",
-                errors=errors,
-            )
-        return labeled
-
-    def _validate_target_list(
-        self,
-        items: Any,
-        *,
-        index: int,
-        target_name: str,
-        errors: list[str],
-        normalized_scope: dict[str, Any] | None = None,
-        scope_field: str | None = None,
-    ) -> None:
-        if not isinstance(items, list) or not items:
-            errors.append(f"Dataset sample {index} must include a non-empty {target_name} list.")
-            return
-        for item in items:
-            grade = 1
-            target_id = item
-            if isinstance(item, dict):
-                target_id = item.get("id") or item.get("record_id")
-                if item.get("grade") is not None:
-                    parsed_grade = self._parse_int_field(
-                        item["grade"],
-                        errors=errors,
-                        index=index,
-                        field_name=f"{target_name} integer grade",
-                    )
-                    if parsed_grade is not None:
-                        grade = parsed_grade
-            if not str(target_id).strip():
-                errors.append(f"Dataset sample {index} has an empty target id in {target_name}.")
-            elif scope_field:
-                self._validate_reference_membership(
-                    normalized_scope,
-                    scope_field=scope_field,
-                    candidate_id=target_id,
-                    errors=errors,
-                    index=index,
-                )
-            if grade < _GRADE_MIN or grade > _GRADE_MAX:
-                errors.append(
-                    f"Dataset sample {index} target grades must be between {_GRADE_MIN} and {_GRADE_MAX}."
-                )
-
-    def _validate_spans(
-        self,
-        spans: Any,
-        normalized_scope: dict[str, Any] | None,
-        errors: list[str],
-        *,
-        index: int,
-    ) -> None:
-        if not isinstance(spans, list) or not spans:
-            errors.append(f"Dataset sample {index} must include a non-empty relevant_spans list.")
-            return
-        for span in spans:
-            if not isinstance(span, dict):
-                errors.append(f"Dataset sample {index} relevant_spans entries must be objects.")
+        parse_errors: list[str] = []
+        judgments = parse_judgments(targets, parse_errors)
+        errors.extend(f"Dataset sample {index} {error}." for error in parse_errors)
+        for field, source in (("relevant_media_ids", "media_db"), ("relevant_note_ids", "notes")):
+            if field in targets:
+                self._require_scope_source(normalized_scope, source, errors, index=index)
+        if "relevant_chunk_ids" in targets and not self._is_fixed_indexing(
+            run_config, normalized_scope, errors=errors, index=index
+        ):
+            errors.append(f"Dataset sample {index} chunk-level targets require stable spans or fixed indexing.")
+        for target in judgments:
+            if target.kind == "chunk":
                 continue
-            source = str(span.get("source") or "").strip()
-            if source not in _ALLOWED_SPAN_SOURCES:
-                errors.append(f"Dataset sample {index} relevant_spans entries must use media_db or notes.")
-            elif normalized_scope and source not in normalized_scope.get("sources", []):
-                errors.append(
-                    f"Dataset sample {index} relevant_spans entries must stay within the run corpus_scope."
-                )
-            record_id = str(span.get("record_id") or "").strip()
-            if not record_id:
-                errors.append(f"Dataset sample {index} relevant_spans entries must include record_id.")
-            else:
-                self._validate_reference_membership(
-                    normalized_scope,
-                    scope_field="media_ids" if source == "media_db" else "note_ids",
-                    candidate_id=record_id,
-                    errors=errors,
-                    index=index,
-                )
-            start = span.get("start")
-            end = span.get("end")
-            if start is None or end is None:
-                errors.append(f"Dataset sample {index} relevant_spans entries must include start and end.")
-            else:
-                parsed_start = self._parse_int_field(
-                    start,
-                    errors=errors,
-                    index=index,
-                    field_name="relevant_spans integer start and end offsets",
-                )
-                parsed_end = self._parse_int_field(
-                    end,
-                    errors=errors,
-                    index=index,
-                    field_name="relevant_spans integer start and end offsets",
-                )
-                if (
-                    parsed_start is not None
-                    and parsed_end is not None
-                    and parsed_end <= parsed_start
-                ):
-                    errors.append(
-                        f"Dataset sample {index} relevant_spans entries must have end greater than start."
-                    )
-            grade_value = span.get("grade")
-            grade = 1
-            if grade_value is not None:
-                parsed_grade = self._parse_int_field(
-                    grade_value,
-                    errors=errors,
-                    index=index,
-                    field_name="relevant_spans integer grade",
-                )
-                if parsed_grade is not None:
-                    grade = parsed_grade
-            if grade < _GRADE_MIN or grade > _GRADE_MAX:
-                errors.append(
-                    f"Dataset sample {index} target grades must be between {_GRADE_MIN} and {_GRADE_MAX}."
-                )
+            source = target.source or ("media_db" if target.kind == "media" else "notes")
+            if target.kind == "span":
+                self._require_scope_source(normalized_scope, source, errors, index=index)
+            self._validate_reference_membership(
+                normalized_scope,
+                scope_field="media_ids" if source == "media_db" else "note_ids",
+                candidate_id=target.record_id,
+                errors=errors,
+                index=index,
+            )
+        return True
 
     def _require_scope_source(
         self,
@@ -795,20 +745,6 @@ class RAGRetrievalTuningRecipe(RecipeDefinition):
             errors.append(
                 f"Dataset sample {index} target {normalized_candidate!r} falls outside the declared corpus_scope.{scope_field}."
             )
-
-    def _parse_int_field(
-        self,
-        value: Any,
-        *,
-        errors: list[str],
-        index: int,
-        field_name: str,
-    ) -> int | None:
-        try:
-            return int(value)
-        except (TypeError, ValueError):
-            errors.append(f"Dataset sample {index} must provide a valid {field_name}.")
-            return None
 
     def _parse_bool_flag(
         self,
@@ -850,6 +786,10 @@ class RAGRetrievalTuningRecipe(RecipeDefinition):
         errors: list[str] | None = None,
         index: int | None = None,
     ) -> bool:
+        candidates = run_config.get("candidates")
+        if candidates:
+            # Admission already expanded auto sweeps. A fixed flag cannot make serving chunk IDs portable.
+            return all(not requires_index_build(candidate.get("indexing_config") or {}) for candidate in candidates)
         if self._parse_bool_flag(
             run_config.get("indexing_fixed"),
             errors=errors,

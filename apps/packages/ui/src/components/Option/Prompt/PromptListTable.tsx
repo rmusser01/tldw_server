@@ -244,9 +244,29 @@ export const PromptListTable: React.FC<PromptListTableProps> = (props) => {
               },
               onDoubleClick: () => onEdit?.(record.id),
               onKeyDown: (event: React.KeyboardEvent<HTMLTableRowElement>) => {
-                if (event.key === "Enter" || event.key === " ") {
+                const target = event.target as HTMLElement | null
+                if (
+                  target &&
+                  target !== event.currentTarget &&
+                  target.closest(
+                    "button, a, input, textarea, select, label, [role='button'], .ant-select, .ant-checkbox-wrapper, .ant-dropdown, .ant-pagination"
+                  )
+                ) {
+                  return
+                }
+                if (event.key === "Enter") {
                   event.preventDefault()
                   onRowOpen(record.id)
+                }
+                if (event.key === " ") {
+                  event.preventDefault()
+                  if (!selectionDisabled) {
+                    const isSelected = selectedIds.includes(record.id)
+                    const nextIds = isSelected
+                      ? selectedIds.filter((id) => id !== record.id)
+                      : [...selectedIds, record.id]
+                    onSelectionChange(nextIds)
+                  }
                 }
                 if (event.key === "e" || event.key === "E") {
                   event.preventDefault()

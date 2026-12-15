@@ -105,7 +105,9 @@ vi.mock("@/services/tldw/deployment-mode", () => ({
 }))
 
 vi.mock("@/components/Option/CompanionHome", () => ({
-  CompanionHomeShell: () => <section data-testid="companion-home" />
+  CompanionHomeShell: ({ advisorySlot }: { advisorySlot?: React.ReactNode }) => (
+    <section data-testid="companion-home">{advisorySlot}</section>
+  )
 }))
 
 vi.mock("@/utils/quick-ingest-open", () => ({

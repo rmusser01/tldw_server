@@ -8,26 +8,24 @@ export interface MetricTrend {
   percentChange: number | null;
 }
 
-export interface DashboardOperationalKpis {
+export interface JobSnapshot {
+  activeJobs: number | null;
+  queuedJobs: number | null;
+  scheduledJobs: number | null;
+  quarantinedJobs: number | null;
+  failedJobs: number | null;
+  queueDepth: number | null;
+}
+
+export interface DashboardOperationalKpis extends JobSnapshot {
   latencyP95Ms: number | null;
   latencyTrend: MetricTrend | null;
   errorRatePct: number | null;
   errorRateTrend: MetricTrend | null;
   dailyCostUsd: number | null;
   dailyCostTrend: MetricTrend | null;
-  activeJobs: number | null;
   activeJobsTrend: MetricTrend | null;
-  queuedJobs: number | null;
-  failedJobs: number | null;
-  queueDepth: number | null;
   queueDepthTrend: MetricTrend | null;
-}
-
-export interface JobSnapshot {
-  activeJobs: number;
-  queuedJobs: number;
-  failedJobs: number;
-  queueDepth: number;
 }
 
 export interface BuildDashboardOperationalKpisInput {
@@ -265,34 +263,28 @@ export const buildTrend = (
 };
 
 const extractJobSnapshot = (payload: unknown): JobSnapshot | null => {
-  if (payload === undefined || payload === null) return null;
-
-  const rows = Array.isArray(payload)
-    ? payload
-    : isRecord(payload) && Array.isArray(payload.items)
-      ? payload.items
-      : [];
-
+  const rows = Array.isArray(payload) ? payload : isRecord(payload) ? payload.items : null;
   if (!Array.isArray(rows)) return null;
 
-  const snapshot = rows.reduce(
-    (acc, row) => {
-      if (!isRecord(row)) return acc;
-      const queued = toNonNegativeNumber(row.queued);
-      const scheduled = toNonNegativeNumber(row.scheduled);
-      const quarantined = toNonNegativeNumber(row.quarantined);
-      const processing = toNonNegativeNumber(row.processing);
-
-      acc.activeJobs += processing;
-      acc.queuedJobs += queued + scheduled;
-      acc.failedJobs += quarantined;
-      acc.queueDepth += queued + scheduled + quarantined;
-      return acc;
-    },
-    { activeJobs: 0, queuedJobs: 0, failedJobs: 0, queueDepth: 0 }
-  );
-
-  return snapshot;
+  const sum = (field: string): number | null => {
+    let total = 0;
+    for (const row of rows) {
+      const count = isRecord(row) ? toFiniteNumber(row[field]) : null;
+      if (count === null || count < 0) return null;
+      total += count;
+    }
+    return total;
+  };
+  const queuedJobs = sum('queued');
+  const scheduledJobs = sum('scheduled');
+  return {
+    activeJobs: sum('processing'),
+    queuedJobs,
+    scheduledJobs,
+    quarantinedJobs: sum('quarantined'),
+    failedJobs: rows.length ? sum('failed') : null,
+    queueDepth: queuedJobs !== null && scheduledJobs !== null ? queuedJobs + scheduledJobs : null,
+  };
 };
 
 const calculateErrorRate = (row: UsageDailyRow | undefined): number | null => {
@@ -310,6 +302,8 @@ export const DEFAULT_DASHBOARD_OPERATIONAL_KPIS: DashboardOperationalKpis = {
   activeJobs: null,
   activeJobsTrend: null,
   queuedJobs: null,
+  scheduledJobs: null,
+  quarantinedJobs: null,
   failedJobs: null,
   queueDepth: null,
   queueDepthTrend: null,
@@ -351,6 +345,8 @@ export const buildDashboardOperationalKpis = ({
     activeJobs: jobsSnapshot?.activeJobs ?? null,
     activeJobsTrend: buildTrend(jobsSnapshot?.activeJobs, previousJobsSnapshot?.activeJobs),
     queuedJobs: jobsSnapshot?.queuedJobs ?? null,
+    scheduledJobs: jobsSnapshot?.scheduledJobs ?? null,
+    quarantinedJobs: jobsSnapshot?.quarantinedJobs ?? null,
     failedJobs: jobsSnapshot?.failedJobs ?? null,
     queueDepth: jobsSnapshot?.queueDepth ?? null,
     queueDepthTrend: buildTrend(jobsSnapshot?.queueDepth, previousJobsSnapshot?.queueDepth),

@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 from uuid import uuid4
 
+import httpx
 from fastapi import BackgroundTasks, HTTPException, Request, UploadFile, status
 from loguru import logger
 from starlette.responses import JSONResponse
@@ -56,8 +57,15 @@ from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_lookup_r
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.email_persisted_content import (
     read_persisted_email_content,
 )
+from tldw_Server_API.app.core.DB_Management.retry_policy import is_retryable_contention
 from tldw_Server_API.app.core.DB_Management.scope_context import ScopeContext, get_scope, scoped_context
-from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal, LLMQuotaExceededError
+from tldw_Server_API.app.core.exceptions import (
+    LLMPolicyRefusal,
+    LLMQuotaExceededError,
+    NetworkError,
+    RetryExhaustedError,
+)
+from tldw_Server_API.app.core.http_client import RetryPolicy
 from tldw_Server_API.app.core.Ingestion_Media_Processing.chunking_options import (
     async_resolve_chunking_options_and_plan,
     prepare_chunking_options_dict,
@@ -88,6 +96,7 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.Upload_Sink import (
 )
 from tldw_Server_API.app.core.Metrics import get_metrics_registry
 from tldw_Server_API.app.core.Metrics.stt_metrics import emit_stt_run_write_total
+from tldw_Server_API.app.core.Storage.storage_interface import PublishedFileCancelled, StorageError
 from tldw_Server_API.app.core.testing import (
     env_flag_enabled,
     is_explicit_pytest_runtime,
@@ -126,6 +135,20 @@ _PERSISTENCE_NONCRITICAL_EXCEPTIONS = (
     DatabaseError,
     InputError,
 )
+
+
+def is_retryable_ingest_failure(exc: Exception) -> bool:
+    """Carry typed failures across the per-item result boundary without parsing messages."""
+    explicit = getattr(exc, "retryable", None)
+    if isinstance(explicit, bool):
+        return explicit
+    status_code = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else getattr(exc, "status_code", None)
+    if isinstance(status_code, int):
+        return status_code in RetryPolicy().retry_on_status
+    return isinstance(exc, (TimeoutError, ConnectionError, httpx.TransportError, NetworkError, RetryExhaustedError)) or (
+        is_retryable_contention(exc)
+    )
+
 
 _MEDIA_INGESTION_BYTES_CATEGORY = "ingestion_bytes"
 
@@ -2779,7 +2802,7 @@ def determine_add_media_final_status(results: list[dict[str, Any]]) -> int:
 
 
 async def cleanup_superseded_original_files(
-    db: Any, storage: Any, media_id: int, *, user_id: str | None = None,
+    db: Any, storage: Any, media_id: int, *, user_id: str | None = None, owner_uuid: str | None = None,
 ) -> list[str]:
     """Retire older originals after a replacement commits, preserving plaintext history.
 
@@ -2795,6 +2818,12 @@ async def cleanup_superseded_original_files(
 
     # Use the newest committed registration, even if this upload committed out of order.
     current_id = max(row["id"] for row in active_originals)
+    repository = MediaFilesRepository.from_legacy_db(db)
+    if len(active_originals) > 1:
+        # A legacy duplicate must cease being readable before unlinking its bytes.
+        latest = await asyncio.to_thread(repository.retire_legacy_originals, media_id)
+        if latest is None or latest < current_id:
+            return []
     obsolete: dict[str, list[dict[str, Any]]] = {}
     retained_paths = set()
     for row in files:
@@ -2804,7 +2833,6 @@ async def cleanup_superseded_original_files(
             retained_paths.add(row["storage_path"])
 
     warnings = []
-    repository = MediaFilesRepository.from_legacy_db(db)
     for path, rows in obsolete.items():
         try:
             shared_path = path in retained_paths or await asyncio.to_thread(
@@ -2812,7 +2840,11 @@ async def cleanup_superseded_original_files(
             )
             if path and not shared_path:
                 delete_storage = storage
-                if path.startswith("imported_media/"):
+                if owner_uuid is not None:
+                    from tldw_Server_API.app.core.Sync.v2.media_originals import storage_for
+
+                    delete_storage = storage_for(str(user_id), media_id, owner_uuid, path)
+                elif path.startswith("imported_media/"):
                     # Chatbook originals are relative to this user's data directory.
                     parts = FilePath(path).parts
                     if user_id is None or len(parts) != 3 or parts[:2] != ("imported_media", f"media_{media_id}"):
@@ -2833,6 +2865,65 @@ async def cleanup_superseded_original_files(
             )
             warnings.append("Original stored, but cleanup of an older original failed.")
     return warnings
+
+
+async def _hash_and_store_original_file(
+    storage: Any,
+    source_file: FilePath,
+    temp_dir_path: FilePath,
+    *,
+    user_id: str,
+    media_id: int,
+    mime_type: str,
+) -> tuple[str, str]:
+    """Hash a validated local temp file and store it as an original media blob."""
+    handle = open_safe_local_path(source_file, temp_dir_path, mode="rb")
+    if handle is None:
+        raise InputError("Original file path rejected outside temp directory.")
+    try:
+        # Compute checksum without loading the entire file into memory
+        hasher = hashlib.sha256()
+        while True:
+            chunk = handle.read(1024 * 1024)
+            if not chunk:
+                break
+            hasher.update(chunk)
+        checksum = hasher.hexdigest()
+        try:
+            handle.seek(0)
+        except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
+            raise InputError("Original file stream is not seekable for storage.") from None
+
+        # Store in permanent storage
+        storage_path = await storage.store(
+            user_id=user_id,
+            media_id=media_id,
+            # Each registration owns its blob, including concurrent reuploads.
+            filename=f"original-{uuid4().hex}{source_file.suffix}",
+            data=handle,
+            mime_type=mime_type,
+        )
+        return storage_path, checksum
+    except PublishedFileCancelled as cancelled:
+        from anyio import CancelScope
+
+        # This upload allocated a fresh key. A cancellation after
+        # its rename owns only that unregistered blob.
+        with CancelScope(shield=True):
+            try:
+                await storage.delete(cancelled.path)
+            except Exception as exc:  # noqa: BLE001 - preserve cancellation on cleanup failure
+                logger.warning(
+                    "Could not remove cancelled upload for media_id={} ({})",
+                    media_id,
+                    type(exc).__name__,
+                )
+        raise
+    finally:
+        try:
+            handle.close()
+        except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
+            logger.debug("Failed to close original file handle for {}", source_file)
 
 
 def _optional_template_classifier() -> Any | None:
@@ -2974,8 +3065,8 @@ async def add_media_orchestrate(
 
     results: list[dict[str, Any]] = []
     temp_dir_manager = TempDirManagerCls(  # type: ignore[call-arg]
-        # Document originals are stored permanently; their staging copies are disposable.
-        cleanup=not form_data.keep_original_file or form_data.media_type in {"pdf", "document", "ebook"},
+        # Kept uploads are registered in permanent storage before their staging directory closes.
+        cleanup=True,
     )
     temp_dir_path: FilePath | None = None
     loop = asyncio.get_running_loop()
@@ -3391,8 +3482,8 @@ async def add_media_orchestrate(
                         results.append(result)
 
             # --- 6a. Store Original Files if Requested ---
-            # For PDFs, documents, and ebooks, save originals to permanent storage when keep_original_file=True
-            if form_data.keep_original_file and form_data.media_type in ["pdf", "document", "ebook"]:
+            # A retained upload is registered in the normal native file reader for every supported input type.
+            if form_data.keep_original_file:
                 try:
                     from tldw_Server_API.app.core.Storage import get_storage_backend
 
@@ -3400,16 +3491,25 @@ async def add_media_orchestrate(
                     user_id_str = str(current_user.id) if hasattr(current_user, "id") else "anonymous"
 
                     for result in results:
-                        if result.get("status") != "Success" or not result.get("db_id"):
+                        if str(result.get("status")).lower() not in {"success", "warning"} or not result.get("db_id"):
                             continue
 
                         media_id = result["db_id"]
                         input_ref = result.get("input_ref")
                         source_path = result.get("original_processing_source") or result.get("processing_source")
 
-                        # Only store uploaded files, not URLs
-                        if not source_path or input_ref in url_list:
+                        # Only file handles selected by the multipart receiver can establish custody.
+                        # Some processors report the converted file: pair its exact original upload by
+                        # name only when the request supplied exactly one candidate of that name.
+                        if input_ref in url_list:
                             continue
+                        if source_path not in uploaded_file_paths:
+                            candidates = [str(item["path"]) for item in saved_files_info
+                                          if item["original_filename"] == input_ref]
+                            if len(candidates) != 1:
+                                _ensure_warnings_list(result).append("Original not stored: uploaded source unavailable")
+                                continue
+                            source_path = candidates[0]
 
                         # Check if the source file exists and is within temp_dir
                         safe_source = resolve_safe_local_path(
@@ -3434,13 +3534,16 @@ async def add_media_orchestrate(
                         try:
                             # Get file info
                             file_size = source_file.stat().st_size
-                            original_filename = input_ref or source_file.name
+                            import mimetypes
+
+                            upload_name = next(
+                                item["original_filename"] for item in saved_files_info if str(item["path"]) == source_path
+                            )
+                            original_filename = FilePath(str(upload_name).replace("\\", "/")).name
                             if form_data.media_type == "pdf":
                                 mime_type = "application/pdf"
-                            elif form_data.media_type == "ebook":
-                                mime_type = "application/epub+zip"
                             else:
-                                mime_type = "application/octet-stream"
+                                mime_type = mimetypes.guess_type(original_filename)[0] or "application/octet-stream"
 
                             # Check storage quota before storing
                             try:
@@ -3470,38 +3573,15 @@ async def add_media_orchestrate(
                                 # Non-fatal quota check failure - log and proceed
                                 logger.debug(f"Quota check failed, proceeding: {quota_err}")
 
-                            # Read file bytes
-                            handle = open_safe_local_path(source_file, temp_dir_path, mode="rb")
-                            if handle is None:
-                                raise InputError("Original file path rejected outside temp directory.")
-                            try:
-                                # Compute checksum without loading the entire file into memory
-                                hasher = hashlib.sha256()
-                                while True:
-                                    chunk = handle.read(1024 * 1024)
-                                    if not chunk:
-                                        break
-                                    hasher.update(chunk)
-                                checksum = hasher.hexdigest()
-                                try:
-                                    handle.seek(0)
-                                except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
-                                    raise InputError("Original file stream is not seekable for storage.") from None
-
-                                # Store in permanent storage
-                                storage_path = await storage.store(
-                                    user_id=user_id_str,
-                                    media_id=media_id,
-                                    # Each registration owns its blob, including concurrent reuploads.
-                                    filename=f"original-{uuid4().hex}{source_file.suffix}",
-                                    data=handle,
-                                    mime_type=mime_type,
-                                )
-                            finally:
-                                try:
-                                    handle.close()
-                                except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
-                                    logger.debug("Failed to close original file handle for {}", source_file)
+                            # Hash and store in permanent storage
+                            storage_path, checksum = await _hash_and_store_original_file(
+                                storage,
+                                source_file,
+                                temp_dir_path,
+                                user_id=user_id_str,
+                                media_id=media_id,
+                                mime_type=mime_type,
+                            )
 
                             # Insert database record
                             try:
@@ -3513,6 +3593,7 @@ async def add_media_orchestrate(
                                     file_size=file_size,
                                     mime_type=mime_type,
                                     checksum=checksum,
+                                    replace_original=True,
                                 )
                             except Exception:  # noqa: BLE001 - cleanup must run for any registration failure
                                 try:
@@ -3554,11 +3635,12 @@ async def add_media_orchestrate(
 
                         except asyncio.CancelledError:
                             raise
-                        except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as store_err:
-                            logger.error(f"Failed to store original file for media_id={media_id}: {store_err}")
+                        except (StorageError, *_PERSISTENCE_NONCRITICAL_EXCEPTIONS) as store_err:
+                            reason = "Storage backend unavailable" if isinstance(store_err, StorageError) else str(store_err)
+                            logger.error("Failed to store original file for media_id={}: {}", media_id, reason)
                             # Non-fatal - don't fail the entire ingestion
                             result["original_file_stored"] = False
-                            _ensure_warnings_list(result).append(f"Failed to store original file: {store_err}")
+                            _ensure_warnings_list(result).append(f"Failed to store original file: {reason}")
 
                 except asyncio.CancelledError:
                     raise
@@ -4112,37 +4194,6 @@ async def persist_primary_av_item(
                 stt_err,
             )
 
-        # Optionally persist VisualDocuments for eligible media types (currently PDFs via VLM summary).
-        try:
-            if media_type in ["pdf"] and media_id_result:
-                from tldw_Server_API.app.core.Ingestion_Media_Processing.visual_ingestion import (  # type: ignore
-                    persist_visual_documents_from_analysis,
-                )
-
-                def _visual_docs_worker() -> int:
-                    return persist_visual_documents_from_analysis(
-                        db_path=db_path,
-                        client_id=client_id,
-                        media_id=int(media_id_result),
-                        analysis_details=process_result.get("analysis_details") or {},
-                    )
-
-                created_visual_docs = await loop.run_in_executor(None, contextvars.copy_context().run, _visual_docs_worker)
-                if created_visual_docs:
-                    logger.info(
-                        "Persisted {} VisualDocuments for media_id={} (input_ref={})",
-                        created_visual_docs,
-                        media_id_result,
-                        original_input_ref,
-                    )
-        except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as visual_err:
-            logger.debug(
-                "Visual RAG ingestion skipped/failed for {} (media_id={}): {}",
-                original_input_ref,
-                media_id_result,
-                visual_err,
-            )
-
         await persist_claims_if_applicable(
             claims_context=claims_context,
             media_id=process_result.get("db_id"),
@@ -4168,6 +4219,7 @@ async def persist_primary_av_item(
             exc_info=True,
         )
         process_result["status"] = "Warning"
+        process_result["retryable"] = is_retryable_ingest_failure(db_err)
         process_result["error"] = (process_result.get("error") or "") + f" | DB Error: {db_err}"
         _ensure_warnings_list(process_result).append(
             f"Database operation failed: {db_err}",
@@ -4196,6 +4248,7 @@ async def persist_primary_av_item(
         _ensure_warnings_list(process_result).append(
             f"Unexpected persistence error: {exc}",
         )
+        process_result["retryable"] = is_retryable_ingest_failure(exc)
         process_result["db_message"] = f"Persistence Error: {type(exc).__name__}"
         process_result["db_id"] = None
         process_result["media_uuid"] = None
@@ -4711,6 +4764,7 @@ async def process_batch_media(
                     "processing_source": item,
                     "media_type": media_type,
                     "error": f"Failed to call processor: {type(call_e).__name__}",
+                    "retryable": is_retryable_ingest_failure(call_e),
                     "metadata": None,
                     "content": None,
                     "transcript": None,
@@ -4914,6 +4968,8 @@ async def process_batch_media(
             "message": res.get("message"),
             "media_uuid": res.get("media_uuid"),
         }
+        if isinstance(res.get("retryable"), bool):
+            standardized["retryable"] = res["retryable"]
         if isinstance(standardized.get("warnings"), list) and not standardized["warnings"]:
             standardized["warnings"] = None
 
@@ -5257,6 +5313,7 @@ async def process_document_like_item(
         final_result.update(
             {
                 "status": "Error",
+                "retryable": is_retryable_ingest_failure(prep_err),
                 "error": (
                     "File preparation/download failed."
                     if media_type == "email"
@@ -5305,6 +5362,7 @@ async def process_document_like_item(
             from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.PDF_Processing_Lib import (  # type: ignore  # noqa: E501
                 process_pdf_task,
             )
+            from tldw_Server_API.app.core.Ingestion_Media_Processing.visual_ingestion import visual_rag_enabled
 
             processing_func = process_pdf_task
             run_in_executor = False
@@ -5314,6 +5372,7 @@ async def process_document_like_item(
                 "parser": str(
                     getattr(form_data, "pdf_parsing_engine", "pymupdf4llm"),
                 ),
+                "enable_vlm": visual_rag_enabled(),
                 "enable_ocr": bool(getattr(form_data, "enable_ocr", False)),
                 "ocr_backend": getattr(form_data, "ocr_backend", None),
                 "ocr_lang": getattr(form_data, "ocr_lang", "eng"),
@@ -5625,6 +5684,7 @@ async def process_document_like_item(
         final_result.update(
             {
                 "status": "Error",
+                "retryable": is_retryable_ingest_failure(proc_err),
                 "error": ("Processing error: " f"{type(proc_err).__name__}: {proc_err}"),
             },
         )
@@ -5720,6 +5780,38 @@ def is_bodyless_parsed_email(result: dict[str, Any]) -> bool:
         and bool(email_metadata["format"])
         and isinstance(email_metadata.get("headers_map"), dict)
     )
+
+
+def _persist_doc_media_with_visuals(
+    worker_db: MediaDatabase,
+    media_writer: Any,
+    db_add_kwargs: dict[str, Any],
+    media_type: str,
+    final_result: dict[str, Any],
+    db_path: str,
+    client_id: str,
+) -> tuple[Any, Any, Any]:
+    """Persist a document row and atomically reconcile PDF visual detections when present."""
+    details = final_result.get("analysis_details") or {}
+    visual_scan = media_type == "pdf" and isinstance(details, dict) and bool(details.get("vlm"))
+    with worker_db.transaction() if visual_scan else contextlib.nullcontext():
+        media_id_local, media_uuid_local, db_message_local = media_writer.add_media_with_keywords(**db_add_kwargs)
+        # A deduplication or URL-canonicalization receipt can carry an existing media id.
+        if visual_scan and media_id_local and str(db_message_local).endswith(
+            ("' added.", "' updated to new version.", "' is already up-to-date.")
+        ):
+            from tldw_Server_API.app.core.Ingestion_Media_Processing.visual_ingestion import (
+                persist_visual_documents_from_analysis,
+            )
+
+            persist_visual_documents_from_analysis(
+                db=worker_db,
+                db_path=db_path,
+                client_id=client_id,
+                media_id=media_id_local,
+                analysis_details=details,
+            )
+    return media_id_local, media_uuid_local, db_message_local
 
 
 async def persist_doc_item_and_children(
@@ -5951,8 +6043,8 @@ async def persist_doc_item_and_children(
                     media_writer = _resolve_media_writer(worker_db)
                     if not pdf_job_step_allowed(PDF_SAVE_PROGRESS_PERCENT, "Saving media"):
                         return _PDF_SAVE_CANCELLED
-                    media_id_local, media_uuid_local, db_message_local = media_writer.add_media_with_keywords(
-                        **db_add_kwargs
+                    media_id_local, media_uuid_local, db_message_local = _persist_doc_media_with_visuals(
+                        worker_db, media_writer, db_add_kwargs, media_type, final_result, db_path, client_id
                     )
                     email_graph_local: dict[str, Any] | None = None
                     if media_type == "email" and media_id_local:
@@ -6310,6 +6402,7 @@ async def persist_doc_item_and_children(
                     exc_info=True,
                 )
             final_result["status"] = "Warning"
+            final_result["retryable"] = is_retryable_ingest_failure(db_err)
             final_result["error"] = (final_result.get("error") or "") + f" | DB Error: {db_err}"
             if not isinstance(final_result.get("warnings"), list):
                 final_result["warnings"] = []
@@ -6332,6 +6425,7 @@ async def persist_doc_item_and_children(
             if not isinstance(final_result.get("warnings"), list):
                 final_result["warnings"] = []
             final_result["warnings"].append(f"Unexpected persistence error: {exc}")
+            final_result["retryable"] = is_retryable_ingest_failure(exc)
             final_result["db_message"] = f"Persistence Error: {type(exc).__name__}"
             final_result["db_id"] = None
             final_result["media_uuid"] = None

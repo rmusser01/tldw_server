@@ -108,7 +108,7 @@ def expected(busy, quiet, empty):
             "feeds": 2,
             "feed_problems": 1,
             "monitors": 1,
-            "failing_monitors": 0,
+            "failing_monitors": 1,
             "next_run_at": None,
         },
         empty: {

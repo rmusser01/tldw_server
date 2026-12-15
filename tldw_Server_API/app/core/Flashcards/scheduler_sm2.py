@@ -2,8 +2,9 @@ import copy
 import hashlib
 import json
 import math
+from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
-from typing import Any, Mapping
+from typing import Any
 
 QUEUE_STATES = ("new", "learning", "review", "relearning", "suspended")
 SUSPENDED_REASONS = ("manual", "leech")
@@ -224,6 +225,14 @@ def format_interval_label(*, next_due_at: datetime | None, now: datetime) -> str
     return f"{(total_days / 365):.1f} yr"
 
 
+def fuzz_review_interval_days(days: float, card_uuid: str | None) -> float:
+    """Spread review dates deterministically so previews match committed ratings."""
+    seed = hashlib.sha256(f"{card_uuid or ''}:{days:.4f}".encode()).hexdigest()
+    raw = int(seed[:8], 16) / 0xFFFFFFFF
+    span = max(1.0, min(3.0, days * 0.05))
+    return days + (raw * 2.0 - 1.0) * span
+
+
 def _finalize_review_interval_days(
     days: float,
     *,
@@ -234,10 +243,7 @@ def _finalize_review_interval_days(
     adjusted = max(1.0, float(days) * float(settings["interval_modifier"]))
     adjusted = min(adjusted, float(settings["max_interval_days"]))
     if settings.get("enable_fuzz") and queue_state == "review":
-        seed = hashlib.sha256(f"{card_uuid or ''}:{adjusted:.4f}".encode("utf-8")).hexdigest()
-        raw = int(seed[:8], 16) / 0xFFFFFFFF
-        span = max(1.0, min(3.0, adjusted * 0.05))
-        adjusted += (raw * 2.0 - 1.0) * span
+        adjusted = fuzz_review_interval_days(adjusted, card_uuid)
     return max(1, min(int(round(adjusted)), int(settings["max_interval_days"])))
 
 

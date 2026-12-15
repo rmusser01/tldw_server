@@ -22,6 +22,8 @@ const WATCHLIST_TABS: Set<WatchlistTab> = new Set([
 
 /** Backward-compat: map new user-facing tab names to internal keys */
 const TAB_ALIASES: Record<string, WatchlistTab> = {
+  briefing: "overview",
+  setup: "sources",
   feeds: "sources",
   monitors: "jobs",
   activity: "runs",
@@ -188,7 +190,9 @@ const OptionWatchlists = () => {
     let stale = false
     resolveOwningWatchlistId(params)
       .then((id) => {
-        if (!stale && id != null) setSelectedWatchlistId(id)
+        if (!stale && id != null) {
+          setSelectedWatchlistId(id, { preserveFilters: true })
+        }
       })
       .catch((error) => {
         // The linked item may be gone; the page still opens on the usual Watchlist.

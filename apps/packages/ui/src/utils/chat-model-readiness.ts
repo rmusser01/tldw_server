@@ -112,7 +112,7 @@ const readStatus = (value: Record<string, unknown>): number | null => {
 const collectErrorCodes = (value: unknown, codes: string[], depth = 0) => {
   if (!value || typeof value !== "object" || depth > 3) return
   const record = value as Record<string, unknown>
-  for (const key of ["code", "error_code", "type"]) {
+  for (const key of ["code", "error_code", "errorCode", "type"]) {
     const code = record[key]
     if (typeof code === "string" && code.trim()) codes.push(code.trim().toLowerCase())
   }
@@ -127,15 +127,15 @@ const collectErrorCodes = (value: unknown, codes: string[], depth = 0) => {
  */
 const someErrorLevel = (
   error: unknown,
-  test: (status: number | null, codes: string[]) => boolean
+  test: (status: number | null, codes: string[], message: unknown) => boolean
 ): boolean => {
-  let current: unknown = error
+  let current: unknown = typeof error === "string" ? { message: error } : error
   for (let depth = 0; depth < 5 && current; depth += 1) {
     if (typeof current !== "object") return false
     const record = current as Record<string, unknown>
     const codes: string[] = []
     collectErrorCodes(record, codes)
-    if (test(readStatus(record), codes)) return true
+    if (test(readStatus(record), codes, record.message)) return true
     current = record.cause
   }
   return false
@@ -150,16 +150,27 @@ const PROVIDER_FAILURE_CODES = new Set([
   "gateway_timeout"
 ])
 
+const isLegacyProviderKeyError = (message: unknown, status: number | null, provider?: string): boolean => {
+  if (typeof message !== "string" || !/\binvalid x-api-key\b/i.test(message)) return false
+  // An unqualified HTTP 401 may be the server rejecting the user's own key.
+  return /\banthropic\b|\bauthentication_error\b/i.test(message) ||
+    (status === null && provider?.toLowerCase() === "anthropic" && /^invalid x-api-key[.!]?$/i.test(message.trim()))
+}
+
 /**
- * How a failed chat request says the model's provider didn't answer (CC-N2):
- * "provider" for a tldw provider error code, "gateway" for a 502/504 without
- * one (the provider, or a proxy in front of the tldw server), or null. A 503
- * alone is not enough, because the server also answers 503 for missing
- * provider credentials, routing failures and while it is busy.
+ * Provider-owned refusals and connectivity failures used by the chat UI.
+ * A bare 502/504 can also come from a gateway. A bare 401, 403, 429 or 503
+ * can belong to the tldw server itself.
  */
 export const chatProviderFailureKind = (
-  error: unknown
-): "provider" | "gateway" | null => {
+  error: unknown,
+  provider?: string
+): "credentials" | "rate-limit" | "provider" | "gateway" | null => {
+  if (someErrorLevel(error, (status, codes, message) =>
+    codes.includes("provider_authentication_failed") || codes.includes("invalid_provider_credentials") ||
+    (codes.length === 0 && isLegacyProviderKeyError(message, status, provider))
+  )) return "credentials"
+  if (someErrorLevel(error, (_status, codes) => codes.includes("provider_rate_limited"))) return "rate-limit"
   if (someErrorLevel(error, (_status, codes) => codes.some((code) => PROVIDER_FAILURE_CODES.has(code))))
     return "provider"
   if (
@@ -173,8 +184,10 @@ export const chatProviderFailureKind = (
 }
 
 /** True when the request failed because the model's provider didn't answer. */
-export const isChatProviderFailureError = (error: unknown): boolean =>
-  chatProviderFailureKind(error) !== null
+export const isChatProviderFailureError = (error: unknown): boolean => {
+  const kind = chatProviderFailureKind(error)
+  return kind === "provider" || kind === "gateway"
+}
 
 type ReadinessModelDescriptor = Record<string, unknown> | null | undefined
 

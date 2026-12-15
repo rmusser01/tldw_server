@@ -28,6 +28,7 @@ export interface UsePromptFilteredDataDeps {
   tagMatchMode: TagMatchMode
   savedView: PromptSavedView
   selectedCollection: { prompt_ids?: number[] } | null
+  serverSearchMatchedLibraryIds?: ReadonlySet<number> | null
   currentPage: number
   resultsPerPage: number
   promptSort: { key: "title" | "modifiedAt" | null; order: "ascend" | "descend" | null }
@@ -52,6 +53,7 @@ export function usePromptFilteredData(deps: UsePromptFilteredDataDeps) {
     tagMatchMode,
     savedView,
     selectedCollection,
+    serverSearchMatchedLibraryIds,
     currentPage,
     resultsPerPage,
     promptSort,
@@ -72,9 +74,22 @@ export function usePromptFilteredData(deps: UsePromptFilteredDataDeps) {
     return Array.from(set.values())
   }, [data, getPromptKeywords])
 
+  const activePrompts = useMemo(
+    () =>
+      ((data || []) as any[]).filter(
+        (prompt) =>
+          !prompt?.deletedAt &&
+          classifyPromptRecipe(prompt).kind !== "quarantined_recipe"
+      ),
+    [data]
+  )
+
   const pendingSyncCount = useMemo(() => {
     const prompts = Array.isArray(data) ? data : []
-    return prompts.filter((prompt: any) => prompt?.syncStatus === "pending").length
+    return prompts.filter(
+      (prompt: any) =>
+        prompt?.syncStatus === "pending" || prompt?.syncStatus === "error"
+    ).length
   }, [data])
 
   const localSyncBatchPlan = useMemo(() => {
@@ -88,9 +103,7 @@ export function usePromptFilteredData(deps: UsePromptFilteredDataDeps) {
   }, [data])
 
   const baseFilteredData = useMemo(() => {
-    let items = ((data || []) as any[]).filter(
-      (prompt) => !prompt?.deletedAt && classifyPromptRecipe(prompt).kind !== "quarantined_recipe"
-    )
+    let items = activePrompts
     if (projectFilter) {
       const projectId = parseInt(projectFilter, 10)
       if (!isNaN(projectId)) {
@@ -154,7 +167,7 @@ export function usePromptFilteredData(deps: UsePromptFilteredDataDeps) {
     }
     return items
   }, [
-    data,
+    activePrompts,
     projectFilter,
     typeFilter,
     syncFilter,
@@ -169,11 +182,9 @@ export function usePromptFilteredData(deps: UsePromptFilteredDataDeps) {
   ])
 
   const sidebarCounts = useMemo(() => {
-    const all = ((data || []) as any[]).filter(
-      (prompt) => !prompt?.deletedAt && classifyPromptRecipe(prompt).kind !== "quarantined_recipe"
-    )
+    const all = activePrompts
     const typeCounts: Record<string, number> = { all: all.length }
-    const syncCounts: Record<string, number> = { all: all.length }
+    const syncCounts: Record<string, number> = { all: all.length, error: 0 }
     const tagCounts: Record<string, number> = {}
     let favCount = 0
     let recentCount = 0
@@ -220,10 +231,22 @@ export function usePromptFilteredData(deps: UsePromptFilteredDataDeps) {
       return baseFilteredData
     }
     const queryLower = normalizedSearchText.toLowerCase()
-    return baseFilteredData.filter((prompt) =>
-      matchesPromptSearchText(prompt, queryLower, getPromptKeywords)
-    )
-  }, [baseFilteredData, normalizedSearchText, getPromptKeywords])
+    return baseFilteredData.filter((prompt) => {
+      if (
+        serverSearchMatchedLibraryIds &&
+        typeof prompt?.serverLibraryId === "number" &&
+        serverSearchMatchedLibraryIds.has(prompt.serverLibraryId)
+      ) {
+        return true
+      }
+      return matchesPromptSearchText(prompt, queryLower, getPromptKeywords)
+    })
+  }, [
+    baseFilteredData,
+    normalizedSearchText,
+    serverSearchMatchedLibraryIds,
+    getPromptKeywords
+  ])
 
   const sortedFilteredData = useMemo(() => {
     if (!promptSort.key || !promptSort.order) {

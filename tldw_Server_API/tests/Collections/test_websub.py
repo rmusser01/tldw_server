@@ -20,6 +20,7 @@ import importlib
 import json
 import shutil
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -298,6 +299,10 @@ class _SubscribeDB:
 
     def get_websub_subscription_for_source(self, feed_id):
         return None
+
+    def transition_websub_subscription(self, sub, state):
+        sub.state = state
+        return sub
 
     def create_websub_subscription(self, **kwargs):
         return self.sub
@@ -647,23 +652,30 @@ async def test_websub_unsubscribe_sanitizes_request_failure_log(monkeypatch):
 
     logger_stub = _LoggerStub()
 
-    class _Sub:
-        id = 12
-        callback_token = "callback-token"  # nosec B105
-        user_id = 711
-        hub_url = "https://hub.example.com/"
-        topic_url = "https://example.com/feed.atom"
-        secret = "secret"  # nosec B105
+    sub = SimpleNamespace(
+        id=12,
+        callback_token="callback-token",  # nosec B105
+        user_id=711,
+        hub_url="https://hub.example.com/",
+        topic_url="https://example.com/feed.atom",
+        secret="secret",  # nosec B105
+        state="active",
+    )
 
     class _DB:
         def __init__(self):
-            self.updated: dict[str, object] | None = None
+            self.sub = sub
 
-        def get_websub_subscription_for_source(self, feed_id):
-            return _Sub()
+        def request_websub_cancellation(self, feed_id, retry_before):
+            self.sub.state = "unsubscribing"
+            return self.sub, True
 
-        def update_websub_subscription(self, sub_id, patch):
-            self.updated = {"sub_id": sub_id, "patch": patch}
+        def transition_websub_subscription(self, sub, state):
+            sub.state = state
+            return sub
+
+        def get_websub_subscription(self, sub_id):
+            return self.sub
 
     async def _raise_unsubscribe_failure(*args, **kwargs):
         raise TimeoutError("unsubscribe request leaked /private/websub-unsubscribe.db")
@@ -679,8 +691,7 @@ async def test_websub_unsubscribe_sanitizes_request_failure_log(monkeypatch):
         db=db,
     )
 
-    assert response.state == "unsubscribed"
-    assert db.updated == {"sub_id": 12, "patch": {"state": "unsubscribed"}}
+    assert response.state == db.sub.state == "unsubscribe_failed"  # nosec B101
     _assert_sanitized_warning_log(logger_stub, "WebSub: unsubscribe request failed")
 
 

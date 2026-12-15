@@ -1,15 +1,15 @@
-import io
 import importlib
+import io
 import os
 import sys
 import types
+from typing import Any
 
 import numpy as np
 import pytest
 import soundfile as sf
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from typing import Any
 
 TEST_API_KEY = os.getenv("TLDW_TEST_AUDIO_API_KEY", "unit-test-auth-token")
 
@@ -22,7 +22,7 @@ def _make_wav_bytes(duration_sec: float = 0.1, sr: int = 16000) -> bytes:
     return buf.getvalue()
 
 
-def _setup_stubbed_audio_app(monkeypatch: pytest.MonkeyPatch) -> FastAPI:
+def _setup_stubbed_audio_app(monkeypatch: pytest.MonkeyPatch, *, use_stub_adapter: bool = True) -> FastAPI:
     """Create a FastAPI app wired to stubbed transcription dependencies."""
     monkeypatch.setenv("TEST_MODE", "true")
     monkeypatch.setenv("AUTH_MODE", "single_user")
@@ -130,48 +130,11 @@ def _setup_stubbed_audio_app(monkeypatch: pytest.MonkeyPatch) -> FastAPI:
         sys.modules["jinja2"] = jinja2_mod
         sys.modules["jinja2.sandbox"] = jinja2_sandbox_mod
 
-    atlib_mod_name = (
-        "tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Lib"
-    )
-    if atlib_mod_name not in sys.modules:
-        fake_atlib = types.ModuleType(atlib_mod_name)
 
-        class _FakeConversionError(Exception):
-            pass
-
-        def _convert_to_wav(path: str, *_args: Any, **_kwargs: Any) -> str:
-            return path
-
-        def _is_transcription_error_message(_text: Any) -> bool:
-            return False
-
-        def _validate_whisper_model_identifier(model_id: str) -> str:
-            return model_id
-
-        fake_atlib.ConversionError = _FakeConversionError  # type: ignore[attr-defined]
-        fake_atlib.convert_to_wav = _convert_to_wav  # type: ignore[attr-defined]
-        fake_atlib.is_transcription_error_message = _is_transcription_error_message  # type: ignore[attr-defined]
-        fake_atlib.validate_whisper_model_identifier = _validate_whisper_model_identifier  # type: ignore[attr-defined]
-        fake_atlib.__spec__ = importlib.machinery.ModuleSpec(atlib_mod_name, loader=None)
-        sys.modules[atlib_mod_name] = fake_atlib
-
-    audio_files_mod_name = (
-        "tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Files"
-    )
-    if audio_files_mod_name not in sys.modules:
-        fake_audio_files = types.ModuleType(audio_files_mod_name)
-
-        def _check_transcription_model_status(model_name: str) -> dict[str, Any]:
-            return {"available": True, "model": model_name}
-
-        fake_audio_files.check_transcription_model_status = _check_transcription_model_status  # type: ignore[attr-defined]
-        fake_audio_files.__spec__ = importlib.machinery.ModuleSpec(audio_files_mod_name, loader=None)
-        sys.modules[audio_files_mod_name] = fake_audio_files
-
-    from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
     import tldw_Server_API.app.api.v1.endpoints.audio.audio_transcriptions as audio_ep
-    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import Audio_Transcription_Lib as atlib
     import tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_provider_adapter as stt_adapter
+    from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import Audio_Transcription_Lib as atlib
 
     monkeypatch.setattr(
         atlib,
@@ -268,7 +231,8 @@ def _setup_stubbed_audio_app(monkeypatch: pytest.MonkeyPatch) -> FastAPI:
     }
     for name, fake in quota_fakes.items():
         monkeypatch.setattr(f"tldw_Server_API.app.core.Usage.audio_quota.{name}", fake)
-    monkeypatch.setattr(stt_adapter, "get_stt_provider_registry", lambda: _StubRegistry())
+    if use_stub_adapter:
+        monkeypatch.setattr(stt_adapter, "get_stt_provider_registry", lambda: _StubRegistry())
 
     audio_router = audio_ep.router
     app = FastAPI()
@@ -282,6 +246,31 @@ def test_setup_stubbed_audio_app_has_type_hints() -> None:
     annotations = _setup_stubbed_audio_app.__annotations__
     assert annotations.get("monkeypatch") is pytest.MonkeyPatch
     assert annotations.get("return") is FastAPI
+
+
+@pytest.mark.unit
+def test_vibevoice_missing_times_reach_subtitle_cues(monkeypatch: pytest.MonkeyPatch, bypass_api_limits: Any) -> None:
+    from tldw_Server_API.app.core import http_client
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import Audio_Transcription_VibeVoice as vv
+
+    app = _setup_stubbed_audio_app(monkeypatch, use_stub_adapter=False)
+    settings = {"enabled": False, "vllm_enabled": True, "vllm_base_url": "http://127.0.0.1:8000"}
+    monkeypatch.setattr(vv, "_resolve_settings", lambda: settings)
+    response_data = {"segments": [{"text": word} for word in ("one", "two", "three")]}
+    monkeypatch.setattr(http_client, "fetch_json", lambda **_: response_data)
+    with bypass_api_limits(app), TestClient(app) as client:
+        response = client.post(
+            "/api/v1/audio/transcriptions",
+            headers={"X-API-KEY": TEST_API_KEY},
+            files={"file": ("clip.wav", _make_wav_bytes(3), "audio/wav")},
+            data={"model": "vibevoice-asr", "response_format": "srt"},
+        )
+    assert response.status_code == 200, response.text
+    assert response.text.strip().splitlines() == [
+        "1", "00:00:00,000 --> 00:00:01,000", "one", "",
+        "2", "00:00:01,000 --> 00:00:02,000", "two", "",
+        "3", "00:00:02,000 --> 00:00:03,000", "three",
+    ]
 
 
 @pytest.mark.unit

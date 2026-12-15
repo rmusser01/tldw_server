@@ -1,7 +1,9 @@
 import React from "react"
 import { useMutation } from "@tanstack/react-query"
-import { Alert, Button, Input, Modal, Tag } from "antd"
+import { Button, Input, Modal, Tag } from "antd"
 import { useTranslation } from "react-i18next"
+import { Alert } from "@/components/ui/primitives/Alert"
+import { Badge } from "@/components/ui/primitives/Badge"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import type { SkillExecutionResult, SkillRuntimeMetadata } from "@/types/skill"
 import { sanitizeServerErrorMessage } from "@/utils/server-error-message"
@@ -247,11 +249,11 @@ export const SkillPreview: React.FC<SkillPreviewProps> = ({
                 </Tag>
               )}
               {!runtime.auto_invocation_enabled && (
-                <Tag color="warning">
+                <Badge variant="warning">
                   {t("option:skills.runtimeAutoOff", {
                     defaultValue: "Auto invocation off"
                   })}
-                </Tag>
+                </Badge>
               )}
             </div>
             <div className="mt-2 space-y-1 text-sm text-text-muted">
@@ -302,7 +304,10 @@ export const SkillPreview: React.FC<SkillPreviewProps> = ({
         </div>
 
         {runError && (
-          <Alert role="alert" type="error" showIcon title={errorMessage} />
+          <Alert
+            variant="error"
+            title={<span className="break-words text-text">{errorMessage}</span>}
+          />
         )}
 
         {result && (

@@ -64,4 +64,39 @@ describe("AllWatchlists", () => {
     fireEvent.click(within(card).getByRole("button", { name: "Failing monitors: 1" }))
     expect(onOpen).toHaveBeenLastCalledWith(3, "runs")
   })
+
+  it("supports search, status filters, archived lookup, and Create Watchlist CTA", () => {
+    const onFilterChange = vi.fn()
+    const onCreateWatchlist = vi.fn()
+    const archived = [{ ...watchlist(9, "Old Project"), status: "archived" as const }]
+    render(
+      <AllWatchlists
+        watchlists={[
+          ...lists,
+          { ...watchlist(4, "Snoozed"), status: "paused" as const }
+        ]}
+        archivedWatchlists={archived}
+        onOpen={vi.fn()}
+        onFilterChange={onFilterChange}
+        onCreateWatchlist={onCreateWatchlist}
+      />
+    )
+
+    fireEvent.change(screen.getByTestId("watchlists-all-search"), { target: { value: "busy" } })
+    expect(screen.getByRole("heading", { name: "Busy" })).toBeInTheDocument()
+    expect(screen.queryByRole("heading", { name: "Quiet" })).not.toBeInTheDocument()
+
+    fireEvent.change(screen.getByTestId("watchlists-all-search"), { target: { value: "" } })
+    fireEvent.click(screen.getByTestId("watchlists-all-filter-attention"))
+    expect(onFilterChange).toHaveBeenLastCalledWith("attention")
+    expect(screen.getByRole("heading", { name: "Broken" })).toBeInTheDocument()
+    expect(screen.queryByRole("heading", { name: "Quiet" })).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId("watchlists-all-filter-archived"))
+    expect(onFilterChange).toHaveBeenLastCalledWith("archived")
+    expect(screen.getByRole("heading", { name: "Old Project" })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId("watchlists-all-create"))
+    expect(onCreateWatchlist).toHaveBeenCalledTimes(1)
+  })
 })

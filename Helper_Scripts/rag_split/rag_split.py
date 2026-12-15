@@ -95,8 +95,8 @@ Limits:
   (an awaited Future failed and a callee swallowed it), the moved coroutine has no active exception and the ``raise`` is
   ``RuntimeError: No active exception to reraise``; an exception the moved frame raises itself (``raise_detached_error``, a ``raise``
   in an inner ``except``) also gets the caller's handled exception re-attached as ``__context__``. Keep the await inline or end
-  the span before it. ``handler_await`` opts out only when no bare ``raise``, ``raise_detached_error`` or inner-``except`` raise
-  follows the span's first await, and the named test must drive that await with a throw-resumed suspension and pin the type,
+  the span before it. ``handler_await`` opts out only when no bare ``raise``, ``raise_detached_error``, inner-``except`` raise or
+  ambient-exception read can follow an await, including across loop iterations. The named test must drive that await with a throw-resumed suspension and pin the type,
   ``__cause__``, ``__context__`` and ``__suppress_context__`` of what the inline code raised.
   RAG-layout manifests (``pkg`` not ``''``) are not checked by V18. Audited by hand: t05e ``finalize_run`` (base 1e65d8f5f1, span
   8366-8569) has 6 awaits and no ``raise``, ``raise_detached_error``, inner raising handler or ambient-exception read.
@@ -732,8 +732,38 @@ def handler_kind(fn: Any, block: list[ast.stmt]) -> str | None:
     return walk(fn.body, None)[1]
 
 
-def ambient_reads(members: list[ast.stmt]) -> Iterator[tuple[ast.Call, str]]:
-    """Calls that read the exception being handled (sys.exc_info(), logger.exception(), format_exc(), ...) outside an inner handler of the span."""
+_LOGGER_RECEIVERS = {"logger", "loguru.logger"}
+_LOGGER_FACTORIES = {"logging.getLogger", "logging.Logger", "logging.LoggerAdapter"} | {
+    f"{logger}.{method}" for logger in _LOGGER_RECEIVERS for method in ("bind", "getChild", "opt", "patch")
+}
+
+
+def _possible_import_paths(src: Src) -> dict[tuple[object, str], set[str]]:
+    """Keep every possible import in its lexical scope; branches can bind the same name differently."""
+    imports: dict[tuple[object, str], set[str]] = defaultdict(set)
+    for node in walk_module([*src.tree.body, *src.fn.body]):
+        if not isinstance(node, (ast.Import, ast.ImportFrom)) or (isinstance(node, ast.ImportFrom) and node.level):
+            continue
+        for alias, scope in zip(node.names, node._rs, strict=True):  # type: ignore[attr-defined]
+            bound = _bound(alias)
+            path = f"{node.module}.{alias.name}" if isinstance(node, ast.ImportFrom) else (alias.name if alias.asname else bound)
+            imports[scope, bound].add(path)
+    return imports
+
+
+def ambient_reads(members: list[ast.stmt], src: Src) -> Iterator[tuple[ast.Call, str]]:
+    """Calls that read the handled exception outside an inner handler of the span."""
+    imports = _possible_import_paths(src)
+
+    def paths(expr: ast.expr) -> set[str]:
+        if isinstance(expr, ast.Name):
+            return {expr.id} | imports.get((getattr(expr, "_r", NEW), expr.id), set())
+        if isinstance(expr, ast.Attribute):
+            return {f"{owner}.{expr.attr}" for owner in paths(expr.value)}
+        if isinstance(expr, ast.Call) and paths(expr.func) & _LOGGER_FACTORIES:
+            return {"logger"}
+        return set()
+
     todo: list[ast.AST] = list(members)
     while todo:
         n = todo.pop()
@@ -743,41 +773,70 @@ def ambient_reads(members: list[ast.stmt]) -> Iterator[tuple[ast.Call, str]]:
             continue
         if isinstance(n, ast.Call):
             f = n.func
-            attr = f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", "")
-            noarg = not n.args and not n.keywords
-            if attr in ("exc_info", "exception", "format_exc", "print_exc") or (attr in ("print_exception", "format_exception") and noarg):
-                yield n, f"{attr}()"
-            elif attr == "opt" and any(k.arg == "exception" for k in n.keywords):
-                yield n, "opt(exception=...)"
+            names: set[str] = set()
+            if isinstance(f, ast.Attribute):
+                if f.attr != "exception" or paths(f.value) & (_LOGGER_RECEIVERS | {"sys", "logging"}):
+                    names.add(f.attr)
+            elif isinstance(f, ast.Name):
+                names.add(f.id)
+                for path in paths(f):
+                    owner, _, name = path.partition(".")
+                    if owner in ("sys", "logging", "traceback"):
+                        names.add(name)
+            for name in sorted(names):
+                if name in ("exception", "exc_info", "format_exc", "print_exc") or (
+                    name in ("print_exception", "format_exception") and not n.args and not n.keywords
+                ):
+                    yield n, f"{name}()"
+                    break
+                if name == "opt" and any(k.arg == "exception" for k in n.keywords):
+                    yield n, "opt(exception=...)"
+                    break
         todo.extend(ast.iter_child_nodes(n))
 
 
-def check_handler_await(mv: Move, fn: Any) -> list[str]:
+def check_handler_await(mv: Move, src: Src) -> list[str]:
     """V18: a span inside an ``except``/``finally`` body of the function that awaits becomes an awaited coroutine, and a Task
     that resumes it by *throwing* (an awaited Future failed, a callee swallowed it) leaves the caller's handled exception out of
     the coroutine's exception state: a bare ``raise`` after the await raises ``RuntimeError: No active exception to reraise``, and
     an exception the moved frame raises itself (``raise_detached_error``, a ``raise`` in an inner ``except``) gets the caller's
     handled exception re-attached as ``__context__``. Refused unless the move names ``handler_await``, a test that drives the span
-    with a throw-resumed suspension, and then only when none of those follow the span's first await."""
-    kind = handler_kind(fn, mv.block)
-    awaits = [n for n in walk_own(mv.members) if isinstance(n, (ast.Await, ast.AsyncFor, ast.AsyncWith))]
+    with a throw-resumed suspension, and then only when no such raise or ambient read can follow an await."""
+    kind = handler_kind(src.fn, mv.block)
+    own_nodes = list(walk_own(mv.members))
+    awaits = {n for n in own_nodes if isinstance(n, (ast.Await, ast.AsyncFor, ast.AsyncWith))}
     if not (kind and awaits):
         return [f"V18: {mv.name}: handler_await is stray; the span has no await inside an except or finally body"] if mv.handler_await else []
     if not mv.handler_await:
         return [
             f"V18: {mv.name}: the span awaits inside {'an except handler' if kind == 'except' else 'a finally body'} of the function; "
             "keep the await inline, end the span before it, or declare handler_await: '<pytest node id>' for a span with no bare raise, "
-            "raise_detached_error or inner-handler raise after its first await"
+            "raise_detached_error, inner-handler raise or ambient-exception read reachable after an await"
         ]
     first = min(n.lineno for n in awaits)
     errs: list[str] = []
+    loop_carried: set[ast.AST] = set()
+    for loop in own_nodes:
+        if isinstance(loop, (ast.For, ast.AsyncFor, ast.While)):
+            # Only the body and a while condition repeat; a for iterable and loop else run once.
+            repeated = set(walk_own([loop.test, *loop.body] if isinstance(loop, ast.While) else loop.body))
+            if isinstance(loop, ast.AsyncFor) or repeated & awaits:
+                loop_carried.update(repeated)
+
+    def after_await(n: ast.stmt | ast.expr) -> str | None:
+        if n.lineno >= first:
+            return "after the span's first await"
+        if n in loop_carried:
+            return "after an await on a prior loop iteration"
+        return None
 
     def scan(block: list[ast.stmt], inner: bool) -> None:
         for s in block:
             if isinstance(s, SCOPE_NODES):
                 continue
-            if isinstance(s, ast.Raise) and s.lineno >= first and (s.exc is None or inner):
-                errs.append(f"V18: {mv.name}: handler_await does not cover the {'bare raise' if s.exc is None else 'raise inside an inner except'} at line {s.lineno}, after the span's first await")
+            if isinstance(s, ast.Raise) and (s.exc is None or inner) and (when := after_await(s)):
+                what = "bare raise" if s.exc is None else "raise inside an inner except"
+                errs.append(f"V18: {mv.name}: handler_await does not cover the {what} at line {s.lineno}, {when}")
             for f in ("body", "orelse", "finalbody"):
                 if isinstance(getattr(s, f, None), list):
                     scan(getattr(s, f), inner)
@@ -787,13 +846,13 @@ def check_handler_await(mv: Move, fn: Any) -> list[str]:
                 scan(c.body, inner)
 
     scan(mv.members, False)
-    for n in walk_own(mv.members):
-        if isinstance(n, ast.Call) and n.lineno >= first and getattr(n.func, "id", getattr(n.func, "attr", None)) == "raise_detached_error":
-            errs.append(f"V18: {mv.name}: handler_await does not cover raise_detached_error at line {n.lineno}, after the span's first await")
+    for n in own_nodes:
+        if isinstance(n, ast.Call) and getattr(n.func, "id", getattr(n.func, "attr", None)) == "raise_detached_error" and (when := after_await(n)):
+            errs.append(f"V18: {mv.name}: handler_await does not cover raise_detached_error at line {n.lineno}, {when}")
     errs += [
-        f"V18: {mv.name}: handler_await does not cover the ambient-exception read {what} at line {n.lineno}, after the span's first await"
-        for n, what in ambient_reads(mv.members)
-        if n.lineno >= first
+        f"V18: {mv.name}: handler_await does not cover the ambient-exception read {what} at line {n.lineno}, {when}"
+        for n, what in ambient_reads(mv.members, src)
+        if (when := after_await(n))
     ]
     return errs
 
@@ -1718,7 +1777,7 @@ def build(m: dict, src: Src, lines: list[str], notes: list[str] | None = None) -
     for mv in moves:
         out.errors += check_span(mv, notes)
         if is_sibling(m):  # V18 is for the chat layout; RAG-layout manifests are not checked (see the module docstring)
-            out.errors += check_handler_await(mv, fn)
+            out.errors += check_handler_await(mv, src)
         out.errors += check_args(mv, fn, key, ctx_names(m), {lf.name for lf in lifts})
     if out.errors:
         return out

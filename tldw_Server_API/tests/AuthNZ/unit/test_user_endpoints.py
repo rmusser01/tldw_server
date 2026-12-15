@@ -156,6 +156,7 @@ class TestUserEndpoints:
 
         app.dependency_overrides[get_db_transaction] = mock_get_db_transaction
         app.dependency_overrides[get_password_service_dep] = lambda: password_service
+        _no_identity_write_limit(monkeypatch)
 
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             response = await client.post(
@@ -213,6 +214,7 @@ class TestUserEndpoints:
 
         app.dependency_overrides[get_db_transaction] = mock_get_db_transaction
         app.dependency_overrides[get_password_service_dep] = lambda: password_service
+        counted = _no_identity_write_limit(monkeypatch)
 
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             response = await client.post(
@@ -224,6 +226,7 @@ class TestUserEndpoints:
         # Should return 401 for incorrect password authentication
         assert response.status_code == 401
         assert "Current password is incorrect" in response.json()["detail"]
+        assert counted == [(int(test_user_copy["id"]), "current_password")]
 
         app.dependency_overrides.clear()
 
@@ -496,6 +499,24 @@ async def test_user_profile_audit_failure_log_is_sanitized(monkeypatch):
     assert "/private/audit.db" not in str(logger_stub.debugs)
 
 
+def _no_identity_write_limit(monkeypatch) -> list[tuple[int, str]]:
+    """For a test whose connection is a fake that holds no counter rows: no limit is reached, and what the
+    route counts is returned as ``(user id, kind)`` instead of being stored (TASK-15641)."""
+    from tldw_Server_API.app.core.AuthNZ import identity_write_limits
+
+    counted: list[tuple[int, str]] = []
+
+    async def _not_limited(_conn, _user_id, _kind):
+        return None
+
+    async def _count(_conn, user_id, kind):
+        counted.append((user_id, kind))
+
+    monkeypatch.setattr(identity_write_limits, "seconds_until_allowed", _not_limited)
+    monkeypatch.setattr(identity_write_limits, "count", _count)
+    return counted
+
+
 @pytest.mark.asyncio
 async def test_change_password_failure_log_is_sanitized(monkeypatch):
     from fastapi import HTTPException
@@ -586,6 +607,7 @@ async def test_change_password_repo_lookup_log_is_sanitized(monkeypatch):
         return False
 
     monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.database.is_postgres_backend", _sqlite_backend)
+    _no_identity_write_limit(monkeypatch)
 
     response = await users.change_password(
         request=PasswordChangeRequest(

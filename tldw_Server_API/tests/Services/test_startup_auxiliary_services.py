@@ -48,6 +48,7 @@ def test_auxiliary_worker_specs_match_legacy_scheduler_contract() -> None:
     expected = {
         "claims_alerts_task": "claims_alerts_scheduler",
         "claims_review_metrics_task": "claims_review_metrics_scheduler",
+        "personalization_consolidation": "personalization_consolidation_loop",
     }
     assert set(specs) == set(expected)
     for name, task_name in expected.items():

@@ -190,14 +190,13 @@ class DiaAdapter(TTSAdapter):
 
             # Register model with resource manager
             if self.model:
-                register_result = resource_manager.register_model(
+                await self._register_managed_model(
+                    resource_manager,
                     provider=self.provider_name.lower(),
                     model_instance=self.model,
-                    cleanup_callback=self._cleanup_resources,
+                    cleanup_callback=self._model_slot_cleanup("model", self._release_evicted_model),
                     model_key=str(self.model_path),
                 )
-                if asyncio.iscoroutine(register_result):
-                    await register_result
 
             logger.info(
                 f"{self.provider_name}: Initialized successfully "
@@ -608,8 +607,8 @@ class DiaAdapter(TTSAdapter):
 
         return voice_mappings.get(voice_id.lower(), "speaker1")
 
-    async def close(self):
-        """Clean up resources"""
+    async def _cleanup_resources(self):
+        """Clean up Dia model resources"""
         if self.model:
             del self.model
         if self.processor:
@@ -621,8 +620,6 @@ class DiaAdapter(TTSAdapter):
         torch_mod = _get_torch(allow_import=False)
         if _torch_cuda_available(allow_import=False) and torch_mod is not None:
             torch_mod.cuda.empty_cache()
-
-        await super().close()
 
 #
 # End of dia_adapter.py

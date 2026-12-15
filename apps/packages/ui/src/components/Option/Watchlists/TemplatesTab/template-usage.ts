@@ -11,7 +11,7 @@ const normalizeName = (value: unknown): string | null => {
   return trimmed.length > 0 ? trimmed.toLowerCase() : null
 }
 
-const collectTemplateNames = (outputPrefs: unknown): Set<string> => {
+export const collectTemplateNames = (outputPrefs: unknown): Set<string> => {
   const names = new Set<string>()
   const root = asRecord(outputPrefs)
   if (!root) return names
@@ -31,12 +31,42 @@ const collectTemplateNames = (outputPrefs: unknown): Set<string> => {
     })
   }
 
+  // Canonical v1 briefing_pipeline contract
+  const pipeline = asRecord(root.briefing_pipeline)
+  if (pipeline) {
+    const textStage = asRecord(pipeline.text)
+    if (textStage) {
+      const textTemplate = normalizeName(textStage.template_name)
+      if (textTemplate) names.add(textTemplate)
+    }
+    const audioStage = asRecord(pipeline.audio)
+    if (audioStage) {
+      const audioTemplate = normalizeName(audioStage.template_name)
+      if (audioTemplate) names.add(audioTemplate)
+      const scriptTemplate = normalizeName(audioStage.script_template_name)
+      if (scriptTemplate) names.add(scriptTemplate)
+    }
+  }
+
   return names
 }
 
 export interface TemplateUsage {
   id: number
   name: string
+  active?: boolean
+}
+
+export const findAllTemplateUsage = (
+  jobs: Pick<WatchlistJob, "id" | "name" | "active" | "output_prefs">[],
+  templateName: string
+): TemplateUsage[] => {
+  const normalizedTarget = normalizeName(templateName)
+  if (!normalizedTarget) return []
+
+  return jobs
+    .filter((job) => collectTemplateNames(job.output_prefs).has(normalizedTarget))
+    .map((job) => ({ id: job.id, name: job.name, active: job.active }))
 }
 
 export const findActiveTemplateUsage = (

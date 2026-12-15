@@ -3,11 +3,15 @@
 #
 # Imports
 import asyncio
+import copy
 import datetime
 import json
 import random
+import threading
 import unicodedata
-from typing import Any, Optional
+import weakref
+from collections.abc import Awaitable, Callable
+from typing import TYPE_CHECKING, Any, Optional
 
 from loguru import logger
 
@@ -21,6 +25,9 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
 )
 from tldw_Server_API.app.core.LLM_Calls.provider_results import extract_response_content  # noqa: F401 - re-exported
 from tldw_Server_API.app.core.Utils.image_validation import estimate_decoded_size, get_max_base64_bytes
+
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.Chat.sync_outbox_arming import SyncOutboxArming
 
 #######################################################################################################################
 #
@@ -158,6 +165,81 @@ def _validate_image_size(url_val: str, max_image_bytes: Optional[int]) -> tuple[
 #
 # Character and Conversation Context Functions:
 
+# Per-DB-instance cache of the default assistant character card. Only hits are
+# cached: misses intentionally re-query so ensure-default creation flows are
+# never shadowed by a stale negative entry. Weak keys let discarded DB
+# instances (tests, per-user runtimes) drop their entries automatically.
+_DEFAULT_CHARACTER_CARD_CACHE: "weakref.WeakKeyDictionary[Any, dict[str, Any]]" = (
+    weakref.WeakKeyDictionary()
+)
+_DEFAULT_CHARACTER_CARD_CACHE_LOCK = threading.Lock()
+
+
+def _copy_character_card(card: dict[str, Any]) -> dict[str, Any]:
+    """Return an isolated copy of a cached character card dict."""
+    try:
+        return copy.deepcopy(card)
+    except (TypeError, copy.Error):
+        return dict(card)
+
+
+def invalidate_default_character_id_cache(db: Any) -> None:
+    """Drop the per-instance cached default character card.
+
+    Call after any character-card create/update/delete so the next default
+    character resolution observes the write instead of a stale cached card.
+    """
+    with _DEFAULT_CHARACTER_CARD_CACHE_LOCK:
+        try:
+            _DEFAULT_CHARACTER_CARD_CACHE.pop(db, None)
+        except TypeError:
+            # Non-weakrefable / unhashable db instance (unit-test fakes): nothing cached.
+            pass
+
+
+def lookup_default_character_card_cached(db: Any) -> Optional[dict[str, Any]]:
+    """Return the default character card for this db instance, caching hits.
+
+    Returns a copy of the cached card so callers cannot mutate the shared
+    entry. Synchronous by design: async callers wrap it in ``asyncio.to_thread``
+    so the underlying DB lookup stays off the event loop.
+    """
+    with _DEFAULT_CHARACTER_CARD_CACHE_LOCK:
+        try:
+            cached = _DEFAULT_CHARACTER_CARD_CACHE.get(db)
+        except TypeError:
+            cached = None
+        if isinstance(cached, dict):
+            return _copy_character_card(cached)
+
+    getter = getattr(db, "get_character_card_by_name", None)
+    if not callable(getter):
+        return None
+    card = getter(DEFAULT_CHARACTER_NAME)
+    if not isinstance(card, dict):
+        return None
+    if card.get("id") is not None:
+        stored = _copy_character_card(card)
+        with _DEFAULT_CHARACTER_CARD_CACHE_LOCK:
+            try:
+                _DEFAULT_CHARACTER_CARD_CACHE[db] = stored
+            except TypeError:
+                pass
+    return _copy_character_card(card)
+
+
+def _store_default_character_card(db: Any, card: Optional[dict[str, Any]]) -> None:
+    """Best-effort cache population after the default card is ensured/created."""
+    if not isinstance(card, dict) or card.get("id") is None:
+        return
+    stored = _copy_character_card(card)
+    with _DEFAULT_CHARACTER_CARD_CACHE_LOCK:
+        try:
+            _DEFAULT_CHARACTER_CARD_CACHE[db] = stored
+        except TypeError:
+            pass
+
+
 async def get_or_create_character_context(
     db: CharactersRAGDB,
     character_id: Optional[str],
@@ -192,12 +274,13 @@ async def get_or_create_character_context(
 
     # Fall back to default character if needed
     if not character_card:
-        character_card = await asyncio.to_thread(db.get_character_card_by_name, DEFAULT_CHARACTER_NAME)
+        character_card = await asyncio.to_thread(lookup_default_character_card_cached, db)
         if character_card:
             final_character_db_id = character_card['id']
             logger.info(f"Using default character '{DEFAULT_CHARACTER_NAME}' (ID: {final_character_db_id})")
         else:
             character_card, final_character_db_id = await _ensure_default_character(db, loop)
+            _store_default_character_card(db, character_card)
 
     return character_card, final_character_db_id
 
@@ -375,6 +458,8 @@ async def get_or_create_conversation(
     client_id: str,
     loop,
     first_user_message: Optional[str] = None,
+    sync_outbox: Optional["SyncOutboxArming"] = None,
+    arm_created_conversation: Optional[Callable[[], Awaitable[Optional["SyncOutboxArming"]]]] = None,
 ) -> tuple[str, bool]:
     """
     Get existing conversation or create a new one with proper concurrency handling.
@@ -387,6 +472,11 @@ async def get_or_create_conversation(
         client_id: Client identifier
         loop: Event loop
         first_user_message: The user's first message, which names a new chat
+        sync_outbox: The completion save's Sync v2 outbox arming. A chat created here is then
+            recorded in the outbox in the transaction that creates it (#3182).
+        arm_created_conversation: For a save that was not armed because its chat is a workspace
+            chat: awaited before a new chat is created here (the workspace chat is forked into a
+            new global chat), it arms the save for that chat and returns the arming.
 
     Returns:
         Tuple of (conversation_id, was_created)
@@ -411,6 +501,8 @@ async def get_or_create_conversation(
 
     # Create new conversation if needed with retry logic for race conditions
     if not conversation_id:
+        if sync_outbox is None and arm_created_conversation is not None:
+            sync_outbox = await arm_created_conversation()
         title = format_new_conversation_title(character_name, first_user_message)
         conv_data = {
             'character_id': character_id,
@@ -432,8 +524,11 @@ async def get_or_create_conversation(
 
             try:
                 def _create_conversation_sync() -> Optional[str]:
-                    with db.transaction():
-                        return db.add_conversation(conv_data)
+                    with db.transaction() as conn:
+                        created_id = db.add_conversation(conv_data)
+                        if sync_outbox is not None and created_id:
+                            sync_outbox.enqueue_conversation(db, conn, created_id)
+                        return created_id
 
                 conversation_id = await asyncio.to_thread(_create_conversation_sync)
                 was_created = True

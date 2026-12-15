@@ -89,7 +89,7 @@ async def test_claimed_platform_admin_cannot_mutate_shared_secret_or_alias(
 @pytest.mark.parametrize("scope_type", ("org", "team"))
 @pytest.mark.parametrize("operation", ("upsert", "list"))
 async def test_shared_manager_read_and_write_live_sqlite_busy_response(
-    shared_repo_state, monkeypatch, scope_type: str, operation: str,
+    shared_repo_state, monkeypatch, scope_type: str, operation: str, second_connection_writes,
 ) -> None:
     from fastapi import HTTPException
     from starlette.requests import Request
@@ -128,6 +128,11 @@ async def test_shared_manager_read_and_write_live_sqlite_busy_response(
             assert exc.value.detail == "Authentication database is busy. Please retry shortly."
             assert exc.value.headers == {"Retry-After": str(retry_after)}
     assert await pool.fetchval("SELECT COUNT(*) FROM org_provider_secrets") == 0
+    # The test holds the write lock itself to provoke the busy answer, so the second-connection guard
+    # (TASK-15682) records each of the two attempts; the holder is the test.
+    writer = "upsert_secret" if operation == "upsert" else "list_secrets_for_manager"
+    hits = [(hit.statement, hit.holder, hit.writer[0].rsplit(" ", 1)[-1]) for hit in second_connection_writes]
+    assert hits == [("BEGIN IMMEDIATE (a second pool.transaction)", (), writer)] * 2
 
 
 async def _insert_shared_row(

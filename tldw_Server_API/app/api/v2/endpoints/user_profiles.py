@@ -4,6 +4,7 @@ from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.responses import JSONResponse
 from loguru import logger
 from pydantic import BaseModel, Field
 
@@ -72,13 +73,20 @@ async def update_current_user_profile_v2(
     )
     result = await command_service.apply(command, db_conn=db, scope=None)
     if result.status_code != status.HTTP_200_OK:
+        detail = {
+            "error_code": result.error_code or "profile_update_failed",
+            "detail": result.detail or "One or more updates failed validation",
+            "errors": [dict(item) for item in result.skipped],
+        }
+        if result.error_code == "current_password_invalid":
+            # The wrong password was counted on this request's connection (TASK-15641). A raise would roll the
+            # count back, so this one refusal is returned, with the body the raise below produces. It is made
+            # before anything is written; the other refusals can follow a partial write and must roll back.
+            return JSONResponse(status_code=result.status_code, content={"detail": detail})
         raise HTTPException(
             status_code=result.status_code,
-            detail={
-                "error_code": result.error_code or "profile_update_failed",
-                "detail": result.detail or "One or more updates failed validation",
-                "errors": [dict(item) for item in result.skipped],
-            },
+            detail=detail,
+            headers={"Retry-After": str(result.retry_after)} if result.retry_after is not None else None,
         )
 
     if not payload.dry_run and "identity.email" in result.applied:

@@ -409,6 +409,29 @@ def test_html_only_synthetic_email_is_searchable(offline_client):
     assert detail["body_text"] == "Uniquequartz synthetic body 3."
 
 
+@pytest.mark.parametrize("subtype", ["plain", "html"])
+def test_equivalent_email_encodings_preserve_search_and_detail(offline_client: TestClient, subtype: str) -> None:
+    """Accented words should be retrievable in both declared UTF-8 and unlabelled Latin-1 mail."""
+    body = "Le café est réservé."
+    message_ids = set()
+    for encoding in ("utf-8", "iso-8859-1"):
+        message = EmailMessage()
+        message["Subject"] = "Meeting confirmation"
+        message["Message-ID"] = f"<meeting-{encoding}@example.test>"
+        message.set_content(f"<p>{body}</p>" if subtype == "html" else body, subtype=subtype, charset=encoding)
+        if encoding == "iso-8859-1":
+            message.del_param("charset")
+        result = upload(offline_client, f"meeting-{encoding}.eml", message.as_bytes())
+        message_ids.add(result["email_message_id"])
+
+    assert len(message_ids) == 2
+    assert {row["email_message_id"] for row in search(offline_client, "réservé")} == message_ids
+    for message_id in message_ids:
+        detail = offline_client.get(f"/api/v1/email/messages/{message_id}")
+        assert detail.status_code == 200
+        assert detail.json()["body_text"] == body
+
+
 @pytest.mark.parametrize("filename", ["first.eml", "second.eml"])
 def test_same_body_distinct_ids_preserve_both_messages(offline_client, filename):
     """Neither filename nor identical body may override distinct RFC identity."""

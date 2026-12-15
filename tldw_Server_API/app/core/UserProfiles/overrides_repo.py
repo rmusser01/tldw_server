@@ -341,18 +341,14 @@ class OrgProfileOverridesRepo:
                 )
                 return [self._row_to_dict(dict(r)) for r in rows]
 
-            placeholders = ", ".join(["?"] * len(org_ids))
-            org_ids_clause = f"({placeholders})"
-            list_org_overrides_sql_template = """
+            rows = await self.db_pool.fetchall(
+                """
                 SELECT org_id, key, value_json, updated_at, updated_by
                 FROM main.org_config_overrides
-                WHERE org_id IN {org_ids_clause}
+                WHERE org_id IN (SELECT CAST(value AS INTEGER) FROM json_each(?))
                 ORDER BY org_id, key
-                """
-            list_org_overrides_sql = list_org_overrides_sql_template.format_map(locals())  # nosec B608
-            rows = await self.db_pool.fetchall(
-                list_org_overrides_sql,
-                tuple(org_ids),
+                """,
+                json.dumps(org_ids),
             )
             return [
                 self._row_to_dict(
@@ -539,18 +535,14 @@ class TeamProfileOverridesRepo:
                 )
                 return [self._row_to_dict(dict(r)) for r in rows]
 
-            placeholders = ", ".join(["?"] * len(team_ids))
-            team_ids_clause = f"({placeholders})"
-            list_team_overrides_sql_template = """
+            rows = await self.db_pool.fetchall(
+                """
                 SELECT team_id, key, value_json, updated_at, updated_by
                 FROM main.team_config_overrides
-                WHERE team_id IN {team_ids_clause}
+                WHERE team_id IN (SELECT CAST(value AS INTEGER) FROM json_each(?))
                 ORDER BY team_id, key
-                """
-            list_team_overrides_sql = list_team_overrides_sql_template.format_map(locals())  # nosec B608
-            rows = await self.db_pool.fetchall(
-                list_team_overrides_sql,
-                tuple(team_ids),
+                """,
+                json.dumps(team_ids),
             )
             return [
                 self._row_to_dict(

@@ -9,6 +9,8 @@ from tldw_Server_API.app.core.AuthNZ.token_blacklist import TokenBlacklist
 
 
 class _FakeConn:
+    rowcount = 1
+
     def __init__(self):
         self.rows = {}
         self._pending_row = None
@@ -83,6 +85,9 @@ class _FakePool:
 
     async def initialize(self):
         self._initialized = True
+
+    async def sqlite_has_table(self, _name):
+        return True
 
     @asynccontextmanager
     async def transaction(self):

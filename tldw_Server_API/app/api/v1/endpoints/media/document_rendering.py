@@ -28,6 +28,7 @@ from tldw_Server_API.app.core import Storage
 from tldw_Server_API.app.core.AuthNZ.permissions import MEDIA_CREATE, MEDIA_READ
 from tldw_Server_API.app.core.Chat.bounded_daemon import DaemonCapacityError
 from tldw_Server_API.app.core.DB_Management.media_db.repositories.document_workspace_repository import (
+    MAX_EXPORT_RECTS_JSON_CHARS,
     DocumentWorkspaceRepository,
 )
 from tldw_Server_API.app.core.Document_Workspace.pdf_service import (
@@ -39,15 +40,18 @@ import tldw_Server_API.app.core.Document_Workspace.pdf_service as _pdf_service
 router = APIRouter(tags=["Document Workspace"])
 
 
-def _pdf_response(data: bytes, filename: str) -> Response:
+def _pdf_response(data: bytes, filename: str, *, skipped_annotations: int = 0) -> Response:
+    headers = {
+        "Content-Disposition": f'attachment; filename="{filename}"',
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+    }
+    if skipped_annotations > 0:
+        headers["X-TLDW-Skipped-Annotations"] = str(skipped_annotations)
     return Response(
         data,
         media_type="application/pdf",
-        headers={
-            "Content-Disposition": f'attachment; filename="{filename}"',
-            "Cache-Control": "no-store",
-            "X-Content-Type-Options": "nosniff",
-        },
+        headers=headers,
     )
 
 
@@ -113,20 +117,41 @@ async def _export_document(media_id: int, db: Any, user: User) -> Response:
         raise HTTPException(404, "The original PDF is not available. Re-upload it with its original file preserved.")
     if isinstance(record.get("file_size"), int) and record["file_size"] > MAX_PDF_BYTES:
         raise HTTPException(413, PDF_ERRORS["too_large"])
-    rows = DocumentWorkspaceRepository(db).list_annotations_for_export(media_id=media_id, user_id=str(user.id))
+    rows = DocumentWorkspaceRepository(db).list_annotations_for_export(
+        media_id=media_id, user_id=str(user.id), include_geometry=True
+    )
+    skipped_annotations = 0
     try:
         if len(rows) > 500 or any(row["invalid_text"] or len(str(row["location"])) > 64 for row in rows):
             raise ValueError(PDF_ERRORS["invalid_annotation"])
-        annotations = [
-            PdfAnnotation(
-                page=int(row["location"]) if str(row["location"]).isdecimal() else 0,
-                text=row["text"],
-                note=row.get("note") or "",
-                color=row["color"],
-                kind=row["annotation_type"],
+        annotations: list[PdfAnnotation] = []
+        for row in rows:
+            raw_location = str(row["location"]).strip()
+            # Gracefully skip non-page manual/EPUB annotations created on /media rather than crashing with 422.
+            if raw_location.startswith(("manual:", "epubcfi(")):
+                skipped_annotations += 1
+                continue
+            parsed_rects = None
+            raw_rects = row.get("rects_json")
+            if isinstance(raw_rects, str) and raw_rects.strip():
+                if len(raw_rects) > MAX_EXPORT_RECTS_JSON_CHARS:
+                    raise ValueError(PDF_ERRORS["invalid_annotation"])
+                try:
+                    loaded = json.loads(raw_rects)
+                    if isinstance(loaded, list) and loaded:
+                        parsed_rects = loaded
+                except ValueError:
+                    parsed_rects = None
+            annotations.append(
+                PdfAnnotation(
+                    page=int(raw_location) if raw_location.isdecimal() else 0,
+                    text=row["text"],
+                    note=row.get("note") or "",
+                    color=row["color"],
+                    kind=row["annotation_type"],
+                    rects=parsed_rects,
+                )
             )
-            for row in rows
-        ]
         if (
             len(json.dumps([item.model_dump() for item in annotations], ensure_ascii=False).encode("utf-8"))
             > MAX_ANNOTATION_BYTES
@@ -152,4 +177,8 @@ async def _export_document(media_id: int, db: Any, user: User) -> Response:
         data = await _pdf_service.annotate_document_pdf(b"".join(chunks), annotations)
     except (ValueError, TimeoutError, DaemonCapacityError) as exc:
         raise _processing_error(exc) from exc
-    return _pdf_response(data, f"document-{media_id}-annotated.pdf")
+    return _pdf_response(
+        data,
+        f"document-{media_id}-annotated.pdf",
+        skipped_annotations=skipped_annotations,
+    )

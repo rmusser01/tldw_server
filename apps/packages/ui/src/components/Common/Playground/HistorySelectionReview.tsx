@@ -7,8 +7,9 @@ import { useShowAfterDelay } from "@/hooks/useShowAfterDelay"
 import { classifyCharacterChatFailureRecovery } from "@/hooks/chat/useCharacterChatMode"
 import { isHiddenBySelfOrAncestor } from "@/utils/focus-return"
 import { Button } from "@/components/Common/Button"
+import { ChatProviderEndpoint } from "@/components/Common/Playground/ChatProviderEndpoint"
 import { ContinuedReplyRecovery } from "@/components/Common/Playground/ContinuedReplyRecovery"
-import { openModelSelector } from "@/components/Option/Playground/playground-cockpit-actions"
+import { openModelSelector, openModelSettings } from "@/components/Option/Playground/playground-cockpit-actions"
 import { RecoveryCallout, StatePanel } from "@/components/ui/state"
 import type { HistorySelectionController } from "@/hooks/chat/useHistorySelection"
 import { keepHistoryTurnRecovery } from "@/services/history-turn-keep"
@@ -86,6 +87,7 @@ export function HistorySelectionReview({
   getSavedQuestionReview,
   onRetrySavedQuestion,
   onSwitchModel = () => openModelSelector(),
+  onOpenModelSettings = () => openModelSettings(),
   surface = "playground"
 }: {
   selection: HistorySelectionController
@@ -97,6 +99,7 @@ export function HistorySelectionReview({
    * and the side panel both answer.
    */
   onSwitchModel?: () => void
+  onOpenModelSettings?: () => void
   onExpand?: () => void
   onBind?: () => void
   /** Leave out retained turns the transcript already shows or still handles (CS-04). */
@@ -713,6 +716,13 @@ export function HistorySelectionReview({
       }
     }
   }
+  // A Retry (or a reload) shows a reply to this turn's question, so its card stops
+  // asking for a reload. The earlier attempt stays for inspection (W8-5).
+  const questionAnswered = (turn: HistorySelectionController["recoveries"][number]["turn"]) => {
+    const question = turn.admission?.input_message_id ?? turn.input_id
+    return selection.capture?.status === "captured" &&
+      Boolean(selection.capture.rows?.some((row) => row.role === "assistant" && row.parent_id === question))
+  }
   const renderRecovery = (
     entry: HistorySelectionController["recoveries"][number]
   ) => (
@@ -828,10 +838,15 @@ export function HistorySelectionReview({
               : entry.turn.state === "generated_unsaved"
               ? text("recoveryUnsavedReplyTitle", "Reply not saved")
               : entry.turn.persistence === "server" && entry.turn.admission
-                ? text("recoveryUnconfirmedTitle", "Reply not confirmed")
+                ? questionAnswered(entry.turn)
+                  ? text("recoveryAnsweredTitle", "Earlier reply not confirmed")
+                  : text("recoveryUnconfirmedTitle", "Reply not confirmed")
                 : text("recoveryTitle", "No reply to this message")}
           </p>
           {entry.turn.failure_reason && <p role="alert">{entry.turn.failure_reason}</p>}
+          {entry.turn.failure_provider && (
+            <ChatProviderEndpoint provider={entry.turn.failure_provider} />
+          )}
           <p>
             {entry.turn.persistence === "server" && entry.turn.admission
               ? text(
@@ -847,6 +862,11 @@ export function HistorySelectionReview({
               ? text(
                   "nativeSavedQuestionRecoveryMessage",
                   "Your question is saved, and no reply is shown for it. To answer it, choose Review saved question; your question is not saved again. Any text that arrived is kept here. Nothing is sent again automatically."
+                )
+              : entry.turn.persistence === "server" && entry.turn.admission && questionAnswered(entry.turn)
+              ? text(
+                  "nativeAnsweredRecoveryMessage",
+                  "Your question now has a reply. This earlier attempt may also have saved one on the server. Any text it received is kept here. Nothing is sent again automatically."
                 )
               : text(
                   entry.turn.persistence === 'server' ? 'nativeRecoveryMessage' : 'recoveryMessage',
@@ -864,6 +884,17 @@ export function HistorySelectionReview({
                   onSwitchModel()
               }}>
               {text("switchModel", "Switch model")}
+            </Button>
+          )}
+          {entry.turn.failure_action === "open-model-settings" && (
+            <Button
+              variant="text"
+              disabled={sendInProgress}
+              onClick={() => {
+                if (mounted.current && renderedSource.isCurrent() && renderedSelectionIsCurrent())
+                  onOpenModelSettings()
+              }}>
+              {text("openModelSettings", "Open model settings")}
             </Button>
           )}
         </>

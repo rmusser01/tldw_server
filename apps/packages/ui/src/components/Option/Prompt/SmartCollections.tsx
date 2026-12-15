@@ -34,10 +34,11 @@ export const SmartCollections: React.FC<Props> = ({
           key={c.id}
           type="button"
           data-testid={`smart-collection-${c.id}`}
+          aria-pressed={activeView === c.id}
           onClick={() => onViewChange(c.id)}
           className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-sm transition-colors ${
             activeView === c.id
-              ? "bg-primary/10 text-primary font-medium"
+              ? "bg-primary/10 text-primary-text font-medium"
               : "text-text-muted hover:bg-surface2 hover:text-text"
           }`}
         >

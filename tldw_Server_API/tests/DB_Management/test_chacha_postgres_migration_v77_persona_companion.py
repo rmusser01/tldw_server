@@ -49,7 +49,7 @@ def test_postgres_companion_upgrade_finishes_fast_path_and_installs_rls(
     monkeypatch.setattr(schema_bootstrap, "postgres_schema_migration", lambda *_args: nullcontext(conn))
     monkeypatch.setattr(postgres_schema, "_configure_notes_moodboard_studio_v61_postgres_transaction", lambda _ctx, _conn: None)
     monkeypatch.setattr(
-        schema_bootstrap, "_postgres_schema_is_current", lambda _ctx, _conn: state.update(is_current_calls=state.get("is_current_calls", 0) + 1) or state["version"] == 77
+        schema_bootstrap, "_postgres_schema_is_current", lambda _ctx, _conn, **_kwargs: state.update(is_current_calls=state.get("is_current_calls", 0) + 1) or state["version"] == 77
     )
     monkeypatch.setattr(postgres_schema, "_get_schema_version_postgres", lambda _ctx, _conn, **_kwargs: state["version"])
     monkeypatch.setattr(postgres_schema, "_set_schema_version_postgres", lambda _ctx, _conn, version: state.update(version=version))

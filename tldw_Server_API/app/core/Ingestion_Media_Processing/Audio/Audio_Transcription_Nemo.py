@@ -23,6 +23,7 @@ import os
 import sys
 import tempfile
 import threading
+from concurrent.futures import Future
 from pathlib import Path
 from typing import Any, Callable, Optional, Union
 
@@ -52,11 +53,11 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_execution_con
     validate_stt_loaded_runtime,
 )
 
-# Global model cache. Loads run under the lock so concurrent misses on one key
-# load the (1-3 GB) model once; cached hits skip the lock.
-# ponytail: one module lock serialises loads of different models too; per-key locks if that matters.
+# A load runs outside the condition. Only callers for its resolved identity wait.
 _model_cache: dict[str, Any] = {}
-_model_cache_lock = threading.Lock()
+_model_loads: dict[str, tuple[int, Future[Any]]] = {}
+_model_cache_lock = threading.Condition()
+_model_cache_generation = 0
 _RUNTIME_MODEL_PATH = "model_path"
 _RUNTIME_DEVICE = "device"
 _RUNTIME_DTYPE = "dtype"
@@ -275,6 +276,58 @@ def _get_model_cache_key(model_name: str, variant: str = 'standard') -> str:
     return f"{model_name}_{variant}"
 
 
+def _cached_nemo_model(key: str, load: Callable[[], Any]) -> Any:
+    """Share a physical load, including its failure, with overlapping callers."""
+    with _model_cache_lock:
+        # Requests after an unload need a fresh model. Let the obsolete load
+        # finish before starting a second allocation for the same identity.
+        _model_cache_lock.wait_for(lambda: key not in _model_loads or _model_loads[key][0] == _model_cache_generation)
+        model = _model_cache.get(key)
+        if model is not None:
+            return model
+        pending = _model_loads.get(key)
+        if pending is None:
+            generation = _model_cache_generation
+            future: Future[Any] = Future()
+            _model_loads[key] = (generation, future)
+    if pending is not None:
+        return pending[1].result()
+    try:
+        model = load()
+    except BaseException as error:
+        with _model_cache_lock:
+            if _model_loads.get(key) == (generation, future):
+                _model_loads.pop(key, None)
+            _model_cache_lock.notify_all()
+        future.set_exception(error)
+        raise
+    with _model_cache_lock:
+        if generation == _model_cache_generation and model is not None:
+            _model_cache[key] = model
+        if _model_loads.get(key) == (generation, future):
+            _model_loads.pop(key, None)
+        _model_cache_lock.notify_all()
+    future.set_result(model)
+    return model
+
+
+def _legacy_nemo_device(*, torch_backend: bool = True) -> str:
+    cuda_available = _torch_cuda_available(allow_import=True)
+    default = "cuda" if cuda_available else "cpu"
+    try:
+        device = get_stt_config().get("nemo_device", default)
+    except _NEMO_NONCRITICAL_EXCEPTIONS:
+        device = default
+    if torch_backend:
+        return "cuda" if device == "cuda" and cuda_available else "cpu"
+    return device
+
+
+def _standard_nemo_key(provider: str, device: str) -> str:
+    variant = "standard" if device == "cpu" else f"standard_{device}"
+    return _get_model_cache_key(provider, variant)
+
+
 def _get_cache_dir() -> Path:
     """Get the cache directory for Nemo models."""
     try:
@@ -409,35 +462,34 @@ def _load_controlled_nemo_model(
             "Nemo toolkit is unavailable"
         ) from None
     model_class = getattr(nemo_asr.models, model_class_name)
-    cache_key = _get_model_cache_key(
-        provider,
-        f"{local_path or 'hub'}:{device}:{dtype_name or ''}",
+    cache_key = (
+        _standard_nemo_key(provider, device)
+        if local_path is None and dtype_name is None
+        else _get_model_cache_key(provider, f"{local_path or 'hub'}:{device}:{dtype_name or ''}")
     )
-    model = _model_cache.get(cache_key)
+
+    def load():
+        model = (
+            model_class.restore_from(str(local_path), map_location=device)
+            if local_path is not None
+            else model_class.from_pretrained(hub_model_id)
+        )
+        if configure_decoding:
+            model.change_decoding_strategy(None)
+        return _move_nemo_model(
+            model,
+            device=device,
+            dtype_name=dtype_name,
+        )
+
+    try:
+        model = _cached_nemo_model(cache_key, load)
+    except (STTExecutionPlanError, STTExecutionUnsupportedError):
+        raise
+    except Exception:
+        raise STTExecutionUnsupportedError(f"Controlled local {provider} artifact could not be loaded") from None
     if model is None:
-        with _model_cache_lock:
-            model = _model_cache.get(cache_key)
-            if model is None:
-                try:
-                    model = (
-                        model_class.restore_from(str(local_path), map_location=device)
-                        if local_path is not None
-                        else model_class.from_pretrained(hub_model_id)
-                    )
-                    if configure_decoding:
-                        model.change_decoding_strategy(None)
-                    model = _move_nemo_model(
-                        model,
-                        device=device,
-                        dtype_name=dtype_name,
-                    )
-                except (STTExecutionPlanError, STTExecutionUnsupportedError):
-                    raise
-                except Exception:
-                    raise STTExecutionUnsupportedError(
-                        f"Controlled local {provider} artifact could not be loaded"
-                    ) from None
-                _model_cache[cache_key] = model
+        raise STTExecutionUnsupportedError(f"Controlled local {provider} artifact could not be loaded")
     if execution_route is None:
         return model
     return SttLoadedRuntime(
@@ -479,16 +531,9 @@ def load_canary_model(
             execution_route=execution_route,
         )
 
-    cache_key = _get_model_cache_key('canary', 'standard')
+    device = _legacy_nemo_device()
 
-    if cache_key in _model_cache:
-        logging.debug("Using cached Canary model")
-        return _model_cache[cache_key]
-
-    with _model_cache_lock:
-        if cache_key in _model_cache:
-            return _model_cache[cache_key]
-
+    def load():
         try:
             import nemo.collections.asr as nemo_asr
         except ImportError:
@@ -505,25 +550,21 @@ def load_canary_model(
             # Load the model
             model = nemo_asr.models.EncDecMultiTaskModel.from_pretrained("nvidia/canary-1b-v2")
 
-            # Configure device
-            device = 'cuda' if _torch_cuda_available(allow_import=True) else 'cpu'
-            try:
-                stt_cfg = get_stt_config()
-            except _NEMO_NONCRITICAL_EXCEPTIONS:
-                stt_cfg = {}
-            device = stt_cfg.get('nemo_device', device)
-
-            model = model.cuda() if device == 'cuda' and _torch_cuda_available(allow_import=False) else model.cpu()
-
+            model = model.cuda() if device == 'cuda' else model.cpu()
             model.eval()
 
-            _model_cache[cache_key] = model
             logging.info(f"Successfully loaded Canary-1b model on {device}")
             return model
 
         except Exception as e:
             logging.exception(f"Failed to load Canary model: {e}")
             return None
+
+    try:
+        return _cached_nemo_model(_standard_nemo_key("canary", device), load)
+    except Exception as e:
+        logging.exception(f"Failed to load Canary model: {e}")
+        return None
 
 
 def load_parakeet_model(
@@ -538,6 +579,9 @@ def load_parakeet_model(
 ) -> Any | SttLoadedRuntime:
     """
     Load and cache the Parakeet TDT model.
+
+    A legacy MLX request may return the standard CPU model when native MLX
+    is unavailable. Explicit execution plans retain their required route.
 
     Args:
         variant: Model variant to load ('standard', 'onnx', 'mlx')
@@ -571,33 +615,30 @@ def load_parakeet_model(
             configure_decoding=True,
         )
 
-    cache_key = _get_model_cache_key('parakeet', variant)
+    model, _ = _load_legacy_parakeet(variant)
+    return model
 
-    if cache_key in _model_cache:
-        logging.debug(f"Using cached Parakeet model (variant: {variant})")
-        return _model_cache[cache_key]
 
-    with _model_cache_lock:
-        if cache_key in _model_cache:
-            return _model_cache[cache_key]
-
-        device = 'cuda' if _torch_cuda_available(allow_import=True) else 'cpu'
-        try:
-            stt_cfg = get_stt_config()
-        except _NEMO_NONCRITICAL_EXCEPTIONS:
-            stt_cfg = {}
-        device = stt_cfg.get('nemo_device', device)
-
-        try:
-            if variant == 'onnx':
-                return _load_parakeet_onnx(device)
-            elif variant == 'mlx':
-                return _load_parakeet_mlx()
-            else:  # standard
-                return _load_parakeet_standard(device)
-        except Exception as e:
-            logging.exception(f"Failed to load Parakeet model (variant: {variant}): {e}")
-            return None
+def _load_legacy_parakeet(variant: str) -> tuple[Any, str]:
+    """Return the raw model and the transcription interface it actually supports."""
+    try:
+        if variant == "mlx":
+            # The native MLX loader owns its cache of resolved models.
+            model = _load_parakeet_mlx()
+            if model is not None:
+                return model, "mlx"
+            device = "cpu"
+        else:
+            device = _legacy_nemo_device(torch_backend=variant != "onnx")
+            if variant == "onnx":
+                cache_variant = "onnx" if device == "cpu" else f"onnx_{device}"
+                key = _get_model_cache_key("parakeet", cache_variant)
+                return _cached_nemo_model(key, lambda: _load_parakeet_onnx(device)), "onnx"
+        key = _standard_nemo_key("parakeet", device)
+        return _cached_nemo_model(key, lambda: _load_parakeet_standard(device)), "standard"
+    except Exception as e:
+        logging.exception(f"Failed to load Parakeet model (variant: {variant}): {e}")
+        return None, variant
 
 
 def _load_parakeet_standard(device: str):
@@ -620,12 +661,10 @@ def _load_parakeet_standard(device: str):
     # Configure for efficient inference
     model.change_decoding_strategy(None)  # Use greedy decoding for speed
 
-    model = model.cuda() if device == 'cuda' and _torch_cuda_available(allow_import=False) else model.cpu()
+    model = model.cuda() if device == 'cuda' else model.cpu()
 
     model.eval()
 
-    cache_key = _get_model_cache_key('parakeet', 'standard')
-    _model_cache[cache_key] = model
     logging.info(f"Successfully loaded Parakeet TDT model on {device}")
     return model
 
@@ -671,8 +710,6 @@ def _load_parakeet_onnx(device: str):
                 return [result] if result else ["[No transcription produced]"]
 
         model = ONNXParakeetModel(session, tokenizer)
-        cache_key = _get_model_cache_key('parakeet', 'onnx')
-        _model_cache[cache_key] = model
         logging.info("Successfully loaded Parakeet ONNX model with tokenizer")
         return model
 
@@ -686,11 +723,11 @@ def _load_parakeet_onnx(device: str):
 
 
 def _load_parakeet_mlx():
-    """Load MLX variant of Parakeet model for Apple Silicon."""
+    """Try the native MLX model, leaving fallback selection to the caller."""
     # Check if we're on macOS with Apple Silicon
     if sys.platform != 'darwin':
         logging.warning("MLX variant is only supported on macOS. Falling back to standard variant.")
-        return _load_parakeet_standard('cpu')
+        return None
 
     try:
         # Import the specialized MLX implementation
@@ -701,26 +738,22 @@ def _load_parakeet_mlx():
 
         if not check_mlx_available():
             logging.warning("MLX not available. Falling back to standard variant.")
-            return _load_parakeet_standard('cpu')
+            return None
 
         logging.info("Loading Parakeet MLX model using specialized implementation...")
         model = load_parakeet_mlx_model()
 
-        if model is not None:
-            cache_key = _get_model_cache_key('parakeet', 'mlx')
-            _model_cache[cache_key] = model
-            logging.info("Successfully loaded Parakeet MLX model")
-            return model
-        else:
+        if model is None:
             logging.warning("Failed to load MLX model. Falling back to standard variant.")
-            return _load_parakeet_standard('cpu')
+            return None
+        return model
 
     except ImportError as e:
         logging.warning(f"MLX implementation not available: {e}. Falling back to standard variant.")
-        return _load_parakeet_standard('cpu')
+        return None
     except Exception as e:
         logging.exception(f"Error loading Parakeet MLX model: {e}")
-        return _load_parakeet_standard('cpu')
+        return None
 
 
 #######################################################################################################################
@@ -944,8 +977,12 @@ def transcribe_with_parakeet(
         )
         loaded_runtime = validate_stt_loaded_runtime(loaded, route)
         model = loaded.components[0]
+        resolved_variant = variant
+    elif variant == "mlx":
+        model, resolved_variant = _load_legacy_parakeet(variant)
     else:
         model = load_parakeet_model(variant)
+        resolved_variant = variant
     if model is None:
         return f"[Error: Parakeet model ({variant}) could not be loaded]"
 
@@ -954,8 +991,13 @@ def transcribe_with_parakeet(
     audio_source: Union[np.ndarray, str] = audio_data
 
     try:
-        # Perform transcription based on variant
-        if variant == 'mlx':
+        # Chunk controls belong to the MLX and ONNX transcription interfaces.
+        chunk_options = {
+            "chunk_duration": chunk_duration,
+            "overlap_duration": overlap_duration,
+            "chunk_callback": chunk_callback,
+        } if resolved_variant in {"mlx", "onnx"} else {}
+        if resolved_variant == 'mlx':
             # Use specialized MLX transcription
             from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Parakeet_MLX import (
                 transcribe_with_parakeet_mlx as mlx_transcribe,
@@ -963,20 +1005,13 @@ def transcribe_with_parakeet(
             result = mlx_transcribe(
                 audio_source,
                 sample_rate=sample_rate,
-                chunk_duration=chunk_duration,
-                overlap_duration=overlap_duration,
-                chunk_callback=chunk_callback
+                **chunk_options,
             )
             transcriptions = [result] if result else ["[No transcription produced]"]
         elif isinstance(audio_source, np.ndarray):
             audio_np, model_sample_rate = _prepare_numpy_audio_for_nemo(audio_source, sample_rate)
             try:
-                transcriptions = model.transcribe(
-                    audio_np,
-                    chunk_duration=chunk_duration,
-                    overlap_duration=overlap_duration,
-                    chunk_callback=chunk_callback
-                )
+                transcriptions = model.transcribe(audio_np, **chunk_options)
             except _NEMO_NONCRITICAL_EXCEPTIONS as direct_err:
                 if execution_plan is not None:
                     raise STTTranscriptionError(
@@ -986,19 +1021,9 @@ def transcribe_with_parakeet(
                 audio_path = _temp_wav_from_numpy(audio_np, model_sample_rate)
                 audio_source = audio_path
                 cleanup_temp = True
-                transcriptions = model.transcribe(
-                    audio_source,
-                    chunk_duration=chunk_duration,
-                    overlap_duration=overlap_duration,
-                    chunk_callback=chunk_callback
-                )
+                transcriptions = model.transcribe(audio_source, **chunk_options)
         else:
-            transcriptions = model.transcribe(
-                audio_source,
-                chunk_duration=chunk_duration,
-                overlap_duration=overlap_duration,
-                chunk_callback=chunk_callback
-            )
+            transcriptions = model.transcribe(audio_source, **chunk_options)
 
         if transcriptions and len(transcriptions) > 0:
             result = transcriptions[0]
@@ -1089,19 +1114,15 @@ def transcribe_with_nemo(
 
 
 def unload_nemo_models():
-    """Unload all cached Nemo models to free memory."""
-    global _model_cache
-
-    for key, model in _model_cache.items():
-        try:
-            # Try to free GPU memory if applicable
-            if hasattr(model, 'cpu'):
-                model.cpu()
-            del model
-        except _NEMO_NONCRITICAL_EXCEPTIONS as free_err:
-            logging.debug(f"Failed to release Nemo model resources: key={key}, error={free_err}")
-
-    _model_cache.clear()
+    """Evict cached models without changing the devices of live inference handles."""
+    global _model_cache_generation
+    with _model_cache_lock:
+        _model_cache_generation += 1
+        # Keep destructors outside the lock. Transcriptions and preloaded
+        # runtimes keep their own strong references until they finish.
+        evicted = list(_model_cache.values())
+        _model_cache.clear()
+    evicted.clear()
 
     # Force garbage collection
     import gc

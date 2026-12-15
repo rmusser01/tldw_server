@@ -161,7 +161,9 @@ async def test_admin_bulk_email_change_of_another_user_still_applies(admin_clien
 
 
 @pytest.mark.real_audit
-async def test_reset_admin_password_cli_clears_a_lock(real_audit_service, admin_client, capsys) -> None:
+async def test_reset_admin_password_cli_clears_a_lock(
+    real_audit_service, admin_client, capsys, stop_own_audit_services
+) -> None:
     ctx = admin_client
     await set_lock(ctx.bob_id)
     ok = await reset_user_password("bob", "Tr1cky-Harbor-Quartz!")
@@ -205,7 +207,9 @@ async def _give_bob_mfa(ctx) -> None:
 
 
 @pytest.mark.real_audit
-async def test_reset_admin_password_cli_can_turn_mfa_off(real_audit_service, admin_client, capsys) -> None:
+async def test_reset_admin_password_cli_can_turn_mfa_off(
+    real_audit_service, admin_client, capsys, stop_own_audit_services
+) -> None:
     ctx = admin_client
     await _give_bob_mfa(ctx)
     try:

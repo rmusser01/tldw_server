@@ -68,7 +68,7 @@ def _user() -> object:
 
 
 class _DbFailure:
-    def get_media_by_id(
+    def get_media_status_by_id(
         self,
         _media_id: int,
         include_deleted: bool = False,
@@ -78,7 +78,7 @@ class _DbFailure:
 
 
 class _PdfDb:
-    def get_media_by_id(
+    def get_media_status_by_id(
         self,
         media_id: int,
         include_deleted: bool = False,

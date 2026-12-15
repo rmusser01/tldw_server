@@ -7,6 +7,9 @@ answers are grounded in retrieved context using a claim-level approach:
 2. Verify each claim against the retrieved context
 3. Score = supported_claims / total_claims
 
+A valid empty claim list scores 1.0. A malformed extraction or verdict leaves
+the score unset and reports invalid_model_output in the result metadata.
+
 This complements the existing guardrails.py (which does hard-citation and
 numeric fidelity checks) by providing a scored faithfulness metric with
 per-claim breakdown, useful for debugging hallucinations.
@@ -24,9 +27,8 @@ from loguru import logger
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 
 from tldw_Server_API.app.core.LLM_Calls.structured_output import (
-    StructuredOutputOptions,
     StructuredOutputParseError,
-    parse_structured_output,
+    parse_first_json_container,
 )
 
 from .rag_protocols import LLMProtocol
@@ -68,7 +70,7 @@ class FaithfulnessResult:
     """Detailed result of faithfulness evaluation.
 
     Attributes:
-        score: Faithfulness score between 0.0 and 1.0.
+        score: Faithfulness score between 0.0 and 1.0, or None for an unavailable judgment.
         claims: List of extracted claims with verification results.
         reasoning: Overall reasoning for the score.
     """
@@ -76,7 +78,6 @@ class FaithfulnessResult:
     score: float | None
     claims: list[ClaimVerification]
     reasoning: str
-    # A moderation refusal leaves the response unverified: no score (never 0.0), out of every average.
     failure_code: str | None = None
     verification_available: bool = True
 
@@ -100,6 +101,17 @@ def _unverified_by_policy() -> FaithfulnessResult:
         claims=[],
         reasoning="Verification skipped: the request was refused.",
         failure_code="llm_policy_refused",
+        verification_available=False,
+    )
+
+
+def _invalid_judgment() -> FaithfulnessResult:
+    """An unusable extraction or verdict leaves the whole response unscored."""
+    return FaithfulnessResult(
+        score=None,
+        claims=[],
+        reasoning="The evaluator returned an invalid judgment.",
+        failure_code="invalid_model_output",
         verification_available=False,
     )
 
@@ -172,7 +184,7 @@ class FaithfulnessEvaluator:
         context: str,
         query: str | None = None,
     ) -> float | None:
-        """Evaluate faithfulness, returning a single score (None when moderation refused the verification).
+        """Evaluate faithfulness, returning a single score or None when the judgment is unavailable.
 
         Args:
             response: The generated response to evaluate.
@@ -180,7 +192,7 @@ class FaithfulnessEvaluator:
             query: Optional original query (unused, for protocol compat).
 
         Returns:
-            Faithfulness score between 0.0 and 1.0.
+            Faithfulness score between 0.0 and 1.0, or None for an unavailable judgment.
         """
         result = await self.evaluate_detailed(response, context)
         return result.score
@@ -230,6 +242,8 @@ class FaithfulnessEvaluator:
                 reasoning="Claim extraction failed.",
             )
 
+        if claims is None:
+            return _invalid_judgment()
         if not claims:
             return FaithfulnessResult(
                 score=1.0,
@@ -245,6 +259,8 @@ class FaithfulnessEvaluator:
         for claim in claims:
             try:
                 verification = await self._verify_claim(claim, context)
+                if verification is None:
+                    return _invalid_judgment()
                 verifications.append(verification)
             except LLMPolicyRefusal:
                 return _unverified_by_policy()  # one refused claim leaves the response unverified, not unsupported
@@ -281,20 +297,27 @@ class FaithfulnessEvaluator:
             reasoning=reasoning,
         )
 
-    async def _extract_claims(self, response: str) -> list[str]:
+    async def _extract_claims(self, response: str) -> list[str] | None:
         """Extract factual claims from a response."""
         prompt = CLAIM_EXTRACTION_PROMPT.format(response=response)
         llm_response = await self.llm.generate(prompt)
-        claims = _parse_json_array(llm_response)
-        return [str(claim) for claim in claims if claim]
+        return _parse_json_array(llm_response)
 
-    async def _verify_claim(self, claim: str, context: str) -> ClaimVerification:
-        """Verify a single claim against context."""
+    async def _verify_claim(self, claim: str, context: str) -> ClaimVerification | None:
+        """Read a boolean verdict, accepting legacy true/false strings and integer 0/1."""
         prompt = CLAIM_VERIFICATION_PROMPT.format(claim=claim, context=context)
         llm_response = await self.llm.generate(prompt)
         result = _parse_json_object(llm_response)
 
-        supported = bool(result.get("supported", False))
+        verdict = result.get("supported")
+        if isinstance(verdict, bool):
+            supported = verdict
+        elif isinstance(verdict, int) and verdict in (0, 1):
+            supported = bool(verdict)
+        elif isinstance(verdict, str) and verdict.strip().lower() in {"true", "false"}:
+            supported = verdict.strip().lower() == "true"
+        else:
+            return None
         reasoning = str(result.get("reasoning", "No reasoning provided."))
 
         return ClaimVerification(
@@ -304,38 +327,29 @@ class FaithfulnessEvaluator:
         )
 
 
-def _parse_json_array(text: str) -> list[str]:
-    """Parse a JSON array from LLM response, with fallback extraction."""
+def _parse_json_array(text: str) -> list[str] | None:
+    """Read claims from an array or legacy wrapper. Only an explicit empty array certifies no claims."""
     try:
-        payload = parse_structured_output(
-            text,
-            options=StructuredOutputOptions(parse_mode="lenient", strip_think_tags=True),
-        )
-        if isinstance(payload, list):
-            return [str(item) for item in payload]
+        payload = parse_first_json_container(text)
         if isinstance(payload, dict):
-            claims = payload.get("claims")
-            if isinstance(claims, list):
-                return [str(item) for item in claims]
+            payload = payload.get("claims")
+        if not isinstance(payload, list) or not all(isinstance(item, str) for item in payload):
+            return None
+        if payload:
+            return [claim for claim in payload if claim.strip()] or None
+        return []
     except StructuredOutputParseError:
-        pass
-
-    return []
+        return None
 
 
 def _parse_json_object(text: str) -> dict[str, object]:
     """Parse a JSON object from LLM response, with fallback extraction."""
     try:
-        payload = parse_structured_output(
-            text,
-            options=StructuredOutputOptions(parse_mode="lenient", strip_think_tags=True),
-        )
+        payload = parse_first_json_container(text)
         if isinstance(payload, dict):
-            return {str(k): v for k, v in payload.items()}
-        if isinstance(payload, list):
-            for item in payload:
-                if isinstance(item, dict):
-                    return {str(k): v for k, v in item.items()}
+            return payload
+        if isinstance(payload, list) and len(payload) == 1 and isinstance(payload[0], dict):
+            return payload[0]
     except StructuredOutputParseError:
         pass
 

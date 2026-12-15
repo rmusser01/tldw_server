@@ -256,3 +256,79 @@ async def test_turning_mfa_on_succeeds_when_the_mail_fails(tmp_path, monkeypatch
         )
         assert done.status_code == 200, done.text
         assert asked == ["mfa-user@example.com"] and await _mfa_is_on(pool, uid)
+
+
+# The wrong-password limit on the two MFA routes (TASK-15641).
+
+TOO_MANY_PASSWORDS = "Too many wrong passwords. Try again later."
+
+
+def _sign_in(client) -> dict[str, str]:
+    signed_in = client.post("/api/v1/auth/login", data={"username": "mfa-user", "password": PASSWORD})
+    assert signed_in.status_code == 200, signed_in.text
+    return {"Authorization": f"Bearer {signed_in.json()['access_token']}"}
+
+
+@pytest.mark.asyncio
+async def test_mfa_verify_counts_wrong_passwords(tmp_path, monkeypatch):
+    """Five wrong passwords, then the check is refused, also for the right password. A request without a
+    password is still told that one is needed."""
+    pool, uid, _unused = await _mfa_user(tmp_path, monkeypatch, enabled=False)
+
+    from tldw_Server_API.app.main import app
+
+    with TestClient(app) as client:
+        headers, secret = _start_enrolment(client)
+
+        def _verify(**password_field):
+            return client.post(
+                "/api/v1/auth/mfa/verify", headers=headers, json={"token": pyotp.TOTP(secret).now(), **password_field}
+            )
+
+        wrong = [_verify(current_password="not-the-password") for _ in range(5)]
+        sixth = _verify(current_password=PASSWORD)
+        without = _verify()
+        assert [(r.status_code, r.json()["detail"]["code"]) for r in wrong] == [(403, "current_password_invalid")] * 5
+        assert (sixth.status_code, sixth.json()["detail"]) == (
+            429,
+            {"code": "current_password_rate_limited", "message": TOO_MANY_PASSWORDS},
+        )
+        assert 1 <= int(sixth.headers["Retry-After"]) <= 900
+        assert (without.status_code, without.json()["detail"]["code"]) == (403, "current_password_required")
+        assert not await _mfa_is_on(pool, uid)
+
+
+@pytest.mark.asyncio
+async def test_mfa_disable_counts_wrong_passwords(tmp_path, monkeypatch):
+    """A wrong password is answered 401 (it was an unhandled error) and counted; then the check is refused."""
+    await _mfa_user(tmp_path, monkeypatch, enabled=False)
+
+    from tldw_Server_API.app.main import app
+
+    with TestClient(app) as client:
+        headers = _sign_in(client)
+
+        def _disable(password: str):
+            return client.post("/api/v1/auth/mfa/disable", headers=headers, data={"password": password})
+
+        wrong = [_disable("not-the-password") for _ in range(5)]
+        sixth = _disable(PASSWORD)
+        assert [(r.status_code, r.json()) for r in wrong] == [(401, {"detail": "Invalid credentials"})] * 5
+        assert (sixth.status_code, sixth.json()) == (429, {"detail": TOO_MANY_PASSWORDS})
+        assert 1 <= int(sixth.headers["Retry-After"]) <= 900
+
+
+@pytest.mark.asyncio
+async def test_mfa_disable_with_the_password_works(tmp_path, monkeypatch):
+    """The write joins the request's transaction: on a connection of its own SQLite refused it (database is locked)."""
+    pool, uid, secret = await _mfa_user(tmp_path, monkeypatch, enabled=False)
+
+    from tldw_Server_API.app.core.AuthNZ.mfa_service import get_mfa_service
+    from tldw_Server_API.app.main import app
+
+    with TestClient(app) as client:
+        headers = _sign_in(client)
+        assert await get_mfa_service().enable_mfa(uid, secret, ["backup-code-1"])
+        done = client.post("/api/v1/auth/mfa/disable", headers=headers, data={"password": PASSWORD})
+        assert (done.status_code, done.json()) == (200, {"message": "MFA has been disabled"}), done.text
+        assert not await _mfa_is_on(pool, uid)

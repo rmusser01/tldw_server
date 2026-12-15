@@ -419,27 +419,6 @@ def upsert_email_message_graph(
                 ),
             )
 
-        if self.backend_type == BackendType.SQLITE:
-            with suppress(_MEDIA_NONCRITICAL_EXCEPTIONS):
-                self._execute_with_connection(
-                    conn,
-                    (
-                        "INSERT OR REPLACE INTO email_fts "
-                        "(rowid, subject, body_text, from_text, to_text, cc_text, bcc_text, label_text) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
-                    ),
-                    (
-                        email_message_id,
-                        resolved_subject or "",
-                        str(body_text or ""),
-                        resolved_from or "",
-                        resolved_to or "",
-                        resolved_cc or "",
-                        resolved_bcc or "",
-                        label_text or "",
-                    ),
-                )
-
         return {
             "email_message_id": email_message_id,
             "source_id": source_id,

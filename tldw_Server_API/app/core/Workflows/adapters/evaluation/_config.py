@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import Field
+from pydantic import AliasChoices, Field
 
 from tldw_Server_API.app.core.Workflows.adapters._base import BaseAdapterConfig
 
@@ -27,17 +27,40 @@ class EvaluationsConfig(BaseAdapterConfig):
     rubric: dict[str, Any] | None = Field(None, description="Custom evaluation rubric")
 
 
-class QuizEvaluateConfig(BaseAdapterConfig):
-    """Config for quiz evaluation adapter."""
+_QuizInputTemplate = Annotated[str, Field(pattern=r"^\s*\{\{[\s\S]+\}\}\s*$")]
 
-    questions: list[dict[str, Any]] = Field(..., description="Quiz questions with answers")
-    user_answers: list[Any] = Field(..., description="User's answers")
-    scoring: Literal["binary", "partial", "weighted"] = Field(
-        "binary", description="Scoring method"
+
+class QuizGradingOptions(BaseAdapterConfig):
+    """Answer and scoring fields consumed after workflow templates resolve."""
+
+    user_answers: list[Any] | _QuizInputTemplate = Field(
+        default_factory=list,
+        validation_alias=AliasChoices("user_answers", "answers"),
+        description=(
+            "Answers in question order, or records with question_id and user_answer. "
+            "Accepts the legacy answers alias. An explicit user_answers list takes precedence."
+        ),
     )
-    provide_feedback: bool = Field(True, description="Provide feedback for each answer")
-    provider: str | None = Field(None, description="LLM provider for evaluation")
-    model: str | None = Field(None, description="Model for evaluation")
+    scoring: Literal["binary", "partial", "weighted"] = Field(
+        "weighted",
+        description=(
+            "Binary counts each question equally. Weighted uses question points. "
+            "Partial awards proportional points for multi_select and matching."
+        ),
+    )
+    passing_score: float = Field(70, ge=0, le=100, description="Percentage required to pass")
+    provide_feedback: bool = Field(False, description="Include a local grading explanation for each answer")
+
+
+class QuizEvaluateConfig(QuizGradingOptions):
+    """Published configuration for the quiz evaluation adapter."""
+
+    questions: list[dict[str, Any]] | _QuizInputTemplate = Field(
+        default_factory=list,
+        description="Questions with correct_answer. Defaults to the preceding step's questions.",
+    )
+    provider: str | None = Field(None, description="Legacy provider hint. Quiz grading runs locally.")
+    model: str | None = Field(None, description="Legacy model hint. Quiz grading runs locally.")
 
 
 class EvalReadabilityConfig(BaseAdapterConfig):

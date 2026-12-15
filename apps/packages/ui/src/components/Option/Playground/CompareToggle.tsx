@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next"
 import { GitCompare, X, Plus, Settings2 } from "lucide-react"
 import { Tooltip, Popover, Select } from "antd"
 import { ProviderIcons } from "@/components/Common/ProviderIcon"
+import { COMPOSER_TOOLBAR_TOKENS } from "@/components/Chat/composer/composer-toolbar-tokens"
 
 interface Model {
   model: string
@@ -29,6 +30,10 @@ interface CompareToggleProps {
   onRemoveModel: (modelId: string) => void
   /** Open full compare settings modal */
   onOpenSettings?: () => void
+  /** Start with the Add models popover open (Compare was just started from the model picker). */
+  autoOpenAddModels?: boolean
+  /** Phones: one "{{count}} models" pill that opens the same popover. */
+  compact?: boolean
 }
 
 export const CompareToggle: React.FC<CompareToggleProps> = ({
@@ -40,10 +45,12 @@ export const CompareToggle: React.FC<CompareToggleProps> = ({
   maxModels,
   onAddModel,
   onRemoveModel,
-  onOpenSettings
+  onOpenSettings,
+  autoOpenAddModels = false,
+  compact = false
 }) => {
   const { t } = useTranslation(["playground", "common"])
-  const [popoverOpen, setPopoverOpen] = React.useState(false)
+  const [popoverOpen, setPopoverOpen] = React.useState(autoOpenAddModels)
 
   if (!featureEnabled) {
     return null
@@ -156,6 +163,27 @@ export const CompareToggle: React.FC<CompareToggleProps> = ({
     </div>
   )
 
+  if (compact && active) {
+    const countLabel = t("playground:compare.modelCount", "{{count}} models", { count: selectedModels.length })
+    return (
+      <Popover
+        content={popoverContent}
+        trigger="click"
+        placement="bottomRight"
+        open={popoverOpen}
+        onOpenChange={setPopoverOpen}>
+        <button
+          type="button"
+          data-testid="compare-compact-pill"
+          aria-label={countLabel}
+          className={`${COMPOSER_TOOLBAR_TOKENS.textControl} border border-primary/50 bg-primary/10 text-primary`}>
+          <GitCompare className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>{countLabel}</span>
+        </button>
+      </Popover>
+    )
+  }
+
   return (
     <div className="inline-flex items-center gap-1">
       {/* Main toggle button */}
@@ -179,7 +207,7 @@ export const CompareToggle: React.FC<CompareToggleProps> = ({
           <GitCompare className="h-3.5 w-3.5" />
           <span>{t("playground:compare.label", "Compare")}</span>
           {active && selectedModels.length > 0 && (
-            <span className="rounded-full bg-primary px-1.5 py-0.5 text-[9px] font-semibold text-white">
+            <span className="rounded-full bg-primary px-1.5 py-0.5 text-[9px] font-semibold text-primary-foreground">
               {selectedModels.length}
             </span>
           )}

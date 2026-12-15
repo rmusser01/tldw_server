@@ -358,12 +358,15 @@ class MFAService:
             logger.error(f"Failed to enable MFA: {e}")
             return False
 
-    async def disable_mfa(self, user_id: int) -> bool:
+    async def disable_mfa(self, user_id: int, *, conn: Any | None = None) -> bool:
         """
         Disable MFA for a user
 
         Args:
             user_id: User's ID
+            conn: A connection inside the caller's transaction. The write then joins that transaction, through a
+                repository on the current pool (as ``enable_mfa`` does). A caller that holds the user's row, or
+                any SQLite request transaction, must pass it: a second connection could not write.
 
         Returns:
             True if successfully disabled
@@ -372,10 +375,11 @@ class MFAService:
             await self.initialize()
 
         try:
-            repo = self._get_repo()
+            repo = self._get_repo() if conn is None else AuthnzMfaRepo(await get_db_pool())
             await repo.clear_mfa_config(
                 user_id=user_id,
                 updated_at=datetime.now(timezone.utc),
+                conn=conn,
             )
 
             logger.info(f"MFA disabled for user {user_id}")

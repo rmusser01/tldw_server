@@ -59,6 +59,7 @@ import {
   formatSelectedHistory
 } from "@/db/dexie/helpers"
 import { generateHistory } from "@/utils/generate-history"
+import { parseProviderQualifiedModelSelection } from "@/utils/resolve-api-provider"
 import { excludeLocalRagDiagnostics } from "@/utils/local-rag-diagnostic"
 import { createImageDataUrl } from "@/utils/image-utils"
 import { humanMessageFormatter } from "@/utils/human-message"
@@ -71,6 +72,7 @@ import { removeReasoning } from "@/libs/reasoning"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import { linkServerChatMirror, serverChatMirrorOwnerKey } from "@/db/dexie/server-chat-mirror"
 import { getSearchSettings } from "@/services/search"
+import { WEB_SEARCH_FAILED_EVENT } from "@/utils/web-search-events"
 import { resolveImageBackendCandidates } from "@/utils/image-backends"
 import {
   getImageBackendConfigs,
@@ -314,7 +316,7 @@ const normalizeImageBackendOverride = (
   return trimmed || null
 }
 
-const normalChatModeDefinition: ChatModeDefinition<NormalChatModeParams> = {
+export const normalChatModeDefinition: ChatModeDefinition<NormalChatModeParams> = {
   id: "normal",
   buildUserMessage: (ctx) => ({
     isBot: false,
@@ -539,6 +541,9 @@ const normalChatModeDefinition: ChatModeDefinition<NormalChatModeParams> = {
     let webSearchSources: any[] = []
     let webSearchSystemMessage: any | null = null
     let webSearchResults: any[] = []
+    // What the answer's notes report: a search that returned (even with nothing) vs one that threw.
+    let webSearchRan = false
+    let webSearchFailed = false
     const messageForModel = ctx.messageForModel ?? ctx.message
 
     let humanMessage = await humanMessageFormatter({
@@ -644,12 +649,16 @@ const normalChatModeDefinition: ChatModeDefinition<NormalChatModeParams> = {
 
         webSearchResults = res?.web_search_results_dict?.results || []
         webSearchSources = buildWebSearchSources(webSearchResults)
+        webSearchRan = true
       } catch (error) {
         ctx.assertPreparationCurrent?.()
         if (ctx.signal.aborted || isRequestConfigScopeChangedError(error)) {
           throw error
         }
         console.error("Web search failed, continuing without context", error)
+        webSearchFailed = true
+        if (typeof window !== "undefined")
+          window.dispatchEvent(new Event(WEB_SEARCH_FAILED_EVENT))
       } finally {
         if (ctx.setIsSearchingInternet) {
           ctx.setIsSearchingInternet(false)
@@ -670,10 +679,15 @@ const normalChatModeDefinition: ChatModeDefinition<NormalChatModeParams> = {
       }
     }
 
+    const parsedTarget = parseProviderQualifiedModelSelection(ctx.selectedModel)
     let applicationChatHistory = generateHistory(
       ctx.historyForModel ?? ctx.history,
       ctx.selectedModel,
-      ctx.historyTurn ? { versioned: true } : undefined
+      {
+        ...(ctx.historyTurn ? { versioned: true } : {}),
+        targetProvider: parsedTarget.provider,
+        targetModel: parsedTarget.modelId || ctx.selectedModel
+      }
     )
     const baseSystemPrompts: string[] = []
     const overlayPrompt = ctx.overlaySystemPrompt?.trim() || ""
@@ -775,7 +789,9 @@ const normalChatModeDefinition: ChatModeDefinition<NormalChatModeParams> = {
       humanMessage,
       sources: webSearchSources,
       promptId,
-      promptContent
+      promptContent,
+      ...(webSearchRan ? { webSearchRan } : {}),
+      ...(webSearchFailed ? { webSearchFailed } : {})
     }
   }
 }
@@ -1477,7 +1493,7 @@ const captureNormalHistoryTurn = async (
       endReplyWrite?.(turn.persistence === "server" ? "unknown" : data.content.trim() ? "failed" : "unknown")
       const failure = !data.outcome && !data.stoppedBeforeReply && error != null
         ? decodeChatErrorPayload(
-            buildFriendlyErrorMessage(error, { modelLabel: turn.replyModel?.label })
+            buildFriendlyErrorMessage(error, { modelLabel: turn.replyModel?.label, provider: turn.replyModel?.provider })
           )
         : null
       // A server-settled turn stopped before any text (whitespace counts as none, as in
@@ -1501,7 +1517,9 @@ const captureNormalHistoryTurn = async (
                 : {})
             } : {}),
             ...(failure ? { failure_reason: `${failure.summary} ${failure.hint}` } : {}),
-            ...(failure?.recoveryAction === "open-model-selector"
+            ...(failure?.provider ? { failure_provider: failure.provider } : {}),
+            ...(failure?.recoveryAction === "open-model-selector" ||
+            failure?.recoveryAction === "open-model-settings"
               ? { failure_action: failure.recoveryAction }
               : {}),
             ...(data.stoppedBeforeReply ? { stopped_before_reply: true as const } : {})
@@ -1827,6 +1845,19 @@ export const runChatModeWithHistory = async <TParams extends ChatModeParamsBase 
     return result
   } catch (error) {
     earlyQuestion?.withdraw()
+    // The selection read (assertOwnerLease) reports both an aborted signal and
+    // a lost owner lease as request_config_scope_changed (W8-4).
+    // - Quiet: either one after a Stop, as a cancellation. This includes the
+    //   side panel's Stop when it switches tab or chat, which also loses the
+    //   lease; the draft restore stays gated by its owner check.
+    // - Loud: an account or scope change (scopeInvalidatedSignal), even with a
+    //   Stop, and any scope error without a Stop.
+    if (wasChatTurnStoppedByUser(signal) && !servicePromptSnapshot?.scopeInvalidatedSignal.aborted &&
+        (error as { code?: unknown } | null)?.code === "request_config_scope_changed") {
+      const cancelled = new Error("Request cancelled", { cause: error })
+      cancelled.name = "AbortError"
+      throw cancelled
+    }
     throw error
   } finally {
     stopWatchingPreparationIds?.()

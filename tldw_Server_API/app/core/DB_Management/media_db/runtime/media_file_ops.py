@@ -19,6 +19,7 @@ def insert_media_file(
     file_size: int | None = None,
     mime_type: str | None = None,
     checksum: str | None = None,
+    replace_original: bool = False,
 ) -> str:
     return MediaFilesRepository.from_legacy_db(self).insert(
         media_id=media_id,
@@ -28,6 +29,7 @@ def insert_media_file(
         file_size=file_size,
         mime_type=mime_type,
         checksum=checksum,
+        replace_original=replace_original,
     )
 
 

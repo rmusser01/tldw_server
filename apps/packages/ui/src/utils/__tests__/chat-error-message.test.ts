@@ -153,6 +153,30 @@ describe("provider failures name the model (CC-N2)", () => {
       }
     })
 
+  it("gives a legacy Anthropic key refusal provider-specific recovery", () => {
+    const error = new Error("Stream completion failed", {
+      cause: new Error("Anthropic authentication_error: invalid x-api-key")
+    })
+    const bubble = decodeChatErrorPayload(buildFriendlyErrorMessage(error, { modelLabel: "claude (Anthropic)" }))
+    expect(bubble?.summary).toBe("The provider rejected the credentials for claude (Anthropic).")
+    expect(bubble?.hint).toMatch(/provider key/)
+  })
+
+  it("recognizes the legacy bare key message for a known Anthropic request", () => {
+    const error = new Error("Stream completion failed", { cause: new Error("invalid x-api-key") })
+    const context = { modelLabel: "claude (Anthropic)", provider: "anthropic" }
+    expect(decodeChatErrorPayload(buildFriendlyErrorMessage(error, context))?.hint).toMatch(/provider key/)
+    const serverRefusal = Object.assign(new Error("invalid x-api-key"), { status: 401 })
+    expect(decodeChatErrorPayload(buildFriendlyErrorMessage(serverRefusal, context))?.summary)
+      .toBe("An API key was rejected.")
+  })
+
+  it.each([401, 403, 429])("keeps an unqualified tldw HTTP %s separate from provider refusals", status => {
+    const error = new Error("Stream completion failed", { cause: { status, detail: "Request denied" } })
+    expect(decodeChatErrorPayload(buildFriendlyErrorMessage(error, { modelLabel: "claude (Anthropic)" }))?.summary)
+      .not.toMatch(/provider|Anthropic|claude/)
+  })
+
   it("says which model didn't answer and offers Switch model", () => {
     expect(
       decodeChatErrorPayload(
@@ -181,6 +205,17 @@ describe("provider failures name the model (CC-N2)", () => {
     expect(decodeChatErrorPayload(buildFriendlyErrorMessage(providerDown()))?.summary).toBe(
       "Couldn't reach this model's provider."
     )
+  })
+
+  it("keeps only the known provider identifier in the failure saved with the chat", () => {
+    const bubble = decodeChatErrorPayload(buildFriendlyErrorMessage(providerDown(), {
+      modelLabel: "gemma3 (Ollama)", provider: "ollama"
+    }))
+    expect(bubble?.provider).toBe("ollama")
+    const gateway = decodeChatErrorPayload(buildFriendlyErrorMessage({ status: 502 }, {
+      modelLabel: "gemma3 (Ollama)", provider: "ollama"
+    }))
+    expect(gateway?.provider).toBeUndefined()
   })
 
   it("passes the model label through buildAssistantErrorContent", () => {

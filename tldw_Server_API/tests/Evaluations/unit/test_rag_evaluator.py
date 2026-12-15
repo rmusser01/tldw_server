@@ -45,11 +45,10 @@ class TestRAGEvaluatorInit:
         assert evaluator.embedding_model == "text-embedding-3-small"
         # Note: embedding_available is checked lazily on first use
 
-    @patch('tldw_Server_API.app.core.Evaluations.rag_evaluator.create_embedding')
-    def test_embedding_availability_check(self, mock_create_embedding):
-        """Test checking embedding availability."""
+    def test_embedding_availability_check(self, runtime_embeddings):
+        """Test checking embedding availability (the probe blocks on the shared loop thread)."""
         # Test successful embedding check
-        mock_create_embedding.return_value = [0.1] * 1536
+        runtime_embeddings.return_value = [[0.1] * 1536]
         evaluator = RAGEvaluator(
             embedding_provider="openai",
             embedding_model="text-embedding-3-small"
@@ -59,7 +58,7 @@ class TestRAGEvaluatorInit:
         assert evaluator.embedding_available is True
 
         # Test failed embedding check
-        mock_create_embedding.side_effect = RuntimeError("API key not found")
+        runtime_embeddings.side_effect = RuntimeError("API key not found")
         evaluator2 = RAGEvaluator(
             embedding_provider="openai",
             embedding_model="text-embedding-3-small"
@@ -104,13 +103,14 @@ class TestContextRelevance:
         """Test context relevance with edge cases."""
         evaluator = RAGEvaluator()
 
-        # Test empty context - should return 0 without calling API
+        # An empty context list has no judgment to score.
         metric_name, result = await evaluator._evaluate_context_relevance(
             "Test query",
             [],
             "openai"
         )
-        assert result["score"] == 0.0  # Empty contexts get 0.0 score
+        assert result["score"] is None
+        assert result["metadata"]["judged_count"] == 0
         mock_analyze.assert_not_called()  # No API call for empty context
         mock_analyze.reset_mock()
 
@@ -210,14 +210,13 @@ class TestAnswerSimilarity:
     """Test answer similarity evaluation."""
 
     @pytest.mark.asyncio
-    @patch('tldw_Server_API.app.core.Evaluations.rag_evaluator.create_embedding')
-    async def test_answer_similarity_with_embeddings(self, mock_create_embedding):
+    async def test_answer_similarity_with_embeddings(self, runtime_embeddings):
         """Test answer similarity using embeddings."""
         # Create mock embeddings with known cosine similarity
         embedding1 = [1.0, 0.0, 0.0]
         embedding2 = [0.8, 0.6, 0.0]  # Cosine similarity = 0.8
 
-        mock_create_embedding.side_effect = [embedding1, embedding2]
+        runtime_embeddings.return_value = [embedding1, embedding2]
 
         evaluator = RAGEvaluator(
             embedding_provider="openai",
@@ -233,7 +232,7 @@ class TestAnswerSimilarity:
         assert metric_name == "answer_similarity"
         assert result["method"] == "embeddings"
         assert 0 <= result["score"] <= 1
-        assert mock_create_embedding.call_count == 2
+        assert runtime_embeddings.call_count == 1
 
     @pytest.mark.asyncio
     async def test_answer_similarity_fallback_to_llm(self):
@@ -415,11 +414,12 @@ class TestErrorHandling:
 
         evaluator = RAGEvaluator()
 
-        # _evaluate_context_relevance catches errors and returns 0.0 scores
+        # The missing provider judgment is recorded against its input position.
         metric_name, result = await evaluator._evaluate_context_relevance("query", ["context"], "openai")
 
         assert metric_name == "context_relevance"
-        assert result["score"] == 0.0  # Caught exception should result in 0.0
+        assert result["score"] is None
+        assert result["metadata"]["individual_scores"] == [None]
 
     @pytest.mark.asyncio
     @patch(
@@ -432,15 +432,14 @@ class TestErrorHandling:
 
         evaluator = RAGEvaluator()
 
-        # Should handle invalid response and return 0.0
         metric_name, result = await evaluator._evaluate_context_relevance("query", ["context"], "openai")
-        assert result["score"] == 0.0  # Invalid response gets handled as 0.0
+        assert result["score"] is None
+        assert result["metadata"]["failed_count"] == 1
 
     @pytest.mark.asyncio
-    @patch('tldw_Server_API.app.core.Evaluations.rag_evaluator.create_embedding')
-    async def test_handle_embedding_failure(self, mock_create_embedding):
+    async def test_handle_embedding_failure(self, runtime_embeddings):
         """Test handling of embedding API failures."""
-        mock_create_embedding.side_effect = RuntimeError("Embedding API error")
+        runtime_embeddings.side_effect = RuntimeError("Embedding API error")
 
         evaluator = RAGEvaluator(
             embedding_provider="openai",

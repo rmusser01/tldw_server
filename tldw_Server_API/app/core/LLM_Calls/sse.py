@@ -44,6 +44,13 @@ def sse_data(payload: dict[str, Any]) -> str:
     return f"data: {json.dumps(payload)}\n\n"
 
 
+def sse_text(text: str) -> str:
+    """Encode a single text event, including leading spaces and trailing empty lines."""
+    # SSE normalizes CR and CRLF to LF on the wire.
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    return "".join(f"data: {line}\n" for line in lines) + "\n"
+
+
 def sse_event(name: str, payload: dict[str, Any]) -> str:
     """Return a named SSE event frame (``event:`` line plus one data line)."""
     return f"event: {name}\ndata: {json.dumps(payload)}\n\n"

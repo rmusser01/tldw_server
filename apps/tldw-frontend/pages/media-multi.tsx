@@ -1,6 +1,13 @@
 import dynamic from "next/dynamic"
-import { withPageTitle } from "@web/components/navigation/withPageTitle"
 
-const MediaAnalysis = dynamic(() => import("@/routes/option-media-multi"), { ssr: false })
+const RouteRedirect = dynamic(
+  () =>
+    import("@web/components/navigation/RouteRedirect").then(
+      (mod) => mod.RouteRedirect
+    ),
+  { ssr: false }
+)
 
-export default withPageTitle("Media Analysis", MediaAnalysis)
+export default function MediaMultiRedirectPage() {
+  return <RouteRedirect to="/media?view=compare" />
+}

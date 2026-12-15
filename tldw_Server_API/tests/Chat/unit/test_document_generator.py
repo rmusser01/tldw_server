@@ -144,6 +144,78 @@ class TestDocumentGeneratorService:
         # The service creates its own tables, or we accept that core tables exist
         assert len(table_names) >= 2  # Should have at least some tables
 
+    def test_timeline_history_does_not_read_attachment_blobs(self, service, real_db):
+        import sqlite3
+
+        def deny_blobs(action, table, column, _db, _trigger):
+            if action == sqlite3.SQLITE_READ and table in {"messages", "message_images"} and column == "image_data":
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        conn = real_db.get_connection()
+        conn.set_authorizer(deny_blobs)
+        try:
+            context = service.get_conversation_context(real_db.test_conversation_id)
+        finally:
+            conn.set_authorizer(None)
+        assert any(row["content"] == "Hello, how are you?" for row in context)
+
+    @pytest.mark.parametrize("focus", [None, "requested event", "requested event " + "x" * 500])
+    def test_timeline_context_preserves_recent_text_and_focus_within_budget(self, service, focus):
+        messages = [
+            {"timestamp": "2024-01-01", "role": "user", "content": "old" * 200},
+            {"timestamp": "2024-01-02", "role": "assistant", "content": "Newest event"},
+        ]
+        context = service.format_context_for_llm(messages, focus, max_context_length=128)
+        assert len(context) <= 128
+        assert "[2024-01-02] ASSISTANT: Newest event" in context
+        if focus:
+            assert "requested event" in context
+
+    def test_timeline_postgres_read_binds_the_database_owner(self, real_db):
+        from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+        from tldw_Server_API.app.core.DB_Management.chacha.context import ChaChaContext
+        from tldw_Server_API.app.core.DB_Management.chacha.message_store import MessageStore
+
+        # Exercise the PostgreSQL owner predicate against the real fixture rows.
+        with patch.object(real_db, "execute_query", wraps=real_db.execute_query) as execute:
+            db = SimpleNamespace(backend_type=BackendType.POSTGRESQL, owner_user_id=real_db.owner_user_id,
+                                 client_id="writer-label", execute_query=execute)
+            result = MessageStore(ChaChaContext(db)).get_recent_conversation_text(real_db.test_conversation_id, 1)
+        assert len(result) == 1
+        sql, parameters = execute.call_args.args
+        assert "c.client_id = ?" in sql
+        assert parameters == (real_db.test_conversation_id, real_db.owner_user_id, 1)
+
+    def test_timeline_text_read_obeys_limit_and_soft_deletion(self, service, real_db):
+        conversation_id = real_db.test_conversation_id
+        message = {"conversation_id": conversation_id, "sender": "user", "timestamp": "2050-02-01T10:00:00Z"}
+        real_db.add_message({**message, "content": "Newest active"})
+        removed = real_db.add_message({**message, "content": "Deleted", "timestamp": "2050-02-02T10:00:00Z"})
+        assert service.get_conversation_context(conversation_id, limit=-1) == []
+        assert real_db.soft_delete_message(removed, expected_version=1)
+        assert [row["content"] for row in service.get_conversation_context(conversation_id, limit=1)] == [
+            "Newest active"
+        ]
+        assert real_db.soft_delete_conversation(conversation_id, expected_version=1)
+        assert service.get_conversation_context(conversation_id) == []
+
+    def test_timeline_formats_legacy_text_parts_and_native_timestamps(self, service):
+        stamp = datetime.fromisoformat("2040-06-18T04:05:06+02:00")
+        message = {
+            "role": "user",
+            "timestamp": stamp,
+            "content": [
+                {"type": "text", "text": "Left"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,YQ=="}},
+                {"type": "text", "text": "Right"},
+            ],
+        }
+        assert service.format_context_for_llm([message]) == "[2040-06-18T04:05:06+02:00] USER: Left\nRight"
+
+    def test_timeline_empty_budget(self, service):
+        assert service.format_context_for_llm([{"role": "user", "content": "too long"}], max_context_length=0) == ""
+
     def test_generate_timeline(self, service, real_db):
 
         """Test timeline document generation."""
@@ -459,6 +531,8 @@ class TestDocumentGeneratorService:
     def test_init_repairs_legacy_user_prompt_unique_constraint(self, real_db):
         """Existing prompt tables with legacy uniqueness are repaired in place."""
         with real_db.get_connection() as conn:
+            conn.execute("DELETE FROM db_schema_version WHERE schema_name = ?", ("chat_document_generator",))
+            conn.execute("DROP TABLE user_prompts")
             conn.execute("""
                 CREATE TABLE user_prompts (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -489,8 +563,10 @@ class TestDocumentGeneratorService:
                 """,
                 (DocumentType.SUMMARY.value, "System v2", "User v2")
             )
+            conn.execute("UPDATE sqlite_sequence SET seq=100 WHERE name='user_prompts'")
             conn.commit()
 
+        real_db._initialize_schema()
         service = DocumentGeneratorService(real_db, user_id="test_user")
 
         assert service.save_user_prompt_config(
@@ -502,7 +578,7 @@ class TestDocumentGeneratorService:
         with real_db.get_connection() as conn:
             rows = conn.execute(
                 """
-                SELECT user_prompt, is_active
+                SELECT id, user_prompt, is_active
                 FROM user_prompts
                 WHERE document_type = ?
                 ORDER BY id
@@ -520,7 +596,15 @@ class TestDocumentGeneratorService:
 
         assert [row["user_prompt"] for row in rows] == ["User v1", "User v2", "User v3"]
         assert [row["is_active"] for row in rows] == [0, 0, 1]
+        assert rows[-1]["id"] == 101  # nosec B101
         assert index_row is not None
+
+    def test_manual_document_with_unserializable_optional_metadata_keeps_content(self, service):
+        document_id = service.create_manual_document(
+            title="legacy publisher", content="valid content", metadata={"opaque": object()}
+        )
+        document = service.get_generated_document_by_id(document_id)
+        assert (document["content"], document["metadata"]) == ("valid content", {})  # nosec B101
 
     @pytest.mark.asyncio
     async def test_bulk_generation(

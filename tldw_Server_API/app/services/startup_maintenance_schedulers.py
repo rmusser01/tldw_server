@@ -5,6 +5,7 @@ Maintenance-scheduler startup helpers extracted from the application lifespan.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -73,6 +74,7 @@ def provide_maintenance_scheduler_worker_specs(
             task_name="kanban_activity_cleanup_scheduler",
             env_key="KANBAN_ACTIVITY_CLEANUP_ENABLED",
             starter=_start_kanban_activity_cleanup_scheduler_service,
+            stopper=_stop_kanban_retention_task,
         ),
         WorkerSpec(
             name="ingestion_sources_cleanup",
@@ -89,6 +91,7 @@ def provide_maintenance_scheduler_worker_specs(
             task_name="kanban_purge_scheduler",
             env_key="KANBAN_PURGE_ENABLED",
             starter=_start_kanban_purge_scheduler_service,
+            stopper=_stop_kanban_retention_task,
         ),
         _maintenance_scheduler_spec(
             name="files_export_gc_task",
@@ -111,12 +114,20 @@ def provide_maintenance_scheduler_worker_specs(
     )
 
 
+async def _stop_kanban_retention_task(task: asyncio.Task) -> None:
+    """The lifecycle owner must wait for native SQLite work even during a timed stop."""
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+
+
 def _maintenance_scheduler_spec(
     *,
     name: str,
     task_name: str,
     env_key: str,
     starter: Callable[[], Awaitable[Any | None]],
+    stopper: Callable[[Any], Awaitable[None]] | None = None,
 ) -> WorkerSpec:
     return WorkerSpec(
         name=name,
@@ -127,6 +138,7 @@ def _maintenance_scheduler_spec(
         factory=lambda _context, stop_event: run_started_task_until_stop(
             stop_event,
             starter=starter,
+            stopper=stopper,
         ),
     )
 

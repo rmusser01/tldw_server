@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 from fastapi.testclient import TestClient
 
 pytestmark = pytest.mark.integration
+
+ZONE = re.compile(r"(Z|[+-]\d{2}:\d{2})$")  # a time that says which zone it is in
 
 PASSWORD = "Str0ngP@ssw0rd!"
 CHROME_MAC = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
@@ -41,6 +44,7 @@ async def test_sessions_api_postgres(isolated_test_environment: tuple[TestClient
     c = _login(client, "pgalice", "dev-aaaaaaaa", CHROME_MAC)
     rows = {r["id"]: r for r in client.get("/api/v1/auth/sessions", headers=_bearer(a)).json()}
     assert len(rows) == 3
+    assert all(ZONE.search(r[f]) for r in rows.values() for f in ("created_at", "last_activity", "expires_at"))
     from tldw_Server_API.app.core.AuthNZ.jwt_service import get_jwt_service
 
     a_id = int(get_jwt_service().decode_access_token(a["access_token"])["session_id"])

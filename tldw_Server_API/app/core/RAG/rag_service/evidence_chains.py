@@ -14,8 +14,8 @@ Design:
 
 import hashlib
 import re
-from collections import defaultdict
-from dataclasses import dataclass, field
+from collections.abc import Iterable
+from dataclasses import dataclass, field, replace
 from typing import Any, Optional
 
 from loguru import logger
@@ -71,32 +71,11 @@ CLAIM_PATTERNS = [
     r"(?:The (?:data|evidence|results?|findings?))\s+(?:show|indicate|suggest|demonstrate)\s+(.+?)\.",
 ]
 
-FACT_EXTRACTION_PROMPT = """Extract key facts from the following text that could support answering the query.
-
-Query: {query}
-
-Text:
-{text}
-
-Extract 1-5 atomic facts. Each fact should be:
-- A single, verifiable statement
-- Directly relevant to the query
-- Self-contained (understandable without context)
-
-Respond with one fact per line, prefixed with "- ".
-"""
-
 
 def _generate_claim_id(claim_text: str, index: int) -> str:
     """Generate a unique ID for a claim."""
     h = hashlib.sha256(claim_text.encode()).hexdigest()[:8]
     return f"claim_{index}_{h}"
-
-
-def _generate_node_id(doc_id: str, chunk_id: str, fact: str) -> str:
-    """Generate a unique ID for an evidence node."""
-    content = f"{doc_id}:{chunk_id}:{fact}"
-    return hashlib.sha256(content.encode()).hexdigest()[:12]
 
 
 def _extract_claims_heuristic(text: str) -> list[str]:
@@ -183,7 +162,7 @@ class EvidenceChainBuilder:
         self.llm_provider = llm_provider
         self.llm_model = llm_model
         self.credential_runtime = credential_runtime
-        self._verification_available = True
+        self._verification_failure: Optional[str] = None
 
     async def build_chains(
         self,
@@ -213,7 +192,7 @@ class EvidenceChainBuilder:
                 metadata={"error": "No documents provided"},
             )
 
-        self._verification_available = True
+        self._verification_failure = None
 
         # Extract claims from the generated answer
         claims = []
@@ -227,18 +206,18 @@ class EvidenceChainBuilder:
                 ))
 
         # Extract facts from documents
-        all_nodes: list[EvidenceNode] = []
+        all_nodes: dict[tuple[str, str, str], EvidenceNode] = {}
         for doc in documents:
             nodes = await self._extract_facts_from_document(doc, query)
-            all_nodes.extend(nodes)
+            for node in nodes:
+                identity = (node.document_id, node.chunk_id, node.fact)
+                if identity not in all_nodes or node.confidence > all_nodes[identity].confidence:
+                    all_nodes[identity] = node
 
         # Match facts to claims
         for claim in claims:
-            matching_nodes = self._find_supporting_nodes(claim, all_nodes)
+            matching_nodes = self._find_supporting_nodes(claim, all_nodes.values())
             claim.evidence_nodes = matching_nodes
-            for node in matching_nodes:
-                if claim.claim_id not in node.supports:
-                    node.supports.append(claim.claim_id)
 
             # Compute claim confidence
             if matching_nodes:
@@ -246,7 +225,7 @@ class EvidenceChainBuilder:
                 claim.is_supported = claim.aggregated_confidence >= self.min_confidence
 
         # Build chains by grouping nodes that support the same claims
-        chains = self._build_chains_from_nodes(query, all_nodes, claims)
+        chains = self._build_chains_from_claims(query, claims)
 
         # Compute overall confidence
         overall_confidence = sum(c.chain_confidence for c in chains) / len(chains) if chains else 0.0
@@ -265,10 +244,10 @@ class EvidenceChainBuilder:
                 "supported_claims": sum(1 for c in claims if c.is_supported),
                 **(
                     {
-                        "verification_available": self._verification_available,
+                        "verification_available": self._verification_failure is None,
                         **(
-                            {"failure_code": "provider_unavailable"}
-                            if not self._verification_available
+                            {"failure_code": self._verification_failure}
+                            if self._verification_failure
                             else {}
                         ),
                     }
@@ -290,11 +269,13 @@ class EvidenceChainBuilder:
         # Try LLM extraction first
         if self.enable_llm_extraction:
             try:
-                return await self._llm_extract_facts(doc, query)
+                facts = await self._llm_extract_facts(doc, query)
+                if facts:
+                    return facts
+                self._verification_failure = self._verification_failure or "invalid_response"
             except Exception:
                 logger.debug("LLM fact extraction failed, using heuristic")
-                if self.credential_runtime is not None:
-                    self._verification_available = False
+                self._verification_failure = "provider_unavailable"
 
         # Fall back to heuristic extraction
         return self._heuristic_extract_facts(doc, query)
@@ -343,8 +324,8 @@ class EvidenceChainBuilder:
 
             if confidence >= self.min_confidence:
                 node = EvidenceNode(
-                    document_id=doc.id,
-                    chunk_id=doc.id,  # Use doc.id if no separate chunk_id
+                    document_id=doc.source_document_id or doc.id,
+                    chunk_id=doc.id,
                     fact=sent,
                     confidence=confidence,
                     source_text=sent,
@@ -382,15 +363,16 @@ class EvidenceChainBuilder:
 
             # Truncate document content for prompt
             content = (doc.content or "")[:2000]
-            prompt = FACT_EXTRACTION_PROMPT.format(query=query, text=content)
 
             result = await generator.generate(
                 query=query,
                 context=content,
-                prompt_template=prompt,
+                prompt_template="evidence_fact_extraction",
                 max_tokens=400,
             )
 
+            if isinstance(result, dict) and result.get("provider") == "fallback":
+                raise ValueError("Provider returned a local fallback answer")
             response = result.get("answer", "") if isinstance(result, dict) else str(result)
 
             # Parse facts from response
@@ -401,7 +383,7 @@ class EvidenceChainBuilder:
                     fact_text = line[2:].strip()
                     if len(fact_text) > 10:
                         node = EvidenceNode(
-                            document_id=doc.id,
+                            document_id=doc.source_document_id or doc.id,
                             chunk_id=doc.id,
                             fact=fact_text,
                             confidence=0.7,  # LLM extraction gets higher base confidence
@@ -422,7 +404,7 @@ class EvidenceChainBuilder:
     def _find_supporting_nodes(
         self,
         claim: ClaimEvidence,
-        nodes: list[EvidenceNode],
+        nodes: Iterable[EvidenceNode],
     ) -> list[EvidenceNode]:
         """Find nodes that support a claim."""
         supporting = []
@@ -433,14 +415,10 @@ class EvidenceChainBuilder:
                 # Adjust confidence based on similarity
                 adjusted_confidence = min(1.0, node.confidence * (0.5 + 0.5 * similarity))
                 supporting.append(
-                    EvidenceNode(
-                        document_id=node.document_id,
-                        chunk_id=node.chunk_id,
-                        fact=node.fact,
+                    replace(
+                        node,
                         confidence=adjusted_confidence,
-                        supports=list(node.supports),
-                        source_text=node.source_text,
-                        extraction_method=node.extraction_method,
+                        supports=[claim.claim_id],
                         metadata=dict(node.metadata),
                     )
                 )
@@ -449,54 +427,41 @@ class EvidenceChainBuilder:
         supporting.sort(key=lambda n: n.confidence, reverse=True)
         return supporting[:self.max_chain_length]
 
-    def _build_chains_from_nodes(
+    def _build_chains_from_claims(
         self,
         query: str,
-        nodes: list[EvidenceNode],
         claims: list[ClaimEvidence],
     ) -> list[EvidenceChain]:
-        """Build evidence chains from nodes and claims."""
+        """Keep each match's score and aggregate shared facts across supported claims."""
         chains = []
-
-        # Group nodes by the claims they support
-        claim_to_nodes: dict[str, list[EvidenceNode]] = defaultdict(list)
-        for node in nodes:
-            for claim_id in node.supports:
-                claim_to_nodes[claim_id].append(node)
-
-        # Build a chain for each supported claim
+        shared: dict[tuple[str, str, str], EvidenceNode] = {}
         for claim in claims:
             if not claim.is_supported:
                 continue
 
-            claim_nodes = claim_to_nodes.get(claim.claim_id, [])
-            if not claim_nodes:
-                continue
-
-            chain = EvidenceChain(
+            chains.append(EvidenceChain(
                 query=query,
-                nodes=claim_nodes[:self.max_chain_length],
+                nodes=claim.evidence_nodes,
                 root_claims=[claim.claim_id],
-                metadata={
-                    "claim_text": claim.claim_text,
-                },
-            )
-            chains.append(chain)
+                metadata={"claim_text": claim.claim_text},
+            ))
+            for node in claim.evidence_nodes:
+                key = (node.document_id, node.chunk_id, node.fact)
+                if key not in shared:
+                    shared[key] = replace(node, supports=[claim.claim_id])
+                else:
+                    # Joint support is only as strong as the weakest included match.
+                    shared[key].confidence = min(shared[key].confidence, node.confidence)
+                    shared[key].supports.append(claim.claim_id)
 
-        # Also create an overall chain if multiple claims share evidence
-        shared_nodes = [n for n in nodes if len(n.supports) > 1]
+        shared_nodes = [node for node in shared.values() if len(node.supports) > 1][:self.max_chain_length]
         if shared_nodes:
-            all_claim_ids = list({
-                cid for node in shared_nodes for cid in node.supports
-            })
-            overall_chain = EvidenceChain(
+            chains.append(EvidenceChain(
                 query=query,
-                nodes=shared_nodes[:self.max_chain_length],
-                root_claims=all_claim_ids,
+                nodes=shared_nodes,
+                root_claims=list(dict.fromkeys(cid for node in shared_nodes for cid in node.supports)),
                 metadata={"type": "shared_evidence"},
-            )
-            chains.append(overall_chain)
-
+            ))
         return chains
 
     def compute_chain_confidence(self, chain: EvidenceChain) -> float:

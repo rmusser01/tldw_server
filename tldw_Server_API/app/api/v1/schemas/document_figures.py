@@ -22,6 +22,10 @@ class Figure(BaseModel):
         default=None,
         description="Figure caption if detected"
     )
+    bbox: list[float] | None = Field(
+        default=None,
+        description="Optional normalized [x0, y0, x1, y1] bounding box on the page (0..1)"
+    )
 
 
 class DocumentFiguresResponse(BaseModel):

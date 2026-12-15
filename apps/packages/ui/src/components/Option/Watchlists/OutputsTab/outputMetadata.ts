@@ -300,7 +300,7 @@ export const getOutputArtifactTagColor = (
   if (isAudioOutput(output)) return "purple"
   const normalized = normalizeOutputFormat(output.format)
   if (normalized === "html") return "blue"
-  if (normalized === "md" || normalized === "markdown") return "green"
+  if (normalized === "md" || normalized === "markdown") return "default"
   return "default"
 }
 

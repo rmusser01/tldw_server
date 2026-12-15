@@ -28,6 +28,11 @@ The ingestion and media processing hub for video, audio, PDF, EPUB, documents (t
   - `tldw_Server_API/app/api/v1/endpoints/audio/audio_transcriptions.py` - POST `/api/v1/audio/transcriptions` (file STT)
   - `tldw_Server_API/app/api/v1/endpoints/audio/audio_streaming.py` - WS `/api/v1/audio/stream/transcribe` (real-time STT)
 
+### Reprocessing stored media
+
+`POST /api/v1/media/{media_id}/reprocess` publishes replacement chunks and processing state together. If the media changes while chunking, the request returns HTTP 409. Retry to process the current revision. A storage failure preserves the previous chunks and processing state.
+
+Blank source content returns HTTP 422. If a chunker produces zero usable chunks from nonblank content, the request succeeds with `chunks_created: 0` and clears the previous chunks. An embeddings-only request keeps existing chunks. Requested embedding deletion and regeneration begin after the database commit.
 
 ## 2. Technical Details of Features
 
@@ -49,6 +54,7 @@ The ingestion and media processing hub for video, audio, PDF, EPUB, documents (t
   - Upload gate: `tldw_Server_API/app/core/Ingestion_Media_Processing/Upload_Sink.py:1` via `FileValidator` (puremagic/python‑magic fallback), MIME/extension allowlists, size caps, optional YARA scanning, safe ZIP/TAR extraction with nesting/size limits.
   - API dependency: `tldw_Server_API/app/api/v1/API_Deps/validations_deps.py:1` provides a singleton validator.
   - Hardened parsers for XML/HTML; executables/scripts blocked by default.
+  - PDF, ebook, document, and code URL batches reserve their output names before writing. For example, if `report.pdf` exists, the next download uses `report_1.pdf`. Failed or cancelled writes remove their own incomplete file.
   - SSRF guard: outbound media URLs are checked against egress policy before download (audio/video + document-like URLs).
     In tests, hostname-based DNS checks are relaxed to avoid flaky resolution; literal IP checks remain enforced.
 - Configuration:

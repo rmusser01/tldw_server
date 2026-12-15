@@ -5,6 +5,7 @@ import pytest
 from bs4 import BeautifulSoup
 
 from tldw_Server_API.app.core.Web_Scraping import WebSearch_APIs as ws
+from tldw_Server_API.app.core.Web_Scraping.search_providers import searx
 
 pytestmark = pytest.mark.unit
 MODERN = """<article class="result default-category">
@@ -59,13 +60,13 @@ def test_modern_result_without_a_link_is_ignored():
 @pytest.mark.parametrize("markup, expected", [(MODERN, MODERN_ROW), (LEGACY, LEGACY_ROW)])
 def test_searx_adapter_normalizes_supported_html(monkeypatch, markup, expected):
     monkeypatch.setattr(
-        ws,
+        searx,
         "load_and_log_configs",
         lambda: {"search_engines": {"searx_search_api_url": "http://127.0.0.1:18990/search"}},
     )
-    monkeypatch.setattr(ws.time, "sleep", lambda _: None)
+    monkeypatch.setattr(searx.time, "sleep", lambda _: None)
     monkeypatch.setattr(
-        ws,
+        searx,
         "fetch",
         lambda **_kwargs: httpx.Response(200, text=markup, headers={"Content-Type": "text/html; charset=utf-8"}),
     )

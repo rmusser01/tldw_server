@@ -97,7 +97,6 @@ ALLOWLIST: dict[str, tuple[str, tuple[str, ...]]] = {
     "USE_REAL_OPENAI_IN_TESTS": (
         _UNDER_TEST_MODE,
         (
-            "api/v1/utils/embeddings_requests.py",
             "core/Embeddings/provider_runtime.py",
             "core/Embeddings/request_execution.py",
         ),

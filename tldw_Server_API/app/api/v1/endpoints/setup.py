@@ -2768,6 +2768,11 @@ async def export_audio_pack(
 ) -> AudioPackExportResponse:
     """Export a v1 audio bundle pack manifest for the selected bundle/profile."""
 
+    return await asyncio.to_thread(_export_audio_pack, payload)
+
+
+def _export_audio_pack(payload: AudioPackExportRequest) -> AudioPackExportResponse:
+    """Build the manifest, including file hashes, on a worker thread."""
     status_snapshot = setup_manager.get_status_snapshot()
     if not status_snapshot["enabled"]:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Setup flow not enabled in config.txt")
@@ -2820,6 +2825,11 @@ async def import_audio_pack(
 ) -> AudioPackImportResponse:
     """Validate and register a v1 audio bundle pack manifest."""
 
+    return await asyncio.to_thread(_import_audio_pack, payload)
+
+
+def _import_audio_pack(payload: AudioPackImportRequest) -> AudioPackImportResponse:
+    """Validate local files and publish the readiness update on a worker thread."""
     status_snapshot = setup_manager.get_status_snapshot()
     if not status_snapshot["enabled"]:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Setup flow not enabled in config.txt")

@@ -17,6 +17,7 @@ Key Endpoints
 
 - GET /api/v1/workflows/runs/{run_id}/events?limit=&since=&types=
   - Paged events stream for a run. Use since (event_seq) for incremental polling.
+    New events follow the latest stored sequence for that run, including after an import or upgrade with missing counters.
   - Example:
     curl -H "X-API-KEY: $API_KEY" "http://127.0.0.1:8000/api/v1/workflows/runs/$RUN_ID/events?limit=200"
 
@@ -26,7 +27,7 @@ Key Endpoints
 
 DLQ Retry Worker (Webhooks)
 - Purpose: retry webhook deliveries that failed during engine processing.
-- Table: workflow_webhook_dlq (id, tenant_id, run_id, url, body_json, attempts, next_attempt_at, last_error, created_at)
+- Table: workflow_webhook_dlq (id, tenant_id, run_id, url, body_json, attempts, next_attempt_at, lease_token, last_error, created_at)
 - Service: enabled via WORKFLOWS_WEBHOOK_DLQ_ENABLED=true
 - Backoff: exponential with jitter
   - WORKFLOWS_WEBHOOK_DLQ_BASE_SEC (default 30)
@@ -35,6 +36,10 @@ DLQ Retry Worker (Webhooks)
   - WORKFLOWS_WEBHOOK_DLQ_INTERVAL_SEC (default 15)
   - WORKFLOWS_WEBHOOK_DLQ_BATCH (default 25)
   - WORKFLOWS_WEBHOOK_DLQ_TIMEOUT_SEC (default 10)
+
+Each worker claims one due delivery immediately before sending it. The claim commits its attempt count and sets `next_attempt_at` to the lease deadline, 30 seconds or twice the HTTP timeout, whichever is longer. A receiver may see a duplicate if it accepted the POST and the worker stopped before recording success. Handle repeated notifications idempotently. Failed attempts back off. Exhausted rows stay visible for an operator to replay.
+
+The admin replay endpoint returns HTTP 409 when another delivery holds the row or the replay loses its lease. A replay can still send a scheduled or exhausted row immediately. During an upgrade, stop older delivery workers and initialize the Workflow schema as its owner before starting workers or restricted PostgreSQL serving roles on schema version 10.
 
 Tenant Allow/Deny Lists
 - Global defaults:
@@ -48,6 +53,18 @@ Operational Tips
 - Permissions: grant workflows.runs.read to users who need visibility into runs beyond ownership; workflows.runs.control for operators.
 - Events polling: clients should poll with since=last_seq and a reasonable limit (e.g., 200-500).
 - Webhooks: set allowlist/denylist and keep DLQ enabled to ensure reliable delivery; monitor attempts and errors via DB queries.
+
+Research checkpoint waits
+
+A `deep_research_wait` step pauses while its research checkpoint needs review. Approval records a pending continuation for matching workflow runs owned by the approving user in the active tenant. The recurring Workflows scheduler also checks up to 50 waiting or pending links when it acquires leadership and on each rescan. It verifies the checkpoint, its session and the session owner against Research before recovering a missed notification. The scan advances through older unresolved waits across successive intervals.
+
+The continuation stays queued until the workflow engine records its first attempt. Cancellation or a new wait generation invalidates the old reservation. Automatic recovery uses the existing `WORKFLOWS_SCHEDULER_ENABLED` setting (enabled by default) and `WORKFLOWS_SCHEDULER_RESCAN_SEC` interval (30 seconds by default).
+
+Character Chat Adapter (`character_chat`)
+
+- `start` creates a conversation for the run owner and records `workflow` as its source. The owner can reopen it through `GET /api/v1/chats/{chat_id}` and read its messages at `GET /api/v1/chats/{chat_id}/messages`.
+- `load` and `message` accept the run owner's global chats, including previously created chats with a matching owner. The adapter checks the owner and scope before reading the character or history and again before saving a generated reply. `message` passes the history, user text and configured generation settings to the selected provider. An explicit temperature of zero is supported.
+- A successful message step returns the response and conversation ID after saving the user message and its linked character reply together. Provider or write failures leave the turn available for retry.
 
 ACP Stage Adapter (`acp_stage`)
 - Purpose: execute a named ACP-backed stage (`req`, `plan`, `impl`, `test`, etc.) inside workflow runs, using ACP session lifecycle through the existing runner client.

@@ -257,6 +257,8 @@ def test_current_owner_reopen_backfills_legacy_data_table_fields(owner_source):
     [
         ("ux_data_table_columns_table_position_active", "data_table_columns", "position"),
         ("ux_data_table_rows_table_index_active", "data_table_rows", "row_index"),
+        ("ux_data_table_columns_table_column", "data_table_columns", "column_id"),
+        ("ux_data_table_rows_table_row", "data_table_rows", "row_id"),
     ],
 )
 def test_current_owner_reopen_retires_obsolete_guard_index(owner_source, index, table, position):
@@ -264,7 +266,7 @@ def test_current_owner_reopen_retires_obsolete_guard_index(owner_source, index, 
     ident = db.backend.escape_identifier
     with db.backend.transaction() as conn:
         db.backend.execute(
-            f"CREATE UNIQUE INDEX {ident(index)} ON {ident(table)} (table_id,{ident(position)})", connection=conn
+            f"CREATE UNIQUE INDEX IF NOT EXISTS {ident(index)} ON {ident(table)} (table_id,{ident(position)})", connection=conn
         )  # nosec B608 -- Closed test identifiers, escaped by the real backend.
     reopened = MediaDbFactory(":memory:", client_id="341", backend=db.backend).for_request()
     try:

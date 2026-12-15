@@ -21,6 +21,9 @@ from typing import Any
 from loguru import logger
 
 import tldw_Server_API.app.core.Metrics as _Metrics
+from tldw_Server_API.app.core.DB_Management.chacha.persona_state_documents import (
+    PERSONA_STATE_FIELD_TO_MEMORY_TYPE as _PERSONA_STATE_FIELD_TO_MEMORY_TYPE,
+)
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
@@ -54,11 +57,6 @@ _PERSONA_WAKE_DEACTIVATION_REASONS = {
     "tab_switch",
     "route_leave",
     "session_close",
-}
-_PERSONA_STATE_FIELD_TO_MEMORY_TYPE = {
-    "soul_md": "persona_state_soul",
-    "identity_md": "persona_state_identity",
-    "heartbeat_md": "persona_state_heartbeat",
 }
 _PERSONA_STATE_MEMORY_TYPES = set(_PERSONA_STATE_FIELD_TO_MEMORY_TYPE.values())
 _PERSONA_STATE_MEMORY_TYPE_TO_FIELD = {
@@ -668,14 +666,7 @@ def _get_persona_state_rows(
     user_id: str,
     persona_id: str,
 ) -> list[dict[str, Any]]:
-    return db.list_persona_memory_entries(
-        user_id=user_id,
-        persona_id=persona_id,
-        include_archived=False,
-        include_deleted=False,
-        limit=500,
-        offset=0,
-    )
+    return db.persona_state_store.get_current_persona_state_entries(user_id=user_id, persona_id=persona_id)
 
 
 def _normalize_persona_state_hint_text(text: Any, *, max_chars: int) -> str:

@@ -478,7 +478,7 @@ it("preserves same-owner cached title search across remounts", async () => {
   client.clear()
 })
 
-it("shows what was said under a server result that matched by message content (CS-02)", async () => {
+it("displays a plain-text excerpt under a server result that matched by message content", async () => {
   search.mockResolvedValue({
     chats: [
       {
@@ -486,7 +486,7 @@ it("shows what was said under a server result that matched by message content (C
         title: "Weekly sync",
         created_at: "2026-09-20T00:00:00Z",
         matched_in: ["content"],
-        match_snippet: "…keep the private codeword between us."
+        match_snippet: "…keep the **private** `codeword` between us."
       }
     ],
     total: 1

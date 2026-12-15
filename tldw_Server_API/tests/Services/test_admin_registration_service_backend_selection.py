@@ -293,7 +293,7 @@ async def test_create_registration_code_sqlite_backend_selection_uses_execute() 
     assert response.created_by == 1
     assert response.code and len(response.code) == 24
     assert audit_info["action"] == "registration_code.create"
-    assert db.commit_calls == 1
+    assert db.commit_calls == 0
     assert db.execute_calls
     assert not db.fetchrow_calls
 

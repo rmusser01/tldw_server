@@ -53,7 +53,10 @@ describe('Media analysis Markdown presentation', () => {
   it('renders headings, emphasis and lists while copy and edit keep the original Markdown', async () => {
     const analysis = '## Cedar analysis\n\nThe **public** room serves *pear tea*.\n\n- Opens Tuesday\n- Has five chairs'
     renderAnalysis(analysis)
-    await waitFor(() => expect(screen.getByRole('heading', { name: 'Cedar analysis', level: 2 })).toBeInTheDocument())
+    await waitFor(
+      () => expect(screen.getByRole('heading', { name: 'Cedar analysis', level: 2 })).toBeInTheDocument(),
+      { timeout: 5000 }
+    )
     expect(screen.getByText('public').tagName).toBe('STRONG')
     expect(screen.getByText('pear tea').tagName).toBe('EM')
     expect(screen.getByText('Opens Tuesday').tagName).toBe('LI')

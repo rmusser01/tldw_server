@@ -47,7 +47,7 @@ async def test_mfa_setup_and_verify_roundtrip_pg(monkeypatch, setup_test_databas
             return {"enabled": False}
 
     class _StubEmail:
-        async def send_mfa_enabled_email(self, to_email: str, username: str, backup_codes, ip_address: str):
+        async def send_mfa_enabled_email(self, to_email: str, username: str, ip_address: str):
             return True
 
     class _StubSessionManager:

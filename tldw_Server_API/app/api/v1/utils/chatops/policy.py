@@ -329,12 +329,12 @@ def policy_error_response(
 async def locked_actor_error(actor_user_id: str | None) -> dict[str, Any] | None:
     """A policy error for an actor id that names a security-locked tldw user.
 
-    Slack and Discord have no account link: only an all-digit actor id is read as a tldw user id.
+    Slack and Discord have no account link: only an actor id of ASCII digits is read as a tldw user id.
     A failed lookup propagates; it is never read as "not locked". An id outside ``users.id`` (int4 on
     PostgreSQL), such as an unmapped Discord user's 17-19 digit snowflake, is no tldw user id and is not
     looked up (TASK-15679).
     """
-    if not actor_user_id or not actor_user_id.isdigit():
+    if not actor_user_id or not (actor_user_id.isascii() and actor_user_id.isdigit()):
         return None
     user_id = int(actor_user_id)
     if not 1 <= user_id <= _MAX_USER_ID:

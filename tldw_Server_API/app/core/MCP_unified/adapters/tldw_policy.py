@@ -10,9 +10,13 @@ import threading
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from mcp_unified.interfaces.path_scope import PathScopeCandidate
+
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.AuthNZ.repos.mcp_hub_repo import McpHubRepo
+    from tldw_Server_API.app.services.mcp_hub_policy_resolver import WorkspaceHubPreviewPolicy
 
 _MCP_HUB_POLICY_RESOLVER_MODULE = "tldw_Server_API.app.services.mcp_hub_policy_resolver"
 _ACP_PACKAGE_MODULE = "tldw_Server_API.app.core.Agent_Client_Protocol"
@@ -82,6 +86,20 @@ async def _get_mcp_hub_policy_resolver() -> Any:
     """Create the host MCP Hub policy resolver through a cycle-safe import."""
     module = _load_mcp_hub_policy_resolver_module()
     return await module.get_mcp_hub_policy_resolver()
+
+
+async def read_workspace_hub_preview_policy(
+    repo: McpHubRepo,
+    *,
+    owner_user_id: int,
+    metadata: dict[str, Any],
+    candidate_profile_id: int | None = None,
+) -> WorkspaceHubPreviewPolicy | None:
+    """Load just the host reader, never the initializing policy factory."""
+    module = _load_mcp_hub_policy_resolver_module()
+    return await module.read_workspace_hub_preview_policy(
+        repo, owner_user_id=owner_user_id, metadata=metadata, candidate_profile_id=candidate_profile_id,
+    )
 
 
 class TldwEffectivePolicyResolver:

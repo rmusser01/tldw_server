@@ -2,7 +2,6 @@ from datetime import datetime, timezone
 
 import pytest
 
-
 pytestmark = pytest.mark.integration
 
 
@@ -18,14 +17,13 @@ async def test_add_daily_minutes_writes_to_resource_daily_ledger(tmp_path, monke
     monkeypatch.setenv("AUTH_MODE", "single_user")
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_path}")
 
-    from tldw_Server_API.app.core.AuthNZ.database import reset_db_pool, get_db_pool
-    from tldw_Server_API.app.core.Usage import audio_quota
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool, reset_db_pool
     from tldw_Server_API.app.core.DB_Management.Resource_Daily_Ledger import ResourceDailyLedger
+    from tldw_Server_API.app.core.Usage import audio_quota
 
     # Ensure per-process ledger globals in audio_quota are reset so this test
     # uses the fresh temporary AuthNZ DB configured above.
     audio_quota._daily_ledger = None  # type: ignore[attr-defined]
-    audio_quota._audio_minutes_legacy_backfill_done = False  # type: ignore[attr-defined]
 
     await reset_db_pool()
     pool = await get_db_pool()
@@ -75,12 +73,11 @@ async def test_consume_daily_minutes_if_allowed_is_atomic_and_idempotent(tmp_pat
     monkeypatch.setenv("AUTH_MODE", "single_user")
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_path}")
 
-    from tldw_Server_API.app.core.AuthNZ.database import reset_db_pool, get_db_pool
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool, reset_db_pool
     from tldw_Server_API.app.core.DB_Management.Resource_Daily_Ledger import ResourceDailyLedger
     from tldw_Server_API.app.core.Usage import audio_quota
 
     audio_quota._daily_ledger = None  # type: ignore[attr-defined]
-    audio_quota._audio_minutes_legacy_backfill_done = False  # type: ignore[attr-defined]
 
     async def _limits(_user_id: int):
         return {

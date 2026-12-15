@@ -308,7 +308,7 @@ async def run_query_classification(rcfg: RagRunConfig, state: "PipelineState") -
             up.logger.warning(f"Query reformulation failed: {_ref_exc!r}")
 
 
-def apply_guardrail_defaults(rcfg: RagRunConfig, state: "PipelineState") -> None:
+async def apply_guardrail_defaults(rcfg: RagRunConfig, state: "PipelineState") -> None:
     """Env-based production defaults and generation guardrails."""
     try:
         import os as _os
@@ -356,8 +356,14 @@ def apply_guardrail_defaults(rcfg: RagRunConfig, state: "PipelineState") -> None
     state.analysis_domain = None
     if up.QueryAnalyzer and state.retrieval_query:
         try:
-            qa = up.QueryAnalyzer()
-            state.analysis = qa.analyze_query(state.retrieval_query)
+            if state.expand_query and "semantic" in (rcfg.query_prep.expansion_strategies or []):
+                # Cold local NLP reads also belong off the event loop.
+                def analyze_local():
+                    return up.QueryAnalyzer(local_only=True).analyze_query(state.retrieval_query)
+
+                state.analysis = await asyncio.to_thread(analyze_local)
+            else:
+                state.analysis = up.QueryAnalyzer().analyze_query(state.retrieval_query)
             analysis_intent = getattr(state.analysis, "intent", None)
             analysis_complexity = getattr(state.analysis, "complexity", None)
             state.analysis_intent_val = (
@@ -382,24 +388,7 @@ async def run_query_expansion(rcfg: RagRunConfig, state: "PipelineState") -> Non
     if state.expand_query:
         expansion_start = time.time()
         try:
-            # Try rewrite cache first
-            cached_rewrites: list[str] = []
-            intent_label = state.analysis_intent_val
-            if up.RewriteCache and rcfg.scope.user_id:
-                try:
-                    rc = up.RewriteCache(user_id=rcfg.scope.user_id)
-                    cached = rc.get(
-                        state.retrieval_query,
-                        intent=intent_label,
-                        corpus=state.query_expansion_corpus,
-                    )
-                    if cached:
-                        cached_rewrites = [c for c in cached if isinstance(c, str) and c.strip()]
-                except ValueError as exc:
-                    up.logger.debug(f"Rewrite cache disabled for user_id={rcfg.scope.user_id}: {exc}")
-                except (AttributeError, OSError, RuntimeError, TypeError, sqlite3.Error):
-                    pass
-            strategies = (rcfg.query_prep.expansion_strategies or ["acronym", "synonym"]).copy()
+            strategies = rcfg.query_prep.expansion_strategies or ["acronym", "synonym"]
             expanded_variants: list[str] = []
             if up.multi_strategy_expansion:
                 if state.query_expansion_corpus:
@@ -418,8 +407,25 @@ async def run_query_expansion(rcfg: RagRunConfig, state: "PipelineState") -> Non
                     expanded_variants.extend([q for q in expanded if isinstance(q, str)])
                 elif isinstance(expanded, str) and expanded.strip():
                     expanded_variants.append(expanded)
+            # Semantic lookups reflect current local corpus availability. A cached
+            # concept or an unrelated clarification must not replace a missing one.
+            use_general_rewrites = "semantic" not in strategies and any(s != "entity" for s in strategies)
+            cache = None
+            cached_rewrites: list[str] = []
+            if use_general_rewrites and up.RewriteCache and rcfg.scope.user_id:
+                try:
+                    cache = up.RewriteCache(user_id=rcfg.scope.user_id)
+                    cached_rewrites = cache.get(
+                        state.retrieval_query,
+                        intent=state.analysis_intent_val,
+                        corpus=state.query_expansion_corpus,
+                        strategies=strategies,
+                    ) or []
+                except (AttributeError, OSError, RuntimeError, TypeError, ValueError, sqlite3.Error):
+                    up.logger.debug("Rewrite cache unavailable for query expansion")
+
             rewriter_variants: list[str] = []
-            if up.QueryRewriter and state.query:
+            if use_general_rewrites and up.QueryRewriter and state.query:
                 try:
                     rewriter = up.QueryRewriter()
                     rw = rewriter.rewrite_query(
@@ -431,9 +437,9 @@ async def run_query_expansion(rcfg: RagRunConfig, state: "PipelineState") -> Non
                     rewriter_variants = []
 
             # Merge and dedupe all candidates while preserving order
-            candidate_queries: list[str] = [state.query]
-            candidate_queries.extend(cached_rewrites)
+            candidate_queries: list[str] = [state.retrieval_query]
             candidate_queries.extend(expanded_variants)
+            candidate_queries.extend(cached_rewrites)
             candidate_queries.extend(rewriter_variants)
             state.expanded_queries = []
             seen = set()
@@ -454,23 +460,18 @@ async def run_query_expansion(rcfg: RagRunConfig, state: "PipelineState") -> Non
             limit = 1 + max_variations
             if len(state.expanded_queries) > limit:
                 state.expanded_queries = state.expanded_queries[:limit]
-            # Persist effective rewrites for future reuse (best-effort)
-            try:
-                if up.RewriteCache and rcfg.scope.user_id and len(state.expanded_queries) > 1:
-                    rew = [q for q in state.expanded_queries if q != state.query][:5]
-                    if rew:
-                        rc = up.RewriteCache(user_id=rcfg.scope.user_id)
-                    rc.put(
+            state.result.expanded_queries = state.expanded_queries[1:]
+            if cache and state.result.expanded_queries:
+                try:
+                    cache.put(
                         state.retrieval_query,
-                        rewrites=rew,
-                        intent=intent_label,
-                        corpus=state.retrieval_index_namespace,
+                        rewrites=state.result.expanded_queries[:5],
+                        intent=state.analysis_intent_val,
+                        corpus=state.query_expansion_corpus,
+                        strategies=strategies,
                     )
-            except ValueError as exc:
-                up.logger.debug(f"Rewrite cache write disabled for user_id={rcfg.scope.user_id}: {exc}")
-            except (AttributeError, TypeError):
-                pass
-            state.result.expanded_queries = [q for q in state.expanded_queries if q != state.query]
+                except (AttributeError, OSError, RuntimeError, TypeError, ValueError, sqlite3.Error):
+                    up.logger.debug("Rewrite cache write unavailable for query expansion")
             if state.result.expanded_queries:
                 state.result.metadata.setdefault("query_expansion", {})
                 state.result.metadata["query_expansion"]["variations"] = len(state.result.expanded_queries)

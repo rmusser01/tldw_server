@@ -140,6 +140,31 @@ DEFAULT_USER_ROLE=user
 EOF
 ```
 
+## Installing MCP Hub Profile Revisions
+
+After normal AuthNZ and MCP Hub initialization has created
+`public.mcp_permission_profiles`, run the revision migration as a separate
+deployment step. Export `TLDW_AUTHNZ_MIGRATION_DSN` from the deployment's
+secret environment, not the application's `.env`. The URL must name the AuthNZ
+PostgreSQL host, user, and database directly, not in query parameters,
+and authenticate as the profile table owner (or a role that inherits ownership)
+with CREATE on `public`. The migration connection's current schema must be
+`public`, and the unqualified profile table must resolve to the same relation.
+Omit the port only when the target uses 5432.
+
+```bash
+python -m tldw_Server_API.app.core.AuthNZ.run_migrations --mcp-hub-revisions
+```
+
+The command validates the existing public relation, backfills revisions, and
+installs the trigger in one transaction. Rerunning it on valid revision columns
+and a healthy trigger does not reset revisions. Repair requires authority on the
+existing revision function and issues new eligibility epochs if the guard was
+incomplete. Plan for an exclusive lock during installation or repair. Do not
+give the running server the migration DSN or elevate its
+role to run this step. No Workspace binding, preview, or tool dispatch is
+enabled by this migration.
+
 ## Testing the Setup
 
 ### 1. Verify PostgreSQL Connection

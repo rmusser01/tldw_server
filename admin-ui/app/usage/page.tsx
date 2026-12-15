@@ -1,9 +1,11 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 
-import { PermissionGuard } from '@/components/PermissionGuard';
+import { PermissionGuard, usePermissions } from '@/components/PermissionGuard';
+import { useOrgContext } from '@/components/OrgContextSwitcher';
+import { useResourceState, type LoadOptions } from '@/lib/use-resource-state';
 import { ResponsiveLayout } from '@/components/ResponsiveLayout';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -71,12 +73,6 @@ type TimelineBucket = {
   topModel: string;
 };
 
-const normalizeErrorMessage = (error: unknown): string => {
-  if (error instanceof Error && error.message.trim()) return error.message;
-  if (typeof error === 'string' && error.trim()) return error;
-  return 'Failed to load router analytics usage data.';
-};
-
 const formatNumber = (value?: number | null): string => {
   if (value === undefined || value === null || Number.isNaN(value)) return '—';
   return Number(value).toLocaleString();
@@ -128,8 +124,8 @@ function BreakdownCard({ title, rows, keyLabel }: { title: string; rows: RouterA
             <TableRow>
               <TableHead>{keyLabel}</TableHead>
               <TableHead className="text-right">Requests</TableHead>
-              <TableHead className="text-right" title="Prompt tokens processed">PP</TableHead>
-              <TableHead className="text-right" title="Tokens generated (completion)">TG</TableHead>
+              {renderTokenHeader('PP', 'Prompt Tokens')}
+              {renderTokenHeader('TG', 'Total Generated Tokens')}
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -156,41 +152,39 @@ function BreakdownCard({ title, rows, keyLabel }: { title: string; rows: RouterA
   );
 }
 
+type PanelData = {
+  status?: RouterAnalyticsStatusResponse;
+  breakdowns?: RouterAnalyticsBreakdownsResponse;
+  quota?: RouterAnalyticsQuotaResponse;
+  providers?: RouterAnalyticsProvidersResponse;
+  access?: RouterAnalyticsAccessResponse;
+  network?: RouterAnalyticsNetworkResponse;
+  models?: RouterAnalyticsModelsResponse;
+  conversations?: RouterAnalyticsConversationsResponse;
+  log?: RouterAnalyticsLogResponse;
+};
+
 export default function UsagePage() {
+  const { selectedOrg } = useOrgContext();
+  const { user } = usePermissions();
   const [activeTab, setActiveTab] = useState<UsageTab>('status');
+  return (
+    <PermissionGuard role="admin">
+      <ResponsiveLayout>
+        <ScopedUsage key={`${user?.id}:${selectedOrg?.id ?? 'all'}`} orgId={selectedOrg?.id}
+          activeTab={activeTab} setActiveTab={setActiveTab} />
+      </ResponsiveLayout>
+    </PermissionGuard>
+  );
+}
+
+function ScopedUsage({ orgId, activeTab, setActiveTab }: {
+  orgId?: number; activeTab: UsageTab; setActiveTab: (tab: UsageTab) => void;
+}) {
   const [range, setRange] = useState<RouterAnalyticsRange>('8h');
   const [provider, setProvider] = useState('');
   const [model, setModel] = useState('');
   const [tokenFilterValue, setTokenFilterValue] = useState('');
-
-  const [statusPayload, setStatusPayload] = useState<RouterAnalyticsStatusResponse | null>(null);
-  const [breakdownsPayload, setBreakdownsPayload] = useState<RouterAnalyticsBreakdownsResponse | null>(null);
-  const [quotaPayload, setQuotaPayload] = useState<RouterAnalyticsQuotaResponse | null>(null);
-  const [providersPayload, setProvidersPayload] = useState<RouterAnalyticsProvidersResponse | null>(null);
-  const [accessPayload, setAccessPayload] = useState<RouterAnalyticsAccessResponse | null>(null);
-  const [networkPayload, setNetworkPayload] = useState<RouterAnalyticsNetworkResponse | null>(null);
-  const [modelsPayload, setModelsPayload] = useState<RouterAnalyticsModelsResponse | null>(null);
-  const [conversationsPayload, setConversationsPayload] = useState<RouterAnalyticsConversationsResponse | null>(null);
-  const [logPayload, setLogPayload] = useState<RouterAnalyticsLogResponse | null>(null);
-  const [metaPayload, setMetaPayload] = useState<RouterAnalyticsMetaResponse | null>(null);
-
-  const [statusLoading, setStatusLoading] = useState<boolean>(true);
-  const [statusError, setStatusError] = useState<string>('');
-  const [quotaLoading, setQuotaLoading] = useState<boolean>(false);
-  const [quotaError, setQuotaError] = useState<string>('');
-  const [providersLoading, setProvidersLoading] = useState<boolean>(false);
-  const [providersError, setProvidersError] = useState<string>('');
-  const [accessLoading, setAccessLoading] = useState<boolean>(false);
-  const [accessError, setAccessError] = useState<string>('');
-  const [networkLoading, setNetworkLoading] = useState<boolean>(false);
-  const [networkError, setNetworkError] = useState<string>('');
-  const [modelsLoading, setModelsLoading] = useState<boolean>(false);
-  const [modelsError, setModelsError] = useState<string>('');
-  const [conversationsLoading, setConversationsLoading] = useState<boolean>(false);
-  const [conversationsError, setConversationsError] = useState<string>('');
-  const [logLoading, setLogLoading] = useState<boolean>(false);
-  const [logError, setLogError] = useState<string>('');
-  const [refreshTick, setRefreshTick] = useState<number>(0);
 
   const selectedTokenId = useMemo<number | undefined>(() => {
     const rawValue = tokenFilterValue && tokenFilterValue !== '__all__' ? tokenFilterValue : '';
@@ -203,195 +197,43 @@ export default function UsagePage() {
   const statusQuery = useMemo(
     () => ({
       range,
+      orgId,
       provider: provider || undefined,
       model: model || undefined,
       tokenId: selectedTokenId,
     }),
-    [range, provider, model, selectedTokenId]
+    [orgId, range, provider, model, selectedTokenId]
   );
 
-  const loadStatusData = useCallback(async () => {
-    setStatusLoading(true);
-    setStatusError('');
-    try {
-      const [statusResponse, breakdownsResponse, metaResponse] = await Promise.all([
-        getRouterAnalyticsStatus(statusQuery),
-        getRouterAnalyticsStatusBreakdowns(statusQuery),
-        getRouterAnalyticsMeta(),
-      ]);
-      setStatusPayload(statusResponse);
-      setBreakdownsPayload(breakdownsResponse);
-      setMetaPayload(metaResponse);
-    } catch (loadError) {
-      setStatusError(normalizeErrorMessage(loadError));
-    } finally {
-      setStatusLoading(false);
-    }
-  }, [statusQuery]);
+  const loadMetadata = useCallback((options?: LoadOptions) =>
+    getRouterAnalyticsMeta({ orgId, signal: options?.signal }), [orgId]);
+  const { value: metaPayload, error: metadataError, reload: reloadMetadata } =
+    useResourceState<RouterAnalyticsMetaResponse | null>({ load: loadMetadata, initialValue: null });
 
-  const loadQuotaData = useCallback(async () => {
-    setQuotaLoading(true);
-    setQuotaError('');
-    try {
-      const [quotaResponse, metaResponse] = await Promise.all([
-        getRouterAnalyticsQuota(statusQuery),
-        getRouterAnalyticsMeta(),
-      ]);
-      setQuotaPayload(quotaResponse);
-      setMetaPayload(metaResponse);
-    } catch (loadError) {
-      setQuotaError(normalizeErrorMessage(loadError));
-    } finally {
-      setQuotaLoading(false);
+  const loadPanel = useCallback(async (options?: LoadOptions): Promise<PanelData> => {
+    const query = { ...statusQuery, signal: options?.signal };
+    switch (activeTab) {
+      case 'status': {
+        const [status, breakdowns] = await Promise.all([
+          getRouterAnalyticsStatus(query), getRouterAnalyticsStatusBreakdowns(query),
+        ]);
+        return { status, breakdowns };
+      }
+      case 'quota': return { quota: await getRouterAnalyticsQuota(query) };
+      case 'providers': return { providers: await getRouterAnalyticsProviders(query) };
+      case 'access': return { access: await getRouterAnalyticsAccess(query) };
+      case 'network': return { network: await getRouterAnalyticsNetwork(query) };
+      case 'models': return { models: await getRouterAnalyticsModels(query) };
+      case 'conversations': return { conversations: await getRouterAnalyticsConversations(query) };
+      case 'log': return { log: await getRouterAnalyticsLog(query) };
     }
-  }, [statusQuery]);
-
-  const loadProvidersData = useCallback(async () => {
-    setProvidersLoading(true);
-    setProvidersError('');
-    try {
-      const [providersResponse, metaResponse] = await Promise.all([
-        getRouterAnalyticsProviders(statusQuery),
-        getRouterAnalyticsMeta(),
-      ]);
-      setProvidersPayload(providersResponse);
-      setMetaPayload(metaResponse);
-    } catch (loadError) {
-      setProvidersError(normalizeErrorMessage(loadError));
-    } finally {
-      setProvidersLoading(false);
-    }
-  }, [statusQuery]);
-
-  const loadAccessData = useCallback(async () => {
-    setAccessLoading(true);
-    setAccessError('');
-    try {
-      const [accessResponse, metaResponse] = await Promise.all([
-        getRouterAnalyticsAccess(statusQuery),
-        getRouterAnalyticsMeta(),
-      ]);
-      setAccessPayload(accessResponse);
-      setMetaPayload(metaResponse);
-    } catch (loadError) {
-      setAccessError(normalizeErrorMessage(loadError));
-    } finally {
-      setAccessLoading(false);
-    }
-  }, [statusQuery]);
-
-  const loadNetworkData = useCallback(async () => {
-    setNetworkLoading(true);
-    setNetworkError('');
-    try {
-      const [networkResponse, metaResponse] = await Promise.all([
-        getRouterAnalyticsNetwork(statusQuery),
-        getRouterAnalyticsMeta(),
-      ]);
-      setNetworkPayload(networkResponse);
-      setMetaPayload(metaResponse);
-    } catch (loadError) {
-      setNetworkError(normalizeErrorMessage(loadError));
-    } finally {
-      setNetworkLoading(false);
-    }
-  }, [statusQuery]);
-
-  const loadModelsData = useCallback(async () => {
-    setModelsLoading(true);
-    setModelsError('');
-    try {
-      const [modelsResponse, metaResponse] = await Promise.all([
-        getRouterAnalyticsModels(statusQuery),
-        getRouterAnalyticsMeta(),
-      ]);
-      setModelsPayload(modelsResponse);
-      setMetaPayload(metaResponse);
-    } catch (loadError) {
-      setModelsError(normalizeErrorMessage(loadError));
-    } finally {
-      setModelsLoading(false);
-    }
-  }, [statusQuery]);
-
-  const loadConversationsData = useCallback(async () => {
-    setConversationsLoading(true);
-    setConversationsError('');
-    try {
-      const [conversationsResponse, metaResponse] = await Promise.all([
-        getRouterAnalyticsConversations(statusQuery),
-        getRouterAnalyticsMeta(),
-      ]);
-      setConversationsPayload(conversationsResponse);
-      setMetaPayload(metaResponse);
-    } catch (loadError) {
-      setConversationsError(normalizeErrorMessage(loadError));
-    } finally {
-      setConversationsLoading(false);
-    }
-  }, [statusQuery]);
-
-  const loadLogData = useCallback(async () => {
-    setLogLoading(true);
-    setLogError('');
-    try {
-      const [logResponse, metaResponse] = await Promise.all([
-        getRouterAnalyticsLog(statusQuery),
-        getRouterAnalyticsMeta(),
-      ]);
-      setLogPayload(logResponse);
-      setMetaPayload(metaResponse);
-    } catch (loadError) {
-      setLogError(normalizeErrorMessage(loadError));
-    } finally {
-      setLogLoading(false);
-    }
-  }, [statusQuery]);
-
-  useEffect(() => {
-    if (activeTab === 'status') {
-      void loadStatusData();
-      return;
-    }
-    if (activeTab === 'quota') {
-      void loadQuotaData();
-      return;
-    }
-    if (activeTab === 'providers') {
-      void loadProvidersData();
-      return;
-    }
-    if (activeTab === 'access') {
-      void loadAccessData();
-      return;
-    }
-    if (activeTab === 'network') {
-      void loadNetworkData();
-      return;
-    }
-    if (activeTab === 'models') {
-      void loadModelsData();
-      return;
-    }
-    if (activeTab === 'conversations') {
-      void loadConversationsData();
-      return;
-    }
-    if (activeTab === 'log') {
-      void loadLogData();
-    }
-  }, [
-    activeTab,
-    loadStatusData,
-    loadQuotaData,
-    loadProvidersData,
-    loadAccessData,
-    loadNetworkData,
-    loadModelsData,
-    loadConversationsData,
-    loadLogData,
-    refreshTick,
-  ]);
+  }, [activeTab, statusQuery]);
+  const { value: panel, loading, error, reload } = useResourceState<PanelData>({
+    load: loadPanel, initialValue: {}, defaultError: 'Failed to load router analytics usage data.',
+  });
+  const { status: statusPayload, breakdowns: breakdownsPayload, quota: quotaPayload,
+    providers: providersPayload, access: accessPayload, network: networkPayload,
+    models: modelsPayload, conversations: conversationsPayload, log: logPayload } = panel;
 
   const timelineBuckets = useMemo<TimelineBucket[]>(() => {
     if (!statusPayload?.series?.length) return [];
@@ -439,9 +281,7 @@ export default function UsagePage() {
   }, [activeTab]);
 
   return (
-    <PermissionGuard role="admin">
-      <ResponsiveLayout>
-        <div className="space-y-6" data-testid="usage-router-analytics-page">
+    <div className="space-y-6" data-testid="usage-router-analytics-page">
           <div className="rounded-lg border bg-card p-4">
             <div className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
               <div>
@@ -520,7 +360,7 @@ export default function UsagePage() {
                     type="button"
                     variant="outline"
                     className="w-full"
-                    onClick={() => setRefreshTick((value) => value + 1)}
+                    onClick={() => { void reload(); void reloadMetadata(); }}
                   >
                     <RefreshCw className="mr-2 h-4 w-4" />
                     Refresh
@@ -530,6 +370,7 @@ export default function UsagePage() {
             </div>
           </div>
 
+          {metadataError && <Alert><AlertDescription>{metadataError}</AlertDescription></Alert>}
           <Tabs value={activeTab} onValueChange={(value) => setActiveTab(value as UsageTab)}>
             <TabsList className="h-auto w-full justify-start overflow-x-auto rounded-md border bg-muted/40 p-1">
               {TABS.map((tab, index) => {
@@ -538,7 +379,7 @@ export default function UsagePage() {
                 return (
                   <span key={tab.value} className="contents">
                     {showSeparator && (
-                      <span className="mx-1 self-stretch w-px bg-border" aria-hidden="true" />
+                      <span role="separator" className="mx-1 self-stretch w-px bg-border" aria-hidden="true" />
                     )}
                     <TabsTrigger value={tab.value} className="relative min-w-fit px-3 py-2">
                       {tab.label}
@@ -554,9 +395,9 @@ export default function UsagePage() {
             </TabsList>
 
             <TabsContent value="status" className="space-y-4">
-              {statusError && (
+              {error && (
                 <Alert variant="destructive">
-                  <AlertDescription>{statusError}</AlertDescription>
+                  <AlertDescription>{error}</AlertDescription>
                 </Alert>
               )}
 
@@ -597,7 +438,7 @@ export default function UsagePage() {
                   </CardDescription>
                 </CardHeader>
                 <CardContent>
-                  {statusLoading ? (
+                  {loading ? (
                     <p className="text-sm text-muted-foreground">Loading status timeline...</p>
                   ) : timelineBuckets.length === 0 ? (
                     <p className="text-sm text-muted-foreground">No usage data in this window.</p>
@@ -637,9 +478,9 @@ export default function UsagePage() {
             </TabsContent>
 
             <TabsContent value="quota" className="space-y-4">
-              {quotaError && (
+              {error && (
                 <Alert variant="destructive">
-                  <AlertDescription>{quotaError}</AlertDescription>
+                  <AlertDescription>{error}</AlertDescription>
                 </Alert>
               )}
 
@@ -670,7 +511,7 @@ export default function UsagePage() {
                   <CardDescription>Day and 30-day budget usage for active keys in the selected filter window.</CardDescription>
                 </CardHeader>
                 <CardContent>
-                  {quotaLoading ? (
+                  {loading ? (
                     <p className="text-sm text-muted-foreground">Loading quota data...</p>
                   ) : (quotaPayload?.items.length || 0) === 0 ? (
                     <p className="text-sm text-muted-foreground">No quota-linked key usage in this window.</p>
@@ -717,9 +558,9 @@ export default function UsagePage() {
             </TabsContent>
 
             <TabsContent value="providers" className="space-y-4">
-              {providersError && (
+              {error && (
                 <Alert variant="destructive">
-                  <AlertDescription>{providersError}</AlertDescription>
+                  <AlertDescription>{error}</AlertDescription>
                 </Alert>
               )}
 
@@ -750,7 +591,7 @@ export default function UsagePage() {
                   <CardDescription>Request volume, latency, and success rate by provider in the selected window.</CardDescription>
                 </CardHeader>
                 <CardContent>
-                  {providersLoading ? (
+                  {loading ? (
                     <p className="text-sm text-muted-foreground">Loading provider analytics...</p>
                   ) : (providersPayload?.items.length || 0) === 0 ? (
                     <p className="text-sm text-muted-foreground">No provider usage in this window.</p>
@@ -760,8 +601,8 @@ export default function UsagePage() {
                         <TableRow>
                           <TableHead>Provider</TableHead>
                           <TableHead className="text-right">Requests</TableHead>
-                          <TableHead className="text-right" title="Prompt tokens processed">PP</TableHead>
-                          <TableHead className="text-right" title="Tokens generated (completion)">TG</TableHead>
+                          {renderTokenHeader('PP', 'Prompt Tokens')}
+                          {renderTokenHeader('TG', 'Total Generated Tokens')}
                           <TableHead className="text-right">Cost USD</TableHead>
                           <TableHead className="text-right">Latency ms</TableHead>
                           <TableHead className="text-right">Errors</TableHead>
@@ -797,9 +638,9 @@ export default function UsagePage() {
             </TabsContent>
 
             <TabsContent value="access" className="space-y-4">
-              {accessError && (
+              {error && (
                 <Alert variant="destructive">
-                  <AlertDescription>{accessError}</AlertDescription>
+                  <AlertDescription>{error}</AlertDescription>
                 </Alert>
               )}
 
@@ -830,7 +671,7 @@ export default function UsagePage() {
                 </Card>
               </div>
 
-              {accessLoading ? (
+              {loading ? (
                 <Card>
                   <CardContent className="pt-6">
                     <p className="text-sm text-muted-foreground">Loading access analytics...</p>
@@ -846,9 +687,9 @@ export default function UsagePage() {
             </TabsContent>
 
             <TabsContent value="network" className="space-y-4">
-              {networkError && (
+              {error && (
                 <Alert variant="destructive">
-                  <AlertDescription>{networkError}</AlertDescription>
+                  <AlertDescription>{error}</AlertDescription>
                 </Alert>
               )}
 
@@ -879,7 +720,7 @@ export default function UsagePage() {
                 </Card>
               </div>
 
-              {networkLoading ? (
+              {loading ? (
                 <Card>
                   <CardContent className="pt-6">
                     <p className="text-sm text-muted-foreground">Loading network analytics...</p>
@@ -895,9 +736,9 @@ export default function UsagePage() {
             </TabsContent>
 
             <TabsContent value="models" className="space-y-4">
-              {modelsError && (
+              {error && (
                 <Alert variant="destructive">
-                  <AlertDescription>{modelsError}</AlertDescription>
+                  <AlertDescription>{error}</AlertDescription>
                 </Alert>
               )}
 
@@ -934,7 +775,7 @@ export default function UsagePage() {
                   <CardDescription>Request volume and quality metrics by model/provider pair.</CardDescription>
                 </CardHeader>
                 <CardContent>
-                  {modelsLoading ? (
+                  {loading ? (
                     <p className="text-sm text-muted-foreground">Loading model analytics...</p>
                   ) : (modelsPayload?.items.length || 0) === 0 ? (
                     <p className="text-sm text-muted-foreground">No model usage in this window.</p>
@@ -945,8 +786,8 @@ export default function UsagePage() {
                           <TableHead>Model</TableHead>
                           <TableHead>Provider</TableHead>
                           <TableHead className="text-right">Requests</TableHead>
-                          <TableHead className="text-right" title="Prompt tokens processed">PP</TableHead>
-                          <TableHead className="text-right" title="Tokens generated (completion)">TG</TableHead>
+                          {renderTokenHeader('PP', 'Prompt Tokens')}
+                          {renderTokenHeader('TG', 'Total Generated Tokens')}
                           <TableHead className="text-right">Cost USD</TableHead>
                           <TableHead className="text-right">Latency ms</TableHead>
                           <TableHead className="text-right">Errors</TableHead>
@@ -983,9 +824,9 @@ export default function UsagePage() {
             </TabsContent>
 
             <TabsContent value="conversations" className="space-y-4">
-              {conversationsError && (
+              {error && (
                 <Alert variant="destructive">
-                  <AlertDescription>{conversationsError}</AlertDescription>
+                  <AlertDescription>{error}</AlertDescription>
                 </Alert>
               )}
 
@@ -1022,7 +863,7 @@ export default function UsagePage() {
                   <CardDescription>Per-conversation request volume and health in the selected filter window.</CardDescription>
                 </CardHeader>
                 <CardContent>
-                  {conversationsLoading ? (
+                  {loading ? (
                     <p className="text-sm text-muted-foreground">Loading conversation analytics...</p>
                   ) : (conversationsPayload?.items.length || 0) === 0 ? (
                     <p className="text-sm text-muted-foreground">No conversation activity in this window.</p>
@@ -1032,8 +873,8 @@ export default function UsagePage() {
                         <TableRow>
                           <TableHead>Conversation</TableHead>
                           <TableHead className="text-right">Requests</TableHead>
-                          <TableHead className="text-right" title="Prompt tokens processed">PP</TableHead>
-                          <TableHead className="text-right" title="Tokens generated (completion)">TG</TableHead>
+                          {renderTokenHeader('PP', 'Prompt Tokens')}
+                          {renderTokenHeader('TG', 'Total Generated Tokens')}
                           <TableHead className="text-right">Cost USD</TableHead>
                           <TableHead className="text-right">Latency ms</TableHead>
                           <TableHead className="text-right">Errors</TableHead>
@@ -1063,9 +904,9 @@ export default function UsagePage() {
             </TabsContent>
 
             <TabsContent value="log" className="space-y-4">
-              {logError && (
+              {error && (
                 <Alert variant="destructive">
-                  <AlertDescription>{logError}</AlertDescription>
+                  <AlertDescription>{error}</AlertDescription>
                 </Alert>
               )}
 
@@ -1102,7 +943,7 @@ export default function UsagePage() {
                   <CardDescription>Recent router usage entries matching current filters.</CardDescription>
                 </CardHeader>
                 <CardContent>
-                  {logLoading ? (
+                  {loading ? (
                     <p className="text-sm text-muted-foreground">Loading request log...</p>
                   ) : (logPayload?.items.length || 0) === 0 ? (
                     <p className="text-sm text-muted-foreground">No requests in this window.</p>
@@ -1166,7 +1007,5 @@ export default function UsagePage() {
             ))}
           </Tabs>
         </div>
-      </ResponsiveLayout>
-    </PermissionGuard>
   );
 }

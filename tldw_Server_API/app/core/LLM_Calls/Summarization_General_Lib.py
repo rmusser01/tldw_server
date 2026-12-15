@@ -18,6 +18,7 @@ import copy
 import inspect
 import json
 import re
+import threading
 from collections.abc import Generator
 from typing import Any, Callable, Optional, Union
 
@@ -260,6 +261,7 @@ def _summarize_via_adapter(
     credentials_resolved: bool,
     raise_on_error: bool,
     provider_credentials: Optional[ProviderCallCredentials] = None,
+    max_tokens: Optional[int] = None,
     llm_surface: str = DEFAULT_SUMMARY_SURFACE,
 ) -> Union[str, Generator[str, None, None], None]:
     provider = _adapter_provider_name(api_name)
@@ -384,6 +386,8 @@ def _summarize_via_adapter(
         "stream": streaming,
         "app_config": effective_app_config,
     }
+    if max_tokens is not None:
+        request["max_tokens"] = max_tokens
     if explicit_credentials:
         request["credentials_resolved"] = True
     if provider_credentials is not None:
@@ -489,30 +493,18 @@ def _summarize_via_adapter(
 # Helper Function Definitions
 #
 
-# --- Keep existing helper functions ---
-def extract_text_from_segments(segments: list[dict]) -> str:
-    # (Keep existing implementation)
-    logging.debug(f"Segments received: {segments}")
-    logging.debug(f"Type of segments: {type(segments)}")
-    text = ""
-    if isinstance(segments, list):
-        for segment in segments:
-            # logging.debug(f"Current segment: {segment}") # Can be verbose
-            # logging.debug(f"Type of segment: {type(segment)}")
-            if isinstance(segment, dict) and 'Text' in segment:
-                text += segment['Text'] + " "
-            elif isinstance(segment, dict) and 'text' in segment: # Adding flexibility for key case
-                 text += segment['text'] + " "
-            else:
-                logging.warning(f"Skipping segment due to missing 'Text' key or wrong type: {segment}")
-    elif isinstance(segments, str): # Allow passing a pre-joined string
-        logging.debug("Segments received as a single string.")
-        text = segments
-    else:
-        logging.warning(f"Unexpected type of 'segments': {type(segments)}. Trying to convert to string.")
-        text = str(segments) # Attempt conversion
+def extract_text_from_segments(segments: Any) -> str:
+    """Join transcript segments in order, preserving other JSON arrays as data."""
+    if not isinstance(segments, list):
+        return segments.strip() if isinstance(segments, str) else json.dumps(segments, ensure_ascii=False)
 
-    return text.strip()
+    parts = []
+    for segment in segments:
+        text = segment.get("Text", segment.get("text")) if isinstance(segment, dict) else None
+        if not isinstance(text, str):
+            return json.dumps(segments, ensure_ascii=False)
+        parts.append(text)
+    return " ".join(parts).strip()
 
 
 def recursive_summarize_chunks(
@@ -602,6 +594,7 @@ def _dispatch_to_api(
     credentials_resolved: bool = False,
     provider_credentials: Optional[ProviderCallCredentials] = None,
     raise_on_error: bool = False,
+    max_tokens: Optional[int] = None,
     llm_surface: str = DEFAULT_SUMMARY_SURFACE,
 ) -> Union[str, Generator[str, None, None], None]:
     """
@@ -624,6 +617,7 @@ def _dispatch_to_api(
             system_message=system_message,
             streaming=streaming,
             model_override=model_override,
+            max_tokens=max_tokens,
             app_config=app_config,
             credentials_resolved=credentials_resolved,
             provider_credentials=provider_credentials,
@@ -667,13 +661,15 @@ def analyze(
     credentials_resolved: bool = False,
     provider_credentials: Optional[ProviderCallCredentials] = None,
     raise_on_error: bool = False,
+    max_tokens: Optional[int] = None,
     llm_surface: str = DEFAULT_SUMMARY_SURFACE,
+    cancel_event: Optional[threading.Event] = None,
 ) -> Union[str, Generator[str, None, None]]:
     """
     Performs analysis(summarization by default) using a specified API, with optional chunking strategies. Provide a system prompt to avoid summarization.
 
     Args:
-        input_data: Data to analyze(Default is summarization) (text string, JSON object string, or dict). File paths are never read.
+        input_data: Literal text, a media record (dict or JSON object string), or a list of transcript segments. File paths are never read.
         custom_prompt_arg: Custom prompt instructions for the LLM.
         api_name: Name of the API service to use (e.g., 'openai', 'anthropic', 'ollama').
         api_key: Optional API key. If None, the specific API function will attempt to load from config.
@@ -682,8 +678,10 @@ def analyze(
         streaming: If True, attempts to return a generator for streaming output.
                    NOTE: Streaming output is only supported when NO chunking strategy is used.
                    If chunking is enabled, the function will process internally and return a final string.
+        max_tokens: Optional limit on output tokens for each provider request.
         recursive_summarization: If True, uses a recursive summarization strategy:
                                  Summarize chunk 1 -> Combine summary 1 + chunk 2 -> Summarize -> ...
+        cancel_event: Stop before the next recursive provider call when the caller cancels.
         chunked_summarization: If True, summarizes each chunk individually and concatenates the results.
                                Mutually exclusive with recursive_summarization.
         chunk_options: Dictionary of options for the chunking process (passed to improved_chunking_process).
@@ -783,6 +781,8 @@ def analyze(
             # It captures necessary variables (api_name, key, temp, prompts, etc.) from the outer scope (closure).
             # It must handle potential errors from the API call and return an error string if needed.
             def recursive_step_processor(text_to_summarize: str) -> str:
+                if cancel_event is not None and cancel_event.is_set():
+                    return "Error: Recursive summarization cancelled."
                 logging.debug(f"recursive_step_processor called with text length: {len(text_to_summarize)}")
                 # Force non-streaming for internal steps and consume immediately
                 api_result = _dispatch_to_api(
@@ -793,6 +793,8 @@ def analyze(
                     temp,
                     system_message,  # System message is handled by _dispatch_to_api
                     streaming=False,  # IMPORTANT: Force non-streaming for internal recursive steps
+                    model_override=model_override,
+                    max_tokens=max_tokens,
                     app_config=app_config,
                     credentials_resolved=credentials_resolved,
                     provider_credentials=provider_credentials,
@@ -836,6 +838,7 @@ def analyze(
                     chunk['text'], custom_prompt_arg, api_name, api_key,
                     temp, system_message, streaming=False, # Force non-streaming
                     model_override=model_override,
+                    max_tokens=max_tokens,
                     app_config=app_config,
                     credentials_resolved=credentials_resolved,
                     provider_credentials=provider_credentials,
@@ -864,6 +867,7 @@ def analyze(
                  text_content, custom_prompt_arg, api_name, api_key,
                  temp, system_message, streaming=effective_streaming_for_api_call,
                  model_override=model_override,
+                 max_tokens=max_tokens,
                  app_config=app_config,
                  credentials_resolved=credentials_resolved,
                  provider_credentials=provider_credentials,
@@ -913,18 +917,18 @@ def analyze(
 def extract_text_from_input(input_data: Any) -> str:
     """Extract the text ``analyze()`` should send to the provider.
 
-    Strings are never treated as file paths: a string that names a file is
-    returned as literal text, so callers cannot make ``analyze()`` read from disk
-    (TASK-13288, superseding the TASK-2425 shadowing note). A string holding a JSON
-    object is unpacked like a dict; any other string, including scalar or array
-    JSON, is literal text.
+    Native transcript lists join their Text/text segments. A string holding a
+    media object uses the same field formatting as a dict. Other document
+    strings, including filenames and unrecognized JSON, are sent verbatim.
     """
+    if isinstance(input_data, list):
+        return extract_text_from_segments(input_data) if input_data else "[]"
     if isinstance(input_data, str):
+        if not input_data.lstrip().startswith("{"):
+            return input_data
         try:
             data = json.loads(input_data)
-        except json.JSONDecodeError:
-            return input_data
-        if not isinstance(data, dict):
+        except (ValueError, RecursionError):
             return input_data
     elif isinstance(input_data, dict):
         data = input_data
@@ -939,7 +943,7 @@ def extract_text_from_input(input_data: Any) -> str:
         text_parts.append(f"Description: {data['description']}")
     if 'transcription' in data:
         if isinstance(data['transcription'], list):
-            transcription_text = ' '.join([segment.get('Text', '') for segment in data['transcription']])
+            transcription_text = extract_text_from_segments(data['transcription'])
         elif isinstance(data['transcription'], str):
             transcription_text = data['transcription']
         else:
@@ -953,7 +957,9 @@ def extract_text_from_input(input_data: Any) -> str:
     elif 'content' in data:
         text_parts.append(str(data['content']).strip())
 
-    return '\n\n'.join(text_parts)
+    if text_parts:
+        return "\n\n".join(text_parts)
+    return input_data if isinstance(input_data, str) else json.dumps(data, ensure_ascii=False)
 
 
 #

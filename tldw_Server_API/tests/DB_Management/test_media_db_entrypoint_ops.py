@@ -116,6 +116,7 @@ def test_run_add_media_with_keywords_forwards_to_repository(monkeypatch: pytest.
         chunks=[{"text": "body"}],
         visibility="team",
         owner_user_id=9,
+        touch_existing=False,
     )
 
     assert calls == [
@@ -137,6 +138,7 @@ def test_run_add_media_with_keywords_forwards_to_repository(monkeypatch: pytest.
             "chunks": [{"text": "body"}],
             "visibility": "team",
             "owner_user_id": 9,
+            "touch_existing": False,
         }
     ]
     assert repo_factory_calls == [db]

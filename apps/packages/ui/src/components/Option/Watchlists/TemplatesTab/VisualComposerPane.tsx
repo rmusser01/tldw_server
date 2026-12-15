@@ -1,5 +1,7 @@
 import React from "react"
-import { Button, Input, Select, Space } from "antd"
+import { Button, Input, Select, Space, Switch, Tooltip } from "antd"
+import { ArrowDown, ArrowUp } from "lucide-react"
+import { useTranslation } from "react-i18next"
 
 import { Alert } from "@/components/ui/primitives/Alert"
 import type { TemplateComposerSectionResult } from "@/services/watchlists"
@@ -7,6 +9,7 @@ import type { TemplateComposerSectionResult } from "@/services/watchlists"
 import {
   CORE_BLOCK_DEFINITIONS,
   createComposerNode,
+  getComposerBlockLabel,
   type ComposerAst,
   type ComposerNode,
   type ComposerNodeType,
@@ -16,6 +19,7 @@ import {
 interface VisualComposerPaneProps {
   ast: ComposerAst
   onChange: (nextAst: ComposerAst) => void
+  format?: "md" | "html"
   runs?: Array<{ id: number; label: string }>
   selectedRunId?: number
   onSelectedRunIdChange?: (runId?: number) => void
@@ -59,20 +63,25 @@ const withUpdatedNode = (
 export const VisualComposerPane: React.FC<VisualComposerPaneProps> = ({
   ast,
   onChange,
+  format = "md",
   runs = [],
   selectedRunId,
   onSelectedRunIdChange,
   onGenerateSection
 }) => {
+  const { t } = useTranslation(["watchlists", "common"])
   const [generateState, setGenerateState] = React.useState<Record<string, GenerateState>>({})
 
   const nodes = Array.isArray(ast?.nodes) ? ast.nodes : []
+
+  const getBlockLabel = (type: ComposerNodeType): string =>
+    t(`watchlists:templates.visual.blocks.${type}`, getComposerBlockLabel(type))
 
   const pushNode = (type: ComposerNodeType) => {
     const existingIds = new Set(nodes.map((node) => node.id))
     onChange({
       ...ast,
-      nodes: [...nodes, createComposerNode(type, undefined, existingIds)]
+      nodes: [...nodes, createComposerNode(type, undefined, existingIds, format)]
     })
   }
 
@@ -80,6 +89,25 @@ export const VisualComposerPane: React.FC<VisualComposerPaneProps> = ({
     onChange({
       ...ast,
       nodes: nodes.filter((node) => node.id !== nodeId)
+    })
+  }
+
+  const moveNode = (index: number, direction: -1 | 1) => {
+    const targetIndex = index + direction
+    if (targetIndex < 0 || targetIndex >= nodes.length) return
+    const nextNodes = [...nodes]
+    const [moved] = nextNodes.splice(index, 1)
+    nextNodes.splice(targetIndex, 0, moved)
+    onChange({
+      ...ast,
+      nodes: nextNodes
+    })
+  }
+
+  const toggleNodeEnabled = (nodeId: string, enabled: boolean) => {
+    onChange({
+      ...ast,
+      nodes: withUpdatedNode(nodes, nodeId, (node) => ({ ...node, enabled }))
     })
   }
 
@@ -155,7 +183,10 @@ export const VisualComposerPane: React.FC<VisualComposerPaneProps> = ({
         ...previous,
         [node.id]: {
           loading: false,
-          error: error instanceof Error ? error.message : "Section generation failed"
+          error:
+            error instanceof Error
+              ? error.message
+              : t("watchlists:templates.visual.generateFailed", "Section generation failed")
         }
       }))
     }
@@ -164,7 +195,9 @@ export const VisualComposerPane: React.FC<VisualComposerPaneProps> = ({
   return (
     <div className="space-y-3" data-testid="visual-composer-pane">
       <div className="rounded-lg border border-border p-3">
-        <div className="mb-2 text-xs font-medium text-text-muted">Visual block composer</div>
+        <div className="mb-2 text-xs font-medium text-text-muted">
+          {t("watchlists:templates.visual.title", "Visual block composer")}
+        </div>
         <Space size={8} wrap>
           {CORE_BLOCK_DEFINITIONS.map((definition) => (
             <Button
@@ -173,7 +206,9 @@ export const VisualComposerPane: React.FC<VisualComposerPaneProps> = ({
               onClick={() => pushNode(definition.type)}
               data-testid={`visual-add-${definition.type}`}
             >
-              {`Add ${definition.label}`}
+              {t("watchlists:templates.visual.addBlock", "Add {{label}}", {
+                label: getBlockLabel(definition.type)
+              })}
             </Button>
           ))}
           <Button
@@ -181,18 +216,23 @@ export const VisualComposerPane: React.FC<VisualComposerPaneProps> = ({
             onClick={() => pushNode("RawCodeBlock")}
             data-testid="visual-add-raw-code"
           >
-            Add Raw Code
+            {t("watchlists:templates.visual.addRawCode", "Add Raw Code")}
           </Button>
         </Space>
       </div>
 
       {onGenerateSection ? (
         <div className="rounded-lg border border-border p-3">
-          <div className="mb-2 text-xs font-medium text-text-muted">Manual section generation</div>
+          <div className="mb-2 text-xs font-medium text-text-muted">
+            {t("watchlists:templates.visual.sectionGeneration", "Manual section generation")}
+          </div>
           <Select
             value={selectedRunId}
             onChange={(value) => onSelectedRunIdChange?.(value ? Number(value) : undefined)}
-            placeholder="Select run for section generation"
+            placeholder={t(
+              "watchlists:templates.visual.selectRunPlaceholder",
+              "Select run for section generation"
+            )}
             className="min-w-[220px]"
             options={runs.map((run) => ({ value: run.id, label: run.label }))}
             allowClear
@@ -204,38 +244,93 @@ export const VisualComposerPane: React.FC<VisualComposerPaneProps> = ({
         <Alert
           variant="info"
           aria-live="off"
-          title="No visual blocks yet"
+          title={t("watchlists:templates.visual.emptyTitle", "No visual blocks yet")}
         >
-          Add blocks above to start building this template.
+          {t(
+            "watchlists:templates.visual.emptyDescription",
+            "Add blocks above to start building this template."
+          )}
         </Alert>
       ) : null}
 
-      {nodes.map((node) => {
+      {nodes.map((node, index) => {
         const state = generateState[node.id]
+        const label = getBlockLabel(node.type)
+        const isEnabled = node.enabled !== false
         const prompt = readConfigString(node, "prompt", DEFAULT_PROMPT_BY_BLOCK[node.type])
         const style = readConfigString(node, "style", "")
         const lengthTarget =
           (readConfigString(node, "length_target", "medium") || "medium") as "short" | "medium" | "long"
 
+        const generateButton = (
+          <Button
+            size="small"
+            onClick={() => runSectionGeneration(node)}
+            loading={Boolean(state?.loading)}
+            disabled={!selectedRunId || !isEnabled}
+            data-testid={`visual-generate-${node.id}`}
+          >
+            {t("watchlists:templates.visual.generateSection", "Generate section")}
+          </Button>
+        )
+
         return (
           <div
             key={node.id}
-            className="rounded-lg border border-border p-3 space-y-2"
+            className={`rounded-lg border border-border p-3 space-y-2 ${isEnabled ? "" : "opacity-65"}`}
             data-testid={`visual-block-${node.id}`}
           >
-            <div className="flex items-center justify-between gap-2">
-              <div className="text-xs font-medium text-text-muted">
-                {node.type}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-medium text-text">{label}</span>
+                {!isEnabled && (
+                  <span className="text-[11px] text-text-muted">
+                    ({t("watchlists:templates.visual.disabled", "Disabled")})
+                  </span>
+                )}
               </div>
-              <Button
-                danger
-                size="small"
-                onClick={() => removeNode(node.id)}
-                aria-label={`Remove ${node.type} block`}
-                data-testid={`visual-remove-${node.id}`}
-              >
-                Remove
-              </Button>
+              <Space size={6} wrap>
+                <Switch
+                  size="small"
+                  checked={isEnabled}
+                  onChange={(checked) => toggleNodeEnabled(node.id, checked)}
+                  aria-label={t("watchlists:templates.visual.toggleBlock", "Enable {{label}} block", {
+                    label
+                  })}
+                  data-testid={`visual-toggle-${node.id}`}
+                />
+                <Button
+                  size="small"
+                  icon={<ArrowUp className="h-3.5 w-3.5" aria-hidden />}
+                  disabled={index === 0}
+                  onClick={() => moveNode(index, -1)}
+                  aria-label={t("watchlists:templates.visual.moveUp", "Move {{label}} up", {
+                    label
+                  })}
+                  data-testid={`visual-move-up-${node.id}`}
+                />
+                <Button
+                  size="small"
+                  icon={<ArrowDown className="h-3.5 w-3.5" aria-hidden />}
+                  disabled={index === nodes.length - 1}
+                  onClick={() => moveNode(index, 1)}
+                  aria-label={t("watchlists:templates.visual.moveDown", "Move {{label}} down", {
+                    label
+                  })}
+                  data-testid={`visual-move-down-${node.id}`}
+                />
+                <Button
+                  danger
+                  size="small"
+                  onClick={() => removeNode(node.id)}
+                  aria-label={t("watchlists:templates.visual.removeBlockAria", "Remove {{label}} block", {
+                    label
+                  })}
+                  data-testid={`visual-remove-${node.id}`}
+                >
+                  {t("common:remove", "Remove")}
+                </Button>
+              </Space>
             </div>
 
             {isPromptCapableBlock(node.type) ? (
@@ -243,20 +338,23 @@ export const VisualComposerPane: React.FC<VisualComposerPaneProps> = ({
                 <Input
                   value={prompt}
                   onChange={(event) => updateNodeConfig(node.id, "prompt", event.currentTarget.value)}
-                  placeholder="Inline prompt for this section"
+                  placeholder={t(
+                    "watchlists:templates.visual.promptPlaceholder",
+                    "Inline prompt for this section"
+                  )}
                 />
                 <Input
                   value={style}
                   onChange={(event) => updateNodeConfig(node.id, "style", event.currentTarget.value)}
-                  placeholder="Style hint"
+                  placeholder={t("watchlists:templates.visual.stylePlaceholder", "Style hint")}
                 />
                 <Select
                   value={lengthTarget}
                   onChange={(value) => updateNodeConfig(node.id, "length_target", String(value))}
                   options={[
-                    { value: "short", label: "short" },
-                    { value: "medium", label: "medium" },
-                    { value: "long", label: "long" }
+                    { value: "short", label: t("watchlists:templates.visual.length.short", "Short") },
+                    { value: "medium", label: t("watchlists:templates.visual.length.medium", "Medium") },
+                    { value: "long", label: t("watchlists:templates.visual.length.long", "Long") }
                   ]}
                 />
               </div>
@@ -266,20 +364,26 @@ export const VisualComposerPane: React.FC<VisualComposerPaneProps> = ({
               value={node.source}
               rows={6}
               onChange={(event) => updateNodeSource(node.id, event.currentTarget.value)}
-              placeholder="Block content/Jinja source"
+              placeholder={t(
+                "watchlists:templates.visual.sourcePlaceholder",
+                "Block content/Jinja source"
+              )}
             />
 
             {onGenerateSection && isPromptCapableBlock(node.type) ? (
               <div className="space-y-1">
-                <Button
-                  size="small"
-                  onClick={() => runSectionGeneration(node)}
-                  loading={Boolean(state?.loading)}
-                  disabled={!selectedRunId}
-                  data-testid={`visual-generate-${node.id}`}
-                >
-                  Generate section
-                </Button>
+                {!selectedRunId ? (
+                  <Tooltip
+                    title={t(
+                      "watchlists:templates.visual.generateDisabledHint",
+                      "Select a completed run above to generate this section with AI."
+                    )}
+                  >
+                    <span className="inline-block">{generateButton}</span>
+                  </Tooltip>
+                ) : (
+                  generateButton
+                )}
                 {state?.error ? (
                   <Alert variant="error" title={state.error} />
                 ) : null}

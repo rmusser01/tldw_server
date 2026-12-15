@@ -11,17 +11,22 @@ from __future__ import annotations
 import importlib
 import json
 from collections.abc import Iterator
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
 
 from tldw_Server_API.app.core.Chat.Chat_Deps import ChatAPIError
+from tldw_Server_API.app.core.Chat.chat_service import perform_chat_api_call, perform_chat_api_call_async
 from tldw_Server_API.app.core.LLM_Calls import chat_calls, http_helpers
+from tldw_Server_API.app.core.LLM_Calls.providers.moonshot_adapter import MoonshotAdapter
+from tldw_Server_API.app.core.LLM_Calls.providers.zai_adapter import ZaiAdapter
 
 pytestmark = pytest.mark.unit
 
 _DELTA = b'data: {"choices":[{"delta":{"content":"hi"}}]}'
+_UNICODE_DELTA = 'data: {"choices":[{"delta":{"content":"海🌙"}}]}'
 _BAD_UTF8 = b'data: {"choices":[{"delta":{"content":"a\xffb"}}]}'
 _IN_BAND_ERROR = b'data: {"error":{"message":"slow down","type":"rate_limit_error","code":429}}'
 
@@ -157,15 +162,96 @@ def test_raising_adapter_raises_on_mid_stream_transport_error(
 
 
 @pytest.mark.parametrize(("module_name", "adapter_name", "provider"), _FRAME_ADAPTERS, ids=["zai", "moonshot"])
+@pytest.mark.parametrize(
+    ("first", "expected"),
+    [(_DELTA, _DELTA.decode()), (_BAD_UTF8, 'data: {"choices":[{"delta":{"content":"a�b"}}]}')],
+    ids=["valid", "bad-utf8"],
+)
 def test_frame_adapter_streams_over_httpx_facade(
-    monkeypatch: pytest.MonkeyPatch, module_name: str, adapter_name: str, provider: str
+    monkeypatch: pytest.MonkeyPatch, module_name: str, adapter_name: str, provider: str, first: bytes, expected: str
 ) -> None:
     """Z.AI and Moonshot stream over the httpx session facade (red before the iter_lines fix)."""
-    frames = _run(monkeypatch, module_name, adapter_name, "test-model", _body(_BAD_UTF8, b"data: [done]"))
+    frames = _run(
+        monkeypatch, module_name, adapter_name, "test-model", _body(first, _UNICODE_DELTA.encode(), b"data: [done]")
+    )
     assert frames == [
-        'data: {"choices":[{"delta":{"content":"a�b"}}]}\n\n',
+        expected + "\n\n",
+        _UNICODE_DELTA + "\n\n",
         "data: [DONE]\n\n",
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("adapter", [MoonshotAdapter, ZaiAdapter], ids=["moonshot", "zai"])
+@pytest.mark.parametrize("read_first", [False, True], ids=["before-first-read", "after-first-delta"])
+@pytest.mark.parametrize("use_async", [False, True], ids=["sync", "async-bridge"])
+async def test_gateway_closes_an_abandoned_httpx_stream(
+    monkeypatch, adapter, read_first: bool, use_async: bool
+) -> None:
+    """Closing the public iterator releases every opened HTTP response and client."""
+    clients: list[httpx.Client] = []
+    responses: list[httpx.Response] = []
+    retained = []
+    open_stream = adapter.stream
+
+    def retain_stream(self, *args, **kwargs):
+        result = open_stream(self, *args, **kwargs)
+        retained.append(result)  # The gateway must close it even when collection cannot.
+        return result
+
+    def respond(_request: httpx.Request) -> httpx.Response:
+        # Supply a streaming body. Buffered Response(content=...) is already closed.
+        # More frames than the sync bridge buffer ensure closing after one read interrupts it.
+        body = _body(_UNICODE_DELTA.encode(), *([_DELTA] * 40), b"data: [DONE]")
+        response = httpx.Response(200, stream=httpx.ByteStream(body))
+        responses.append(response)
+        return response
+
+    def client_on_transport() -> httpx.Client:
+        client = httpx.Client(transport=httpx.MockTransport(respond))
+        clients.append(client)
+        return client
+
+    monkeypatch.setattr(http_helpers, "_hc_create_client", client_on_transport)
+    monkeypatch.setattr(adapter, "stream", retain_stream)
+    call = {
+        "api_provider": adapter.name,
+        "api_key": "test-key",
+        "model": "test-model",
+        "messages": [{"role": "user", "content": "hello"}],
+        "streaming": True,
+    }
+    stream = await perform_chat_api_call_async(**call) if use_async else perform_chat_api_call(**call)
+    try:
+        assert len(retained) == len(responses) == len(clients) == 1  # nosec B101
+        if read_first:
+            first = await stream.__anext__() if use_async else next(stream)
+            assert first == _UNICODE_DELTA + "\n\n"  # nosec B101
+            assert len(responses) == 1 and not responses[0].is_closed  # nosec B101
+        if use_async:
+            await stream.aclose()
+        else:
+            stream.close()
+        assert all(response.is_closed for response in responses)  # nosec B101
+        assert all(client.is_closed for client in clients)  # nosec B101
+    finally:
+        for client in clients:
+            client.close()
+
+
+@pytest.mark.parametrize("provider", ["moonshot", "zai"])
+def test_gateway_reports_rejected_stream_before_returning_iterator(monkeypatch, provider: str) -> None:
+    client = httpx.Client(transport=httpx.MockTransport(lambda _request: httpx.Response(429, json={"error": "busy"})))
+    monkeypatch.setattr(http_helpers, "_hc_create_client", lambda: client)
+    with pytest.raises(ChatAPIError) as error:
+        perform_chat_api_call(
+            api_provider=provider,
+            api_key="test-key",
+            model="test-model",
+            messages=[{"role": "user", "content": "hello"}],
+            streaming=True,
+        )
+    assert error.value.status_code == 429 and client.is_closed  # nosec B101
 
 
 @pytest.mark.parametrize("body", [_body(_DELTA, _IN_BAND_ERROR), None], ids=["in_band", "transport"])
@@ -184,13 +270,13 @@ class _RequestsLikeResponse:
 
     status_code = 200
 
-    def __init__(self, lines: list[str] | None) -> None:
+    def __init__(self, lines: list[str | bytes] | None) -> None:
         self._lines = lines
 
     def raise_for_status(self) -> None:
         return None
 
-    def iter_lines(self, decode_unicode: bool = False) -> Iterator[str]:
+    def iter_lines(self, decode_unicode: bool = False) -> Iterator[str | bytes]:
         assert decode_unicode is True
         if self._lines is None:
             yield _DELTA.decode()
@@ -199,6 +285,22 @@ class _RequestsLikeResponse:
 
     def close(self) -> None:
         return None
+
+
+@pytest.mark.parametrize("provider", ["moonshot", "zai"])
+def test_gateway_releases_requests_style_response_after_partial_read(monkeypatch, provider: str) -> None:
+    closed = []
+    response = _RequestsLikeResponse([_UNICODE_DELTA.encode(), _DELTA.decode(), "data: [DONE]"])
+    monkeypatch.setattr(response, "close", lambda: closed.append("response"))
+    session = SimpleNamespace(post=lambda *_a, **_k: response, close=lambda: closed.append("session"))
+    monkeypatch.setattr(chat_calls, "create_session_with_retries", lambda **_kw: session)
+    stream = perform_chat_api_call(
+        api_provider=provider, api_key="test-key", model="test-model",
+        messages=[{"role": "user", "content": "hello"}], streaming=True,
+    )
+    assert next(stream) == _UNICODE_DELTA + "\n\n"  # nosec B101
+    stream.close()
+    assert closed == ["response", "session"]  # nosec B101
 
 
 @pytest.mark.parametrize(

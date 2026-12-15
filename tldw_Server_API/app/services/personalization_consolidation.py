@@ -7,6 +7,7 @@ Stage 1 scaffold: topic scoring from event tags, no embedding integration yet.
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -17,7 +18,7 @@ from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.Personalization_DB import PersonalizationDB
 from tldw_Server_API.app.core.Metrics import get_metrics_registry
-from tldw_Server_API.app.core.Personalization.companion_derivations import derive_companion_knowledge_cards
+from tldw_Server_API.app.core.Personalization.companion_derivations import refresh_companion_knowledge_cards
 from tldw_Server_API.app.core.Personalization.companion_user_ids import (
     resolve_existing_companion_storage_user_id,
 )
@@ -28,6 +29,7 @@ _PERSONALIZATION_CONSOLIDATION_NONCRITICAL_EXCEPTIONS = (
     KeyError,
     OSError,
     RuntimeError,
+    sqlite3.Error,
     TimeoutError,
     TypeError,
     ValueError,
@@ -58,8 +60,11 @@ class PersonalizationConsolidationService:
         self._last_tick: dict[str, str] = {}
 
     async def start(self) -> asyncio.Task | None:
-        if self._task and not self._task.done():
-            return self._task
+        while self._task and not self._task.done():
+            if not self._shutdown.is_set():
+                return self._task
+            await asyncio.shield(self._task)
+        self._shutdown = asyncio.Event()
         self._task = asyncio.create_task(self._run_loop(), name="personalization_consolidation_loop")
         logger.info("Personalization consolidation service started (scaffold)")
         return self._task
@@ -68,7 +73,7 @@ class PersonalizationConsolidationService:
         self._shutdown.set()
         if self._task:
             try:
-                await self._task
+                await asyncio.shield(self._task)
             except _PERSONALIZATION_CONSOLIDATION_NONCRITICAL_EXCEPTIONS as e:
                 logger.debug(f"Personalization consolidation stop wait failed: {e}")
                 try:
@@ -85,7 +90,7 @@ class PersonalizationConsolidationService:
         try:
             if not user_id:
                 user_id = str(settings.get("SINGLE_USER_FIXED_ID", "1"))
-            self._consolidate_user(user_id)
+            await asyncio.to_thread(self._consolidate_user, user_id)
             return True
         except _PERSONALIZATION_CONSOLIDATION_NONCRITICAL_EXCEPTIONS as e:
             logger.debug(f"Consolidation trigger failed: {e}")
@@ -102,60 +107,52 @@ class PersonalizationConsolidationService:
         while not self._shutdown.is_set():
             try:
                 logger.debug("Consolidation tick")
-                targets = self._enumerate_user_targets()
+                targets = await asyncio.to_thread(self._enumerate_user_targets)
                 for target in targets:
                     if self._shutdown.is_set():
                         break
-                    self._consolidate_user(
-                        target.logical_user_id,
-                        storage_user_id=target.storage_user_id,
-                    )
-            except _PERSONALIZATION_CONSOLIDATION_NONCRITICAL_EXCEPTIONS as e:
-                logger.warning(f"Consolidation loop error (scaffold): {e}")
-                try:
-                    get_metrics_registry().increment(
-                        "app_exception_events_total",
-                        labels={"component": "personalization", "event": "loop_error"},
-                    )
-                except _PERSONALIZATION_CONSOLIDATION_NONCRITICAL_EXCEPTIONS:
-                    logger.debug("metrics increment failed for personalization loop_error")
+                    try:
+                        await asyncio.to_thread(
+                            self._consolidate_user,
+                            target.logical_user_id,
+                            storage_user_id=target.storage_user_id,
+                            require_opt_in=True,
+                        )
+                    except _PERSONALIZATION_CONSOLIDATION_NONCRITICAL_EXCEPTIONS as exc:
+                        self._record_loop_error(exc)
+            except _PERSONALIZATION_CONSOLIDATION_NONCRITICAL_EXCEPTIONS as exc:
+                self._record_loop_error(exc)
             try:
                 await asyncio.wait_for(self._shutdown.wait(), timeout=self.config.interval_seconds)
             except asyncio.TimeoutError:
                 continue
 
-    def _consolidate_user(self, user_id: str, *, storage_user_id: str | None = None) -> None:
-        """Consolidate per-user topics from recent events."""
-        db = self._get_user_db(user_id, storage_user_id=storage_user_id)
-        # Use public thread-safe method instead of bypassing the lock
-        events = db.list_recent_events(user_id)
-        scores = self._score_topics_from_events(events)
-        for label, score in scores.items():
-            try:
-                db.upsert_topic(user_id, label, score)
-            except _PERSONALIZATION_CONSOLIDATION_NONCRITICAL_EXCEPTIONS:
-                try:
-                    get_metrics_registry().increment(
-                        "app_warning_events_total",
-                        labels={"component": "personalization", "event": "upsert_topic_failed"},
-                    )
-                except _PERSONALIZATION_CONSOLIDATION_NONCRITICAL_EXCEPTIONS:
-                    logger.debug("metrics increment failed for personalization upsert_topic_failed")
-
+    @staticmethod
+    def _record_loop_error(exc: Exception) -> None:
+        logger.warning("Personalization consolidation failed: {}", type(exc).__name__)
         try:
-            cards = derive_companion_knowledge_cards(db, user_id=user_id)
-            db.delete_companion_knowledge_cards(user_id=user_id)
-            for card in cards:
-                db.upsert_companion_knowledge_card(user_id=user_id, **card)
+            get_metrics_registry().increment(
+                "app_exception_events_total",
+                labels={"component": "personalization", "event": "loop_error"},
+            )
         except _PERSONALIZATION_CONSOLIDATION_NONCRITICAL_EXCEPTIONS:
-            try:
-                get_metrics_registry().increment(
-                    "app_warning_events_total",
-                    labels={"component": "personalization", "event": "upsert_companion_card_failed"},
-                )
-            except _PERSONALIZATION_CONSOLIDATION_NONCRITICAL_EXCEPTIONS:
-                logger.debug("metrics increment failed for personalization upsert_companion_card_failed")
+            logger.debug("metrics increment failed for personalization loop_error")
 
+    def _consolidate_user(
+        self,
+        user_id: str,
+        *,
+        storage_user_id: str | None = None,
+        require_opt_in: bool = False,
+    ) -> None:
+        """Publish the owner's complete refresh and record its successful commit."""
+        db = self._get_user_db(user_id, storage_user_id=storage_user_id)
+        with db.transaction(immediate=True) as conn:
+            if require_opt_in and not db.profile_is_enabled(conn, user_id):
+                return
+            events = db.list_recent_events(user_id)
+            db.write_topic_scores(conn, user_id=user_id, scores=self._score_topics_from_events(events))
+            refresh_companion_knowledge_cards(db, conn, user_id=user_id)
         self._last_tick[str(user_id)] = datetime.now(timezone.utc).isoformat()
 
     @staticmethod
@@ -294,7 +291,7 @@ class PersonalizationConsolidationService:
         """Return service status including last consolidation ticks."""
         running = bool(self._task and not self._task.done())
         last = dict(self._last_tick)
-        return {"running": running, "last_ticks": last, "user_count": len(self._last_tick)}
+        return {"running": running, "last_ticks": last, "user_count": len(last)}
 
     @staticmethod
     def _get_user_db(user_id: str, *, storage_user_id: str | None = None) -> PersonalizationDB:

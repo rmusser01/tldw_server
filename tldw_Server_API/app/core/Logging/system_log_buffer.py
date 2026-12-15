@@ -1,19 +1,24 @@
 from __future__ import annotations
 
+import atexit
+import heapq
 import json
 import os
 import re
+import shutil
 import sys
+import tempfile
 import time
 from collections import deque
-from collections.abc import Iterator
-from contextlib import contextmanager, suppress
+from collections.abc import Iterable, Iterator
+from contextlib import ExitStack, contextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 from queue import Full, Queue
-from threading import Lock, Thread, local
-from typing import Any
+from threading import Event, Lock, Thread, local
+from typing import Any, Literal
 
+import regex
 from loguru import logger
 
 from tldw_Server_API.app.core.testing import is_truthy
@@ -41,6 +46,36 @@ def _coerce_bounded_int(
     return parsed
 
 
+class _LogRuntimeState:
+    """Mutable lock, compaction-counter, and overflow-reporting state."""
+
+    __slots__ = (
+        "sink_lock",
+        "settings_lock",
+        "settings_thread_state",
+        "compaction_counter_lock",
+        "appends_since_compact",
+        "worker_lock",
+        "drops_lock",
+        "dropped",
+        "next_drop_report",
+    )
+
+    def __init__(self) -> None:
+        self.reset_after_fork()
+
+    def reset_after_fork(self) -> None:
+        self.sink_lock = Lock()
+        self.settings_lock = Lock()
+        self.settings_thread_state = local()
+        self.compaction_counter_lock = Lock()
+        self.appends_since_compact = 0
+        self.worker_lock = Lock()
+        self.drops_lock = Lock()
+        self.dropped = 0
+        self.next_drop_report = 0.0
+
+
 _BUFFER_SIZE = _coerce_bounded_int(
     os.getenv("SYSTEM_LOG_BUFFER_SIZE"),
     default=_DEFAULT_BUFFER_SIZE,
@@ -48,7 +83,7 @@ _BUFFER_SIZE = _coerce_bounded_int(
 )
 _BUFFER: deque[dict[str, Any]] = deque(maxlen=_BUFFER_SIZE)
 _BUFFER_LOCK = Lock()
-_SINK_LOCK = Lock()
+_LOG_RUNTIME = _LogRuntimeState()
 _SINK_ATTR = "_tldw_system_log_buffer_sink_id"
 _SINK_ID: int | None = getattr(logger, _SINK_ATTR, None)
 _LOG_FILE_QUEUE_ATTR = "_tldw_system_log_buffer_file_queue"
@@ -57,25 +92,21 @@ _LOG_FILE_WORKER_ATTR = "_tldw_system_log_buffer_file_worker"
 _DEFAULT_LOG_FILE_ENTRIES = 5000
 _DEFAULT_LOG_FILE_COMPACT_EVERY_WRITES = 250
 _DEFAULT_LOG_FILE_QUEUE_SIZE = 1000
-_LOG_FILE_SETTINGS_LOCK = Lock()
-_LOG_FILE_SETTINGS_THREAD_STATE = local()
 _LOG_FILE_SETTINGS_INITIALIZED = False
 _LOG_FILE_MAX_ENTRIES = _DEFAULT_LOG_FILE_ENTRIES
 _LOG_FILE_COMPACT_EVERY_WRITES = _DEFAULT_LOG_FILE_COMPACT_EVERY_WRITES
-_LOG_FILE_APPENDS_SINCE_COMPACT = 0
 _LOG_FILE_ENABLED = True
 _LOG_FILE_PATH = Path(get_database_dir()) / "system_logs.jsonl"
 _LOG_FILE_LOCK_TIMEOUT = 5.0
 _LOG_FILE_LOCK_POLL_INTERVAL = 0.05
 _LOG_FILE_STALE_LOCK_MIN_SECONDS = 1.0
-_LOG_FILE_COMPACTION_COUNTER_LOCK = Lock()
 _LOG_FILE_QUEUE_SIZE = _coerce_bounded_int(
     os.getenv("SYSTEM_LOG_FILE_QUEUE_SIZE"),
     default=_DEFAULT_LOG_FILE_QUEUE_SIZE,
     minimum=100,
 )
 _existing_log_file_queue = getattr(logger, _LOG_FILE_QUEUE_ATTR, None)
-_LOG_FILE_QUEUE: Queue[dict[str, Any]] = (
+_LOG_FILE_QUEUE: Queue[dict[str, Any] | Event] = (
     _existing_log_file_queue
     if isinstance(_existing_log_file_queue, Queue)
     else Queue(maxsize=_LOG_FILE_QUEUE_SIZE)
@@ -83,7 +114,10 @@ _LOG_FILE_QUEUE: Queue[dict[str, Any]] = (
 with suppress(Exception):
     setattr(logger, _LOG_FILE_QUEUE_ATTR, _LOG_FILE_QUEUE)
 _LOG_FILE_WORKER: Thread | None = getattr(logger, _LOG_FILE_WORKER_ATTR, None)
-_LOG_FILE_WORKER_LOCK = Lock()
+_LOG_FILE_DROP_REPORT_SECONDS = 30.0
+_LOG_FILE_SHUTDOWN_TIMEOUT = 5.0
+# Windows replacement needs the reader to close its handle on the live file.
+_COPY_LOG_SNAPSHOT = os.name == "nt"
 
 _LOGURU_LEVELS = {"TRACE", "DEBUG", "INFO", "SUCCESS", "WARNING", "ERROR", "CRITICAL"}
 _OPENAI_KEY_RE = re.compile(r"sk-[A-Za-z0-9-_]{8,}")
@@ -196,14 +230,13 @@ def _extract_extra(extra: dict[str, Any]) -> dict[str, Any]:
 
 def _log_file_settings_init_active() -> bool:
     """Return True while this thread is initializing log-file settings."""
-    return bool(getattr(_LOG_FILE_SETTINGS_THREAD_STATE, "initializing", False))
+    return bool(getattr(_LOG_RUNTIME.settings_thread_state, "initializing", False))
 
 
 def _init_log_file_settings() -> None:
     """Load file-backed system-log settings from env/config once per module."""
     global _LOG_FILE_MAX_ENTRIES
     global _LOG_FILE_COMPACT_EVERY_WRITES
-    global _LOG_FILE_APPENDS_SINCE_COMPACT
     global _LOG_FILE_ENABLED
     global _LOG_FILE_PATH
     global _LOG_FILE_LOCK_TIMEOUT
@@ -211,10 +244,10 @@ def _init_log_file_settings() -> None:
 
     if _LOG_FILE_SETTINGS_INITIALIZED or _log_file_settings_init_active():
         return
-    with _LOG_FILE_SETTINGS_LOCK:
+    with _LOG_RUNTIME.settings_lock:
         if _LOG_FILE_SETTINGS_INITIALIZED:
             return
-        _LOG_FILE_SETTINGS_THREAD_STATE.initializing = True
+        _LOG_RUNTIME.settings_thread_state.initializing = True
         try:
             env_enabled = os.getenv("SYSTEM_LOG_FILE_ENABLED")
             env_path = os.getenv("SYSTEM_LOG_FILE_PATH")
@@ -266,7 +299,7 @@ def _init_log_file_settings() -> None:
             if _LOG_FILE_MAX_ENTRIES > 0:
                 compact_every = min(compact_every, _LOG_FILE_MAX_ENTRIES)
             _LOG_FILE_COMPACT_EVERY_WRITES = compact_every
-            _LOG_FILE_APPENDS_SINCE_COMPACT = 0
+            _LOG_RUNTIME.appends_since_compact = 0
 
             if env_lock_timeout:
                 try:
@@ -276,7 +309,7 @@ def _init_log_file_settings() -> None:
 
             _LOG_FILE_SETTINGS_INITIALIZED = True
         finally:
-            _LOG_FILE_SETTINGS_THREAD_STATE.initializing = False
+            _LOG_RUNTIME.settings_thread_state.initializing = False
 
 
 @contextmanager
@@ -385,12 +418,11 @@ def _should_compact_after_append() -> bool:
         return False
     if _LOG_FILE_COMPACT_EVERY_WRITES <= 1:
         return True
-    global _LOG_FILE_APPENDS_SINCE_COMPACT
-    with _LOG_FILE_COMPACTION_COUNTER_LOCK:
-        _LOG_FILE_APPENDS_SINCE_COMPACT += 1
-        if _LOG_FILE_APPENDS_SINCE_COMPACT < _LOG_FILE_COMPACT_EVERY_WRITES:
+    with _LOG_RUNTIME.compaction_counter_lock:
+        _LOG_RUNTIME.appends_since_compact += 1
+        if _LOG_RUNTIME.appends_since_compact < _LOG_FILE_COMPACT_EVERY_WRITES:
             return False
-        _LOG_FILE_APPENDS_SINCE_COMPACT = 0
+        _LOG_RUNTIME.appends_since_compact = 0
     return True
 
 
@@ -434,12 +466,29 @@ def _append_log_file(entry: dict[str, Any]) -> None:
         )
 
 
-def _log_file_worker_loop(queue: Queue[dict[str, Any]]) -> None:
+def _report_log_file_overflow(*, force: bool = False) -> None:
+    """Aggregate pressure diagnostics on the writer, never on a logging request."""
+    now = time.monotonic()
+    with _LOG_RUNTIME.drops_lock:
+        if not _LOG_RUNTIME.dropped or (not force and now < _LOG_RUNTIME.next_drop_report):
+            return
+        dropped = _LOG_RUNTIME.dropped
+        _LOG_RUNTIME.dropped = 0
+        _LOG_RUNTIME.next_drop_report = now + _LOG_FILE_DROP_REPORT_SECONDS
+    _emit_internal_diagnostic(f"system_log_buffer queue full: dropped {dropped} file-backed entries")
+
+
+def _log_file_worker_loop(queue: Queue[dict[str, Any] | Event]) -> None:
     """Drain queued file-backed log entries on a daemon writer thread."""
     while True:
         entry = queue.get()
         try:
-            _append_log_file(entry)
+            if isinstance(entry, Event):
+                _report_log_file_overflow(force=True)
+                entry.set()
+            else:
+                _append_log_file(entry)
+                _report_log_file_overflow()
         except Exception as exc:
             _emit_internal_diagnostic(
                 f"system_log_buffer worker append failed: {_exception_type_name(exc)}"
@@ -454,7 +503,7 @@ def _ensure_log_file_worker() -> None:
     worker = _LOG_FILE_WORKER
     if worker is not None and worker.is_alive():
         return
-    with _LOG_FILE_WORKER_LOCK:
+    with _LOG_RUNTIME.worker_lock:
         worker = _LOG_FILE_WORKER
         if worker is not None and worker.is_alive():
             return
@@ -480,41 +529,79 @@ def _enqueue_log_file(entry: dict[str, Any]) -> None:
         _ensure_log_file_worker()
         _LOG_FILE_QUEUE.put_nowait(dict(entry))
     except Full:
-        _emit_internal_diagnostic("system_log_buffer queue full; dropping file-backed log entry")
+        with _LOG_RUNTIME.drops_lock:
+            _LOG_RUNTIME.dropped += 1
     except Exception as exc:
         _emit_internal_diagnostic(
             f"system_log_buffer enqueue failed: {_exception_type_name(exc)}"
         )
 
 
-def _read_log_file_entries() -> list[dict[str, Any]]:
-    """Read file-backed log entries, skipping malformed lines safely."""
-    _init_log_file_settings()
-    if not _LOG_FILE_ENABLED:
-        return []
-    if not _LOG_FILE_PATH.exists():
-        return []
-    entries: list[dict[str, Any]] = []
+def flush_system_log_file(timeout: float = _LOG_FILE_SHUTDOWN_TIMEOUT) -> bool:
+    """Wait up to one shared deadline for writes preceding a FIFO marker."""
+    worker = _LOG_FILE_WORKER
+    if worker is None or not worker.is_alive():
+        return _LOG_FILE_QUEUE.empty()
+    deadline = time.monotonic() + max(0.0, timeout)
+    completed = Event()
     try:
+        _LOG_FILE_QUEUE.put(completed, timeout=max(0.0, deadline - time.monotonic()))
+    except Full:
+        return False
+    return completed.wait(max(0.0, deadline - time.monotonic()))
+
+
+def drain_system_log_on_shutdown() -> None:
+    """Flush this process's accepted writes while allowing other workers to continue."""
+    if not flush_system_log_file():
+        _report_log_file_overflow(force=True)
+        _emit_internal_diagnostic("system_log_buffer shutdown drain timed out")
+
+
+def _reset_file_writer_after_fork() -> None:
+    """A preloaded child owns a fresh queue and cannot drain its parent's pending entries."""
+    global _BUFFER_LOCK, _LOG_FILE_WORKER, _LOG_FILE_QUEUE
+    _BUFFER_LOCK = Lock()
+    _LOG_RUNTIME.reset_after_fork()
+    _LOG_FILE_WORKER = None
+    _LOG_FILE_QUEUE = Queue(maxsize=_LOG_FILE_QUEUE_SIZE)
+    setattr(logger, _LOG_FILE_QUEUE_ATTR, _LOG_FILE_QUEUE)
+    setattr(logger, _LOG_FILE_WORKER_ATTR, None)
+
+
+if not getattr(logger, "_tldw_system_log_exit_registered", False):
+    atexit.register(drain_system_log_on_shutdown)
+    if hasattr(os, "register_at_fork"):
+        os.register_at_fork(after_in_child=_reset_file_writer_after_fork)
+    logger._tldw_system_log_exit_registered = True
+
+
+def _read_log_file_entries() -> Iterator[dict[str, Any]]:
+    """Stream one locked file identity and length, releasing the lock before decoding."""
+    _init_log_file_settings()
+    if not _LOG_FILE_ENABLED or not _LOG_FILE_PATH.exists():
+        return
+    with ExitStack() as stack:
         with _log_file_lock():
-            lines = _LOG_FILE_PATH.read_text(encoding="utf-8").splitlines()
-    except Exception:
-        logger.debug("Failed to read system log file")
-        return []
-    for line in lines:
-        if not line.strip():
-            continue
-        try:
-            entry = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if not isinstance(entry, dict):
-            continue
-        timestamp = _normalize_timestamp(entry.get("timestamp"))
-        if timestamp is not None:
-            entry["timestamp"] = timestamp
-        entries.append(entry)
-    return entries
+            stream = stack.enter_context(_LOG_FILE_PATH.open("rb"))
+            remaining = os.fstat(stream.fileno()).st_size
+            if _COPY_LOG_SNAPSHOT:
+                snapshot = stack.enter_context(tempfile.TemporaryFile())
+                shutil.copyfileobj(stream, snapshot)
+                stream.close()
+                snapshot.seek(0)
+                stream = snapshot
+        while remaining:
+            line = stream.readline(remaining)
+            if not line:
+                break
+            remaining -= len(line)
+            try:
+                entry = json.loads(line.decode("utf-8"))
+            except json.JSONDecodeError:
+                continue
+            if isinstance(entry, dict):
+                yield entry
 
 
 def _entry_dedupe_key(entry: dict[str, Any]) -> tuple[Any, ...]:
@@ -537,6 +624,20 @@ def _entry_dedupe_key(entry: dict[str, Any]) -> tuple[Any, ...]:
         entry.get("correlation_id"),
         entry.get("event"),
     )
+
+
+def _merged_log_entries(
+    file_entries: Iterable[dict[str, Any]], buffer_entries: tuple[dict[str, Any], ...],
+) -> Iterator[dict[str, Any]]:
+    """Keep physical file duplicates, then append distinct memory-only records in capture order."""
+    pending = {}
+    for entry in buffer_entries:
+        pending.setdefault(_entry_dedupe_key(entry), entry)
+    for entry in file_entries:
+        if pending:
+            pending.pop(_entry_dedupe_key(entry), None)
+        yield entry
+    yield from pending.values()
 
 
 def _log_sink(message: Any) -> None:
@@ -589,7 +690,7 @@ def ensure_system_log_buffer() -> None:
     """Attach a Loguru sink to capture recent logs into an in-memory ring buffer."""
     global _SINK_ID
     _init_log_file_settings()
-    with _SINK_LOCK:
+    with _LOG_RUNTIME.sink_lock:
         if _SINK_ID is not None and _sink_still_present(_SINK_ID):
             return
         _SINK_ID = logger.add(
@@ -603,6 +704,10 @@ def ensure_system_log_buffer() -> None:
             setattr(logger, _SINK_ATTR, _SINK_ID)
 
 
+class LogSearchError(ValueError):
+    """The supplied system log search cannot be evaluated within its limits."""
+
+
 def query_system_logs(
     *,
     start: datetime | None = None,
@@ -610,6 +715,8 @@ def query_system_logs(
     level: str | None = None,
     service: str | None = None,
     query: str | None = None,
+    query_mode: Literal["literal", "regex"] = "literal",
+    request_id: str | None = None,
     org_id: int | None = None,
     org_ids: list[int] | None = None,
     user_id: int | None = None,
@@ -621,47 +728,79 @@ def query_system_logs(
     end_norm = _normalize_timestamp(end)
     level_norm = level.strip().upper() if level else None
     service_norm = service.strip().lower() if service else None
-    query_norm = query.strip().lower() if query else None
+    query_norm = query.strip().lower() if query and query_mode == "literal" else None
+    request_id = request_id.strip() if request_id else None
+    pattern = None
+    if query_mode == "regex" and query:
+        if len(query) > 256:
+            raise LogSearchError("Regex patterns may contain at most 256 characters.")
+        try:
+            pattern = regex.compile(query)
+        except regex.error as exc:
+            raise LogSearchError("Invalid regex pattern.") from exc
+    regex_deadline = time.monotonic() + 3.0
 
-    entries = _read_log_file_entries()
-    with _BUFFER_LOCK:
-        buffer_entries = list(_BUFFER)
-    if buffer_entries:
-        seen = {_entry_dedupe_key(entry) for entry in entries}
-        for entry in buffer_entries:
-            key = _entry_dedupe_key(entry)
-            if key not in seen:
-                entries.append(entry)
-                seen.add(key)
-
-    filtered: list[dict[str, Any]] = []
     org_id_set = {org_id} if org_id is not None else set(org_ids or [])
-    for entry in entries:
+    if org_ids is not None and not org_id_set:
+        return [], 0
+    with _BUFFER_LOCK:
+        buffer_entries = tuple(_BUFFER)
+
+    def matches(entry: dict[str, Any]) -> bool:
         timestamp = _normalize_timestamp(entry.get("timestamp"))
         if timestamp:
             if start_norm and timestamp < start_norm:
-                continue
+                return False
             if end_norm and timestamp > end_norm:
-                continue
+                return False
         if level_norm and (entry.get("level") or "").upper() != level_norm:
-            continue
+            return False
         if service_norm:
             logger_name = (entry.get("logger") or "").lower()
             module_name = (entry.get("module") or "").lower()
             if service_norm not in logger_name and service_norm not in module_name:
-                continue
-        if query_norm and query_norm not in (entry.get("message") or "").lower():
-            continue
+                return False
         if org_id_set and entry.get("org_id") not in org_id_set:
-            continue
+            return False
         if user_id is not None and entry.get("user_id") != user_id:
-            continue
+            return False
+        if request_id and entry.get("request_id") != request_id:
+            return False
+        if query_norm and query_norm not in (entry.get("message") or "").lower():
+            return False
+        if pattern is not None:
+            searchable = " ".join(str(entry[k]) for k in ("message", "logger", "module", "function", "request_id") if entry.get(k))
+            remaining = regex_deadline - time.monotonic()
+            try:
+                if remaining <= 0:
+                    raise TimeoutError()
+                if not pattern.search(searchable, timeout=min(0.05, remaining)):
+                    return False
+            except TimeoutError as exc:
+                raise LogSearchError("Regex search exceeded its time limit. Narrow the pattern or filters.") from exc
         if timestamp is not None:
             entry["timestamp"] = timestamp
-        filtered.append(entry)
+        return True
 
-    filtered.sort(key=_sort_timestamp_value, reverse=True)
-    total = len(filtered)
     safe_offset = max(0, offset)
-    safe_limit = max(1, limit)
-    return filtered[safe_offset:safe_offset + safe_limit], total
+    page_end = safe_offset + max(1, limit)
+
+    def select_page(file_entries: Iterable[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+        total = 0
+
+        def matching_entries() -> Iterator[dict[str, Any]]:
+            nonlocal total
+            for entry in _merged_log_entries(file_entries, buffer_entries):
+                if matches(entry):
+                    total += 1
+                    yield entry
+
+        # nlargest preserves input order on tied keys, like the previous stable sort.
+        newest = heapq.nlargest(page_end, matching_entries(), key=_sort_timestamp_value)
+        return newest[safe_offset:], total
+
+    try:
+        return select_page(_read_log_file_entries())
+    except (OSError, RuntimeError, UnicodeError):
+        logger.debug("Failed to read system log file")
+        return select_page(())

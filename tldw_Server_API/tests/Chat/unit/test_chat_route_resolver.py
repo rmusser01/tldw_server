@@ -330,3 +330,94 @@ async def test_prompt_improvement_route_calls_select_auto_route(router_dependenc
         )
     assert seen["surface"] == "prompt_improvement"
     assert seen["route_model_fn"] is router_dependencies["route_model_fn"]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_router_call_loads_server_config_snapshot_once_for_resolution_and_billing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """execute_router_call captures one snapshot and uses it for both BYOK resolution and billing classification."""
+    from tldw_Server_API.app.core.Chat import chat_route_resolver
+    from tldw_Server_API.app.core.LLM_Calls.routing.models import RouterRequest, RoutingPolicy
+    from tldw_Server_API.app.core.Provider_Credentials import byok_runtime
+    from tldw_Server_API.app.core.Usage.llm_call_context import current_llm_call_context
+
+    snapshots = iter(
+        [
+            {"openai_api": {"api_base_url": "http://models.internal:8000/v1"}},
+            {"openai_api": {"api_base_url": "https://api.openai.com/v1"}},
+        ]
+    )
+    snapshot_calls = 0
+
+    def _counting_snapshot() -> dict[str, dict[str, str]]:
+        nonlocal snapshot_calls
+        snapshot_calls += 1
+        return next(snapshots)
+
+    class _FakeUserRepo:
+        async def fetch_secret_for_active_user(
+            self, _user_id: int, _provider: str, *, include_revoked: bool = True
+        ) -> dict[str, object]:
+            del include_revoked
+            return {"encrypted_blob": "blob", "revoked_at": None, "last_used_at": None}
+
+    async def _fake_get_user_repo() -> _FakeUserRepo:
+        return _FakeUserRepo()
+
+    monkeypatch.setattr(chat_route_resolver, "load_server_config_snapshot", _counting_snapshot)
+    monkeypatch.setattr(byok_runtime, "load_server_config_snapshot", _counting_snapshot)
+    monkeypatch.setattr(byok_runtime, "is_byok_enabled", lambda: True)
+    monkeypatch.setattr(byok_runtime, "is_provider_allowlisted", lambda _provider: True)
+    monkeypatch.setattr(byok_runtime, "_get_user_repo", _fake_get_user_repo)
+    monkeypatch.setattr(byok_runtime, "_extract_payload", lambda _row, _provider: {"api_key": "sk-user-own"})
+
+    observed_context_sources: list[str | None] = []
+    observed_app_configs: list[object] = []
+    logged_rows: list[dict[str, object]] = []
+
+    async def _probe(**kwargs):
+        observed_context_sources.append(current_llm_call_context().credential_source)
+        observed_app_configs.append(kwargs.get("app_config"))
+        return {
+            "choices": [{"message": {"content": '{"provider":"openai","model":"gpt-test"}'}}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        }
+
+    async def _log(**kwargs):
+        logged_rows.append(kwargs)
+
+    choice, _debug = await chat_route_resolver._select_auto_llm_router_choice(
+        router_request=RouterRequest(model="auto", surface="chat", latest_user_turn="route me", scope="chat-1"),
+        policy=RoutingPolicy(
+            request_model="auto", server_default_provider="openai", boundary_mode="server_default_provider"
+        ),
+        candidates=[{"provider": "openai", "model": "gpt-test"}, {"provider": "openai", "model": "gpt-alt"}],
+        provider_listing={
+            "default_provider": "openai",
+            "providers": [
+                {
+                    "name": "openai",
+                    "default_model": "router-model",
+                    "is_configured": True,
+                    "models_info": [{"name": "router-model"}],
+                }
+            ],
+        },
+        request=SimpleNamespace(state=SimpleNamespace(user_id="user-1", api_key_id="key-1")),
+        current_user=SimpleNamespace(id="user-1", id_int=1),
+        request_id="request-1",
+        surface="chat",
+        endpoint="POST:/api/v1/chat/completions",
+        resolve_provider_api_key_fn=lambda *a, **k: (None, {}),
+        resolve_byok_credentials_fn=byok_runtime.resolve_byok_credentials,
+        perform_chat_api_call_async_fn=_probe,
+        log_model_router_usage_fn=_log,
+    )
+
+    assert choice == {"provider": "openai", "model": "gpt-test"}
+    assert snapshot_calls == 1
+    assert observed_app_configs == [{"openai_api": {"api_base_url": "http://models.internal:8000/v1"}}]
+    assert observed_context_sources == ["user_unmetered"]
+    assert [row.get("credential_source") for row in logged_rows] == ["user_unmetered"]

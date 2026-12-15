@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict, List
@@ -525,13 +526,13 @@ async def test_original_storage_cleanup_failure_is_logged_without_masking_regist
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure_stage", [None, "registration", "cleanup", "snapshot"])
+@pytest.mark.parametrize("failure_stage", [None, "registration", "source", "supersede", "supersede-ignored", "rename-cancel", "cleanup", "snapshot", "retirement"])
 @pytest.mark.parametrize("previous_filename", ["original.pdf", "original-previous.pdf"])
 async def test_original_storage_replaces_binary_and_preserves_plaintext_history(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, failure_stage: str | None, previous_filename: str
 ) -> None:
     """Replace binary content safely across failures while leaving plaintext versions unchanged."""
-    registration_fails = failure_stage == "registration"
+    registration_fails = failure_stage in {"registration", "source", "supersede", "supersede-ignored"}
     storage = FileSystemStorage(base_path=tmp_path / "storage")
     db = create_media_database(db_path=str(tmp_path / "media.db"), client_id="original-storage-test")
     try:
@@ -539,7 +540,8 @@ async def test_original_storage_replaces_binary_and_preserves_plaintext_history(
             title="Existing PDF", content="existing", media_type="pdf", url="file:///source.pdf"
         )
         previous_path = await storage.store("1", media_id, previous_filename, b"previous original")
-        db.insert_media_file(media_id, "original", previous_path)
+        db.insert_media_file(media_id, "original", previous_path, file_size=len(b"previous original"),
+                             checksum=sha256(b"previous original").hexdigest())
         db.create_document_version(media_id=media_id, content="updated plaintext")
         plaintext_versions = db.get_all_document_versions(media_id, include_content=True)
         assert len(plaintext_versions) == 2
@@ -562,9 +564,22 @@ async def test_original_storage_replaces_binary_and_preserves_plaintext_history(
                 "media_type": "pdf",
             }
 
-        def fail_registration(**_kwargs: Any) -> None:
-            """Fail file registration after the replacement blob has been stored."""
-            raise RuntimeError("media file registration failed")
+        class InterruptedReader:
+            def __init__(self, source):
+                self.source = source
+                self.copying = False
+
+            def read(self, size):
+                if self.copying and self.source.tell():
+                    raise OSError("interrupted source read")
+                return self.source.read(3 if self.copying else size)
+
+            def seek(self, offset):
+                self.copying = True
+                return self.source.seek(offset)
+
+            def close(self):
+                self.source.close()
 
         async def fail_cleanup(*_args: Any, **_kwargs: Any) -> Any:
             """Simulate an ordinary post-registration cleanup failure."""
@@ -574,8 +589,22 @@ async def test_original_storage_replaces_binary_and_preserves_plaintext_history(
         monkeypatch.setattr(ingestion_persistence, "process_document_like_item", process_document)
         monkeypatch.setattr(Storage, "get_storage_backend", lambda: storage)
         monkeypatch.setattr(storage_quota_service, "StorageQuotaService", _FakeQuotaService)
-        if registration_fails:
-            monkeypatch.setattr(db, "insert_media_file", fail_registration)
+        if failure_stage == "registration":
+            db.get_connection().execute("CREATE TRIGGER reject_file BEFORE INSERT ON MediaFiles "
+                                        "BEGIN SELECT RAISE(ABORT, 'registration unavailable'); END")
+        elif failure_stage == "supersede-ignored":
+            db.get_connection().execute("CREATE TRIGGER reject_file BEFORE UPDATE OF deleted ON MediaFiles "
+                                        "BEGIN SELECT RAISE(IGNORE); END")
+        elif failure_stage == "supersede":
+            db.get_connection().execute("CREATE TRIGGER reject_file BEFORE UPDATE OF deleted ON MediaFiles "
+                                        "BEGIN SELECT RAISE(ABORT, 'supersede unavailable'); END")
+        elif failure_stage == "retirement":
+            db.get_connection().execute("CREATE TRIGGER reject_file BEFORE DELETE ON MediaFiles "
+                                        "BEGIN SELECT RAISE(ABORT, 'retirement unavailable'); END")
+        elif failure_stage == "source":
+            opener = ingestion_persistence.open_safe_local_path
+            monkeypatch.setattr(ingestion_persistence, "open_safe_local_path",
+                                lambda *args, **kwargs: InterruptedReader(opener(*args, **kwargs)))
         delete = storage.delete
         cleanup = ingestion_persistence.cleanup_superseded_original_files
         if failure_stage == "cleanup":
@@ -583,7 +612,20 @@ async def test_original_storage_replaces_binary_and_preserves_plaintext_history(
         elif failure_stage == "snapshot":
             monkeypatch.setattr(ingestion_persistence, "cleanup_superseded_original_files", fail_cleanup)
 
-        response = await ingestion_persistence.add_media_orchestrate(
+        renamed, finish = asyncio.Event(), asyncio.Event()
+        if failure_stage == "rename-cancel":
+            from tldw_Server_API.app.core.Storage import filesystem_storage
+
+            replace = filesystem_storage.aiofiles.os.replace
+
+            async def hold_committed_rename(source, dest):
+                await replace(source, dest)
+                renamed.set()
+                await finish.wait()
+
+            monkeypatch.setattr(filesystem_storage.aiofiles.os, "replace", hold_committed_rename)
+
+        ingest = ingestion_persistence.add_media_orchestrate(
             background_tasks=BackgroundTasks(),
             form_data=SimpleNamespace(
                 media_type="pdf", urls=[], keep_original_file=True,
@@ -593,7 +635,20 @@ async def test_original_storage_replaces_binary_and_preserves_plaintext_history(
             usage_log=SimpleNamespace(log_event=lambda *_args, **_kwargs: None),
         )
 
-        if failure_stage:
+        if failure_stage == "rename-cancel":
+            pending = asyncio.create_task(ingest)
+            try:
+                await asyncio.wait_for(renamed.wait(), 5)
+                pending.cancel()
+            finally:
+                finish.set()
+            with pytest.raises(asyncio.CancelledError):
+                await pending
+            assert db.get_media_file(media_id)["storage_path"] == previous_path  # nosec B101
+            assert [p for p in storage.base_path.rglob("*") if p.is_file()] == [storage.base_path / previous_path]  # nosec B101
+            return
+        response = await ingest
+        if failure_stage and failure_stage != "retirement":
             assert (storage.base_path / previous_path).read_bytes() == b"previous original"
         else:
             assert not (storage.base_path / previous_path).exists()
@@ -602,7 +657,12 @@ async def test_original_storage_replaces_binary_and_preserves_plaintext_history(
         current = db.get_media_file(media_id, "original")
         expected = b"previous original" if registration_fails else b"new original"
         assert (storage.base_path / current["storage_path"]).read_bytes() == expected
-        if failure_stage in {"cleanup", "snapshot"}:
+        assert current["checksum"] == sha256(expected).hexdigest()  # nosec B101
+        assert current["file_size"] == len(expected)  # nosec B101
+        assert db.get_media_files(media_id) == [current]  # nosec B101
+        if failure_stage == "retirement":
+            db.get_connection().execute("DROP TRIGGER reject_file")
+        if failure_stage in {"cleanup", "snapshot", "retirement"}:
             assert any("cleanup" in warning for warning in result["warnings"])
             assert len(db.get_media_files(media_id, include_deleted=True)) == 2
             monkeypatch.setattr(storage, "delete", delete)

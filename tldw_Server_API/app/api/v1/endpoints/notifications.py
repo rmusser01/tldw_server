@@ -189,12 +189,14 @@ async def list_notifications(
     snooze_matches: dict[int, NotificationSnoozeMatch] = {}
     service = _reminders_service.RemindersService(user_id=db.user_id, collections_db=db)
     if only_snoozed:
-        rows, snooze_matches, total = service.list_snoozed_notifications(limit=limit, offset=offset)
+        rows, snooze_matches, total = await asyncio.to_thread(
+            service.list_snoozed_notifications, limit=limit, offset=offset
+        )
     else:
         rows = db.list_user_notifications(include_archived=include_archived, limit=limit, offset=offset, kind=kind)
         total = db.count_user_notifications(include_archived=include_archived, kind=kind)
         if include_archived and rows:
-            snooze_matches = service.list_notification_snoozes(notifications=rows)
+            snooze_matches = await asyncio.to_thread(service.list_notification_snoozes, notifications=rows)
     pagination = build_offset_pagination_meta(total=total, limit=limit, offset=offset, count=len(rows))
     return NotificationsListResponse(
         items=[
@@ -286,12 +288,16 @@ async def snooze_notification(
     await _require_may_silence(request, principal, db, notification_id)
     service = _reminders_service.RemindersService(user_id=db.user_id, collections_db=db)
     try:
-        task = service.snooze_notification(notification_id=notification_id, minutes=payload.minutes)
+        task, retired_ids = await asyncio.to_thread(
+            service.replace_notification_snooze, notification_id=notification_id, minutes=payload.minutes
+        )
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="notification_not_found") from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
+    for retired_id in retired_ids:
+        await _unschedule_snooze_task_best_effort(task_id=retired_id)
     await _reconcile_snooze_task_best_effort(task_id=task.id, user_id=int(db.user_id))
     if not task.run_at:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="snooze_task_invalid")
@@ -312,7 +318,7 @@ async def cancel_notification_snooze(
 
     service = _reminders_service.RemindersService(user_id=db.user_id, collections_db=db)
     try:
-        deleted_task_ids = service.cancel_notification_snooze(notification_id=notification_id)
+        deleted_task_ids = await asyncio.to_thread(service.cancel_notification_snooze, notification_id=notification_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="notification_not_found") from exc
 

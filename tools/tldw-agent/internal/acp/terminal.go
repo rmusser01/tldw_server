@@ -190,13 +190,21 @@ func (m *TerminalManager) Output(terminalID string) (string, bool, *TerminalExit
 }
 
 func (m *TerminalManager) WaitForExit(terminalID string) (*TerminalExitStatus, error) {
+	return m.WaitForExitContext(context.Background(), terminalID)
+}
+
+func (m *TerminalManager) WaitForExitContext(ctx context.Context, terminalID string) (*TerminalExitStatus, error) {
 	proc := m.get(terminalID)
 	if proc == nil {
 		return nil, fmt.Errorf("terminal not found")
 	}
 
-	<-proc.done
-	return &TerminalExitStatus{ExitCode: proc.exitCode, Signal: proc.signal}, nil
+	select {
+	case <-proc.done:
+		return &TerminalExitStatus{ExitCode: proc.exitCode, Signal: proc.signal}, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 func (m *TerminalManager) Kill(terminalID string) error {

@@ -43,6 +43,16 @@ describe("linkConnection", () => {
     })
   })
 
+  it("writes nothing when a connection appeared while the address was resolved", async () => {
+    // Two tabs open mailed links at once: the other tab connected first.
+    clientMock.getConfig
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ serverUrl: "http://other:8000", authMode: "multi-user" })
+    await expect(linkConnection()).resolves.toBeUndefined()
+    expect(clientMock.getConfig).toHaveBeenCalledTimes(2)
+    expect(clientMock.updateConfig).not.toHaveBeenCalled()
+  })
+
   it("connects nothing when no address resolves", async () => {
     hintMock.getStoredTldwServerURL.mockResolvedValue(null)
     await expect(linkConnection()).resolves.toBeUndefined()

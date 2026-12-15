@@ -142,7 +142,7 @@ def test_apply_media_item_update_updates_metadata_logs_sync_and_refreshes_title_
     ]
     execute_calls: list[tuple[str, tuple[object, ...]]] = []
     sync_payloads: list[dict[str, object]] = []
-    fts_calls: list[tuple[object, int, str, str, str | None, str | None]] = []
+    fts_calls: list[tuple[object, int, str, str]] = []
     doc_versions: list[dict[str, object]] = []
 
     def _fetchone(_conn, _query, _params):
@@ -170,11 +170,8 @@ def test_apply_media_item_update_updates_metadata_logs_sync_and_refreshes_title_
         media_id,
         title,
         content,
-        *,
-        old_title=None,
-        old_content=None,
     ):
-        fts_calls.append((conn, media_id, title, content, old_title, old_content))
+        fts_calls.append((conn, media_id, title, content))
 
     db = SimpleNamespace(
         client_id="api-client",
@@ -224,7 +221,7 @@ def test_apply_media_item_update_updates_metadata_logs_sync_and_refreshes_title_
         }
     ]
     assert fts_calls == [
-        ("conn", 9, "Updated Title", "existing body", "Current Title", "existing body")
+        ("conn", 9, "Updated Title", "existing body")
     ]
     assert doc_versions == []
 
@@ -251,7 +248,7 @@ def test_apply_media_item_update_changes_content_creates_version_logs_sync_and_m
     execute_calls: list[tuple[str, tuple[object, ...]]] = []
     doc_versions: list[dict[str, object]] = []
     sync_payloads: list[dict[str, object]] = []
-    fts_calls: list[tuple[object, int, str, str, str | None, str | None]] = []
+    fts_calls: list[tuple[object, int, str, str]] = []
     collection_calls: list[tuple[int, str]] = []
 
     class _FakeCollectionsDatabase:
@@ -291,11 +288,8 @@ def test_apply_media_item_update_changes_content_creates_version_logs_sync_and_m
         media_id,
         title,
         content,
-        *,
-        old_title=None,
-        old_content=None,
     ):
-        fts_calls.append((conn, media_id, title, content, old_title, old_content))
+        fts_calls.append((conn, media_id, title, content))
 
     db = SimpleNamespace(
         client_id="api-client",
@@ -365,7 +359,7 @@ def test_apply_media_item_update_changes_content_creates_version_logs_sync_and_m
         }
     ]
     assert fts_calls == [
-        ("conn", 9, "Updated Title", "updated body", "Current Title", "existing body")
+        ("conn", 9, "Updated Title", "updated body")
     ]
     assert collection_calls == [(9, expected_hash)]
 
@@ -380,7 +374,7 @@ def test_apply_media_item_update_versions_identical_content_without_rechunking_o
     ]
     execute_calls: list[tuple[str, tuple[object, ...]]] = []
     doc_versions: list[dict[str, object]] = []
-    fts_calls: list[tuple[object, int, str, str, str | None, str | None]] = []
+    fts_calls: list[tuple[object, int, str, str]] = []
 
     def _fetchone(_conn, _query, _params):
         return fetch_rows.pop(0)
@@ -398,11 +392,8 @@ def test_apply_media_item_update_versions_identical_content_without_rechunking_o
         media_id,
         title,
         content,
-        *,
-        old_title=None,
-        old_content=None,
     ):
-        fts_calls.append((conn, media_id, title, content, old_title, old_content))
+        fts_calls.append((conn, media_id, title, content))
 
     db = SimpleNamespace(
         client_id="api-client",

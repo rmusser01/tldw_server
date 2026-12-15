@@ -1,5 +1,11 @@
+import unicodedata
+
+from hypothesis import given
+from hypothesis import strategies as st
+
 from tldw_Server_API.app.core.StudySuggestions.topic_aliases import (
     NORMALIZATION_VERSION,
+    canonical_slug,
     resolve_topic_alias,
 )
 from tldw_Server_API.app.core.StudySuggestions.topic_pipeline import (
@@ -328,3 +334,41 @@ def test_exploratory_topics_never_claim_source_aware_adjacency():
     assert ranked[0].canonical_label == "dialysis overview"  # nosec B101
     assert ranked[0].rank_reason == "exploratory"  # nosec B101
     assert ranked[0].adjacency_is_source_aware is False  # nosec B101
+
+
+def test_unicode_topics_keep_distinct_rank_reasons_and_canonical_equivalents():
+    for first, second in [("心脏", "肾脏"), ("القلب", "الكلى")]:
+        ranked = rank_suggestion_topics(
+            resolve_topic_candidates(source_labels=[second, first], tag_labels=[], derived_labels=[]),
+            weakness_labels=[first], adjacent_labels=[second], exploratory_labels=[],
+        )
+        assert [(t.topic_key, t.rank_reason, t.normalization_version) for t in ranked] == [  # nosec B101
+            (f"general:{first}", "weakness", "norm-v3"),
+            (f"general:{second}", "adjacent", "norm-v3"),
+        ]
+
+    topics = resolve_topic_candidates(
+        source_labels=["Cafe\u0301", "Café", "Kidney physiology"], tag_labels=[], derived_labels=[],
+    )
+    assert {(t.topic_key, t.normalization_version) for t in topics} == {  # nosec B101
+        ("general:café", "norm-v3"), ("renal:renal-physiology", "norm-v2"),
+    }
+
+
+@given(st.text(alphabet=st.characters(categories=("Lu", "Ll", "Lo", "Mn", "Nd")), max_size=64))
+def test_topic_slug_is_stable_across_canonical_unicode_spellings(label):
+    assert canonical_slug(unicodedata.normalize("NFD", label)) == canonical_slug(  # nosec B101
+        unicodedata.normalize("NFC", label)
+    )
+
+
+def test_long_unicode_topic_identity_uses_the_entire_normalized_label():
+    prefix = "肺" * 300
+    candidates = resolve_topic_candidates(
+        source_labels=[prefix + "é", prefix + "e\u0301", prefix + "甲"],
+        tag_labels=[], derived_labels=[],
+    )
+    keys = {candidate.topic_key for candidate in candidates}
+    assert len(keys) == 2  # nosec B101
+    assert all(key.startswith("general:") and len(key) <= 256 for key in keys)  # nosec B101
+    assert all(candidate.normalization_version == "norm-v3" for candidate in candidates)  # nosec B101

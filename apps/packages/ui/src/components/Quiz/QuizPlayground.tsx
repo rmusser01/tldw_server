@@ -1,5 +1,6 @@
 import React from "react"
 import { Button, Tabs } from "antd"
+import { useInRouterContext, useNavigate } from "react-router-dom"
 import { useTranslation } from "react-i18next"
 import {
   BarChartOutlined,
@@ -55,6 +56,41 @@ const LazyManageTab = React.lazy(() =>
 const LazyResultsTab = React.lazy(() =>
   import("./tabs/ResultsTab").then((module) => ({ default: module.ResultsTab }))
 )
+
+const RouterAwareFlashcardsButton: React.FC<{ url: string; label: string }> = ({
+  url,
+  label
+}) => {
+  const navigate = useNavigate()
+  return (
+    <Button
+      size="small"
+      onClick={() => navigate(url)}
+      data-testid="quiz-study-in-flashcards-cta"
+    >
+      {label}
+    </Button>
+  )
+}
+
+const StudyInFlashcardsCta: React.FC<{ url: string; label: string }> = ({
+  url,
+  label
+}) => {
+  const inRouter = useInRouterContext()
+  if (inRouter) {
+    return <RouterAwareFlashcardsButton url={url} label={label} />
+  }
+  return (
+    <Button
+      size="small"
+      href={url}
+      data-testid="quiz-study-in-flashcards-cta"
+    >
+      {label}
+    </Button>
+  )
+}
 
 /**
  * QuizPlayground contains all the tabs and core quiz logic.
@@ -335,13 +371,25 @@ export const QuizPlayground: React.FC = () => {
             {t("common:search", { defaultValue: "Search" })}
           </Button>
         </div>
-        <Button
-          onClick={handleResetActiveTab}
-          size="small"
-          data-testid="quiz-reset-current-tab"
-        >
-          {t("option:quiz.resetCurrentTab", { defaultValue: "Reset Current Tab" })}
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <StudyInFlashcardsCta
+            url={
+              initialAssessmentIntent?.deckId != null
+                ? `/flashcards?tab=review&deck_id=${encodeURIComponent(String(initialAssessmentIntent.deckId))}&include_workspace_items=1`
+                : "/flashcards?tab=review"
+            }
+            label={t("option:quiz.studyInFlashcards", {
+              defaultValue: "Study in Flashcards"
+            })}
+          />
+          <Button
+            onClick={handleResetActiveTab}
+            size="small"
+            data-testid="quiz-reset-current-tab"
+          >
+            {t("option:quiz.resetCurrentTab", { defaultValue: "Reset Current Tab" })}
+          </Button>
+        </div>
       </div>
       <div ref={tabsRef}>
         <Tabs

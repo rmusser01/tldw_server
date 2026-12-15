@@ -169,6 +169,7 @@ async def test_rejected_completion_compensates_late_core_jobs_cancellation(
             }
 
     job = {
+        "_prompt_completion_applied": True,
         "id": 41,
         "uuid": "job-41",
         "domain": "prompt_studio",

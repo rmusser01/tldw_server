@@ -16,6 +16,8 @@ type NotificationHandler func(msg *RPCMessage)
 
 var ErrConnectionClosed = errors.New("acp connection closed")
 
+const defaultMaxConcurrentRequests = 64
+
 // Conn manages JSON-RPC communication over ACP stdio framing.
 type Conn struct {
 	reader *bufio.Reader
@@ -31,8 +33,11 @@ type Conn struct {
 	closeOnce         sync.Once
 	closed            chan struct{}
 
+	handlerMu    sync.RWMutex
 	handler      RequestHandler
 	notification NotificationHandler
+	reqSem       chan struct{}
+	cancelSem    chan struct{}
 }
 
 // NewConn creates a new ACP connection.
@@ -43,17 +48,33 @@ func NewConn(r io.Reader, w io.Writer) *Conn {
 		pending:           make(map[string]chan *RPCMessage),
 		responseObservers: make(map[string]func()),
 		closed:            make(chan struct{}),
+		reqSem:            make(chan struct{}, defaultMaxConcurrentRequests),
+		cancelSem:         make(chan struct{}, 8),
 	}
+}
+
+// SetMaxConcurrentRequests bounds concurrent in-flight request handlers on this connection.
+func (c *Conn) SetMaxConcurrentRequests(limit int) {
+	if limit < 1 {
+		limit = 1
+	}
+	c.handlerMu.Lock()
+	c.reqSem = make(chan struct{}, limit)
+	c.handlerMu.Unlock()
 }
 
 // SetHandler registers a request handler.
 func (c *Conn) SetHandler(handler RequestHandler) {
+	c.handlerMu.Lock()
 	c.handler = handler
+	c.handlerMu.Unlock()
 }
 
 // SetNotificationHandler registers a notification handler.
 func (c *Conn) SetNotificationHandler(handler NotificationHandler) {
+	c.handlerMu.Lock()
 	c.notification = handler
+	c.handlerMu.Unlock()
 }
 
 // Run starts the read loop and blocks until EOF or error.
@@ -71,23 +92,72 @@ func (c *Conn) Run() error {
 
 		var msg RPCMessage
 		if err := json.Unmarshal(payload, &msg); err != nil {
-			return fmt.Errorf("unmarshal message: %w", err)
+			unmarshalErr := fmt.Errorf("unmarshal message: %w", err)
+			c.markClosed(unmarshalErr)
+			return unmarshalErr
 		}
 
 		if msg.Method != "" {
 			if len(msg.ID) == 0 || string(msg.ID) == "null" {
-				if c.notification != nil {
-					c.notification(&msg)
+				c.handlerMu.RLock()
+				notify := c.notification
+				c.handlerMu.RUnlock()
+				if notify != nil {
+					notify(&msg)
 				}
 				continue
 			}
 
-			resp, err := c.handleRequest(&msg)
-			if err != nil {
-				resp = NewErrorResponse(msg.ID, ErrInternal, err.Error())
+			// Dispatch cancellation onto its own bounded reserved lane so overload
+			// never blocks Stop AND a slow downstream writer never stalls the reader loop.
+			if msg.Method == "session/cancel" {
+				msgCopy := msg
+				select {
+				case c.cancelSem <- struct{}{}:
+					go func(req RPCMessage) {
+						defer func() { <-c.cancelSem }()
+						resp, err := c.handleRequest(&req)
+						if err != nil {
+							resp = NewErrorResponse(req.ID, ErrInternal, err.Error())
+						}
+						if resp != nil {
+							if err := c.SendResponse(resp); err != nil {
+								c.markClosed(err)
+							}
+						}
+					}(msgCopy)
+				default:
+					overloadResp := NewErrorResponse(msg.ID, ErrOverloaded, "cancel queue overloaded")
+					if err := c.SendResponse(overloadResp); err != nil {
+						c.markClosed(err)
+						return err
+					}
+				}
+				continue
 			}
-			if resp != nil {
-				if err := c.SendResponse(resp); err != nil {
+
+			c.handlerMu.RLock()
+			sem := c.reqSem
+			c.handlerMu.RUnlock()
+			select {
+			case sem <- struct{}{}:
+				msgCopy := msg
+				go func(req RPCMessage, slot chan struct{}) {
+					defer func() { <-slot }()
+					resp, err := c.handleRequest(&req)
+					if err != nil {
+						resp = NewErrorResponse(req.ID, ErrInternal, err.Error())
+					}
+					if resp != nil {
+						if err := c.SendResponse(resp); err != nil {
+							c.markClosed(err)
+						}
+					}
+				}(msgCopy, sem)
+			default:
+				overloadResp := NewErrorResponse(msg.ID, ErrOverloaded, "runner overloaded")
+				if err := c.SendResponse(overloadResp); err != nil {
+					c.markClosed(err)
 					return err
 				}
 			}
@@ -227,10 +297,13 @@ func (c *Conn) send(msg interface{}) error {
 }
 
 func (c *Conn) handleRequest(msg *RPCMessage) (*RPCResponse, error) {
-	if c.handler == nil {
+	c.handlerMu.RLock()
+	handler := c.handler
+	c.handlerMu.RUnlock()
+	if handler == nil {
 		return NewErrorResponse(msg.ID, ErrMethodNotFound, "method not found"), nil
 	}
-	return c.handler(msg)
+	return handler(msg)
 }
 
 func (c *Conn) deliverResponse(msg *RPCMessage) {

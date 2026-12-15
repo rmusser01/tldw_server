@@ -32,6 +32,7 @@ export type MermaidDiagramBlockProps = {
   blockIndex?: number
   artifactContextId?: string
   enableArtifactAction?: boolean
+  onRenderErrorChange?: (error: string | null) => void
 }
 
 const sanitizeArtifactIdPart = (value: string) =>
@@ -57,7 +58,8 @@ export const MermaidDiagramBlock: React.FC<MermaidDiagramBlockProps> = ({
   source,
   blockIndex,
   artifactContextId,
-  enableArtifactAction = false
+  enableArtifactAction = false,
+  onRenderErrorChange
 }) => {
   const [renderStatus, setRenderStatus] =
     useState<MermaidRenderState["status"]>("idle")
@@ -87,15 +89,20 @@ export const MermaidDiagramBlock: React.FC<MermaidDiagramBlockProps> = ({
     }
   }, [])
 
-  const handleRenderStateChange = useCallback((state: MermaidRenderState) => {
-    setRenderStatus(state.status)
-    if (state.status === "success" && state.svg) {
-      setGeneratedSvg(state.svg)
-    }
-    if (state.status === "error") {
-      setGeneratedSvg(undefined)
-    }
-  }, [])
+  const handleRenderStateChange = useCallback(
+    (state: MermaidRenderState) => {
+      setRenderStatus(state.status)
+      if (state.status === "success" && state.svg) {
+        setGeneratedSvg(state.svg)
+        onRenderErrorChange?.(null)
+      }
+      if (state.status === "error") {
+        onRenderErrorChange?.("Unable to render Mermaid diagram.")
+        setGeneratedSvg(undefined)
+      }
+    },
+    [onRenderErrorChange]
+  )
 
   const handleCopySource = useCallback(async () => {
     const writeText = navigator.clipboard?.writeText

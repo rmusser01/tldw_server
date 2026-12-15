@@ -297,3 +297,79 @@ async def test_chatbook_download_failure_log_is_sanitized(monkeypatch):
     assert "123e4567" not in str(logger_stub.errors)
     assert "tester" not in str(logger_stub.errors)
     assert "/private/" not in str(logger_stub.errors)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("name", "fallback"), [("星 a.zip", "download"), ("a b.zip", "a b.zip")])
+async def test_download_header_uses_chatbook_basename(tmp_path, monkeypatch, name, fallback):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from urllib.parse import quote
+    from uuid import uuid4
+
+    from tldw_Server_API.app.api.v1.endpoints import chatbooks
+
+    monkeypatch.setenv("CHATBOOKS_SIGNED_URLS", "false")
+    path = tmp_path / name
+    path.write_bytes(b"archive")
+    job = SimpleNamespace(output_path=path, user_id="1", status=chatbooks.ExportStatus.COMPLETED)
+    service = SimpleNamespace(export_dir=tmp_path, get_export_job=lambda _: job)
+    response = await chatbooks.download_chatbook(str(uuid4()), None, service, SimpleNamespace(id=1), AsyncMock())
+    assert response.headers["content-disposition"] == (
+        f"""attachment; filename="{fallback}"; filename*=UTF-8''{quote(name, safe="")}"""
+    )
+    assert response.media_type == "application/zip"
+    assert response.path == str(path)
+
+
+@pytest.mark.parametrize(
+    ("disposition", "filename", "unicode_fallback", "expected"),
+    [
+        (
+            "attachment",
+            'a "b"\r\n\x00\x1f.zip',
+            None,
+            """attachment; filename="a \\"b\\".zip"; filename*=UTF-8''a%20%22b%22.zip""",
+        ),
+        (
+            "attachment",
+            '星 "a"\n\r.zip',
+            "download",
+            """attachment; filename="download"; filename*=UTF-8''%E6%98%9F%20%22a%22.zip""",
+        ),
+        (
+            "inline",
+            'dir\\sub/星 "b".pdf',
+            'a\\b"c.pdf',
+            """inline; filename="a\\\\b\\"c.pdf"; filename*=UTF-8''%E6%98%9F%20%22b%22.pdf""",
+        ),
+        (
+            "attachment",
+            "a\ud800b\udfff.txt",
+            None,
+            """attachment; filename="ab.txt"; filename*=UTF-8''ab.txt""",
+        ),
+        (
+            "attachment",
+            "\ud800\r\n",
+            "download",
+            """attachment; filename="download"; filename*=UTF-8''download""",
+        ),
+        (
+            "attachment",
+            "dir/sub/..",
+            None,
+            """attachment; filename="file"; filename*=UTF-8''file""",
+        ),
+        (
+            "attachment",
+            "星",
+            None,
+            """attachment; filename="file"; filename*=UTF-8''%E6%98%9F""",
+        ),
+    ],
+)
+def test_content_disposition_sanitizes_and_encodes(disposition, filename, unicode_fallback, expected):
+    from tldw_Server_API.app.api.v1.utils.download_headers import content_disposition
+
+    assert content_disposition(disposition, filename, unicode_fallback=unicode_fallback) == expected

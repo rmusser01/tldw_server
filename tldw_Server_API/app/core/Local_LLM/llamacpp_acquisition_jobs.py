@@ -4,14 +4,13 @@ from __future__ import annotations
 
 from typing import Any
 
+from tldw_Server_API.app.core.Jobs.manager import JobManager
+from tldw_Server_API.app.core.Local_LLM import llamacpp_acquisition_publication, llamacpp_acquisition_service
 from tldw_Server_API.app.core.Local_LLM.llamacpp_admin_schemas import (
     LlamaCppAcquisitionJobListResponse,
     LlamaCppAcquisitionJobResponse,
     LlamaCppAssetDownloadRequest,
 )
-from tldw_Server_API.app.core.Jobs.manager import JobManager
-from tldw_Server_API.app.core.Local_LLM import llamacpp_acquisition_service
-
 
 LLAMACPP_ACQUISITION_DOMAIN = "llamacpp"
 LLAMACPP_ACQUISITION_QUEUE = "acquisition"
@@ -78,7 +77,9 @@ def cancel_download_job(job_manager: JobManager, job_id: int) -> LlamaCppAcquisi
     job = job_manager.get_job(int(job_id))
     if not _is_llamacpp_download_job(job):
         return None
-    job_manager.cancel_job(int(job_id), reason="cancelled_by_admin")
+    if job_manager.cancel_job(int(job_id), expected_uuid=job["uuid"], reason="cancelled_by_admin"):
+        # A queued retry has no running handler to retire its pinned staging inode.
+        llamacpp_acquisition_publication.release_terminal_witness(job_manager, job)
     return get_download_job(job_manager, int(job_id))
 
 

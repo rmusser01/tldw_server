@@ -33,7 +33,7 @@ benchmarks_router = APIRouter()
 
 
 def _get_evaluation_manager_for_user(identity: EvaluationIdentity) -> EvaluationManager:
-    return _evaluation_manager.EvaluationManager(user_id=identity.user_scope)
+    return _evaluation_manager.EvaluationManager(user_id=identity.user_scope, defer_storage=True)
 
 
 class BenchmarkRunRequest(BaseModel):
@@ -111,7 +111,6 @@ async def run_benchmark(
     own_key = await enforce_llm_quota_on_own_key(getattr(current_user, "id", None), canonical_provider_name(request.api_name))
     try:
         identity = get_evaluation_identity(current_user)
-        evaluation_manager = _get_evaluation_manager_for_user(identity)
         stable_user_id = identity.created_by
         registry = _benchmark_registry.get_registry()
         config = registry.get(benchmark_name)
@@ -149,6 +148,7 @@ async def run_benchmark(
                 )
             ]
 
+        evaluation_manager = _get_evaluation_manager_for_user(identity)
         results = []
         batch_size = request.parallel
 

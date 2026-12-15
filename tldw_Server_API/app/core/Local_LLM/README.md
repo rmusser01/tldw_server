@@ -41,7 +41,13 @@ offline or self-hosted model deployments.
 ## How It Connects
 
 - The `/llamacpp` endpoint exposes management, profile, inventory, acquisition,
-  and inference routes.
+  and inference routes. While a managed profile is starting, instance status exposes
+  `health.ready=false` and includes the PID once the child is available. Selecting
+  it for chat or requesting inference
+  through the managed default returns HTTP 409 until the readiness probe succeeds.
+- The llama.cpp and llamafile launchers drain child output during readiness. An
+  interrupted launch waits for child termination and releases readers and open
+  logs. If termination fails, explicit stop can retry using the retained handle.
 - Jobs tracks acquisition and long-running local model operations.
 - LLM provider registries can route local model calls through configured local
   OpenAI-compatible endpoints.
@@ -66,6 +72,24 @@ offline or self-hosted model deployments.
 - Acquisition: `tests/LLM_Local/test_llamacpp_acquisition_service.py`,
   `tests/LLM_Local/test_llamacpp_acquisition_api.py`, and
   `tests/LLM_Local/test_llamacpp_acquisition_jobs_worker.py`.
+
+## Local Hugging Face models
+
+`download_model("huggingface", "organization/model")` returns the installed directory. The default directory includes a digest of the full repository identifier. The model list exposes that identifier for inference. Explicit allowed destinations and complete older model directories remain available by path. A qualified Hub name resolves only to its own validated source. Use an absolute or explicitly relative path such as `./group/model` for a nested unmanaged directory.
+
+A download uses a private sibling directory and publishes the complete tokenizer, configuration and weights together. An existing empty destination is accepted when its parent is an allowed staging location. A complete managed installation for the same source is reused. An occupied unmanaged directory, a partial managed installation or a different recorded source produces a download error. Choose a fresh destination to install alongside those files. When a bare managed source shares a name with an older local folder, the list displays the local folder by its absolute path. Native file locks serialize publishers for one destination. A waiter that reaches the lock timeout may retry.
+
+The durable format and legacy adoption policy are recorded in [ADR-122](../../../../Docs/ADR/122-local-hugging-face-model-publication.md).
+
+## Llamafile downloads
+
+A refresh keeps the installed executable or model readable until its replacement
+is ready. The handler stages each transfer on the destination filesystem, checks
+the configured SHA-256 digest, and applies executable permissions before replacing
+the file. Overlapping successful refreshes publish in completion order. Cancellation
+waits for the current transfer or file preparation to finish before removing that
+attempt's temporary files. ZIP releases need space for the archive and its extracted
+executable alongside the current installation.
 
 ## Gotchas
 

@@ -92,7 +92,7 @@ def test_local_provider_reply_not_streamed(monkeypatch, authenticated_client, st
 @pytest.mark.integration
 @pytest.mark.parametrize(
     ("status", "expected"),
-    [(401, AUTH), (403, AUTH), (429, UNAVAILABLE), (404, UNAVAILABLE)],
+    [(401, AUTH), (403, AUTH), (429, (429, "provider_rate_limited")), (404, UNAVAILABLE)],
     ids=["unauthorized", "forbidden", "rate-limit", "unpulled-model"],
 )
 def test_local_provider_reply_streamed(monkeypatch, authenticated_client, status, expected):

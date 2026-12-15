@@ -17,6 +17,25 @@ class SqlExecutor(Protocol):
         """Execute SQL and return structured rows."""
 
 
+def _unique_columns(labels: list[str]) -> list[str]:
+    """Keep the first spelling of each label and avoid all original names when numbering repeats."""
+    reserved = set(labels)
+    next_suffix: dict[str, int] = {}
+    columns = []
+    for label in labels:
+        if label not in next_suffix:
+            columns.append(label)
+            next_suffix[label] = 2
+            continue
+        suffix = next_suffix[label]
+        while (name := f"{label}_{suffix}") in reserved:
+            suffix += 1
+        columns.append(name)
+        reserved.add(name)
+        next_suffix[label] = suffix + 1
+    return columns
+
+
 class SqliteReadOnlyExecutor:
     """Reference read-only executor used in tests and local internal targets."""
 
@@ -35,7 +54,6 @@ class SqliteReadOnlyExecutor:
 
         async def _run() -> dict[str, Any]:
             async with aiosqlite.connect(self._readonly_uri(), uri=True) as conn:
-                conn.row_factory = aiosqlite.Row
                 await conn.execute("PRAGMA query_only = ON")
                 cursor = await conn.execute(sql)
                 description = cursor.description
@@ -45,10 +63,10 @@ class SqliteReadOnlyExecutor:
                 rows = await cursor.fetchmany(max_rows + 1)
                 truncated = len(rows) > max_rows
                 bounded_rows = rows[:max_rows]
-                columns = [column[0] for column in description]
+                columns = _unique_columns([column[0] for column in description])
                 return {
                     "columns": columns,
-                    "rows": [dict(row) for row in bounded_rows],
+                    "rows": [dict(zip(columns, row, strict=True)) for row in bounded_rows],
                     "row_count": len(bounded_rows),
                     "truncated": truncated,
                 }

@@ -1342,5 +1342,1094 @@
   },
   "relativeTime_inDays_other": {
     "message": "{{count}} ദിവസത്തിനുള്ളിൽ"
+  },
+  "temporaryChatDiscardConfirmation": {
+    "message": "ഈ താൽക്കാലിക സംഭാഷണം ഉപേക്ഷിക്കണോ?\n\nറദ്ദാക്കുക തിരഞ്ഞെടുത്താൽ, തുടരുന്നതിന് മുമ്പ് സന്ദേശങ്ങൾ പകർത്താനായി ഇത് ഈ ഉപകരണത്തിൽ സൂക്ഷിക്കും. ശരി തിരഞ്ഞെടുത്താൽ ഇതിലെ സന്ദേശങ്ങൾ ഉപേക്ഷിക്കും."
+  },
+  "modelSelect_saveFailed": {
+    "message": "ഈ ടാബിനായി ഈ മോഡൽ തിരഞ്ഞെടുത്തിരിക്കുന്നു. നിങ്ങളുടെ മുൻഗണന സംരക്ഷിക്കാനായില്ല."
+  },
+  "modelSelect_retrySave": {
+    "message": "മോഡൽ സംരക്ഷിക്കാൻ വീണ്ടും ശ്രമിക്കുക"
+  },
+  "modelSelect_change": {
+    "message": "മോഡൽ മാറ്റുക"
+  },
+  "modelSelect_choose": {
+    "message": "മോഡൽ തിരഞ്ഞെടുക്കുക"
+  },
+  "modelSelect_group_default": {
+    "message": "ഡിഫോൾട്ട്"
+  },
+  "modelSelect_group_local": {
+    "message": "ലോക്കൽ"
+  },
+  "modelSelect_readiness_notChecked": {
+    "message": "പരിശോധിച്ചിട്ടില്ല"
+  },
+  "modelSelect_readiness_working": {
+    "message": "പ്രവർത്തിക്കുന്നു"
+  },
+  "modelSelect_readiness_unreachable": {
+    "message": "എത്തിച്ചേരാനാകുന്നില്ല"
+  },
+  "requestDetails": {
+    "message": "അഭ്യർത്ഥനയുടെ വിശദാംശങ്ങൾ"
+  },
+  "diagnostics": {
+    "message": "ഡയഗ്നോസ്റ്റിക്സ്"
+  },
+  "storageQuota_exceededTitle": {
+    "message": "സ്റ്റോറേജ് ഏതാണ്ട് നിറഞ്ഞു"
+  },
+  "storageQuota_exceededDescription": {
+    "message": "വർക്ക്സ്പേസ് സ്റ്റോറേജ് {{pct}}% നിറഞ്ഞു ({{usedMB}}/{{budgetMB}} MB). പുതിയ ഡാറ്റ സംരക്ഷിക്കപ്പെടാതിരിക്കാം. ഇടം ഒഴിവാക്കാൻ പഴയ വർക്ക്സ്പേസുകൾ ആർക്കൈവ് ചെയ്യുകയോ ഇല്ലാതാക്കുകയോ ചെയ്യുക."
+  },
+  "storageQuota_warningTitle": {
+    "message": "സ്റ്റോറേജ് നിറയുന്നു"
+  },
+  "storageQuota_warningDescription": {
+    "message": "വർക്ക്സ്പേസ് സ്റ്റോറേജ് {{pct}}% നിറഞ്ഞു ({{usedMB}}/{{budgetMB}} MB). പഴയ വർക്ക്സ്പേസുകൾ ആർക്കൈവ് ചെയ്യുന്നത് പരിഗണിക്കുക."
+  },
+  "copyCode": {
+    "message": "കോഡ് പകർത്തുക"
+  },
+  "codeCopied": {
+    "message": "പകർത്തി"
+  },
+  "copyFailed": {
+    "message": "പകർത്താനായില്ല"
+  },
+  "copyFailedHint": {
+    "message": "ടെക്സ്റ്റ് തിരഞ്ഞെടുത്ത് Ctrl+C (Mac-ൽ ⌘C) ഉപയോഗിച്ച് പകർത്തുക."
+  },
+  "table_scrollForMore": {
+    "message": "കൂടുതൽ കോളങ്ങൾക്കായി സ്ക്രോൾ ചെയ്യുക →"
+  },
+  "table_label": {
+    "message": "പട്ടിക"
+  },
+  "table_labelWithColumns": {
+    "message": "പട്ടിക: {{columns}}"
+  },
+  "deleteMessage_failed": {
+    "message": "ഇല്ലാതാക്കിയത് സ്ഥിരീകരിക്കാനായില്ല. വീണ്ടും ശ്രമിക്കുന്നതിന് മുമ്പ് സംരക്ഷിച്ച സന്ദേശം പരിശോധിക്കാൻ ഈ സംഭാഷണം റീലോഡ് ചെയ്യുക."
+  },
+  "deleteMessage_descendants": {
+    "message": "ഈ സന്ദേശത്തിന് മറുപടികളുണ്ട്. മറ്റ് ബ്രാഞ്ചുകൾ ഉൾപ്പെടെ ആ മറുപടികൾ ആദ്യം ഇല്ലാതാക്കി വീണ്ടും ശ്രമിക്കുക."
+  },
+  "deleteMessage_changed": {
+    "message": "സംരക്ഷിച്ച സന്ദേശം മാറിയിട്ടുണ്ട്. ഇത് ഇല്ലാതാക്കുന്നതിന് മുമ്പ് ഈ സംഭാഷണം റീലോഡ് ചെയ്ത് ഏറ്റവും പുതിയ സന്ദേശം അവലോകനം ചെയ്യുക."
+  },
+  "deleteMessage_busy": {
+    "message": "ഒരു മറുപടി ഇപ്പോഴും പുരോഗമിക്കുന്നു. സംരക്ഷിച്ച സന്ദേശം ഇല്ലാതാക്കുന്നതിന് മുമ്പ് അത് പൂർത്തിയാകാൻ കാത്തിരിക്കുക."
+  },
+  "deleteMessage_scope": {
+    "message": "സെർവറോ സൈൻ ഇൻ ചെയ്ത അക്കൗണ്ടോ മാറി. ഉദ്ദേശിച്ച സെർവറിലേക്കും അക്കൗണ്ടിലേക്കും മടങ്ങി ഈ സംഭാഷണം റീലോഡ് ചെയ്യുക."
+  },
+  "deleteMessage_unsupported": {
+    "message": "ഈ കാഴ്ചയിൽ നിന്ന് സംരക്ഷിച്ച സന്ദേശങ്ങൾ ഇല്ലാതാക്കുന്നത് ഈ സംഭാഷണം ഇതുവരെ പിന്തുണയ്ക്കുന്നില്ല."
+  },
+  "deleteMessage_sync": {
+    "message": "ഈ കാഴ്ചയിൽ നിന്ന് സംരക്ഷിച്ച സന്ദേശങ്ങൾ ഇല്ലാതാക്കുന്നത് നിങ്ങളുടെ സിങ്ക് സജ്ജീകരണം ഇതുവരെ പിന്തുണയ്ക്കുന്നില്ല."
+  },
+  "deleteMessage_unavailable": {
+    "message": "സംരക്ഷിച്ച ഈ സന്ദേശം ലഭ്യമല്ല. നിലവിലെ സന്ദേശങ്ങൾ അവലോകനം ചെയ്യാൻ സംഭാഷണം റീലോഡ് ചെയ്യുക."
+  },
+  "deleteMessage_refreshFailed": {
+    "message": "സന്ദേശം ഇല്ലാതാക്കി, പക്ഷേ ഈ കാഴ്ചയോ അതിന്റെ സംരക്ഷിച്ച പകർപ്പോ പുതുക്കാനായില്ല. തുടരുന്നതിന് മുമ്പ് സംഭാഷണം റീലോഡ് ചെയ്യുക."
+  },
+  "editMessage_label": {
+    "message": "സന്ദേശം എഡിറ്റ് ചെയ്യുക"
+  },
+  "editMessage_failed": {
+    "message": "നിങ്ങളുടെ എഡിറ്റ് സംരക്ഷിച്ചോ എന്ന് സ്ഥിരീകരിക്കാനായില്ല. എഡിറ്റ് ചെയ്ത ടെക്സ്റ്റ് സൂക്ഷിച്ചിട്ടുണ്ട്. അത് പകർത്തിയ ശേഷം റദ്ദാക്കി, വീണ്ടും സംരക്ഷിക്കുന്നതിന് മുമ്പ് സംരക്ഷിച്ച സന്ദേശം പരിശോധിക്കാൻ ഈ സംഭാഷണം റീലോഡ് ചെയ്യുക."
+  },
+  "editMessage_changed": {
+    "message": "സംരക്ഷിച്ച സന്ദേശം മാറിയിട്ടുണ്ട്. എഡിറ്റ് ചെയ്ത ടെക്സ്റ്റ് സൂക്ഷിച്ചിട്ടുണ്ട്. അത് പകർത്തിയ ശേഷം റദ്ദാക്കി, ഏറ്റവും പുതിയ പതിപ്പ് അവലോകനം ചെയ്യാൻ ഈ സംഭാഷണം റീലോഡ് ചെയ്യുക."
+  },
+  "editMessage_busy": {
+    "message": "ഒരു മറുപടി ഇപ്പോഴും പുരോഗമിക്കുന്നു. എഡിറ്റ് ചെയ്ത ടെക്സ്റ്റ് സൂക്ഷിച്ചിട്ടുണ്ട്. അത് പൂർത്തിയാകാൻ കാത്തിരുന്ന ശേഷം എഡിറ്റ് സംരക്ഷിക്കുക."
+  },
+  "editMessage_scope": {
+    "message": "സെർവറോ സൈൻ ഇൻ ചെയ്ത അക്കൗണ്ടോ മാറി. എഡിറ്റ് ചെയ്ത ടെക്സ്റ്റ് സൂക്ഷിച്ചിട്ടുണ്ട്. അത് പകർത്തിയ ശേഷം ഉദ്ദേശിച്ച സെർവറിലേക്കും അക്കൗണ്ടിലേക്കും മടങ്ങി ഈ സംഭാഷണം റീലോഡ് ചെയ്യുക."
+  },
+  "editMessage_unsupported": {
+    "message": "ഈ എഡിറ്റ് പ്രവർത്തനം ഈ സംഭാഷണം ഇതുവരെ പിന്തുണയ്ക്കുന്നില്ല. എഡിറ്റ് ചെയ്ത ടെക്സ്റ്റ് സൂക്ഷിച്ചിട്ടുണ്ട്. റദ്ദാക്കുന്നതിന് മുമ്പ് അത് പകർത്തുക."
+  },
+  "editMessage_payload": {
+    "message": "ശൂന്യമല്ലാത്ത പ്ലെയിൻ ടെക്സ്റ്റ് സന്ദേശങ്ങൾ മാത്രമേ ഇവിടെ സംരക്ഷിക്കാനാകൂ. എഡിറ്റ് ചെയ്ത ടെക്സ്റ്റ് സൂക്ഷിച്ചിട്ടുണ്ട്. റദ്ദാക്കുന്നതിന് മുമ്പ് അത് പകർത്തുക."
+  },
+  "editMessage_sync": {
+    "message": "സംരക്ഷിച്ച സന്ദേശങ്ങൾ എഡിറ്റ് ചെയ്യുന്നത് നിങ്ങളുടെ സിങ്ക് സജ്ജീകരണം ഇതുവരെ പിന്തുണയ്ക്കുന്നില്ല. എഡിറ്റ് ചെയ്ത ടെക്സ്റ്റ് സൂക്ഷിച്ചിട്ടുണ്ട്. റദ്ദാക്കുന്നതിന് മുമ്പ് അത് പകർത്തുക."
+  },
+  "editMessage_retired": {
+    "message": "ഈ സംരക്ഷണത്തിനിടെ സംഭാഷണമോ എഡിറ്റ് ചെയ്ത ടെക്സ്റ്റോ മാറി. എഡിറ്റ് ചെയ്ത ടെക്സ്റ്റ് സൂക്ഷിച്ചിട്ടുണ്ട്. വീണ്ടും സംരക്ഷിക്കുന്നതിന് മുമ്പ് നിലവിലെ സന്ദേശം അവലോകനം ചെയ്യുക."
+  },
+  "editMessage_setup": {
+    "message": "എഡിറ്റ് ചെയ്ത ടെക്സ്റ്റ് സൂക്ഷിച്ചിട്ടുണ്ട്. സംഭാഷണ സജ്ജീകരണം അവലോകനം ചെയ്ത ശേഷം “സേവ് ചെയ്ത് സമര്‍പ്പിക്കുക” വീണ്ടും പരീക്ഷിക്കുക."
+  },
+  "editMessage_unavailable": {
+    "message": "സംരക്ഷിച്ച സന്ദേശം ഈ സംഭാഷണത്തിൽ ലഭ്യമല്ല. എഡിറ്റ് ചെയ്ത ടെക്സ്റ്റ് സൂക്ഷിച്ചിട്ടുണ്ട്. അത് പകർത്തിയ ശേഷം റദ്ദാക്കി, നിലവിലെ സന്ദേശങ്ങൾ അവലോകനം ചെയ്യാൻ ഈ സംഭാഷണം റീലോഡ് ചെയ്യുക."
+  },
+  "editMessage_access": {
+    "message": "ഈ അക്കൗണ്ടിനോ കണക്ഷനോ സംരക്ഷിച്ച സന്ദേശം ആക്സസ് ചെയ്യാനാകില്ല. എഡിറ്റ് ചെയ്ത ടെക്സ്റ്റ് സൂക്ഷിച്ചിട്ടുണ്ട്. അത് പകർത്തിയ ശേഷം സെർവർ കണക്ഷനും സൈൻ ഇന്നും പരിശോധിച്ച് ഈ സംഭാഷണം റീലോഡ് ചെയ്യുക."
+  },
+  "editMessage_copy": {
+    "message": "എഡിറ്റ് പകർത്തുക"
+  },
+  "editMessage_copied": {
+    "message": "എഡിറ്റ് പകർത്തി"
+  },
+  "editMessage_copying": {
+    "message": "എഡിറ്റ് പകർത്തുന്നു..."
+  },
+  "editMessage_copyFailed": {
+    "message": "പകർത്തൽ പരാജയപ്പെട്ടു. എഡിറ്റ് ചെയ്ത ടെക്സ്റ്റ് തിരഞ്ഞെടുത്ത് ബ്രൗസറിന്റെ പകർത്തൽ കമാൻഡ് ഉപയോഗിക്കുക."
+  },
+  "artifactsActions": {
+    "message": "ആർട്ടിഫാക്റ്റ് പ്രവർത്തനങ്ങൾ"
+  },
+  "modelSettings_samplingNotSupported": {
+    "message": "{{provider}} പിന്തുണയ്ക്കുന്നില്ല"
+  },
+  "modelSettings_samplingThisProvider": {
+    "message": "ഈ പ്രൊവൈഡർ"
+  },
+  "modelSettings_samplingSupportUnknown": {
+    "message": "അയച്ചിട്ടില്ല: ഈ മോഡൽ ഇത് സ്വീകരിക്കുമോ എന്ന് സെർവർ വ്യക്തമാക്കുന്നില്ല"
+  },
+  "reasoning_edit": {
+    "message": "ചിന്ത എഡിറ്റ് ചെയ്യുക"
+  },
+  "reasoning_invalidEdit": {
+    "message": "ചിന്താ ടെക്സ്റ്റ് നൽകുക, ചിന്താ ടാഗുകൾ സന്തുലിതമായി നിലനിർത്തുക."
+  },
+  "error_providerUnavailableSummary": {
+    "message": "{{model}}-ൽ എത്താനായില്ല."
+  },
+  "error_providerUnavailableSummaryGeneric": {
+    "message": "ഈ മോഡലിന്റെ പ്രൊവൈഡറിൽ എത്താനായില്ല."
+  },
+  "error_providerUnavailableHint": {
+    "message": "നിങ്ങളുടെ tldw സെർവർ ശരിയായി പ്രവർത്തിക്കുന്നു, പക്ഷേ ഈ മോഡലിന്റെ പ്രൊവൈഡർ പ്രതികരിച്ചില്ല. പ്രൊവൈഡർ ആരംഭിക്കുകയോ മോഡൽ മാറ്റുകയോ ചെയ്യുക."
+  },
+  "error_gatewayUnavailableHint": {
+    "message": "മോഡലിന്റെ പ്രൊവൈഡറോ നിങ്ങളുടെ tldw സെർവറിന് മുന്നിലുള്ള പ്രോക്സിയോ പ്രതികരിച്ചില്ല. രണ്ടും പ്രവർത്തിക്കുന്നുണ്ടോ എന്ന് പരിശോധിക്കുകയോ മോഡൽ മാറ്റുകയോ ചെയ്യുക."
+  },
+  "error_switchModel": {
+    "message": "മോഡൽ മാറ്റുക"
+  },
+  "error_imageArtifactsUnsupportedSummary": {
+    "message": "നിങ്ങളുടെ tldw സെർവർ ഇതുവരെ ചിത്ര സൃഷ്ടി പിന്തുണയ്ക്കുന്നില്ല."
+  },
+  "error_imageArtifactsUnsupportedHint": {
+    "message": "ഫയൽ ആർട്ടിഫാക്റ്റുകൾ പ്രവർത്തനക്ഷമമാക്കിയ ഒരു tldw_server2 ബിൽഡിലേക്ക് അപ്ഡേറ്റ് ചെയ്ത് വീണ്ടും ശ്രമിക്കുക."
+  },
+  "error_imageBackendUnavailableSummary": {
+    "message": "നിങ്ങളുടെ സെർവറിൽ ചിത്ര സൃഷ്ടി ലഭ്യമല്ല."
+  },
+  "error_imageBackendUnavailableHint": {
+    "message": "നിങ്ങളുടെ tldw സെർവർ കോൺഫിഗിൽ ഒരു ഇമേജ് ബാക്കെൻഡ് (ഉദാ. Flux-Klein അല്ലെങ്കിൽ ZTurbo) പ്രവർത്തനക്ഷമമാക്കി വീണ്ടും ശ്രമിക്കുക."
+  },
+  "commandPalette_loading": {
+    "message": "കമാൻഡുകൾ ലോഡ് ചെയ്യുന്നു…"
+  },
+  "commandPalette_loadFailed": {
+    "message": "കമാൻഡുകൾ ലോഡ് ചെയ്യാനായില്ല. വീണ്ടും കണക്റ്റ് ചെയ്ത്, എഡിറ്റുകൾ സംരക്ഷിച്ച ശേഷം പേജ് റീലോഡ് ചെയ്യുക."
+  },
+  "commandPalette_goToKnowledge": {
+    "message": "നോളജിലേക്ക് പോകുക"
+  },
+  "commandPalette_goToPrompts": {
+    "message": "പ്രോംപ്റ്റുകളിലേക്ക് പോകുക"
+  },
+  "commandPalette_goToDocumentation": {
+    "message": "ഡോക്യുമെന്റേഷനിലേക്ക് പോകുക"
+  },
+  "commandPalette_toggleChatWithPage": {
+    "message": "നിലവിലെ പേജുമായുള്ള ചാറ്റ് ടോഗിൾ ചെയ്യുക"
+  },
+  "commandPalette_toggleChatWithPageDesc": {
+    "message": "ഈ ബ്രൗസർ ടാബിൽ തുറന്നിരിക്കുന്ന പേജ് ഉപയോഗിച്ച് മറുപടി നൽകുക"
+  },
+  "commandPalette_categoryChats": {
+    "message": "ചാറ്റുകൾ"
+  },
+  "commandPalette_categoryNotes": {
+    "message": "നോട്ടുകൾ"
+  },
+  "commandPalette_searchingContent": {
+    "message": "ചാറ്റുകളും നോട്ടുകളും തിരയുന്നു…"
+  },
+  "commandPalette_contentSearchFailed": {
+    "message": "ചാറ്റുകളും നോട്ടുകളും തിരയാനായില്ല."
+  },
+  "commandPalette_newNote": {
+    "message": "പുതിയ നോട്ട്"
+  },
+  "commandPalette_untitledChat": {
+    "message": "പേരില്ലാത്ത ചാറ്റ്"
+  },
+  "commandPalette_untitledNote": {
+    "message": "പേരില്ലാത്ത നോട്ട്"
+  },
+  "commandPalette_searchCommands": {
+    "message": "കമാൻഡുകൾ തിരയുക"
+  },
+  "commandPalette_open": {
+    "message": "കമാൻഡുകൾ തിരയുക"
+  },
+  "commandPalette_searchHistory": {
+    "message": "സംഭാഷണങ്ങൾ കണ്ടെത്തുക"
+  },
+  "commandPalette_searchHistoryDesc": {
+    "message": "സംഭാഷണ ചരിത്ര തിരച്ചിലിലേക്ക് ഫോക്കസ് ചെയ്യുക"
+  },
+  "undo_action": {
+    "message": "പഴയപടിയാക്കുക"
+  },
+  "undo_dismiss": {
+    "message": "ഒഴിവാക്കുക"
+  },
+  "undo_failed": {
+    "message": "പുനഃസ്ഥാപിക്കാനായില്ല. വീണ്ടും ശ്രമിക്കുക."
+  },
+  "undo_restoredStatus": {
+    "message": "പുനഃസ്ഥാപിച്ചു."
+  },
+  "chatSidebar_historyLandmark": {
+    "message": "ചാറ്റ് ചരിത്രം"
+  },
+  "chatSidebar_menuTitle": {
+    "message": "മെനു"
+  },
+  "chatSidebar_tabs_all": {
+    "message": "എല്ലാം"
+  },
+  "chatSidebar_tabs_serverTotal": {
+    "message": "സെർവർ (ആകെ {{count}})"
+  },
+  "chatSidebar_tabs_foldersChats": {
+    "message": "ഫോൾഡറുകൾ ({count, plural, one {# ചാറ്റ്} other {# ചാറ്റുകൾ}})"
+  },
+  "chatSidebar_local_search": {
+    "message": "ഉപകരണത്തിലെ ചാറ്റുകൾ തിരയുക…"
+  },
+  "chatSidebar_local_help": {
+    "message": "ഈ ഉപകരണത്തിൽ സംഭരിച്ച ചാറ്റുകൾ. അക്കൗണ്ടുമായി ബന്ധിപ്പിച്ച ചാറ്റുകൾ നിലവിലെ അക്കൗണ്ടിന് മാത്രം കാണിക്കും."
+  },
+  "chatSidebar_local_temporaryHelp": {
+    "message": "നിങ്ങളുടെ താൽക്കാലിക ചാറ്റ് തുറന്നുതന്നെ ഇരിക്കും. സംഭരിച്ച സന്ദേശങ്ങൾ പ്രിവ്യൂ ചെയ്യാൻ ഒരു ചാറ്റ് തിരഞ്ഞെടുക്കുക."
+  },
+  "chatSidebar_local_readError": {
+    "message": "ഈ ഉപകരണത്തിലെ ചാറ്റുകൾ ലോഡ് ചെയ്യാനായില്ല."
+  },
+  "chatSidebar_local_noMatches": {
+    "message": "ഈ ഉപകരണത്തിൽ പൊരുത്തപ്പെടുന്ന ചാറ്റുകളൊന്നുമില്ല."
+  },
+  "chatSidebar_local_empty": {
+    "message": "ഈ ഉപകരണത്തിൽ ലഭ്യമായ ചാറ്റുകളൊന്നുമില്ല."
+  },
+  "chatSidebar_local_previewAction": {
+    "message": "ചാറ്റ് പ്രിവ്യൂ ചെയ്യുക: {{title}}"
+  },
+  "chatSidebar_local_moreError": {
+    "message": "കൂടുതൽ ചാറ്റുകൾ ലോഡ് ചെയ്യാനായില്ല. മുമ്പ് ലോഡ് ചെയ്ത ചാറ്റുകൾ ഇപ്പോഴും ലഭ്യമാണ്."
+  },
+  "chatSidebar_local_previewError": {
+    "message": "സന്ദേശ പ്രിവ്യൂകൾ ലഭ്യമല്ല. എങ്കിലും നിങ്ങൾക്ക് ഒരു ചാറ്റ് തുറക്കാം."
+  },
+  "chatSidebar_local_openError": {
+    "message": "ഈ ചാറ്റ് തുറക്കാനായില്ല. വീണ്ടും ശ്രമിക്കാൻ ഇത് വീണ്ടും തിരഞ്ഞെടുക്കുക."
+  },
+  "chatSidebar_local_previewTitle": {
+    "message": "{{title}} — വായിക്കാൻ മാത്രമുള്ള പ്രിവ്യൂ"
+  },
+  "chatSidebar_local_closePreview": {
+    "message": "പ്രിവ്യൂ അടയ്ക്കുക"
+  },
+  "chatSidebar_local_previewHelp": {
+    "message": "നിങ്ങളുടെ താൽക്കാലിക ചാറ്റ് തുറന്നുതന്നെ ഇരിക്കും. ഇവ സമയക്രമത്തിൽ സംഭരിച്ച സന്ദേശങ്ങളാണ്; ബദൽ മറുപടികളും താരതമ്യ ഫലങ്ങളും ഉൾപ്പെട്ടേക്കാം."
+  },
+  "chatSidebar_local_previewReadError": {
+    "message": "ഈ ചാറ്റ് വായിക്കാനായില്ല."
+  },
+  "chatSidebar_local_unavailable": {
+    "message": "ഈ ചാറ്റ് ഈ കാഴ്ചയിൽ ഇനി ലഭ്യമല്ല."
+  },
+  "chatSidebar_local_storedMessages": {
+    "message": "സംഭരിച്ച സന്ദേശങ്ങൾ"
+  },
+  "chatSidebar_local_noMessages": {
+    "message": "ഈ ചാറ്റിൽ സംഭരിച്ച സന്ദേശങ്ങളൊന്നുമില്ല."
+  },
+  "chatSidebar_local_alternative": {
+    "message": "ബദൽ മറുപടി {{index}} / {{count}}"
+  },
+  "chatSidebar_local_comparison": {
+    "message": "താരതമ്യ ഫലം"
+  },
+  "chatSidebar_local_comparisonPrompt": {
+    "message": "താരതമ്യ പ്രോംപ്റ്റ്"
+  },
+  "chatSidebar_local_image": {
+    "message": "{{speaker}} അയച്ച ചിത്രം {{index}}"
+  },
+  "chatSidebar_local_roles_user": {
+    "message": "നിങ്ങൾ"
+  },
+  "chatSidebar_local_roles_assistant": {
+    "message": "അസിസ്റ്റന്റ്"
+  },
+  "chatSidebar_local_roles_system": {
+    "message": "സിസ്റ്റം"
+  },
+  "chatSidebar_local_roles_tool": {
+    "message": "ടൂൾ"
+  },
+  "chatSidebar_local_cachedPreviewAction": {
+    "message": "കാഷ് ചെയ്ത സെർവർ ചാറ്റ് പ്രിവ്യൂ ചെയ്യുക: {{title}} · {{id}}"
+  },
+  "chatSidebar_local_cachedOrigin": {
+    "message": "കാഷ് ചെയ്ത സെർവർ പകർപ്പ് · വായിക്കാൻ മാത്രം"
+  },
+  "chatSidebar_local_cachedWorkspace": {
+    "message": "വർക്ക്സ്പേസ് {{id}}"
+  },
+  "chatSidebar_local_cachedUnknownScope": {
+    "message": "ചാറ്റ് സ്കോപ്പ് അജ്ഞാതം"
+  },
+  "chatSidebar_local_chatReference": {
+    "message": "ചാറ്റ് {{id}}"
+  },
+  "chatSidebar_local_cachedPreviewHelp": {
+    "message": "ഇവ ഈ ഉപകരണത്തിൽ സംഭരിച്ച സന്ദേശങ്ങളാണ്. ഈ പകർപ്പ് അപൂർണ്ണമായിരിക്കാം, അല്ലെങ്കിൽ ലോക്കൽ എഡിറ്റുകൾ അടങ്ങിയിരിക്കാം. നിങ്ങൾ തുറന്നിരിക്കുന്ന ചാറ്റിന് മാറ്റമില്ല; തുടരാൻ വീണ്ടും കണക്റ്റ് ചെയ്ത് സെർവർ ചരിത്രം തുറക്കുക."
+  },
+  "chatSidebar_local_cachedVerifyError": {
+    "message": "കാഷ് ചെയ്ത സെർവർ പകർപ്പുകൾക്കുള്ള അക്കൗണ്ട് സ്ഥിരീകരിക്കാനായില്ല. പ്രൊഫൈലിന്റെ സ്വന്തം ചാറ്റുകൾ ഇപ്പോഴും ലഭ്യമാണ്."
+  },
+  "chatSidebar_local_cachedVerifying": {
+    "message": "കാഷ് ചെയ്ത സെർവർ പകർപ്പുകൾക്കുള്ള അക്കൗണ്ട് സ്ഥിരീകരിക്കുന്നു. പ്രൊഫൈലിന്റെ സ്വന്തം ചാറ്റുകൾ ഇപ്പോഴും ലഭ്യമാണ്."
+  },
+  "chatSidebar_local_retryAccount": {
+    "message": "അക്കൗണ്ട് സ്ഥിരീകരണം വീണ്ടും ശ്രമിക്കുക"
+  },
+  "chatSidebar_findConversations": {
+    "message": "സംഭാഷണങ്ങൾ കണ്ടെത്തുക"
+  },
+  "chatSidebar_searchScope": {
+    "message": "{{source}} ചരിത്രം തിരയുക."
+  },
+  "chatSidebar_searchFromFolders": {
+    "message": "ടൈപ്പ് ചെയ്യുമ്പോൾ “സെർവർ”, “ഈ ഉപകരണത്തിൽ” എന്നീ ചരിത്രങ്ങളിൽ തിരയും."
+  },
+  "chatSidebar_discovery_allScope": {
+    "message": "“സെർവർ”, “ഈ ഉപകരണത്തിൽ” എന്നീ ചരിത്രങ്ങളിൽ തിരയുക."
+  },
+  "chatSidebar_discovery_serverGroup": {
+    "message": "സെർവർ ഫലങ്ങൾ"
+  },
+  "chatSidebar_discovery_deviceGroup": {
+    "message": "ഈ ഉപകരണത്തിലെ ഫലങ്ങൾ"
+  },
+  "chatSidebar_discovery_verifyError": {
+    "message": "സെർവർ ചരിത്രത്തിനുള്ള അക്കൗണ്ട് സ്ഥിരീകരിക്കാനായില്ല."
+  },
+  "chatSidebar_discovery_verifying": {
+    "message": "സെർവർ ചരിത്രത്തിനുള്ള അക്കൗണ്ട് സ്ഥിരീകരിക്കുന്നു…"
+  },
+  "chatSidebar_discovery_offline": {
+    "message": "സെർവർ ചരിത്രം ഓഫ്‌ലൈനാണ്. നിങ്ങളുടെ കാഷ് ചെയ്ത പകർപ്പുകൾ “ഈ ഉപകരണത്തിൽ” എന്നതിൽ ലഭ്യമാണ്."
+  },
+  "chatSidebar_discovery_refreshError": {
+    "message": "സെർവർ ചരിത്രം പുതുക്കാനായില്ല. വീണ്ടും ശ്രമിക്കുക; കാഷ് ചെയ്ത പകർപ്പുകൾ “ഈ ഉപകരണത്തിൽ” എന്നതിൽ ലഭ്യമാണ്."
+  },
+  "chatSidebar_discovery_noServerMatches": {
+    "message": "ഈ സെർവർ പേജിൽ പൊരുത്തപ്പെടുന്ന ചാറ്റുകളൊന്നുമില്ല."
+  },
+  "chatSidebar_discovery_foreignScope": {
+    "message": "മറ്റൊരു ചാറ്റ് സ്കോപ്പിൽ ഉൾപ്പെടുന്നതിനാൽ ചില സെർവർ ഫലങ്ങൾ ഒഴിവാക്കി."
+  },
+  "chatSidebar_discovery_page": {
+    "message": "പേജ് {{page}}"
+  },
+  "chatSidebar_folderConversationFallback": {
+    "message": "സംഭാഷണം {{id}}"
+  },
+  "chatSidebar_folderAccountError": {
+    "message": "ഈ അക്കൗണ്ട് സ്ഥിരീകരിക്കാനായില്ല."
+  },
+  "chatSidebar_foldersUnavailable": {
+    "message": "ഈ സെർവറിൽ ഫോൾഡറുകൾ ലഭ്യമല്ല."
+  },
+  "chatSidebar_folderLoadError": {
+    "message": "ഈ അക്കൗണ്ടിനുള്ള ഫോൾഡറുകൾ ലോഡ് ചെയ്യാനായില്ല."
+  },
+  "chatSidebar_folderReadOnly": {
+    "message": "താൽക്കാലിക ചാറ്റിന് ചരിത്രം പ്രിവ്യൂ ചെയ്യാനാകും. അത് ക്രമീകരിക്കാൻ ചരിത്രത്തിലേക്ക് മാറുക."
+  },
+  "chatSidebar_folderTitlesLoading": {
+    "message": "സംഭാഷണ വിശദാംശങ്ങൾ ലോഡ് ചെയ്യുന്നു…"
+  },
+  "chatSidebar_folderTitlesPartial": {
+    "message": "ചില സംഭാഷണ വിശദാംശങ്ങൾ ലഭ്യമല്ല. ഫോൾഡർ ലിങ്കുകൾ ദൃശ്യമായി തുടരും."
+  },
+  "chatSidebar_foldersEmpty": {
+    "message": "ഇതുവരെ ഫോൾഡറുകളൊന്നുമില്ല. ചാറ്റുകൾ ക്രമീകരിക്കാൻ ഒരു ഫോൾഡർ സൃഷ്ടിക്കുക."
+  },
+  "chatSidebar_folderCreated": {
+    "message": "ഫോൾഡർ വിജയകരമായി സൃഷ്ടിച്ചു"
+  },
+  "chatSidebar_deletedDeviceCopyRetained": {
+    "message": "സെർവർ ചരിത്രത്തിൽ നിന്ന് നീക്കം ചെയ്തു. നീക്കം ചെയ്യാൻ കഴിയാത്തതിനാൽ ഒരു കാഷ് ചെയ്ത പകർപ്പ് ഈ ഉപകരണത്തിൽ ശേഷിക്കുന്നു."
+  },
+  "chatSidebar_navigation": {
+    "message": "നാവിഗേഷൻ"
+  },
+  "chatSidebar_state_inProgress": {
+    "message": "പുരോഗമിക്കുന്നു"
+  },
+  "chatSidebar_state_resolved": {
+    "message": "പരിഹരിച്ചു"
+  },
+  "chatSidebar_state_backlog": {
+    "message": "ബാക്ക്‌ലോഗ്"
+  },
+  "chatSidebar_state_nonViable": {
+    "message": "പ്രായോഗികമല്ല"
+  },
+  "chatSidebar_groups_today": {
+    "message": "ഇന്ന്"
+  },
+  "chatSidebar_groups_thisWeek": {
+    "message": "ഈ ആഴ്ച"
+  },
+  "chatSidebar_groups_older": {
+    "message": "പഴയവ"
+  },
+  "chatSidebar_movedChatToTrash": {
+    "message": "“{{title}}” ട്രാഷിലേക്ക് മാറ്റി."
+  },
+  "chatSidebar_movedChatsToTrash_one": {
+    "message": "{{count}} ചാറ്റ് ട്രാഷിലേക്ക് മാറ്റി."
+  },
+  "chatSidebar_movedChatsToTrash_other": {
+    "message": "{{count}} ചാറ്റുകൾ ട്രാഷിലേക്ക് മാറ്റി."
+  },
+  "chatSidebar_undoPartialRestored": {
+    "message": "{{total}} ചാറ്റുകളിൽ {{restored}} എണ്ണം പുനഃസ്ഥാപിച്ചു."
+  },
+  "chatSidebar_stillInTrashNamed": {
+    "message": "“{{title}}” ഇപ്പോഴും ട്രാഷിലാണ്."
+  },
+  "chatSidebar_stillInTrash_one": {
+    "message": "{{count}} ചാറ്റ് ഇപ്പോഴും ട്രാഷിലാണ്."
+  },
+  "chatSidebar_stillInTrash_other": {
+    "message": "{{count}} ചാറ്റുകൾ ഇപ്പോഴും ട്രാഷിലാണ്."
+  },
+  "chatSidebar_viewTrash": {
+    "message": "ട്രാഷ് കാണുക"
+  },
+  "chatSidebar_permanentlyDeleted": {
+    "message": "ചാറ്റ് ശാശ്വതമായി ഇല്ലാതാക്കി."
+  },
+  "chatSidebar_noSearchMatches": {
+    "message": "“{{query}}” എന്നതുമായി പൊരുത്തപ്പെടുന്ന ചാറ്റുകളൊന്നുമില്ല"
+  },
+  "chatSidebar_clearSearch": {
+    "message": "തിരച്ചിൽ മായ്ക്കുക"
+  },
+  "chatSidebar_chatSettings": {
+    "message": "ചാറ്റ് ക്രമീകരണങ്ങൾ"
+  },
+  "chatSidebar_addToFolder": {
+    "message": "ഫോൾഡറിലേക്ക് ചേർക്കുക…"
+  },
+  "chatSidebar_exportMarkdown": {
+    "message": "Markdown"
+  },
+  "chatSidebar_exportJson": {
+    "message": "JSON"
+  },
+  "chatSidebar_exportSuccess": {
+    "message": "ചാറ്റ് എക്സ്പോർട്ട് ചെയ്തു."
+  },
+  "chatSidebar_exportFailed": {
+    "message": "ഈ ചാറ്റ് എക്സ്പോർട്ട് ചെയ്യാനായില്ല. വീണ്ടും ശ്രമിക്കുക."
+  },
+  "chatSidebar_exporting": {
+    "message": "ചാറ്റ് എക്സ്പോർട്ട് ചെയ്യുന്നു…"
+  },
+  "chatSidebar_exportTooLarge": {
+    "message": "ഈ ചാറ്റ് ഇവിടെ എക്സ്പോർട്ട് ചെയ്യാൻ കഴിയാത്തത്ര വലുതാണ്. ഇത് എക്സ്പോർട്ട് ചെയ്യാൻ Chatbooks ഉപയോഗിക്കുക."
+  },
+  "knowledgeSidebar_title": {
+    "message": "നോളജ് ചരിത്രം"
+  },
+  "contextCopilotPopup": {
+    "message": "സന്ദർഭോചിത പ്രവർത്തനം"
+  },
+  "contextCopilotPopupNoSelection": {
+    "message": "സന്ദർഭോചിത പ്രവർത്തനം ഉപയോഗിക്കാൻ ആദ്യം ടെക്സ്റ്റ് തിരഞ്ഞെടുക്കുക."
+  },
+  "contextCopilotPopupNoTab": {
+    "message": "സന്ദർഭോചിത പ്രവർത്തനത്തിന് സജീവ ടാബൊന്നും കണ്ടെത്തിയില്ല."
+  },
+  "contextCopilotPopupDeliveryFailed": {
+    "message": "സന്ദർഭോചിത പോപ്പ്അപ്പ് തുറക്കാനായില്ല. ഈ സൈറ്റിൽ tldw അനുവദിച്ചിട്ടുണ്ടോ എന്ന് പരിശോധിച്ച് വീണ്ടും ശ്രമിക്കുക."
+  },
+  "popupStop": {
+    "message": "നിർത്തുക"
+  },
+  "popupOpenSidepanel": {
+    "message": "സൈഡ്‌പാനൽ തുറക്കുക"
+  },
+  "popupCopy": {
+    "message": "പകർത്തുക"
+  },
+  "popupReplace": {
+    "message": "തിരഞ്ഞെടുത്തത് മാറ്റിസ്ഥാപിക്കുക"
+  },
+  "popupCancel": {
+    "message": "റദ്ദാക്കുക"
+  },
+  "popupClose": {
+    "message": "അടയ്ക്കുക"
+  },
+  "popupNoSelection": {
+    "message": "തിരഞ്ഞെടുത്തതൊന്നും കണ്ടെത്തിയില്ല."
+  },
+  "popupNoModel": {
+    "message": "തുടരാൻ ഒരു മോഡൽ തിരഞ്ഞെടുക്കുക."
+  },
+  "popupStreaming": {
+    "message": "സ്ട്രീം ചെയ്യുന്നു…"
+  },
+  "popupError": {
+    "message": "എന്തോ കുഴപ്പം സംഭവിച്ചു. ദയവായി വീണ്ടും ശ്രമിക്കുക."
+  },
+  "popupPreviewLabel": {
+    "message": "പ്രിവ്യൂ"
+  },
+  "popupResponseLabel": {
+    "message": "പ്രതികരണം"
+  },
+  "help_pageHelp": {
+    "message": "പേജ് സഹായം"
+  },
+  "help_tutorials": {
+    "message": "ട്യൂട്ടോറിയലുകൾ"
+  },
+  "help_shortcuts": {
+    "message": "ഷോർട്ട്കട്ടുകൾ"
+  },
+  "help_tutorialsHint": {
+    "message": "ഇന്റർഫേസ് പഠിക്കാൻ ട്യൂട്ടോറിയലുകൾ പൂർത്തിയാക്കുക"
+  },
+  "help_tutorialList": {
+    "message": "ട്യൂട്ടോറിയൽ പട്ടിക"
+  },
+  "help_shortcutList": {
+    "message": "ഷോർട്ട്കട്ട് പട്ടിക"
+  },
+  "shortcuts_title": {
+    "message": "കീബോർഡ് ഷോർട്ട്കട്ടുകൾ"
+  },
+  "shortcuts_showHelp": {
+    "message": "സഹായവും ട്യൂട്ടോറിയലുകളും കാണിക്കുക"
+  },
+  "shortcuts_groups_general": {
+    "message": "പൊതുവായവ"
+  },
+  "shortcuts_groups_chat": {
+    "message": "ചാറ്റ്"
+  },
+  "shortcuts_groups_navigation": {
+    "message": "നാവിഗേഷൻ"
+  },
+  "shortcuts_groups_messageCards": {
+    "message": "സന്ദേശ കാർഡുകൾ"
+  },
+  "shortcuts_openCommandPalette": {
+    "message": "കമാൻഡ് പാലറ്റ് തുറക്കുക"
+  },
+  "shortcuts_showKeyboardShortcuts": {
+    "message": "കീബോർഡ് ഷോർട്ട്കട്ടുകൾ കാണിക്കുക"
+  },
+  "shortcuts_focusTextarea": {
+    "message": "സന്ദേശ ഇൻപുട്ടിലേക്ക് ഫോക്കസ് ചെയ്യുക"
+  },
+  "shortcuts_newChat": {
+    "message": "പുതിയ ചാറ്റ് ആരംഭിക്കുക"
+  },
+  "shortcuts_toggleChatMode": {
+    "message": "നിലവിലെ പേജുമായുള്ള ചാറ്റ് ടോഗിൾ ചെയ്യുക"
+  },
+  "shortcuts_toggleWebSearch": {
+    "message": "വെബ് തിരച്ചിൽ ടോഗിൾ ചെയ്യുക"
+  },
+  "shortcuts_toggleQuickChat": {
+    "message": "ക്വിക്ക് ചാറ്റ് സഹായി ടോഗിൾ ചെയ്യുക"
+  },
+  "shortcuts_toggleSidebar": {
+    "message": "സൈഡ്ബാർ ടോഗിൾ ചെയ്യുക"
+  },
+  "shortcuts_goToPlayground": {
+    "message": "പ്ലേഗ്രൗണ്ടിലേക്ക് പോകുക"
+  },
+  "shortcuts_goToMedia": {
+    "message": "മീഡിയയിലേക്ക് പോകുക"
+  },
+  "shortcuts_goToKnowledge": {
+    "message": "നോളജിലേക്ക് പോകുക"
+  },
+  "shortcuts_goToNotes": {
+    "message": "നോട്ടുകളിലേക്ക് പോകുക"
+  },
+  "shortcuts_goToPrompts": {
+    "message": "പ്രോംപ്റ്റുകളിലേക്ക് പോകുക"
+  },
+  "shortcuts_goToFlashcards": {
+    "message": "ഫ്ലാഷ്‌കാർഡുകളിലേക്ക് പോകുക"
+  },
+  "shortcuts_customizeHint": {
+    "message": "ക്രമീകരണങ്ങളിൽ ഷോർട്ട്കട്ടുകൾ ഇഷ്ടാനുസൃതമാക്കാം"
+  },
+  "shortcuts_forCommands": {
+    "message": "കമാൻഡുകൾക്കായി"
+  },
+  "shortcuts_goToChat": {
+    "message": "ചാറ്റിലേക്ക് പോകുക"
+  },
+  "shortcuts_goToWorldBooks": {
+    "message": "വേൾഡ് ബുക്കുകളിലേക്ക് പോകുക"
+  },
+  "shortcuts_goToDictionaries": {
+    "message": "നിഘണ്ടുക്കളിലേക്ക് പോകുക"
+  },
+  "shortcuts_goToCharacters": {
+    "message": "കഥാപാത്രങ്ങളിലേക്ക് പോകുക"
+  },
+  "shortcuts_toggleChatWithPage": {
+    "message": "നിലവിലെ പേജുമായുള്ള ചാറ്റ് ടോഗിൾ ചെയ്യുക"
+  },
+  "shortcuts_searchThread": {
+    "message": "ഈ സംഭാഷണത്തിൽ തിരയുക"
+  },
+  "shortcuts_switchModel": {
+    "message": "മോഡൽ മാറ്റുക"
+  },
+  "shortcuts_toggleArtifacts": {
+    "message": "ആർട്ടിഫാക്റ്റുകളുടെ പാനൽ ടോഗിൾ ചെയ്യുക (ലഭ്യമാകുമ്പോൾ)"
+  },
+  "shortcuts_toggleCompare": {
+    "message": "താരതമ്യ മോഡ് ടോഗിൾ ചെയ്യുക (പ്രവർത്തനക്ഷമമാകുമ്പോൾ)"
+  },
+  "shortcuts_toggleModes": {
+    "message": "മോഡ് ലോഞ്ചർ തുറക്കുക"
+  },
+  "shortcuts_variantSwitch": {
+    "message": "മുമ്പത്തെ / അടുത്ത പ്രതികരണ വകഭേദം (ഒരു മറുപടിയിൽ ഫോക്കസ് ചെയ്യുക)"
+  },
+  "shortcuts_branchMessage": {
+    "message": "ഫോക്കസ് ചെയ്ത സന്ദേശത്തിൽ നിന്ന് ബ്രാഞ്ച് ചെയ്യുക"
+  },
+  "shortcuts_regenerateLast": {
+    "message": "അവസാന മറുപടി വീണ്ടും ജനറേറ്റ് ചെയ്യുക (ഒരു മറുപടിയിൽ ഫോക്കസ് ചെയ്യുക)"
+  },
+  "promptAssist_trigger": {
+    "message": "പ്രോംപ്റ്റ് മെച്ചപ്പെടുത്തുക"
+  },
+  "promptAssist_label": {
+    "message": "എന്റെ പ്രോംപ്റ്റ് മെച്ചപ്പെടുത്തുക"
+  },
+  "promptAssist_menuLabel": {
+    "message": "പ്രോംപ്റ്റ് മെച്ചപ്പെടുത്തൽ പ്രവർത്തനങ്ങൾ"
+  },
+  "promptAssist_autoModel": {
+    "message": "ഓട്ടോ"
+  },
+  "promptAssist_activeModel": {
+    "message": "സജീവ മോഡൽ: {{model}}"
+  },
+  "promptAssist_emptyDraft": {
+    "message": "പ്രോംപ്റ്റ് മെച്ചപ്പെടുത്തൽ പ്രവർത്തനക്ഷമമാക്കാൻ ഒരു ഡ്രാഫ്റ്റ് എഴുതുക."
+  },
+  "promptAssist_unsupported": {
+    "message": "പ്രോംപ്റ്റ് മെച്ചപ്പെടുത്തലിന് പുതിയ സെർവർ പതിപ്പ് ആവശ്യമാണ്."
+  },
+  "promptAssist_unknownCapability": {
+    "message": "പ്രോംപ്റ്റ് മെച്ചപ്പെടുത്തലിന്റെ ലഭ്യത പരിശോധിക്കാൻ വീണ്ടും കണക്റ്റ് ചെയ്യുക."
+  },
+  "promptAssist_selectModelRecovery": {
+    "message": "ഈ ഡ്രാഫ്റ്റ് മെച്ചപ്പെടുത്താൻ ഒരു ചാറ്റ് മോഡൽ തിരഞ്ഞെടുക്കുക."
+  },
+  "promptAssist_selectModel": {
+    "message": "മോഡൽ തിരഞ്ഞെടുക്കുക"
+  },
+  "promptAssist_improveNow": {
+    "message": "ഇപ്പോൾ മെച്ചപ്പെടുത്തുക"
+  },
+  "promptAssist_improveNowHelp": {
+    "message": "പരിശോധനകൾ വിജയിക്കുമ്പോൾ ഈ ഡ്രാഫ്റ്റ് മാറ്റിസ്ഥാപിക്കുക."
+  },
+  "promptAssist_reviewChanges": {
+    "message": "മാറ്റങ്ങൾ അവലോകനം ചെയ്യുക"
+  },
+  "promptAssist_reviewChangesHelp": {
+    "message": "പ്രയോഗിക്കുന്നതിന് മുമ്പ് എഡിറ്റ് ചെയ്ത് താരതമ്യം ചെയ്യുക."
+  },
+  "promptAssist_buildFromRecipe": {
+    "message": "റെസിപ്പിയിൽ നിന്ന് നിർമ്മിക്കുക"
+  },
+  "promptAssist_buildFromRecipeHelp": {
+    "message": "ഘടനാപരമായ ഒരു റെസിപ്പി ലോക്കലായി കംപൈൽ ചെയ്ത് ഈ ഡ്രാഫ്റ്റിലേക്ക് ചേർക്കുക."
+  },
+  "promptAssist_recipeRegion": {
+    "message": "റെസിപ്പി ബിൽഡർ"
+  },
+  "promptAssist_recipeLoading": {
+    "message": "റെസിപ്പി ബിൽഡർ ലോഡ് ചെയ്യുന്നു…"
+  },
+  "promptAssist_recipeTitle": {
+    "message": "റെസിപ്പിയിൽ നിന്ന് നിർമ്മിക്കുക"
+  },
+  "promptAssist_recipeDescription": {
+    "message": "ലോക്കലായി കംപൈൽ ചെയ്യുക; പ്രയോഗിക്കുമ്പോൾ നിലവിലെ ഡ്രാഫ്റ്റ് മാത്രം മാറ്റിസ്ഥാപിക്കും."
+  },
+  "promptAssist_recipeApplied": {
+    "message": "റെസിപ്പി പ്രയോഗിച്ചു."
+  },
+  "promptAssist_undoRecipe": {
+    "message": "റെസിപ്പി പഴയപടിയാക്കുക"
+  },
+  "promptAssist_untitledRecipe": {
+    "message": "പേരില്ലാത്ത റെസിപ്പി"
+  },
+  "promptAssist_recipeOffline": {
+    "message": "ഓഫ്‌ലൈനിൽ റെസിപ്പി സംരക്ഷിക്കൽ ലഭ്യമല്ല. ഈ ലോക്കൽ ഡ്രാഫ്റ്റ് നിങ്ങൾക്ക് ഇപ്പോഴും എഡിറ്റ് ചെയ്യാനും പ്രിവ്യൂ ചെയ്യാനും പ്രയോഗിക്കാനും കഴിയും."
+  },
+  "promptAssist_recipeChecking": {
+    "message": "ഈ സെർവർ റെസിപ്പി സംരക്ഷിക്കൽ പിന്തുണയ്ക്കുന്നുണ്ടോ എന്ന് പരിശോധിക്കുന്നു. നിങ്ങൾക്ക് ഇപ്പോഴും എഡിറ്റ് ചെയ്യാനും പ്രിവ്യൂ ചെയ്യാനും പ്രയോഗിക്കാനും കഴിയും."
+  },
+  "promptAssist_recipeUnsupported": {
+    "message": "ഈ സെർവർ ഇതുവരെ റെസിപ്പി സംരക്ഷിക്കൽ പിന്തുണയ്ക്കുന്നില്ല. നിങ്ങൾക്ക് ഇപ്പോഴും എഡിറ്റ് ചെയ്യാനും പ്രിവ്യൂ ചെയ്യാനും പ്രയോഗിക്കാനും കഴിയും."
+  },
+  "promptAssist_recipeUnknown": {
+    "message": "സെർവർ ശേഷികൾ സ്ഥിരീകരിക്കാൻ കഴിയാത്തതിനാൽ റെസിപ്പി സംരക്ഷിക്കൽ ലഭ്യമല്ല. നിങ്ങൾക്ക് ഇപ്പോഴും എഡിറ്റ് ചെയ്യാനും പ്രിവ്യൂ ചെയ്യാനും പ്രയോഗിക്കാനും കഴിയും."
+  },
+  "promptAssist_recipePrivateMode": {
+    "message": "സ്വകാര്യ ബ്രൗസിംഗിൽ റെസിപ്പി സംരക്ഷിക്കൽ ലഭ്യമല്ല. നിങ്ങൾക്ക് ഇപ്പോഴും എഡിറ്റ് ചെയ്യാനും പ്രിവ്യൂ ചെയ്യാനും പ്രയോഗിക്കാനും കഴിയും."
+  },
+  "promptAssist_recipeAuthorizationDenied": {
+    "message": "ഈ അക്കൗണ്ടിന് അംഗീകാരമില്ലാത്തതിനാൽ റെസിപ്പി സംരക്ഷിക്കലോ അപ്ഡേറ്റ് ചെയ്യലോ ലഭ്യമല്ല. നിങ്ങൾക്ക് ഇപ്പോഴും എഡിറ്റ് ചെയ്യാനും പ്രിവ്യൂ ചെയ്യാനും പ്രയോഗിക്കാനും കഴിയും."
+  },
+  "promptAssist_recipeAuthorizationUnavailable": {
+    "message": "അംഗീകാരം സ്ഥിരീകരിക്കാൻ കഴിയാത്തതിനാൽ റെസിപ്പി സംരക്ഷിക്കലോ അപ്ഡേറ്റ് ചെയ്യലോ ലഭ്യമല്ല. നിങ്ങൾക്ക് ഇപ്പോഴും എഡിറ്റ് ചെയ്യാനും പ്രിവ്യൂ ചെയ്യാനും പ്രയോഗിക്കാനും കഴിയും."
+  },
+  "promptAssist_recipeSaveRollbackFailed": {
+    "message": "റെസിപ്പി സംരക്ഷിക്കാനായില്ല, അതിന്റെ ലോക്കൽ റോൾബാക്കും പരാജയപ്പെട്ടു. വീണ്ടും ശ്രമിക്കുന്നതിന് മുമ്പ് പ്രോംപ്റ്റ് ലൈബ്രറി പുതുക്കുക."
+  },
+  "promptAssist_recipeUpdateRollbackFailed": {
+    "message": "റെസിപ്പി അപ്ഡേറ്റ് ചെയ്യാനായില്ല, അതിന്റെ ലോക്കൽ റോൾബാക്കും പരാജയപ്പെട്ടു. വീണ്ടും ശ്രമിക്കുന്നതിന് മുമ്പ് പ്രോംപ്റ്റ് ലൈബ്രറി പുതുക്കുക."
+  },
+  "promptAssist_recipeSaveUnverified": {
+    "message": "റെസിപ്പി ലോക്കലായി സംരക്ഷിച്ചു, പക്ഷേ സെർവറിലെ ഫലം സ്ഥിരീകരിക്കാനായില്ല. വീണ്ടും സംരക്ഷിക്കുകയോ അപ്ഡേറ്റ് ചെയ്യുകയോ ചെയ്യുന്നതിന് മുമ്പ് ഈ റെസിപ്പി ഒത്തുനോക്കുക."
+  },
+  "promptAssist_recipeUpdateUnverified": {
+    "message": "റെസിപ്പി ലോക്കലായി അപ്ഡേറ്റ് ചെയ്തു, പക്ഷേ സെർവറിലെ ഫലം സ്ഥിരീകരിക്കാനായില്ല. വീണ്ടും സംരക്ഷിക്കുകയോ അപ്ഡേറ്റ് ചെയ്യുകയോ ചെയ്യുന്നതിന് മുമ്പ് ഈ റെസിപ്പി ഒത്തുനോക്കുക."
+  },
+  "promptAssist_recipePersistenceUnverified": {
+    "message": "ഈ റെസിപ്പി ലോക്കലായി നിലവിലുണ്ട്, പക്ഷേ സെർവറിലെ ഫലം സ്ഥിരീകരിച്ചിട്ടില്ല. വീണ്ടും സംരക്ഷിക്കുകയോ അപ്ഡേറ്റ് ചെയ്യുകയോ ചെയ്യുന്നതിന് മുമ്പ് ഇത് ഒത്തുനോക്കുക."
+  },
+  "promptAssist_recipeOwnerUnknown": {
+    "message": "സെർവറിലെ ഫലവും ഉത്തരവാദിത്തമുള്ള കണക്ഷനും അജ്ഞാതമാണ്. എല്ലാ കണക്ഷനുകളിലും സംരക്ഷിക്കലും അപ്ഡേറ്റ് ചെയ്യലും ലോക്ക് ചെയ്തിരിക്കുന്നു. നിങ്ങൾക്ക് ഇപ്പോഴും എഡിറ്റ് ചെയ്യാനും പ്രിവ്യൂ ചെയ്യാനും പ്രയോഗിക്കാനും കഴിയും."
+  },
+  "promptAssist_recipeForgetOperation": {
+    "message": "പരിഹരിക്കാത്ത പ്രവർത്തനം മറക്കുക"
+  },
+  "promptAssist_recipeForgetRisk": {
+    "message": "സെർവർ ഇതിനകം ഈ റെസിപ്പി സംരക്ഷിച്ചിരിക്കാം. മറക്കുന്നത് ഈ ലോക്കൽ മുന്നറിയിപ്പ് മാത്രമേ നീക്കം ചെയ്യൂ; വീണ്ടും ശ്രമിക്കുന്നത് ഒരു തനിപ്പകർപ്പ് സൃഷ്ടിച്ചേക്കാം. സെർവർ ഡാറ്റയൊന്നും ഇല്ലാതാക്കില്ല."
+  },
+  "promptAssist_recipeConfirmForget": {
+    "message": "മറക്കൽ സ്ഥിരീകരിക്കുക"
+  },
+  "promptAssist_recipeForgotten": {
+    "message": "പരിഹരിക്കാത്ത പ്രവർത്തനം മറന്നു. സെർവർ ഡാറ്റയൊന്നും മാറ്റിയിട്ടില്ല."
+  },
+  "promptAssist_recipeForgetFailed": {
+    "message": "ഈ പ്രവർത്തനം മറക്കാനായില്ല. ഇത് ലോക്ക് ചെയ്ത നിലയിൽ തുടരുന്നു; വീണ്ടും ശ്രമിക്കുക."
+  },
+  "promptAssist_recipeSavedPending": {
+    "message": "റെസിപ്പി ലോക്കലായി സംരക്ഷിച്ചു; സെർവർ ലഭ്യമാകുമ്പോൾ സിങ്ക് ചെയ്യും."
+  },
+  "promptAssist_reviewTitle": {
+    "message": "മെച്ചപ്പെടുത്തിയ പ്രോംപ്റ്റ് അവലോകനം ചെയ്യുക"
+  },
+  "promptAssist_appliedChanges": {
+    "message": "പ്രയോഗിച്ച മാറ്റങ്ങൾ"
+  },
+  "promptAssist_usedModel": {
+    "message": "{{model}} ({{provider}}) ഉപയോഗിച്ചു"
+  },
+  "promptAssist_notice_draft_changed": {
+    "message": "ഈ ഫലം തുറന്നിരിക്കെ ഡ്രാഫ്റ്റ് മാറി. സാധാരണ രീതിയിൽ പ്രയോഗിക്കുന്നത് അതിനെ തിരുത്തിയെഴുതില്ല."
+  },
+  "promptAssist_notice_route_changed": {
+    "message": "ഈ ഫലം തുറന്നിരിക്കെ സജീവ മോഡൽ മാറി. പ്രയോഗിക്കുന്നതിന് മുമ്പ് അവലോകനം ചെയ്യുക."
+  },
+  "promptAssist_notice_review_required": {
+    "message": "പ്രയോഗിക്കുന്നതിന് മുമ്പ് സുരക്ഷാ അറിയിപ്പുകൾ അവലോകനം ചെയ്യുക."
+  },
+  "promptAssist_reviewSafety": {
+    "message": "പ്രയോഗിക്കുന്നതിന് മുമ്പ് സുരക്ഷാ അറിയിപ്പുകൾ അവലോകനം ചെയ്യുക."
+  },
+  "promptAssist_safetyNotices": {
+    "message": "സുരക്ഷാ അറിയിപ്പുകൾ"
+  },
+  "promptAssist_observations": {
+    "message": "മോഡലിന്റെ നിരീക്ഷണങ്ങൾ"
+  },
+  "promptAssist_reviewViews": {
+    "message": "അവലോകന കാഴ്ചകൾ"
+  },
+  "promptAssist_editTab": {
+    "message": "എഡിറ്റ്"
+  },
+  "promptAssist_changesTab": {
+    "message": "മാറ്റങ്ങൾ"
+  },
+  "promptAssist_candidateLabel": {
+    "message": "മെച്ചപ്പെടുത്തിയ പ്രോംപ്റ്റ് നിർദ്ദേശം"
+  },
+  "promptAssist_plainCandidateLabel": {
+    "message": "മെച്ചപ്പെടുത്തിയ പ്രോംപ്റ്റ് നിർദ്ദേശം (പ്ലെയിൻ ടെക്സ്റ്റ്)"
+  },
+  "promptAssist_changesLabel": {
+    "message": "പ്രോംപ്റ്റിലെ മാറ്റങ്ങൾ"
+  },
+  "promptAssist_removed": {
+    "message": "നീക്കം ചെയ്തവ"
+  },
+  "promptAssist_added": {
+    "message": "ചേർത്തവ"
+  },
+  "promptAssist_diffTooLarge": {
+    "message": "ഈ താരതമ്യം സുരക്ഷിതമായി ഹൈലൈറ്റ് ചെയ്യാൻ കഴിയാത്തത്ര വലുതാണ്. പ്ലെയിൻ നിർദ്ദേശം കാണിക്കുന്നു."
+  },
+  "promptAssist_copy": {
+    "message": "പകർത്തുക"
+  },
+  "promptAssist_copied": {
+    "message": "നിർദ്ദേശം പകർത്തി."
+  },
+  "promptAssist_copyFailed": {
+    "message": "നിർദ്ദേശം പകർത്താനായില്ല."
+  },
+  "promptAssist_apply": {
+    "message": "ഡ്രാഫ്റ്റിൽ പ്രയോഗിക്കുക"
+  },
+  "promptAssist_replaceCurrent": {
+    "message": "നിലവിലെ ഡ്രാഫ്റ്റ് മാറ്റിസ്ഥാപിക്കുക"
+  },
+  "promptAssist_confirmReplaceQuestion": {
+    "message": "നിലവിലെ ഡ്രാഫ്റ്റ് ഈ നിർദ്ദേശം കൊണ്ട് മാറ്റിസ്ഥാപിക്കണോ?"
+  },
+  "promptAssist_confirmReplace": {
+    "message": "മാറ്റിസ്ഥാപിക്കൽ സ്ഥിരീകരിക്കുക"
+  },
+  "promptAssist_undo": {
+    "message": "മെച്ചപ്പെടുത്തൽ പഴയപടിയാക്കുക"
+  },
+  "promptAssist_viewChanges": {
+    "message": "മാറ്റങ്ങൾ കാണുക"
+  },
+  "promptAssist_region": {
+    "message": "പ്രോംപ്റ്റ് മെച്ചപ്പെടുത്തൽ"
+  },
+  "promptAssist_analyzing": {
+    "message": "{{model}} ഉപയോഗിച്ച് വിശകലനം ചെയ്യുന്നു"
+  },
+  "promptAssist_analyzingHelp": {
+    "message": "വ്യക്തത, ഘടന, സംരക്ഷിത ഉള്ളടക്കം എന്നിവ പരിശോധിക്കുന്നു."
+  },
+  "promptAssist_applied": {
+    "message": "മെച്ചപ്പെടുത്തൽ പ്രയോഗിച്ചു."
+  },
+  "promptAssist_undone": {
+    "message": "മെച്ചപ്പെടുത്തൽ പഴയപടിയാക്കി."
+  },
+  "promptAssist_noChange": {
+    "message": "ഉപകാരപ്രദമായ മെച്ചപ്പെടുത്തലൊന്നും കണ്ടെത്തിയില്ല."
+  },
+  "promptAssist_modelRecovery": {
+    "message": "ഒരു ചാറ്റ് മോഡൽ തിരഞ്ഞെടുത്ത് വീണ്ടും ശ്രമിക്കുക."
+  },
+  "promptAssist_retryCountdown": {
+    "message": "{{count}} സെക്കൻഡിനുള്ളിൽ വീണ്ടും ശ്രമിക്കാം."
+  },
+  "promptAssist_errors_invalid_input": {
+    "message": "ഡ്രാഫ്റ്റ് പരിശോധിച്ച് വീണ്ടും ശ്രമിക്കുക."
+  },
+  "promptAssist_errors_missing_model": {
+    "message": "ഒരു ചാറ്റ് മോഡൽ തിരഞ്ഞെടുത്ത് വീണ്ടും ശ്രമിക്കുക."
+  },
+  "promptAssist_errors_unsupported_model": {
+    "message": "പിന്തുണയുള്ള ഒരു ചാറ്റ് മോഡൽ തിരഞ്ഞെടുത്ത് വീണ്ടും ശ്രമിക്കുക."
+  },
+  "promptAssist_errors_provider_not_configured": {
+    "message": "തിരഞ്ഞെടുത്ത പ്രൊവൈഡർ കോൺഫിഗർ ചെയ്ത് വീണ്ടും ശ്രമിക്കുക."
+  },
+  "promptAssist_errors_draft_too_large": {
+    "message": "ഡ്രാഫ്റ്റ് ചുരുക്കി വീണ്ടും ശ്രമിക്കുക."
+  },
+  "promptAssist_errors_provider_rate_limited": {
+    "message": "സജീവ പ്രൊവൈഡർക്ക് താൽക്കാലികമായി നിരക്ക് പരിധി ബാധകമാണ്."
+  },
+  "promptAssist_errors_provider_timeout": {
+    "message": "പ്രോംപ്റ്റ് മെച്ചപ്പെടുത്തൽ അഭ്യർത്ഥനയുടെ സമയപരിധി കഴിഞ്ഞു."
+  },
+  "promptAssist_errors_provider_unavailable": {
+    "message": "പ്രോംപ്റ്റ് മെച്ചപ്പെടുത്തൽ സേവനം ലഭ്യമല്ല."
+  },
+  "promptAssist_errors_model_refusal": {
+    "message": "സജീവ മോഡൽ ഈ പ്രോംപ്റ്റ് മെച്ചപ്പെടുത്താൻ വിസമ്മതിച്ചു."
+  },
+  "promptAssist_errors_invalid_model_output": {
+    "message": "മോഡൽ അസാധുവായ ഒരു മെച്ചപ്പെടുത്തൽ ഫലം നൽകി."
+  },
+  "promptAssist_errors_preservation_failed": {
+    "message": "നിർദ്ദേശത്തിന് സംരക്ഷിത ഉള്ളടക്കം സുരക്ഷിതമായി നിലനിർത്താനായില്ല."
+  },
+  "promptAssist_errors_internal_error": {
+    "message": "പ്രോംപ്റ്റ് മെച്ചപ്പെടുത്തൽ പരാജയപ്പെട്ടു."
+  },
+  "promptAssist_warnings_unstructured_output": {
+    "message": "മോഡൽ ഘടനയില്ലാത്ത ഒരു നിർദ്ദേശം നൽകി."
+  },
+  "promptAssist_warnings_target_mismatch": {
+    "message": "പ്രതികരണത്തിന്റെ ലക്ഷ്യം ഈ ഡ്രാഫ്റ്റുമായി പൊരുത്തപ്പെട്ടില്ല."
+  },
+  "promptAssist_warnings_placeholder_mismatch": {
+    "message": "ഒന്നോ അതിലധികമോ പ്ലേസ്ഹോൾഡറുകൾ മാറി."
+  },
+  "promptAssist_warnings_url_mismatch": {
+    "message": "ഒന്നോ അതിലധികമോ URL-കൾ മാറി."
+  },
+  "promptAssist_warnings_protected_token_mismatch": {
+    "message": "സംരക്ഷിത പ്രോംപ്റ്റ് ഉള്ളടക്കം മാറി."
+  },
+  "promptAssist_warnings_code_fence_mismatch": {
+    "message": "ഒന്നോ അതിലധികമോ കോഡ് ഫെൻസുകൾ മാറുകയോ അസന്തുലിതമാവുകയോ ചെയ്തു."
+  },
+  "promptAssist_warnings_wrapper_mismatch": {
+    "message": "ഘടനാപരമായ ഒന്നോ അതിലധികമോ വിഭാഗ അതിരുകൾ മാറി."
+  },
+  "promptAssist_warnings_large_rewrite": {
+    "message": "പുനരെഴുത്ത് വിപുലമാണ്, അവലോകനം ആവശ്യമാണ്."
+  },
+  "promptAssist_warnings_unknown": {
+    "message": "പ്രോംപ്റ്റ് സുരക്ഷാ അറിയിപ്പ്."
+  },
+  "regenerateMessage_settings": {
+    "message": "സംഭാഷണ ക്രമീകരണങ്ങൾ സ്ഥിരീകരിക്കാനായില്ല. പുതിയ മറുപടി അഭ്യർത്ഥിച്ചിട്ടില്ല. സംരക്ഷിച്ച ഈ ചാറ്റ് റീലോഡ് ചെയ്യുകയോ വീണ്ടും ശ്രമിക്കുകയോ ചെയ്യുക; നിങ്ങളുടെ യഥാർത്ഥ സന്ദേശ കൈമാറ്റവും ഡ്രാഫ്റ്റും സൂക്ഷിച്ചിട്ടുണ്ട്."
+  },
+  "regenerateMessage_context": {
+    "message": "സംരക്ഷിച്ച ഈ ചാറ്റ് പിന്തുണയില്ലാത്ത സന്ദർഭം ഉപയോഗിക്കുന്നതിനാൽ സെർവർ വീണ്ടും ജനറേറ്റ് ചെയ്യൽ നിരസിച്ചു. സംരക്ഷിച്ച സജ്ജീകരണം അവലോകനം ചെയ്യുകയോ അനുയോജ്യമായ ഒരു ചാറ്റ് ആരംഭിക്കുകയോ ചെയ്യുക; നിങ്ങളുടെ യഥാർത്ഥ സന്ദേശ കൈമാറ്റവും ഡ്രാഫ്റ്റും സൂക്ഷിച്ചിട്ടുണ്ട്."
+  },
+  "regenerateMessage_changed": {
+    "message": "സംരക്ഷിച്ച സന്ദേശമോ സംഭാഷണമോ മാറി. നിങ്ങളുടെ യഥാർത്ഥ സന്ദേശ കൈമാറ്റവും ഡ്രാഫ്റ്റും സൂക്ഷിച്ചിട്ടുണ്ട്. വീണ്ടും ജനറേറ്റ് ചെയ്യുന്നതിന് മുമ്പ് ഉദ്ദേശിച്ച ചാറ്റ് റീലോഡ് ചെയ്യുക."
+  },
+  "regenerateMessage_scope": {
+    "message": "സെർവറോ സൈൻ ഇൻ ചെയ്ത അക്കൗണ്ടോ മാറി. നിങ്ങളുടെ യഥാർത്ഥ സന്ദേശ കൈമാറ്റവും ഡ്രാഫ്റ്റും സൂക്ഷിച്ചിട്ടുണ്ട്. ഉദ്ദേശിച്ച സെർവറിലേക്കും അക്കൗണ്ടിലേക്കും മടങ്ങി ഈ ചാറ്റ് റീലോഡ് ചെയ്യുക."
+  },
+  "regenerateMessage_unsupported": {
+    "message": "ഈ മറുപടിയോ അതിന്റെ സജീവ സജ്ജീകരണമോ ഇതുവരെ വീണ്ടും ജനറേറ്റ് ചെയ്യൽ പിന്തുണയ്ക്കുന്നില്ല. നിങ്ങളുടെ യഥാർത്ഥ സന്ദേശ കൈമാറ്റവും ഡ്രാഫ്റ്റും സൂക്ഷിച്ചിട്ടുണ്ട്. സംഭാഷണ, പ്രതികരണ ക്രമീകരണങ്ങൾ അവലോകനം ചെയ്യുകയോ അനുയോജ്യമായ ഒരു സംരക്ഷിത ചാറ്റ് ആരംഭിക്കുകയോ ചെയ്യുക."
+  },
+  "regenerateMessage_failed": {
+    "message": "പുതിയ മറുപടി സ്ഥിരീകരിക്കാനായില്ല. നിങ്ങളുടെ യഥാർത്ഥ സന്ദേശ കൈമാറ്റവും ഡ്രാഫ്റ്റും സൂക്ഷിച്ചിട്ടുണ്ട്. വീണ്ടും ജനറേറ്റ് ചെയ്യുന്നതിന് മുമ്പ് ഈ ചാറ്റ് റീലോഡ് ചെയ്ത് വീണ്ടെടുക്കൽ അവലോകനം ചെയ്യുക."
+  },
+  "continueMessage_settings": {
+    "message": "സംഭാഷണ ക്രമീകരണങ്ങൾ സ്ഥിരീകരിക്കാനാകാത്തതിനാൽ മറുപടി തുടർന്നില്ല. സംരക്ഷിച്ച ഈ ചാറ്റ് റീലോഡ് ചെയ്യുകയോ വീണ്ടും ശ്രമിക്കുകയോ ചെയ്യുക; നിങ്ങളുടെ യഥാർത്ഥ സന്ദേശ കൈമാറ്റവും ഡ്രാഫ്റ്റും സൂക്ഷിച്ചിട്ടുണ്ട്."
+  },
+  "continueMessage_context": {
+    "message": "സംരക്ഷിച്ച ഈ ചാറ്റ് പിന്തുണയില്ലാത്ത സന്ദർഭം ഉപയോഗിക്കുന്നതിനാൽ സെർവറിന് ഈ മറുപടി തുടരാനായില്ല. സംരക്ഷിച്ച സജ്ജീകരണം അവലോകനം ചെയ്യുകയോ അനുയോജ്യമായ ഒരു ചാറ്റ് ആരംഭിക്കുകയോ ചെയ്യുക; നിങ്ങളുടെ യഥാർത്ഥ സന്ദേശ കൈമാറ്റവും ഡ്രാഫ്റ്റും സൂക്ഷിച്ചിട്ടുണ്ട്."
+  },
+  "continueMessage_changed": {
+    "message": "സംരക്ഷിച്ച സന്ദേശമോ സംഭാഷണമോ മാറി. നിങ്ങളുടെ യഥാർത്ഥ സന്ദേശ കൈമാറ്റവും ഡ്രാഫ്റ്റും സൂക്ഷിച്ചിട്ടുണ്ട്. മറുപടി തുടരുന്നതിന് മുമ്പ് ചാറ്റ് റീലോഡ് ചെയ്യുക."
+  },
+  "continueMessage_scope": {
+    "message": "സെർവറോ സൈൻ ഇൻ ചെയ്ത അക്കൗണ്ടോ മാറി. നിങ്ങളുടെ യഥാർത്ഥ സന്ദേശ കൈമാറ്റവും ഡ്രാഫ്റ്റും സൂക്ഷിച്ചിട്ടുണ്ട്. ഉദ്ദേശിച്ച സെർവറിലേക്കും അക്കൗണ്ടിലേക്കും മടങ്ങി ഈ ചാറ്റ് റീലോഡ് ചെയ്യുക."
+  },
+  "continueMessage_unsupported": {
+    "message": "ഈ മറുപടി ഇവിടെ തുടരാനാകില്ല. നിങ്ങളുടെ യഥാർത്ഥ സന്ദേശ കൈമാറ്റവും ഡ്രാഫ്റ്റും സൂക്ഷിച്ചിട്ടുണ്ട്. മുന്നോട്ട് പോകാൻ, ഈ മറുപടിയിൽ “പുതിയ ബ്രാഞ്ച്” ഉപയോഗിക്കുകയോ ഒരു തുടർ സന്ദേശം അയയ്ക്കുകയോ ചെയ്യുക."
+  },
+  "continueMessage_failed": {
+    "message": "തുടർന്ന മറുപടി സ്ഥിരീകരിക്കാനായില്ല. നിങ്ങളുടെ യഥാർത്ഥ സന്ദേശ കൈമാറ്റവും ഡ്രാഫ്റ്റും സൂക്ഷിച്ചിട്ടുണ്ട്. വീണ്ടും ശ്രമിക്കുന്നതിന് മുമ്പ് ഈ ചാറ്റ് റീലോഡ് ചെയ്ത് സംരക്ഷിച്ച മറുപടിയുണ്ടോ എന്ന് പരിശോധിക്കുക."
+  },
+  "saveToNotesUnavailable": {
+    "message": "ഈ സെർവറിൽ നോട്ടുകൾ ലഭ്യമല്ല."
+  },
+  "openNote": {
+    "message": "നോട്ട് തുറക്കുക"
+  },
+  "help_glossary": {
+    "message": "പദാവലി"
+  },
+  "help_glossaryTerms_chat_label": {
+    "message": "ചാറ്റ്"
+  },
+  "help_glossaryTerms_chat_definition": {
+    "message": "നിങ്ങളും ഒരു മോഡലും തമ്മിലുള്ള സന്ദേശങ്ങളുടെ ഒരു പരമ്പര."
+  },
+  "help_glossaryTerms_temporaryChat_label": {
+    "message": "താൽക്കാലിക ചാറ്റ്"
+  },
+  "help_glossaryTerms_temporaryChat_definition": {
+    "message": "നിങ്ങളുടെ ചാറ്റ് ചരിത്രത്തിൽ ഉൾപ്പെടാത്ത ഒരു ചാറ്റ്."
+  },
+  "help_glossaryTerms_saved_label": {
+    "message": "സംരക്ഷിച്ചു"
+  },
+  "help_glossaryTerms_saved_definition": {
+    "message": "നിങ്ങളുടെ ഏറ്റവും പുതിയ മാറ്റങ്ങൾ ആപ്പ് ഈ ഉപകരണത്തിലോ സെർവറിലോ സംരക്ഷിച്ചു."
+  },
+  "help_glossaryTerms_tag_label": {
+    "message": "ടാഗ്"
+  },
+  "help_glossaryTerms_tag_definition": {
+    "message": "ബന്ധപ്പെട്ട കുറിപ്പുകളോ ചാറ്റുകളോ എളുപ്പത്തിൽ കണ്ടെത്താൻ നിങ്ങൾ ചേർക്കുന്ന ഒരു ലേബൽ."
+  },
+  "help_glossaryTerms_character_label": {
+    "message": "കഥാപാത്രം"
+  },
+  "help_glossaryTerms_character_definition": {
+    "message": "മോഡൽ എങ്ങനെ മറുപടി നൽകുന്നു എന്ന് രൂപപ്പെടുത്തുന്ന നിർദ്ദേശങ്ങളുള്ള ഒരു റോൾ."
+  },
+  "help_glossaryTerms_avatar_label": {
+    "message": "അവതാർ"
+  },
+  "help_glossaryTerms_avatar_definition": {
+    "message": "ഒരു കഥാപാത്രത്തിനായി കാണിക്കുന്ന ചിത്രം."
+  },
+  "help_glossaryTerms_knowledge_label": {
+    "message": "അറിവ്"
+  },
+  "help_glossaryTerms_knowledge_definition": {
+    "message": "നിങ്ങൾക്ക് തിരയാനും ഉത്തരങ്ങളെ പിന്തുണയ്ക്കാൻ ഉപയോഗിക്കാനും കഴിയുന്ന ഉറവിടങ്ങൾ."
+  },
+  "help_glossaryTerms_searchContext_label": {
+    "message": "തിരയലും സന്ദർഭവും"
+  },
+  "help_glossaryTerms_searchContext_definition": {
+    "message": "ഉറവിടങ്ങൾ കണ്ടെത്തുകയും ഒരു ചാറ്റിൽ മോഡലിന് എന്ത് വായിക്കാമെന്ന് തിരഞ്ഞെടുക്കുകയും ചെയ്യുന്ന പാനൽ."
+  },
+  "help_glossaryTerms_compareModels_label": {
+    "message": "മോഡലുകൾ താരതമ്യം ചെയ്യുക"
+  },
+  "help_glossaryTerms_compareModels_definition": {
+    "message": "പൂർണ്ണ ചാറ്റ് പേജിൽ, ഒരേ സന്ദേശം നിരവധി മോഡലുകൾക്ക് അയച്ച് അവയുടെ മറുപടികൾ താരതമ്യം ചെയ്യുക."
   }
 }

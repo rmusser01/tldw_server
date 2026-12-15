@@ -4,7 +4,7 @@ from typing import Any
 
 from loguru import logger
 
-from tldw_Server_API.app.core.http_client import create_client
+from tldw_Server_API.app.core import http_client as _http_client
 from tldw_Server_API.app.core.LLM_Calls.payload_utils import (
     EMBEDDING_REDIRECT_STATUS_CODES,
     encode_huggingface_model_path,
@@ -96,8 +96,6 @@ class HuggingFaceEmbeddingsAdapter(EngineEmbeddingsMixin, EmbeddingsProvider):
                 message="Hugging Face embedding credentials are not configured.",
             )
 
-        credentials_resolved = request.get("credentials_resolved") is True
-
         # Native HTTP path via centralized client (mock-friendly)
         if request.get("_require_native_http") is True or self._use_native_http():
             base_url = resolve_runtime_embedding_base_url(request, provider=self.name)
@@ -121,16 +119,21 @@ class HuggingFaceEmbeddingsAdapter(EngineEmbeddingsMixin, EmbeddingsProvider):
                 multi = False
             provider_error: Exception | None = None
             try:
-                client_options: dict[str, Any] = {"timeout": timeout or 60.0}
-                if credentials_resolved:
-                    client_options["follow_redirects"] = False
-                with create_client(**client_options) as client:
-                    resp = client.post(url, headers=headers, json=payload)
-                    if getattr(resp, "status_code", None) in EMBEDDING_REDIRECT_STATUS_CODES:
-                        raise RuntimeError("Embedding provider redirected the request")
-                    if hasattr(resp, "raise_for_status"):
-                        resp.raise_for_status()
-                    data = resp.json()
+                # fetch applies the egress policy; one attempt, no redirects, as with the raw client (TASK-13950.220).
+                resp = _http_client.fetch(
+                    method="POST",
+                    url=url,
+                    headers=headers,
+                    json=payload,
+                    timeout=timeout or 60.0,
+                    allow_redirects=False,
+                    retry=_http_client.RetryPolicy(attempts=1),
+                )
+                if getattr(resp, "status_code", None) in EMBEDDING_REDIRECT_STATUS_CODES:
+                    raise RuntimeError("Embedding provider redirected the request")
+                if hasattr(resp, "raise_for_status"):
+                    resp.raise_for_status()
+                data = resp.json()
                 return self._normalize(data, multi=multi)
             except Exception:  # noqa: BLE001 - sanitize arbitrary provider transport failures
                 from tldw_Server_API.app.core.exceptions import ChatProviderError

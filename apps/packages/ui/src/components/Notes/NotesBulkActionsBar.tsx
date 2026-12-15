@@ -1,6 +1,7 @@
 import React from 'react'
 import { Button, Spin, Typography } from 'antd'
 import { useTranslation } from 'react-i18next'
+import { useAnnounce } from '@/components/a11y/LiveAnnouncer'
 import type { NotesBulkAction, NotesBulkFailures, NotesBulkProgress } from './hooks/useNotesBulkRun'
 import type { NotesBulkSelectionControls } from './hooks/useNotesMatchingSelection'
 
@@ -8,6 +9,7 @@ import type { NotesBulkSelectionControls } from './hooks/useNotesMatchingSelecti
 export type NotesBulkRunControls = {
   progress: NotesBulkProgress | null
   failures: NotesBulkFailures | null
+  onCancel?: () => void
   onRetryFailures: () => void
   onDismissFailures: () => void
 }
@@ -56,12 +58,40 @@ export const NotesBulkActionsBar: React.FC<NotesBulkActionsBarProps> = ({
   onRestore
 }) => {
   const { t } = useTranslation(['option'])
+  const announce = useAnnounce()
   const progress = run?.progress ?? null
   const failures = run?.failures && actionMode(run.failures.action) === listMode ? run.failures : null
   const running = progress != null
   // Actions wait while "Select all matching" is still reading the matches.
   const actionsLocked = running || Boolean(selection?.selectingAllMatching)
   const hasSelection = selectedCount > 0
+  const countText = fill(
+    t('option:notesSearch.bulkSelectedCount', { defaultValue: '{{count}} selected', count: selectedCount }),
+    { count: selectedCount }
+  )
+  const matching = hasSelection ? selection?.matching : null
+  const matchingText = matching
+    ? fill(
+        matching.total > matching.count
+          ? t('option:notesSearch.bulkFirstMatchingSelected', {
+              defaultValue: 'The first {{count}} of {{total}} matching notes are selected.',
+              ...matching
+            })
+          : t('option:notesSearch.bulkAllMatchingSelected', {
+              defaultValue: 'All {{count}} matching notes are selected.',
+              ...matching
+            }),
+        matching
+      )
+    : null
+  const selectionText = matchingText ?? countText
+  const previousSelectionText = React.useRef(selectionText)
+  React.useEffect(() => {
+    if (previousSelectionText.current === selectionText) return
+    previousSelectionText.current = selectionText
+    announce(selectionText)
+  }, [announce, selectionText])
+
   if (!hasSelection && !running && !failures) return null
 
   const progressText = (value: NotesBulkProgress) => {
@@ -87,22 +117,10 @@ export const NotesBulkActionsBar: React.FC<NotesBulkActionsBarProps> = ({
   const buttonClass = isMobileViewport ? 'min-h-[44px]' : undefined
   const renderMatchingSelection = () => {
     if (!selection) return null
-    const { matching } = selection
-    if (matching) {
-      const values = { count: matching.count, total: matching.total }
-      const text =
-        matching.total > matching.count
-          ? t('option:notesSearch.bulkFirstMatchingSelected', {
-              defaultValue: 'The first {{count}} of {{total}} matching notes are selected.',
-              ...values
-            })
-          : t('option:notesSearch.bulkAllMatchingSelected', {
-              defaultValue: 'All {{count}} matching notes are selected.',
-              ...values
-            })
+    if (matchingText !== null) {
       return (
         <div className="mt-1 text-xs text-text-muted" data-testid="notes-bulk-matching-status">
-          {fill(text, values)}
+          {matchingText}
         </div>
       )
     }
@@ -134,8 +152,6 @@ export const NotesBulkActionsBar: React.FC<NotesBulkActionsBarProps> = ({
   }
 
   return (
-    // Only the status text is a live region: the count, progress and failures
-    // are announced, the buttons around them are not.
     <div
       className="flex-shrink-0 border-t border-border bg-surface2 px-4 py-2"
       data-testid="notes-bulk-actions-bar"
@@ -144,17 +160,9 @@ export const NotesBulkActionsBar: React.FC<NotesBulkActionsBarProps> = ({
         <div className="flex items-center justify-between gap-2">
           <Typography.Text
             className="text-xs font-medium text-text"
-            role="status"
-            aria-live="polite"
             data-testid="notes-bulk-selected-count"
           >
-            {fill(
-              t('option:notesSearch.bulkSelectedCount', {
-                defaultValue: '{{count}} selected',
-                count: selectedCount
-              }),
-              { count: selectedCount }
-            )}
+            {countText}
           </Typography.Text>
           <Button
             size="small"
@@ -171,13 +179,26 @@ export const NotesBulkActionsBar: React.FC<NotesBulkActionsBarProps> = ({
       {hasSelection && renderMatchingSelection()}
       {progress && progress.total > 0 && (
         <div
-          className="mt-1 flex items-center gap-2 text-xs text-text-muted"
+          className="mt-1 flex items-center justify-between gap-2 text-xs text-text-muted"
           role="status"
           aria-live="polite"
           data-testid="notes-bulk-progress"
         >
-          <Spin size="small" />
-          <span>{progressText(progress)}</span>
+          <span className="inline-flex items-center gap-2">
+            <Spin size="small" />
+            <span>{progressText(progress)}</span>
+          </span>
+          {run?.onCancel ? (
+            <Button
+              size="small"
+              type="link"
+              className="!px-0 text-xs"
+              onClick={run.onCancel}
+              data-testid="notes-bulk-cancel"
+            >
+              {t('common:cancel', { defaultValue: 'Cancel' })}
+            </Button>
+          ) : null}
         </div>
       )}
       {hasSelection && listMode === 'trash' && (
@@ -195,10 +216,10 @@ export const NotesBulkActionsBar: React.FC<NotesBulkActionsBarProps> = ({
         </div>
       )}
       {hasSelection && listMode === 'active' && (
-        <div className="mt-2 grid grid-cols-3 gap-2">
+        <div className="mt-2 flex flex-wrap gap-2">
           <Button
             size="small"
-            className={buttonClass}
+            className={`flex-1 ${buttonClass}`}
             disabled={actionsLocked}
             onClick={onExport}
             data-testid="notes-bulk-export"
@@ -207,7 +228,7 @@ export const NotesBulkActionsBar: React.FC<NotesBulkActionsBarProps> = ({
           </Button>
           <Button
             size="small"
-            className={buttonClass}
+            className={`flex-1 ${buttonClass}`}
             disabled={actionsLocked}
             onClick={onAddTags}
             data-testid="notes-bulk-assign-keywords"
@@ -216,7 +237,7 @@ export const NotesBulkActionsBar: React.FC<NotesBulkActionsBarProps> = ({
           </Button>
           <Button
             size="small"
-            className={buttonClass}
+            className={`w-full ${buttonClass}`}
             danger
             disabled={actionsLocked}
             onClick={onDelete}

@@ -283,8 +283,6 @@ class EmbeddingsProvider(ABC):
     """
 
     name: str = "embeddings_provider"
-    # False: the adapter has no usable synchronous ``embed`` (the flagged path skips it).
-    supports_sync_embed: bool = True
 
     async def aembed(self, request: dict[str, Any]) -> dict[str, Any]:
         """Async entry the endpoint's default path calls; runs ``embed`` in the default executor."""

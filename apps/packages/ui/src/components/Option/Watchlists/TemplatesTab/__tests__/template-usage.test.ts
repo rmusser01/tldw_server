@@ -53,4 +53,41 @@ describe("template usage detector", () => {
     )
     expect(usage).toEqual([])
   })
+
+  it("detects canonical v1 briefing_pipeline.text.template_name usage", () => {
+    const usage = findActiveTemplateUsage(
+      [
+        {
+          id: 21,
+          name: "Pipeline Monitor",
+          active: true,
+          output_prefs: {
+            briefing_pipeline: {
+              text: {
+                enabled: true,
+                format: "md",
+                template_name: "executive-digest"
+              }
+            }
+          }
+        },
+        {
+          id: 22,
+          name: "Inactive Pipeline Monitor",
+          active: false,
+          output_prefs: {
+            briefing_pipeline: {
+              text: {
+                enabled: true,
+                template_name: "executive-digest"
+              }
+            }
+          }
+        }
+      ] as any,
+      "Executive-Digest"
+    )
+
+    expect(usage).toEqual([{ id: 21, name: "Pipeline Monitor" }])
+  })
 })

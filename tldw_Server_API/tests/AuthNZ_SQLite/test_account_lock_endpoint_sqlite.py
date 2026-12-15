@@ -129,10 +129,17 @@ async def test_lock_holds_when_mail_fails(two_user_client, lockable, monkeypatch
     def _fail(self, message) -> None:
         raise smtplib.SMTPException("down")
 
+    events: list[str] = []
+
+    async def _record(event_type, **kwargs) -> None:
+        events.append(event_type.value)
+
     monkeypatch.setattr(email_service.EmailService, "_deliver_smtp_message", _fail)
+    monkeypatch.setattr(account_lock, "write_account_audit", _record)
     response = ctx.client.post(LOCK, headers=bearer(tokens))
     assert response.json() == {"locked": True, "email_sent": False, "sent_to": []}
     assert_locked(ctx.client.post(LOGIN, data={"username": "alice", "password": ctx.password}))
+    assert events == ["auth.account.locked"]
 
 
 async def test_lock_holds_when_session_revoke_fails(two_user_client, lockable, monkeypatch):

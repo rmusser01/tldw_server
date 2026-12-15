@@ -159,6 +159,8 @@ class TestCreateImpersonationToken:
         assert result.impersonated_user_id == 42
         claims = jwt.get_unverified_claims(result.token)
         assert int(claims["exp"]) - int(claims["iat"]) == 15 * 60
+        issued_at = jwt_calls[0].pop("issued_at")
+        assert issued_at.tzinfo is not None and issued_at.utcoffset() == timedelta(0)
         assert jwt_calls == [
             {
                 "user_id": 42,

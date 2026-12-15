@@ -35,6 +35,10 @@ PACKAGED_BEFORE = (  # the table and indexes sqlite_users.sql created before TAS
 )
 FORGOT, RESET = "/api/v1/auth/forgot-password", "/api/v1/auth/reset-password"
 NEW_PASSWORD = "N3w-Str0ng-Pass!2026"
+WEAK_PASSWORD_DETAIL = (  # the answer to "all-lowercase": the schema's length check passes, the policy refuses it
+    "Password does not meet security requirements: Password must contain at least one uppercase letter; "
+    "Password must contain at least one number"
+)
 
 
 def _columns(conn) -> set[str]:
@@ -96,11 +100,16 @@ async def test_forgot_and_reset_password_work_on_a_fresh_sqlite_install(two_user
     forgot = ctx.client.post(FORGOT, json={"email": "bob@example.com"})
     assert forgot.json() == {"message": "If the email exists, a reset link has been sent"}
     token = unlock_token_from(lockable, "bob@example.com")
+    pool = await get_db_pool()
+    weak = ctx.client.post(RESET, json={"token": token, "new_password": "all-lowercase"})
+    assert (weak.status_code, weak.json()) == (400, {"detail": WEAK_PASSWORD_DETAIL})
+    assert await pool.fetchval("SELECT COUNT(*) FROM password_reset_tokens WHERE used_at IS NOT NULL") == 0
     reset = ctx.client.post(RESET, json={"token": token, "new_password": NEW_PASSWORD})
     assert reset.json() == {"message": "Password has been reset successfully"}
     assert login(ctx.client, "bob", NEW_PASSWORD)["access_token"]
-    pool = await get_db_pool()
     assert await pool.fetchval("SELECT COUNT(*) FROM password_reset_tokens WHERE used_at IS NOT NULL") == 1
+    again = ctx.client.post(RESET, json={"token": token, "new_password": NEW_PASSWORD})
+    assert (again.status_code, again.json()) == (400, {"detail": "This reset token has already been used"})
 
 
 async def test_owner_sets_a_new_password_through_forgot_password_after_a_take_back(two_user_client, lockable):

@@ -70,6 +70,9 @@ vi.mock("antd", () => {
     Select,
     Button,
     Dropdown,
+    Popconfirm: ({ onConfirm, children }: any) => (
+      <span onClick={() => onConfirm?.()}>{children}</span>
+    ),
     Table,
     Progress,
     Tooltip,
@@ -195,10 +198,10 @@ describe("RunsTab load-error retry", () => {
       ).toBeInTheDocument()
     })
 
-    fireEvent.click(screen.getByRole("button", { name: "View newest failed run" }))
+    fireEvent.click(screen.getByRole("button", { name: "View newest problem run" }))
     expect(openRunDetail).toHaveBeenCalledWith(71)
 
-    fireEvent.click(screen.getByRole("button", { name: "Show failed runs" }))
-    expect(setRunsStatusFilter).toHaveBeenCalledWith("failed")
+    fireEvent.click(screen.getByRole("button", { name: "Show failed & partial" }))
+    expect(setRunsStatusFilter).toHaveBeenCalledWith("failed,partial")
   })
 })

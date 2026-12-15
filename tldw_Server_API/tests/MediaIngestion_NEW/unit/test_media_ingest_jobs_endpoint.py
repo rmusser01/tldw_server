@@ -204,7 +204,15 @@ async def test_uploaded_txt_worker_and_detail_preserve_exact_source(
         with CollectionsDatabase.for_user(job["owner_user_id"]) as db:
             assert db.get_media_collection_item(item.id).status == item.status
         assert Path(job["payload"]["source"]).read_bytes() == source  # nosec B101 # pytest regression assertion.
-        result = await worker._handle_job(job, jm, worker._ProgressState())
+        claimed = jm.acquire_next_job(
+            domain="media_ingest", queue=job["queue"], worker_id="upload-test", lease_seconds=120,
+        )
+        result = await worker._handle_job(claimed, jm, worker._ProgressState())
+        assert jm.complete_job(  # nosec B101
+            job["id"], result=result, worker_id="upload-test", lease_id=claimed["lease_id"],
+            expected_uuid=job["uuid"], enforce=True,
+        )
+        await worker._sync_settled_media_job(claimed, result)
         assert result["status"] == "Success", result  # nosec B101 # pytest regression assertion.
         with CollectionsDatabase.for_user(job["owner_user_id"]) as db:
             persisted = db.get_media_collection_item(item.id)

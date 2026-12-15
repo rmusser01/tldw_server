@@ -10,12 +10,30 @@ import { updatePageTitle } from "@/utils/update-page-title"
  */
 export const NOTE_ROUTE_PARAM = "note"
 export const LEGACY_NOTE_ROUTE_PARAM = "source_ref_id"
+export const NOTE_VIEW_ROUTE_PARAM = "view"
 /**
  * `/notes?new=<any value>` asks the Notes page for a new note, then leaves the
  * address (XP-06). An address that also names a note opens that note instead.
  */
 export const NEW_NOTE_ROUTE_PARAM = "new"
 export const NEW_NOTE_PATH = `/notes?${NEW_NOTE_ROUTE_PARAM}=1`
+
+export const readNoteRouteViewMode = (search: string | null | undefined): "tasks" | null => {
+  const params = new URLSearchParams((search ?? "").replace(/^\?/, ""))
+  const raw = params.get(NOTE_VIEW_ROUTE_PARAM)?.trim().toLowerCase() ?? ""
+  return raw === "tasks" ? "tasks" : null
+}
+
+export const withNoteRouteViewMode = (
+  search: string | null | undefined,
+  viewMode: string | null
+): string => {
+  const params = new URLSearchParams((search ?? "").replace(/^\?/, ""))
+  if (viewMode === "tasks") params.set(NOTE_VIEW_ROUTE_PARAM, "tasks")
+  else params.delete(NOTE_VIEW_ROUTE_PARAM)
+  const next = params.toString()
+  return next ? `?${next}` : ""
+}
 
 let newNoteRequestCount = 0
 /**
@@ -164,6 +182,32 @@ export const useNotesRouteAddress = () => {
 
   const newNoteRequest = readNewNoteRequest(location.search)
   const newNoteRequestKey = newNoteRequest ? `${location.key}|${newNoteRequest}` : null
+  const routeViewMode = readNoteRouteViewMode(location.search)
 
-  return { sourceNoteId, onNoteSelectionChange, newNoteRequestKey, onNewNoteRequestHandled }
+  const onRouteViewModeChange = React.useCallback(
+    (nextViewMode: string) => {
+      const current = locationRef.current
+      const currentView = readNoteRouteViewMode(current.search)
+      const desiredView = nextViewMode === "tasks" ? "tasks" : null
+      if (currentView === desiredView) return
+      navigate(
+        {
+          pathname: current.pathname,
+          search: withNoteRouteViewMode(current.search, desiredView),
+          hash: current.hash
+        },
+        { replace: true }
+      )
+    },
+    [navigate]
+  )
+
+  return {
+    sourceNoteId,
+    onNoteSelectionChange,
+    newNoteRequestKey,
+    onNewNoteRequestHandled,
+    routeViewMode,
+    onRouteViewModeChange
+  }
 }

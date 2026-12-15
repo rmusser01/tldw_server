@@ -82,7 +82,7 @@ async def test_org_bootstrap_uses_atomic_owner_creation(monkeypatch):
         def __init__(self, *, db_pool):
             observed["pool"] = db_pool
 
-        async def create_organization_with_owner_membership(self, **kwargs):
+        async def create_personal_organization_if_needed(self, **kwargs):
             observed["kwargs"] = kwargs
             return {"id": 11}
 
@@ -138,6 +138,7 @@ async def test_reset_password_weak_and_success(monkeypatch):
 
             class _C:
                 lastrowid = 1
+                rowcount = 1  # the reset's compare-and-set on the token claims one row
 
                 async def fetchone(self):
                     # Simulate existing reset token record
@@ -200,6 +201,7 @@ async def test_reset_password_weak_and_success(monkeypatch):
         await _auth.reset_password(
             data=_auth.ResetPasswordRequest(token="tok", new_password="weak"),
             request=request,
+            rg=(True, None),
             db=_StubDB(),
             jwt_service=_StubJWT(),
             password_service=_StubPwd(weak=True),
@@ -209,6 +211,7 @@ async def test_reset_password_weak_and_success(monkeypatch):
     out = await _auth.reset_password(
         data=_auth.ResetPasswordRequest(token="tok", new_password="Strong@12345"),
         request=request,
+        rg=(True, None),
         db=_StubDB(),
         jwt_service=_StubJWT(),
         password_service=_StubPwd(weak=False),
@@ -219,14 +222,9 @@ async def test_reset_password_weak_and_success(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_forgot_password_rate_limited_returns_generic_message(monkeypatch):
+async def test_forgot_password_rate_limited_returns_generic_message():
     reset_settings()
     import tldw_Server_API.app.api.v1.endpoints.auth as auth
-
-    async def _deny_rg(*args, **kwargs):
-        return False, 1
-
-    monkeypatch.setattr(auth, "_reserve_auth_rg_requests", _deny_rg)
 
     scope = {
         "type": "http",
@@ -243,6 +241,7 @@ async def test_forgot_password_rate_limited_returns_generic_message(monkeypatch)
     out = await auth.forgot_password(
         request=request,
         data=auth.ForgotPasswordRequest(email="rate@example.com"),
+        rg=(False, 1),
         db=object(),
         jwt_service=object(),
     )
@@ -814,14 +813,9 @@ async def test_reserve_auth_rg_requests_ignores_untrusted_forwarded_ip(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_reset_password_rate_limited_returns_429(monkeypatch):
+async def test_reset_password_rate_limited_returns_429():
     reset_settings()
     import tldw_Server_API.app.api.v1.endpoints.auth as auth
-
-    async def _deny_rg(*args, **kwargs):
-        return False, 7
-
-    monkeypatch.setattr(auth, "_reserve_auth_rg_requests", _deny_rg)
 
     scope = {
         "type": "http",
@@ -839,6 +833,7 @@ async def test_reset_password_rate_limited_returns_429(monkeypatch):
         await auth.reset_password(
             data=auth.ResetPasswordRequest(token="tok", new_password="Strong@12345"),
             request=request,
+            rg=(False, 7),
             db=object(),
             jwt_service=object(),
             password_service=object(),

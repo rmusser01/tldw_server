@@ -41,6 +41,11 @@ def database_url_env(env: Mapping[str, str] | None = None) -> str | None:
     return resolve(("DATABASE_URL",), env=env, blank_env=True).value
 
 
+def content_db_backend_env(env: Mapping[str, str] | None = None) -> str | None:
+    """Return the live ``TLDW_CONTENT_DB_BACKEND`` override text, blank kept, ``None`` when unset."""
+    return resolve(("TLDW_CONTENT_DB_BACKEND",), env=env, blank_env=True).value
+
+
 def _get_raw(
     config_parser: ConfigParserLike,
     env_map: Mapping[str, str],

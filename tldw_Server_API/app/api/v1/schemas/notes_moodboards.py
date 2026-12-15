@@ -7,6 +7,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from tldw_Server_API.app.api.v1.schemas.pagination import OffsetPaginationMeta
+from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
 
 
 def _default_offset_pagination_aliases(response):
@@ -50,6 +51,16 @@ class MoodboardMembershipSource(str, Enum):
 class MoodboardSmartRuleDateRange(BaseModel):
     after: datetime | None = Field(default=None)
     before: datetime | None = Field(default=None)
+
+    @field_validator("after", "before")
+    @classmethod
+    def normalize_bound(cls, value: datetime | None) -> datetime | None:
+        if value is None:
+            return None
+        normalized = parse_iso_utc(value)
+        if normalized is None:
+            raise ValueError("Timestamp must be representable in UTC.")
+        return normalized
 
     @model_validator(mode="after")
     def validate_range_order(self) -> "MoodboardSmartRuleDateRange":

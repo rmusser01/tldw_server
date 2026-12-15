@@ -131,6 +131,9 @@ vi.mock("@/hooks/useSpeechRecognition", () => ({
 }))
 
 vi.mock("../../hooks", () => ({
+  useUndoLastReviewMutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useFlashcardStateMutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
+
   useDecksQuery: vi.fn(),
   useCramQueueQuery: vi.fn(),
   useReviewQuery: vi.fn(),
@@ -296,7 +299,7 @@ describe("ReviewTab create CTA visibility", () => {
     } as any)
   })
 
-  it("shows the top-bar create action when there is no active review card", () => {
+  it("avoids duplicate top-bar create CTA and routes empty-state create action when there is no active review card", () => {
     const onNavigateToCreate = vi.fn()
 
     render(
@@ -309,8 +312,7 @@ describe("ReviewTab create CTA visibility", () => {
       />
     )
 
-    const createButton = screen.getByTestId("flashcards-review-create-cta")
-    expect(createButton).toBeInTheDocument()
+    expect(screen.queryByTestId("flashcards-review-create-cta")).not.toBeInTheDocument()
     const topbarPrimaryButtons = screen
       .getByTestId("flashcards-review-topbar")
       .querySelectorAll(".ant-btn-primary")
@@ -318,7 +320,7 @@ describe("ReviewTab create CTA visibility", () => {
       FLASHCARDS_LAYOUT_GUARDRAILS.review.maxTopbarPrimaryCtas.empty
     )
 
-    fireEvent.click(createButton)
+    fireEvent.click(screen.getByTestId("flashcards-review-empty-create-cta"))
     expect(onNavigateToCreate).toHaveBeenCalledTimes(1)
   })
 
@@ -448,12 +450,12 @@ describe("ReviewTab create CTA visibility", () => {
     expect(vi.mocked(useCramQueueQuery).mock.calls.at(-1)?.[2]).toEqual(
       expect.objectContaining({ enabled: false })
     )
-    expect(screen.getByRole("combobox")).toBeInTheDocument()
+    expect(screen.getByTestId("flashcards-focus-header")).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Show answer (Space)" })).toBeInTheDocument()
-    const topbarPrimaryButtons = screen
-      .getByTestId("flashcards-review-topbar")
+    const focusHeaderPrimaryButtons = screen
+      .getByTestId("flashcards-focus-header")
       .querySelectorAll(".ant-btn-primary")
-    expect(topbarPrimaryButtons).toHaveLength(
+    expect(focusHeaderPrimaryButtons).toHaveLength(
       FLASHCARDS_LAYOUT_GUARDRAILS.review.maxTopbarPrimaryCtas.active
     )
   })
@@ -523,7 +525,7 @@ describe("ReviewTab create CTA visibility", () => {
     expect(await screen.findByRole("button", { name: /show answer/i })).toBeInTheDocument()
     await user.click(screen.getByRole("button", { name: /show answer/i }))
     await user.click(screen.getByRole("button", { name: /good/i }))
-    expect(await screen.findByRole("button", { name: /re-rate last card/i })).toBeInTheDocument()
+    expect(await screen.findByRole("button", { name: /undo last rating/i })).toBeInTheDocument()
   })
 
   it("shows due counts in deck selector labels when available", () => {
@@ -548,7 +550,7 @@ describe("ReviewTab create CTA visibility", () => {
     )
 
     fireEvent.mouseDown(screen.getByRole("combobox"))
-    expect(screen.getByText("Biology (7 due)")).toBeInTheDocument()
+    expect(screen.getByText("Biology (12 ready)")).toBeInTheDocument()
   })
 
   it("shows deck study dashboard actions from review analytics", () => {
@@ -924,7 +926,7 @@ describe("ReviewTab create CTA visibility", () => {
       />
     )
 
-    expect(screen.getByTestId("flashcards-review-topbar")).toMatchSnapshot()
+    expect(screen.getByTestId("flashcards-focus-header")).toMatchSnapshot()
     expect(screen.getByTestId("flashcards-review-active-card")).toMatchSnapshot()
   })
 
@@ -1262,7 +1264,6 @@ describe("ReviewTab create CTA visibility", () => {
 
     const emptyCard = screen.getByTestId("flashcards-review-empty-card")
     expect(emptyCard).toHaveTextContent("No cards match this cram tag filter.")
-    expect(screen.getByTestId("flashcards-review-create-cta")).toBeInTheDocument()
     expect(screen.getByTestId("flashcards-deck-study-dashboard")).toBeInTheDocument()
   })
 

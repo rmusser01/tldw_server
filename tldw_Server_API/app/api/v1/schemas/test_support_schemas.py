@@ -11,11 +11,29 @@ class AdminE2EResetResponse(BaseModel):
     ok: bool = True
 
 
+class AdminE2EJobsSlaFixture(BaseModel):
+    """Identity of a disposable queued job for the authenticated Jobs browser test."""
+
+    job_id: int
+    domain: str
+    queue: str
+    job_type: str
+
+
 class AdminE2ERunDueBackupSchedulesResponse(BaseModel):
     """Response for deterministic backup schedule trigger helpers."""
 
     ok: bool = True
     triggered_runs: int = 0
+
+
+class AdminE2EPrepareAdminWebhooksResponse(BaseModel):
+    """Sanitized result for preparing canonical webhooks in an e2e database."""
+
+    ok: bool = True
+    phase: Literal["complete"]
+    active_primary_key_id: str
+    state_revision: int = Field(..., ge=1)
 
 
 class AdminE2ESeedRequest(BaseModel):

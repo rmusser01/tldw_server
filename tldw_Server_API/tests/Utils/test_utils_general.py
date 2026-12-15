@@ -166,6 +166,36 @@ def test_safe_read_file_handles_empty_decodes(monkeypatch):
     assert "Unable to decode" in result
 
 
+def test_safe_read_file_strips_utf8_bom(tmp_path):
+    bom_file = tmp_path / "bom.txt"
+    bom_file.write_bytes(b"\xef\xbb\xbfHello BOM world!\n")
+
+    result = Utils.safe_read_file(str(bom_file))
+
+    assert result == "Hello BOM world!\n"
+    assert not result.startswith("\ufeff")
+
+
+def test_safe_read_file_prioritizes_detected_encoding_over_utf16(monkeypatch, tmp_path):
+    # Even-length cp1252/iso-8859-1 bytes would otherwise decode as mojibake
+    # under utf-16 if the detected encoding were not moved ahead of utf-16.
+    text = "Caf\xe9 r\xe9sum\xe9 \u2014 na\xefve\n" * 4
+    raw = text.encode("cp1252")
+    if len(raw) % 2 != 0:
+        raw += b"!"
+        text += "!"
+    sample_file = tmp_path / "latin.txt"
+    sample_file.write_bytes(raw)
+
+    # Return an encoding already present in the fallback list (different case)
+    # to confirm it is moved to index 0 and deduplicated case-insensitively.
+    monkeypatch.setattr(Utils.chardet, "detect", lambda _raw: {"encoding": "CP1252"})
+
+    result = Utils.safe_read_file(str(sample_file))
+
+    assert result == text
+
+
 def test_download_file_checksum_mismatch_cleans_up(monkeypatch, tmp_path):
     dest = tmp_path / "file.bin"
 

@@ -17,6 +17,10 @@ import {
   documentProcessingStatusLabel
 } from "@/components/Common/Playground/document-processing-labels"
 import type { UploadedFile as StoredUploadedFile } from "@/db/dexie/types"
+import {
+  getEffectiveStagedImages,
+  type StagedImageAttachment
+} from "@/components/Chat/composer/staged-images"
 
 interface Document {
   id: number
@@ -34,15 +38,21 @@ type UploadedFile = Pick<StoredUploadedFile, "id" | "filename" | "size"> &
   >
 
 interface AttachmentsSummaryProps {
-  /** Base64 image string */
+  /** Base64 image string (legacy single-image shim) */
   image: string
   imageFilename?: string
+  /** Multi-image staged attachments (Horizon 2.4 / M01) */
+  images?: StagedImageAttachment[]
   /** Selected browser tabs/documents */
   documents: Document[]
   /** Uploaded files */
   files: UploadedFile[]
-  /** Callback to remove the image */
+  /** Callback to remove the single image or all images */
   onRemoveImage: () => void
+  /** Callback to remove one staged image by id */
+  onRemoveImageById?: (id: string) => void
+  /** Callback to clear all staged images */
+  onClearImages?: () => void
   /** Callback to remove a document */
   onRemoveDocument: (id: number) => void
   /** Callback to clear all documents */
@@ -53,6 +63,10 @@ interface AttachmentsSummaryProps {
   onClearFiles: () => void
   /** Callback to open Search & Context for managing context */
   onOpenKnowledgePanel?: () => void
+  /** Vision-mismatch warning shown when images are staged on a non-vision model (M03) */
+  visionMismatchWarning?: string | null
+  /** Callback to open model switcher to pick a vision-capable model (M03) */
+  onSwitchVisionModel?: () => void
   /** Render as read-only summary (no remove actions). */
   readOnly?: boolean
 }
@@ -60,20 +74,37 @@ interface AttachmentsSummaryProps {
 export const AttachmentsSummary: React.FC<AttachmentsSummaryProps> = ({
   image,
   imageFilename,
+  images,
   documents,
   files,
   onRemoveImage,
+  onRemoveImageById,
+  onClearImages,
   onRemoveDocument,
   onClearDocuments,
   onRemoveFile,
   onClearFiles,
   onOpenKnowledgePanel,
+  visionMismatchWarning = null,
+  onSwitchVisionModel,
   readOnly = false
 }) => {
   const { t } = useTranslation(["playground", "common", "option"])
   const [expanded, setExpanded] = React.useState(false)
 
-  const imageCount = image ? 1 : 0
+  const effectiveImages = React.useMemo(
+    () =>
+      getEffectiveStagedImages(
+        images ?? [],
+        image
+      ).map((item, idx) =>
+        idx === 0 && !item.filename && imageFilename
+          ? { ...item, filename: imageFilename }
+          : item
+      ),
+    [image, imageFilename, images]
+  )
+  const imageCount = effectiveImages.length
   const docCount = documents.length
   const fileCount = files.length
   const totalFileBytes = files.reduce((total, file) => total + file.size, 0)
@@ -112,8 +143,16 @@ export const AttachmentsSummary: React.FC<AttachmentsSummaryProps> = ({
     return null
   }
 
+  const handleClearImages = () => {
+    if (onClearImages) {
+      onClearImages()
+    } else {
+      onRemoveImage()
+    }
+  }
+
   const handleClearAll = () => {
-    if (image) onRemoveImage()
+    if (imageCount > 0) handleClearImages()
     if (documents.length > 0) onClearDocuments()
     if (files.length > 0) onClearFiles()
   }
@@ -176,49 +215,104 @@ export const AttachmentsSummary: React.FC<AttachmentsSummaryProps> = ({
         )}
       </div>
 
+      {/* Vision-mismatch recovery strip (M03) */}
+      {imageCount > 0 && visionMismatchWarning ? (
+        <div
+          data-testid="attachments-vision-mismatch-banner"
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2 border-t border-warn/30 bg-warn/10 px-3 py-1.5 text-xs text-warn"
+        >
+          <span>{visionMismatchWarning}</span>
+          <div className="flex items-center gap-1.5">
+            {onSwitchVisionModel ? (
+              <button
+                type="button"
+                data-testid="attachments-switch-vision-model"
+                onClick={onSwitchVisionModel}
+                className="rounded border border-warn/40 bg-surface px-2 py-0.5 text-[11px] font-medium text-text hover:bg-surface2"
+              >
+                {t("playground:attachments.switchVisionModel", "Switch model")}
+              </button>
+            ) : null}
+            {!readOnly ? (
+              <button
+                type="button"
+                data-testid="attachments-remove-all-images"
+                onClick={handleClearImages}
+                className="rounded border border-warn/40 bg-surface px-2 py-0.5 text-[11px] font-medium text-text hover:bg-surface2"
+              >
+                {t("playground:attachments.removeImages", "Remove images")}
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
       {/* Expanded panel */}
       {expanded && (
         <div
           id="attachments-panel"
           className="space-y-3 px-3 pb-3"
         >
-          {/* Image section */}
-          {image && (
-            <div className="space-y-2">
+          {/* Image section (single or multi-image) */}
+          {effectiveImages.length > 0 && (
+            <div className="space-y-2" data-testid="attachments-images-section">
               <div className="flex items-center justify-between text-[11px] text-text-muted">
-                <span className="min-w-0 truncate font-medium" title={imageFilename}>
-                  {imageFilename || t("playground:attachments.image", "Image")}
+                <span className="min-w-0 truncate font-medium">
+                  {effectiveImages.length === 1
+                    ? effectiveImages[0].filename ||
+                      t("playground:attachments.image", "Image")
+                    : `${t("playground:attachments.images", "Images")} (${effectiveImages.length})`}
                 </span>
                 {!readOnly && (
                   <button
                     type="button"
-                    onClick={onRemoveImage}
+                    onClick={handleClearImages}
                     className="text-text-subtle hover:text-text"
                     aria-label={t("common:remove", "Remove") as string}
                     title={t("common:remove", "Remove") as string}
                   >
-                    {t("common:remove", "Remove")}
+                    {effectiveImages.length > 1
+                      ? t("playground:composer.clearTabs", "Remove all")
+                      : t("common:remove", "Remove")}
                   </button>
                 )}
               </div>
-              <div className="relative inline-block">
-                {!readOnly && (
-                  <button
-                    type="button"
-                    onClick={onRemoveImage}
-                    className="absolute -top-1 -left-1 z-10 flex items-center justify-center rounded-full border border-border bg-surface p-0.5 text-text hover:bg-surface2"
-                    aria-label={t("common:remove", "Remove") as string}
-                    title={t("common:remove", "Remove") as string}
+              <div className="flex flex-wrap gap-2">
+                {effectiveImages.map((stagedImg, index) => (
+                  <div
+                    key={stagedImg.id}
+                    data-testid={`staged-image-item-${stagedImg.id}`}
+                    className="relative inline-block"
                   >
-                    <X className="h-3 w-3" />
-                  </button>
-                )}
-                <Image
-                  src={image}
-                  alt="Attached image"
-                  preview={false}
-                  className="rounded-md max-h-20"
-                />
+                    {!readOnly && (
+                      <button
+                        type="button"
+                        data-testid={`remove-staged-image-${stagedImg.id}`}
+                        onClick={() => {
+                          if (onRemoveImageById) {
+                            onRemoveImageById(stagedImg.id)
+                          } else {
+                            onRemoveImage()
+                          }
+                        }}
+                        className="absolute -top-1 -left-1 z-10 flex items-center justify-center rounded-full border border-border bg-surface p-0.5 text-text hover:bg-surface2"
+                        aria-label={
+                          `${t("common:remove", "Remove")} ${stagedImg.filename || `image ${index + 1}`}`
+                        }
+                        title={t("common:remove", "Remove") as string}
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    )}
+                    <Image
+                      src={stagedImg.dataUrl}
+                      alt={stagedImg.filename || `Attached image ${index + 1}`}
+                      preview={false}
+                      className="max-h-20 rounded-md"
+                    />
+                  </div>
+                ))}
               </div>
             </div>
           )}

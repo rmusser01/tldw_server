@@ -289,7 +289,12 @@ def test_world_book_entry_insert_uses_returning_clause():
     assert "client_id = ?" in _gather_sql(lookup_conn)
     assert lookup_conn.executed_params == [(world_book_id, False, db.client_id)]
     assert db.query_calls == [(lookup_conn.executed_sql[0], (world_book_id, False, db.client_id), True)]
-    assert entry_conn.executed_params == [(world_book_id, '["hero"]', "Hero lore", 10, True, False, False, True, "{}")]
+    # The parent book's version is bumped in the same transaction, before the insert (TASK-15181).
+    assert "update world_books set version = version + 1" in entry_conn.executed_sql[0].lower()
+    assert entry_conn.executed_params == [
+        (world_book_id, db.client_id),
+        (world_book_id, '["hero"]', "Hero lore", 10, True, False, False, True, "{}"),
+    ]
     assert entry_conn.committed
     assert not entry_conn.rolled_back
 

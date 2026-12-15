@@ -62,14 +62,8 @@ def rebuild_claims_fts(self) -> int:
                     source_table="claims",
                     columns=["claim_text"],
                     connection=conn,
+                    rebuild=True,
                 )
-                rebuild_query = (
-                    "UPDATE claims "
-                    "SET claims_fts_tsv = CASE "
-                    "WHEN deleted = 0 THEN to_tsvector('english', coalesce(claim_text, '')) "
-                    "ELSE NULL END"
-                )
-                self._execute_with_connection(conn, rebuild_query)
                 count_row = self._fetchone_with_connection(
                     conn,
                     "SELECT COUNT(*) AS total FROM claims WHERE deleted = 0",

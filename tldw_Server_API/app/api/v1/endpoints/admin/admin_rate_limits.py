@@ -111,6 +111,24 @@ async def clear_role_rate_limits(role_id: int, db=Depends(get_db_transaction)) -
         raise HTTPException(status_code=500, detail="Failed to clear role rate limits") from e
 
 
+@router.get("/users/{user_id}/rate-limits", response_model=list[RateLimitResponse])
+async def list_user_rate_limits(
+    user_id: int,
+    principal: AuthPrincipal = Depends(get_auth_principal),
+    db=Depends(get_db_transaction),
+) -> list[RateLimitResponse]:
+    """Read only the target user's explicit rate limits."""
+    await _enforce_admin_user_scope(principal, user_id, require_hierarchy=False)
+    try:
+        rows = await rbac_rate_limits_repo.user_limits(
+            db, is_postgres=await _get_is_postgres_backend_fn()(), user_id=user_id
+        )
+        return [RateLimitResponse(scope="user", id=user_id, **row) for row in rows]
+    except _RATE_LIMITS_NONCRITICAL_EXCEPTIONS as exc:
+        logger.error("Failed to list user rate limits")
+        raise HTTPException(status_code=500, detail="Failed to list user rate limits") from exc
+
+
 @router.post("/users/{user_id}/rate-limits", response_model=RateLimitResponse)
 async def upsert_user_rate_limit(
     user_id: int,
@@ -118,8 +136,8 @@ async def upsert_user_rate_limit(
     principal: AuthPrincipal = Depends(get_auth_principal),
     db=Depends(get_db_transaction),
 ) -> RateLimitResponse:
+    await _enforce_admin_user_scope(principal, user_id, require_hierarchy=True)
     try:
-        await _enforce_admin_user_scope(principal, user_id, require_hierarchy=True)
         await rbac_rate_limits_repo.upsert_user_limit(
             db,
             is_postgres=await _get_is_postgres_backend_fn()(),

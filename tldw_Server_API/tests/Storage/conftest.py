@@ -17,7 +17,6 @@ import pytest_asyncio
 # Set test environment variables
 os.environ.setdefault("TEST_MODE", "true")
 os.environ.setdefault("AUTH_MODE", "single_user")
-os.environ.setdefault("SINGLE_USER_API_KEY", "test-storage-key-12345")
 os.environ.setdefault("STORAGE_CLEANUP_ENABLED", "false")
 
 

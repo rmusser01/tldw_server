@@ -57,7 +57,7 @@ All paths under `tldw_Server_API/` unless noted.
 
 ## Config keys (selection)
 
-Provider sections in `config.txt` (`api_key`, `model`, `api_base_url`, timeouts/retries; `strict_openai_compat` for local gateways + its env); BYOK allowlists (`BYOK_ALLOWED_PROVIDERS`, `BYOK_ALLOWED_BASE_URL_PROVIDERS`); `[Chat-Module]`: `enable_provider_fallback`, `streaming_idle_timeout_seconds` (300), `streaming_max_response_size_mb` (10), rate-limit keys, per-request message/image/text caps, base64-image enforcement; tool auto-execution env (`CHAT_AUTO_EXECUTE_TOOLS`, `CHAT_MAX_TOOL_CALLS` 1–20, `CHAT_TOOL_TIMEOUT_MS`). Test mode defaults the provider to `local-llm`.
+Provider sections in `config.txt` (`api_key`, `model`, `api_base_url`, timeouts/retries; `strict_openai_compat` for local gateways + its env); BYOK allowlists (`BYOK_ALLOWED_PROVIDERS`, `BYOK_ALLOWED_BASE_URL_PROVIDERS`); `[Chat-Module]`: `enable_provider_fallback`, `streaming_idle_timeout_seconds` (300), `streaming_max_response_size_mb` (10), rate-limit keys, per-request message/image/text caps, base64-image enforcement; tool auto-execution env (`CHAT_AUTO_EXECUTE_TOOLS`, `CHAT_MAX_TOOL_CALLS` default 250 / `CHAT_MAX_TOOL_CALLS_CAP` 1–10000 default 1000, `CHAT_TOOL_TIMEOUT_MS`). Test mode defaults the provider to `local-llm`.
 
 ## Verified gotchas
 

@@ -6,7 +6,6 @@ import {
   Target,
   TrendingUp,
   GitBranch,
-  Shuffle,
   Sparkles,
   CheckCircle,
   XCircle
@@ -33,9 +32,7 @@ const strategyIcons: Record<string, React.ReactNode> = {
   iterative: <Zap className="size-4" />,
   mipro: <Target className="size-4" />,
   bootstrap: <TrendingUp className="size-4" />,
-  genetic: <GitBranch className="size-4" />,
-  beam_search: <Shuffle className="size-4" />,
-  random_search: <Shuffle className="size-4" />
+  mcts: <GitBranch className="size-4" />
 }
 
 export const CompareStrategiesModal: React.FC<CompareStrategiesModalProps> = ({

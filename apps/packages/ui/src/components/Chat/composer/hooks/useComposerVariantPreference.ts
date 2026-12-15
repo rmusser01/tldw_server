@@ -150,6 +150,8 @@ export function useComposerVariantPreference(
       // Fire-and-forget server update. Errors are swallowed: the user's
       // local choice already applied; a failed sync just means the
       // preference doesn't propagate to other devices this time.
+      // A read started before or during the write may miss it, so neither
+      // is shared with a composer that mounts later.
       forgetPendingComposerProfileRead()
       void tldwClient
         .updateCurrentUserProfile({
@@ -158,6 +160,7 @@ export function useComposerVariantPreference(
         .catch(() => {
           /* ignore */
         })
+        .finally(forgetPendingComposerProfileRead)
     },
     [disableServerSync]
   )

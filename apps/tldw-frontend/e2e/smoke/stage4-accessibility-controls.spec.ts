@@ -114,7 +114,7 @@ test.describe("Stage 4 accessibility controls", () => {
     await waitForAppShell(page, LOAD_TIMEOUT)
 
     const navigation = page.getByTestId("settings-navigation")
-    await expect(navigation.getByTestId("settings-nav-link--settings-prompt-studio")).toBeVisible()
+    await expect(navigation.getByTestId("settings-nav-link--settings-evaluations")).toBeVisible()
     await expect(navigation.locator(".ant-tag")).toHaveCount(0)
     await expect(page.getByTestId("settings-beta-badges-toggle")).toHaveCount(0)
   })

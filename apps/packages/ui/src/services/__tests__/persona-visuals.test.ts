@@ -18,6 +18,7 @@ import {
   listPersonaVisualStarterPacks,
   reviewPersonaVisualPack
 } from "../persona-visuals"
+import { reviewPersonaVideoPack } from "../persona-video-conversions"
 
 describe("persona visuals service", () => {
   beforeEach(() => {
@@ -344,5 +345,34 @@ describe("persona visuals service", () => {
         body: expect.stringContaining('"expected_version":3')
       })
     )
+  })
+
+  it("retries the previous video review and reads the replacement Job", async () => {
+    const response = (payload: unknown) => ({ ok: true, status: 200, json: async () => payload })
+    const receipt = { pack_id: "pack-1", review_id: "review-1", fingerprint: "a".repeat(64), version: 4 }
+    mocks.fetchWithAuth
+      .mockResolvedValueOnce(response({ job_id: 21, operation: "review", status: "failed" }))
+      .mockResolvedValueOnce(response({ job_id: 22, operation: "review", status: "queued" }))
+      .mockResolvedValueOnce(response({ job_id: 22, operation: "review", status: "completed", result: receipt }))
+
+    const signal = new AbortController().signal
+    await expect(reviewPersonaVideoPack("persona-1", "pack-1", 4, signal)).resolves.toEqual(receipt)
+    expect(mocks.fetchWithAuth.mock.calls.map(([path, init]) => [path, init.method])).toEqual([
+      ["/api/v1/persona/profiles/persona-1/visual-packs/pack-1/video-review-jobs", "POST"],
+      ["/api/v1/persona/profiles/persona-1/visual-conversions/jobs/21/retry", "POST"],
+      ["/api/v1/persona/profiles/persona-1/visual-conversions/jobs/22", "GET"]
+    ])
+  })
+
+  it("rejects a completed video review for a different pack revision", async () => {
+    mocks.fetchWithAuth.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({ job_id: 21, operation: "review", status: "completed",
+        result: { pack_id: "pack-1", review_id: "review-1", fingerprint: "a".repeat(64), version: 3 } })
+    })
+
+    await expect(reviewPersonaVideoPack("persona-1", "pack-1", 4, new AbortController().signal))
+      .rejects.toThrow("Video review failed")
   })
 })

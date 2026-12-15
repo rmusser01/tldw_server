@@ -181,7 +181,7 @@ describe("chat workspace route registry parity", () => {
 
     expect(getHeaderShortcutIndex("chat")).toBe(1)
     expect(getHeaderShortcutIndex("chat-workspace")).toBe(2)
-    expect(getHeaderShortcutIndex("prompt-studio")).toBe(3)
+    expect(getHeaderShortcutIndex("prompts")).toBe(3)
     expect(new Set(assignedIndexes).size).toBe(assignedIndexes.length)
   })
 

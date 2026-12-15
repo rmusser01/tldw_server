@@ -6,30 +6,44 @@
 # - Generate embeddings for uploaded media
 # - Delete embeddings for a media item
 
+import asyncio
 from typing import Annotated, Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi import status as http_status
 from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, rbac_rate_limit, resolve_user_id_for_request, User
-from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 
-
-# Local imports
-from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
-from tldw_Server_API.app.core.DB_Management.media_db.api import get_media_by_id
-from tldw_Server_API.app.core.Embeddings import media_embeddings as _media_embeddings
-from tldw_Server_API.app.core.Embeddings.media_embeddings import _MEDIA_EMBEDDINGS_NONCRITICAL_EXCEPTIONS
-from tldw_Server_API.app.core.Embeddings.embedding_policy import unimplemented_provider_message
 import tldw_Server_API.app.api.v1.utils.rag_cache as _rag_cache
 import tldw_Server_API.app.core.Embeddings.ChromaDB_Library as _ChromaDB_Library
 import tldw_Server_API.app.core.Embeddings.jobs_adapter as _jobs_adapter
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
+    User,
+    get_request_user,
+    rbac_rate_limit,
+    resolve_user_id_for_request,
+)
+
+# Local imports
+from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
+from tldw_Server_API.app.core.DB_Management.media_db.api import get_media_by_id
+from tldw_Server_API.app.core.Embeddings import media_embeddings as _media_embeddings
+from tldw_Server_API.app.core.Embeddings.embedding_policy import unimplemented_provider_message
+from tldw_Server_API.app.core.Embeddings.media_embeddings import _MEDIA_EMBEDDINGS_NONCRITICAL_EXCEPTIONS
+
 
 def _refuse_unimplemented_provider(provider: str) -> None:
     message = unimplemented_provider_message(provider)
     if message:
         raise HTTPException(status_code=http_status.HTTP_400_BAD_REQUEST, detail=message)
+
+
+def _refuse_admin_denied_provider(provider: str, model: Optional[str]) -> None:
+    # Imported here so provider_runtime stays out of this module's import (TASK-13950.28).
+    from tldw_Server_API.app.core.Embeddings.provider_runtime import _refuse_admin_denied_provider as refuse
+
+    refuse(provider, model)
 
 
 router = APIRouter(prefix="/media", tags=["media-embeddings"])
@@ -109,6 +123,11 @@ class EmbeddingsSearchRequest(BaseModel):
     query: str = Field(..., description="Query text to embed and search with")
     top_k: int = Field(5, gt=0, le=100, description="Number of nearest results to return")
     collection: Optional[str] = Field(None, description="Target collection to search")
+    collection_id: Optional[int] = Field(
+        None,
+        ge=1,
+        description="Optional server-side Media Collection ID to scope results",
+    )
     embedding_model: Optional[str] = Field(None, alias="model")
     embedding_provider: Optional[str] = Field(None, alias="provider")
     filters: Optional[dict[str, Any]] = Field(None, description="Optional metadata filters")
@@ -214,6 +233,7 @@ async def generate_embeddings(
         request.embedding_provider,
     )
     _refuse_unimplemented_provider(embedding_provider)
+    _refuse_admin_denied_provider(embedding_provider, embedding_model)
 
     try:
         # Generate embeddings in per-user collection
@@ -305,6 +325,7 @@ async def generate_embeddings_batch(
         request.embedding_provider,
     )
     _refuse_unimplemented_provider(embedding_provider)
+    _refuse_admin_denied_provider(embedding_provider, embedding_model)
 
     user_id = resolve_user_id_for_request(
         current_user,
@@ -397,11 +418,29 @@ async def search_embeddings(
         current_user,
         error_status=http_status.HTTP_400_BAD_REQUEST,
     )
+
+    allowed_media_id_strs: set[str] | None = None
+    collection_where: dict[str, Any] | None = None
+    if request.collection_id is not None:
+        from tldw_Server_API.app.api.v1.endpoints.media.listing import resolve_collection_media_ids
+
+        collection_media_ids = resolve_collection_media_ids(current_user, request.collection_id)
+        if not collection_media_ids:
+            return EmbeddingsSearchResponse(results=[], count=0)
+        ordered_media_id_strs = [str(mid) for mid in collection_media_ids]
+        allowed_media_id_strs = set(ordered_media_id_strs)
+        collection_where = (
+            {"media_id": ordered_media_id_strs[0]}
+            if len(ordered_media_id_strs) == 1
+            else {"media_id": {"$in": ordered_media_id_strs}}
+        )
+
     embedding_model, embedding_provider = _media_embeddings._resolve_model_provider(
         request.embedding_model,
         request.embedding_provider,
     )
     _refuse_unimplemented_provider(embedding_provider)
+    _refuse_admin_denied_provider(embedding_provider, embedding_model)
 
     try:
         from tldw_Server_API.app.core.Embeddings.provider_runtime import create_embeddings_batch_async
@@ -434,13 +473,21 @@ async def search_embeddings(
             detail=f"Collection '{collection_name}' not found",
         ) from None
 
+    effective_where: dict[str, Any] | None = None
+    if request.filters and collection_where:
+        effective_where = {"$and": [request.filters, collection_where]}
+    elif collection_where:
+        effective_where = collection_where
+    elif request.filters:
+        effective_where = request.filters
+
     include = ["metadatas", "documents", "distances"]
     try:
         query_result = collection.query(
             query_embeddings=[query_embeddings[0]],
             n_results=request.top_k,
             include=include,
-            where=request.filters if request.filters else None
+            where=effective_where,
         )
     except Exception as exc:
         logger.error("Chroma query failed")
@@ -459,6 +506,10 @@ async def search_embeddings(
         metadata_obj: dict[str, Any] = {}
         if idx < len(metadatas) and isinstance(metadatas[idx], dict):
             metadata_obj = metadatas[idx]
+        if allowed_media_id_strs is not None:
+            raw_mid = metadata_obj.get("media_id")
+            if raw_mid is None or str(raw_mid) not in allowed_media_id_strs:
+                continue
         document_text = documents[idx] if idx < len(documents) else None
         distance_val = distances[idx] if idx < len(distances) else None
         results.append(
@@ -471,6 +522,30 @@ async def search_embeddings(
         )
 
     return EmbeddingsSearchResponse(results=results, count=len(results))
+
+
+def _delete_stored_embeddings(media_id: int, user_id: str) -> None:
+    """Delete the media vectors while acquiring the owner's Chroma lock off the request loop."""
+    manager = _ChromaDB_Library.ChromaDBManager(user_id=user_id, user_embedding_config=_media_embeddings._user_embedding_config())
+    collection_name = f"user_{user_id}_media_embeddings"
+    collection = manager.get_or_create_collection(collection_name)
+    try:
+        # Use where-based delete if supported
+        collection.delete(where={"media_id": str(media_id)})
+    except _MEDIA_EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
+        # Fall back to fetching IDs then deleting by ids
+        logger.warning("Where-delete failed for media embeddings, falling back to id delete")
+        data = collection.get(where={"media_id": str(media_id)}, include=["metadatas"], limit=100000)
+        ids = (data or {}).get("ids") or []
+        if ids:
+            collection.delete(ids=ids)
+    try:
+        remaining = collection.get(where={"media_id": str(media_id)}, include=["metadatas"], limit=1)
+        remaining_ids = (remaining or {}).get("ids") or []
+        if remaining_ids:
+            collection.delete(ids=remaining_ids)
+    except _MEDIA_EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
+        logger.warning("Failed to verify embeddings delete")
 
 
 @router.delete(
@@ -497,27 +572,7 @@ async def delete_embeddings(
             current_user,
             error_status=http_status.HTTP_400_BAD_REQUEST,
         )
-        manager = _ChromaDB_Library.ChromaDBManager(user_id=user_id, user_embedding_config=_media_embeddings._user_embedding_config())
-        collection_name = f"user_{user_id}_media_embeddings"
-        collection = manager.get_or_create_collection(collection_name)
-        try:
-            # Use where-based delete if supported
-            collection.delete(where={"media_id": str(media_id)})
-        except _MEDIA_EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-            # Fall back to fetching IDs then deleting by ids
-            logger.warning("Where-delete failed for media embeddings, falling back to id delete")
-            data = collection.get(where={"media_id": str(media_id)}, include=["metadatas"], limit=100000)
-            ids = (data or {}).get("ids") or []
-            if ids:
-                collection.delete(ids=ids)
-        try:
-            remaining = collection.get(where={"media_id": str(media_id)}, include=["metadatas"], limit=1)
-            remaining_ids = (remaining or {}).get("ids") or []
-            if remaining_ids:
-                collection.delete(ids=remaining_ids)
-        except _MEDIA_EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-            logger.warning("Failed to verify embeddings delete")
-
+        await asyncio.to_thread(_delete_stored_embeddings, media_id, user_id)
         _rag_cache.invalidate_rag_caches(current_user, media_id=media_id)
 
         return {

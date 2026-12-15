@@ -2,6 +2,7 @@ import { systemPromptForNonRagOption } from "~/services/tldw-server"
 import { type ChatHistory, type Message, type ToolChoice } from "~/store/option"
 import { getPromptById } from "@/db/dexie/helpers"
 import { generateHistory } from "@/utils/generate-history"
+import { parseProviderQualifiedModelSelection } from "@/utils/resolve-api-provider"
 import { systemPromptFormatter } from "@/utils/system-message"
 import type { ActorSettings } from "@/types/actor"
 import { maybeInjectActorMessage } from "@/utils/actor"
@@ -67,9 +68,14 @@ const continueChatModeDefinition: ChatModeDefinition<ContinueChatModeParams> = {
     const selectedPrompt = await getPromptById(ctx.selectedSystemPrompt)
     let promptContent: string | undefined = undefined
 
+    const parsedTarget = parseProviderQualifiedModelSelection(ctx.selectedModel)
     const applicationChatHistory = generateHistory(
       ctx.history,
-      ctx.selectedModel
+      ctx.selectedModel,
+      {
+        targetProvider: parsedTarget.provider,
+        targetModel: parsedTarget.modelId || ctx.selectedModel
+      }
     )
     const resolvePromptWithAppendix = (content?: string | null) =>
       appendSystemPromptSuffix(content || "", ctx.systemPromptAppendix)

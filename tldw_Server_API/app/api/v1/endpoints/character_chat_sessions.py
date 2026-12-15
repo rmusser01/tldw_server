@@ -62,16 +62,12 @@ from tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps import (
     enforce_llm_quota,
     enforce_llm_quota_if_the_router_was_refused,
 )
-from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
-from tldw_Server_API.app.api.v1.utils.chat_import_transport import ChatImportRoute
-from tldw_Server_API.app.api.v1.utils.workspace_chat_startup_transport import WorkspaceStartupRoute
 
 # Schemas
 from tldw_Server_API.app.api.v1.schemas.chat_conversation_schemas import (
     ConversationScopeParams,
 )
 from tldw_Server_API.app.api.v1.schemas.chat_import_schemas import ChatImportRequest
-from tldw_Server_API.app.api.v1.schemas.document_chat_schemas import validate_document_chat_citations
 from tldw_Server_API.app.api.v1.schemas.chat_session_schemas import (
     AssistantOverlaySettings,
     AuthorNoteInfoResponse,
@@ -103,20 +99,22 @@ from tldw_Server_API.app.api.v1.schemas.chat_session_schemas import (
     PresetUpdate,
     PromptPreviewResponse,
 )
+from tldw_Server_API.app.api.v1.schemas.document_chat_schemas import validate_document_chat_citations
 from tldw_Server_API.app.api.v1.schemas.workspace_chat_startup_schemas import (
     STARTUP_IDEMPOTENCY_KEY_PATTERN,
     WorkspaceChatStartupRequest,
 )
+from tldw_Server_API.app.api.v1.utils.chat_import_transport import ChatImportRoute
 from tldw_Server_API.app.api.v1.utils.chat_message_images import (
     _complete_message_images,
     _detect_image_mime_type,
     format_message_content,
     message_image_pixel_count,
-    read_messages_with_images,
 )
 from tldw_Server_API.app.api.v1.utils.deprecation import build_deprecation_headers
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
-from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta, build_page_pagination_meta
+from tldw_Server_API.app.api.v1.utils.workspace_chat_startup_transport import WorkspaceStartupRoute
 
 # Character chat helpers
 from tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade import (
@@ -155,14 +153,32 @@ from tldw_Server_API.app.core.Character_Chat.constants import (
 )
 from tldw_Server_API.app.core.Character_Chat.roleplay_prompt_effects import (
     _extract_character_default_author_note as _extract_character_default_author_note,
+)
+from tldw_Server_API.app.core.Character_Chat.roleplay_prompt_effects import (
     _extract_character_memory_note as _extract_character_memory_note,
+)
+from tldw_Server_API.app.core.Character_Chat.roleplay_prompt_effects import (
     _inject_author_note_from_settings as _inject_author_note_from_settings,
+)
+from tldw_Server_API.app.core.Character_Chat.roleplay_prompt_effects import (
     _insert_author_note_at_depth as _insert_author_note_at_depth,
+)
+from tldw_Server_API.app.core.Character_Chat.roleplay_prompt_effects import (
     _insert_author_note_message as _insert_author_note_message,
+)
+from tldw_Server_API.app.core.Character_Chat.roleplay_prompt_effects import (
     _normalize_memory_scope as _normalize_memory_scope,
+)
+from tldw_Server_API.app.core.Character_Chat.roleplay_prompt_effects import (
     _normalize_note_text as _normalize_note_text,
+)
+from tldw_Server_API.app.core.Character_Chat.roleplay_prompt_effects import (
     _resolve_author_note_position as _resolve_author_note_position,
+)
+from tldw_Server_API.app.core.Character_Chat.roleplay_prompt_effects import (
     _resolve_author_note_text as _resolve_author_note_text,
+)
+from tldw_Server_API.app.core.Character_Chat.roleplay_prompt_effects import (
     inject_character_memory_rows,
     insert_character_greeting,
 )
@@ -189,6 +205,20 @@ from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime i
 )
 
 MAX_STREAM_PERSIST_USAGE_BYTES = 4_096
+import tldw_Server_API.app.api.v1.utils.chat_message_images as _chat_message_images
+import tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade as _Character_Chat_Lib_facade
+import tldw_Server_API.app.core.Character_Chat.chat_settings_validation as _chat_settings_validation
+import tldw_Server_API.app.core.Character_Chat.constants as _constants
+import tldw_Server_API.app.core.Chat.chat_service as _chat_service
+import tldw_Server_API.app.core.Chat.prompt_cost_guardrails as _prompt_cost_guardrails
+import tldw_Server_API.app.core.Chat.streaming_utils as _streaming_utils
+import tldw_Server_API.app.core.config as _config
+import tldw_Server_API.app.core.LLM_Calls.bounded_daemon as _bounded_daemon
+import tldw_Server_API.app.core.LLM_Calls.provider_metadata as _provider_metadata
+import tldw_Server_API.app.core.LLM_Calls.routing as _routing
+import tldw_Server_API.app.core.Provider_Credentials.byok_helpers as _byok_helpers
+import tldw_Server_API.app.core.Utils.common as _common
+import tldw_Server_API.app.core.Workspaces.chat_startup as _chat_startup
 from tldw_Server_API.app.core.Character_Chat.emote_directives import (
     CharacterEmoteEvent,
     append_character_emote_prompt_instruction,
@@ -245,7 +275,6 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     InputError,
 )
 from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
-from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.ResearchSessionsDB import ResearchSessionsDB
 from tldw_Server_API.app.core.LLM_Calls.adapter_utils import provider_auth_is_resolved
 from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
@@ -274,6 +303,13 @@ from tldw_Server_API.app.core.Research.service import ResearchService
 
 # Completion schemas centralized in schemas/chat_session_schemas.py
 from tldw_Server_API.app.core.Streaming.streams import SSEStream
+from tldw_Server_API.app.core.Sync.v2.chat_first_link import conversation_payload as _conversation_sync_payload
+from tldw_Server_API.app.core.Sync.v2.chat_payloads import (
+    conversation_tombstone_payload,
+)
+from tldw_Server_API.app.core.Sync.v2.chat_payloads import (
+    message_tombstone_payload as _message_tombstone_payload,
+)
 from tldw_Server_API.app.core.Sync.v2.errors import SyncStoreError
 from tldw_Server_API.app.core.Sync.v2.server_origin import (
     AppliedServerOriginObject,
@@ -283,9 +319,11 @@ from tldw_Server_API.app.core.Sync.v2.server_origin import (
     capture_applied_server_origin_write,
     capture_server_origin_mutation,
     delete_unenrolled_server_origin_objects,
-    get_active_server_origin_sync_service_for_user,
     server_origin_object_id,
     server_origin_stable_key,
+)
+from tldw_Server_API.app.core.Sync.v2.server_origin import (
+    get_active_chat_server_origin_sync_service_for_user as get_active_server_origin_sync_service_for_user,
 )
 from tldw_Server_API.app.core.Sync.v2.service import SyncV2Service
 from tldw_Server_API.app.core.testing import is_test_context, is_truthy
@@ -295,20 +333,6 @@ from tldw_Server_API.app.core.Visual_Identities.service import VisualIdentitySer
 from tldw_Server_API.app.core.Workspaces.assistant_defaults import project_assistant_startup
 
 from .llm_providers import get_configured_providers
-import tldw_Server_API.app.api.v1.utils.chat_message_images as _chat_message_images
-import tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade as _Character_Chat_Lib_facade
-import tldw_Server_API.app.core.Character_Chat.chat_settings_validation as _chat_settings_validation
-import tldw_Server_API.app.core.Character_Chat.constants as _constants
-import tldw_Server_API.app.core.Chat.chat_service as _chat_service
-import tldw_Server_API.app.core.Chat.prompt_cost_guardrails as _prompt_cost_guardrails
-import tldw_Server_API.app.core.Chat.streaming_utils as _streaming_utils
-import tldw_Server_API.app.core.LLM_Calls.bounded_daemon as _bounded_daemon
-import tldw_Server_API.app.core.LLM_Calls.provider_metadata as _provider_metadata
-import tldw_Server_API.app.core.LLM_Calls.routing as _routing
-import tldw_Server_API.app.core.Provider_Credentials.byok_helpers as _byok_helpers
-import tldw_Server_API.app.core.Utils.common as _common
-import tldw_Server_API.app.core.Workspaces.chat_startup as _chat_startup
-import tldw_Server_API.app.core.config as _config
 
 _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS = (
     ChatAPIError,
@@ -965,26 +989,6 @@ def _chat_hard_delete_sync_unsupported_error() -> HTTPException:
             "message": "Sync v2 M1 does not support permanently deleting chat conversations through this endpoint.",
         },
     )
-
-
-def _conversation_sync_payload(row: Mapping[str, Any]) -> dict[str, object]:
-    return {
-        "title": row.get("title"),
-        "root_id": row.get("root_id") or row.get("id"),
-        "assistant_kind": row.get("assistant_kind"),
-        "assistant_id": row.get("assistant_id"),
-        "character_id": row.get("character_id"),
-        "persona_memory_mode": row.get("persona_memory_mode"),
-        "state": row.get("state"),
-        "topic_label": row.get("topic_label"),
-        "cluster_id": row.get("cluster_id"),
-        "source": row.get("source"),
-        "external_ref": row.get("external_ref"),
-        "rating": row.get("rating"),
-        "client_id": row.get("client_id"),
-        "scope_type": row.get("scope_type") or "global",
-        "workspace_id": row.get("workspace_id"),
-    }
 
 
 def _extract_character_latest_user_turn_text(
@@ -2517,7 +2521,7 @@ def _load_owned_research_attachment_run(
     run_id: str,
 ) -> Any | None:
     try:
-        db = ResearchSessionsDB(DatabasePaths.get_research_sessions_db_path(owner_user_id))
+        db = ResearchSessionsDB.for_user(owner_user_id)
         session = db.get_session(run_id)
     except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS:
         return None
@@ -3830,12 +3834,16 @@ def _maybe_trigger_character_memory_extraction(
     provider = extraction_cfg.get("provider") or "openai"
     model = extraction_cfg.get("model")
 
+    from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import owns_chacha_checkouts
+
+    @owns_chacha_checkouts(independent=True)
     def _run_extraction() -> None:
         from tldw_Server_API.app.api.v1.endpoints.character_memory import (
             get_or_create_character_persona_profile,
         )
         from tldw_Server_API.app.core.Character_Chat.modules.character_memory_extraction import (
             extract_character_memories,
+            persist_extracted_memories,
         )
 
         try:
@@ -3843,8 +3851,7 @@ def _maybe_trigger_character_memory_extraction(
             existing = db.list_persona_memory_entries(
                 user_id=user_id, persona_id=persona_id, include_archived=True, include_deleted=False, limit=1000,
             )
-            messages = db.get_messages_for_conversation(chat_id, limit=50, offset=0) or []
-            messages = [m for m in messages if not m.get("deleted")]
+            messages = db.get_recent_memory_messages(chat_id, 50, conversation_client_id=conversation["client_id"])
             if not messages:
                 return
 
@@ -3856,25 +3863,13 @@ def _maybe_trigger_character_memory_extraction(
                 api_endpoint=provider,
                 model=model,
             )
-            for mem in extraction.unique:
-                try:
-                    db.add_persona_memory_entry({
-                        "persona_id": persona_id,
-                        "user_id": user_id,
-                        "memory_type": mem["category"],
-                        "content": mem["content"],
-                        "salience": mem["salience"],
-                        "source_conversation_id": chat_id,
-                    })
-                except Exception as exc:
-                    logger.debug("Failed to persist auto-extracted memory: {}", exc)
-            if extraction.unique:
-                logger.info(
-                    "Auto-extracted {} character memories for chat {} (char={})",
-                    len(extraction.unique), chat_id, char_name,
-                )
+            saved = persist_extracted_memories(
+                db, extraction.unique, user_id=user_id, persona_id=persona_id, chat_id=chat_id,
+            )
+            if saved:
+                logger.info("Auto-extracted {} character memories for chat {} (char={})", len(saved), chat_id, char_name)
         except Exception as exc:
-            logger.warning("Background character memory extraction failed: {}", exc)
+            logger.warning("Background character memory extraction failed ({})", type(exc).__name__)
 
     background_tasks.add_task(_run_extraction)
 
@@ -5488,6 +5483,7 @@ async def list_presets(
     response_model=PresetDetail,
     status_code=status.HTTP_201_CREATED,
     summary="Create a custom prompt preset",
+    responses={409: {"description": "An active or deleted custom preset already uses this ID."}},
     tags=["Presets"],
 )
 async def create_preset(
@@ -5495,13 +5491,17 @@ async def create_preset(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     current_user: User = Depends(get_request_user),
 ):
-    """Create a new user-defined prompt preset."""
-    created = db.upsert_prompt_preset(
-        preset_id=body.preset_id,
-        name=body.name,
-        section_order=body.section_order,
-        section_templates=body.section_templates,
-    )
+    """Create a custom preset. Deleted preset IDs remain reserved."""
+    try:
+        created = db.upsert_prompt_preset(
+            preset_id=body.preset_id,
+            name=body.name,
+            section_order=body.section_order,
+            section_templates=body.section_templates,
+            create_only=True,
+        )
+    except ConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Preset ID is already in use") from exc
     if not created:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -6779,6 +6779,7 @@ async def _complete_roleplay_resume(
     db: CharactersRAGDB,
     current_user: User,
     http_request: Request | None,
+    http_response: Response | None,
 ) -> CharacterChatCompletionV2Response:
     """Dispatch saved behavior, then retain the reply even when its commit is refused."""
     from tldw_Server_API.app.core.Character_Chat.roleplay_resume_contract import (
@@ -6801,6 +6802,8 @@ async def _complete_roleplay_resume(
             owner_client_id=str(current_user.id),
         )
         if "completed" in prepared:
+            if http_response is not None:
+                http_response.headers["Idempotency-Replayed"] = "true"
             return CharacterChatCompletionV2Response.model_validate(prepared["completed"])
         if _active_chat_sync_service(current_user, ConversationScopeParams()) is not None:
             raise RoleplayResumeConflictError("resume_sync_unsupported")
@@ -6894,8 +6897,9 @@ async def _complete_roleplay_resume(
         )
         if _is_character_lazy_stream(result):
             await _close_character_provider_stream(result, owned_cleanup=True)
-        content = _roleplay_nonstream_text(result)
-        if content is None:
+        completion = resolve_character_emote_completion(_roleplay_nonstream_text(result) or "")
+        content = completion.clean_text
+        if not content.strip():
             raise HTTPException(
                 status_code=502,
                 detail="The provider returned no usable assistant text.",
@@ -6916,7 +6920,7 @@ async def _complete_roleplay_resume(
         unsaved_reason = "reply_too_large" if len(content) > MAX_PERSIST_CONTENT_LENGTH else None
         if unsaved_reason is None:
             try:
-                receipt = await await_owned_worker(
+                receipt, replayed = await await_owned_worker(
                     run_in_threadpool(
                         db.conversation_resume_store.commit_roleplay_resume_generation,
                         chat_id,
@@ -6924,6 +6928,7 @@ async def _complete_roleplay_resume(
                         content,
                         owner_client_id=str(current_user.id),
                         validate_message_count=validate_persist,
+                        emote_events=completion.emote_events,
                     )
                 )
             except RoleplayResumeConflictError as exc:
@@ -6941,6 +6946,8 @@ async def _complete_roleplay_resume(
                 )
                 unsaved_reason = "persistence_unavailable"
             else:
+                if http_response is not None:
+                    http_response.headers["Idempotency-Replayed"] = "true" if replayed else "false"
                 return CharacterChatCompletionV2Response.model_validate(receipt)
         context = prepared["context"]
         return CharacterChatCompletionV2Response.model_validate(
@@ -6953,6 +6960,7 @@ async def _complete_roleplay_resume(
                 "user_message_id": contract["input_message_id"],
                 "assistant_message_id": None,
                 "assistant_content": content,
+                "mood_label": completion.mood_label,
                 "speaker_character_id": context["character_id"],
                 "speaker_character_name": context["card"]["name"],
                 "lorebook_diagnostics": context.get("lorebook_diagnostics"),
@@ -6993,6 +7001,7 @@ async def character_chat_completion(
     current_user: User = Depends(get_request_user),
     background_tasks: BackgroundTasks = None,
     http_request: Request = None,
+    http_response: Response = None,
 ):
     """Perform a character chat completion using configured providers and persist results optionally.
 
@@ -7023,6 +7032,7 @@ async def character_chat_completion(
                 db,
                 current_user,
                 http_request,
+                http_response,
             )
 
         # Validate and ownership
@@ -8209,8 +8219,12 @@ async def list_chat_sessions(
                     conv["message_count"] = message_counts.get(conv_id, 0)
                     continue
 
-                messages = db.get_messages_for_conversation(conv["id"], limit=1000)
-                conv["message_count"] = len(messages) if messages else 0
+                # Bounded fallback: a per-conversation COUNT(*) — never
+                # materialize message rows just to count them.
+                try:
+                    conv["message_count"] = db.count_messages_for_conversation(conv_id)
+                except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS:
+                    conv["message_count"] = 0
         else:
             for conv in user_conversations:
                 conv["message_count"] = None
@@ -8222,10 +8236,24 @@ async def list_chat_sessions(
         )
         chats: list[ChatSessionListItem] = []
         workspace_visibility_cache: dict[str, bool] = {}
+        settings_map: dict[str, dict[str, Any]] = {}
+        if include_settings:
+            settings_ids = [str(conv["id"]) for conv in user_conversations if conv.get("id")]
+            if settings_ids:
+                if hasattr(db, "get_conversation_settings_for_ids"):
+                    settings_map = db.get_conversation_settings_for_ids(settings_ids)
+                else:
+                    # Compatibility fallback for DB objects exposing only the
+                    # per-conversation API.
+                    settings_map = {
+                        conv_id: row
+                        for conv_id in settings_ids
+                        if (row := db.get_conversation_settings(conv_id)) is not None
+                    }
         for conv in user_conversations:
             settings_payload: Optional[dict[str, Any]] = None
             if include_settings:
-                settings_row = db.get_conversation_settings(conv['id'])
+                settings_row = settings_map.get(str(conv['id']))
                 stored_settings = (settings_row or {}).get("settings")
                 settings_payload = _public_chat_settings(stored_settings)
             chats.append(
@@ -8379,6 +8407,17 @@ async def get_chat_settings(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     current_user: User = Depends(get_request_user),
 ):
+    return await run_in_threadpool(_get_chat_settings_sync, chat_id, scope_type, workspace_id, db, current_user)
+
+
+def _get_chat_settings_sync(
+    chat_id: str,
+    scope_type: Literal["global", "workspace"] | None,
+    workspace_id: str | None,
+    db: CharactersRAGDB,
+    current_user: User,
+) -> ChatSettingsResponse:
+    """Keep attachment lookups and the settings operation on one worker thread."""
     try:
         scope = _resolve_chat_scope(scope_type, workspace_id)
         conversation = db.get_conversation_by_id(chat_id)
@@ -8459,6 +8498,18 @@ async def update_chat_settings(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     current_user: User = Depends(get_request_user),
 ):
+    return await run_in_threadpool(_update_chat_settings_sync, payload, chat_id, scope_type, workspace_id, db, current_user)
+
+
+def _update_chat_settings_sync(
+    payload: ChatSettingsUpdate,
+    chat_id: str,
+    scope_type: Literal["global", "workspace"] | None,
+    workspace_id: str | None,
+    db: CharactersRAGDB,
+    current_user: User,
+) -> ChatSettingsResponse:
+    """Keep attachment lookups and the settings operation on one worker thread."""
     try:
         scope = _resolve_chat_scope(scope_type, workspace_id)
         conversation = db.get_conversation_by_id(chat_id)
@@ -8704,33 +8755,43 @@ async def delete_chat_session(
                 owner = str(current_user.id)
 
                 def message_tombstone_payload(message_id: str) -> dict[str, object]:
-                    return {
-                        "id": message_id,
-                        "deleted": True,
-                        "conversation_id": chat_id,
-                        "client_id": owner,
-                        "owner_user_id": owner,
-                    }
+                    return _message_tombstone_payload(message_id, chat_id, owner)
 
-                chat_tombstone_payload: dict[str, object] = {
-                    "id": chat_id,
-                    "deleted": True,
-                    "client_id": owner,
-                    "owner_user_id": owner,
-                }
+                chat_tombstone_payload = conversation_tombstone_payload(chat_id, owner)
 
+                # Each direct delete records its id-only tombstones in its own transaction
+                # (owner decision 35). Whether Sync takes them is known only after it commits:
+                # if the dataset is blocked or Sync fails, the outbox drain publishes them
+                # later, messages before the chat; if they are published at once, the drain
+                # finds them and drops the records.
                 def delete_messages_directly(unpublished: Sequence[tuple[str, str]]) -> None:
                     # The chat is in the list when it is unpublished too. It goes last, below.
                     with db.transaction() as conn:
                         for domain, message_id in unpublished:
                             if domain == "chat.message":
                                 db.soft_delete_message(message_id, message_versions[message_id], conn=conn)
+                                db.sync_outbox.enqueue(
+                                    conn,
+                                    owner_id=owner,
+                                    domain="chat.message",
+                                    object_id=message_id,
+                                    conversation_id=chat_id,
+                                    tombstone_payload=message_tombstone_payload(message_id),
+                                )
 
                 def delete_chat_directly(_unpublished: Sequence[tuple[str, str]]) -> None:
-                    db.soft_delete_conversation(
-                        chat_id,
-                        expected_version if expected_version is not None else conversation.get('version', 1),
-                    )
+                    with db.transaction() as conn:
+                        db.soft_delete_conversation(
+                            chat_id,
+                            expected_version if expected_version is not None else conversation.get('version', 1),
+                        )
+                        db.sync_outbox.enqueue(
+                            conn,
+                            owner_id=owner,
+                            domain="chat.conversation",
+                            object_id=chat_id,
+                            tombstone_payload=chat_tombstone_payload,
+                        )
 
                 # One check covers the whole chat, so a dataset that cannot take a needed
                 # tombstone refuses the request before anything is deleted.
@@ -8798,8 +8859,9 @@ async def delete_chat_session(
                         payload=chat_tombstone_payload,
                         source="server_api",
                     )
-            except (ConflictError, CharactersRAGDBError):
-                # A refused direct delete is the owner database's answer, not a Sync failure.
+            except (ConflictError, CharactersRAGDBError, InputError):
+                # A refused direct delete, or its outbox record, is the owner database's answer,
+                # not a Sync failure. ChaChaNotes' InputError is a ValueError, not a CharactersRAGDBError.
                 raise
             except Exception as sync_exc:
                 raise _chat_sync_http_error(sync_exc) from sync_exc
@@ -8819,9 +8881,15 @@ async def delete_chat_session(
     except ConflictError as e:
         logger.warning(f"Conflict deleting chat session {chat_id}: {e}")
         raise map_db_error_to_http(e) from e
-    except CharactersRAGDBError as e:
+    except (CharactersRAGDBError, InputError) as e:
         logger.error(f"DB error deleting chat session {chat_id}: {e}", exc_info=True)
-        raise map_db_error_to_http(e, default_detail="Failed to delete chat session") from e
+        # An InputError here comes from the server's own outbox write, not from the request.
+        raise map_db_error_to_http(
+            e,
+            default_detail="Failed to delete chat session",
+            input_status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            input_detail="Failed to delete chat session",
+        ) from e
     except HTTPException:
         raise
     except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS as e:

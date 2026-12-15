@@ -202,6 +202,26 @@ class TestTTSServiceV2:
         assert payload == b"mock audio data"
 
     @pytest.mark.asyncio
+    async def test_synthesis_reuses_the_ready_resource_manager(self, service, monkeypatch):
+        from tldw_Server_API.app.core.TTS import tts_config, tts_resource_manager
+
+        monkeypatch.setattr(tts_resource_manager, "_resource_manager", None)
+        monkeypatch.setattr(tts_resource_manager._manager_state, "shutdown", None)
+        adapter = MockAdapter({"name": "mock"})
+        await adapter.initialize()
+        service.factory.get_adapter_by_model = AsyncMock(return_value=adapter)
+        try:
+            with patch.object(tts_config, "get_tts_config", wraps=tts_config.get_tts_config) as config_read:
+                for stream in (False, True, False):
+                    request = OpenAISpeechRequest(input="Test text", model="mock", voice="voice1", response_format="mp3")
+                    request.stream = stream
+                    payload = b"".join([chunk async for chunk in service.generate_speech(request)])
+                    assert payload == (b"mock stream data" if stream else b"mock audio data")
+                config_read.assert_called_once_with()
+        finally:
+            await tts_resource_manager.close_resource_manager()
+
+    @pytest.mark.asyncio
     async def test_generate_stream(self, service):
         """Test streaming generation"""
         # Use OpenAISpeechRequest

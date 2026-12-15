@@ -4,15 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
-import threading
 import time
 import uuid
-from pathlib import Path
 from typing import Any, Union
 from uuid import UUID
 
-from cachetools import LRUCache
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from loguru import logger
 
@@ -23,10 +19,11 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     get_auth_principal,
     get_request_user,
     rbac_rate_limit,
+    require_expected_user_if_present,
 )
 from tldw_Server_API.app.api.v1.API_Deps.Collections_DB_Deps import get_collections_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
-from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
+from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import get_job_manager
 from tldw_Server_API.app.api.v1.schemas.data_tables_schemas import (
     DataTableColumn,
     DataTableContentUpdateRequest,
@@ -52,7 +49,14 @@ from tldw_Server_API.app.api.v1.schemas.file_artifacts_schemas import (
     FileCreateRequest,
     FileExportRequest,
 )
+from tldw_Server_API.app.api.v1.utils.data_tables_responses import (
+    parse_json_value as _parse_json_value,
+)
+from tldw_Server_API.app.api.v1.utils.data_tables_responses import (
+    table_summary_from_row as _table_summary_from_row,
+)
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.core.AuthNZ.permissions import (
     MEDIA_CREATE,
     MEDIA_DELETE,
@@ -61,6 +65,7 @@ from tldw_Server_API.app.core.AuthNZ.permissions import (
 )
 from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+from tldw_Server_API.app.core.config_sections.jobs import data_tables_jobs_queue
 from tldw_Server_API.app.core.Data_Tables.publication import (
     PROTOCOL_KEY,
     public_generation_result,
@@ -84,18 +89,10 @@ from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Logging.log_context import ensure_request_id, ensure_traceparent
 from tldw_Server_API.app.core.Utils.Utils import sanitize_filename
 
-router = APIRouter(prefix="/data-tables", tags=["data-tables"])
+router = APIRouter(dependencies=[Depends(require_expected_user_if_present)], prefix="/data-tables", tags=["data-tables"])
 
-MAX_CACHED_JOB_MANAGER_INSTANCES = 4
 DATA_TABLE_GENERATION_FAILED_DETAIL = "Data table generation failed"
-_job_manager_cache: LRUCache = LRUCache(maxsize=MAX_CACHED_JOB_MANAGER_INSTANCES)
-_job_manager_lock = threading.Lock()
 _ADMIN_CLAIM_PERMISSIONS = PLATFORM_ADMIN_PERMISSIONS  # see core/AuthNZ/platform_admin.py
-
-
-def _data_tables_jobs_queue() -> str:
-    """Return the configured jobs queue for data tables workers."""
-    return (os.getenv("DATA_TABLES_JOBS_QUEUE") or "default").strip() or "default"
 
 
 def _file_artifacts_http_exception(exc: FileArtifactsError) -> HTTPException:
@@ -126,42 +123,6 @@ def _mark_data_table_generate_failed(
         )
     except Exception:
         logger.debug("data_tables.generate: failed to mark table as failed")
-
-
-def get_job_manager() -> JobManager:
-    """Return a cached JobManager instance keyed by JOBS_DB_URL or JOBS_DB_PATH."""
-    db_url = (os.getenv("JOBS_DB_URL") or "").strip()
-    db_path = (os.getenv("JOBS_DB_PATH") or "").strip()
-    cache_key = f"url:{db_url}" if db_url else f"path:{db_path or 'default'}"
-    with _job_manager_lock:
-        cached = _job_manager_cache.get(cache_key)
-        if cached is not None:
-            return cached
-
-        if db_url:
-            backend = "postgres" if db_url.startswith("postgres") else None
-            job_manager = JobManager(backend=backend, db_url=db_url)
-        elif db_path:
-            job_manager = JobManager(db_path=Path(db_path))
-        else:
-            job_manager = JobManager()
-
-        _job_manager_cache[cache_key] = job_manager
-        return job_manager
-
-
-def _parse_json_value(raw: str | None) -> Any:
-    """Parse a JSON string when possible, otherwise return the original value."""
-    if raw is None:
-        return None
-    if not isinstance(raw, str):
-        return raw
-    if not raw.strip():
-        return None
-    try:
-        return json.loads(raw)
-    except json.JSONDecodeError:
-        return raw
 
 
 def _model_dump(obj: Any) -> dict[str, Any]:
@@ -222,37 +183,6 @@ def _resolve_owner_id(principal: AuthPrincipal, current_user: User) -> int | str
     raise HTTPException(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         detail="owner_user_id_invalid",
-    )
-
-
-def _table_summary_from_row(
-    row: dict[str, Any],
-    *,
-    column_count: int | None = None,
-    source_count: int | None = None,
-) -> DataTableSummary:
-    """Build a DataTableSummary response from a database row."""
-    return DataTableSummary(
-        uuid=str(row.get("uuid") or ""),
-        name=str(row.get("name") or ""),
-        description=row.get("description"),
-        workspace_tag=row.get("workspace_tag"),
-        prompt=str(row.get("prompt") or ""),
-        column_hints=_parse_json_value(row.get("column_hints_json")),
-        status=str(row.get("status") or ""),
-        row_count=int(row.get("row_count") or 0),
-        column_count=column_count
-        if column_count is not None
-        else row.get("column_count"),
-        generation_model=row.get("generation_model"),
-        last_error=row.get("last_error"),
-        created_at=row.get("created_at"),
-        updated_at=row.get("updated_at"),
-        last_modified=row.get("last_modified"),
-        version=int(row.get("version")) if row.get("version") is not None else None,
-        source_count=source_count
-        if source_count is not None
-        else row.get("source_count"),
     )
 
 
@@ -482,7 +412,7 @@ async def generate_data_table(
     table_id = None
     table_uuid = None
     owner_user_id = _resolve_owner_id(principal, current_user)
-    reservation = {"key": str(uuid.uuid4()), "owner": str(current_user.id), "queue": _data_tables_jobs_queue()}
+    reservation = {"key": str(uuid.uuid4()), "owner": str(current_user.id), "queue": data_tables_jobs_queue()}
     generation_job = json.dumps(reservation, sort_keys=True)
 
     try:
@@ -935,18 +865,14 @@ async def update_data_table_content(
             name_key = name.lower()
             if name_key in seen_names:
                 raise InputError("duplicate_column_name")
-            source_column_id = (col.column_id or "").strip()
-            if source_column_id:
-                if source_column_id in seen_ids:
-                    raise InputError("duplicate_column_id")
-                seen_ids.add(source_column_id)
-            # Always generate new IDs to avoid unique constraint collisions on soft-deleted columns.
-            column_id = str(uuid.uuid4())
+            column_id = (col.column_id or "").strip() or str(uuid.uuid4())
+            if column_id in seen_ids:
+                raise InputError("duplicate_column_id")
+            seen_ids.add(column_id)
             seen_names.add(name_key)
             columns_payload.append(
                 {
                     "column_id": column_id,
-                    "source_column_id": source_column_id or None,
                     "name": name,
                     "type": col.type,
                     "description": col.description,
@@ -957,6 +883,7 @@ async def update_data_table_content(
 
         rows_payload: list[dict[str, Any]] = []
         seen_row_indexes: set[int] = set()
+        seen_row_ids: set[str] = set()
         for idx, row in enumerate(req.rows or []):
             if not isinstance(row, dict):
                 raise InputError("row_payload_invalid")
@@ -971,17 +898,13 @@ async def update_data_table_content(
             for column in columns_payload:
                 col_id = column["column_id"]
                 col_name = column["name"]
-                source_id = column.get("source_column_id")
-                if source_id and source_id in row_payload:
-                    value = row_payload.get(source_id)
-                elif col_id in row_payload:
+                if col_id in row_payload:
                     value = row_payload.get(col_id)
                 elif col_name in row_payload:
                     value = row_payload.get(col_name)
                 else:
                     value = None
                 row_json[col_id] = value
-            row_id = row.get("row_id") if isinstance(row.get("row_id"), str) else None
             row_index = row.get("row_index", idx)
             try:
                 row_index = int(row_index) if row_index is not None else idx
@@ -990,9 +913,15 @@ async def update_data_table_content(
             if row_index in seen_row_indexes:
                 raise InputError("duplicate_row_index")
             seen_row_indexes.add(row_index)
+            row_id = row.get("row_id")
+            if not isinstance(row_id, str) or not row_id:
+                row_id = str(uuid.uuid4())
+            if row_id in seen_row_ids:
+                raise InputError("duplicate_row_id")
+            seen_row_ids.add(row_id)
             rows_payload.append(
                 {
-                    "row_id": row_id or str(uuid.uuid4()),
+                    "row_id": row_id,
                     "row_index": row_index,
                     "row_json": row_json,
                 }
@@ -1169,7 +1098,7 @@ async def regenerate_data_table(
     if prompt_override == "":
         prompt_override = None
 
-    reservation = {"key": str(uuid.uuid4()), "owner": str(current_user.id), "queue": _data_tables_jobs_queue()}
+    reservation = {"key": str(uuid.uuid4()), "owner": str(current_user.id), "queue": data_tables_jobs_queue()}
     payload: dict[str, Any] = {
         PROTOCOL_KEY: 1,
         "generation_key": reservation["key"],

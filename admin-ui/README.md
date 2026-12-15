@@ -168,6 +168,8 @@ The projects run sequentially so Next.js never has two servers sharing one build
 directory. Each project also runs with `--workers=1` because its tests share one
 managed backend instance.
 
+The JWT webhook lifecycle test listens on `127.0.0.1:8080`. Keep that port free for the local receiver. The default outbound policy permits this port.
+
 To build and run only one auth mode:
 
 ```bash

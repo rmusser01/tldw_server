@@ -207,6 +207,7 @@ Three-region layout in media detail view:
    - `Auto -> auto`, `Plain -> plain`, `Markdown -> markdown`, `Rich -> html`
 3. `node_id` stability scope:
    - guaranteed stable only within a `(media_id, navigation_version)` pair.
+   - the server checks the active Media record before reusing a cached tree or excerpt. A change to a contributing document version, selected transcript, file registration, structure record, or chunk generation refreshes the navigation snapshot.
    - not guaranteed stable across reprocess/version/source-priority changes.
 4. Resume scope keying:
    - all persisted client resume data is scoped by `(server_fingerprint, user_id)`.

@@ -1,5 +1,5 @@
 import React from "react"
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { CollectionsPlaygroundPage } from "../../index"
 import { useCollectionsStore } from "@/store/collections"
@@ -143,6 +143,29 @@ afterEach(() => {
 })
 
 describe("Collections reading import jobs", () => {
+  it("announces accepted work and its partial success in the same region", async () => {
+    const response = delayed<ReadingImportJobStatus>()
+    api.getReadingImportJob.mockReturnValueOnce(response.promise)
+    mountImport()
+    const region = screen.getByRole("status", { name: "Import" })
+
+    await upload()
+    expect(region).toHaveTextContent("Current status: Queued")
+    await tick(350)
+    expect(requested()).toEqual([7])
+    await act(async () => {
+      const job = completed()
+      response.resolve({ ...job, result: { ...job.result!, errors: ["Could not save a tag"] } })
+    })
+
+    expect(screen.getByRole("heading", { name: "Import Complete" })).toBeVisible()
+    expect(screen.getByRole("status", { name: "Import" })).toBe(region)
+    expect(region).toHaveTextContent("Import Complete. Imported: 3, Updated: 0, Skipped: 0. Import errors: 1")
+    expect(within(region).queryByRole("button")).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "Import More" }))
+    expect(region).toBeEmptyDOMElement()
+  })
+
   it("resumes the accepted job after leaving Collections before its first GET", async () => {
     const page = mountImport()
     await upload()
@@ -377,11 +400,15 @@ describe("Collections reading import jobs", () => {
         error_message: "unreadable entry"
       })
       mountImport()
+      const region = screen.getByRole("status", { name: "Import" })
       await upload()
+      expect(region).toHaveTextContent("Current status: Queued")
       await tick(6500)
       expect(screen.getByText("Import Failed")).toBeVisible()
       expect(screen.getByText("unreadable entry")).toBeVisible()
       expect(summary(1)).toBeVisible()
+      expect(screen.getByRole("status", { name: "Import" })).toBe(region)
+      expect(region).toHaveTextContent("Import Failed. unreadable entry. Imported: 1, Updated: 0, Skipped: 0")
       expect(screen.queryByText("Import Complete")).toBeNull()
       fireEvent.click(screen.getByRole("button", { name: "Try Again" }))
       expect(screen.getByText("Select import source:")).toBeVisible()

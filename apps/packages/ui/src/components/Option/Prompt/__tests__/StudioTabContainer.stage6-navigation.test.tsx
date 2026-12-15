@@ -150,6 +150,23 @@ vi.mock("antd", () => ({
       <div data-testid="mock-popover-content">{content}</div>
     </div>
   ),
+  Drawer: ({ open, children, title }: any) =>
+    open ? (
+      <div data-testid="mock-drawer">
+        <div>{title}</div>
+        {children}
+      </div>
+    ) : null,
+  Input: (props: any) => <input {...props} />,
+  InputNumber: ({ value, onChange, ...rest }: any) => (
+    <input
+      type="number"
+      value={value ?? ""}
+      onChange={(e) => onChange?.(Number(e.target.value))}
+      {...rest}
+    />
+  ),
+  Divider: () => <hr />,
   Switch: ({ checked, onChange, ...rest }: any) => (
     <button
       type="button"
@@ -471,6 +488,8 @@ describe("StudioTabContainer stage 6 navigation and polling", () => {
       </MemoryRouter>
     )
 
+    fireEvent.click(screen.getByTestId("studio-settings-button"))
+
     expect(screen.getByTestId("select-option-none")).toHaveTextContent(
       "No default project"
     )
@@ -544,7 +563,7 @@ describe("StudioTabContainer stage 6 navigation and polling", () => {
       </MemoryRouter>
     )
 
-    expect(screen.getByTestId("studio-settings-button")).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("studio-settings-button"))
     fireEvent.click(screen.getByTestId("select-option-12"))
 
     await waitFor(() => {
@@ -633,6 +652,7 @@ describe("StudioTabContainer stage 6 navigation and polling", () => {
       </MemoryRouter>
     )
 
+    fireEvent.click(screen.getByTestId("studio-settings-button"))
     const autoSyncToggle = screen.getByTestId("studio-settings-auto-sync")
     autoSyncToggle.click()
 

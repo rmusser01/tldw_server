@@ -994,7 +994,7 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
     expect(dialog).toHaveTextContent("research-workspace-workspace-1-abcd")
     expect(dialog).toHaveTextContent("Server receipt saved")
     expect(dialog).toHaveTextContent("Client deletion eligible")
-    expect(within(dialog).getByText("Client deletion eligible").nextElementSibling).toHaveTextContent("No")
+    expect(within(dialog).getByText("Client deletion eligible").nextElementSibling).toHaveTextContent("Yes")
     expect(screen.queryByText(/workspace-playground/i)).not.toBeInTheDocument()
     expect(screen.queryByTestId("workspace-trust-panel")).not.toBeInTheDocument()
   })
@@ -1224,10 +1224,10 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
   it("routes pane focus shortcuts and workspace creation shortcuts", () => {
     render(<ResearchWorkspace />)
 
-    fireEvent.keyDown(window, { key: "1", altKey: true })
+    fireEvent.keyDown(window, { key: "1", code: "Digit1", altKey: true, shiftKey: true })
     expect(testState.setLeftPaneCollapsed).toHaveBeenCalledWith(false)
 
-    fireEvent.keyDown(window, { key: "3", altKey: true })
+    fireEvent.keyDown(window, { key: "3", code: "Digit3", altKey: true, shiftKey: true })
     expect(testState.setRightPaneCollapsed).toHaveBeenCalledWith(false)
 
     fireEvent.keyDown(window, { key: "N", altKey: true, shiftKey: true })
@@ -1289,10 +1289,9 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
       screen.getByRole("link", { name: "Skip to studio panel" })
     ).toHaveAttribute("href", "#workspace-studio-panel")
 
-    expect(screen.getByRole("main")).toHaveAttribute(
-      "id",
-      "workspace-main-content"
-    )
+    expect(
+      screen.getByRole("region", { name: "Research chat" })
+    ).toHaveAttribute("id", "workspace-main-content")
     expect(
       screen.getByRole("complementary", { name: "Sources panel" })
     ).toBeInTheDocument()
@@ -1340,7 +1339,7 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
     )
     fireEvent.change(searchInput, { target: { value: "climate" } })
 
-    fireEvent.click(await screen.findByRole("button", { name: /Climate Action Report/ }))
+    fireEvent.click(await screen.findByRole("option", { name: /Climate Action Report/ }))
 
     await waitFor(() => {
       expect(testState.focusSourceById).toHaveBeenCalledWith("source-climate")
@@ -1377,7 +1376,7 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
     )
 
     fireEvent.change(searchInput, { target: { value: "moderate" } })
-    fireEvent.click(await screen.findByRole("button", { name: /Assistant message/ }))
+    fireEvent.click(await screen.findByRole("option", { name: /Assistant message/ }))
 
     await waitFor(() => {
       expect(testState.focusChatMessageById).toHaveBeenCalledWith(
@@ -1391,11 +1390,40 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
     )
 
     fireEvent.change(noteSearchInput, { target: { value: "confidence tracker" } })
-    fireEvent.click(await screen.findByRole("button", { name: /Confidence tracker/ }))
+    fireEvent.click(await screen.findByRole("option", { name: /Confidence tracker/ }))
 
     await waitFor(() => {
       expect(testState.focusWorkspaceNote).toHaveBeenCalledWith("title")
     })
+  })
+
+  it("loads relation tags and the observed link version when a linked global search result is opened", async () => {
+    mockGetWorkspaceCapabilities.mockResolvedValue(makeCapabilitiesPayload({ versioned_quick_note_unlink: true }))
+    mockBgRequest.mockImplementation(async ({ path }: { path: string }) => {
+      if (path.includes("/notes/research-workspace/")) return [{
+        id: "linked", title: "Linked mineral note", content: "Earlier body", workspace_note_id: 7,
+        workspace_tags: ["mineral"], workspace_link_version: 4, keywords: ["library-only"]
+      }]
+      if (path === "/api/v1/notes/linked") return {
+        id: "linked", title: "Linked mineral note", content: "Fresh body", keywords: ["library-only"], version: 8
+      }
+      return []
+    })
+    render(<ResearchWorkspace />)
+    fireEvent.keyDown(window, { key: "k", altKey: true })
+    fireEvent.change(await screen.findByPlaceholderText("Search sources, chat, and notes..."), {
+      target: { value: "Linked mineral note" }
+    })
+    fireEvent.click(await screen.findByRole("option", { name: /Linked mineral note/ }))
+    await waitFor(() => expect(testState.loadNote).toHaveBeenCalledWith(expect.objectContaining({
+      id: "linked", content: "Fresh body", version: 8, keywords: ["mineral"],
+      workspaceTagBase: expect.objectContaining({ workspaceId: "workspace-1", tags: ["mineral"], version: 4 })
+    })))
+    for (const path of [expect.stringContaining("/notes/research-workspace/workspace-1?"), "/api/v1/notes/linked"]) {
+      expect(mockBgRequest).toHaveBeenCalledWith(expect.objectContaining({
+        path, headers: { "X-TLDW-Expected-User-ID": "alice" }, abortSignal: expect.any(AbortSignal)
+      }))
+    }
   })
 
   it("loads and focuses non-current note results selected from global search", async () => {
@@ -1441,7 +1469,7 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
       target: { value: "workspace confidence note" }
     })
     fireEvent.click(
-      await screen.findByRole("button", { name: /Workspace confidence note/ })
+      await screen.findByRole("option", { name: /Workspace confidence note/ })
     )
 
     await waitFor(() => {
@@ -2082,6 +2110,100 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
     expect(mockUpsertWorkspace.mock.invocationCallOrder[0]).toBeLessThan(
       mockUpdateWorkspaceSourceSelection.mock.invocationCallOrder[0]
     )
+  })
+
+  it("refreshes grounded-answer readiness after source selection is saved", async () => {
+    const selectionWrite = createDeferred<void>()
+    let selectionSaved = false
+    testState.sources = [
+      {
+        id: "source-ready",
+        mediaId: 404,
+        title: "Ready source",
+        type: "pdf",
+        status: "ready",
+        addedAt: new Date("2026-05-23T12:00:00.000Z")
+      }
+    ]
+    testState.selectedSourceIds = ["source-ready"]
+    mockUpdateWorkspaceSourceSelection.mockImplementation(async () => {
+      await selectionWrite.promise
+      selectionSaved = true
+    })
+    mockGetWorkspaceCapabilities.mockImplementation(async () =>
+      makeCapabilitiesPayload({
+        allowed_actions: {
+          ask_grounded_questions: selectionSaved
+            ? { allowed: true, reason_code: null }
+            : { allowed: false, reason_code: "no_queryable_sources" }
+        }
+      })
+    )
+
+    render(<ResearchWorkspace />)
+
+    await waitFor(() => {
+      expect(mockUpdateWorkspaceSourceSelection).toHaveBeenCalledWith(
+        "workspace-1",
+        ["source-ready"]
+      )
+      expect(
+        mockChatPaneProps.at(-1)?.workspaceCapabilities?.allowed_actions
+          .ask_grounded_questions.allowed
+      ).toBe(false)
+    })
+    selectionWrite.resolve()
+
+    await waitFor(() => {
+      expect(
+        mockChatPaneProps.at(-1)?.workspaceCapabilities?.allowed_actions
+          .ask_grounded_questions.allowed
+      ).toBe(true)
+    })
+  })
+
+  it("keeps the latest source selection when a previous write is still pending", async () => {
+    const firstWrite = createDeferred<void>()
+    let savedSelection: string[] = []
+    testState.sources = [
+      {
+        id: "source-ready",
+        mediaId: 404,
+        title: "Ready source",
+        type: "pdf",
+        status: "ready",
+        addedAt: new Date("2026-05-23T12:00:00.000Z")
+      }
+    ]
+    testState.selectedSourceIds = ["source-ready"]
+    mockGetWorkspaceSources.mockImplementation(async () => [
+      { id: "source-ready", media_id: 404, selected: savedSelection.includes("source-ready") }
+    ])
+    mockUpdateWorkspaceSourceSelection.mockImplementation(async (_workspaceId, selected: string[]) => {
+      if (selected.length > 0) await firstWrite.promise
+      savedSelection = selected
+    })
+
+    const { rerender } = render(<ResearchWorkspace />)
+    await waitFor(() => {
+      expect(mockUpdateWorkspaceSourceSelection).toHaveBeenCalledWith(
+        "workspace-1",
+        ["source-ready"]
+      )
+    })
+
+    await act(async () => {
+      testState.selectedSourceIds = []
+      rerender(<ResearchWorkspace />)
+    })
+    await act(async () => {
+      firstWrite.resolve()
+    })
+
+    await waitFor(() => {
+      expect(mockUpdateWorkspaceSourceSelection).toHaveBeenLastCalledWith("workspace-1", [])
+    })
+    expect(savedSelection).toEqual([])
   })
 
   it("keeps source status projection closed when server bootstrap fails", async () => {

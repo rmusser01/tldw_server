@@ -1,10 +1,11 @@
 import React from "react"
-import { Button, Drawer, Space, Typography } from "antd"
+import { Button, Drawer, Input, Space, Typography } from "antd"
 import { keepPreviousData, useQuery } from "@tanstack/react-query"
 import { useTranslation } from "react-i18next"
 
 import { watchChatAccountChanges } from "@/services/chat-account-boundary"
 import { getStudyPackDeckCards } from "@/services/flashcards"
+import { FlashcardQueueStateBadge } from "../utils/queue-state-badges"
 import { MarkdownWithBoundary } from "./MarkdownWithBoundary"
 
 const { Text } = Typography
@@ -15,6 +16,7 @@ const DeckCardList = ({ deckId, deckName }: { deckId: number; deckName?: string 
   const filterId = React.useId()
   const sessionId = React.useId()
   const [chapter, setChapter] = React.useState("")
+  const [searchFilter, setSearchFilter] = React.useState("")
   const [offset, setOffset] = React.useState(0)
   const page = useQuery({
     queryKey: ["flashcards:study-packs:deck-cards", sessionId, deckId, chapter, offset],
@@ -45,34 +47,57 @@ const DeckCardList = ({ deckId, deckName }: { deckId: number; deckName?: string 
     setOffset(0)
   }
 
+  const filteredItems = React.useMemo(() => {
+    const items = cards?.items ?? []
+    const q = searchFilter.trim().toLowerCase()
+    if (!q) return items
+    return items.filter(
+      (card) =>
+        card.front.toLowerCase().includes(q) ||
+        card.back.toLowerCase().includes(q) ||
+        (card.extra ?? "").toLowerCase().includes(q)
+    )
+  }, [cards?.items, searchFilter])
+
   return (
     <div className="space-y-4">
       {deckName ? <Text strong className="block break-words">{deckName}</Text> : null}
       {data ? (
-        <div className="space-y-1">
-          <label htmlFor={filterId} className="block text-sm font-medium">
-            {t("option:flashcards.studyPackCardSet", { defaultValue: "Card set" })}
-          </label>
-          <select
-            id={filterId}
-            className="w-full rounded border border-border bg-surface px-2 py-2 text-sm text-text"
-            value={chapter}
-            onChange={(event) => chooseChapter(event.target.value)}
-          >
-            <option value="">{withCount(allCardsLabel, data.all_cards_count)}</option>
-            {data.chapters.map((set) => (
-              <option key={set.id} value={set.id}>
-                {withCount(multipleSources && set.source_title
-                  ? `${set.source_title} · ${set.title}`
-                  : set.title, set.card_count)}
-              </option>
-            ))}
-            {missingChapter ? (
-              <option value={chapter}>
-                {t("option:flashcards.studyPackChapterUnavailable", { defaultValue: "Chapter unavailable" })}
-              </option>
-            ) : null}
-          </select>
+        <div className="space-y-2">
+          <div className="space-y-1">
+            <label htmlFor={filterId} className="block text-sm font-medium">
+              {t("option:flashcards.studyPackCardSet", { defaultValue: "Card set" })}
+            </label>
+            <select
+              id={filterId}
+              className="w-full rounded border border-border bg-surface px-2 py-2 text-sm text-text"
+              value={chapter}
+              onChange={(event) => chooseChapter(event.target.value)}
+            >
+              <option value="">{withCount(allCardsLabel, data.all_cards_count)}</option>
+              {data.chapters.map((set) => (
+                <option key={set.id} value={set.id}>
+                  {withCount(multipleSources && set.source_title
+                    ? `${set.source_title} · ${set.title}`
+                    : set.title, set.card_count)}
+                </option>
+              ))}
+              {missingChapter ? (
+                <option value={chapter}>
+                  {t("option:flashcards.studyPackChapterUnavailable", { defaultValue: "Chapter unavailable" })}
+                </option>
+              ) : null}
+            </select>
+          </div>
+          <Input.Search
+            allowClear
+            size="small"
+            value={searchFilter}
+            onChange={(event) => setSearchFilter(event.target.value)}
+            placeholder={t("option:flashcards.studyPackBrowseSearch", {
+              defaultValue: "Filter cards in view…"
+            })}
+          />
         </div>
       ) : null}
       {page.isError ? (
@@ -91,22 +116,29 @@ const DeckCardList = ({ deckId, deckName }: { deckId: number; deckName?: string 
         <Text type="secondary" role="status">
           {t("option:flashcards.studyPackBrowseLoading", { defaultValue: "Loading cards…" })}
         </Text>
-      ) : cards.items.length === 0 ? (
+      ) : filteredItems.length === 0 ? (
         <Text type="secondary" role="status">
           {missingChapter
             ? t("option:flashcards.studyPackChapterMissing", {
                 defaultValue: "This chapter is no longer available. Choose another card set."
               })
-            : t("option:flashcards.studyPackBrowseEmpty", { defaultValue: "No cards in this set." })}
+            : searchFilter.trim()
+              ? t("option:flashcards.studyPackBrowseSearchEmpty", {
+                  defaultValue: "No cards match your filter."
+                })
+              : t("option:flashcards.studyPackBrowseEmpty", { defaultValue: "No cards in this set." })}
         </Text>
       ) : (
         <div className="space-y-2">
-          {cards.items.map((card) => (
+          {filteredItems.map((card) => (
             <article key={card.uuid} className="space-y-2 rounded border border-border bg-surface p-3">
               <div>
-                <Text type="secondary" className="mb-1 block text-xs">
-                  {t("option:flashcards.front", { defaultValue: "Front" })}
-                </Text>
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <Text type="secondary" className="text-xs">
+                    {t("option:flashcards.front", { defaultValue: "Front" })}
+                  </Text>
+                  <FlashcardQueueStateBadge card={card} />
+                </div>
                 <MarkdownWithBoundary content={card.front} />
               </div>
               <div className="border-t border-border pt-2">

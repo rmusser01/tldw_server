@@ -1,4 +1,3 @@
-import asyncio
 import sys
 import types
 
@@ -252,3 +251,28 @@ async def test_supertonic_missing_default_voice(monkeypatch, tmp_path):
 
     with pytest.raises(TTSModelNotFoundError):
         await adapter.ensure_initialized()
+
+
+@pytest.mark.asyncio
+async def test_pressure_reloads_engine_for_next_synthesis(monkeypatch, tmp_path):
+    from unittest.mock import AsyncMock
+
+    from tldw_Server_API.app.core.TTS import tts_resource_manager
+
+    (tmp_path / "M1.json").write_text("{}")
+    adapter = SupertonicOnnxAdapter({
+        "model_path": str(tmp_path), "device": "cpu",
+        "extra_params": {"voice_styles_dir": str(tmp_path), "voice_files": {"supertonic_m1": "M1.json"}},
+    })
+    manager = tts_resource_manager.TTSResourceManager()
+    monkeypatch.setattr(tts_resource_manager, "get_resource_manager", AsyncMock(return_value=manager))
+    monkeypatch.setattr(manager.memory_monitor, "is_memory_critical", lambda: False)
+    first, second = _DummyEngine(), _DummyEngine()
+    _inject_vendor(monkeypatch, first, {})
+    assert await adapter.ensure_initialized()
+    await manager.memory_monitor.force_cleanup()
+
+    _inject_vendor(monkeypatch, second, {})
+    response = await adapter.generate(TTSRequest(text="reload", voice="supertonic_m1", format=AudioFormat.MP3, stream=False))
+    assert response.audio_data
+    assert not first.calls and len(second.calls) == 1

@@ -289,31 +289,35 @@ export default function VoiceCommandDetailPage({
                 {command.description || 'Voice command configuration'}
               </p>
             </div>
-            <div className="flex gap-2">
-              <Button
-                variant="outline"
-                onClick={handleToggleEnabled}
-                disabled={isToggling}
-                loading={isToggling}
-                loadingText={command.enabled ? 'Disabling...' : 'Enabling...'}
-              >
-                {command.enabled ? (
-                  <>
-                    <MicOff className="mr-2 h-4 w-4" />
-                    Disable
-                  </>
-                ) : (
-                  <>
-                    <Mic className="mr-2 h-4 w-4" />
-                    Enable
-                  </>
-                )}
-              </Button>
-              <Button variant="destructive" onClick={handleDelete} disabled={isDeleting} loading={isDeleting} loadingText="Deleting...">
-                <Trash2 className="mr-2 h-4 w-4" />
-                Delete
-              </Button>
-            </div>
+            {command.user_id === 0 ? (
+              <Badge variant="outline">Built-in · read-only</Badge>
+            ) : (
+              <div className="flex gap-2">
+                <Button
+                  variant="outline"
+                  onClick={handleToggleEnabled}
+                  disabled={isToggling}
+                  loading={isToggling}
+                  loadingText={command.enabled ? 'Disabling...' : 'Enabling...'}
+                >
+                  {command.enabled ? (
+                    <>
+                      <MicOff className="mr-2 h-4 w-4" />
+                      Disable
+                    </>
+                  ) : (
+                    <>
+                      <Mic className="mr-2 h-4 w-4" />
+                      Enable
+                    </>
+                  )}
+                </Button>
+                <Button variant="destructive" onClick={handleDelete} disabled={isDeleting} loading={isDeleting} loadingText="Deleting...">
+                  <Trash2 className="mr-2 h-4 w-4" />
+                  Delete
+                </Button>
+              </div>
+            )}
           </div>
 
           {/* Usage Stats */}
@@ -470,7 +474,7 @@ export default function VoiceCommandDetailPage({
             </CardContent>
           </Card>
 
-          <Card>
+          {command.user_id !== 0 && <Card>
             <CardHeader>
               <CardTitle>Edit Command</CardTitle>
               <CardDescription>Modify the voice command configuration</CardDescription>
@@ -554,7 +558,7 @@ export default function VoiceCommandDetailPage({
                 </Form>
               </FormProvider>
             </CardContent>
-          </Card>
+          </Card>}
 
           {/* Raw Data Card */}
           <Card className="mt-6">

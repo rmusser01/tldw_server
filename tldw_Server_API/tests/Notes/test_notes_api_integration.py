@@ -2,32 +2,38 @@
 #
 #
 # Imports
-import pytest
-pytestmark = pytest.mark.unit
-from fastapi import FastAPI, Depends, HTTPException, status
-from fastapi.testclient import TestClient
-from unittest.mock import MagicMock, patch
-from typing import Optional, Dict, Any, List
-from datetime import datetime, timezone
+import asyncio
+import io
 import json
+import multiprocessing
+import os
+import threading
 import uuid
-#
-# Third-Party Imports
-#
-# Local Imports
-from tldw_Server_API.app.api.v1.schemas.notes_schemas import (
-    NoteCreate, NoteUpdate, NoteResponse,
-    KeywordCreate, KeywordResponse,
-    NoteKeywordLinkResponse, KeywordsForNoteResponse, NotesForKeywordResponse
-)
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from tempfile import SpooledTemporaryFile
+from typing import Any, Optional
+from unittest.mock import MagicMock, patch
+
+import anyio
+import pytest
+from fastapi import FastAPI, HTTPException, UploadFile, status
+from fastapi.testclient import TestClient
+
 from tldw_Server_API.app.api.v1.endpoints import notes as notes_router_module
-from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
+from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
-    CharactersRAGDBError as Actual_CharactersRAGDBError,
-    InputError as Actual_InputError,
-    ConflictError as Actual_ConflictError,
-    CharactersRAGDB # Import the class for spec if needed, or type hinting
+    CharactersRAGDB,  # Import the class for spec if needed, or type hinting
 )
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDBError as Actual_CharactersRAGDBError
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import ConflictError as Actual_ConflictError
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import InputError as Actual_InputError
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+
+pytestmark = pytest.mark.unit
+
 #
 ########################################################################################################################
 #
@@ -185,7 +191,7 @@ def reset_db_mock_calls():
     _stub_rate_limiter.set_limit("keywords.search", None)
 
 
-def create_timestamped_data(base_data: Dict[str, Any], client_id: str) -> Dict[str, Any]:
+def create_timestamped_data(base_data: dict[str, Any], client_id: str) -> dict[str, Any]:
     now = datetime.now(timezone.utc)
     default_data = {
         "created_at": now.isoformat(),
@@ -450,7 +456,7 @@ def test_note_attachment_upload_list_download_delete(client: TestClient, tmp_pat
         expected_db_client_id,
     )
 
-    with patch.object(notes_router_module.DatabasePaths, "get_user_base_directory", return_value=tmp_path):
+    with patch.object(DatabasePaths, "get_user_base_directory", return_value=tmp_path):
         upload_response = client.post(
             f"/api/v1/notes/{note_id_val}/attachments",
             files={"file": ("diagram.png", b"image-bytes", "image/png")},
@@ -491,6 +497,359 @@ def test_note_attachment_upload_list_download_delete(client: TestClient, tmp_pat
         assert post_delete_list.json()["count"] == 0
 
 
+def _upload_from_worker(root, note_id, schema_lock, barrier, output, original, body, media_type):
+    """Serve a multipart request from an independent worker against the same storage."""
+    # Schema initialization is fixture setup. Both HTTP requests still meet at the publication barrier.
+    with schema_lock:
+        db = CharactersRAGDB(root / "notes.db", client_id="attachment-worker")
+    app = FastAPI()
+    app.include_router(notes_router_module.router, prefix="/api/v1/notes")
+    app.dependency_overrides[notes_router_module.get_request_user] = lambda: User(
+        id=1, username="tester", is_active=True, is_admin=True
+    )
+    app.dependency_overrides[notes_router_module.get_chacha_db_for_user] = lambda: db
+    app.dependency_overrides[notes_router_module.get_rate_limiter_dep] = override_get_rate_limiter_dep
+    target = (
+        root / "notes_attachments" / notes_router_module._safe_note_attachment_dirname(note_id) / "field_note.tar.gz"
+    )
+    exists = Path.exists
+    synchronized = False
+
+    def simultaneous_stat(path):
+        nonlocal synchronized
+        occupied = exists(path)
+        if path == target and not synchronized:
+            synchronized = True
+            barrier.wait(timeout=20)
+        return occupied
+
+    try:
+        with (
+            patch.object(DatabasePaths, "get_user_base_directory", return_value=root),
+            patch.object(Path, "exists", simultaneous_stat),
+            TestClient(app) as worker,
+        ):
+            response = worker.post(f"/api/v1/notes/{note_id}/attachments", files={"file": (original, body, media_type)})
+            response.raise_for_status()
+            output.send(response.json())
+    finally:
+        output.close()
+        db.close_all_connections()
+
+
+@pytest.fixture()
+def attachment_root(tmp_path):
+    lookup = mock_chacha_db_instance.get_note_by_id
+    previous = lookup.return_value
+    lookup.return_value = {"id": "sample"}
+    try:
+        with patch.object(DatabasePaths, "get_user_base_directory", return_value=tmp_path):
+            yield tmp_path
+    finally:
+        lookup.return_value = previous
+
+
+def test_legacy_attachment_workers_publish_distinct_complete_pairs(client, attachment_root):
+    db = CharactersRAGDB(attachment_root / "notes.db", client_id="attachment-owner")
+    try:
+        note_id = db.add_note(title="Field note", content="attachments")
+    finally:
+        db.close_all_connections()
+    context = multiprocessing.get_context("spawn")
+    uploads = [
+        ("field note.tar.gz", b"first compressed payload", "application/gzip"),
+        ("field_note.tar.gz", b"independent second payload", "application/x-gzip"),
+    ]
+    route = f"/api/v1/notes/{note_id}/attachments"
+    schema_lock = context.Lock()
+    barrier = context.Barrier(2)
+    pipes = [context.Pipe(duplex=False) for _ in uploads]
+    workers = [
+        context.Process(
+            target=_upload_from_worker, args=(attachment_root, note_id, schema_lock, barrier, sender, *upload)
+        )
+        for (_, sender), upload in zip(pipes, uploads, strict=True)
+    ]
+    try:
+        for worker, (_, sender) in zip(workers, pipes, strict=True):
+            worker.start()
+            sender.close()
+        for worker in workers:
+            worker.join(timeout=40)
+            assert worker.exitcode == 0  # nosec B101
+        saved = [receiver.recv() for receiver, _ in pipes]
+    finally:
+        for worker in workers:
+            if worker.is_alive():
+                worker.terminate()
+                worker.join(timeout=5)
+        for receiver, sender in pipes:
+            receiver.close()
+            sender.close()
+    listing = client.get(route).json()
+    assert {item["file_name"] for item in saved} == {"field_note.tar.gz", "field_note-1.tar.gz"}  # nosec B101
+    assert listing["count"] == 2  # nosec B101
+    for published, (original, body, media_type) in zip(saved, uploads, strict=True):
+        assert published in listing["attachments"]  # nosec B101
+        assert (published["original_file_name"], published["size_bytes"], published["content_type"]) == (  # nosec B101
+            original,
+            len(body),
+            media_type,
+        )
+        result = client.get(published["url"])
+        assert (result.status_code, result.content, result.headers["content-type"]) == (200, body, media_type)  # nosec B101
+
+
+@pytest.mark.parametrize("fail", [False, True], ids=["publish", "metadata-failure"])
+def test_legacy_attachment_readers_only_see_complete_publication(client, attachment_root, fail):
+    note_id = "sample"
+    route = f"/api/v1/notes/{note_id}/attachments"
+    write_metadata = notes_router_module._write_attachment_metadata
+    staging = threading.Event()
+    resume = threading.Event()
+
+    def delayed_metadata(path, **metadata):
+        write_metadata(path, **metadata)
+        staging.set()
+        if not resume.wait(timeout=10):
+            raise TimeoutError("reader did not finish")
+        if fail:
+            raise OSError("metadata write failed")
+
+    with (
+        ThreadPoolExecutor(max_workers=1) as publishers,
+    ):
+        with patch.object(notes_router_module, "_write_attachment_metadata", delayed_metadata):
+            upload = publishers.submit(client.post, route, files={"file": ("draft.txt", b"complete", "text/plain")})
+            try:
+                assert staging.wait(timeout=10)  # nosec B101
+                assert client.get(route).json()["count"] == 0  # nosec B101
+                assert client.get(f"{route}/draft.txt").status_code == 404  # nosec B101
+            finally:
+                resume.set()
+            result = upload.result(timeout=10)
+        if fail:
+            assert result.status_code == 500  # nosec B101
+            assert client.get(route).json()["count"] == 0  # nosec B101
+            assert not list((attachment_root / "notes_attachments" / note_id).iterdir())  # nosec B101
+            result = client.post(route, files={"file": ("draft.txt", b"complete", "text/plain")})
+        assert result.status_code == 201  # nosec B101
+        assert client.get(f"{route}/draft.txt").content == b"complete"  # nosec B101
+
+
+@pytest.mark.parametrize("short_write", [False, True], ids=["write-error", "short-write"])
+def test_legacy_attachment_partial_data_write_releases_name(client, attachment_root, short_write):
+    route = "/api/v1/notes/sample/attachments"
+    path_open = Path.open
+
+    @contextmanager
+    def broken_stream_open(path, mode, *args, **kwargs):
+        with path_open(path, mode, *args, **kwargs) as stream:
+
+            class BrokenStream:
+                def write(self, payload):
+                    written = stream.write(payload[:2])
+                    if short_write:
+                        return written
+                    raise OSError("partial file write")
+
+            yield BrokenStream()
+
+    def open_file(path, mode="r", *args, **kwargs):
+        if mode == "wb":
+            return broken_stream_open(path, mode, *args, **kwargs)
+        return path_open(path, mode, *args, **kwargs)
+
+    with patch.object(Path, "open", open_file):
+        failed = client.post(route, files={"file": ("report.txt", b"unfinished", "text/plain")})
+    assert failed.status_code == 500  # nosec B101
+    assert client.get(route).json()["count"] == 0  # nosec B101
+    assert client.get(f"{route}/report.txt").status_code == 404  # nosec B101
+    retry = client.post(route, files={"file": ("report.txt", b"replacement", "text/plain")})
+    assert retry.json()["file_name"] == "report.txt"  # nosec B101
+
+
+def test_legacy_attachment_failed_final_link_releases_only_its_sidecar(client, attachment_root):
+    route = "/api/v1/notes/sample/attachments"
+    target = attachment_root / "notes_attachments" / "sample" / "report.txt"
+    link = os.link
+    pending = threading.Event()
+    finish = threading.Event()
+
+    def fail_data_link(source, destination):
+        if destination == target:
+            pending.set()
+            if not finish.wait(timeout=10):
+                raise TimeoutError("reader did not finish")
+            raise OSError("data publication failed")
+        return link(source, destination)
+
+    with (
+        ThreadPoolExecutor(max_workers=1) as workers,
+    ):
+        with patch.object(os, "link", fail_data_link):
+            result = workers.submit(client.post, route, files={"file": ("report.txt", b"candidate", "text/plain")})
+            try:
+                assert pending.wait(timeout=10)  # nosec B101
+                assert client.get(route).json()["count"] == 0  # nosec B101
+                assert client.get(route + "/report.txt").status_code == 404  # nosec B101
+                assert client.delete(route + "/report.txt.meta.json").status_code == 404  # nosec B101
+            finally:
+                finish.set()
+            assert result.result(timeout=10).status_code == 500  # nosec B101
+        assert not list(target.parent.iterdir())  # nosec B101
+        result = client.post(route, files={"file": ("report.txt", b"retry", "text/plain")})
+        assert result.json()["file_name"] == "report.txt"  # nosec B101
+        assert client.get(result.json()["url"]).content == b"retry"  # nosec B101
+
+
+def test_legacy_attachment_sidecar_is_not_a_public_upload_slot(client, attachment_root):
+    route = "/api/v1/notes/sample/attachments"
+    saved = client.post(route, files={"file": ("report.txt", b"report", "text/plain")}).json()
+    assert client.get(f"{saved['url']}.meta.json").status_code == 404  # nosec B101
+    assert client.delete(f"{saved['url']}.meta.json").status_code == 404  # nosec B101
+    name = "report.txt.meta.json"
+    row = client.post(route, files={"file": (name, b"{}", "application/json")}).json()
+    assert row["original_file_name"] == name  # nosec B101
+    assert row in client.get(route).json()["attachments"]  # nosec B101
+    assert client.get(row["url"]).content == b"{}"  # nosec B101
+    assert saved in client.get(route).json()["attachments"]  # nosec B101
+
+
+def test_legacy_attachment_preserves_existing_files_and_metadata(client, attachment_root):
+    route = "/api/v1/notes/sample/attachments"
+    directory = notes_router_module._get_note_attachments_dir(1, "sample", create=True)
+    (directory / "report.txt").write_bytes(b"legacy data without a sidecar")
+    # Older uploads with sidecar-like names remain downloadable through their original URLs.
+    (directory / "old.meta.json").write_bytes(b"legacy json")
+    (directory / "old.meta.json.meta.json").write_text('{"original_file_name":"old.meta.json"}')
+    assert client.get(route + "/old.meta.json").content == b"legacy json"  # nosec B101
+    (directory / "report-1.txt.meta.json").write_text('{"original_file_name":"prior"}')
+    saved = client.post(route, files={"file": ("report.txt", b"new", "text/plain")}).json()
+    assert saved["file_name"] == "report-2.txt"  # nosec B101
+    assert client.get(route + "/report.txt").content == b"legacy data without a sidecar"  # nosec B101
+    assert (directory / "report-1.txt.meta.json").read_text() == '{"original_file_name":"prior"}'  # nosec B101
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interruption", ["eof", "oversize", "cancel", "read-error"])
+async def test_legacy_attachment_short_reads_and_interruption(attachment_root, interruption):
+    route = "/api/v1/notes/sample/attachments"
+    note_dir = attachment_root / "notes_attachments" / "sample"
+    file = UploadFile(io.BytesIO(b""), filename="draft.txt")
+    chunks = iter([b"a", b"bc", b"def" if interruption == "oversize" else b"d", b""])
+    reads = []
+    pending = asyncio.Event()
+
+    async def read(size):
+        reads.append(size)
+        if len(reads) == 2:
+            if interruption == "read-error":
+                raise OSError("incomplete input")
+            if interruption == "cancel":
+                pending.set()
+                await asyncio.Event().wait()
+        return next(chunks)
+
+    file.read = read
+    with (
+        patch.object(notes_router_module, "_NOTES_ATTACHMENT_MAX_BYTES", 4),
+    ):
+        upload = asyncio.create_task(
+            notes_router_module.upload_note_attachment(
+                "sample",
+                file,
+                None,
+                None,
+                mock_chacha_db_instance,
+                _stub_rate_limiter,
+                User(id=1, username="tester", is_active=True, is_admin=True),
+                None,
+            )
+        )
+        if interruption == "cancel":
+            wait = asyncio.create_task(pending.wait())
+            try:
+                await asyncio.wait({upload, wait}, return_when=asyncio.FIRST_COMPLETED, timeout=5)
+                assert pending.is_set()  # nosec B101
+                upload.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await upload
+            finally:
+                wait.cancel()
+        elif interruption == "eof":
+            saved = await upload
+            assert (saved["url"], saved["size_bytes"], (note_dir / "draft.txt").read_bytes()) == (  # nosec B101
+                f"{route}/draft.txt",
+                4,
+                b"abcd",
+            )
+        else:
+            with pytest.raises(HTTPException) as error:
+                await upload
+            assert error.value.status_code == (413 if interruption == "oversize" else 500)  # nosec B101
+        assert file.file.closed  # nosec B101
+        assert all(0 < size <= 5 for size in reads)  # nosec B101
+        if interruption != "eof":
+            assert not note_dir.exists() or not list(note_dir.iterdir())  # nosec B101
+
+
+def test_legacy_attachment_short_sidecar_write_leaves_no_attachment(client, attachment_root):
+    route = "/api/v1/notes/sample/attachments"
+    write_text = Path.write_text
+
+    def short_metadata(path, text, *args, **kwargs):
+        return write_text(path, text[:2], *args, **kwargs)
+
+    with patch.object(Path, "write_text", short_metadata):
+        response = client.post(route, files={"file": ("report.txt", b"report", "text/plain")})
+    assert response.status_code == 500  # nosec B101
+    assert client.get(route).json()["count"] == 0  # nosec B101
+    retry = client.post(route, files={"file": ("report.txt", b"report", "text/plain")})
+    assert retry.json()["file_name"] == "report.txt"  # nosec B101
+
+
+@pytest.mark.asyncio
+async def test_legacy_attachment_cancel_scope_closes_disk_backed_input(attachment_root):
+    with SpooledTemporaryFile(max_size=1) as raw:
+        raw.write(b"disk backed")
+        file = UploadFile(raw, filename="report.txt")
+        with (
+            anyio.CancelScope() as scope,
+        ):
+
+            async def cancel_read(size):
+                scope.cancel()
+                await anyio.lowlevel.checkpoint()
+
+            file.read = cancel_read
+            await notes_router_module.upload_note_attachment(
+                "sample",
+                file,
+                None,
+                None,
+                mock_chacha_db_instance,
+                _stub_rate_limiter,
+                User(id=1, username="tester", is_active=True),
+                None,
+            )
+        assert raw.closed  # nosec B101
+        assert not list((attachment_root / "notes_attachments" / "sample").iterdir())  # nosec B101
+
+
+@pytest.mark.parametrize(("payload", "code"), [(b"", 400), (b"12345", 413), (b"1234", 409)])
+def test_legacy_attachment_dataset_selection_preserves_upload_validation(client, attachment_root, payload, code):
+    route = "/api/v1/notes/sample/attachments"
+    with (
+        patch.object(notes_router_module, "_NOTES_ATTACHMENT_MAX_BYTES", 4),
+    ):
+        response = client.post(
+            route, params={"dataset_id": "inactive"}, files={"file": ("n.txt", payload, "text/plain")}
+        )
+        assert response.status_code == code  # nosec B101
+        assert client.get(route).json()["count"] == 0  # nosec B101
+
+
 def test_note_attachment_upload_rejects_unsupported_extension(client: TestClient, tmp_path):
     note_id_val = str(uuid.uuid4())
     expected_db_client_id = "test_api_client_for_user_db"
@@ -499,7 +858,7 @@ def test_note_attachment_upload_rejects_unsupported_extension(client: TestClient
         expected_db_client_id,
     )
 
-    with patch.object(notes_router_module.DatabasePaths, "get_user_base_directory", return_value=tmp_path):
+    with patch.object(DatabasePaths, "get_user_base_directory", return_value=tmp_path):
         response = client.post(
             f"/api/v1/notes/{note_id_val}/attachments",
             files={"file": ("malware.exe", b"nope", "application/octet-stream")},
@@ -532,7 +891,7 @@ def test_note_attachment_upload_rejects_oversized_files(client: TestClient, tmp_
     )
 
     with (
-        patch.object(notes_router_module.DatabasePaths, "get_user_base_directory", return_value=tmp_path),
+        patch.object(DatabasePaths, "get_user_base_directory", return_value=tmp_path),
         patch.object(notes_router_module, "_NOTES_ATTACHMENT_MAX_BYTES", 8),
     ):
         response = client.post(
@@ -551,7 +910,7 @@ def test_note_attachment_download_rejects_invalid_filename(client: TestClient, t
         expected_db_client_id,
     )
 
-    with patch.object(notes_router_module.DatabasePaths, "get_user_base_directory", return_value=tmp_path):
+    with patch.object(DatabasePaths, "get_user_base_directory", return_value=tmp_path):
         client.post(
             f"/api/v1/notes/{note_id_val}/attachments",
             files={"file": ("diagram.png", b"image-bytes", "image/png")},
@@ -719,7 +1078,7 @@ def test_patch_note_rejects_mismatched_message_and_existing_conversation(client:
 def test_create_note_auto_title_clamped_to_255(client: TestClient, monkeypatch):
     note_id_val = str(uuid.uuid4())
     expected_db_client_id = "test_api_client_for_user_db"
-    captured: Dict[str, Any] = {}
+    captured: dict[str, Any] = {}
 
     def _fake_generate_note_title(content: str, options=None):
         captured["max_len"] = getattr(options, "max_len", None)

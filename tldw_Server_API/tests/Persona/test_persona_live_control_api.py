@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.endpoints import persona as persona_ep
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError, ConflictError
 from tldw_Server_API.app.core.Persona import live_control as live_control_module
 from tldw_Server_API.app.core.Persona.exemplar_prompt_assembly import PersonaExemplarPromptAssembly
 from tldw_Server_API.app.core.Persona.exemplar_runtime import PersonaExemplarRuntimeContext
@@ -336,7 +336,7 @@ def test_live_session_create_idempotency_serializes_concurrent_requests(
     persona_db: CharactersRAGDB,
 ) -> None:
     _create_profile(persona_db, user_id="1", persona_id="persona_a")
-    original_materialize = live_control_module.materialize_persona_session
+    original_materialize = live_control_module.persist_persona_session
     materialize_calls = 0
     materialize_call_lock = threading.Lock()
 
@@ -348,7 +348,7 @@ def test_live_session_create_idempotency_serializes_concurrent_requests(
             time.sleep(0.2)
         return original_materialize(*args, **kwargs)
 
-    monkeypatch.setattr(live_control_module, "materialize_persona_session", slow_materialize)
+    monkeypatch.setattr(live_control_module, "persist_persona_session", slow_materialize)
     results: queue.Queue[dict[str, Any]] = queue.Queue()
     errors: queue.Queue[BaseException] = queue.Queue()
 
@@ -1376,3 +1376,378 @@ def test_live_session_summary_redacts_sensitive_preferences(monkeypatch, persona
     assert "sk-secret" not in encoded
     assert "private instructions" not in encoded
     assert "safe-key" not in encoded
+
+
+def test_live_create_keeps_each_active_key_until_stop(persona_db):
+    def create(client, key, policy):
+        response = client.post(
+            "/api/v1/persona/live/sessions",
+            json={"persona_id": "persona_a", "reuse_policy": policy, "idempotency_key": key},
+        )
+        assert response.status_code == 200, response.text
+        return response.json()["session"]["session_id"]
+
+    _create_profile(persona_db, user_id="1", persona_id="persona_a")
+    _create_session(
+        persona_db,
+        user_id="1",
+        persona_id="persona_a",
+        session_id="legacy",
+        preferences={"persona_live_control": {"create_idempotency_key": "first"}},
+    )
+    with _client_for_user(1, persona_db) as client:
+        assert create(client, "second", "resume_compatible") == "legacy"
+        assert create(client, "first", "create_new") == "legacy"
+        assert create(client, "second", "create_new") == "legacy"
+        stopped = client.post("/api/v1/persona/live/sessions/legacy/stop")
+        assert stopped.status_code == 200, stopped.text
+        replacement = create(client, "first", "create_new")
+        assert replacement != "legacy"
+        assert create(client, "second", "create_new") not in {"legacy", replacement}
+
+
+def test_live_focus_fault_rolls_back_before_another_handle_can_see_it(persona_db, monkeypatch):
+    _create_profile(persona_db, user_id="1", persona_id="persona_a")
+    for session_id in ("a", "b"):
+        _create_session(persona_db, user_id="1", persona_id="persona_a", session_id=session_id)
+    live_control_module.focus_live_session(persona_db, user_id="1", session_id="a")
+    reader = CharactersRAGDB(persona_db.db_path_str, client_id="live-independent-reader")
+    prior_update = persona_db.update_persona_session
+    observed = []
+
+    def fail_during_move(*args, **kwargs):
+        if kwargs["session_id"] == "a":
+            observed.append([row["id"] for row in reader.list_focused_persona_sessions(user_id="1")])
+            raise CharactersRAGDBError("controlled focus write failure")
+        return prior_update(*args, **kwargs)
+
+    try:
+        with monkeypatch.context() as fault:
+            fault.setattr(persona_db, "update_persona_session", fail_during_move)
+            with _client_for_user(1, persona_db) as client:
+                response = client.post("/api/v1/persona/live/sessions/b/focus")
+            assert response.status_code == 500
+        assert observed == [["a"]]
+        assert [row["id"] for row in reader.list_focused_persona_sessions(user_id="1")] == ["a"]
+    finally:
+        reader.close_all_connections()
+
+
+def test_stale_stream_preference_patch_preserves_focus_move(persona_db):
+    _create_profile(persona_db, user_id="1", persona_id="persona_a")
+    for session_id in ("a", "b"):
+        _create_session(persona_db, user_id="1", persona_id="persona_a", session_id=session_id)
+    writer = CharactersRAGDB(persona_db.db_path_str, client_id="other-live-writer")
+    try:
+        live_control_module.focus_live_session(persona_db, user_id="1", session_id="a")
+        stale = writer.get_persona_session("a", user_id="1")["preferences"]
+        live_control_module.focus_live_session(persona_db, user_id="1", session_id="b")
+        persona_ep._persist_persona_session_preferences(
+            writer, session_id="a", user_id="1", base_preferences=stale, patch_preferences={"memory_top_k": 9}
+        )
+        assert writer.get_persona_session("a", user_id="1")["preferences"]["memory_top_k"] == 9
+        assert [row["id"] for row in persona_db.list_focused_persona_sessions(user_id="1")] == ["b"]
+        live_control_module.stop_live_session(persona_db, user_id="1", session_id="b")
+        assert writer.list_focused_persona_sessions(user_id="1") == []
+    finally:
+        writer.close_all_connections()
+
+
+def _live_process_worker(path, target, ready, start_create, creating, peer_creating, start_focus, result):
+    """Use an independent runtime, lock and database handle for each worker."""
+    db = CharactersRAGDB(path, client_id=f"live-process-{target}")
+    try:
+        insert = db.create_persona_session
+
+        def competing_insert(data):
+            creating.set()
+            # Two unprotected readers can both reach insertion. With serialized
+            # admission the first proceeds while its peer waits outside the write.
+            peer_creating.wait(1)
+            return insert(data)
+
+        db.create_persona_session = competing_insert
+        ready.set()
+        start_create.wait(timeout=20)
+        created = live_control_module.create_or_resume_live_session(
+            db,
+            session_manager=SessionManager(),
+            user_id="1",
+            persona_id="persona_a",
+            idempotency_key="cross-worker-key",
+            reuse_policy="create_new",
+        )
+        start_focus.wait(timeout=20)
+        focused = live_control_module.focus_live_session(db, user_id="1", session_id=target)
+        result.put((created["session_id"], focused["session_id"]))
+    finally:
+        db.close_all_connections()
+
+
+def test_separate_processes_claim_one_create_and_leave_one_focus(persona_db):
+    import multiprocessing
+
+    _create_profile(persona_db, user_id="1", persona_id="persona_a")
+    targets = ("target-a", "target-b")
+    for target in targets:
+        _create_session(persona_db, user_id="1", persona_id="persona_a", session_id=target)
+    ctx = multiprocessing.get_context("spawn")
+    start_create, start_focus = ctx.Event(), ctx.Barrier(2)
+    creating, ready = [ctx.Event() for _ in targets], [ctx.Event() for _ in targets]
+    result = ctx.Queue()
+    workers = []
+    try:
+        for i, target in enumerate(targets):
+            worker = ctx.Process(
+                target=_live_process_worker,
+                args=(
+                    persona_db.db_path_str,
+                    target,
+                    ready[i],
+                    start_create,
+                    creating[i],
+                    creating[1 - i],
+                    start_focus,
+                    result,
+                ),
+            )
+            worker.start()
+            workers.append(worker)
+            assert ready[i].wait(30), "worker did not open its database"
+        start_create.set()
+        for worker in workers:
+            worker.join(30)
+            assert worker.exitcode == 0
+        outcomes = [result.get(timeout=5) for _ in workers]
+    finally:
+        for worker in workers:
+            if worker.is_alive():
+                worker.terminate()
+                worker.join(5)
+        result.close()
+    created = {session_id for session_id, _ in outcomes}
+    assert len(created) == 1
+    assert {row["id"] for row in persona_db.list_persona_sessions(user_id="1")} == set(targets) | created
+    assert {target for _, target in outcomes} == set(targets)
+    focused = persona_db.list_focused_persona_sessions(user_id="1")
+    assert len(focused) == 1 and focused[0]["id"] in targets
+    live_control_module.stop_live_session(persona_db, user_id="1", session_id=focused[0]["id"])
+    assert persona_db.list_focused_persona_sessions(user_id="1") == []
+
+
+def test_live_key_remains_bound_to_its_original_surface_after_explicit_resume(persona_db):
+    _create_profile(persona_db, user_id="1", persona_id="persona_a")
+    _create_session(
+        persona_db,
+        user_id="1",
+        persona_id="persona_a",
+        session_id="original",
+        preferences={"persona_live_control": {"create_idempotency_key": "portable"}},
+    )
+    with _client_for_user(1, persona_db) as client:
+        moved = client.post(
+            "/api/v1/persona/session",
+            json={
+                "persona_id": "persona_a",
+                "resume_session_id": "original",
+                "surface": "persona.sidepanel",
+            },
+        )
+        assert moved.status_code == 200, moved.text
+        create = {"persona_id": "persona_a", "reuse_policy": "create_new", "idempotency_key": "portable"}
+        other = client.post("/api/v1/persona/live/sessions", json={**create, "surface": "persona.sidepanel"})
+        assert other.status_code == 200, other.text
+        assert other.json()["session"]["session_id"] != "original"
+        original = client.post("/api/v1/persona/live/sessions", json=create)
+        assert original.status_code == 200, original.text
+        assert original.json()["session"]["session_id"] == "original"
+    assert persona_db.get_persona_session("original", user_id="1")["activity_surface"] == "api.persona"
+
+
+def test_live_create_failure_rolls_back_row_and_runtime_publication(persona_db, monkeypatch):
+    _create_profile(persona_db, user_id="1", persona_id="persona_a")
+    manager = SessionManager()
+    original = persona_db.update_persona_session
+
+    def fail_after_key_write(**kwargs):
+        original(**kwargs)
+        raise CharactersRAGDBError("injected before focus and commit")
+
+    def create():
+        return live_control_module.create_or_resume_live_session(
+            persona_db,
+            session_manager=manager,
+            user_id="1",
+            persona_id="persona_a",
+            reuse_policy="create_new",
+            idempotency_key="retry-on-failure",
+        )
+
+    with monkeypatch.context() as fault:
+        fault.setattr(persona_db, "update_persona_session", fail_after_key_write)
+        with pytest.raises(CharactersRAGDBError):
+            create()
+    assert persona_db.list_persona_sessions(user_id="1") == []
+    assert manager.list_sessions(user_id="1") == []
+    first = create()
+    assert create()["session_id"] == first["session_id"]
+
+
+@pytest.fixture(params=("sqlite", "postgresql"))
+def live_transition_handles(request, tmp_path):
+    from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+
+    backend = None
+    if request.param == "postgresql":
+        backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
+    handles = [CharactersRAGDB(tmp_path / "live.db", client_id="1", backend=backend) for _ in range(2)]
+    try:
+        yield handles
+    finally:
+        for handle in handles:
+            handle.close_all_connections()
+        if backend is not None:
+            backend.get_pool().close_all()
+
+
+@pytest.mark.integration
+def test_live_claim_and_focus_across_independent_checkouts(live_transition_handles, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
+
+    handles = live_transition_handles
+    start = threading.Barrier(2)
+    _create_profile(handles[0], user_id="1", persona_id="pg-live")
+    targets = ["pg-a", "pg-b"]
+    for target in targets:
+        _create_session(handles[0], user_id="1", persona_id="pg-live", session_id=target)
+    for handle in handles:
+        handle.close_connection()
+
+    def request(i):
+        with chacha_operation(independent=True):
+            start.wait(timeout=15)
+            created = live_control_module.create_or_resume_live_session(
+                handles[i],
+                session_manager=SessionManager(),
+                user_id="1",
+                persona_id="pg-live",
+                reuse_policy="create_new",
+                idempotency_key="both-workers",
+                surface="persona.sidepanel",
+            )
+        with chacha_operation(independent=True):
+            start.wait(timeout=15)
+            live_control_module.focus_live_session(handles[i], user_id="1", session_id=targets[i])
+        return created["session_id"]
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        created = list(executor.map(request, range(2)))
+    assert created[0] == created[1]
+    with chacha_operation(independent=True):
+        assert len(handles[0].list_persona_sessions(user_id="1")) == 3
+        focused = handles[0].list_focused_persona_sessions(user_id="1")
+        assert len(focused) == 1 and focused[0]["id"] in targets
+        winner = focused[0]["id"]
+        other = next(target for target in targets if target != winner)
+        stale = handles[0].get_persona_session(winner, user_id="1")["preferences"]
+        live_control_module.focus_live_session(handles[0], user_id="1", session_id=other)
+    with chacha_operation(independent=True):
+        persona_ep._persist_persona_session_preferences(
+            handles[1],
+            session_id=winner,
+            user_id="1",
+            base_preferences=stale,
+            patch_preferences={"memory_top_k": 9},
+        )
+        assert handles[1].get_persona_session(winner, user_id="1")["preferences"]["memory_top_k"] == 9
+        assert [row["id"] for row in handles[1].list_focused_persona_sessions(user_id="1")] == [other]
+
+    update = handles[0].update_persona_session
+
+    def fail_during_clear(**kwargs):
+        if kwargs["session_id"] == other:
+            with chacha_operation(independent=True):
+                assert [row["id"] for row in handles[1].list_focused_persona_sessions(user_id="1")] == [other]
+            raise CharactersRAGDBError("injected before focus commits")
+        return update(**kwargs)
+
+    with monkeypatch.context() as fault, chacha_operation(independent=True):
+        fault.setattr(handles[0], "update_persona_session", fail_during_clear)
+        with pytest.raises(CharactersRAGDBError):
+            live_control_module.focus_live_session(handles[0], user_id="1", session_id=winner)
+    with chacha_operation(independent=True):
+        assert [row["id"] for row in handles[0].list_focused_persona_sessions(user_id="1")] == [other]
+        live_control_module.stop_live_session(handles[0], user_id="1", session_id=other)
+        assert handles[0].list_focused_persona_sessions(user_id="1") == []
+
+    def create(key, policy):
+        with chacha_operation(independent=True):
+            return live_control_module.create_or_resume_live_session(
+                handles[1],
+                session_manager=SessionManager(),
+                user_id="1",
+                persona_id="pg-live",
+                reuse_policy=policy,
+                idempotency_key=key,
+                surface="persona.sidepanel",
+            )["session_id"]
+
+    assert create("extra", "resume_compatible") == created[0]
+    assert create("both-workers", "create_new") == created[0]
+    with chacha_operation(independent=True):
+        live_control_module.stop_live_session(handles[0], user_id="1", session_id=created[0])
+    assert create("both-workers", "create_new") != created[0]
+
+
+def test_stopping_legacy_focus_winner_clears_preexisting_durable_losers(persona_db):
+    _create_profile(persona_db, user_id="1", persona_id="persona_a")
+    for generation, session_id in enumerate(("earlier", "winner"), start=1):
+        _create_session(
+            persona_db,
+            user_id="1",
+            persona_id="persona_a",
+            session_id=session_id,
+            preferences={"persona_live_control": {"focus": {"focused": True, "focus_generation": generation}}},
+        )
+    with _client_for_user(1, persona_db) as client:
+        stopped = client.post("/api/v1/persona/live/sessions/winner/stop")
+        assert stopped.status_code == 200, stopped.text
+        listed = client.get("/api/v1/persona/live/sessions")
+        assert listed.json()["focused_session_id"] is None
+    assert persona_db.list_focused_persona_sessions(user_id="1") == []
+
+
+def test_postgres_live_transitions_take_the_same_owner_lock_before_work():
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+    from tldw_Server_API.app.core.DB_Management.chacha.persona_state_store import PersonaStateStore
+
+    def record_lock(owner):
+        connection = MagicMock()
+        entered = []
+
+        @contextmanager
+        def transaction():
+            entered.append(True)
+            try:
+                yield connection
+            finally:
+                entered.pop()
+
+        store = PersonaStateStore(SimpleNamespace(backend_type=BackendType.POSTGRESQL, transaction=transaction))
+        with store.live_control_transaction(owner):
+            assert entered == [True]
+            (sql, keys), _ = connection.execute.call_args
+            assert sql == "SELECT pg_advisory_xact_lock(?, ?)"
+            connection.execute.return_value.fetchone.assert_called_once_with()
+        assert entered == []
+        return keys
+
+    first = record_lock("owner-one")
+    assert record_lock("owner-one") == first
+    assert record_lock("owner-two") != first

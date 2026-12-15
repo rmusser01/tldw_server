@@ -3,6 +3,8 @@
 import asyncio
 import base64
 import json
+from time import monotonic
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -10,7 +12,11 @@ import pytest
 from tldw_Server_API.app.core.Chatbooks.chatbook_models import ImportJob, ImportStatus
 from tldw_Server_API.app.core.Chatbooks.chatbook_service import ChatbookService
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.services import core_jobs_worker
+from tldw_Server_API.app.services.lifecycle_worker_engine import LifecycleWorkerEngine
+from tldw_Server_API.app.services.lifecycle_worker_specs import WorkerLifecycleContext
+from tldw_Server_API.app.services.startup_primary_jobs_pollers import provide_primary_jobs_worker_specs
 from tldw_Server_API.tests.Chatbooks.test_openwebui_db_import_adapter import _write_openwebui_db
 from tldw_Server_API.tests.Chatbooks.test_openwebui_hydration_service import _write_openwebui_hydration_db
 
@@ -40,17 +46,24 @@ def service(tmp_path, monkeypatch):
         db.close_all_connections()
 
 
-async def run_startup(service, payload, monkeypatch, *, job_type="import", cancel_after=None, core_status="processing"):
+async def run_startup(
+    service, payload, monkeypatch, *, job_type="import", cancel_after=None, core_status="processing",
+    lose_lease=False, accept_completion=True, accept_failure=True, failure_status="queued", lease_id=LEASE_RECEIPT,
+):
+    from contextlib import nullcontext
+
     stop = asyncio.Event()
     outcomes = []
     reads = 0
+    failed = False
     job = {
         "id": 42,
         "uuid": "startup-source-job",
         "owner_user_id": "101",
         "job_type": job_type,
         "payload": payload,
-        "lease_id": LEASE_RECEIPT,
+        "lease_id": lease_id,
+        "lease_deadline_monotonic": monotonic() + 60,
     }
 
     class Jobs:
@@ -60,6 +73,12 @@ async def run_startup(service, payload, monkeypatch, *, job_type="import", cance
         def get_job(self, _job_id):
             nonlocal reads
             reads += 1
+            if failed:
+                return {
+                    "status": failure_status,
+                    "uuid": job["uuid"],
+                    "completion_token": lease_id if failure_status in {"failed", "quarantined"} else None,
+                }
             if core_status != "processing":
                 stop.set()
             return {
@@ -67,21 +86,47 @@ async def run_startup(service, payload, monkeypatch, *, job_type="import", cance
                 "cancel_requested_at": "now" if cancel_after is not None and reads >= cancel_after else None,
             }
 
+        def get_job_or_archived_by_uuid(self, source, *, domain, owner_user_id):
+            if (source, domain, owner_user_id) == (job["uuid"], "chatbooks", job["owner_user_id"]):
+                return {**job, **self.get_job(job["id"])}
+
+        def lock_terminal_job(self, job_id, source, status):
+            return nullcontext(
+                failed and status in {"failed", "quarantined"}
+                and (job_id, source, status) == (job["id"], job["uuid"], failure_status)
+            )
+
+        def lock_live_lease(self, job_id, _lease, *, cancel_requested=False, cancelled_uuid=None):
+            if lose_lease and any((service.import_dir / ".jobs").glob("*/result.json")):
+                stop.set()
+                return nullcontext(False)
+            row = self.get_job(job_id)
+            return nullcontext(row["status"] == "processing" and bool(row["cancel_requested_at"]) == cancel_requested)
+
+        def renew_live_lease(self, *_args, **_kwargs):
+            return True
+
         def complete_job(self, job_id, **kwargs):
             outcomes.append(("completed", job_id, kwargs))
             stop.set()
+            return accept_completion
 
         def fail_job(self, job_id, **kwargs):
+            nonlocal failed
+            failed = accept_failure
             outcomes.append(("failed", job_id, kwargs))
             stop.set()
+            return accept_failure
 
         def finalize_cancelled(self, job_id, **kwargs):
             outcomes.append(("cancelled", job_id, kwargs))
             stop.set()
+            return True
 
-        def renew_job_lease(self, *_args, **_kwargs):
-            return None
+        def renew_owned_job_lease(self, *_args, **_kwargs):
+            return monotonic() + 60
 
+    monkeypatch.setattr(service, "_core_jobs", Jobs(), raising=False)
     monkeypatch.setattr(core_jobs_worker, "JobManager", Jobs)
     monkeypatch.setattr(core_jobs_worker, "_build_chacha_db_for_user", lambda _owner: service.db)
     monkeypatch.setattr(core_jobs_worker, "ChatbookService", lambda *_args, **_kwargs: service)
@@ -159,7 +204,119 @@ async def test_startup_import_routes_actual_source_format(service, monkeypatch, 
     }  # nosec B101 -- Completion retains lease authority.
 
 
-async def test_startup_runs_real_openwebui_attachment_job(service, tmp_path, monkeypatch):
+@pytest.mark.parametrize("lose_lease", [False, True])
+async def test_startup_import_replays_receipt_or_terminal_result_without_reimport(service, monkeypatch, lose_lease):
+    source = service.temp_dir / "unacknowledged.json"
+    source.write_text(json.dumps([{"id": "source-rowan", "chat": source_chat()}]))
+    imported = ImportJob(
+        job_id=str(uuid4()), user_id="101", status=ImportStatus.PENDING, chatbook_path=str(source),
+    )
+    service._save_import_job(imported)
+    original = source.read_bytes()
+    payload = {
+        "action": "import", "chatbooks_job_id": imported.job_id, "file_token": str(source),
+        "source_format": "openwebui_json", "conflict_resolution": "skip",
+    }
+    outcomes = await run_startup(service, payload, monkeypatch, lose_lease=lose_lease, accept_completion=False)
+    record = service._get_import_job(imported.job_id)
+    assert record.metadata["jobs_source_uuid"] == "startup-source-job"
+    receipts = list((service.import_dir / ".jobs").glob("*/result.json"))
+    if lose_lease:
+        assert source.read_bytes() == original
+        assert outcomes == []
+        assert record.status is ImportStatus.IN_PROGRESS
+        receipt, = receipts
+        saved = json.loads(receipt.read_text())
+        assert saved["source"] == "startup-source-job"
+        assert saved["status"] == "completed"
+        result = saved["result"]
+    else:
+        assert record.status is ImportStatus.COMPLETED
+        assert not source.exists() and not receipts
+        assert outcomes[0][:2] == ("completed", 42)
+        assert outcomes[0][2]["enforce"] is True
+        assert outcomes[0][2]["expected_uuid"] == "startup-source-job"
+        assert outcomes[0][2]["completion_token"] == LEASE_RECEIPT
+        result = record.metadata["jobs_result"]
+        assert outcomes[0][2]["result"] == result
+
+    monkeypatch.setattr(service, "import_openwebui_json", lambda *_a, **_kw: pytest.fail("duplicate import"))
+    replay = await run_startup(service, payload, monkeypatch, lease_id="replacement")
+    assert [row[:2] for row in replay] == [("completed", 42)]
+    assert replay[0][2]["result"] == result
+    assert replay[0][2]["completion_token"] == replay[0][2]["lease_id"] == "replacement"
+    final = service._get_import_job(imported.job_id)
+    assert final.status is ImportStatus.COMPLETED and final.successful_items == 1
+    assert final.metadata["jobs_result"] == result
+    assert not source.exists() and not list((service.import_dir / ".jobs").glob("*/result.json"))
+    conversation, = service.db.search_conversations_by_title("S02 startup Rowan")
+    messages = service.db.get_messages_for_conversation(conversation["id"])
+    assert [row["content"] for row in messages] == [QUESTION, ANSWER]
+
+
+async def test_startup_import_replays_validation_failure_after_rejected_ack(service, monkeypatch):
+    imported = ImportJob(
+        job_id=str(uuid4()), user_id="101", status=ImportStatus.PENDING, chatbook_path="not-present.json",
+    )
+    service._save_import_job(imported)
+    payload = {
+        "action": "import", "source_format": "openwebui_json", "chatbooks_job_id": imported.job_id,
+        "file_token": str(service.temp_dir / "not-present.json"),
+    }
+    outcomes = await run_startup(service, payload, monkeypatch, accept_failure=False)
+    final = service._get_import_job(imported.job_id)
+    assert final.status is ImportStatus.FAILED and final.error_message
+    monkeypatch.setattr(service, "import_openwebui_json", lambda *_a, **_kw: pytest.fail("retried terminal failure"))
+    replay = await run_startup(service, payload, monkeypatch, lease_id="replacement")
+    for rows, lease in [(outcomes, LEASE_RECEIPT), (replay, "replacement")]:
+        assert [row[:2] for row in rows] == [("failed", 42)]
+        details = rows[0][2]
+        assert details["enforce"] is True and details["retryable"] is False
+        assert details["expected_uuid"] == "startup-source-job"
+        assert details["completion_token"] == details["lease_id"] == lease
+        assert details["error"] == final.error_message
+
+
+@pytest.mark.parametrize("failure_status", ["queued", "failed", "quarantined"])
+async def test_startup_import_uses_committed_failure_disposition(service, monkeypatch, failure_status):
+    from tldw_Server_API.app.core.Chatbooks.services.jobs_worker import ChatbooksJobError
+
+    source = service.temp_dir / "retry.json"
+    source.write_text("[]")
+    imported = ImportJob(
+        job_id=str(uuid4()), user_id="101", status=ImportStatus.PENDING, chatbook_path=str(source),
+    )
+    service._save_import_job(imported)
+
+    def retryable_error(*_args):
+        raise ChatbooksJobError("temporary import error", retryable=True)
+
+    monkeypatch.setattr(service, "import_openwebui_json", retryable_error)
+    outcomes = await run_startup(
+        service,
+        {
+            "action": "import", "source_format": "openwebui_json", "chatbooks_job_id": imported.job_id,
+            "file_token": str(source),
+        },
+        monkeypatch,
+        failure_status=failure_status,
+    )
+    from tldw_Server_API.app.core.Chatbooks.leased_execution import sweep_import
+
+    assert outcomes[0][2]["retryable"] is True
+    assert source.read_bytes() == b"[]"
+    assert service._get_import_job(imported.job_id).status is ImportStatus.IN_PROGRESS
+    retired = sweep_import(service, imported.job_id, ImportStatus.IN_PROGRESS.value)
+    assert retired == int(failure_status != "queued")
+    final = service._get_import_job(imported.job_id)
+    if failure_status == "queued":
+        assert source.read_bytes() == b"[]" and final.status is ImportStatus.IN_PROGRESS
+    else:
+        assert not source.exists() and final.status is ImportStatus.FAILED
+
+
+def _stage_hydration_case(service, tmp_path, monkeypatch):
+    """Prepare an OpenWebUI upload and its imported Chatbooks attachment reference."""
     root = tmp_path / "openwebui"
     (root / "uploads").mkdir(parents=True)
     _write_openwebui_hydration_db(root)
@@ -169,13 +326,19 @@ async def test_startup_runs_real_openwebui_attachment_job(service, tmp_path, mon
     conversation = service.db.add_conversation({"title": "S02 hydration", "character_id": character["id"]})
     message = service.db.add_message({"conversation_id": conversation, "sender": "user", "content": QUESTION})
     service.db.add_message_metadata(message, extra={"openwebui_import": {"attachment_refs": [{"id": "file-image"}]}})
+    payload = {
+        "openwebui_data_root": str(root),
+        "scope": {"conversation_ids": [conversation], "source_user_id": "ow-user"},
+        "process_supported_files": False,
+    }
+    return payload, message
+
+
+async def test_startup_runs_real_openwebui_attachment_job(service, tmp_path, monkeypatch):
+    payload, message = _stage_hydration_case(service, tmp_path, monkeypatch)
     outcomes = await run_startup(
         service,
-        {
-            "openwebui_data_root": str(root),
-            "scope": {"conversation_ids": [conversation], "source_user_id": "ow-user"},
-            "process_supported_files": False,
-        },
+        payload,
         monkeypatch,
         job_type="openwebui_attachment_hydration",
     )
@@ -185,9 +348,56 @@ async def test_startup_runs_real_openwebui_attachment_job(service, tmp_path, mon
     assert outcomes[0][2]["result"]["hydrated_images"] == 1  # nosec B101 -- Truthful completion data.
 
 
+@pytest.mark.parametrize("legacy_env", ["CHATBOOKS_JOBS_BACKEND", "TLDW_JOBS_BACKEND"])
+async def test_worker_spec_consumes_chatbooks_job_with_legacy_backend(service, tmp_path, monkeypatch, legacy_env):
+    monkeypatch.delenv("CHATBOOKS_JOBS_BACKEND", raising=False)
+    monkeypatch.delenv("TLDW_JOBS_BACKEND", raising=False)
+    monkeypatch.delenv("CHATBOOKS_CORE_WORKER_ENABLED", raising=False)
+    monkeypatch.setenv(legacy_env, "redis")
+    payload, message = _stage_hydration_case(service, tmp_path, monkeypatch)
+    manager = JobManager(tmp_path / "jobs.db", backend="sqlite", enforce_leases=True)
+    job = manager.create_job(
+        domain="chatbooks",
+        queue="default",
+        job_type="openwebui_attachment_hydration",
+        payload=payload,
+        owner_user_id="101",
+    )
+    monkeypatch.setattr(core_jobs_worker, "JobManager", lambda: manager)
+    monkeypatch.setattr(core_jobs_worker, "_build_chacha_db_for_user", lambda _owner: service.db)
+    monkeypatch.setattr(core_jobs_worker, "ChatbookService", lambda *_args, **_kwargs: service)
+    context = WorkerLifecycleContext(
+        app=SimpleNamespace(state=SimpleNamespace()),
+        settings={},
+        test_mode=True,
+        route_enabled=lambda _name: True,
+        logger=None,
+        startup_guard_exceptions=(),
+        import_exceptions=(),
+    )
+    spec = next(spec for spec in provide_primary_jobs_worker_specs(context) if spec.name == "core_jobs_task")
+    engine = LifecycleWorkerEngine()
+    session = await engine.start(context, (spec,))
+
+    try:
+        assert spec.name in session.enabled_names, session.disabled_names  # nosec B101 -- Check the built-in spec gate.
+        async with asyncio.timeout(5):
+            row = manager.get_job(job["id"])
+            while row["status"] in {"queued", "processing"}:
+                await asyncio.sleep(0.02)
+                row = manager.get_job(job["id"])
+    finally:
+        await engine.stop_phase(session, spec.phase)
+    assert row["status"] == "completed", row  # nosec B101 -- The real Jobs row reached its terminal outcome.
+    assert row["result"]["hydrated_images"] == 1  # nosec B101 -- The real handler stored the image.
+    assert service.db.get_message_images(message)[0]["image_data"] == IMAGE  # nosec B101 -- Check persisted content.
+
+
 @pytest.mark.parametrize("retryable,backoff", [(True, 7), (False, 1)])
 async def test_startup_delegated_failures_keep_typed_retry_and_authority(service, monkeypatch, retryable, backoff):
     from tldw_Server_API.app.core.Chatbooks.services import jobs_worker
+
+    service._save_import_job(ImportJob(job_id="controlled", user_id="101", status=ImportStatus.PENDING, chatbook_path="unused"))
 
     async def reject(_service, _payload, _job_id):
         raise jobs_worker.ChatbooksJobError("controlled claim refusal", retryable=retryable, backoff_seconds=backoff)
@@ -214,7 +424,7 @@ async def test_startup_delegated_cancellation_never_completes(service, monkeypat
     service._save_import_job(imported)
     calls = []
 
-    async def finish(_service, _payload, _job_id):
+    async def finish(_service, _payload, _job_id, **_kwargs):
         calls.append(True)
         return {"openwebui_result": {"imported_chats": 1}}
 
@@ -354,7 +564,7 @@ async def test_startup_requeued_job_is_not_dispatched_or_finalized(service, monk
 
     calls = []
 
-    async def forbidden(*_args):
+    async def forbidden(*_args, **_kwargs):
         calls.append(True)
         return {}
 

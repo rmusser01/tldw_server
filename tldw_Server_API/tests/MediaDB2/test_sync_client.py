@@ -4,7 +4,7 @@
 # Imports
 import json
 import os
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -474,8 +474,9 @@ class TestClientSyncEnginePullApply:
 
         assert sync_engine.last_server_log_id_processed == 0
 
+    @pytest.mark.parametrize("stamp_kind", ["absent", "null", "explicit"])
     @patch('tldw_Server_API.app.core.Sync.Sync_Client.fetch')
-    def test_pull_and_apply_create_success(self, mock_get, sync_engine, client_db):
+    def test_pull_and_apply_create_success(self, mock_get, sync_engine, client_db, stamp_kind):
         """Test pulling and applying a 'create' change successfully."""
         kw_uuid = "uuid-from-server-create"
         kw_name = "server_created_keyword"
@@ -484,8 +485,12 @@ class TestClientSyncEnginePullApply:
             entity="Keywords", uuid=kw_uuid, op="create",
             client="other_client", version=1,
             payload_dict={"uuid": kw_uuid, "keyword": kw_name, "deleted": False, "client_id": "other_client"},
-            ts="2023-10-28T10:00:00Z" # Assume server adds this authoritative timestamp
+            ts="2023-10-28T10:00:00Z"
         )
+        if stamp_kind == "explicit":
+            server_change.update(timestamp="2023-10-27T09:00:00Z", server_timestamp="2023-10-28T10:00:00Z")
+        elif stamp_kind == "null":
+            server_change["server_timestamp"] = None
         # Configure mock response
         mock_response = MagicMock()
         mock_response.raise_for_status.return_value = None
@@ -784,8 +789,9 @@ class TestClientSyncEnginePullApply:
 
 class TestClientSyncEngineConflict:
 
+    @pytest.mark.parametrize("stamp_kind", ["absent", "null", "explicit"])
     @patch('tldw_Server_API.app.core.Sync.Sync_Client.fetch')
-    def test_conflict_detected_and_remote_wins_lww(self, mock_get, sync_engine, client_db):
+    def test_conflict_detected_and_remote_wins_lww(self, mock_get, sync_engine, client_db, stamp_kind):
         """Test conflict where remote change wins based on LWW timestamp."""
         # 1. Setup initial synced state (V1)
         kw_uuid = "uuid-conflict-remote-wins"
@@ -808,8 +814,12 @@ class TestClientSyncEngineConflict:
                change_id=102, entity="Keywords", uuid=kw_uuid, op="update",
                client="other_client", version=2, # Based on V1
                payload_dict={"keyword": "server_v2_wins"},
-               ts=ts_server_v2 # Server's authoritative timestamp > local timestamp
+               ts=ts_server_v2
           )
+        if stamp_kind == "explicit":
+            server_change.update(timestamp=ts_v1, server_timestamp=ts_server_v2)
+        elif stamp_kind == "null":
+            server_change["server_timestamp"] = None
         mock_response = MagicMock()
         mock_response.raise_for_status.return_value = None
         mock_response.json.return_value = {"changes": [server_change], "latest_change_id": 102}
@@ -919,6 +929,68 @@ class TestClientSyncEngineConflict:
         assert row['version'] == 3
         assert row['last_modified'] == "2023-11-01T11:30:00Z"
         assert sync_engine.last_server_log_id_processed == 130
+
+    @pytest.mark.parametrize(
+        "remote_ts,expected_ts",
+        [
+            (datetime(2026, 12, 5, 21, 15, 30, 123456, tzinfo=timezone.utc), "2026-12-05T21:15:30.123Z"),
+            (
+                datetime(2026, 12, 5, 23, 15, 30, 456789, tzinfo=timezone(timedelta(hours=2))),
+                "2026-12-05T21:15:30.456Z",
+            ),
+            (datetime(2026, 12, 5, 21, 15, 30, 789000), "2026-12-05T21:15:30.789Z"),
+        ],
+    )
+    def test_apply_and_conflict_normalize_datetime_timestamps_to_utc_z(
+        self, sync_engine, client_db, remote_ts, expected_ts
+    ):
+        """Cursor datetime timestamps (e.g. Postgres TIMESTAMPTZ) normalize to UTC Z strings."""
+        kw_uuid = "uuid-datetime-ts-apply"
+        create_change = {
+            "change_id": 201,
+            "entity": "Keywords",
+            "entity_uuid": kw_uuid,
+            "operation": "create",
+            "timestamp": remote_ts,
+            "server_timestamp": None,
+            "client_id": "other_client",
+            "version": 1,
+            "payload": {"uuid": kw_uuid, "keyword": "dt_apply_kw", "deleted": False, "client_id": "other_client"},
+        }
+        assert sync_engine._apply_remote_changes_batch([create_change])
+        row = client_db.execute_query(
+            "SELECT keyword, version, last_modified FROM Keywords WHERE uuid = ?",
+            (kw_uuid,),
+        ).fetchone()
+        assert row["keyword"] == "dt_apply_kw"
+        assert row["version"] == 1
+        assert row["last_modified"] == expected_ts
+
+        # Simulate a local concurrent V2 with an earlier timestamp so remote wins LWW.
+        client_db.execute_query(
+            "UPDATE Keywords SET keyword='local_earlier', version=2, last_modified=?, client_id=? WHERE uuid=?",
+            ("2026-12-05T20:00:00.000Z", sync_engine.client_id, kw_uuid),
+            commit=True,
+        )
+        conflict_change = {
+            "change_id": 202,
+            "entity": "Keywords",
+            "entity_uuid": kw_uuid,
+            "operation": "update",
+            "timestamp": datetime(2026, 12, 5, 19, 0, 0, tzinfo=timezone.utc),
+            "server_timestamp": remote_ts,
+            "client_id": "other_client",
+            "version": 2,
+            "payload": {"keyword": "remote_dt_wins"},
+        }
+        assert sync_engine._apply_remote_changes_batch([conflict_change])
+        resolved = client_db.execute_query(
+            "SELECT keyword, version, last_modified FROM Keywords WHERE uuid = ?",
+            (kw_uuid,),
+        ).fetchone()
+        assert resolved["keyword"] == "remote_dt_wins"
+        assert resolved["version"] == 3
+        assert resolved["last_modified"] == expected_ts
 
 #
 # End of test_sync_client.py

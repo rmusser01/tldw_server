@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 from loguru import logger
 
 from tldw_Server_API.app.core import config as _config
-from tldw_Server_API.app.core.http_client import create_client
+from tldw_Server_API.app.core import http_client as _http_client
 from tldw_Server_API.app.core.LLM_Calls.payload_utils import (
     EMBEDDING_REDIRECT_STATUS_CODES,
     encode_google_model_path,
@@ -53,25 +53,32 @@ class GoogleEmbeddingsAdapter(EmbeddingsProvider):
 
     @staticmethod
     def _post_embedding(
-        client: Any,
         *,
         url: str,
         headers: dict[str, str],
         payload: dict[str, Any],
         api_key: object,
         allow_query_key_fallback: bool,
+        timeout: float,
     ) -> Any:
-        """Post once with header auth and optionally retry a custom endpoint on 401/403."""
-        response = client.post(url, headers=headers, json=payload)
+        """Post once with header auth and optionally retry a custom endpoint on 401/403.
+
+        ``http_client.fetch`` applies the egress policy (and DNS pinning) to the URL; redirects are not followed and
+        each post is one attempt, as with the raw client this replaced (TASK-13950.220).
+        """
+        options = {"timeout": timeout, "allow_redirects": False, "retry": _http_client.RetryPolicy(attempts=1)}
+        response = _http_client.fetch(method="POST", url=url, headers=headers, json=payload, **options)
         if (
             allow_query_key_fallback
             and getattr(response, "status_code", None) in {401, 403}
         ):
-            response = client.post(
-                url,
+            response = _http_client.fetch(
+                method="POST",
+                url=url,
                 params={"key": str(api_key)},
                 headers={"Content-Type": "application/json"},
                 json=payload,
+                **options,
             )
         return response
 
@@ -151,86 +158,83 @@ class GoogleEmbeddingsAdapter(EmbeddingsProvider):
             )
             provider_error: Exception | None = None
             try:
-                client_options: dict[str, Any] = {"timeout": timeout or 60.0}
-                if credentials_resolved:
-                    client_options["follow_redirects"] = False
-                with create_client(**client_options) as client:
-                    if isinstance(inputs, list):
-                        if credentials_resolved:
-                            model_resource = f"models/{model_path}"
-                            url = f"{base}/{model_resource}:batchEmbedContents"
-                            payload = self._batch_payload(
-                                inputs,
-                                model_resource=model_resource,
-                                dimensions=dimensions,
-                            )
-                            resp = self._post_embedding(
-                                client,
-                                url=url,
-                                headers=headers,
-                                payload=payload,
-                                api_key=api_key,
-                                allow_query_key_fallback=False,
-                            )
-                            if (
-                                getattr(resp, "status_code", None)
-                                in EMBEDDING_REDIRECT_STATUS_CODES
-                            ):
-                                raise RuntimeError(
-                                    "Embedding provider redirected the request"
-                                )
-                            if hasattr(resp, "raise_for_status"):
-                                resp.raise_for_status()
-                            normalized = self._normalize(resp.json(), multi=True)
-                            normalized["model"] = model
-                            return normalized
-                        out: list[dict[str, Any]] = []
-                        for idx, text in enumerate(inputs):
-                            url = f"{base}/models/{model_path}:embedContent"
-                            payload = {"content": {"parts": [{"text": text}]}}
-                            resp = self._post_embedding(
-                                client,
-                                url=url,
-                                headers=headers,
-                                payload=payload,
-                                api_key=api_key,
-                                allow_query_key_fallback=allow_query_key_fallback,
-                            )
-                            if getattr(resp, "status_code", None) in EMBEDDING_REDIRECT_STATUS_CODES:
-                                raise RuntimeError("Embedding provider redirected the request")
-                            if hasattr(resp, "raise_for_status"):
-                                resp.raise_for_status()
-                            data = resp.json()
-                            out.append({"index": idx, "embedding": data.get("embedding", {}).get("values", [])})
-                        return {"data": out, "object": "list", "model": model}
-                    else:
-                        url = f"{base}/models/{model_path}:embedContent"
-                        payload = {
-                            "content": {"parts": [{"text": inputs}]},
-                            **(
-                                {
-                                    "embedContentConfig": {
-                                        "outputDimensionality": dimensions
-                                    }
-                                }
-                                if credentials_resolved and dimensions is not None
-                                else {}
-                            ),
-                        }
+                post_timeout = timeout or 60.0
+                if isinstance(inputs, list):
+                    if credentials_resolved:
+                        model_resource = f"models/{model_path}"
+                        url = f"{base}/{model_resource}:batchEmbedContents"
+                        payload = self._batch_payload(
+                            inputs,
+                            model_resource=model_resource,
+                            dimensions=dimensions,
+                        )
                         resp = self._post_embedding(
-                            client,
+                            url=url,
+                            headers=headers,
+                            payload=payload,
+                            api_key=api_key,
+                            allow_query_key_fallback=False,
+                            timeout=post_timeout,
+                        )
+                        if (
+                            getattr(resp, "status_code", None)
+                            in EMBEDDING_REDIRECT_STATUS_CODES
+                        ):
+                            raise RuntimeError(
+                                "Embedding provider redirected the request"
+                            )
+                        if hasattr(resp, "raise_for_status"):
+                            resp.raise_for_status()
+                        normalized = self._normalize(resp.json(), multi=True)
+                        normalized["model"] = model
+                        return normalized
+                    out: list[dict[str, Any]] = []
+                    for idx, text in enumerate(inputs):
+                        url = f"{base}/models/{model_path}:embedContent"
+                        payload = {"content": {"parts": [{"text": text}]}}
+                        resp = self._post_embedding(
                             url=url,
                             headers=headers,
                             payload=payload,
                             api_key=api_key,
                             allow_query_key_fallback=allow_query_key_fallback,
+                            timeout=post_timeout,
                         )
                         if getattr(resp, "status_code", None) in EMBEDDING_REDIRECT_STATUS_CODES:
                             raise RuntimeError("Embedding provider redirected the request")
                         if hasattr(resp, "raise_for_status"):
                             resp.raise_for_status()
                         data = resp.json()
-                        return self._normalize(data, multi=False)
+                        out.append({"index": idx, "embedding": data.get("embedding", {}).get("values", [])})
+                    return {"data": out, "object": "list", "model": model}
+                else:
+                    url = f"{base}/models/{model_path}:embedContent"
+                    payload = {
+                        "content": {"parts": [{"text": inputs}]},
+                        **(
+                            {
+                                "embedContentConfig": {
+                                    "outputDimensionality": dimensions
+                                }
+                            }
+                            if credentials_resolved and dimensions is not None
+                            else {}
+                        ),
+                    }
+                    resp = self._post_embedding(
+                        url=url,
+                        headers=headers,
+                        payload=payload,
+                        api_key=api_key,
+                        allow_query_key_fallback=allow_query_key_fallback,
+                        timeout=post_timeout,
+                    )
+                    if getattr(resp, "status_code", None) in EMBEDDING_REDIRECT_STATUS_CODES:
+                        raise RuntimeError("Embedding provider redirected the request")
+                    if hasattr(resp, "raise_for_status"):
+                        resp.raise_for_status()
+                    data = resp.json()
+                    return self._normalize(data, multi=False)
             except Exception:
                 from tldw_Server_API.app.core.exceptions import ChatProviderError
 

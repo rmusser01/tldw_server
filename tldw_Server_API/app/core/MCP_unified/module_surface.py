@@ -21,6 +21,10 @@ MODULE_RISK_TIERS: dict[str, tuple[str, str]] = {
     "flashcards": ("write", "Create or modify flashcard data."),
     "kanban": ("write", "Create or modify board/task data."),
     "slides": ("write", "Create or export slide artifacts."),
+    "watchlists": (
+        "write",
+        "Manage watchlists, RSS/site sources, groups, scraped item triage flags, and optional egress-guarded feed previews.",
+    ),
     "characters": ("write", "Manage character-related data."),
     "persona_visuals": ("write", "Manage persona visual assets."),
     "filesystem": ("local_files", "Read or write configured local file scopes."),

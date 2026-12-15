@@ -2,9 +2,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import {
   DEFAULT_COMPANION_HOME_LAYOUT,
+  DEFAULT_WEB_HOME_LAYOUT,
   loadCompanionHomeLayout,
+  loadWebHomeLayout,
   moveCompanionHomeCard,
+  resetWebHomeLayout,
   saveCompanionHomeLayout,
+  saveWebHomeLayout,
   setCompanionHomeCardVisibility
 } from "../companion-home-layout"
 
@@ -162,5 +166,30 @@ describe("companion home layout persistence", () => {
       expect.objectContaining({ id: "inbox-preview", fixed: true }),
       expect.objectContaining({ id: "needs-attention", fixed: true })
     ])
+  })
+
+  it("persists and resets scoped WebUI Control Center layouts per account scope", async () => {
+    const hiddenHealth = setCompanionHomeCardVisibility(
+      DEFAULT_WEB_HOME_LAYOUT,
+      "system-health",
+      false
+    )
+    const reordered = moveCompanionHomeCard(hiddenHealth, "workspace-hub", "up")
+
+    await saveWebHomeLayout(reordered, "user:alice")
+
+    const aliceLayout = await loadWebHomeLayout("user:alice")
+    const bobLayout = await loadWebHomeLayout("user:bob")
+
+    expect(aliceLayout[0]).toEqual(
+      expect.objectContaining({ id: "action-center", fixed: true, visible: true })
+    )
+    expect(aliceLayout.find((z) => z.id === "system-health")?.visible).toBe(false)
+    expect(bobLayout.find((z) => z.id === "system-health")?.visible).toBe(true)
+
+    const reset = await resetWebHomeLayout("user:alice")
+    expect(reset.find((z) => z.id === "system-health")?.visible).toBe(true)
+    const reloaded = await loadWebHomeLayout("user:alice")
+    expect(reloaded.find((z) => z.id === "system-health")?.visible).toBe(true)
   })
 })

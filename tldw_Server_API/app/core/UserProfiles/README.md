@@ -13,6 +13,7 @@ UserProfiles assembles readable and editable user profile state from AuthNZ iden
 
 ## Responsibilities
 
+- Bulk profile updates return one receipt per user, with the revision read in the same transaction as the changes. Diffs follow the order of accepted entries and identify the affected team or organization for membership edits. Clearing an override reports the value inherited at that point in the request. Dry runs read a stable snapshot for each user.
 - Build profile identity, account state, memberships, security summary, quota summary, raw overrides, and effective layered profile data.
 - Load the profile catalog that defines editable keys, value types, defaults, and role/permission constraints.
 - Validate profile update requests against the catalog and caller permissions.

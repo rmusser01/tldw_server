@@ -17,6 +17,10 @@ def _remap_asset_id(asset_id: Any, asset_id_map: dict[str, str]) -> Any:
 def collect_visual_manifest_asset_ids(manifest: dict[str, Any]) -> set[str]:
     """Return normalized asset IDs referenced by supported manifest fields."""
     asset_ids: set[str] = set()
+    video = manifest.get("renderer_type") == "video_clips"
+    fallback = manifest.get("fallback_manifest")
+    if video and isinstance(fallback, dict) and fallback.get("renderer_type") == "sprite_frames":
+        asset_ids.update(collect_visual_manifest_asset_ids(fallback))
     animations = manifest.get("animations")
     if not isinstance(animations, dict):
         return asset_ids
@@ -36,10 +40,25 @@ def collect_visual_manifest_asset_ids(manifest: dict[str, Any]) -> set[str]:
                 normalized = str(asset_id or "").strip()
                 if normalized:
                     asset_ids.add(normalized)
-        preview_asset_id = str(animation.get("preview_asset_id") or "").strip()
-        if preview_asset_id:
-            asset_ids.add(preview_asset_id)
+        for key in ("asset_id", "preview_asset_id", "poster_asset_id") if video else ("preview_asset_id",):
+            asset_id = str(animation.get(key) or "").strip()
+            if asset_id:
+                asset_ids.add(asset_id)
     return asset_ids
+
+
+def video_manifest_asset_ids(manifest: dict[str, Any]) -> tuple[set[str], set[str]]:
+    """Split a validated video manifest's references into video and raster IDs."""
+    animations = manifest["animations"].values()
+    clips = {animation["asset_id"] for animation in animations}
+    raster = collect_visual_manifest_asset_ids(manifest["fallback_manifest"])
+    raster.update(
+        animation[key]
+        for animation in animations
+        for key in ("preview_asset_id", "poster_asset_id")
+        if key in animation
+    )
+    return clips, raster
 
 
 def remap_visual_manifest_assets(
@@ -48,6 +67,10 @@ def remap_visual_manifest_assets(
 ) -> dict[str, Any]:
     """Return a copy of a manifest with supported asset references remapped."""
     remapped = deepcopy(manifest)
+    video = remapped.get("renderer_type") == "video_clips"
+    fallback = remapped.get("fallback_manifest")
+    if video and isinstance(fallback, dict) and fallback.get("renderer_type") == "sprite_frames":
+        remapped["fallback_manifest"] = remap_visual_manifest_assets(fallback, asset_id_map)
     animations = remapped.get("animations")
     if not isinstance(animations, dict):
         return remapped
@@ -68,9 +91,7 @@ def remap_visual_manifest_assets(
                 _remap_asset_id(asset_id, asset_id_map)
                 for asset_id in asset_ids
             ]
-        if "preview_asset_id" in animation:
-            animation["preview_asset_id"] = _remap_asset_id(
-                animation.get("preview_asset_id"),
-                asset_id_map,
-            )
+        for key in ("asset_id", "preview_asset_id", "poster_asset_id") if video else ("preview_asset_id",):
+            if key in animation:
+                animation[key] = _remap_asset_id(animation[key], asset_id_map)
     return remapped

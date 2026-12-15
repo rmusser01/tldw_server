@@ -76,6 +76,9 @@ vi.mock("antd", () => {
     Select,
     Button,
     Dropdown,
+    Popconfirm: ({ onConfirm, children }: any) => (
+      <span onClick={() => onConfirm?.()}>{children}</span>
+    ),
     Table,
     Progress,
     Tooltip,
@@ -151,12 +154,15 @@ describe("RunsTab advanced filters disclosure", () => {
     mocks.exportRunsCsvMock.mockResolvedValue("")
   })
 
-  it("starts collapsed, toggles open, and persists disclosure state", async () => {
+  it("keeps basic Monitor and Status filters always visible while toggling and persisting advanced columns", async () => {
     render(<RunsTab />)
 
-    expect(screen.queryByTestId("watchlists-runs-job-filter")).not.toBeInTheDocument()
-    fireEvent.click(screen.getByTestId("watchlists-runs-advanced-toggle"))
     expect(screen.getByTestId("watchlists-runs-job-filter")).toBeInTheDocument()
+    expect(screen.getByTestId("watchlists-runs-status-filter")).toBeInTheDocument()
+    const toggle = screen.getByTestId("watchlists-runs-advanced-toggle")
+    expect(toggle).toHaveTextContent("Show advanced columns")
+    fireEvent.click(toggle)
+    expect(toggle).toHaveTextContent("Hide advanced columns")
 
     await waitFor(() => {
       expect(localStorage.getItem(STORAGE_KEY)).toBe("1")

@@ -69,15 +69,15 @@ def restart_audio_ledger_caches() -> Iterator[Callable[[], None]]:
     """Own real ledger caches across restart simulations without leaking closed pools."""
     from tldw_Server_API.app.core.Usage import audio_quota, quota_checks
 
-    original = (audio_quota._daily_ledger, audio_quota._audio_minutes_legacy_backfill_done, quota_checks._cached_ledger)
+    original = (audio_quota._daily_ledger, audio_quota._legacy_backfill_day, quota_checks._cached_ledger)
 
     def restart() -> None:
         audio_quota._daily_ledger = None
-        audio_quota._audio_minutes_legacy_backfill_done = False
+        audio_quota._legacy_backfill_day = None
         quota_checks.reset_ledger_cache()
 
     restart()
     try:
         yield restart
     finally:
-        audio_quota._daily_ledger, audio_quota._audio_minutes_legacy_backfill_done, quota_checks._cached_ledger = original
+        audio_quota._daily_ledger, audio_quota._legacy_backfill_day, quota_checks._cached_ledger = original

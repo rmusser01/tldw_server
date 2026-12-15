@@ -5,6 +5,7 @@ from contextlib import suppress
 from datetime import datetime, timezone
 from typing import Any
 
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import MediaDbLike
 
@@ -29,6 +30,7 @@ class MediaFilesRepository:
         file_size: int | None = None,
         mime_type: str | None = None,
         checksum: str | None = None,
+        replace_original: bool = False,
     ) -> str:
         db = self.session
         new_uuid = str(uuid.uuid4())
@@ -55,6 +57,10 @@ class MediaFilesRepository:
         sql = f"INSERT INTO MediaFiles ({columns}) VALUES ({placeholders})"  # nosec B608
         try:
             with db.transaction() as conn:
+                if replace_original:
+                    if file_type != "original":
+                        raise ValueError("Only original files can replace a retained original")
+                    self._lock_media(conn, media_id)
                 db._execute_with_connection(conn, sql, tuple(data.values()))
                 with suppress(Exception):
                     db._log_sync_event(
@@ -69,9 +75,37 @@ class MediaFilesRepository:
                             "storage_path": storage_path,
                         },
                     )
+                if replace_original:
+                    self._retire_older_originals(conn, media_id)
         except Exception as exc:
             raise DatabaseError(f"Failed to insert MediaFile: {exc}") from exc  # noqa: TRY003
         return new_uuid
+
+    def _lock_media(self, conn: Any, media_id: int) -> None:
+        # SQLite's outer transaction already holds its writer lock. On PostgreSQL
+        # lock the parent before allocating the next id, even on the first upload.
+        if self.session.backend_type == BackendType.POSTGRESQL:
+            self.session._fetchall_with_connection(
+                conn, "SELECT id FROM Media WHERE id = ? FOR UPDATE", (media_id,),
+            )
+
+    def _retire_older_originals(self, conn: Any, media_id: int) -> int | None:
+        """Hide older readable versions, retaining their rows until byte cleanup succeeds."""
+        db = self.session
+        rows = db._fetchall_with_connection(
+            conn, """SELECT id, uuid, version FROM MediaFiles WHERE media_id = ? AND file_type = 'original'
+                     AND deleted = 0 ORDER BY id DESC""", (media_id,),
+        )
+        for row in rows[1:]:
+            if not self._mark_deleted(conn, row["id"], row["uuid"], int(row["version"] or 1) + 1):
+                raise DatabaseError("Could not retire the previous original file")
+        return rows[0]["id"] if rows else None
+
+    def retire_legacy_originals(self, media_id: int) -> int | None:
+        """Reconcile latest-first registrations made before atomic replacement."""
+        with self.session.transaction() as conn:
+            self._lock_media(conn, media_id)
+            return self._retire_older_originals(conn, media_id)
 
     def get_for_media(
         self,
@@ -114,6 +148,51 @@ class MediaFilesRepository:
         except Exception as exc:
             raise DatabaseError(f"Failed to list MediaFiles for media_id={media_id}: {exc}") from exc  # noqa: TRY003
 
+    def shared_storage_owner_ids(self, conn: Any) -> set[int]:
+        """Discover owners from the shared database, including deleted media."""
+        rows = self.session._fetchall_with_connection(
+            conn, "SELECT DISTINCT owner_user_id FROM public.media WHERE owner_user_id IS NOT NULL"
+        )
+        return {int(row["owner_user_id"]) for row in rows}
+
+    def storage_references(
+        self, conn: Any, *, shared_owner: int | None, for_removal: bool
+    ) -> set[str]:
+        """Read every registration in the owner scope, including recoverable files."""
+        if shared_owner is None:
+            query = "SELECT storage_path FROM main.MediaFiles"
+            params = ()
+        else:
+            if for_removal:
+                self.session._execute_with_connection(
+                    conn, "LOCK TABLE public.media, public.mediafiles IN SHARE MODE"
+                )
+            # A policy-filtered file table cannot certify that an unreturned path is unregistered.
+            if not self.session._fetchone_with_connection(
+                conn,
+                """SELECT 1 FROM public.media WHERE owner_user_id = ?
+                     AND NOT pg_catalog.row_security_active('public.mediafiles'::regclass) LIMIT 1""",
+                (shared_owner,),
+            ):
+                raise DatabaseError("Shared media owner inventory unavailable")
+            # A path can also be retained by a registration on another media item.
+            query = """SELECT f.storage_path FROM public.mediafiles AS f
+                       LEFT JOIN public.media AS m ON m.id = f.media_id
+                       WHERE m.owner_user_id = ?
+                          OR split_part(replace(f.storage_path, chr(92), '/'), '/', 1) = ?"""
+            params = (shared_owner, str(shared_owner))
+        rows = self.session._fetchall_with_connection(conn, query, params)
+        paths = set()
+        for row in rows:
+            path = row["storage_path"]
+            if not isinstance(path, str) or not path.strip():
+                raise DatabaseError("Incomplete media storage path")
+            parts = path.replace("\\", "/").split("/")
+            if any(part in ("", ".", "..") for part in parts):
+                raise DatabaseError("Invalid relative media storage path")
+            paths.add("/".join(parts))
+        return paths
+
     def has_retained_references(self, storage_path: str, excluded_file_ids: set[int]) -> bool:
         """Protect artifacts and originals that have no newer active replacement.
 
@@ -137,6 +216,18 @@ class MediaFilesRepository:
 
     def has_original_file(self, media_id: int) -> bool:
         return self.get_for_media(media_id, "original", include_deleted=False) is not None
+
+    def _mark_deleted(self, conn: Any, file_id: int, file_uuid: str, version: int) -> bool:
+        db = self.session
+        changed = db._execute_with_connection(
+            conn, "UPDATE MediaFiles SET deleted = 1, version = ?, last_modified = ? WHERE id = ?",
+            (version, datetime.now(timezone.utc).isoformat(), file_id),
+        )
+        if changed.rowcount == 0:
+            return False
+        with suppress(Exception):
+            db._log_sync_event(conn, "MediaFiles", file_uuid, "delete", version, {"file_id": file_id})
+        return True
 
     def soft_delete(self, file_id: int, *, hard_delete: bool = False) -> None:
         """Delete one file registration, preserving other files and plaintext history."""
@@ -164,22 +255,7 @@ class MediaFilesRepository:
                             {"file_id": file_id, "hard_delete": True},
                         )
                     return
-                now = datetime.now(timezone.utc).isoformat()
-
-                db._execute_with_connection(
-                    conn,
-                    "UPDATE MediaFiles SET deleted = 1, version = ?, last_modified = ? WHERE id = ?",
-                    (new_version, now, file_id),
-                )
-                with suppress(Exception):
-                    db._log_sync_event(
-                        conn,
-                        "MediaFiles",
-                        file_uuid,
-                        "delete",
-                        new_version,
-                        {"file_id": file_id},
-                    )
+                self._mark_deleted(conn, file_id, file_uuid, new_version)
         except Exception as exc:
             raise DatabaseError(f"Failed to soft-delete MediaFile id={file_id}: {exc}") from exc  # noqa: TRY003
 

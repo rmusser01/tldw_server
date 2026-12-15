@@ -24,6 +24,13 @@ def test_pg_rls_policy_setup_scopes_idempotency_receipts(monkeypatch):
             del params
             executed.append(" ".join(str(query).split()))
 
+        def fetchone(self):
+            if "FROM pg_settings" in executed[-1]:
+                return (30_000,)
+            if "pg_try_advisory_lock" in executed[-1]:
+                return (True,)
+            pytest.fail("Unexpected RLS bootstrap read")
+
     class _RecordingConnection:
         def __enter__(self):
             return self
@@ -82,6 +89,10 @@ def test_pg_rls_role_receives_receipt_insert_and_sequence_grants(monkeypatch):
             executed.append(self.last_query)
 
         def fetchone(self):
+            if "FROM pg_settings" in self.last_query:
+                return (30_000,)
+            if "pg_try_advisory_lock" in self.last_query:
+                return (True,)
             if "current_schema" in self.last_query:
                 return ("public",)
             if "FROM pg_roles" in self.last_query:
