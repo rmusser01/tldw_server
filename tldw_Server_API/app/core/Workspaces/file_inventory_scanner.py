@@ -110,7 +110,7 @@ def scan_workspace_file_inventory(
     normalized_bounds = _normalize_bounds(bounds)
     items: list[dict[str, Any]] = []
     diagnostics: list[WorkspaceFileInventoryDiagnostic] = []
-    non_directories_recorded = 0
+    files_recorded = 0
     directories_recorded = 0
     ignored_count = 0
     coverage_complete = True
@@ -214,10 +214,7 @@ def scan_workspace_file_inventory(
                         )
                         continue
 
-                    if (
-                        metadata["entry_kind"] != "directory"
-                        and non_directories_recorded >= normalized_bounds.max_files
-                    ):
+                    if metadata["entry_kind"] != "directory" and files_recorded >= normalized_bounds.max_files:
                         coverage_complete = False
                         _add_diagnostic(
                             diagnostics,
@@ -248,7 +245,7 @@ def scan_workspace_file_inventory(
                         directories_recorded += 1
                         stack.append((Path(entry.path), relative_path, entry_depth))
                     else:
-                        non_directories_recorded += 1
+                        files_recorded += 1
         except PermissionError:
             coverage_complete = False
             _add_diagnostic(
