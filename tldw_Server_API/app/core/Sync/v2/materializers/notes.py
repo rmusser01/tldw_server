@@ -10,8 +10,12 @@ from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.DB_Management.chacha.note_store import (
+    CapturedNoteSourceChanged,
+    NoteAdoptionRequired,
+    SyncNoteSourceChanged,
+)
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, NoteAlreadyExistsError
-from tldw_Server_API.app.core.DB_Management.chacha.note_store import CapturedNoteSourceChanged, NoteAdoptionRequired
 
 from ..errors import SyncMaterializationContractError, SyncNoteAlreadyExistsError
 from ..models import (
@@ -149,6 +153,14 @@ class NotesMaterializer:
             envelope.domain,
             object_id,
         )
+        if current_state is not None and current_state.latest_server_cursor > envelope.server_cursor:
+            # Repair may have selected this envelope before a different worker
+            # finalized it and projected the next edit under the dataset fence.
+            stored = store.get_envelope_by_server_cursor(envelope.server_cursor)
+            if stored is not None and stored.apply_status == "applied":
+                return MaterializationResult(status="applied")
+            if stored is not None and stored.apply_status == "superseded":
+                return MaterializationResult(status="skipped")
         if self._is_already_materialized(envelope, current_state):
             try:
                 store.mark_envelope_apply_status(
@@ -232,10 +244,15 @@ class NotesMaterializer:
                 apply_error_message="The Research Note membership changed",
             )
             return MaterializationResult(status="conflict", error_code="research_note_membership_changed")
-        except CapturedNoteSourceChanged:
-            result = _conflict_result(reason="notes_first_link_source_changed", envelope=envelope, current_state=current_state)
+        except (CapturedNoteSourceChanged, SyncNoteSourceChanged) as exc:
+            reason = (
+                "notes_first_link_source_changed" if isinstance(exc, CapturedNoteSourceChanged) else "stale_base_state"
+            )
+            result = _conflict_result(reason=reason, envelope=envelope, current_state=current_state)
             store.mark_envelope_apply_status(
-                envelope.server_cursor, apply_status="conflict", apply_error_code="whole_object_conflict",
+                envelope.server_cursor,
+                apply_status="conflict",
+                apply_error_code="whole_object_conflict",
                 apply_error_message=result.message,
             )
             return result
@@ -386,7 +403,7 @@ class NotesMaterializer:
         store: SyncV2Store | None = None,
         first_create_receipt: str | None = None,
     ) -> None:
-        """Apply a verified root's first successor under the same lock as the product update."""
+        """Check the product parent and commit successor receipts with the Note write."""
         from ..notes_provenance import is_notes_provenance_bootstrap
 
         if not isinstance(envelope.object_id, str) or not envelope.object_id:
@@ -398,8 +415,39 @@ class NotesMaterializer:
             if store is not None and envelope.base_server_cursor is not None
             else None
         )
+        identity = (
+            envelope.dataset_id,
+            envelope.domain,
+            envelope.object_id,
+            envelope.device_id,
+            envelope.client_envelope_id,
+            envelope.server_cursor,
+            envelope.operation,
+            object_revision,
+            envelope.payload_hash,
+            envelope.base_server_cursor,
+            envelope.base_object_hash,
+        )
         if parent is None or not is_notes_provenance_bootstrap(parent, str(self.note_db.owner_user_id)):
-            self._project_product_bytes(envelope, object_revision, conn, first_create_receipt)
+            # Paired and guarded writes own their product transaction. Trusted
+            # ingestion already has an explicit local version and replay check.
+            if (
+                conn is not None
+                or envelope.base_object_revision is None
+                or _trusted_ingestion_expected_version(envelope, self.note_db) is not None
+            ):
+                self._project_product_bytes(envelope, object_revision, conn, first_create_receipt)
+                return
+            with self.note_db.transaction() as transaction:
+                with self.note_db.note_store.guard_sync_note_successor(
+                    transaction,
+                    dataset_id=envelope.dataset_id,
+                    note_id=envelope.object_id,
+                    parent_version=envelope.base_object_revision,
+                    successor_identity=identity,
+                ) as needs_write:
+                    if needs_write:
+                        self._project_product_bytes(envelope, object_revision, transaction, first_create_receipt)
             return
         if (
             parent.domain != "notes.note"
@@ -414,19 +462,6 @@ class NotesMaterializer:
             or parent.apply_status != "applied"
         ):
             raise CapturedNoteSourceChanged("Captured parent differs from this Note's base", entity="notes")
-        identity = (
-            envelope.dataset_id,
-            envelope.domain,
-            envelope.object_id,
-            envelope.device_id,
-            envelope.client_envelope_id,
-            envelope.server_cursor,
-            envelope.operation,
-            object_revision,
-            envelope.payload_hash,
-            parent.server_cursor,
-            parent.payload_hash,
-        )
         first_link = parent.routing_metadata.get("bootstrap_id") == f"notes-first-link:{envelope.dataset_id}"
         with nullcontext(conn) if conn is not None else self.note_db.transaction() as transaction:
             with self.note_db.note_store.guard_captured_note_successor(
