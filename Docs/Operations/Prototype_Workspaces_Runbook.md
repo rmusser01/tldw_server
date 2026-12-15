@@ -17,7 +17,7 @@ Before enabling public prototype collaboration:
 
 - Apply AuthNZ migrations `086` and `087` so prototype workspace tables and the `prototype_workspace` share-token resource type exist.
 - Confirm the API process has a stable signing secret. `PrototypeAccessService` requires `JWT_SECRET_KEY` or `SINGLE_USER_API_KEY`; preview grants use an explicit preview secret or the same stable server secret fallback.
-- Run Jobs workers for domain `prototype_workspaces` on queue `default`.
+- Start the standalone worker below for the `prototype_workspaces` Jobs domain.
 - Confirm runtime policy names used by workspaces are configured server-side, especially `runtime_policy.owner_profile` and `runtime_policy.external_collaborator_profile`.
 - Configure share-token use counts, session expiry, preview-grant TTLs, and cleanup retention before exposing links outside trusted testers.
 - Keep frontend routes `/prototype-workspaces` and `/share/:token` behind the intended rollout flag until Gate 8 release evidence is complete.
@@ -35,6 +35,34 @@ Operational rules:
 - Never log raw share tokens, session tokens, preview grants, passwords, or cookie values while diagnosing signing failures.
 
 Current gap for Gate 8: automated secret-age checks and dual-secret token verification are not implemented. Operators must validate the configured secret manually during rollout.
+
+## Start the runtime worker
+
+Run this command as a supervised process from the repository root, using
+the same application environment as the API.
+
+```bash
+source .venv/bin/activate
+python -m tldw_Server_API.app.core.Prototype_Workspaces.jobs_worker
+```
+
+The API and worker must share the AuthNZ database (`DATABASE_URL`), Jobs store
+(`JOBS_DB_URL` or `JOBS_DB_PATH`) and stable preview signing configuration.
+For SQLite, both processes must have access to the same database files.
+The worker creates its own AuthNZ pool and closes it on exit. Send SIGTERM
+or SIGINT for cooperative shutdown and allow in-flight work to finish.
+
+Both processes read `PROTOTYPE_WORKSPACE_JOBS_QUEUE`. The default is `default`.
+For a custom queue, set both variables below in **both** environments and
+restart the processes. Keep a worker on the old queue until it drains.
+
+```bash
+export JOBS_ALLOWED_QUEUES_PROTOTYPE_WORKSPACES=prototype-private
+export PROTOTYPE_WORKSPACE_JOBS_QUEUE=prototype-private
+```
+
+A queue change affects new submissions. It does not move existing jobs.
+Check the queue in the worker startup log against the queue on the Jobs record.
 
 ## Runtime And Jobs Behavior
 
