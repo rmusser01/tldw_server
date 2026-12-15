@@ -1,7 +1,12 @@
 import React from "react";
+import { chatToolStateOwned } from "@/utils/chat-tool-state";
 import { useStorage } from "@plasmohq/storage/hook";
 import { useStoreMessageOption } from "@/store/option";
-import { chatToolStateOwned } from "@/utils/chat-tool-state";
+
+const ownsSavedChatPrompt = () => {
+  const historyId = useStoreMessageOption.getState().historyId;
+  return chatToolStateOwned() && historyId && historyId !== "temp";
+};
 
 type LogE2EDebug = (
   key: "syncSystem" | "storeSystem",
@@ -54,8 +59,7 @@ export const usePromptPersistence = ({
       storedSystemPromptRef.current = storedSystemPrompt;
       hydratedSystemPromptFromStorageRef.current = true;
       // A saved chat /chat has opened keeps its own prompt; the stored one is only for new drafts.
-      const historyId = useStoreMessageOption.getState().historyId;
-      if (chatToolStateOwned() && historyId && historyId !== "temp") return;
+      if (ownsSavedChatPrompt()) return;
       setSelectedSystemPrompt(storedSystemPrompt);
     }
   }, [
@@ -67,6 +71,7 @@ export const usePromptPersistence = ({
 
   // Zustand → Storage sync
   React.useEffect(() => {
+    if (ownsSavedChatPrompt()) return;
     const nextValue = selectedSystemPrompt ?? null;
     if (nextValue === storedSystemPromptRef.current) {
       return;

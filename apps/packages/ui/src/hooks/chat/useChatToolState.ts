@@ -6,7 +6,9 @@ import { useStoreMessageOption } from "@/store/option"
 import {
   applyChatToolValues,
   captureChatToolValues,
+  CHAT_STYLE_KEYS,
   CHAT_TOOL_MODEL_KEYS,
+  type ChatToolValues,
   chatToolValuesFrom,
   legacyChatToolValues,
   newChatArrival
@@ -31,17 +33,37 @@ const readLegacyValues = async (historyId: string) => {
   return legacyChatToolValues(lastUsed, libraryContent)
 }
 
+/** Keep edits made while the record was loading, leaving untouched fields to the stored chat. */
+const mergePendingEdits = (stored: ChatToolValues, initial: ChatToolValues): ChatToolValues => {
+  const live = captureChatToolValues()
+  const changes: Partial<ChatToolValues> = {}
+  if (live.webSearch !== initial.webSearch) changes.webSearch = live.webSearch
+  if (live.toolChoice !== initial.toolChoice) changes.toolChoice = live.toolChoice
+  // The prompt text and its selection belong together.
+  if (
+    live.instructions.systemPrompt !== initial.instructions.systemPrompt ||
+    live.instructions.templateId !== initial.instructions.templateId ||
+    live.instructions.selectedSystemPrompt !== initial.instructions.selectedSystemPrompt
+  ) changes.instructions = live.instructions
+  for (const key of CHAT_STYLE_KEYS) {
+    if (live.style[key] === initial.style[key]) continue
+    changes.style ??= { ...stored.style }
+    changes.style[key] = live.style[key]
+  }
+  return Object.keys(changes).length ? { ...stored, ...changes } : stored
+}
+
 const READ_ATTEMPTS = 3
 
-/** Retries a failed read (100 ms, then 200 ms) while the chat is still open; `onFailure` runs before each wait. */
-const readWithRetry = async <T>(read: () => Promise<T>, stillHere: () => boolean, onFailure: () => void): Promise<T> => {
+/** Retries a failed read (100 ms, then 200 ms) while the chat is still open. */
+const readWithRetry = async <T>(read: () => Promise<T>, stillHere: () => boolean): Promise<T> => {
   for (let attempt = 1; ; attempt++) {
     try {
       return await read()
     } catch (error) {
       if (attempt === READ_ATTEMPTS || !stillHere()) throw error
-      onFailure()
       await new Promise((resolve) => setTimeout(resolve, 100 * attempt))
+      if (!stillHere()) throw error
     }
   }
 }
@@ -55,38 +77,42 @@ export function useChatToolState(): void {
   // The chat whose record finished loading; saves go only there.
   const loadedRef = React.useRef<string | null>(null)
 
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     loadedRef.current = null
     if (!isSavedChat(historyId)) return
     // Decided now: the draft system's record says how this chat arrived.
     const arrival = newChatArrival(useStoreMessageOption.getState(), historyId)
     let cancelled = false
     const stillHere = () => !cancelled && useStoreMessageOption.getState().historyId === historyId
-    // Do not persist a fabricated migration or show another chat's instructions.
-    const showNothingYet = () => {
-      if (stillHere() && arrival === "opened") applyChatToolValues(legacyChatToolValues(null))
+    // Isolate the opening chat before paint. Never clear it again during retries.
+    if (arrival === "opened") applyChatToolValues(legacyChatToolValues(null))
+    const initial = captureChatToolValues()
+    const restore = (stored: ChatToolValues) => {
+      const values = mergePendingEdits(stored, initial)
+      applyChatToolValues(values)
+      return values
     }
     void (async () => {
       try {
-        const saved = await readWithRetry(() => getChatToolState(historyId), stillHere, showNothingYet)
+        const saved = await readWithRetry(() => getChatToolState(historyId), stillHere)
         if (!stillHere()) return
+        let needsSave = !saved
         if (saved) {
-          applyChatToolValues(chatToolValuesFrom(saved))
-        } else if (arrival === "created") {
-          // A chat just made from the draft keeps the draft's values.
-          await saveLiveValues(historyId).catch(reportSaveFailure)
-        } else {
-          const legacy = await readWithRetry(() => readLegacyValues(historyId), stillHere, showNothingYet)
+          const stored = chatToolValuesFrom(saved)
+          needsSave = restore(stored) !== stored
+        } else if (arrival === "opened") {
+          const legacy = await readWithRetry(() => readLegacyValues(historyId), stillHere)
           if (!stillHere()) return
-          applyChatToolValues(legacy)
-          // A failed cache write must not discard the values we just read.
-          await saveChatToolState({ history_id: historyId, ...legacy, updatedAt: Date.now() })
-            .catch(reportSaveFailure)
+          restore(legacy)
         }
-        if (stillHere()) loadedRef.current = historyId
+        // A newly created chat keeps the draft's live values. Once the read
+        // succeeds, accept edits even while the first write is outstanding.
+        if (!stillHere()) return
+        loadedRef.current = historyId
+        if (needsSave) void saveLiveValues(historyId).catch(reportSaveFailure)
       } catch (error) {
+        if (!stillHere()) return
         // Saves stay off: writing what is shown now could overwrite the chat's real values.
-        showNothingYet()
         console.warn("Chat tool state could not be loaded", error)
       }
     })()
