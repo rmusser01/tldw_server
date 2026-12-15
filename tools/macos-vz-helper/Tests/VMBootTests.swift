@@ -99,7 +99,8 @@ import Testing
     let manager = VZLinuxVMManager(
         registry: VMRegistry(),
         bootDriver: bootDriver,
-        guestBridge: ReadyGuestBridge()
+        guestBridge: ReadyGuestBridge(),
+        now: { 0 }
     )
 
     _ = try manager.createVM(
@@ -118,7 +119,8 @@ import Testing
     let manager = VZLinuxVMManager(
         registry: registry,
         bootDriver: bootDriver,
-        guestBridge: ReadyGuestBridge()
+        guestBridge: ReadyGuestBridge(),
+        now: { 0 }
     )
 
     #expect(throws: TestBootDriverError.self) {
@@ -178,4 +180,44 @@ import Testing
     #expect(terminated == true)
     #expect(registry.status(vmID: "vm-terminate") == nil)
     #expect(bootDriver.stoppedVMIDs == ["vm-terminate"])
+}
+
+@Test func bootAndReadinessShareOneStartupBudget() throws {
+    var now: TimeInterval = 100
+    let boot = RecordingBootDriver { _ in now += 7.5 }
+    var waits: [TimeInterval] = []
+    let bridge = ReadyGuestBridge { seconds in
+        waits.append(seconds)
+        now += seconds
+        throw VSockSessionError.requestTimedOut("slow")
+    }
+    let registry = VMRegistry()
+    let manager = VZLinuxVMManager(registry: registry, bootDriver: boot, guestBridge: bridge, now: { now })
+    #expect(throws: VSockSessionError.self) {
+        try manager.createVM(vmID: "slow", templatePath: "t", workspacePath: "w", readinessTimeoutSeconds: 8)
+    }
+    #expect(waits == [0.5])
+    #expect(now == 108)
+    #expect(boot.stoppedVMIDs == ["slow"])
+    #expect(registry.status(vmID: "slow") == nil)
+}
+
+@Test func exhaustedStartupDoesNotWaitOrPublishLateReadiness() throws {
+    for elapsed in [5.0, 5.5, 4.0] {
+        var now: TimeInterval = 12
+        let boot = RecordingBootDriver { _ in now += elapsed }
+        var waits = 0
+        let bridge = ReadyGuestBridge { _ in
+            waits += 1
+            now += 2
+        }
+        let registry = VMRegistry()
+        let manager = VZLinuxVMManager(registry: registry, bootDriver: boot, guestBridge: bridge, now: { now })
+        #expect(throws: VSockSessionError.self) {
+            try manager.createVM(vmID: "late", templatePath: "t", workspacePath: "w", readinessTimeoutSeconds: 5)
+        }
+        #expect(waits == (elapsed < 5 ? 1 : 0))
+        #expect(boot.stoppedVMIDs == ["late"])
+        #expect(registry.status(vmID: "late") == nil)
+    }
 }

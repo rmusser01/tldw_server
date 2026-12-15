@@ -17,6 +17,42 @@ enum VirtualizationLinuxBootDriverError: Error {
     case startTimedOut(String)
 }
 
+/// The start callback may arrive after the caller has stopped waiting. Whoever
+/// observes both success and expiry owns cleanup of this exact machine.
+final class VMStartAttempt {
+    private let lock = NSLock()
+    private let finished = DispatchSemaphore(value: 0)
+    private let discard: () -> Void
+    private var result: Result<Void, Error>?
+    private var expired = false
+
+    init(discard: @escaping () -> Void) {
+        self.discard = discard
+    }
+
+    func complete(_ result: Result<Void, Error>) {
+        let late = lock.withLock {
+            self.result = result
+            return expired
+        }
+        if late, case .success = result { discard() }
+        finished.signal()
+    }
+
+    func wait(until deadline: DispatchTime) throws {
+        if finished.wait(timeout: deadline) == .timedOut || DispatchTime.now() >= deadline {
+            // Completion can win the lock between wait returning and this update.
+            let completed = lock.withLock {
+                expired = true
+                return result
+            }
+            if case .success? = completed { discard() }
+            throw VirtualizationLinuxBootDriverError.startTimedOut("vm_start_timed_out")
+        }
+        try lock.withLock { try result?.get() }
+    }
+}
+
 private final class VZVirtualMachineController: VirtualMachineControlling {
     private let machine: VZVirtualMachine
     private let queue: DispatchQueue
@@ -29,28 +65,32 @@ private final class VZVirtualMachineController: VirtualMachineControlling {
     }
 
     func start(timeoutSeconds: TimeInterval) throws {
-        let semaphore = DispatchSemaphore(value: 0)
-        let resultLock = NSLock()
-        var startResult: Result<Void, Error>?
+        let deadline = DispatchTime.now() + max(timeoutSeconds, 0)
+        let attempt = VMStartAttempt { [self] in
+            queue.async { self.discardLateStart() }
+        }
         queue.async {
-            self.machine.start { result in
-                resultLock.lock()
-                startResult = result
-                resultLock.unlock()
-                semaphore.signal()
+            guard DispatchTime.now() < deadline else { return }
+            self.machine.start(completionHandler: attempt.complete)
+        }
+        try attempt.wait(until: deadline)
+    }
+
+    // A late start was never handed to the caller. Retain the controller until
+    // VZ confirms shutdown, even if a new VM has already reused the same ID.
+    private func discardLateStart() {
+        guard machine.state != .stopped && machine.state != .error else { return }
+        if machine.canStop {
+            machine.stop { [self] error in
+                if error != nil { retryLateStop() }
             }
+        } else {
+            retryLateStop()
         }
-        let timeout = max(timeoutSeconds, 0)
-        let timedOut = semaphore.wait(timeout: .now() + timeout) == .timedOut
-        if timedOut {
-            throw VirtualizationLinuxBootDriverError.startTimedOut("vm_start_timed_out")
-        }
-        resultLock.lock()
-        let result = startResult
-        resultLock.unlock()
-        if case let .failure(error) = result {
-            throw error
-        }
+    }
+
+    private func retryLateStop() {
+        queue.asyncAfter(deadline: .now() + 1) { self.discardLateStart() }
     }
 
     func stop() throws {
@@ -111,7 +151,7 @@ final class VirtualizationLinuxBootDriver: VZBootDriving {
     }
 
     @discardableResult
-    func boot(vmID: String, templatePath: String, workspacePath: String, startupTimeoutSeconds: TimeInterval) throws -> VMResourceSnapshot {
+    func boot(vmID: String, templatePath: String, workspacePath: String, deadline: VMStartupDeadline) throws -> VMResourceSnapshot {
         let spec = try templateValidator.resolve(runtime: "vz_linux", templatePath: templatePath)
         let guestTransport = GuestTransportMetadata(
             vmID: vmID,
@@ -125,6 +165,10 @@ final class VirtualizationLinuxBootDriver: VZBootDriving {
             port: spec.vsockPort,
             workspaceRoot: defaultWorkspaceRoot
         )
+        var started = false
+        defer {
+            if !started { sessionManager.removeSession(vmID: vmID) }
+        }
         let configuration = try configurationBuilder.build(
             spec: spec,
             workspacePath: workspacePath,
@@ -137,12 +181,19 @@ final class VirtualizationLinuxBootDriver: VZBootDriving {
         )
         do {
             try machine.installSocketListener(listener.listener, port: spec.vsockPort)
-            try machine.start(timeoutSeconds: startupTimeoutSeconds)
+            let remaining = deadline.remaining
+            guard remaining > 0 else {
+                throw VirtualizationLinuxBootDriverError.startTimedOut("vm_start_timed_out")
+            }
+            try machine.start(timeoutSeconds: remaining)
+            started = true
             machines[vmID] = machine
             return resourceSnapshot
         } catch {
+            // A timed-out start owns any subsequent successful callback. A
+            // synchronous stop here would wait behind start on the VZ queue.
+            if case VirtualizationLinuxBootDriverError.startTimedOut = error { throw error }
             try? machine.stop()
-            sessionManager.removeSession(vmID: vmID)
             throw error
         }
     }
