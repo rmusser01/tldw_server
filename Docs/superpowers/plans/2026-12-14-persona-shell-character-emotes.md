@@ -4,7 +4,7 @@
 
 **Goal** — Let a character reply briefly change the artwork of a Persona shell that the owner explicitly linked to that conversation.
 
-**Status** — Implemented in TASK-16456 following TASK-16449. The prerequisite is a link the owner creates in the open view. Fresh conversation and Persona reads verify the link. Unlinking or changing context invalidates it, and a snapshot child needs its own link. ADR required: yes. [ADR-332](../../ADR/332-persona-shell-links.md) defines the lifetime and scope.
+**Status** — Implemented in TASK-16459 following TASK-16449. The prerequisite is a link the owner creates in the open view. Fresh conversation and Persona reads verify the link. Unlinking or changing context invalidates it, and a snapshot child needs its own link. ADR required: yes. [ADR-334](../../ADR/334-persona-shell-links.md) defines the lifetime and scope.
 
 The steps below preserve the original plan. See the [browser regression guide](../../Code_Documentation/Buddy_Legacy_Emote_Recovery.md#browser-regression) for repeatable checks with a synthetic owner, reviewed fixture artwork and a deterministic provider. Mounted tests cover changes of owner and host. Live provider qualification remains outside this run.
 

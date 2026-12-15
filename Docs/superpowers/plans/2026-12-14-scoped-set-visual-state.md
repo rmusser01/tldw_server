@@ -4,7 +4,7 @@
 
 **Goal** — Allow an eligible provider to request an approved expression for the current character turn. Keep the text directive path for providers or surfaces that cannot negotiate the tool.
 
-**Status** — Implemented in TASK-16456 following TASK-16449. The server setting and per-view permission are separate. Opting in routes eligible new Playground messages through native Chat. Saved Roleplay keeps text directives. ADR required: yes. [ADR-333](../../ADR/333-visual-state-tool.md) defines provider visibility, admission and stream events.
+**Status** — Implemented in TASK-16459 following TASK-16449. The server setting and per-view permission are separate. Opting in routes eligible new Playground messages through native Chat. Saved Roleplay keeps text directives. ADR required: yes. [ADR-333](../../ADR/333-visual-state-tool.md) defines provider visibility, admission and stream events.
 
 The steps below preserve the original plan. See the [browser regression guide](../../Code_Documentation/Buddy_Legacy_Emote_Recovery.md#browser-regression) for repeatable checks with a synthetic owner, reviewed fixture artwork and a deterministic provider. Mounted tests cover changes of owner and host. Live provider qualification remains outside this run.
 
