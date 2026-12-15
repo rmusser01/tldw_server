@@ -4,6 +4,7 @@ Post-worker non-worker cleanup helper extracted from the application lifespan.
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 
 from loguru import logger
@@ -40,6 +41,16 @@ async def run_shutdown_post_worker_non_worker_cleanup(
     except guard_exceptions as exc:
         logger.bind(error_type=type(exc).__name__).debug(
             "Post-worker provider override recovery cleanup skipped after guarded exception"
+        )
+    try:
+        from tldw_Server_API.app.core.Monitoring.notification_service import (
+            shutdown_notification_service,
+        )
+
+        await asyncio.to_thread(shutdown_notification_service)
+    except guard_exceptions as exc:
+        logger.bind(error_type=type(exc).__name__).debug(
+            "Post-worker monitoring notification cleanup skipped after guarded exception"
         )
     return PostWorkerNonWorkerCleanupHandles()
 
