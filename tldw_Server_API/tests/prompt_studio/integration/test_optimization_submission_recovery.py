@@ -36,7 +36,15 @@ def submission(prompt_studio_dual_backend_db, request, tmp_path, monkeypatch):
     ]
     app = FastAPI()
     app.include_router(api.router)
-    app.dependency_overrides[api.get_prompt_studio_db] = lambda: db
+
+    async def request_db():
+        """Release the connection on the TestClient thread that checked it out."""
+        try:
+            yield db
+        finally:
+            db.close_connection()
+
+    app.dependency_overrides[api.get_prompt_studio_db] = request_db
     app.dependency_overrides[api.get_prompt_studio_user] = lambda: {"user_id": "7", "is_admin": True}
     app.dependency_overrides[api.get_security_config] = lambda: {}
     app.dependency_overrides[api._rl_optimizations] = lambda: True
