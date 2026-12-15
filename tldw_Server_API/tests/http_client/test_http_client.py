@@ -2009,6 +2009,46 @@ def test_metric_registration_propagates_unexpected_failure():
         http_client_metrics.register_http_client_metrics(types.SimpleNamespace(register_metric=fail_registration))  # type: ignore[arg-type]
 
 
+@requires_httpx
+@pytest.mark.parametrize("body", [b'{"k": "v"}\x00\xff\r\n', '{"event": "café"}'])
+@pytest.mark.parametrize("bounded", [False, True])
+def test_fetch_content_is_sent_byte_for_byte(body: str | bytes, bounded: bool) -> None:
+    """Preserve raw request bytes on both sync response paths without deprecated data=."""
+    import warnings
+
+    import httpx
+
+    from tldw_Server_API.app.core import http_client as hc
+
+    sent: list[bytes] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request.content)
+        return httpx.Response(200, stream=httpx.ByteStream(b"ok"))
+
+    with hc.create_client(transport=httpx.MockTransport(handler)) as client:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", DeprecationWarning)
+            hc.fetch(
+                method="POST",
+                url="http://93.184.216.34/hook",
+                client=client,
+                content=body,
+                max_response_bytes=16 if bounded else None,
+                retry=hc.RetryPolicy(attempts=1),
+            )
+    assert sent == [body if isinstance(body, bytes) else body.encode("utf-8")]
+
+
+@pytest.mark.parametrize("other", ["data", "json", "files"])
+def test_fetch_content_cannot_be_combined_with_another_body(other: str) -> None:
+    """Ambiguous body arguments must fail before a request is issued."""
+    from tldw_Server_API.app.core import http_client as hc
+
+    with pytest.raises(ValueError, match="content cannot be combined"):
+        hc.fetch(method="POST", url="http://93.184.216.34/hook", content=b"x", **{other: {"k": "v"}})
+
+
 # --- afetch(content=...): raw request bodies (TASK-13950.11) -----------------------------
 
 

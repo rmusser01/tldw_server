@@ -877,6 +877,7 @@ class TransportAdapter(Protocol):
         params: dict[str, Any] | None = None,
         json: Any | None = None,
         data: Any | None = None,
+        content: str | bytes | None = None,
         files: Any | None = None,
         timeout: Any | None = None,
         allow_redirects: bool = True,
@@ -976,6 +977,7 @@ class HttpxAdapter:
         params: dict[str, Any] | None = None,
         json: Any | None = None,
         data: Any | None = None,
+        content: str | bytes | None = None,
         files: Any | None = None,
         timeout: float | httpx.Timeout | None = None,
         allow_redirects: bool = True,
@@ -1009,6 +1011,7 @@ class HttpxAdapter:
             params=params,
             json=json,
             data=data,
+            content=content,
             files=files,
             timeout=timeout,
             allow_redirects=allow_redirects,
@@ -3137,6 +3140,7 @@ def _httpx_request_io(
     params: dict[str, Any] | None = None,
     json: Any | None = None,
     data: Any | None = None,
+    content: str | bytes | None = None,
     files: Any | None = None,
     timeout: float | httpx.Timeout | None = None,
     follow_redirects: bool = False,
@@ -3145,6 +3149,7 @@ def _httpx_request_io(
     on_response_chunk: Callable[[int], None] | None = None,
 ) -> httpx.Response:
     method_upper = str(method).upper()
+    body_kwargs: dict[str, Any] = {"content": content} if content is not None else {}
     request_timeout = _timeout_or_client_default(timeout)
     targets = _pinned_transport_targets(url, headers, accepted_resolved_ips)
     if max_response_bytes is not None:
@@ -3165,6 +3170,7 @@ def _httpx_request_io(
                 "params": params,
                 "json": json,
                 "data": data,
+                **body_kwargs,
                 "files": files,
                 "timeout": request_timeout if final else _httpx_fallback_timeout(request_timeout, client),
                 "follow_redirects": follow_redirects,
@@ -3216,6 +3222,7 @@ def _httpx_request_io(
                 params=params,
                 json=json,
                 data=data,
+                **body_kwargs,
                 files=files,
                 timeout=request_timeout if final else _httpx_fallback_timeout(request_timeout, client),
                 follow_redirects=follow_redirects,
@@ -3233,11 +3240,12 @@ def _httpx_request_io(
             params=params,
             json=json,
             data=data,
+            **body_kwargs,
             files=files,
             timeout=request_timeout,
             follow_redirects=follow_redirects,
         )
-    if method_upper == "GET" and hasattr(client, "get"):
+    if method_upper == "GET" and content is None and hasattr(client, "get"):
         return client.get(
             url,
             headers=headers,
@@ -3252,6 +3260,7 @@ def _httpx_request_io(
         "params": params,
         "json": json,
         "data": data,
+        **body_kwargs,
         "files": files,
         "timeout": request_timeout,
         "follow_redirects": follow_redirects,
@@ -4707,6 +4716,7 @@ def _fetch_httpx_response(
     params: dict[str, Any] | None = None,
     json: Any | None = None,
     data: Any | None = None,
+    content: str | bytes | None = None,
     files: Any | None = None,
     timeout: float | httpx.Timeout | None = None,
     allow_redirects: bool = True,
@@ -4735,6 +4745,8 @@ def _fetch_httpx_response(
     """
     if httpx is None:  # pragma: no cover
         raise RuntimeError("httpx is not available")  # noqa: TRY003
+    if content is not None and (data is not None or json is not None or files is not None):
+        raise ValueError("fetch: content cannot be combined with data, json or files")
     _validate_sync_deadline(deadline, client, max_response_bytes)
     sensitive_observability = _effective_sensitive_observability(
         sensitive_observability
@@ -4759,17 +4771,19 @@ def _fetch_httpx_response(
     method_upper = str(method).upper()
     _head_disable_h2_tried = False
     _head_get_range_tried = False
-    response_limit_kwargs: dict[str, Any] = (
+    request_io_kwargs: dict[str, Any] = (
         {"max_response_bytes": max_response_bytes}
         if max_response_bytes is not None
         else {}
     )
     request_io: Callable[..., httpx.Response] = _httpx_request_io
+    if content is not None:
+        request_io_kwargs["content"] = content
     if on_response_chunk is not None:
-        response_limit_kwargs["on_response_chunk"] = on_response_chunk
+        request_io_kwargs["on_response_chunk"] = on_response_chunk
     if deadline is not None:
         request_io = _httpx_request_with_deadline
-        response_limit_kwargs.update(deadline=deadline, proxies=proxies)
+        request_io_kwargs.update(deadline=deadline, proxies=proxies)
 
     def _retry_sleep(delay: float) -> None:
         if deadline is not None:
@@ -4833,7 +4847,7 @@ def _fetch_httpx_response(
                         dns_pin_cache,
                         target_url,
                     ),
-                    **response_limit_kwargs,
+                    **request_io_kwargs,
                 )
             return r, "ok"  # noqa: TRY300
         except (EgressPolicyError, NetworkError):
@@ -4935,7 +4949,7 @@ def _fetch_httpx_response(
                                             dns_pin_cache,
                                             cur_url,
                                         ),
-                                        **response_limit_kwargs,
+                                        **request_io_kwargs,
                                     )
                                     with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):
                                         tm.set_attributes({"http.status_code": int(r2.status_code)})
@@ -5198,6 +5212,7 @@ def fetch(*args, **kwargs):
 
     - If called with keyword 'method', delegates to the HTTPX response API and
       returns an httpx.Response (backward compatible with existing callers).
+      Use ``content`` to send raw bytes or text instead of ``data``, ``json`` or ``files``.
       Set `sensitive_observability=True` when the URL is request-derived and
       must be redacted from logs, metrics, and tracing attributes.
       When retries are enabled and `files` are provided, file-like objects must

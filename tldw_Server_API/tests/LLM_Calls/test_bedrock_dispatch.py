@@ -1,4 +1,5 @@
 import asyncio
+import json
 import threading
 
 import pytest
@@ -54,18 +55,18 @@ class _FakeClient:
     def __exit__(self, exc_type, exc, tb):
         return False
 
-    def post(self, url, *, headers=None, json=None):
+    def post(self, url, *, headers=None, content):
         self.last_url = url
-        self.last_json = json
+        self.last_json = json.loads(content)
         self.last_headers = headers
-        self.calls.append((url, headers, json))
+        self.calls.append((url, headers, self.last_json))
         return self._post_resp or _FakeResp(status_code=200, json_obj={"ok": True})
 
-    def stream(self, method, url, *, headers=None, json=None):
+    def stream(self, method, url, *, headers=None, content):
         self.last_url = url
-        self.last_json = json
+        self.last_json = json.loads(content)
         self.last_headers = headers
-        self.calls.append((url, headers, json))
+        self.calls.append((url, headers, self.last_json))
         return _FakeResp(status_code=200, lines=self._stream_lines)
 
 
@@ -240,13 +241,13 @@ async def test_concurrent_runtime_bedrock_calls_keep_auth_mode_base_and_payload_
     release = threading.Event()
 
     class _GatedClient(_FakeClient):
-        def post(self, url, *, headers=None, json=None):
+        def post(self, url, *, headers=None, content):
             with lock:
                 calls.append(
                     {
                         "url": url,
                         "headers": dict(headers),
-                        "label": json["messages"][0]["content"],
+                        "label": json.loads(content)["messages"][0]["content"],
                     }
                 )
                 if len(calls) == 2:
