@@ -47,7 +47,9 @@ class MyProviderAdapter(ChatProvider):
 ## Request Shaping
 - Adapters receive an OpenAI-like request dict. Common keys: `model`, `messages`, `stream`, `tools`, `tool_choice`, `temperature`, `top_p`, `max_tokens`, `stop`, `response_format`.
 - `response_format.type` supports `text`, `json_object`, and `json_schema`.
-- For `json_schema`, requests include `response_format.json_schema = {name, schema, strict?}`. If a provider cannot do `json_schema` natively, the server may downgrade the outbound request to `json_object` and still validate response content against the requested schema server-side.
+- For `json_schema`, requests include `response_format.json_schema = {name, schema, strict?}`. Chat negotiates against the resolved provider and model on every dispatch, including provider fallback. It validates the final response against the original schema in both native and fallback modes.
+- Advertise native schema support with `supports_json_schema` in the exact model’s capabilities in `model_metadata.py` or the bundled commercial defaults. Generic `json_mode` only indicates object support. Unknown models retain the `json_object` fallback.
+- An adapter’s `response_format_types` list is exhaustive. A boolean such as `supports_json_object` controls that mode alone. Explicitly unsupported requests return HTTP 400 with `structured_output_capability_error` before dispatch.
 - Use `apply_tool_choice(payload, tools, tool_choice)` to set `tool_choice` safely only when supported.
 - Validation enforces that `tool_choice` requires `tools`; do not rely on adapters to silently ignore missing tools.
 - `extra_headers`/`extra_body` are additive overrides; explicit headers/body keys in the request win on conflicts.

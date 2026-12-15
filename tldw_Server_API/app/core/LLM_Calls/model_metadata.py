@@ -782,6 +782,18 @@ MODEL_METADATA: dict[str, dict[str, dict[str, Any]]] = {
     },
 }
 
+# Exact IDs only. Earlier snapshots of the same family can be object-only.
+_OPENAI_SCHEMA_MODELS = frozenset(
+    {
+        "gpt-4o",
+        "gpt-4o-2024-08-06",
+        "gpt-4o-2024-11-20",
+        "gpt-4o-mini",
+        "gpt-4o-mini-2024-07-18",
+    }
+)
+
+
 def _default_model_metadata(provider: str, model: str) -> dict[str, Any]:
     """Return a conservative default metadata object for unknown models."""
     return {
@@ -819,14 +831,16 @@ def _default_model_metadata(provider: str, model: str) -> dict[str, Any]:
     }
 
 
-def get_model_metadata(provider: str, model: str) -> dict[str, Any]:
-    """Get metadata for a given provider/model with safe fallbacks."""
+def get_model_metadata(provider: str, model: str, *, include_default_capabilities: bool = True) -> dict[str, Any]:
+    """Get model metadata, optionally omitting synthetic flags for unknown capabilities."""
     provider = (provider or "").lower()
     model = model or ""
     # The table is keyed by API IDs; a saved dotted Anthropic name (claude-sonnet-4.5) finds its dashed entry.
     lookup = canonical_anthropic_model_id(model) if provider == "anthropic" else model
     md = MODEL_METADATA.get(provider, {}).get(lookup)
     base = _default_model_metadata(provider, model)
+    if not include_default_capabilities:
+        base["capabilities"] = {}
     from tldw_Server_API.app.core.LLM_Calls.commercial_model_defaults import (
         commercial_model_capabilities,
         commercial_model_limits,
@@ -834,6 +848,8 @@ def get_model_metadata(provider: str, model: str) -> dict[str, Any]:
 
     if md is not None:
         base.update({key: value for key, value in md.items() if key != "name"})
+    if provider == "openai" and lookup in _OPENAI_SCHEMA_MODELS:
+        base["capabilities"] = {**base["capabilities"], "json_mode": True, "supports_json_schema": True}
     limits = commercial_model_limits(provider, lookup)
     if limits:
         base.update(limits)
