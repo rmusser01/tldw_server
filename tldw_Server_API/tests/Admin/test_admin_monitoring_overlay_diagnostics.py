@@ -219,9 +219,9 @@ async def test_assign_alert_sanitizes_backend_error_log(monkeypatch) -> None:
             return {"id": user_id}
 
     class _Repo:
-        async def upsert_alert_state(self, **kwargs):
+        async def apply_alert_action(self, **kwargs):
             assert kwargs["alert_identity"] == "alert:7"
-            assert kwargs["assigned_to_user_id"] == 123
+            assert kwargs["details"]["assigned_to_user_id"] == 123
             raise RuntimeError("monitoring assign failed at /private/admin-monitoring.db")
 
     async def _fake_get_users_repo():
@@ -260,9 +260,9 @@ async def test_snooze_alert_sanitizes_backend_error_log(monkeypatch) -> None:
     snoozed_until = datetime(2026, 4, 27, 10, 30, tzinfo=timezone.utc)
 
     class _Repo:
-        async def upsert_alert_state(self, **kwargs):
+        async def apply_alert_action(self, **kwargs):
             assert kwargs["alert_identity"] == "alert:8"
-            assert kwargs["snoozed_until"] == snoozed_until.isoformat()
+            assert kwargs["details"]["snoozed_until"] == snoozed_until.isoformat()
             raise RuntimeError("monitoring snooze failed at /private/admin-monitoring.db")
 
     async def _fake_get_monitoring_repo():
@@ -295,9 +295,9 @@ async def test_escalate_alert_sanitizes_backend_error_log(monkeypatch) -> None:
     from tldw_Server_API.app.api.v1.schemas.admin_schemas import AdminAlertEscalateRequest
 
     class _Repo:
-        async def upsert_alert_state(self, **kwargs):
+        async def apply_alert_action(self, **kwargs):
             assert kwargs["alert_identity"] == "alert:9"
-            assert kwargs["escalated_severity"] == "critical"
+            assert kwargs["details"]["severity"] == "critical"
             raise RuntimeError("monitoring escalate failed at /private/admin-monitoring.db")
 
     async def _fake_get_monitoring_repo():

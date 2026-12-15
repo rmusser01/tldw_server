@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -13,7 +14,10 @@ from tldw_Server_API.app.core.AuthNZ.database import (
     build_postgres_in_clause,
     build_sqlite_in_clause,
 )
+from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import execute, fetch_one
 
+_STATE_FIELDS = ("assigned_to_user_id", "snoozed_until", "escalated_severity", "acknowledged_at", "dismissed_at")
+_STATE_COLUMNS = ("alert_identity", *_STATE_FIELDS, "updated_by_user_id", "updated_at")
 _UNSET = object()
 _SCHEMA_ENSURE_LOCK = asyncio.Lock()
 _SCHEMA_ENSURED_KEYS: set[str] = set()
@@ -133,7 +137,7 @@ class AuthnzAdminMonitoringRepo:
         if isinstance(row, dict):
             record = dict(row)
         elif hasattr(row, "keys"):
-            record = {str(key): row[key] for key in row.keys()}
+            record = {str(key): value for key, value in dict(row).items()}
         else:
             try:
                 values = tuple(row)
@@ -316,6 +320,98 @@ class AuthnzAdminMonitoringRepo:
         )
         return [self._normalize_row(row) for row in rows]
 
+    @classmethod
+    def _overlay_matches_action(
+        cls,
+        state: dict[str, Any] | None,
+        changes: dict[str, Any],
+    ) -> bool:
+        """Check the live field too, since legacy writers could lose the history append."""
+        if not changes:
+            return True  # read only changes the runtime database
+        if not state:
+            return False
+        for field, expected in changes.items():
+            stored = state[field]
+            if field in {"acknowledged_at", "dismissed_at"}:
+                if stored is None:
+                    return False
+                continue
+            if field == "snoozed_until":
+                stored = cls._coerce_timestamp_input(stored)
+                expected = cls._coerce_timestamp_input(expected)
+            if stored != expected:
+                return False
+        return True
+
+    async def apply_alert_action(
+        self,
+        *,
+        alert_identity: str,
+        action: str,
+        actor_user_id: int | None,
+        details: dict[str, Any],
+    ) -> tuple[dict[str, Any], bool]:
+        """Commit one overlay transition and its history, or return the prior result on retry."""
+        pg = self._is_postgres_backend()
+        details_json = json.dumps(details, sort_keys=True)
+        # Assignment and unassignment are opposite transitions on the same field.
+        opposite = {"assigned": "unassigned", "unassigned": "assigned"}.get(action, action)
+        async with self.db_pool.transaction() as conn:
+            if pg:
+                # SQLite write transactions already use BEGIN IMMEDIATE. On Postgres
+                # serialize even the first action, before any overlay row exists.
+                await execute(
+                    conn,
+                    pg,
+                    "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))",
+                    (f"admin-monitoring:{alert_identity}",),
+                )
+            now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+            changes: dict[str, Any] = {}
+            if action in {"assigned", "unassigned"}:
+                changes["assigned_to_user_id"] = details["assigned_to_user_id"]
+            elif action == "snoozed":
+                changes["snoozed_until"] = details["snoozed_until"]
+            elif action == "escalated":
+                changes["escalated_severity"] = details["severity"]
+            elif action == "acknowledged":
+                changes["acknowledged_at"] = now
+            elif action == "dismissed":
+                changes["dismissed_at"] = now
+            elif action != "read":
+                raise ValueError("Unsupported monitoring alert action")
+
+            # Reads, acknowledgements and dismissals are monotonic per actor.
+            # A different reader cannot invalidate the first reader's retry.
+            per_actor = action in {"read", "acknowledged", "dismissed"}
+            previous = await fetch_one(
+                conn,
+                pg,
+                """SELECT action, actor_user_id, details_json FROM admin_alert_events
+                   WHERE alert_identity = ? AND action IN (?, ?)
+                     AND (NOT ? OR actor_user_id = ? OR (actor_user_id IS NULL AND ?))
+                   ORDER BY id DESC LIMIT 1""",
+                (alert_identity, action, opposite, per_actor, actor_user_id, actor_user_id is None),
+                ("action", "actor_user_id", "details_json"),
+            )
+            if previous == {"action": action, "actor_user_id": actor_user_id, "details_json": details_json}:
+                existing = await fetch_one(
+                    conn,
+                    pg,
+                    "SELECT * FROM admin_alert_state WHERE alert_identity = ?",
+                    (alert_identity,),
+                    _STATE_COLUMNS,
+                )
+                if self._overlay_matches_action(existing, changes):
+                    return self._normalize_row(existing), False
+
+            state: dict[str, Any] = {}
+            if changes:
+                state = await self._write_alert_state(conn, alert_identity, actor_user_id, changes)
+            await self._write_alert_event(conn, alert_identity, action, actor_user_id, details_json, now)
+            return state, True
+
     async def upsert_alert_state(
         self,
         *,
@@ -327,132 +423,57 @@ class AuthnzAdminMonitoringRepo:
         dismissed_at: str | None | object = _UNSET,
         updated_by_user_id: int | None = None,
     ) -> dict[str, Any]:
-        """Create or update overlay state for a runtime alert."""
-        provided_values = {
+        """Set standalone overlay data. Request handlers use apply_alert_action."""
+        fields = {
             "assigned_to_user_id": assigned_to_user_id,
             "snoozed_until": snoozed_until,
             "escalated_severity": escalated_severity,
             "acknowledged_at": acknowledged_at,
             "dismissed_at": dismissed_at,
         }
-        stored_values = {
-            key: value for key, value in provided_values.items() if value is not _UNSET
-        }
-
-        if self._is_postgres_backend():
-            insert_values = {
-                "assigned_to_user_id": None if assigned_to_user_id is _UNSET else assigned_to_user_id,
-                "snoozed_until": (
-                    None if snoozed_until is _UNSET else self._coerce_timestamp_input(snoozed_until)
-                ),
-                "escalated_severity": None if escalated_severity is _UNSET else escalated_severity,
-                "acknowledged_at": (
-                    None if acknowledged_at is _UNSET else self._coerce_timestamp_input(acknowledged_at)
-                ),
-                "dismissed_at": (
-                    None if dismissed_at is _UNSET else self._coerce_timestamp_input(dismissed_at)
-                ),
-            }
-            update_flags = {
-                "assigned_to_user_id": assigned_to_user_id is not _UNSET,
-                "snoozed_until": snoozed_until is not _UNSET,
-                "escalated_severity": escalated_severity is not _UNSET,
-                "acknowledged_at": acknowledged_at is not _UNSET,
-                "dismissed_at": dismissed_at is not _UNSET,
-            }
-            row = await self.db_pool.fetchone(
-                """
-                INSERT INTO admin_alert_state (
-                    alert_identity,
-                    assigned_to_user_id,
-                    snoozed_until,
-                    escalated_severity,
-                    acknowledged_at,
-                    dismissed_at,
-                    updated_by_user_id,
-                    updated_at
-                ) VALUES ($1, $2, $3, $4, $5, $6, $7, CURRENT_TIMESTAMP)
-                ON CONFLICT (alert_identity)
-                DO UPDATE SET
-                    assigned_to_user_id = CASE
-                        WHEN $8 THEN EXCLUDED.assigned_to_user_id
-                        ELSE admin_alert_state.assigned_to_user_id
-                    END,
-                    snoozed_until = CASE
-                        WHEN $9 THEN EXCLUDED.snoozed_until
-                        ELSE admin_alert_state.snoozed_until
-                    END,
-                    escalated_severity = CASE
-                        WHEN $10 THEN EXCLUDED.escalated_severity
-                        ELSE admin_alert_state.escalated_severity
-                    END,
-                    acknowledged_at = CASE
-                        WHEN $11 THEN EXCLUDED.acknowledged_at
-                        ELSE admin_alert_state.acknowledged_at
-                    END,
-                    dismissed_at = CASE
-                        WHEN $12 THEN EXCLUDED.dismissed_at
-                        ELSE admin_alert_state.dismissed_at
-                    END,
-                    updated_by_user_id = EXCLUDED.updated_by_user_id,
-                    updated_at = CURRENT_TIMESTAMP
-                RETURNING *
-                """,
-                alert_identity,
-                insert_values["assigned_to_user_id"],
-                insert_values["snoozed_until"],
-                insert_values["escalated_severity"],
-                insert_values["acknowledged_at"],
-                insert_values["dismissed_at"],
-                updated_by_user_id,
-                update_flags["assigned_to_user_id"],
-                update_flags["snoozed_until"],
-                update_flags["escalated_severity"],
-                update_flags["acknowledged_at"],
-                update_flags["dismissed_at"],
-            )
-            return self._normalize_row(row)
-
-        existing = await self.db_pool.fetchone(
-            "SELECT * FROM admin_alert_state WHERE alert_identity = ?",
-            alert_identity,
-        )
-        merged_values: dict[str, Any] = {}
-        if existing:
-            merged_values.update(existing)
-        merged_values.update(stored_values)
-        merged_values["updated_by_user_id"] = updated_by_user_id
-
+        changes = {key: value for key, value in fields.items() if value is not _UNSET}
         async with self.db_pool.transaction() as conn:
-            await conn.execute(
-                """
-                INSERT OR REPLACE INTO admin_alert_state (
-                    alert_identity,
-                    assigned_to_user_id,
-                    snoozed_until,
-                    escalated_severity,
-                    acknowledged_at,
-                    dismissed_at,
-                    updated_by_user_id,
-                    updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-                """,
-                (
-                    alert_identity,
-                    merged_values.get("assigned_to_user_id"),
-                    merged_values.get("snoozed_until"),
-                    merged_values.get("escalated_severity"),
-                    merged_values.get("acknowledged_at"),
-                    merged_values.get("dismissed_at"),
-                    updated_by_user_id,
-                ),
-            )
-            cursor = await conn.execute(
-                "SELECT * FROM admin_alert_state WHERE alert_identity = ?",
-                (alert_identity,),
-            )
-            row = await cursor.fetchone()
-            return self._normalize_row(row)
+            return await self._write_alert_state(conn, alert_identity, updated_by_user_id, changes)
+
+    async def _write_alert_state(
+        self,
+        conn: Any,
+        identity: str,
+        actor: int | None,
+        changes: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Update only supplied fields, including an explicit NULL for unassignment."""
+        pg = self._is_postgres_backend()
+        values = dict(changes)
+        if pg:
+            for key in ("snoozed_until", "acknowledged_at", "dismissed_at"):
+                if key in values:
+                    values[key] = self._coerce_timestamp_input(values[key])
+        row = await fetch_one(
+            conn,
+            pg,
+            """
+            INSERT INTO admin_alert_state (
+                alert_identity, assigned_to_user_id, snoozed_until, escalated_severity,
+                acknowledged_at, dismissed_at, updated_by_user_id, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT (alert_identity) DO UPDATE SET
+                assigned_to_user_id = CASE WHEN ? THEN excluded.assigned_to_user_id
+                    ELSE admin_alert_state.assigned_to_user_id END,
+                snoozed_until = CASE WHEN ? THEN excluded.snoozed_until ELSE admin_alert_state.snoozed_until END,
+                escalated_severity = CASE WHEN ? THEN excluded.escalated_severity
+                    ELSE admin_alert_state.escalated_severity END,
+                acknowledged_at = CASE WHEN ? THEN excluded.acknowledged_at ELSE admin_alert_state.acknowledged_at END,
+                dismissed_at = CASE WHEN ? THEN excluded.dismissed_at ELSE admin_alert_state.dismissed_at END,
+                updated_by_user_id = excluded.updated_by_user_id, updated_at = CURRENT_TIMESTAMP
+            RETURNING *
+            """,
+            (identity, *(values.get(key) for key in _STATE_FIELDS), actor, *(key in changes for key in _STATE_FIELDS)),
+            _STATE_COLUMNS,
+        )
+        if not row:
+            raise RuntimeError("Failed to update admin alert state")
+        return self._normalize_row(row)
 
     async def append_alert_event(
         self,
@@ -463,50 +484,39 @@ class AuthnzAdminMonitoringRepo:
         details_json: str | None,
         created_at: str | None = None,
     ) -> dict[str, Any]:
-        """Append an alert-event history row and return the stored event."""
-        created_at_value = created_at or datetime.now(timezone.utc).isoformat()
-
+        """Append a standalone alert event and return the stored row."""
         async with self.db_pool.transaction() as conn:
-            if self._is_postgres_backend():
-                created_at_value = self._coerce_timestamp_input(created_at_value)
-                row = await conn.fetchrow(
-                    """
-                    INSERT INTO admin_alert_events (
-                        alert_identity, action, actor_user_id, details_json, created_at
-                    ) VALUES ($1, $2, $3, $4, $5)
-                    RETURNING *
-                    """,
-                    alert_identity,
-                    action,
-                    actor_user_id,
-                    details_json,
-                    created_at_value,
-                )
-                return self._normalize_row(row)
+            return await self._write_alert_event(
+                conn,
+                alert_identity,
+                action,
+                actor_user_id,
+                details_json,
+                created_at or datetime.now(timezone.utc).isoformat(),
+            )
 
-            cursor = await conn.execute(
-                """
-                INSERT INTO admin_alert_events (
-                    alert_identity, action, actor_user_id, details_json, created_at
-                ) VALUES (?, ?, ?, ?, ?)
-                """,
-                (
-                    alert_identity,
-                    action,
-                    actor_user_id,
-                    details_json,
-                    created_at_value,
-                ),
-            )
-            event_id = getattr(cursor, "lastrowid", None)
-            if event_id is None:
-                raise RuntimeError("Failed to append admin alert event")
-            select_cursor = await conn.execute(
-                "SELECT * FROM admin_alert_events WHERE id = ?",
-                (event_id,),
-            )
-            row = await select_cursor.fetchone()
-            return self._normalize_row(row)
+    async def _write_alert_event(
+        self,
+        conn: Any,
+        identity: str,
+        action: str,
+        actor: int | None,
+        details: str | None,
+        created_at: str,
+    ) -> dict[str, Any]:
+        """Insert authoritative history using the caller's transaction."""
+        pg = self._is_postgres_backend()
+        row = await fetch_one(
+            conn,
+            pg,
+            """INSERT INTO admin_alert_events (alert_identity, action, actor_user_id, details_json, created_at)
+               VALUES (?, ?, ?, ?, ?) RETURNING *""",
+            (identity, action, actor, details, self._coerce_timestamp_input(created_at) if pg else created_at),
+            ("id", "alert_identity", "action", "actor_user_id", "details_json", "created_at"),
+        )
+        if not row:
+            raise RuntimeError("Failed to append admin alert event")
+        return self._normalize_row(row)
 
     async def list_alert_events(
         self,

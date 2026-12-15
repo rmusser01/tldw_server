@@ -1,0 +1,255 @@
+"""End-to-end storage invariants for admin and public alert transitions."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import secrets
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+import pytest_asyncio
+from fastapi import HTTPException
+
+from tldw_Server_API.app.api.v1.endpoints import monitoring as public
+from tldw_Server_API.app.api.v1.endpoints.admin import admin_monitoring as admin
+from tldw_Server_API.app.api.v1.schemas.admin_schemas import (
+    AdminAlertAssignRequest,
+    AdminAlertEscalateRequest,
+    AdminAlertSnoozeRequest,
+)
+from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
+from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError
+from tldw_Server_API.app.core.AuthNZ.repos.admin_monitoring_repo import AuthnzAdminMonitoringRepo
+from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
+from tldw_Server_API.app.core.AuthNZ.settings import Settings
+from tldw_Server_API.app.core.DB_Management.TopicMonitoring_DB import TopicAlert, TopicMonitoringDB
+from tldw_Server_API.tests.helpers.authnz_seed import ensure_test_user
+
+pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
+
+
+class _AlertContract:
+    """Run identical handler calls against both real AuthNZ transaction implementations."""
+
+    @pytest_asyncio.fixture
+    async def alerts(self, pool, tmp_path, monkeypatch):
+        repo = AuthnzAdminMonitoringRepo(pool)
+        await repo.ensure_schema()
+        await repo.clear_state_and_events()
+        actor = await ensure_test_user(pool, "alert-actor", "alert-actor@example.org", role="admin")
+        other = await ensure_test_user(pool, "alert-other", "alert-other@example.org", role="admin")
+        db = TopicMonitoringDB(str(tmp_path / "alerts.db"))
+        for module in (admin, public):
+            monkeypatch.setattr(module, "_get_monitoring_repo", AsyncMock(return_value=repo))
+            monkeypatch.setattr(module, "_emit_admin_audit_event", AsyncMock())
+        monkeypatch.setattr(admin, "_get_users_repo", AsyncMock(return_value=AuthnzUsersRepo(db_pool=pool)))
+        return SimpleNamespace(repo=repo, db=db, actor=int(actor), other=int(other))
+
+    @staticmethod
+    def new_alert(alerts: SimpleNamespace) -> int:
+        return alerts.db.insert_alert(
+            TopicAlert(
+                user_id=str(alerts.actor),
+                scope_type="user",
+                scope_id=str(alerts.actor),
+                source="watchlist",
+                watchlist_id="w1",
+                metadata={"tag": "test"},
+            )
+        )
+
+    @staticmethod
+    async def invoke(alerts: SimpleNamespace, alert_id: int, action: str, *, actor: int | None = None):
+        common = {"request": SimpleNamespace(), "principal": SimpleNamespace(user_id=actor or alerts.actor)}
+        if action in {"read", "acknowledged", "dismissed"}:
+            handler = {
+                "read": public.mark_alert_read,
+                "acknowledged": public.acknowledge_alert,
+                "dismissed": public.dismiss_alert,
+            }[action]
+            return await handler(alert_id=alert_id, db=alerts.db, **common)
+        if action in {"assigned", "unassigned"}:
+            handler = admin.assign_alert
+            payload = AdminAlertAssignRequest(assigned_to_user_id=alerts.other if action == "assigned" else None)
+        elif action == "snoozed":
+            handler = admin.snooze_alert
+            payload = AdminAlertSnoozeRequest(snoozed_until=datetime(2032, 1, 1, tzinfo=timezone.utc))
+        else:
+            handler = admin.escalate_alert
+            payload = AdminAlertEscalateRequest(severity="critical")
+        return await handler(
+            alert_identity=f"alert:00{alert_id}", payload=payload, runtime_alerts_db=alerts.db, **common
+        )
+
+    async def test_rejected_history_rolls_back_and_retry_is_idempotent(self, alerts, monkeypatch):
+        """Reject the actual insert at the storage layer after a successful state write."""
+        repo = alerts.repo
+        original = repo.db_pool.transaction
+        inserted = []
+
+        @asynccontextmanager
+        async def fail_after_insert(*args, **kwargs):
+            async with original(*args, **kwargs) as conn:
+                yield conn
+                query = "SELECT COUNT(*) FROM admin_alert_events"
+                if repo.db_pool.pool:
+                    count = await conn.fetchval(query)
+                else:
+                    count = (await (await conn.execute(query)).fetchone())[0]
+                if count:
+                    inserted.append(count)
+                    raise RuntimeError("forced history commit failure")
+
+        for action in ("assigned", "snoozed", "escalated", "dismissed", "acknowledged", "read"):
+            alert_id = self.new_alert(alerts)
+            identity = f"alert:{alert_id}"
+            await repo.clear_state_and_events()
+            inserted.clear()
+            with monkeypatch.context() as patch:
+                patch.setattr(repo.db_pool, "transaction", fail_after_insert)
+                with pytest.raises((HTTPException, DatabaseError, RuntimeError)):
+                    await self.invoke(alerts, alert_id, action)
+            assert inserted == [1]
+            assert not await repo.list_alert_states([identity]), action
+            assert not await repo.list_alert_events(alert_identity=identity), action
+            assert not alerts.db.get_alert(alert_id)["is_read"], action
+            first = await self.invoke(alerts, alert_id, action)
+            replay = await self.invoke(alerts, alert_id, action)
+            assert first == replay
+            assert first.item.alert_identity == identity
+            events = await repo.list_alert_events(alert_identity=identity)
+            assert [(e["action"], e["actor_user_id"]) for e in events] == [(action, alerts.actor)]
+            assert events[0]["alert_identity"] == identity
+
+    async def test_runtime_read_repair_after_commit(self, alerts, monkeypatch):
+        for action in ("read", "acknowledged", "dismissed"):
+            alert_id = self.new_alert(alerts)
+            identity = f"alert:{alert_id}"
+            mark_read = alerts.db.mark_read
+
+            def unavailable(_):
+                raise RuntimeError("runtime offline")
+
+            with monkeypatch.context() as patch:
+                patch.setattr(alerts.db, "mark_read", unavailable)
+                with pytest.raises((RuntimeError, HTTPException)):
+                    await self.invoke(alerts, alert_id, action)
+            assert not alerts.db.get_alert(alert_id)["is_read"]
+            events = await alerts.repo.list_alert_events(alert_identity=identity)
+            assert [(e["action"], e["actor_user_id"]) for e in events] == [(action, alerts.actor)]
+            assert json.loads(events[0]["details_json"]) == {"alert_id": alert_id}
+
+            def lost_reply(value, mark_read=mark_read):
+                assert mark_read(value)
+                raise RuntimeError("response lost")
+
+            with monkeypatch.context() as patch:
+                patch.setattr(alerts.db, "mark_read", lost_reply)
+                with pytest.raises((RuntimeError, HTTPException)):
+                    await self.invoke(alerts, alert_id, action)
+            read_at = alerts.db.get_alert(alert_id)["read_at"]
+            result = await self.invoke(alerts, alert_id, action)
+            assert (result.status, result.id, result.item.is_read) == ("ok", alert_id, True)
+            assert result.item.read_at == read_at
+            assert result.item.metadata == {"tag": "test"}
+            assert bool(result.item.acknowledged_at) == (action == "acknowledged")
+            assert bool(result.item.dismissed_at) == (action == "dismissed")
+            assert await alerts.repo.list_alert_events(alert_identity=identity) == events
+
+    async def test_concurrent_actions_do_not_erase_each_other(self, alerts):
+        alert_id = self.new_alert(alerts)
+        identity = f"alert:{alert_id}"
+        await asyncio.gather(
+            self.invoke(alerts, alert_id, "assigned"),
+            self.invoke(alerts, alert_id, "assigned"),
+            self.invoke(alerts, alert_id, "snoozed", actor=alerts.other),
+            self.invoke(alerts, alert_id, "acknowledged"),
+            self.invoke(alerts, alert_id, "dismissed", actor=alerts.other),
+        )
+        (state,) = await alerts.repo.list_alert_states([identity])
+        assert state["assigned_to_user_id"] == alerts.other
+        assert state["snoozed_until"] and state["dismissed_at"] and state["acknowledged_at"]
+        events = await alerts.repo.list_alert_events(alert_identity=identity)
+        assert sorted((e["action"], e["actor_user_id"]) for e in events) == [
+            ("acknowledged", alerts.actor),
+            ("assigned", alerts.actor),
+            ("dismissed", alerts.other),
+            ("snoozed", alerts.other),
+        ]
+        await self.invoke(alerts, alert_id, "unassigned")
+        await self.invoke(alerts, alert_id, "assigned")
+        events = await alerts.repo.list_alert_events(alert_identity=identity)
+        assert [e["action"] for e in events[:2]] == ["assigned", "unassigned"]
+
+    async def test_repair_reuses_original_actor_even_after_another_reader(self, alerts):
+        """A later reader must not lose attribution when the first reader retries."""
+        alert_id = self.new_alert(alerts)
+        identity = f"alert:{alert_id}"
+        await self.invoke(alerts, alert_id, "acknowledged")
+        await self.invoke(alerts, alert_id, "acknowledged", actor=alerts.other)
+        await self.invoke(alerts, alert_id, "acknowledged")
+        events = await alerts.repo.list_alert_events(alert_identity=identity)
+        assert [e["actor_user_id"] for e in events] == [alerts.other, alerts.actor]
+
+    async def test_divergent_legacy_overlay_must_not_be_mistaken_for_a_retry(self, alerts):
+        alert_id = self.new_alert(alerts)
+        identity = f"alert:{alert_id}"
+        await self.invoke(alerts, alert_id, "assigned")
+        # A pre-fix writer could commit an unassignment and lose its history.
+        await alerts.repo.upsert_alert_state(
+            alert_identity=identity, assigned_to_user_id=None, updated_by_user_id=alerts.other
+        )
+        repaired = await self.invoke(alerts, alert_id, "assigned")
+        assert repaired.item.assigned_to_user_id == alerts.other
+        assert await self.invoke(alerts, alert_id, "assigned") == repaired
+        events = await alerts.repo.list_alert_events(alert_identity=identity)
+        assert len(events) == 2
+
+    async def test_previously_read_alert_retries_and_missing_alerts_never_commit(self, alerts):
+        alert_id = self.new_alert(alerts)
+        assert alerts.db.mark_read(alert_id)
+        read_at = alerts.db.get_alert(alert_id)["read_at"]
+        result = await self.invoke(alerts, alert_id, "dismissed")
+        assert result.item.read_at == read_at
+        assert result.item.dismissed_at
+        with pytest.raises(HTTPException) as error:
+            await self.invoke(alerts, alert_id + 1, "dismissed")
+        assert error.value.status_code == 404
+        assert not await alerts.repo.list_alert_events(alert_identity=f"alert:{alert_id + 1}")
+
+    async def test_telemetry_failure_is_best_effort(self, alerts, monkeypatch):
+        alert_id = self.new_alert(alerts)
+        for module in (admin, public):
+            monkeypatch.setattr(module, "_emit_admin_audit_event", AsyncMock(side_effect=RuntimeError("offline")))
+        await self.invoke(alerts, alert_id, "assigned")
+        await self.invoke(alerts, alert_id, "dismissed")
+        events = await alerts.repo.list_alert_events(alert_identity=f"alert:{alert_id}")
+        assert [e["action"] for e in events] == ["dismissed", "assigned"]
+
+
+class TestSQLite(_AlertContract):
+    @pytest_asyncio.fixture
+    async def pool(self, tmp_path: Path):
+        settings = Settings(
+            AUTH_MODE="multi_user",
+            DATABASE_URL=f"sqlite:///{tmp_path / 'users.db'}",
+            JWT_SECRET_KEY=secrets.token_hex(32),
+        )
+        pool = DatabasePool(settings)
+        await pool.initialize()
+        try:
+            yield pool
+        finally:
+            await pool.close()
+
+
+class TestPostgres(_AlertContract):
+    @pytest.fixture
+    def pool(self, test_db_pool):
+        assert test_db_pool.pool
+        return test_db_pool

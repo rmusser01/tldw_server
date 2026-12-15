@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import hashlib
 import json
-from typing import Any, Mapping
+from collections.abc import Awaitable, Mapping
+from typing import Any
 
+from loguru import logger
 
 _FINGERPRINT_FIELDS = (
     "source",
@@ -63,3 +65,11 @@ def merge_runtime_alert_with_overlay(
         merged_alert["read_at"] = acknowledged_at
 
     return merged_alert
+
+
+async def emit_alert_telemetry(event: Awaitable[None]) -> None:
+    """An external audit sink cannot undo a committed alert action."""
+    try:
+        await event
+    except Exception:  # noqa: BLE001 - A failed telemetry sink cannot invalidate a committed action.
+        logger.warning("Monitoring alert audit emission failed after commit")
