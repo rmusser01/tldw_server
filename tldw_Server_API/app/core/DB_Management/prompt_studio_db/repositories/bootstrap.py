@@ -11,6 +11,7 @@ from typing import Any
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.Prompts_DB import ConflictError
 
+_SQLITE_SNAPSHOT_REF = '{"storage":"sqlite_ablation_v1"}'
 _MAX_STATE_BYTES = 1024 * 1024
 _SUMMARY_FIELDS = (
     "protocol",
@@ -54,7 +55,7 @@ class AdmissionConflict(ValueError):
 
 
 def ensure_bootstrap_columns(conn: Any, *, postgres: bool) -> None:
-    """Keep private state on the existing RLS-protected optimization table."""
+    """Keep Postgres state under optimization RLS and isolate large SQLite writes."""
     if postgres:
         rows = conn.execute(
             "SELECT attname FROM pg_attribute WHERE attrelid = 'prompt_studio_optimizations'::regclass "
@@ -63,6 +64,17 @@ def ensure_bootstrap_columns(conn: Any, *, postgres: bool) -> None:
         present = {r[0] for r in rows}
     else:
         present = {r[1] for r in conn.execute("PRAGMA table_info(prompt_studio_optimizations)").fetchall()}
+        # SQLite rewrites overflow pages even when only another column changes.
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS prompt_studio_ablation_snapshots ("
+            "optimization_id INTEGER PRIMARY KEY REFERENCES prompt_studio_optimizations(id) ON DELETE CASCADE, "
+            "optimization_uuid TEXT NOT NULL, frozen TEXT NOT NULL)"
+        )
+        # Some SQLite maintenance connections run with foreign keys disabled.
+        conn.execute(
+            "CREATE TRIGGER IF NOT EXISTS ps_purge_ablation_snapshot AFTER DELETE ON prompt_studio_optimizations "
+            "BEGIN DELETE FROM prompt_studio_ablation_snapshots WHERE optimization_id=OLD.id; END"
+        )
     for name in PRIVATE_FIELDS:
         if name not in present:
             modifier = "IF NOT EXISTS " if postgres else ""
@@ -142,6 +154,19 @@ def _ablation_admission(snapshot: dict) -> tuple[str, str, dict]:
 def public_row(row: dict) -> dict:
     """Remove private receipts, candidate contents, and frozen execution inputs."""
     return {k: v for k, v in row.items() if k not in PRIVATE_FIELDS}
+
+
+def read_snapshot(db: Any, optimization_id: int, optimization_uuid: str, raw: str) -> dict:
+    """Read the immutable inputs for this exact optimization, including legacy inline jobs."""
+    if raw == _SQLITE_SNAPSHOT_REF and db.backend_type == BackendType.SQLITE:
+        row = db._execute(
+            "SELECT frozen FROM prompt_studio_ablation_snapshots WHERE optimization_id=? AND optimization_uuid=?",
+            (optimization_id, str(optimization_uuid)),
+        ).fetchone()
+        if not row:
+            raise ValueError("Missing private ablation snapshot")
+        raw = row[0]
+    return restore_snapshot(raw)
 
 
 class BootstrapRepository:
@@ -253,6 +278,12 @@ class BootstrapRepository:
         else:
             raise AdmissionConflict("unsupported_protocol")
         record = self.db.create_optimization(**create_fields)
+        if protocol == "studio_ablation_v1" and not self.postgres:
+            self.db._execute(
+                "INSERT INTO prompt_studio_ablation_snapshots (optimization_id, optimization_uuid, frozen) VALUES (?, ?, ?)",
+                (record["id"], str(record["uuid"]), frozen),
+            )
+            frozen = _SQLITE_SNAPSHOT_REF
         self.db._execute(
             "UPDATE prompt_studio_optimizations SET holdout_snapshot = ?, holdout_checkpoint = ?, "
             "launch_actor = ?, launch_key = ?, launch_digest = ? WHERE id = ?",
@@ -329,7 +360,7 @@ class BootstrapRepository:
             return None
         state = json.loads(row[0])
         if not mutable_only:
-            state["snapshot"] = restore_snapshot(row[4])
+            state["snapshot"] = read_snapshot(self.db, optimization_id, row[2], row[4])
         if state.get("version") == 1:
             state.update(optimization_uuid=str(row[2]), project_id=row[3])
         return {**state, "status": row[1]}

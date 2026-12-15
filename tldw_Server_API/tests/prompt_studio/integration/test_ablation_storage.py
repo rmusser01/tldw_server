@@ -110,6 +110,12 @@ def test_admission_round_trip_and_private_summary(experiment):
     raw, checkpoint = db._execute(
         "SELECT holdout_snapshot, holdout_checkpoint FROM prompt_studio_optimizations WHERE id = ?", (opt_id,)
     ).fetchone()
+    if backend == "sqlite":
+        assert "私的な回答" not in raw
+        raw = db._execute(
+            "SELECT frozen FROM prompt_studio_ablation_snapshots WHERE optimization_id=? AND optimization_uuid=?",
+            (opt_id, saved["uuid"]),
+        ).fetchone()[0]
     assert "examples" not in json.loads(raw)["preview"]
     assert '"unused":{"z":1.0,"a":1}' in raw and "私的な回答" in raw
     assert "私的な回答" not in checkpoint and "snapshot" not in json.loads(checkpoint)
@@ -198,3 +204,67 @@ def test_invalid_admission_writes_nothing(experiment, problem):
         with pytest.raises(ValueError if problem == "nonfinite" else AdmissionConflict, match=expected):
             db.bootstrap.admit(**args)
     assert db.list_optimizations(project_id=project)["pagination"]["total"] == 0
+
+
+@pytest.mark.parametrize("prompt_studio_dual_backend_db", ["sqlite"], indirect=True)
+def test_private_snapshot_refuses_identity_drift_and_keeps_inline_history(experiment):
+    """Never associate a new UUID with old private data, and retain old inline jobs."""
+    _, db, args = experiment
+    preview = args["snapshot"]["preview"]
+    with db.bootstrap.selection(
+        args["create_fields"]["project_id"],
+        preview["initial_prompt_id"],
+        args["case_ids"],
+        rewrite_prompt_id=preview["rewrite_prompt_id"],
+    ):
+        record = db.bootstrap.admit(**args)
+    oid = record["id"]
+    with db.transaction() as conn:
+        raw = conn.execute(
+            "SELECT frozen FROM prompt_studio_ablation_snapshots WHERE optimization_id=?", (oid,)
+        ).fetchone()[0]
+        conn.execute(
+            "UPDATE prompt_studio_ablation_snapshots SET optimization_uuid=? WHERE optimization_id=?",
+            (str(uuid4()), oid),
+        )
+    with pytest.raises(ValueError, match="snapshot"):
+        db.get_bootstrap_state(oid)
+    with db.transaction() as conn:
+        conn.execute("UPDATE prompt_studio_optimizations SET holdout_snapshot=? WHERE id=?", (raw, oid))
+    assert db.get_bootstrap_state(oid)["snapshot"] == args["snapshot"]
+    with db.transaction() as conn:
+        conn.execute("DELETE FROM prompt_studio_optimizations WHERE id=?", (oid,))
+        assert not conn.execute(
+            "SELECT 1 FROM prompt_studio_ablation_snapshots WHERE optimization_id=?", (oid,)
+        ).fetchone()
+
+
+@pytest.mark.parametrize("prompt_studio_dual_backend_db", ["sqlite"], indirect=True)
+def test_snapshot_and_receipt_share_one_transaction(experiment, monkeypatch):
+    """A failed acceptance leaves neither a recoverable job nor its private examples."""
+    _, db, args = experiment
+    preview = args["snapshot"]["preview"]
+
+    def accept():
+        with db.bootstrap.selection(
+            args["create_fields"]["project_id"],
+            preview["initial_prompt_id"],
+            args["case_ids"],
+            rewrite_prompt_id=preview["rewrite_prompt_id"],
+        ):
+            return db.bootstrap.admit(**args)
+
+    def fail_after_freeze(*_args, **_kwargs):
+        assert db._execute("SELECT COUNT(*) FROM prompt_studio_ablation_snapshots", ()).fetchone()[0] == 1
+        raise RuntimeError("interrupted acceptance")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "update_optimization", fail_after_freeze)
+        with pytest.raises(RuntimeError, match="interrupted acceptance"):
+            accept()
+    db.close_connection()
+    assert db._execute("SELECT COUNT(*) FROM prompt_studio_ablation_snapshots", ()).fetchone()[0] == 0
+    assert db.list_optimizations(project_id=args["create_fields"]["project_id"])["pagination"]["total"] == 0
+    oid = accept()["id"]
+    db.close_connection()
+    assert db.get_bootstrap_state(oid)["snapshot"] == args["snapshot"]

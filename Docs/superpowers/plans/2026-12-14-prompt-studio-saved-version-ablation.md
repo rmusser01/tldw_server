@@ -367,7 +367,7 @@ python -m tldw_chatbook.css.check_bundle_sync
 
 ## Stage 5. Verify the cross-repository contract and release
 
-**Status:** Not Started
+**Status:** In Progress
 **Goal:** Supply reproducible release evidence and a safe rollout sequence.
 **Success criteria:** The same saved experiment survives transport loss, cancellation tests and a client restart. Old paired jobs and clients stay usable.
 **Tests:** Task 8 plus regression suites above.
@@ -407,7 +407,7 @@ git diff --name-only --diff-filter=ACM -z origin/dev...HEAD -- '*.py' | xargs -0
 git diff --check origin/dev...HEAD
 ```
 
-- [ ] Add ST `integration/test_ablation_limits.py` and run `python -m pytest -q "$ST/integration/test_ablation_limits.py" -s`. Exercise 1,000 distinct cases, 800 terminal cells, multibyte near-limit snapshots and a rejected oversize launch on both backends. Measure peak memory, bytes read and written, lock duration and elapsed time against paired scoring. Check concurrent normal edits and cancellation progress. Block rollout if each cell rereads the frozen blob, writes the full report, exceeds the bounds or starves competing writes. Reassess storage before enabling.
+- [x] Add ST `integration/test_ablation_limits.py` and run `python -m pytest -q "$ST/integration/test_ablation_limits.py" -s`. Exercise 1,000 distinct cases, 800 terminal cells, multibyte near-limit snapshots and a rejected oversize launch on both backends. Measure peak memory, bytes read and written, lock duration and elapsed time against paired scoring. Check concurrent normal edits and cancellation progress. Block rollout if each cell rereads the frozen blob, writes the full report, exceeds the bounds or starves competing writes. Reassess storage before enabling.
 - [ ] Repeat the client journey after a lost launch response and restart with the original key. Swap a real run from an independent experiment using the same case and version. Assert rejection at checkpoint, recovery, publication and inspection. Confirm all three guidance features work at both terminal sizes.
 - [ ] Document examples, limits, privacy, recommendation rules, approximate cost and rollback in both guides. Verify the server switch defaults off. Deploy compatible workers before enabling submissions. During rollback refuse new work, reconcile outstanding receipts and drain or cancel work using compatible workers. Verify historical paired and four-way reports reopen. Commit the tested API contract and documentation in their respective repositories.
 - [ ] Map evidence to each acceptance criterion in TASK-16162 via backlog-py. Record exact heads, test counts, backend skips and remaining risks. Leave acceptance boxes open until verified. Obtain the human-authored change summary required for any AI-authored PR. Keep the server and Chatbook changes linked when publishing.
@@ -425,6 +425,25 @@ Stages 1 through 4 are complete locally on `codex/studio-ablation-16162` in the 
 - Stage 4 uses Chatbook commits `c2aef32579`, `1fd2eafa5b` and `7e23421d65`. The existing Studio mixin owns the two new requests. Review found gaps in receipt binding, validation of missing cases and inconsistent winners, stale form approval, concurrent receipt changes and report selection after list failure. Regression tests now cover each. The pending request uses a profile-scoped private file and a nonblocking writer lock. Reopening never submits automatically.
 - The final focused run passed 373 tests covering API, policy, architecture, approval, retry and inspection. The overlapping UI, layout, entry, CSS budget and token run passed 241 tests with two invalid-escape warnings during modal inventory. CSS bundle sync and diff checks passed. No new Ruff or Bandit findings. The API client retains six baseline B904 diagnostics. Bandit excluded test assertions. No full client suite or Windows run.
 - A synthetic SQLite server experiment at `9a4050b112a` passed through both adapters. The final renderer verified all eight answer bindings for two complete cases. Stage 5 still requires the authenticated end-to-end replay and large-selection measurements on both database backends.
+
+## Stage 5 verification record
+
+**ADR check.** ADR required. Updated [proposed ADR-332](../../ADR/332-prompt-studio-four-variant-scoring.md) with the SQLite placement decision. [ADR-055](../../ADR/055-prompt-studio-db-single-implementation.md) continues to govern the shared repository. PostgreSQL retains the protected row. The SQLite table is private and uses both the ID and UUID to retrieve frozen inputs. The rollback test covers a failure between insertion and acceptance, reconnection, and retry. Maintenance deletion clears the private row even with foreign keys disabled. Earlier inline jobs remain readable.
+
+### Storage gate
+
+Run `TLDW_PS_SQLITE_WAL=1 python -m pytest -q "$ST/integration/test_ablation_limits.py" -s`. Both backends passed. A synthetic 1,000-case selection contains multibyte text and a distinct effective input per case. The same job graded all 800 cells and completed 200 comparable cases. Each backend rejected a larger launch with HTTP 413 before dispatch. Both snapshots took 8,005,884 bytes. The checkpoint took 96,845 bytes on SQLite and 96,891 bytes on PostgreSQL. The measured final metrics took 122,274 bytes each.
+
+| Store and protocol | Cells | Checkpoint read / write bytes | Worker seconds | Traced peak bytes | Total / longest checkpoint transaction, seconds |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| SQLite four-way | 800 | 51,251,272 / 51,316,693 | 60.21 | 50,307,265 | 26.16 / 0.235 |
+| SQLite paired sample | 20 | 308,362,790 / 1,656,574 | 12.22 | 46,805,942 | 7.72 / 0.704 |
+| PostgreSQL four-way | 800 | 51,258,604 / 51,324,071 | 159.09 | 42,437,746 | 45.86 / 0.316 |
+| PostgreSQL paired sample | 20 | 308,362,790 / 1,656,574 | 16.60 | 45,515,082 | 6.73 / 0.576 |
+
+Use these as local measurements under concurrent load. The provider and queue dispatch are deterministic doubles. Timing covers the worker after admission. Memory is traced Python allocation. Bytes count checkpoint JSON at the SQL boundary, excluding run evidence and driver overhead. The paired control ended after ten pairs to bound repeated snapshot reads. Compare per-cell costs with care. No throughput target follows from these timings.
+
+Each four-way worker made six full state reads and no checkpoint-time report rewrites. The paired sample made 25 full reads and 22 report updates. On SQLite an initial checkpoint changed 8,187,904 bytes of WAL pages despite excluding the frozen column in SQL. With separate snapshot storage the same checkpoint sample changed 163,840 bytes, below the 1 MiB regression threshold. During scoring a competing thread completed a project edit and cancelled the paused paired job in 0.011 and 0.249 seconds on SQLite, and 0.047 and 0.098 seconds on PostgreSQL. Separate worker tests cover stopping the active four-way job.
 
 ## Review coverage and rollout gates
 

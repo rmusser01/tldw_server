@@ -12,7 +12,7 @@ from tldw_Server_API.app.core.DB_Management.prompt_studio_db.repositories._commo
 from tldw_Server_API.app.core.DB_Management.prompt_studio_db.repositories.bootstrap import (
     compact_json,
     public_row,
-    restore_snapshot,
+    read_snapshot,
     summary_metrics,
 )
 from tldw_Server_API.app.core.DB_Management.Prompts_DB import DatabaseError, InputError
@@ -274,7 +274,7 @@ class OptimizationsRepository:
                             "Prompt Studio project access is unavailable": "access_revoked",
                             "Provider credentials are unavailable": "credentials_unavailable",
                         }.get(updates.get("error_message"), "execution_stopped")
-                    snapshot = restore_snapshot(record["holdout_snapshot"])
+                    snapshot = read_snapshot(db, optimization_id, record["uuid"], record["holdout_snapshot"])
                     if snapshot.get("protocol") == "studio_ablation_v1":
                         from tldw_Server_API.app.core.Prompt_Management.prompt_studio.ablation_scores import (
                             ablation_report,

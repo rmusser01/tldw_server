@@ -37,6 +37,12 @@ Give each experimental child a distinct name scoped to optimization UUID and rol
 
 Bind each run to the optimization UUID, protocol, role, case, prompt and preview digest. Verify this binding and the durable grade even on redelivery. Record provider success separately from successful grading. Keep recovery receipts account-scoped and summaries redacted, including run-history lists and exports. Disclose output truncation. Bound snapshots and mutable state separately and measure checkpoint costs before committing to a storage layout. Evidence labels, resource comparisons and interaction prose are descriptive only.
 
+## Storage for immutable inputs
+
+Keep the admission receipt, mutable checkpoint and summary on the optimization. In SQLite, insert each new four-way snapshot into `prompt_studio_ablation_snapshots` in the same transaction. Match both the optimization ID and UUID on read. Remove the snapshot on hard deletion. Keep reading earlier inline snapshots and leave paired jobs unchanged. In PostgreSQL keep the snapshot on the existing row under its row-level security policy. Both paths use the same bootstrap repository.
+
+A near-limit SQLite experiment wrote 8,187,904 bytes of WAL page data for a single checkpoint when the snapshot shared the row. Separate storage prevents those repeated writes. The cost is an additional read when reconstructing a full experiment. Keep the snapshot table during rollback and finish existing jobs using compatible workers.
+
 ## Follow-up
 
 Verify the two database backends under [ADR-055](055-prompt-studio-db-single-implementation.md), the family rules in [ADR-153](153-prompt-studio-reviewed-case-provenance.md), old-client behavior and recovery across worker attempts before enabling new submissions.
