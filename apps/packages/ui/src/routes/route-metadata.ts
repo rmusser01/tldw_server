@@ -586,11 +586,11 @@ export const ROUTE_METADATA = [
     group: "media_library",
     surface: "advanced_self_hosted",
     requiresBackend: true,
-    rationale: "Compatibility redirect folded into Reading List (/reading)."
+    rationale: "Compatibility redirect folded into Reading Lists (/reading)."
   }),
   defineRoute({
     path: "/collections",
-    label: "Reading List",
+    label: "Reading Lists",
     group: "media_library",
     surface: "default_self_hosted",
     availability: webAndExtension,
