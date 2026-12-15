@@ -30,8 +30,9 @@ def audit_governor_coverage(
 ) -> dict[str, Any]:
     """Audit which routes are governor-protected.
 
-    The governor middleware applies to all routes, but some may be excluded
-    by policy configuration. This function reports the coverage state.
+    Count eligible routes with active or lazily enabled ingress middleware
+    and a defined policy. This does not probe backend availability or
+    count reservations made inside individual handlers.
 
     Args:
         app: The FastAPI application instance.
@@ -55,7 +56,7 @@ def audit_governor_coverage(
 
     protected: list[dict[str, str]] = []
     unprotected: list[dict[str, str]] = []
-    middleware_installed = _has_rg_middleware(app)
+    middleware_gap = _middleware_gap(app)
 
     from .policy_eval import DEFAULT_POLICY_ID
     from .policy_resolver import get_policy_resolver
@@ -75,9 +76,9 @@ def audit_governor_coverage(
         policy_id = resolver.resolve(r["path"], r["method"]) if resolver else None
         if any(r["path"].startswith(p) for p in prefixes):
             unprotected.append(_public_route(r, reason="excluded_prefix"))
-        elif not middleware_installed:
-            unprotected.append(_public_route(r, reason="rg_middleware_missing"))
-        elif policy_id is None:
+        elif middleware_gap:
+            unprotected.append(_public_route(r, reason=middleware_gap))
+        elif not policy_id:
             unprotected.append(_public_route(r, reason="route_unmapped"))
         elif not _defined(policy_id):
             unprotected.append(_public_route(r, reason="policy_undefined"))
@@ -115,14 +116,17 @@ def _public_route(route: dict[str, Any], *, reason: str | None = None) -> dict[s
     return out
 
 
-def _has_rg_middleware(app: Any) -> bool:
-    """Return whether the app has RGSimpleMiddleware installed."""
-    for item in list(getattr(app, "user_middleware", []) or []):
-        try:
-            cls = getattr(item, "cls", item)
-            name = str(getattr(cls, "__name__", ""))
-            if "RGSimpleMiddleware" in name:
-                return True
-        except (AttributeError, TypeError, ValueError):
-            continue
-    return False
+def _middleware_gap(app: Any) -> str | None:
+    """Explain why ingress cannot enforce a mapped policy on this app."""
+    from tldw_Server_API.app.core.config import rg_enabled
+
+    from .middleware_simple import RGSimpleMiddleware
+
+    for item in getattr(app, "user_middleware", None) or ():
+        cls = getattr(item, "cls", item)
+        if isinstance(cls, type) and issubclass(cls, RGSimpleMiddleware):
+            # As in RGSimpleMiddleware, the flag gates lazy initialization only.
+            if getattr(getattr(app, "state", None), "rg_governor", None) is None and not rg_enabled(True):
+                return "rg_disabled"
+            return None
+    return "rg_middleware_missing"
