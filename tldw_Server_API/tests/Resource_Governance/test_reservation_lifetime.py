@@ -105,3 +105,15 @@ async def test_total_returned_units_are_bounded(backend: str, refunds: list[tupl
     await governor.refund(handle)
     result = await governor.peek_with_policy("user:x", ["tokens"], "p")
     assert result["tokens"]["remaining"] == 4 - min(remaining, max(0, actual))
+
+
+async def test_reserved_units_bound_packed_tokens_by_request_and_smallest_scope() -> None:
+    """A partial token quantum and replicated scope members must not overstate a debit."""
+    from tldw_Server_API.app.core.Resource_Governance.governor_redis import _reserved_units
+
+    request = RGRequest("user:1", {"tokens": {"units": 13}, "requests": {"units": 2}}, {})
+    members = {
+        "tokens": {("global", "*"): ["a", "b"], ("user", "1"): ["c", "d"]},
+        "requests": {("global", "*"): ["e", "f"], ("user", "1"): ["g"]},
+    }
+    assert _reserved_units(request, {"tokens": {"per_min": 10000}}, members) == {"tokens": 13, "requests": 1}

@@ -177,6 +177,21 @@ def _window_members(category: str, limit: int, units: int = 0) -> tuple[int, int
     return quantum, (int(limit) + quantum - 1) // quantum, (int(units) + quantum - 1) // quantum
 
 
+def _reserved_units(
+    request: RGRequest,
+    policy: dict[str, Any],
+    members: dict[str, dict[tuple[str, str], list[str]]],
+) -> dict[str, int]:
+    """Bound each refundable debit by requested units and the smallest replicated charge."""
+    reserved: dict[str, int] = {}
+    for category, scopes in members.items():
+        requested = int((request.categories.get(category) or {}).get("units") or 0)
+        quantum = _window_members(category, int((policy.get(category) or {}).get("per_min") or 0))[0]
+        counts = [len(entries) for entries in scopes.values()]
+        reserved[category] = min(requested, min(counts) * quantum) if counts else requested
+    return reserved
+
+
 # Slack on a window key's TTL for clock skew between workers and Redis.
 _WINDOW_TTL_MARGIN_S = 5
 
@@ -2138,14 +2153,7 @@ class RedisResourceGovernor(ResourceGovernor):
         # Persist handle
         published = False
         try:
-            # Persist actual reserved amounts per category (in request units, e.g. tokens)
-            # based on members added; commit() computes refunds against these.
-            reserved_by_cat: dict[str, int] = {}
-            for cat, scopes in added_members.items():
-                counts = [len(mems) for mems in scopes.values()]
-                req_units = int((req.categories.get(cat) or {}).get("units") or 0)
-                quantum = _window_members(cat, int((pol.get(cat) or {}).get("per_min") or 0))[0]
-                reserved_by_cat[cat] = min(req_units, min(counts) * quantum) if counts else req_units
+            reserved_by_cat = _reserved_units(req, pol, added_members)
             await client.hset(
                 self._keys.handle(handle_id),
                 mapping={
