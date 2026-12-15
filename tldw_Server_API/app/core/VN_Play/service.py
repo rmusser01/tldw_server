@@ -83,7 +83,6 @@ from tldw_Server_API.app.core.VN_Play.constants import (
     TURN_STATUS_PARSE_FAILED,
     TURN_STATUS_POLICY_REFUSED,
     TURN_STATUS_PENDING,
-    VISUAL_ASSETS,
 )
 from tldw_Server_API.app.core.VN_Play.errors import (
     VNPlayConflictError,
@@ -95,6 +94,7 @@ from tldw_Server_API.app.core.VN_Play.script_cues import CueEvent, resolve_scrip
 from tldw_Server_API.app.core.VN_Play.script_runtime import (
     MAX_SCRIPT_EXECUTION_STEPS,
     SCRIPT_GENERATION_SOURCE_LITERAL,
+    VISUAL_ASSETS,
     _execute_script_program,
     _initial_script_position,
     _payload_hash,

@@ -74,10 +74,6 @@ VN_PLAY_SESSION_ACTION_STATUSES = (
     SESSION_ACTION_STATUS_ABANDONED,
 )
 
-VISUAL_ASSETS = {"set_background": "background", "show_sprite": "sprite", "show_cg": "cg"}
-AUDIO_ASSETS = {"play_bgm", "play_sfx", "voice_cue"}
-SCRIPT_CUE_OPS = {*VISUAL_ASSETS, *AUDIO_ASSETS, "clear_visuals", "hide_sprite", "stop_bgm"}
-
 EVENT_SESSION_STARTED = "session_started"
 EVENT_TURN_STARTED = "turn_started"
 EVENT_TURN_COMPLETED = "turn_completed"

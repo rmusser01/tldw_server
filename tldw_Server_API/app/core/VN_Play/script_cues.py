@@ -7,13 +7,12 @@ from typing import Any
 
 from tldw_Server_API.app.core.VN_Play.assets import resolve_visual_directive
 from tldw_Server_API.app.core.VN_Play.constants import (
-    AUDIO_ASSETS,
     EVENT_AUDIO_DIRECTIVE_APPLIED,
     EVENT_AUDIO_DIRECTIVE_REJECTED,
     EVENT_VISUAL_DIRECTIVE_APPLIED,
     EVENT_VISUAL_DIRECTIVE_REJECTED,
-    VISUAL_ASSETS,
 )
+from tldw_Server_API.app.core.VN_Play.script_runtime import AUDIO_ASSETS, VISUAL_ASSETS
 from tldw_Server_API.app.core.VN_Scripts.audio import resolve_accessible_audio_refs
 
 CueEvent = tuple[str, dict[str, Any]]

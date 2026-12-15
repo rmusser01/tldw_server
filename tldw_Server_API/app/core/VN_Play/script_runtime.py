@@ -7,8 +7,12 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from tldw_Server_API.app.core.VN_Play.constants import ERROR_INVALID_CHOICE_ID, SCRIPT_CUE_OPS
+from tldw_Server_API.app.core.VN_Play.constants import ERROR_INVALID_CHOICE_ID
 from tldw_Server_API.app.core.VN_Play.errors import VNPlayConflictError, VNPlayTurnError
+
+VISUAL_ASSETS = {"set_background": "background", "show_sprite": "sprite", "show_cg": "cg"}
+AUDIO_ASSETS = {"play_bgm", "play_sfx", "voice_cue"}
+SCRIPT_CUE_OPS = {*VISUAL_ASSETS, *AUDIO_ASSETS, "clear_visuals", "hide_sprite", "stop_bgm"}
 
 MAX_SCRIPT_EXECUTION_STEPS = 500
 SCRIPT_GENERATION_SOURCE_LITERAL = "script_literal"
