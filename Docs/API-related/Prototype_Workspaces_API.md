@@ -348,7 +348,7 @@ Transaction rules:
 
 - workspace creation and seed snapshot creation run in one AuthNZ transaction
 - session snapshot save and session pointer update run in one AuthNZ transaction
-- publish promotion still compensates around preview-broker side effects because preview grants include in-memory broker state plus persisted handles
+- publish promotion revokes its preview handle if the subsequent promotion update fails
 - repository transaction adapters preserve the existing `?` placeholder style and convert to PostgreSQL `$N` placeholders when the underlying `DatabasePool` is PostgreSQL-backed
 
 Cleanup and retention rules:
@@ -357,7 +357,7 @@ Cleanup and retention rules:
 - expired shared actors are soft-revoked by setting `revoked_at`; they are retained for audit until their workspace is deleted
 - expired sessions are soft-revoked by setting `revoked_at`, `runtime_status = "revoked"`, and `preview_status = "revoked"`
 - active preview handles attached to archived workspaces or revoked/expired sessions are deactivated and receive `revoked_at`
-- inactive preview handles can be deleted after their inactive-preview cutoff
+- inactive preview handles can be deleted after their inactive-preview cutoff. The broker reads persisted handles on every lookup and retains no process-wide handle history
 - old pending promotion requests can be marked `stale`; approved, rejected, promoted, or already stale requests are not rewritten by cleanup
 
 SQLite/PostgreSQL behavior:
