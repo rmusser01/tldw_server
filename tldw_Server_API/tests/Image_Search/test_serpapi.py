@@ -2,6 +2,7 @@
 
 import importlib
 import json
+from copy import copy
 from pathlib import Path
 
 import httpx
@@ -140,7 +141,8 @@ async def test_documented_sections_and_request_options(provider, operation, name
     calls = []
 
     def transport(request):
-        calls.append(request)
+        # The HTTP client restores the logical URL after a pinned send. Save the wire query now.
+        calls.append(copy(request))
         return httpx.Response(200, json=fixture(name))
 
     options = {"language": "en-US"}
@@ -198,7 +200,8 @@ async def test_lens_direct_upload_uses_multipart_image_id_then_one_search():
     calls = []
 
     def transport(request):
-        calls.append(request)
+        # The HTTP client restores the logical URL after a pinned send. Save the wire query now.
+        calls.append(copy(request))
         return httpx.Response(200, json={"image_id": "fresh-id"} if len(calls) == 1 else fixture("lens_exact"))
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as client:
