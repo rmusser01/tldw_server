@@ -409,6 +409,8 @@ def test_duplicate_export_scope_is_refused_before_artifacts(storage_scope, monke
 def test_content_pg_fields_use_effective_libpq_database_identity(storage_scope, monkeypatch, override_field):
     monkeypatch.setenv("DATABASE_URL", "postgresql://auth_user@127.0.0.1:15492/c09_shared")
     monkeypatch.delenv("TLDW_CONTENT_PG_DSN")
+    # A fixture DSN also overrides the individual libpq fields exercised below.
+    monkeypatch.delenv("POSTGRES_TEST_DSN", raising=False)
     monkeypatch.setenv(
         "TLDW_CONTENT_PG_DATABASE", "c09_shared " if override_field == "database" else "nominally_separate"
     )
