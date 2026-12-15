@@ -73,27 +73,34 @@ async def collect_workspace_service_capabilities(
     user_id: int | str | None,
 ) -> dict[str, Any]:
     """Collect MCP, ACP, sandbox, and provider readiness for a workspace."""
-    mcp_policy, mcp_error = await _collect_mcp_policy(
-        workspace_id=workspace_id,
-        user_id=user_id,
-    )
-    acp_summary, acp_error = await _to_thread_result(
-        _collect_acp_summary,
-        workspace_id=workspace_id,
-        user_id=user_id,
-        probe_name="acp_summary",
-    )
-    sandbox_runtimes, sandbox_error = await _to_thread_result(
-        _collect_sandbox_runtimes,
-        workspace_id=workspace_id,
-        user_id=user_id,
-        probe_name="sandbox_runtimes",
-    )
-    provider_health, provider_error = await _to_thread_result(
-        _collect_provider_health,
-        workspace_id=workspace_id,
-        user_id=user_id,
-        probe_name="provider_health",
+    (
+        (mcp_policy, mcp_error),
+        (acp_summary, acp_error),
+        (sandbox_runtimes, sandbox_error),
+        (provider_health, provider_error),
+    ) = await asyncio.gather(
+        _collect_mcp_policy(
+            workspace_id=workspace_id,
+            user_id=user_id,
+        ),
+        _to_thread_result(
+            _collect_acp_summary,
+            workspace_id=workspace_id,
+            user_id=user_id,
+            probe_name="acp_summary",
+        ),
+        _to_thread_result(
+            _collect_sandbox_runtimes,
+            workspace_id=workspace_id,
+            user_id=user_id,
+            probe_name="sandbox_runtimes",
+        ),
+        _to_thread_result(
+            _collect_provider_health,
+            workspace_id=workspace_id,
+            user_id=user_id,
+            probe_name="provider_health",
+        ),
     )
 
     return build_workspace_service_capability_projection(

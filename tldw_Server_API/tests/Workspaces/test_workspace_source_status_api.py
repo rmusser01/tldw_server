@@ -912,3 +912,44 @@ def test_synced_text_without_chunks_remains_text_searchable(
         ) == ("pending", "partially_queryable", "chunking_pending", True, True, False, True, True, before)
     finally:
         media_db.close_connection()
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("route", ["capabilities", "context"])
+def test_workspace_probe_failure_is_local(
+    workspace_status_app: FastAPI, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str
+) -> None:
+    from tldw_Server_API.app.core.Workspaces import service_capabilities as services
+    from tldw_Server_API.app.services import mcp_hub_policy_resolver
+
+    async def unavailable() -> None:
+        raise RuntimeError("fixture unavailable")
+
+    monkeypatch.setattr(mcp_hub_policy_resolver, "get_mcp_hub_policy_resolver", unavailable)
+    monkeypatch.setattr(
+        services, "_collect_acp_summary", lambda: {"agents": [{"is_configured": True}]}
+    )
+    monkeypatch.setattr(
+        services, "_collect_sandbox_runtimes", lambda: [{"name": "docker", "available": True}]
+    )
+    monkeypatch.setattr(
+        services, "_collect_provider_health", lambda: {"initialized": True, "providers": ["ollama"]}
+    )
+    db = CharactersRAGDB(db_path=str(tmp_path / "probes.db"), client_id="user-1")
+    db.workspace_store.upsert_workspace("ws-probes", "Probes")
+    _install_overrides(workspace_status_app, db, _MediaStatusDB({}))
+    try:
+        with TestClient(workspace_status_app) as client:
+            response = client.get(f"/api/v1/workspaces/ws-probes/{route}")
+    finally:
+        _clear_overrides(workspace_status_app)
+
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    status = payload["services"] if route == "context" else payload["workspace_services"]
+    assert status["mcp"]["reason_code"] == "mcp_policy_resolution_failed"
+    assert {name: status[name]["state"] for name in ("acp", "sandbox", "provider")} == {
+        "acp": "available",
+        "sandbox": "available",
+        "provider": "available",
+    }
