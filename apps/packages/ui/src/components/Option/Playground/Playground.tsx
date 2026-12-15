@@ -4729,6 +4729,7 @@ const PlaygroundContent = () => {
                       messageView={messageView}
                       scrollParentRef={containerRef}
                       navigationRef={chatTimelineRef}
+                      onNavigateTranscript={pauseAutoScroll}
                       showStarterDeck={showStarterDeck}
                       searchQuery={threadSearchHighlightQuery(threadSearchOpen, threadSearchQuery)}
                       matchedMessageIndices={threadSearchMatchSet}

@@ -23,6 +23,7 @@ import { useChatMoodBadgePreference } from "@/hooks/useChatMoodBadgePreference"
 import { tagColors } from "@/utils/color"
 import { removeModelSuffix } from "@/db/dexie/models"
 import { formatChatMessageAuthorName } from "@/utils/chat-model-label"
+import { isAutoModelId } from "@/utils/resolve-api-provider"
 import {
   parseReasoning, isReasoningStarted, isReasoningOnlyResponse, MISSING_FINAL_ANSWER_MESSAGE
 } from "@/libs/reasoning"
@@ -30,6 +31,7 @@ import {
   decodeChatErrorPayload,
   type ChatErrorPayload
 } from "@/utils/chat-error-message"
+import { formatChatErrorActionText } from "@/utils/chat-error-copy"
 import { useStorage } from "@plasmohq/storage/hook"
 import { PlaygroundUserMessageBubble } from "./PlaygroundUserMessage"
 import { resolveAssistantDisplayName, USER_TURN_TINT_STYLE } from "./turn-presentation"
@@ -112,7 +114,7 @@ import {
   DEFAULT_TTS_PROVIDER
 } from "@/services/tts"
 import type { DynamicUISurface } from "@/types/dynamic-ui"
-import { useChatReplyAnnouncer } from "./ChatReplyAnnouncer"
+import { useChatReplyAnnouncer, useChatReplyCompletion } from "./ChatReplyAnnouncer"
 import { DEFAULT_CHAT_SETTINGS } from "@/types/chat-settings"
 import { AnswerNotes } from "./AnswerNotes"
 import { VisualIdentityImage } from "@/components/Common/VisualIdentity/VisualIdentityImage"
@@ -630,31 +632,8 @@ const PlaygroundMessageImpl = (props: Props) => {
   const responseProcessing = props.isProcessing && !detachedResponse
   const responsePending = Boolean(props.isPending) && !detachedResponse
 
-  // Track streaming completion for aria-live announcement
-  const wasStreamingRef = useRef(false)
-  const [streamingComplete, setStreamingComplete] = useState(false)
-  useEffect(() => {
-    if (!props.isBot || !isLastMessage || detachedResponse) {
-      wasStreamingRef.current = false
-      setStreamingComplete(false)
-      return
-    }
-
-    if (wasStreamingRef.current && !responseStreaming && !responseProcessing) {
-      setStreamingComplete(true)
-      const timer = setTimeout(() => setStreamingComplete(false), 2000)
-      return () => clearTimeout(timer)
-    }
-    wasStreamingRef.current = responseStreaming || responseProcessing
-  }, [props.isBot, isLastMessage, responseStreaming, responseProcessing, detachedResponse])
-
   const errorPayload = decodeChatErrorPayload(props.message)
-  const errorFriendlyText = React.useMemo(() => {
-    if (!errorPayload) return null
-    return [errorPayload.summary, errorPayload.hint, errorPayload.detail]
-    .filter(Boolean)
-    .join("\n")
-  }, [errorPayload])
+  const errorFriendlyText = errorPayload ? formatChatErrorActionText(errorPayload) : null
   const savedGeneration = React.useMemo(
     () =>
       props.isBot &&
@@ -778,20 +757,22 @@ const PlaygroundMessageImpl = (props: Props) => {
   // announcer (/chat, side panel), "Response complete" comes from outside the
   // log; elsewhere the message keeps its own (AX-11).
   const replyAnnouncer = useChatReplyAnnouncer()
-  const responseCompleted =
-    streamingComplete &&
-    !interruptedGeneration &&
-    !showPartialSaveMarker &&
-    !savedPartialCopy &&
-    !errorPayload &&
-    !responseStreaming &&
-    !responseProcessing
-  // Keyed by turn and variant: a regenerated variant is announced again; a
-  // reconciled or re-rendered reply is not.
-  const completedReplyKey = `${props.messageId ?? props.currentMessageIndex}:${props.activeVariantIndex ?? 0}`
+  const observedReplyId = props.isBot && isLastMessage && !detachedResponse
+    ? JSON.stringify([
+        props.conversationInstanceId,
+        props.serverChatId ?? props.historyId,
+        props.messageId ?? props.serverMessageId ?? props.currentMessageIndex
+      ])
+    : null
+  const completionKey = useChatReplyCompletion({
+    replyId: observedReplyId,
+    variant: props.activeVariantIndex ?? 0,
+    generating: responseStreaming || responseProcessing,
+    successful: !interruptedGeneration && !showPartialSaveMarker && !savedPartialCopy && !errorPayload
+  })
   useEffect(() => {
-    if (responseCompleted) replyAnnouncer?.announceComplete(completedReplyKey)
-  }, [completedReplyKey, replyAnnouncer, responseCompleted])
+    if (completionKey) replyAnnouncer?.announceComplete(completionKey)
+  }, [completionKey, replyAnnouncer])
   const hasVisibleAssistantResponseContent = hasVisibleAssistantResponse({
     message: props.message,
     message_type: props.message_type,
@@ -2340,6 +2321,27 @@ const PlaygroundMessageImpl = (props: Props) => {
     current: props.currentMessageIndex + 1,
     total: props.totalMessages
   }) as string
+  const useTranscriptHeadings =
+    props.dynamicUISurface === "web-chat" || props.dynamicUISurface === "extension-sidepanel"
+  const messageAuthor = props.isBot
+    ? formatChatMessageAuthorName(resolvedModelName || props.name)
+    : userDisplayName.trim() || t("common:you", "You")
+  let transcriptHeading: string | undefined
+  if (useTranscriptHeadings) {
+    const speaker = isSystemMessage
+      ? systemLabel
+      : props.isBot
+        ? t("playground:aria.replyFrom", "Reply from {{speaker}}", {
+            speaker: messageAuthor || messageRoleLabel
+          })
+        : messageAuthor
+    transcriptHeading = messageTimestamp
+      ? t("playground:aria.turnWithTime", "{{speaker}}, {{time}}", {
+          speaker,
+          time: messageTimestamp
+        })
+      : speaker
+  }
 
   const hasLocalAttachments =
     !props.isBot &&
@@ -2370,6 +2372,7 @@ const PlaygroundMessageImpl = (props: Props) => {
         saveDisabledReason={editSaveDisabledReason}
         saveAndSubmitDisabledReason={editSaveAndSubmitDisabledReason}
         savedOriginals={<SavedChatFiles chatId={props.serverChatId} messageId={props.serverMessageId} supplied={props.savedChatFiles} scope={props.scope}/>}
+        transcriptHeading={transcriptHeading}
         editMode={editMode}
         onEditModeChange={setEditMode}
         role={resolvedRole}
@@ -2487,6 +2490,18 @@ const PlaygroundMessageImpl = (props: Props) => {
       )}
     </div>
   ) : null
+  const replyModelLabel = messageRole === "assistant"
+    ? formatChatMessageAuthorName(resolvedResponseModel)
+    : ""
+  const articleAriaLabel = replyModelLabel &&
+    replyModelLabel.toLowerCase() !== "unknown" &&
+    !isAutoModelId(replyModelLabel)
+    ? t("playground:replyModelAriaLabel", "{{message}}, model {{model}}", {
+        message: messageAriaLabel,
+        model: replyModelLabel
+      })
+    : messageAriaLabel
+
   return (
     <article
       ref={articleRef}
@@ -2498,7 +2513,7 @@ const PlaygroundMessageImpl = (props: Props) => {
       data-message-id={props.messageId}
       data-server-message-id={props.serverMessageId}
       data-search-match={props.searchMatch || undefined}
-      aria-label={messageAriaLabel}
+      aria-label={articleAriaLabel}
       aria-busy={responseStreaming && props.isBot && isLastMessage ? true : undefined}
       tabIndex={hasMessageKeyboardShortcuts ? 0 : undefined}
       onKeyDown={hasMessageKeyboardShortcuts ? handleMessageShortcut : undefined}
@@ -2519,6 +2534,7 @@ const PlaygroundMessageImpl = (props: Props) => {
             ? "rounded-lg ring-1 ring-primary/35 ring-offset-1 ring-offset-bg"
             : ""
       }`}>
+      {transcriptHeading && <h2 className="sr-only">{transcriptHeading}</h2>}
       <SavedChatFiles chatId={props.serverChatId} messageId={props.serverMessageId} supplied={props.savedChatFiles} scope={props.scope}/>
       {/* "Generating..." indicator while streaming on the latest assistant message */}
       {isActiveResponse && !props.message && (
@@ -2570,9 +2586,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                   </span>
                 ) : (
                   <span className="text-caption font-semibold text-text">
-                    {props.isBot
-                      ? formatChatMessageAuthorName(resolvedModelName || props?.name)
-                      : userDisplayName.trim() || t("common:you", "You")}
+                    {messageAuthor}
                   </span>
                 )}
                 {messageTimestamp && (
@@ -3076,6 +3090,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                     }>
                     <Markdown
                       message={replaceUserDisplayNamePlaceholders(props.message, userDisplayName, shouldUseCharacterIdentity ? props.characterIdentity?.name ?? "" : "")}
+                      nestHeadings={useTranscriptHeadings}
                       className={`${MARKDOWN_BASE_CLASSES} ${assistantTextClass}`}
                       searchQuery={props.searchQuery}
                       headingOffset={props.headingOffset}
@@ -3093,6 +3108,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                           <ReasoningBlock
                             key={`reasoning-${i}`}
                             content={e.content}
+                            nestHeadings={useTranscriptHeadings}
                             isStreaming={responseStreaming}
                             reasoningRunning={e.reasoning_running}
                             openReasoning={props.openReasoning}
@@ -3149,6 +3165,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                           }>
                           <Markdown
                             message={e.content}
+                            nestHeadings={useTranscriptHeadings}
                             className={`${MARKDOWN_BASE_CLASSES} ${assistantTextClass}`}
                             searchQuery={props.searchQuery}
                             headingOffset={props.headingOffset}
@@ -3679,7 +3696,7 @@ const PlaygroundMessageImpl = (props: Props) => {
           initialNotes={detail?.notes ?? ""}
         />
       )}
-      {responseCompleted && !replyAnnouncer && (
+      {completionKey && !replyAnnouncer && (
         <span aria-live="polite" className="sr-only">
           {t("playground:message.responseComplete", {
             defaultValue: "Response complete"

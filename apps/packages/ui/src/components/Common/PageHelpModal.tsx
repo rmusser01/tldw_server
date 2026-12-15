@@ -355,6 +355,13 @@ export function PageHelpModal({
             label: t("common:shortcuts.newChat", "Start new chat"),
             keys: formatShortcut(shortcuts.newChat)
           },
+          {
+            label: t(
+              "common:shortcuts.navigateChatTurns",
+              "Previous or next message (focus Chat messages)"
+            ),
+            keys: "Alt + ↑ / ↓"
+          },
           ...(scope === "sidepanel"
             ? [
                 {
