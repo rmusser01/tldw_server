@@ -690,7 +690,7 @@
     "message": "Customize Responses"
   },
   "playground_basics_customizeContent": {
-    "message": "Tools holds what this chat uses: Sources, Web search, Instructions, Character, Style and Model tools, plus Interactive response for your next message. Create reusable instructions in the Prompts workspace."
+    "message": "Tools holds what this chat uses: Sources, Web search, Instructions, Character, Style and Model tools, plus Interactive answer for your next message. Create reusable instructions in the Prompts workspace."
   },
   "playground_basics_newChatContentV2": {
     "message": "Start a new conversation from the sidebar or with the New chat shortcut listed in keyboard help. Saved conversations can be reopened with Find conversations. A Temporary conversation asks before you discard it."

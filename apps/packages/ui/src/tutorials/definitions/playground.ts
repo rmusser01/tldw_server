@@ -55,7 +55,7 @@ const playgroundBasics: TutorialDefinition = {
       titleFallback: "Customize Responses",
       contentKey: "tutorials:playground.basics.customizeContent",
       contentFallback:
-        "Tools holds what this chat uses: Sources, Web search, Instructions, Character, Style and Model tools, plus Interactive response for your next message. Create reusable instructions in the Prompts workspace.",
+        "Tools holds what this chat uses: Sources, Web search, Instructions, Character, Style and Model tools, plus Interactive answer for your next message. Create reusable instructions in the Prompts workspace.",
       placement: "bottom"
     },
     {
