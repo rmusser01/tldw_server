@@ -473,6 +473,15 @@
   "aria_chatTranscript": {
     "message": "Chat messages"
   },
+  "aria_chatTurnPosition": {
+    "message": "Chat item {{current}} of {{total}}"
+  },
+  "aria_replyFrom": {
+    "message": "Reply from {{speaker}}"
+  },
+  "aria_turnWithTime": {
+    "message": "{{speaker}}, {{time}}"
+  },
   "more_history": {
     "message": "Chat saving"
   },
@@ -825,10 +834,10 @@
     "message": "This answer doesn't use web results. Check Manage web search in Settings › Preferences."
   },
   "composer_openuiMode": {
-    "message": "Interactive response"
+    "message": "Interactive answer"
   },
   "composer_openuiModeTooltip": {
-    "message": "Answer the next message with an interactive interface (OpenUI)."
+    "message": "Reply with buttons and forms where useful"
   },
   "composer_scrollToLatest": {
     "message": "Scroll to latest messages"
@@ -1893,7 +1902,7 @@
     "message": "Unhelpful source"
   },
   "composer_toolChoiceLabel": {
-    "message": "Tool choice"
+    "message": "When to use tools"
   },
   "composer_toolChoiceAuto": {
     "message": "Auto"
@@ -2049,7 +2058,10 @@
     "message": "No TTS voices are available on the server."
   },
   "composer_mcpToolsLabel": {
-    "message": "MCP tools"
+    "message": "Tools"
+  },
+  "composer_mcpToolsHelp": {
+    "message": "Uses MCP tools configured on your server"
   },
   "composer_mcpToolsLoading": {
     "message": "Loading tools..."
@@ -2064,10 +2076,10 @@
     "message": "No MCP tools available"
   },
   "composer_mcpAriaUnavailable": {
-    "message": "MCP tools unavailable"
+    "message": "Tools unavailable"
   },
   "composer_mcpAriaLabel": {
-    "message": "MCP tools: {{choice}}, {{summary}}"
+    "message": "Tools: {{choice}}, {{summary}}"
   },
   "composer_mcpConfigure": {
     "message": "Configure tools"
@@ -2589,7 +2601,7 @@
     "message": "Presence Penalty"
   },
   "ttsClips_title": {
-    "message": "TTS clips"
+    "message": "Audio clips"
   },
   "ttsClips_empty": {
     "message": "Generate chat audio to save it here."
@@ -2598,7 +2610,7 @@
     "message": "Clear all"
   },
   "ttsClips_clearConfirm": {
-    "message": "Clear all saved TTS clips?"
+    "message": "Clear all saved chat audio clips?"
   },
   "ttsClips_deleteConfirm": {
     "message": "Delete this clip?"
@@ -4868,6 +4880,9 @@
   "savedReplyActions_regenerateUnavailable": {
     "message": "This saved reply can't be regenerated here. Use New Branch to try again from this point."
   },
+  "replyModelAriaLabel": {
+    "message": "{{message}}, model {{model}}"
+  },
   "composer_scrollToLatestReplyInProgress": {
     "message": "Reply in progress, scroll to latest messages"
   },
@@ -5491,10 +5506,10 @@
     "message": "{{name}} · scene on"
   },
   "composer_tools_interactive": {
-    "message": "Interactive response"
+    "message": "Interactive answer"
   },
   "composer_tools_interactiveHint": {
-    "message": "Answer with an interactive view"
+    "message": "Reply with buttons and forms where useful"
   },
   "composer_tools_newChatDefaults": {
     "message": "Defaults for new chats"
@@ -5527,10 +5542,10 @@
     "message": "Turn model tools off"
   },
   "composer_context_interactive": {
-    "message": "Interactive"
+    "message": "Interactive answer"
   },
   "composer_context_interactiveOff": {
-    "message": "Turn interactive response off"
+    "message": "Turn interactive answer off"
   },
   "composer_context_nextMessage": {
     "message": "Next message"

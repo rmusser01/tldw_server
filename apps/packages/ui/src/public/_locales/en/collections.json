@@ -1,18 +1,18 @@
 {
   "title": {
-    "message": "Reading List"
+    "message": "Reading Lists"
   },
   "description": {
     "message": "Save articles, create highlights, manage templates, and import/export your reading list."
   },
   "offline": {
-    "message": "Server is offline. Please connect to use the Reading List."
+    "message": "Server is offline. Please connect to use Reading Lists."
   },
   "betaNotice": {
     "message": "Beta Feature"
   },
   "betaDescription": {
-    "message": "The Reading List is currently in beta. Some features may require backend support."
+    "message": "Reading Lists is currently in beta. Some features may require backend support."
   },
   "tabs_reading": {
     "message": "Reading List"

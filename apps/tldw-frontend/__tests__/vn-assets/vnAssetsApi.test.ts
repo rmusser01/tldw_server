@@ -42,6 +42,7 @@ import {
   startVNAssetGeneration,
   updateVNAssetPack,
   updateVNAssetSlot,
+  uploadVNDerivedAsset,
 } from '@web/lib/api/vnAssets';
 
 describe('vnAssets api client', () => {
@@ -200,4 +201,20 @@ describe('vnAssets api client', () => {
     expect(mocks.apiClient.get).toHaveBeenCalledWith('/vn/vn-assets/portability/imports/job-import', statusConfig);
     expect(mocks.apiClient.delete).toHaveBeenCalledWith('/vn/vn-assets/import/previews/33', config);
   });
+});
+
+it('keeps depth attachment and sprite processing distinct on multipart uploads', async () => {
+  mocks.apiClient.post.mockClear();
+  const item = { id: 7, slot_id: 2, variant_index: 1, pack_id: 3, review_status: 'approved', preferred: false, source: 'generated' };
+  const blob = new Blob(['pixels'], { type: 'image/png' });
+  await uploadVNDerivedAsset(3, item, blob, 'cutout-key', {});
+  await uploadVNDerivedAsset(3, item, blob, 'depth-key', {}, 8);
+  const [[path, cutout], [, depth]] = mocks.apiClient.post.mock.calls;
+  expect(path).toMatch(/packs\/3\/items\/upload$/);
+  expect(cutout.get('sprite_cutout')).toBe('true');
+  expect(cutout.get('variant_index')).toBe('1');
+  expect(cutout.has('parent_item_id')).toBe(false);
+  expect(depth.get('parent_item_id')).toBe('7');
+  expect(depth.get('slot_id')).toBe('8');
+  expect(depth.has('sprite_cutout')).toBe(false);
 });

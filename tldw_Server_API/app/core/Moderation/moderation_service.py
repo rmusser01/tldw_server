@@ -24,7 +24,7 @@ import re
 import tempfile
 import threading
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 
 from loguru import logger
@@ -42,7 +42,6 @@ from tldw_Server_API.app.core.Moderation.execution_models import (
     execution_scope,
 )
 from tldw_Server_API.app.core.Moderation.execution_protocol import snapshot_redaction_batch_request, snapshot_request
-from tldw_Server_API.app.core.Moderation.surfaces import KNOWN_SURFACES
 from tldw_Server_API.app.core.Moderation.models import (
     ModerationEvaluationResult,
     ModerationPolicy,
@@ -51,6 +50,7 @@ from tldw_Server_API.app.core.Moderation.models import (
 from tldw_Server_API.app.core.Moderation.policy_compiler import (
     PolicyCompilationInput,
     PolicyCompilationReport,
+    PolicyCompilationResult,
     PolicyCompiler,
     ResolvedModerationConfig,
 )
@@ -58,6 +58,7 @@ from tldw_Server_API.app.core.Moderation.policy_evaluator import (
     EvaluationLimits,
     PolicyEvaluator,
 )
+from tldw_Server_API.app.core.Moderation.surfaces import KNOWN_SURFACES
 from tldw_Server_API.app.core.testing import is_truthy
 
 _MODERATION_NONCRITICAL_EXCEPTIONS = (
@@ -92,7 +93,12 @@ class ModerationService:
     # Replaced (never mutated) on each policy load; the class default serves instances built without __init__.
     _surface_enabled: dict[str, bool] = {}
 
-    def __init__(self) -> None:
+    @classmethod
+    def for_worker(cls) -> ModerationService:
+        """Resolve baseline settings and evaluation limits without loading policy files."""
+        return cls(_worker_only=True)
+
+    def __init__(self, *, _worker_only: bool = False) -> None:
         self._config = load_and_log_configs() or {}
         self._lock = threading.RLock()
         self._policy_evaluator = PolicyEvaluator()
@@ -119,6 +125,9 @@ class ModerationService:
         self._runtime_override: dict[str, object] = {}
         self._runtime_overrides_path: str | None = None
         self._pii_enabled: bool = False
+        if _worker_only:
+            self._worker_config = self._configure_policy(strict_config=True)
+            return
         self._global_policy = self._load_global_policy()
         # Load runtime overrides file (if any) and re-apply policy
         try:
@@ -148,7 +157,11 @@ class ModerationService:
         return False
 
     def _load_global_policy(self) -> ModerationPolicy:
-        mod_cfg = self._load_moderation_config_section()
+        return self._compile_global_policy_from_resolved_config(self._configure_policy())
+
+    def _configure_policy(self, *, strict_config: bool = False) -> ResolvedModerationConfig:
+        """Resolve paths, surface flags and limits independently of persisted overrides."""
+        mod_cfg = self._load_moderation_config_section(strict=strict_config)
         resolved = self._resolve_moderation_config(mod_cfg)
         try:
             raw_surfaces = parse_surface_enabled(mod_cfg)
@@ -159,9 +172,9 @@ class ModerationService:
         self._user_overrides_path = resolved.user_overrides_path
         self._blocklist_path = resolved.blocklist_path
         self._runtime_overrides_path = resolved.runtime_overrides_path
-        return self._compile_global_policy_from_resolved_config(resolved.compiler_config)
+        return resolved.compiler_config
 
-    def _load_moderation_config_section(self) -> dict[str, object]:
+    def _load_moderation_config_section(self, *, strict: bool = False) -> dict[str, object]:
         mod_cfg = (self._config.get("moderation") or {}) if isinstance(self._config, dict) else {}
         if mod_cfg:
             return dict(mod_cfg)
@@ -170,7 +183,8 @@ class ModerationService:
             if parser and parser.has_section("Moderation"):
                 return dict(parser.items("Moderation"))
         except _MODERATION_NONCRITICAL_EXCEPTIONS:
-            return {}
+            if strict:
+                raise
         return {}
 
     def _resolve_moderation_config(self, mod_cfg: dict[str, object]) -> _ResolvedModerationServiceState:
@@ -279,16 +293,26 @@ class ModerationService:
         self._pii_enabled = bool(effective_pii_enabled)
         pii_rules = self._load_builtin_pii_rules() if effective_pii_enabled else []
         lines = self._read_blocklist_lines_for_compile(getattr(self, "_blocklist_path", None))
-        result = self._policy_compiler.compile_global(
+        result = self._compile_policy(config, lines, self._runtime_override, pii_rules)
+        self._log_compilation_report(result.report)
+        return result.policy
+
+    def _compile_policy(
+        self,
+        config: ResolvedModerationConfig,
+        lines: Iterable[str],
+        runtime: dict[str, object],
+        pii_rules: list[PatternRule],
+    ) -> PolicyCompilationResult:
+        """Compile explicit inputs without publishing policy or logging issues."""
+        return self._policy_compiler.compile_global(
             PolicyCompilationInput(
                 config=config,
-                runtime_override=self._runtime_override,
+                runtime_override=runtime,
                 blocklist_lines=lines,
                 pii_rules=pii_rules,
             )
         )
-        self._log_compilation_report(result.report)
-        return result.policy
 
     @staticmethod
     def _log_compilation_report(report: PolicyCompilationReport) -> None:
@@ -467,23 +491,23 @@ class ModerationService:
             with open(path, encoding="utf-8") as f:
                 data = json.load(f)
             if isinstance(data, dict):
-                ro: dict[str, object] = {}
-                if "pii_enabled" in data:
-                    raw_val = data.get("pii_enabled")
-                    parsed = self._parse_bool_value(raw_val)
-                    if parsed is None:
-                        if raw_val is not None:
-                            logger.warning("Invalid pii_enabled override value")
-                    else:
-                        ro["pii_enabled"] = parsed
-                cats = data.get("categories_enabled")
-                if isinstance(cats, list):
-                    ro["categories_enabled"] = {str(c).strip().lower() for c in cats if str(c).strip()}
-                elif isinstance(cats, str):
-                    ro["categories_enabled"] = {c.strip().lower() for c in cats.split(',') if c.strip()}
-                self._runtime_override = ro
+                self._runtime_override = self._parse_runtime_overrides(data)
+                if data.get("pii_enabled") is not None and "pii_enabled" not in self._runtime_override:
+                    logger.warning("Invalid pii_enabled override value")
         except _MODERATION_NONCRITICAL_EXCEPTIONS:
             logger.warning("Failed to load runtime overrides file")
+
+    @staticmethod
+    def _parse_runtime_overrides(data: dict[str, object]) -> dict[str, object]:
+        """Normalize supported settings, omitting unrecognized or unparsable values."""
+        runtime: dict[str, object] = {}
+        pii = PolicyCompiler.parse_bool_value(data.get("pii_enabled"))
+        if pii is not None:
+            runtime["pii_enabled"] = pii
+        categories = PolicyCompiler.parse_categories_override(data.get("categories_enabled"))
+        if categories is not None:
+            runtime["categories_enabled"] = categories
+        return runtime
 
     @staticmethod
     def _write_json_atomic(path: str, payload: object) -> None:
@@ -554,17 +578,28 @@ class ModerationService:
         the global default off for that surface. An explicit per-user ``enabled`` override still
         coalesces over it, and the Guardian overlay still forces it on. ``None`` means no narrowing.
         """
-        policy = self._global_policy
-        if surface is not None and policy.enabled and self._surface_enabled.get(surface, True) is False:
-            policy = replace(policy, enabled=False)
-        if not policy.per_user_overrides or not user_id:
-            return policy
-        override = self._user_overrides.get(str(user_id))
+        policy, override = self._select_policy(
+            self._global_policy, self._surface_enabled, self._user_overrides, user_id, surface
+        )
         if not override:
             return policy
         result = self._policy_compiler.compile_user_policy(policy, override)
         self._log_compilation_report(result.report)
         return result.policy
+
+    @staticmethod
+    def _select_policy(
+        policy: ModerationPolicy,
+        surfaces: dict[str, bool],
+        overrides: dict[str, dict[str, object]],
+        user_id: str | None,
+        surface: str | None,
+    ) -> tuple[ModerationPolicy, dict[str, object] | None]:
+        """Apply surface narrowing and select the applicable user override."""
+        if surface is not None and policy.enabled and surfaces.get(surface, True) is False:
+            policy = replace(policy, enabled=False)
+        override = overrides.get(str(user_id)) if policy.per_user_overrides and user_id else None
+        return policy, override
 
     @classmethod
     def _is_valid_action(cls, action: str) -> bool:

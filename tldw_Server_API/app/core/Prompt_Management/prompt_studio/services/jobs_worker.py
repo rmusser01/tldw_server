@@ -342,6 +342,7 @@ def _build_worker_config(*, worker_id: str, queue: str) -> WorkerConfig:
         domain=_PROMPT_STUDIO_DOMAIN,
         queue=queue,
         worker_id=worker_id,
+        guard_reject_delay_seconds=2,
         lease_seconds=lease_seconds,
         renew_jitter_seconds=renew_jitter_seconds,
         renew_threshold_seconds=renew_threshold_seconds,
@@ -2171,7 +2172,7 @@ async def run_prompt_studio_jobs_worker(stop_event: asyncio.Event | None = None)
 async def main() -> None:
     from tldw_Server_API.app.core.Moderation.gateway_hooks import register_moderation_gateway_hooks
 
-    register_moderation_gateway_hooks()
+    await asyncio.to_thread(register_moderation_gateway_hooks, worker=True)
 
     await refresh_llm_provider_overrides(force=True)
     try:
