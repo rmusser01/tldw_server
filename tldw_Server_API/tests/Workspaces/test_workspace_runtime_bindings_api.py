@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -9,8 +10,8 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user
+from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.endpoints import workspaces as workspaces_endpoint
 from tldw_Server_API.app.api.v1.utils.workspaces_rate_limit_policy import (
     WORKSPACES_DELETE_RATE_LIMIT,
@@ -115,6 +116,9 @@ def test_workspace_runtime_binding_api_upserts_lists_gets_and_archives(
     assert listed.status_code == 200
     assert listed.json()["total"] == 1
     assert listed.json()["items"][0]["binding_id"] == "acp-session-1"
+    path = "/api/v1/workspaces/ws-runtime/runtime-bindings"
+    for params in ({"binding_kind": "repo"}, {"owner_domain": "mcp"}):
+        assert workspace_client.get(path, params=params).json()["items"] == []
 
     fetched = workspace_client.get(
         "/api/v1/workspaces/ws-runtime/runtime-bindings/acp-session-1"
@@ -126,6 +130,9 @@ def test_workspace_runtime_binding_api_upserts_lists_gets_and_archives(
         "/api/v1/workspaces/ws-runtime/runtime-bindings/acp-session-1"
     )
     assert deleted.status_code == 204
+    assert workspace_client.get(path).json()["total"] == 0
+    archived = workspace_client.get(path, params={"include_archived": True})
+    assert archived.json()["items"][0]["status"] == "archived"
     events = db.workspace_store.list_workspace_activity_events("ws-runtime", limit=5)
     assert [event["event_type"] for event in events] == [
         "runtime_binding.archived",
@@ -228,3 +235,56 @@ def test_workspace_runtime_binding_api_rejects_writes_to_archived_workspace(
     )
 
     assert response.status_code == 409
+
+
+def test_runtime_binding_list_reads_each_table_once_off_loop(
+    workspace_client: TestClient,
+    workspace_fastapi_app: FastAPI,
+    db: CharactersRAGDB,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Exercise real SQL and both normalized filters through the mounted route."""
+    db.workspace_store.upsert_workspace("ws-runtime", "Runtime Workspace")
+    path = "/api/v1/workspaces/ws-runtime/runtime-bindings"
+    created = workspace_client.post(path, json=_descriptor_payload())
+    assert created.status_code == 201, created.text
+    loop_threads: list[int] = []
+    reads: list[tuple[str, int]] = []
+    execute = db.execute_query
+
+    async def record_loop() -> None:
+        loop_threads.append(threading.get_ident())
+
+    def record_query(query: str, *args: Any, **kwargs: Any) -> Any:
+        tokens = query.lower().split()
+        if tokens and tokens[0] == "select" and "from" in tokens:
+            reads.append((tokens[tokens.index("from") + 1], threading.get_ident()))
+        return execute(query, *args, **kwargs)
+
+    workspace_fastapi_app.dependency_overrides[WORKSPACES_READ_RATE_LIMIT] = record_loop
+    monkeypatch.setattr(db, "execute_query", record_query)
+    response = workspace_client.get(path, params={"binding_kind": " ACP_SESSION ", "owner_domain": " AcP ", "limit": 1})
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"workspace_id": "ws-runtime", "items": [created.json()], "total": 1}
+    assert [table for table, _ in reads] == ["workspaces", "workspace_runtime_bindings"]
+    assert loop_threads and all(thread not in loop_threads for _, thread in reads)
+
+
+@pytest.mark.parametrize("field", ["binding_kind", "owner_domain"])
+@pytest.mark.parametrize("exists", [False, True])
+def test_runtime_binding_list_checks_workspace_before_filter(
+    workspace_client: TestClient, db: CharactersRAGDB, field: str, exists: bool
+) -> None:
+    if exists:
+        db.workspace_store.upsert_workspace("ws-runtime", "Runtime Workspace")
+    response = workspace_client.get("/api/v1/workspaces/ws-runtime/runtime-bindings", params={field: "unsupported"})
+
+    if exists:
+        assert response.status_code == 422
+        detail = response.json()["detail"]
+        assert detail["code"] == "workspace_runtime_binding_filter_invalid"
+        assert detail["details"]["field"] == field
+    else:
+        assert response.status_code == 404
+        assert response.json()["detail"] == "Workspace not found"
