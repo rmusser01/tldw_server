@@ -46,7 +46,7 @@ export function characterValueLine(i: { name: string | null; sceneOn: boolean },
 export function interactiveRowState(i: { on: boolean; savedRoleplay: boolean; sending: boolean }, t: TFunction): RowState {
   const reason = i.savedRoleplay ? savedRoleplayBlocked(t) : null
   return {
-    value: t("playground:composer.tools.interactiveHint", "Answer with an interactive view"),
+    value: t("playground:composer.tools.interactiveHint", "Reply with buttons and forms where useful"),
     canTurnOn: !i.sending && (i.on || reason === null),
     reason
   }

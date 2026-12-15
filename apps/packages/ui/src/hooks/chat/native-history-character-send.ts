@@ -37,6 +37,7 @@ import { copyActorSceneToBoundChat } from "@/services/actor-settings"
 import { captureActorSceneSend, captureBoundActorSceneTarget, bindActorSceneAfterLoad, type ActorSceneSend } from "./actor-scene-source"
 import type { ServicePromptRequestScope } from "@/services/tldw/domains/service-prompts"
 import { loadServicePromptSnapshot } from "@/services/service-prompts"
+import { createServicePromptScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 import { tldwModels } from "@/services/tldw/TldwModels"
 import { isAutoModelId, parseProviderQualifiedModelSelection } from "@/utils/resolve-api-provider"
 import {
@@ -161,6 +162,10 @@ export const sendNativeHistoryCharacter = async (
   params: NativeHistoryCharacterSendParams
 ): Promise<{ content: string; matchesPreview: boolean } | void> => {
   const { controller, signal } = params
+  const navigation = usePlaygroundSessionStore.getState()
+  const navigationIsCurrent = () =>
+    usePlaygroundSessionStore.getState().restoreRevision === navigation.restoreRevision &&
+    usePlaygroundSessionStore.getState().serverChatSelectionIntent === navigation.serverChatSelectionIntent
   retireCharacterVisualTurn()
   const existing = params.existingInput
   // A plain Retry carries its reviewed instructions; a character Retry has none and no character is plain.
@@ -191,13 +196,13 @@ export const sendNativeHistoryCharacter = async (
     throw new Error("chat_creation_source_invalid")
   const acceptDraftBind = !privateHandle && !params.historyId && !params.serverChatId && sourceDraft?.kind === "fresh" ? captureChatDraftLoad("bind") : null
   const capturedDraftIsCurrent = privateHandle ? privateCurrent : acceptDraftBind?.isCurrent ?? captureChatDraftSource().isCurrent
-  const draftIsCurrent = () => params.sourceIsCurrent?.() !== false && capturedDraftIsCurrent()
+  const draftIsCurrent = () => navigationIsCurrent() && params.sourceIsCurrent?.() !== false && capturedDraftIsCurrent()
   if (!greetingSeed && !regenerate && !params.message.trim()) throw new Error("native_history_input_required")
   if (greetingSeed && (params.message || !greetingSeed.rawText?.trim() ||
       params.historyId || params.serverChatId || sourceDraft?.kind !== "fresh" ||
       controller.getCurrent().status !== "idle" || controller.getCurrent().owner))
     throw new Error("native_history_greeting_requires_fresh")
-  if (!params.originIsCurrent()) throw new Error("stale_selection")
+  if (!params.originIsCurrent() || !draftIsCurrent()) throw new Error("stale_selection")
   const greetingCurrent = () => !greetingSeed || params.greetingIsCurrent?.() !== false
   if (!greetingCurrent()) throw new Error("stale_selection")
   const resumeOrigin = controller.getCurrent()
@@ -208,14 +213,14 @@ export const sendNativeHistoryCharacter = async (
     (isSavedRoleplayConversation(controller) || params.privateDraft)
   ) {
     const owner = resumeOrigin.owner, view = resumeOrigin.view
-    const originalPreparationIsCurrent = () => params.originIsCurrent() && owner.validate_lease() &&
+    const originalPreparationIsCurrent = () => params.originIsCurrent() && draftIsCurrent() && owner.validate_lease() &&
       controller.getCurrent().owner === owner && controller.getCurrent().view === view
     try {
       const { sendSavedRoleplay } = await import("./roleplay-resume-send")
       if (!originalPreparationIsCurrent()) throw new Error("stale_selection")
       if (privateHandle && (privateHandle.ownerHash !== chatDraftOwnerKey(owner.request_scope) ||
           privateHandle.ownerHash !== chatDraftOwnerKey(params.privateDraft!.requestScope)))
-        throw new Error("request_config_scope_changed")
+        throw createServicePromptScopeChangedError()
       const attempt = privateHandle ? await readChatCreationRecovery(privateHandle) : undefined
       if (!originalPreparationIsCurrent()) throw new Error("stale_selection")
       const saved = await sendSavedRoleplay({
@@ -293,11 +298,15 @@ export const sendNativeHistoryCharacter = async (
   const freshChat = !params.serverChatId && !params.historyId
   let greetingCommitted = false
   const authValid = () => !snapshot.scopeInvalidatedSignal.aborted
-  if (!actorSceneSend.isCurrent() || chatDraftOwnerKey(actorSceneSend.requestScope) !== chatDraftOwnerKey(snapshot.requestScope) ||
-      (privateHandle && (privateHandle.ownerHash !== chatDraftOwnerKey(snapshot.requestScope) ||
-        chatDraftOwnerKey(params.privateDraft!.requestScope) !== chatDraftOwnerKey(snapshot.requestScope)))) {
+  const snapshotOwnerKey = chatDraftOwnerKey(snapshot.requestScope)
+  const scopeChanged = !authValid() || chatDraftOwnerKey(actorSceneSend.requestScope) !== snapshotOwnerKey ||
+    (privateHandle && (privateHandle.ownerHash !== snapshotOwnerKey ||
+      chatDraftOwnerKey(params.privateDraft!.requestScope) !== snapshotOwnerKey))
+  if (scopeChanged || !actorSceneSend.isCurrent()) {
     snapshot.release()
-    throw new Error("request_config_scope_changed")
+    throw scopeChanged
+      ? createServicePromptScopeChangedError()
+      : new Error("actor_settings_scope_changed")
   }
   const leaseValid = () =>
     draftIsCurrent() && acceptDraftBind?.isCurrent() !== false && privateCurrent() &&
@@ -388,7 +397,7 @@ export const sendNativeHistoryCharacter = async (
       let receipt: HistoryLoadReceipt | undefined
       let adoptionIsCurrent: (() => boolean) | undefined
       let loadPhase: "preparing" | "accepted" | "rejected" = "preparing"
-      const loaded = await controller.loadConversation(
+      const loading = controller.loadConversation(
         {
           historyId: params.historyId,
           serverChatId: chatId,
@@ -435,23 +444,30 @@ export const sendNativeHistoryCharacter = async (
           if (createdCharacterId != null) params.onCreated?.(createdCharacterId)
         }
       )
-      current = controller.getCurrent()
-      if (
-        !loaded ||
-        !receipt ||
-        current.owner !== receipt.owner ||
-        current.view !== receipt.view ||
-        !leaseValid()
-      )
-        throw new Error(
-          !receipt && current.status !== "ready" && current.error &&
-          params.originIsCurrent() && greetingCurrent() && leaseValid() &&
-          current.owner?.kind === "native" && current.owner.validate_lease() &&
-          (!chatId || current.owner.conversation_id === chatId) &&
-          chatDraftOwnerKey(current.owner.request_scope) === chatDraftOwnerKey(snapshot.requestScope)
-            ? current.error
-            : "stale_selection"
+      try {
+        const loaded = await loading
+        current = controller.getCurrent()
+        if (
+          !loaded ||
+          !receipt ||
+          current.owner !== receipt.owner ||
+          current.view !== receipt.view ||
+          !adoptionIsCurrent?.() ||
+          !leaseValid()
         )
+          throw new Error(
+            loaded && !receipt && current.status !== "ready" && current.error &&
+            params.originIsCurrent() && greetingCurrent() && leaseValid() &&
+            current.owner?.kind === "native" && current.owner.validate_lease() &&
+            (!chatId || current.owner.conversation_id === chatId) &&
+            chatDraftOwnerKey(current.owner.request_scope) === chatDraftOwnerKey(snapshot.requestScope)
+              ? current.error
+              : "stale_selection"
+          )
+      } finally {
+        // Inspect the failed load while its lease still belongs to this attempt.
+        if (!receipt) loadPhase = "rejected"
+      }
       if (
         chatId &&
         (receipt.owner.kind !== "native" ||
@@ -484,7 +500,7 @@ export const sendNativeHistoryCharacter = async (
     if (current.owner?.kind !== "native")
       throw new Error("native_history_requires_server_owner")
     if (!current.owner.validate_lease())
-      throw new Error("request_config_scope_changed")
+      throw createServicePromptScopeChangedError()
     if (
       current.status !== "ready" ||
       !current.view ||
@@ -535,7 +551,7 @@ export const sendNativeHistoryCharacter = async (
     const sameView = () => {
       const now = controller.getCurrent().view
       return (
-        authValid() && params.sourceIsCurrent?.() !== false &&
+        authValid() && navigationIsCurrent() && params.sourceIsCurrent?.() !== false &&
         !!now &&
         now.owner_key === originView.owner_key &&
         now.conversation_id === originView.conversation_id &&
@@ -796,7 +812,7 @@ export const sendNativeHistoryCharacter = async (
             (await controller.followResult(
               originView,
               resultId!,
-              explicitAction.isCurrent
+              () => navigationIsCurrent() && explicitAction.isCurrent()
             )) !== false
         }
         if (resultFollowed)
@@ -812,7 +828,7 @@ export const sendNativeHistoryCharacter = async (
         await dismissHistoryTurnRecovery(scope, view, operationId, "completed")
         if (sameView() && !followAttempted) {
           followAttempted = true
-          resultFollowed = (await controller.followResult(originView, resultId!)) !== false
+          resultFollowed = (await controller.followResult(originView, resultId!, navigationIsCurrent)) !== false
         }
       }
       if (creationHandle) await markChatCreationSettled(creationHandle, owner.conversation_id)

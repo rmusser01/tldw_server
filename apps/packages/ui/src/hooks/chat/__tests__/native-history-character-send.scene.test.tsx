@@ -8,6 +8,7 @@ import { protectedEditRequestSchema } from "@/services/__tests__/history-edit-fi
 import { act, renderHook, waitFor } from "@testing-library/react"
 import type { TFunction } from "i18next"
 import { useStoreMessageOption } from "@/store/option"
+import { usePlaygroundSessionStore } from "@/store/playground-session"
 import { createDefaultActorSettings } from "@/types/actor"
 import { saveActorSettingsForChat } from "@/services/actor-settings"
 import {
@@ -28,6 +29,7 @@ import type {
   HistoryViewSelectionV1
 } from "@/types/history-selection"
 import type { ServicePromptSnapshot } from "@/services/service-prompts"
+import { isRequestConfigScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 
 const io = vi.hoisted(() => ({
   snapshot: vi.fn(),
@@ -135,13 +137,15 @@ beforeEach(() => {
     }
   })
   useStoreMessageOption.getState().startNewChatDraft()
+  const session = usePlaygroundSessionStore.getState()
+  session.completeServerChatSelection(session.serverChatSelectionIntent)
   useStoreMessageOption.setState({ historyId: null, serverChatId: null })
   io.bareSettings.mockResolvedValue(createDefaultActorSettings())
   io.create.mockRejectedValue(new Error("fixture stops before creation"))
   io.snapshot.mockResolvedValue(snapshot())
 })
 
-it("retains the command's original scope before held native prompt preparation", async () => {
+it.each(["new draft", "server navigation"])("retires held native prompt preparation after %s", async (transition) => {
   const prepared = await prepare()
   let release!: (value: ServicePromptSnapshot) => void
   io.snapshot.mockReturnValueOnce(
@@ -151,9 +155,12 @@ it("retains the command's original scope before held native prompt preparation",
   )
   const result = dispatch(prepared).catch((error) => error)
   await vi.waitFor(() => expect(io.snapshot).toHaveBeenCalledOnce())
-  useStoreMessageOption.getState().startNewChatDraft()
+  if (transition === "new draft") useStoreMessageOption.getState().startNewChatDraft()
+  else usePlaygroundSessionStore.getState().requestServerChatSelection("different-chat")
   release(snapshot())
-  await result
+  expect(await result).toMatchObject({
+    message: transition === "new draft" ? "actor_settings_scope_changed" : "stale_selection"
+  })
   expect(io.snapshot).toHaveBeenCalledWith(
     [],
     expect.objectContaining({ requestScope })
@@ -173,10 +180,12 @@ it("refuses enabled client Actor context from the frozen scene before native cre
 })
 
 it("refuses a native snapshot for another account before creation", async () => {
-  io.snapshot.mockResolvedValueOnce(snapshot({ ...requestScope, userId: 2 }))
+  const otherAccount = snapshot({ ...requestScope, userId: 2 })
+  io.snapshot.mockResolvedValueOnce(otherAccount)
   const result = await dispatch(await prepare()).catch((error) => error)
-  expect(result).toMatchObject({ message: "request_config_scope_changed" })
+  expect(isRequestConfigScopeChangedError(result)).toBe(true)
   expect(io.create).not.toHaveBeenCalled()
+  expect(otherAccount.release).toHaveBeenCalledOnce()
 })
 
 // Real H1/parser/store/scene/journal; capture and provider I/O use declared

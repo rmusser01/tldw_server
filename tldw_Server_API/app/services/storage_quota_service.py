@@ -92,17 +92,29 @@ async def resolved_storage_quota_mb(
     return None if value is None else int(value)
 
 
-async def with_resolved_storage_quota(user: dict[str, Any]) -> dict[str, Any]:
+async def with_resolved_storage_quotas(users: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep export order and per-user quota resolution while reading the native ledger in batches."""
+    ids = [uid for user in users if (uid := quota_checks.as_quota_user_id(user.get("id"))) is not None]
+    usage = await (await get_storage_service()).native_usage_by_user(ids) if ids else {}
+    return [await with_resolved_storage_quota(user, native_by_user=usage) for user in users]
+
+
+async def with_resolved_storage_quota(
+    user: dict[str, Any], *, native_by_user: dict[int, dict[str, int]] | None = None
+) -> dict[str, Any]:
     """A copy of a users row whose storage_quota_mb is the enforced value, not the legacy column."""
     row = dict(user)
     row["storage_quota_mb"] = await resolved_storage_quota_mb(row.get("id"))
-    uid = quota_checks.as_quota_user_id(row.get('id'))
+    uid = quota_checks.as_quota_user_id(row.get("id"))
     if uid is not None:
-        native = await (await get_storage_service()).native_usage(uid)
-        legacy = float(row.get('legacy_storage_used_mb', row.get('storage_used_mb', 0.0)) or 0.0)
-        row['legacy_storage_used_mb'] = legacy
-        row['native_storage_used_mb'] = native['bytes'] / 1048576
-        row['storage_used_mb'] = legacy + row['native_storage_used_mb']
+        if native_by_user is None:
+            native = await (await get_storage_service()).native_usage(uid)
+        else:
+            native = native_by_user[uid]
+        legacy = float(row.get("legacy_storage_used_mb", row.get("storage_used_mb", 0.0)) or 0.0)
+        row["legacy_storage_used_mb"] = legacy
+        row["native_storage_used_mb"] = native["bytes"] / 1048576
+        row["storage_used_mb"] = legacy + row["native_storage_used_mb"]
     return row
 
 
@@ -170,6 +182,12 @@ class StorageQuotaService:
         if not self._initialized:
             await self.initialize()
         return await NativeQuotaReservationStore(self.db_pool).usage(user_id=user_id)
+
+    async def native_usage_by_user(self, user_ids: list[int]) -> dict[int, dict[str, int]]:
+        """Read fresh native usage for an export without populating the legacy usage cache."""
+        if not self._initialized:
+            await self.initialize()
+        return await NativeQuotaReservationStore(self.db_pool).usage_by_user(user_ids)
 
     async def reserve_native_bytes(
         self, owner: NativeQuotaOwner, candidate_key: str, bytes_count: int,

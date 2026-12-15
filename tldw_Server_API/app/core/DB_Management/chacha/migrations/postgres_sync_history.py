@@ -519,12 +519,17 @@ def postgres_history(
     if len(candidates) != 1:
         raise SchemaError("Unsupported PostgreSQL Persona visual constraints in ChaCha schema.")
     scope, binding = _postgres_revision_features(ctx, conn)
+    chat = version in (92, 93, 98) and ctx.backend.table_exists("message_insertion_order", connection=conn)
+    if chat:
+        from .postgres_steps import verify_postgres_order_catalog
+
+        verify_postgres_order_catalog(ctx, conn)
     if version == 92:
         if (
             not pins
             and not scope
             and not binding
-            and set(relations) in ({"document_chat_links"}, {"research_study_outputs"})
+            and (set(relations) in ({"document_chat_links"}, {"research_study_outputs"}) or (chat and not relations))
             and candidates == ["checkpoint"]
         ):
             _guard(ctx, conn, False)
@@ -555,6 +560,7 @@ def postgres_history(
         ),
         postgres=True,
         pins=pins,
+        chat=chat,
     )
     if history in ("joined", "joined_before_pins") and not has_undo_columns:
         raise SchemaError("Missing PostgreSQL flashcard review Undo columns in joined catalog.")
@@ -584,7 +590,7 @@ def upgrade_postgres(ctx: Any, conn: Any, version: int) -> None:
             "ADD COLUMN deleted BOOLEAN NOT NULL DEFAULT FALSE",
             connection=conn,
         )
-    if history == "checkpoint":
+    if history in ("checkpoint", "chat_document"):
         postgres_steps.install_research_study(ctx, conn)
     if history == "checkpoint" or version == 93:
         postgres_steps.install_persona_video(ctx, conn)
@@ -599,7 +605,7 @@ def upgrade_postgres(ctx: Any, conn: Any, version: int) -> None:
         (94, notes_purge_schema.POSTGRES),
         (95, (POSTGRES_TABLE,)),
     ):
-        if history == "dev" or version < level:
+        if history in ("chat", "chat_document", "dev") or version < level:
             for sql in statements:
                 ctx.backend.execute(sql, connection=conn)
     if history != "joined_before_pins":
@@ -619,7 +625,7 @@ def upgrade_postgres(ctx: Any, conn: Any, version: int) -> None:
     document_generator_schema.ensure_postgres_in_transaction(
         ctx.backend, conn, ctx.normalize_postgres_catalog_expression
     )
-    if version < 98 or history == "joined_before_pins":
+    if version < 98 or history in ("chat", "joined_before_pins"):
         postgres_steps.install_note_and_conversation_pins(ctx, conn)
     postgres_history(ctx, conn, 99)
     row = ctx.backend.execute(
