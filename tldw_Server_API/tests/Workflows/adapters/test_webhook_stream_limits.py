@@ -54,12 +54,13 @@ def dispatch(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     return send
 
 
+@pytest.mark.parametrize("status_code", [200, 422, 500])
 @pytest.mark.parametrize(("headers", "consumed"), [({"content-length": "12"}, 0), ({}, 2)])
-async def test_oversize_stops_before_tail(dispatch, tmp_path, headers, consumed):
+async def test_oversize_stops_before_tail(dispatch, tmp_path, status_code, headers, consumed):
     """Reject a known oversize immediately and stop an unknown size at its first excess."""
     body = CountingBody(b"abcd", b"efgh", b"tail")
-    out = await dispatch(lambda _: httpx.Response(200, headers=headers, stream=body), max_bytes=4)
-    assert out == {"dispatched": False, "status_code": 200, "error": "response_too_large"}  # nosec B101 - pytest
+    out = await dispatch(lambda _: httpx.Response(status_code, headers=headers, stream=body), max_bytes=4)
+    assert out == {"dispatched": False, "status_code": status_code, "error": "response_too_large"}  # nosec B101 - pytest
     assert body.closed and body.count == consumed  # nosec B101 - pytest
     assert not (tmp_path / "webhook_response_body.json").exists()  # nosec B101 - pytest
 

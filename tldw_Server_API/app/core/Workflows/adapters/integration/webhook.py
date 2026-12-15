@@ -489,7 +489,12 @@ async def run_webhook_adapter(config: dict[str, Any], context: dict[str, Any]) -
                         _record_blocked(cur_url)
                         return {"dispatched": False, "error": "blocked_egress", "reason": reason}
                     with client.stream(
-                        method_cur, cur_url, headers=headers_r, follow_redirects=False, **req_kwargs_cur
+                        method_cur,
+                        cur_url,
+                        headers=headers_r,
+                        follow_redirects=False,
+                        extensions={"tldw_bounded_response": True},
+                        **req_kwargs_cur,
                     ) as resp:
                         if not follow_redirects or resp.status_code not in (301, 302, 303, 307, 308):
                             body_bytes = _read_webhook_body(resp, max_bytes)
