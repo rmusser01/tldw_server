@@ -118,7 +118,7 @@ class AuthnzOrgsTeamsRepo:
         )
 
     def _membership_acquire(self) -> Any:
-        """Acquire a membership discovery connection with the shared bound."""
+        """Bound read-only discovery without taking a second SQLite writer lock."""
 
         policy = get_authnz_transaction_policy()
         return self.db_pool.acquire(timeout=policy.db_pool_acquire_timeout_seconds)
@@ -1289,7 +1289,7 @@ class AuthnzOrgsTeamsRepo:
         Returns None if user is not a member.
         """
         try:
-            async with (nullcontext(conn) if conn is not None else self.db_pool.transaction()) as conn:
+            async with (nullcontext(conn) if conn is not None else self._membership_acquire()) as conn:
                 if self._is_postgres(conn):
                     row = await conn.fetchrow(
                         """
@@ -1342,7 +1342,7 @@ class AuthnzOrgsTeamsRepo:
         Returns None if user is not a member.
         """
         try:
-            async with (nullcontext(conn) if conn is not None else self.db_pool.transaction()) as conn:
+            async with (nullcontext(conn) if conn is not None else self._membership_acquire()) as conn:
                 if self._is_postgres(conn):
                     row = await conn.fetchrow(
                         """
