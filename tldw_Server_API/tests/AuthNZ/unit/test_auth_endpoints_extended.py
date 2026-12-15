@@ -1086,7 +1086,7 @@ class _MFALoginLimiter:
         self.reset_calls.append((identifier, attempt_type))
 
 
-def _patch_mfa_login(monkeypatch):
+def _patch_mfa_login(monkeypatch, *, status_error: Exception | None = None):
     """Stub everything ``mfa_login`` touches except the session manager and limiter."""
     monkeypatch.setenv("AUTH_MODE", "multi_user")
     monkeypatch.setenv("REDIS_URL", "redis://localhost:6379/0")
@@ -1108,6 +1108,8 @@ def _patch_mfa_login(monkeypatch):
 
     class _StubMFA:
         async def get_user_mfa_status(self, user_id: int, *, strict: bool = False):
+            if status_error is not None:
+                raise status_error
             return {"enabled": True}
 
         async def get_user_totp_secret(self, user_id: int):
@@ -1252,13 +1254,7 @@ async def test_mfa_login_is_single_use(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_mfa_login_answers_503_when_the_mfa_status_cannot_be_read(monkeypatch):
-    auth = _patch_mfa_login(monkeypatch)
-
-    class _BrokenMFA:
-        async def get_user_mfa_status(self, user_id: int, *, strict: bool = False):
-            raise RuntimeError("mfa store down")
-
-    monkeypatch.setattr(auth, "_get_mfa_service", lambda: _BrokenMFA())
+    auth = _patch_mfa_login(monkeypatch, status_error=RuntimeError("mfa store down"))
     session_manager = _MFALoginSessionManager()
     token = "mfa-session-token"
     session_manager.ephemeral[auth._mfa_login_cache_key(token)] = json.dumps({"user_id": 5})
