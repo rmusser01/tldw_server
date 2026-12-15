@@ -4,7 +4,7 @@ Use `Helper_Scripts/Evals/run_political_pdf_eval.py` to compare models against t
 
 Tracked by TASK-15505.11 and TASK-15505.18. Strict verification follows [ADR-152](../ADR/152-research-citation-bound-claims-verification.md) and the [strict Claims design](../Design/POLITICAL_PDF_STRICT_CLAIMS_2026_11_16.md). See the [design](../Design/POLITICAL_PDF_MODEL_EVALS_2026_11_15.md) for scope and architecture.
 
-The [December 14 Luna walkthrough](POLITICAL_PDF_LUNA_CONDITIONS_20261214.md) shows how to separate citation location checks, semantic verdicts, fixed controls and source review across two fresh runs.
+The [December 14 Luna walkthrough](POLITICAL_PDF_LUNA_CONDITIONS_20261214.md) separates citation locations, semantic verdicts and source review across two fresh runs. The [semantic scope follow-up](POLITICAL_PDF_LUNA_SEMANTIC_SCOPE_20261214.md) compares first-search page coverage and audits false approvals and rejections.
 
 ## Prepare a local configuration
 
