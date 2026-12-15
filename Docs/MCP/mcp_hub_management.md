@@ -214,4 +214,6 @@ To reconnect, pass the last received SSE `id` as `after_event_id`. A retained, v
 
 Durable reads use the caller's audit store and tenant permissions. Live events use the caller's visible owner scopes, which can include an organization or team shared with another actor. A process-only cursor can resume while it remains visible in the local ring. If neither store has a visible cursor, the connection follows new events.
 
+During the transition to live delivery, the server checks for duplicate IDs across the durable snapshot, the local ring, and queued or pending publications. Each connection then tracks recent live IDs up to the combined capacity of the ring and subscriber queue (512 + 256 by default). A repeated ID refreshes its position. Once an ID leaves this window it can be delivered again, so consumers that need longer deduplication should retain their own IDs. This live window also applies with `replay=false`.
+
 If a subscriber falls behind, the server recovers queued events from its local ring when possible. If the ring has also evicted the missing events, the stream closes. Reconnect with the last received ID to resume retained durable history.
