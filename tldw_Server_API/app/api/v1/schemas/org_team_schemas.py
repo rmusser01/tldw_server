@@ -247,8 +247,14 @@ class OwnershipTransferRequest(BaseModel):
 
 class TeamListResponse(BaseModel):
     """List of teams."""
-    items: list[TeamResponse]
+
     total: int
+    limit: int
+    offset: int
+    has_more: bool
+    next_offset: int | None = Field(default=None, ge=0, description="Alias for pagination.next_offset")
+    pagination: OffsetPaginationMeta
+    items: list[TeamResponse]
 
 
 class TeamUpdateRequest(BaseModel):
@@ -260,8 +266,14 @@ class TeamUpdateRequest(BaseModel):
 
 class TeamMemberListResponse(BaseModel):
     """List of team members."""
-    items: list[TeamMemberResponse]
+
     total: int
+    limit: int
+    offset: int
+    has_more: bool
+    next_offset: int | None = Field(default=None, ge=0, description="Alias for pagination.next_offset")
+    pagination: OffsetPaginationMeta
+    items: list[TeamMemberResponse]
 
 
 # ============================

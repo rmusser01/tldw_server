@@ -49,6 +49,22 @@ Fields:
 - `has_more`: whether another window is available.
 - `next_offset`: the next offset to request, or `null` when exhausted.
 
+### Organization teams and team members
+
+The self-service routes `GET /api/v1/orgs/{org_id}/teams` and
+`GET /api/v1/orgs/{org_id}/teams/{team_id}/members` return one page by
+default. Each accepts `limit` from 1 to 100 (default 50) and a nonnegative
+`offset` (default 0). Clients that need the complete directory should keep
+the same limit and pass `pagination.next_offset` as the next request's
+`offset` until it is `null`.
+
+`items` keeps the existing team or membership fields. `total` counts the
+entire organization’s teams or the selected team’s members, including when
+the requested page is empty. Teams appear newest first, with higher team
+IDs first for ties. Members appear most recently added first, with higher
+user IDs first for ties. Changes to the directory between requests can
+shift subsequent pages.
+
 ## Page Pagination
 
 Page-based endpoints use `page` plus `per_page`, `page_size`, `size`, or a

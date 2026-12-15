@@ -10,6 +10,11 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from loguru import logger
 
+import tldw_Server_API.app.core.AuthNZ.repos.orgs_teams_repo as _orgs_teams_repo
+import tldw_Server_API.app.core.Billing.subscription_service as _subscription_service
+import tldw_Server_API.app.services.admin_budgets_service as _admin_budgets_service
+import tldw_Server_API.app.services.budget_audit_service as _budget_audit_service
+import tldw_Server_API.app.services.org_invite_service as _org_invite_service
 from tldw_Server_API.app.api.v1.API_Deps.Audit_DB_Deps import (
     get_or_create_audit_service_for_user_id,
 )
@@ -25,7 +30,6 @@ from tldw_Server_API.app.api.v1.API_Deps.org_deps import (
     require_org_membership,
     require_org_owner,
 )
-from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.api.v1.schemas.admin_schemas import (
     OrgBudgetItem,
     OrgBudgetSelfUpdateRequest,
@@ -54,6 +58,7 @@ from tldw_Server_API.app.api.v1.schemas.org_team_schemas import (
     TeamResponse,
     TeamUpdateRequest,
 )
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.core.Audit.unified_audit_service import AuditContext, AuditEventType
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.exceptions import (
@@ -81,11 +86,6 @@ from tldw_Server_API.app.services.admin_budgets_service import (
     list_org_budgets as svc_list_org_budgets,
 )
 from tldw_Server_API.app.services.registration_service import RegistrationService
-import tldw_Server_API.app.core.AuthNZ.repos.orgs_teams_repo as _orgs_teams_repo
-import tldw_Server_API.app.core.Billing.subscription_service as _subscription_service
-import tldw_Server_API.app.services.admin_budgets_service as _admin_budgets_service
-import tldw_Server_API.app.services.budget_audit_service as _budget_audit_service
-import tldw_Server_API.app.services.org_invite_service as _org_invite_service
 
 router = APIRouter(
     prefix="/orgs",
@@ -597,14 +597,21 @@ async def remove_org_member(
 )
 async def list_teams(
     ctx: OrgContext = Depends(require_org_membership()),
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0, le=2**63 - 1),
 ):
-    """List teams in the organization."""
-    from tldw_Server_API.app.services.admin_orgs_service import list_teams_by_org
-
-    teams = await list_teams_by_org(ctx.org_id)
+    """List teams in the organization, newest first."""
+    repo = _orgs_teams_repo.AuthnzOrgsTeamsRepo(db_pool=await get_db_pool())
+    teams, total = await repo.list_teams_page(ctx.org_id, limit=limit, offset=offset)
+    pagination = build_offset_pagination_meta(limit=limit, offset=offset, total=total, count=len(teams))
     return TeamListResponse(
-        items=[TeamResponse(**t) for t in (teams or [])],
-        total=len(teams) if teams else 0,
+        items=[TeamResponse(**team) for team in teams],
+        total=total,
+        limit=limit,
+        offset=offset,
+        has_more=pagination.has_more,
+        next_offset=pagination.next_offset,
+        pagination=pagination,
     )
 
 
@@ -754,8 +761,10 @@ async def delete_team(
 async def list_team_members(
     team_id: int,
     ctx: OrgContext = Depends(require_org_membership()),
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0, le=2**63 - 1),
 ):
-    """List members of a team."""
+    """List members of a team, most recently added first."""
     db_pool = await get_db_pool()
     repo = _orgs_teams_repo.AuthnzOrgsTeamsRepo(db_pool=db_pool)
 
@@ -767,7 +776,8 @@ async def list_team_members(
             detail="Team not found",
         )
 
-    members = await repo.list_team_members(team_id)
+    members, total = await repo.list_team_members_page(team_id, limit=limit, offset=offset)
+    pagination = build_offset_pagination_meta(limit=limit, offset=offset, total=total, count=len(members))
     return TeamMemberListResponse(
         items=[
             TeamMemberResponse(
@@ -778,7 +788,12 @@ async def list_team_members(
             )
             for m in members
         ],
-        total=len(members),
+        total=total,
+        limit=limit,
+        offset=offset,
+        has_more=pagination.has_more,
+        next_offset=pagination.next_offset,
+        pagination=pagination,
     )
 
 
