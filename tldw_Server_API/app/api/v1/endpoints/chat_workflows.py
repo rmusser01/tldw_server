@@ -816,8 +816,8 @@ def _materialize_workflow_conversation(
 
             parent_message_id: str | None = None
             for entry in transcript_messages:
-                content = str(entry.get("content") or "").strip()
-                if not content:
+                content = str(entry.get("content") or "")
+                if not content.strip():
                     continue
                 raw_role = str(entry.get("role") or "assistant").strip().lower()
                 msg_id = chacha_db.add_message(

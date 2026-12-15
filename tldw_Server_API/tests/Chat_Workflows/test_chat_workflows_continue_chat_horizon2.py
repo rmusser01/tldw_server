@@ -157,7 +157,9 @@ def test_continue_chat_materializes_real_chachanotes_conversation_and_is_idempot
         assert chacha_db.get_messages_for_conversation(conv_id)[-1]["content"] == "What next?"
 
 
-def _create_run(db: ChatWorkflowsDatabase, *, owner: str = "1", status: str = "completed") -> str:
+def _create_run(
+    db: ChatWorkflowsDatabase, *, owner: str = "1", status: str = "completed", answer: str = "Read more"
+) -> str:
     """Create a one-question workflow with a persisted answer when complete."""
     run_id = db.create_run(
         tenant_id="default",
@@ -176,10 +178,23 @@ def _create_run(db: ChatWorkflowsDatabase, *, owner: str = "1", status: str = "c
             step_id="goal",
             step_index=0,
             displayed_question="Your goal?",
-            answer_text="Read more",
+            answer_text=answer,
             question_generation_meta={},
         )
     return run_id
+
+
+def test_handoff_preserves_stored_answer_formatting(tmp_path) -> None:
+    """A saved code block must still be a code block in the continued chat."""
+    workflow = ChatWorkflowsDatabase(tmp_path / "workflow.db", client_id="web")
+    chats = CharactersRAGDB(db_path=tmp_path / "chat.db", client_id="1")
+    answer = "    if ready:\n        save()\n"
+    run_id = _create_run(workflow, answer=answer)
+    with TestClient(_build_app(workflow, chats)) as client:
+        response = client.post(f"/api/v1/chat-workflows/runs/{run_id}/continue-chat")
+        assert response.status_code == 200, response.text
+    messages = chats.get_messages_for_conversation(response.json()["conversation_id"])
+    assert messages[-1]["content"] == answer
 
 
 def test_handoff_requires_completed_owned_run(tmp_path) -> None:
