@@ -447,8 +447,11 @@ def test_create_and_import_compete_for_one_active_slot(owners, monkeypatch, char
     monkeypatch.setattr(character_rate_limiter, "get_character_rate_limiter", lambda: limiter)
     ready = Barrier(2, timeout=10)
     add = db.add_character_card
+    add_calls = 0
 
     def simultaneous_add(*args, **kwargs):
+        nonlocal add_calls
+        add_calls += 1
         ready.wait()
         return add(*args, **kwargs)
 
@@ -458,6 +461,7 @@ def test_create_and_import_compete_for_one_active_slot(owners, monkeypatch, char
         upload = pool.submit(importer.post, "/api/v1/characters/import", files=character_upload)
         responses = [create.result(), upload.result()]
 
+    assert add_calls == 2
     assert sorted(r.status_code for r in responses) == [201, 403], [r.text for r in responses]
     assert len(db.list_character_cards()) == existing + 1
 

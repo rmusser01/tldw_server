@@ -221,7 +221,7 @@ def create_new_character_from_data(
         if validate_character_count is None:
             char_id = db.add_character_card(db_ready_data)
         else:
-            char_id = db.character_store.add_character_card(
+            char_id = db.add_character_card(
                 db_ready_data, validate_character_count=validate_character_count
             )
         if char_id:
