@@ -1239,6 +1239,8 @@ async def _complete_setup_flow(
         )
     except InvalidFirstRunTransition as exc:
         raise _completion_conflict(str(exc)) from exc
+    except HTTPException:
+        raise
     except Exception as exc:  # noqa: BLE001 - public response must stay sanitized
         logger.exception("Failed to persist setup completion")
         raise HTTPException(
