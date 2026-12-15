@@ -40,6 +40,8 @@ def _convert_pdf(converter: Any, pdf_path: str, max_pages: int | None) -> tuple[
 def _scanned_pages(result: Any, submitted: int, successful: bool) -> int:
     """Prefer processed pages over document placeholders for failed pages."""
     pages = getattr(result, "pages", None)
+    # ConversionResult.pages uses 0-based page_no, while document.pages uses 1-based keys.
+    zero_based = pages is not None
     if pages is None:
         if not successful:
             return 0
@@ -52,7 +54,7 @@ def _scanned_pages(result: Any, submitted: int, successful: bool) -> int:
         number = page if isinstance(page, int) else getattr(page, "page_no", None)
         if number is None:
             unnumbered += 1
-        elif 1 <= number <= submitted:
+        elif (0 <= number < submitted) if zero_based else (1 <= number <= submitted):
             numbers.add(number)
         else:
             # Unlocated Markdown from a converter that ignored its range is unsafe to use.

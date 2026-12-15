@@ -43,8 +43,13 @@ class _RecordingConverter:
                 images.append(f"![image {number}](local)")
         return SimpleNamespace(
             status="success",
-            pages=[SimpleNamespace(page_no=i) for i in pages],
-            document=SimpleNamespace(tables=tables, figures=figures, export_to_markdown=lambda: "\n".join(images)),
+            pages=[SimpleNamespace(page_no=i - 1) for i in pages],
+            document=SimpleNamespace(
+                pages={i: object() for i in pages},
+                tables=tables,
+                figures=figures,
+                export_to_markdown=lambda: "\n".join(images),
+            ),
         )
 
 
@@ -248,3 +253,15 @@ def test_rejects_converter_returning_evidence_outside_requested_range(tmp_path, 
     assert summary["pages_scanned"] == 0
     assert not result.get("extra_chunks")
     assert "VLM document scan was incomplete." in result["warnings"]
+
+
+def test_document_pages_fallback_validates_one_based_keys(tmp_path):
+    class DocPagesOnly(_RecordingConverter):
+        def convert(self, path, *, page_range=None):
+            result = super().convert(path, page_range=page_range)
+            result.pages = None
+            return result
+
+    result = _backend(DocPagesOnly()).process_pdf(str(_pdf(tmp_path, 3)), max_pages=2)
+    assert result.extra["pages_scanned"] == 2
+    assert result.extra["complete"] is False
