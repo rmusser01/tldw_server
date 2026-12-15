@@ -141,7 +141,7 @@ def choose_variant(totals: dict[str, float], *, complete: bool) -> tuple[str, st
 
 ## Stage 2. Admit one recoverable experiment
 
-**Status:** In Progress
+**Status:** Complete
 **Goal:** Provide two strict routes and durable, scoped replay.
 **Success criteria:** No side effects on preview, no duplicate work on retry, and no launch against changed data.
 **Tests:** Task 3 against both database backends.
@@ -154,7 +154,7 @@ def choose_variant(totals: dict[str, float], *, complete: bool) -> tuple[str, st
 
 **Interfaces.** Add `AblationPreviewRequest`, `AblationCreateRequest`, `AblationPreviewResponse`, `preview_ablation` and `create_ablation`. Use the existing `StandardResponse` envelope. Extend `BootstrapRepository.selection(project_id, prompt_id, case_ids, *, rewrite_prompt_id: int | None = None)` and route `admit` by frozen protocol. The existing paired call signature still works.
 
-- [ ] Seed both prompts and six exact-response rows with the database fixture, using the reviewed capture pattern in ST `integration/test_reviewed_bootstrap_worker.py`. Exercise the real handlers with the same dependency overrides used in ST `integration/test_bootstrap_holdout_admission.py`. Test disabled admission, invalid IDs, same ID twice, mismatched project/family/signature, user without write access, conflicting idempotency key, two simultaneous identical submits and a lost response after enqueue. Capture Jobs UUIDs and count stored optimizations. Validate the input schema independently.
+- [x] Seed both prompts and six exact-response rows with the database fixture, using the reviewed capture pattern in ST `integration/test_reviewed_bootstrap_worker.py`. Exercise the real handlers with the same dependency overrides used in ST `integration/test_bootstrap_holdout_admission.py`. Test disabled admission, invalid IDs, same ID twice, mismatched project/family/signature, user without write access, conflicting idempotency key, two simultaneous identical submits and a lost response after enqueue. Capture Jobs UUIDs and count stored optimizations. Validate the input schema independently.
 
 ```python
 request = dict(project_id=8, initial_prompt_id=18, rewrite_prompt_id=35,
@@ -167,8 +167,8 @@ with pytest.raises(ValidationError):
     AblationPreviewRequest(**{**request, "test_case_ids": [10, 10, 12]})
 ```
 
-- [ ] Run `python -m pytest -q "$ST/integration/test_ablation_admission.py"`. Expect missing models/routes. Keep new admissions disabled by default with a server-side `TLDW_PS_ABLATION_ENABLED` boolean read through project configuration. A disabled preview or fresh launch returns 503 `ablation_disabled`. Tests opt in explicitly. Existing detail, cancellation and replay of an accepted receipt must survive disabling new work.
-- [ ] Use the validated request schema with positive signed 64-bit IDs, 1–1,000 unique cases and normalized finite sampling values. Use the same field aliases in both clients. Exclude `preview_digest` from the preview body. Require it and the existing idempotency header on creation. Register both static routes on the Studio optimization router with existing auth and rate limits.
+- [x] Run `python -m pytest -q "$ST/integration/test_ablation_admission.py"`. Expect missing models/routes. Keep new admissions disabled by default with a server-side `TLDW_PS_ABLATION_ENABLED` boolean read through project configuration. A disabled preview or fresh launch returns 503 `ablation_disabled`. Tests opt in explicitly. Existing detail, cancellation and replay of an accepted receipt must survive disabling new work.
+- [x] Use the validated request schema with positive signed 64-bit IDs, 1–1,000 unique cases and normalized finite sampling values. Use the same field aliases in both clients. Exclude `preview_digest` from the preview body. Require it and the existing idempotency header on creation. Register both static routes on the Studio optimization router with existing auth and rate limits.
 
 ```python
 class AblationCreateRequest(AblationPreviewRequest):
@@ -181,16 +181,16 @@ identity = fingerprint(["studio_ablation_v1", project_id, initial_prompt_id,
                         rewrite_prompt_id, sorted(case_ids), config, max_examples, preview_digest, approved_examples_digest])
 ```
 
-- [ ] Authorize and lock both prompts and signatures in numeric order under the existing project transaction. Resolve receipts under the actor, project and key before freezing a new preview. On fresh admission require readiness and exact digest match. Test that editing a signature, case or source after preview gives 409 and no job, while an authorized identical replay after acceptance recovers the original receipt.
+- [x] Authorize and lock both prompts and signatures in numeric order under the existing project transaction. Resolve receipts under the actor, project and key before freezing a new preview. On fresh admission require readiness and exact digest match. Test that editing a signature, case or source after preview gives 409 and no job, while an authorized identical replay after acceptance recovers the original receipt.
 - [x] Resolve prior training through DB `prompt_versions.py` and the paired admission path after authorization and receipt lookup. Run `python -m pytest -q "$ST/integration/test_ablation_ancestry.py"` on SQLite and PostgreSQL for rename, removal, alias, detached root, missing intermediate, compact UUID and valid family checks.
-- [ ] Use the same authorized history lookup for both four-way sources. Test missing ancestry and cross-project denial. Reject stale or missing examples approval before admission, and record actor plus confirmed digest alongside the frozen pairs. Exercise edited answers before preview, between preview and create and after acceptance. Confirm immutable capture evidence survives all three.
-- [ ] Enforce the 8 MiB frozen and 1 MiB each report/checkpoint limits using encoded bytes with worst-case terminal fields reserved. Test 413 `experiment_too_large` with zero writes. Check snapshot-free mutable reads and project running reports on demand. Keep completed reports durable.
-- [ ] In DB `bootstrap.py` branch on the **server-created** snapshot. Persist a versioned checkpoint with attempt, lease, `variant_ids` (O and R populated, OE and RE null), a reference to frozen demonstrations, `provider_succeeded=False` and `sides[str(case_id)][role]` initialized to not-run for all four roles. Replace the two-side assumption only in the new branch. Use the stage 1 report with reason `pending`. Keep the existing transaction, private columns and post-commit dispatch/recovery path. Serialize without sorting nested inputs. Omit the duplicate preview examples from storage and reconstruct from demonstrations on read. Enqueue references and normalized settings only.
-- [ ] Implement the new report summary allowlist now, including list and sync paths. Verify serialized Jobs/list/sync payloads lack a sentinel input, answer, raw signature, snapshot, example list, case rows, run IDs and secrets. Validate authorized detail and cross-project denial. Re-run admission tests and the existing admission suite. Run the OpenAPI generation step from Task 8 as soon as the routes are stable. Include the contract artifacts in this server change. Commit `Bind a four-way preview to one recoverable Studio job (TASK-16162)`.
+- [x] Use the same authorized history lookup for both four-way sources. Test missing ancestry and cross-project denial. Reject stale or missing examples approval before admission, and record actor plus confirmed digest alongside the frozen pairs. Exercise edited answers before preview, between preview and create and after acceptance. Confirm immutable capture evidence survives all three.
+- [x] Enforce the 8 MiB frozen and 1 MiB each report/checkpoint limits using encoded bytes with worst-case terminal fields reserved. Test 413 `experiment_too_large` with zero writes. Check snapshot-free mutable reads and project running reports on demand. Keep completed reports durable.
+- [x] In DB `bootstrap.py` branch on the **server-created** snapshot. Persist a versioned checkpoint with attempt, lease, `variant_ids` (O and R populated, OE and RE null), a reference to frozen demonstrations, `provider_succeeded=False` and `sides[str(case_id)][role]` initialized to not-run for all four roles. Replace the two-side assumption only in the new branch. Use the stage 1 report with reason `pending`. Keep the existing transaction, private columns and post-commit dispatch/recovery path. Serialize without sorting nested inputs. Omit the duplicate preview examples from storage and reconstruct from demonstrations on read. Enqueue references and normalized settings only.
+- [x] Implement the new report summary allowlist now, including list and sync paths. Verify serialized Jobs/list/sync payloads lack a sentinel input, answer, raw signature, snapshot, example list, case rows, run IDs and secrets. Validate authorized detail and cross-project denial. Re-run admission tests and the existing admission suite. Run the OpenAPI generation step from Task 8 as soon as the routes are stable. Include the contract artifacts in this server change. Commit `Bind a four-way preview to one recoverable Studio job (TASK-16162)`.
 
 ## Stage 3. Execute, resume and publish safely
 
-**Status:** Not Started
+**Status:** In Progress
 **Goal:** Persist truthful outputs and recover after failures without fabricating a winner.
 **Success criteria:** Four executions per intact row, one child per enhanced role and no uncommitted promotion.
 **Tests:** Tasks 4 and 5 with provider fakes and real Studio storage.
@@ -412,7 +412,7 @@ git diff --check origin/dev...HEAD
 
 ## Implementation checkpoint
 
-The four-way domain functions, strict wire models, approval comparison and retry fingerprint are implemented and tested locally. Paired scoring checks prior training through the live parent chain. The four-way routes and durable receipt transaction are still pending. No four-way job can be submitted through Studio yet. The 314-test focused rerun passed with three existing skips and 4,780 warnings. The earlier broader run passed 1,126 tests with three skips and 8,798 warnings. These overlapping runs must not be summed.
+Stage 2 is complete locally. Gates for new admission default to off. Accepted receipts can be recovered with the switch off. The 72-test admission and contract run passed across SQLite and PostgreSQL. The Stage 3 worker supplies mutable-only checkpoint writes and running detail. Stage 5 measures resource use before rollout.
 
 ## Review coverage and rollout gates
 

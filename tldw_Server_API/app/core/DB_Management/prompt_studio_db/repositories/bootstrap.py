@@ -11,6 +11,18 @@ from typing import Any
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.Prompts_DB import ConflictError
 
+_MAX_STATE_BYTES = 1024 * 1024
+_SUMMARY_FIELDS = (
+    "protocol",
+    "raw_count",
+    "eligible_count",
+    "training_count",
+    "held_out_count",
+    "complete_count",
+    "evaluation_count",
+    "recommended_prompt_id",
+    "decision_reason",
+)
 PRIVATE_FIELDS = (
     "holdout_snapshot",
     "holdout_checkpoint",
@@ -62,10 +74,68 @@ def ensure_bootstrap_columns(conn: Any, *, postgres: bool) -> None:
 
 
 def summary_metrics(metrics: dict) -> dict:
-    """Keep individual pairs on the authorized optimization detail only."""
-    if isinstance(metrics, dict) and isinstance(metrics.get("held_out"), dict):
-        return {**metrics, "held_out": {k: v for k, v in metrics["held_out"].items() if k != "pairs"}}
-    return metrics
+    """Keep individual evaluations and examples on authorized detail only."""
+    if not isinstance(metrics, dict) or not isinstance(metrics.get("held_out"), dict):
+        return metrics
+    report = metrics["held_out"]
+    if report.get("protocol") == "bootstrap_holdout_v1":
+        return {**metrics, "held_out": {k: v for k, v in report.items() if k != "pairs"}}
+    return {"held_out": {key: report[key] for key in _SUMMARY_FIELDS if key in report}}
+
+
+def compact_json(value: object) -> str:
+    """Retain insertion order and native numeric types for renderer replay."""
+    return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+
+
+def restore_snapshot(raw: str) -> dict:
+    """Rebuild the reviewed preview without storing two copies of the examples."""
+    snapshot = json.loads(raw)
+    if snapshot.get("protocol") == "studio_ablation_v1":
+        snapshot["preview"]["examples"] = snapshot["demonstrations"]
+    return snapshot
+
+
+def _ablation_admission(snapshot: dict) -> tuple[str, str, dict]:
+    """Prepare a versioned checkpoint and reserve terminal storage before any insert."""
+    from tldw_Server_API.app.core.Prompt_Management.prompt_studio.ablation import MAX_SNAPSHOT_BYTES
+    from tldw_Server_API.app.core.Prompt_Management.prompt_studio.ablation_scores import ablation_report
+
+    preview = snapshot["preview"]
+    if preview["ready"] is not True:
+        raise AdmissionConflict("preview_not_ready")
+    stored_preview = {k: v for k, v in preview.items() if k != "examples"}
+    frozen = compact_json({**snapshot, "preview": stored_preview})
+    if len(frozen.encode("utf-8")) > MAX_SNAPSHOT_BYTES:
+        raise AdmissionConflict("experiment_too_large")
+
+    variant_ids = {
+        "original": preview["initial_prompt_id"],
+        "rewrite": preview["rewrite_prompt_id"],
+        "original_examples": None,
+        "rewrite_examples": None,
+    }
+    report = ablation_report(snapshot, {}, variant_ids, reason="pending")
+    checkpoint = compact_json(
+        {
+            "version": 1,
+            "attempt": -1,
+            "lease": None,
+            "variant_ids": variant_ids,
+            "provider_succeeded": False,
+            "sides": {str(i): {role: {"outcome": "not_run"} for role in variant_ids} for i in preview["held_out_ids"]},
+        }
+    )
+    # A terminal report cell adds a signed 64-bit ID and a finite score or bounded
+    # reason. The checkpoint also carries three usage numbers and a currency code.
+    # Leave 4 KiB per document for lease, child IDs, counts, means and contrasts.
+    cells = len(report["rows"]) * len(variant_ids)
+    if (
+        len(checkpoint.encode("utf-8")) + 512 * cells + 4096 > _MAX_STATE_BYTES
+        or len(compact_json({"held_out": report}).encode("utf-8")) + 64 * cells + 4096 > _MAX_STATE_BYTES
+    ):
+        raise AdmissionConflict("experiment_too_large")
+    return frozen, checkpoint, report
 
 
 def public_row(row: dict) -> dict:
@@ -81,20 +151,29 @@ class BootstrapRepository:
         self.postgres = db.backend_type == BackendType.POSTGRESQL
 
     @contextmanager
-    def selection(self, project_id: int, prompt_id: int, case_ids: list[int]) -> Iterator[None]:
+    def selection(
+        self, project_id: int, prompt_id: int, case_ids: list[int], *, rewrite_prompt_id: int | None = None
+    ) -> Iterator[None]:
         """Keep all sources stable across render, digest comparison and receipt insert."""
         with self.db._write_lock, self.db.transaction() as conn:
             if self.postgres:
                 # Project lock serializes scoped receipts. Shared source locks prevent edits until commit.
                 conn.execute("SELECT id FROM prompt_studio_projects WHERE id = ? FOR UPDATE", (project_id,)).fetchone()
-                row = conn.execute(
-                    "SELECT signature_id FROM prompt_studio_prompts WHERE project_id = ? AND id = ? FOR SHARE",
-                    (project_id, prompt_id),
-                ).fetchone()
-                if row and row[0] is not None:
+                prompts = {prompt_id}
+                if rewrite_prompt_id is not None:
+                    prompts.add(rewrite_prompt_id)
+                signatures = set()
+                for source_id in sorted(prompts):
+                    row = conn.execute(
+                        "SELECT signature_id FROM prompt_studio_prompts WHERE project_id = ? AND id = ? FOR SHARE",
+                        (project_id, source_id),
+                    ).fetchone()
+                    if row and row[0] is not None:
+                        signatures.add(row[0])
+                for signature_id in sorted(signatures):
                     conn.execute(
                         "SELECT id FROM prompt_studio_signatures WHERE project_id = ? AND id = ? FOR SHARE",
-                        (project_id, row[0]),
+                        (project_id, signature_id),
                     ).fetchone()
                 placeholders = ", ".join("?" for _ in case_ids)
                 conn.execute(
@@ -103,6 +182,31 @@ class BootstrapRepository:
                     (project_id, *case_ids),
                 ).fetchall()
             yield
+
+    def owns_cases(self, project_id: int, ids: list[int]) -> bool:
+        """Reauthorize receipt replay without reading private case text."""
+        placeholders = ", ".join("?" for _ in ids)
+        count = self.db._execute(
+            "SELECT COUNT(*) FROM prompt_studio_test_cases WHERE project_id = ? AND deleted = FALSE "
+            f"AND id IN ({placeholders})",  # nosec B608 - bound IDs only
+            (project_id, *ids),
+        ).fetchone()[0]
+        return count == len(ids)
+
+    def bounded_cases(self, ids: list[int]) -> list[dict]:
+        """Bound memory before collecting an entire selection of large case documents."""
+        from tldw_Server_API.app.core.Prompt_Management.prompt_studio.ablation import MAX_SNAPSHOT_BYTES
+
+        cases = []
+        remaining = MAX_SNAPSHOT_BYTES
+        for offset in range(0, len(ids), 16):
+            batch = self.db.get_test_cases_by_ids(ids[offset : offset + 16])
+            for case in batch:
+                remaining -= len(json.dumps(case, default=str, ensure_ascii=False).encode())
+                if remaining < 0:
+                    raise AdmissionConflict("experiment_too_large")
+            cases.extend(batch)
+        return cases
 
     def receipt(self, project_id: int, actor: str, key: str | None, digest: str) -> tuple[dict, str | None] | None:
         """Look up an authorized, accepted submission before rebuilding its preview."""
@@ -126,15 +230,26 @@ class BootstrapRepository:
         from tldw_Server_API.app.core.Prompt_Management.prompt_studio.comparison_scores import held_out_report
 
         preview = snapshot["preview"]
-        reason = "pending" if preview["ready"] else "insufficient_groups"
-        report = held_out_report(snapshot, {}, reason=reason)
-        sides = {str(p["case_id"]): {k: p[k] for k in ("baseline", "candidate")} for p in report["pairs"]}
-        checkpoint = {"attempt": -1, "lease": None, "candidate_id": None, "demonstrations": [], "sides": sides}
+        protocol = snapshot.get("protocol")
+        if protocol != preview.get("protocol"):
+            raise AdmissionConflict("unsupported_protocol")
+        if protocol == "studio_ablation_v1":
+            frozen, checkpoint, report = _ablation_admission(snapshot)
+        elif protocol == "bootstrap_holdout_v1":
+            reason = "pending" if preview["ready"] else "insufficient_groups"
+            report = held_out_report(snapshot, {}, reason=reason)
+            sides = {str(p["case_id"]): {k: p[k] for k in ("baseline", "candidate")} for p in report["pairs"]}
+            frozen = json.dumps(snapshot, allow_nan=False)
+            checkpoint = json.dumps(
+                {"attempt": -1, "lease": None, "candidate_id": None, "demonstrations": [], "sides": sides}
+            )
+        else:
+            raise AdmissionConflict("unsupported_protocol")
         record = self.db.create_optimization(**create_fields)
         self.db._execute(
             "UPDATE prompt_studio_optimizations SET holdout_snapshot = ?, holdout_checkpoint = ?, "
             "launch_actor = ?, launch_key = ?, launch_digest = ? WHERE id = ?",
-            (json.dumps(snapshot, allow_nan=False), json.dumps(checkpoint), actor, key, digest, record["id"]),
+            (frozen, checkpoint, actor, key, digest, record["id"]),
         )
         updates = {"test_case_ids": case_ids, "final_metrics": {"held_out": report}}
         if not preview["ready"]:
@@ -162,7 +277,7 @@ class BootstrapRepository:
         row = self.db._execute(sql, (optimization_id,)).fetchone()
         if not row or not row[0]:
             return None
-        return {"snapshot": json.loads(row[0]), **json.loads(row[1]), "status": row[2]}
+        return {"snapshot": restore_snapshot(row[0]), **json.loads(row[1]), "status": row[2]}
 
     def _save(self, optimization_id: int, state: dict) -> None:
         from tldw_Server_API.app.core.Prompt_Management.prompt_studio.comparison_scores import held_out_report
