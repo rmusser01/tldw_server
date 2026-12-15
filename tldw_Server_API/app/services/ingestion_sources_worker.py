@@ -419,7 +419,7 @@ async def _apply_snapshot_changes(
         await _publish_item_receipt(db, source_id, receipt)
         if receipt["job_uuid"] == attempt.job_uuid:
             recovered.append(receipt)
-    previous_map, all_rows_map = _index_source_history(
+    previous_map, all_rows = _index_source_history(
         await list_source_items(db, source_id=source_id, include_absent=True)
     )
     diff_result = diff_snapshots(previous=previous_map, current=current_items)
@@ -467,7 +467,7 @@ async def _apply_snapshot_changes(
         change["event_type"] = event_type
         change["source_id"] = source_id
         relative_path = str(change.get("relative_path") or "").strip()
-        existing_row = all_rows_map.get(relative_path)
+        existing_row = all_rows.get(relative_path)
         existing_binding = (
             dict(existing_row.get("binding") or {})
             if existing_row
@@ -499,7 +499,7 @@ async def _apply_snapshot_changes(
                 binding=existing_binding,
                 present_in_source=preserved_present_in_source,
             )
-            all_rows_map[relative_path] = updated_row
+            all_rows[relative_path] = updated_row
             await record_ingestion_item_event(
                 db,
                 source_id=source_id,
@@ -518,14 +518,14 @@ async def _apply_snapshot_changes(
             result_summary["sink_failed_items"] += 1
             continue
 
-        all_rows_map[relative_path] = await _publish_item_receipt(db, source_id, receipt)
+        all_rows[relative_path] = await _publish_item_receipt(db, source_id, receipt)
         result_summary["processed"] += 1
         if receipt["status"] == "conflict_detached":
             result_summary["detached_conflicts"] += 1
 
     for relative_path in sorted(failed_paths):
         failure = extraction_failures[relative_path]
-        existing_row = all_rows_map.get(relative_path)
+        existing_row = all_rows.get(relative_path)
         existing_binding = dict(existing_row.get("binding") or {}) if existing_row else {}
         preserved_content_hash = None if existing_row is None else existing_row.get("content_hash")
         updated_row = await upsert_source_item(
@@ -537,7 +537,7 @@ async def _apply_snapshot_changes(
             binding=existing_binding,
             present_in_source=True,
         )
-        all_rows_map[relative_path] = updated_row
+        all_rows[relative_path] = updated_row
         await record_ingestion_item_event(
             db,
             source_id=source_id,
