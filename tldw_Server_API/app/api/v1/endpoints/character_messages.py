@@ -1722,6 +1722,8 @@ async def search_messages(
             offset=offset,
         )
 
+        if not results:
+            results = []
         has_more = len(results) > limit
         page_results = results[:limit]
 
