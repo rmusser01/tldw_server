@@ -249,6 +249,7 @@ class IterativeRefinementOptimizer:
         optimization_id: Optional[int] = None,
         provider_credentials: ProviderCallCredentials | None = None,
         on_provider_success: Callable[[], Awaitable[None]] | None = None,
+        early_stopping: bool = True,
     ) -> dict[str, Any]:
         """
         Iteratively refine prompt based on errors.
@@ -338,7 +339,7 @@ class IterativeRefinementOptimizer:
                 current_prompt_id = new_prompt_id
 
                 # Check if errors are decreasing
-                if len(errors) <= 2:
+                if early_stopping and len(errors) <= 2:
                     logger.info("Few errors remaining, stopping refinement")
                     break
 

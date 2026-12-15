@@ -236,6 +236,10 @@ def normalize_optimization_model_config(
     if not isinstance(cleaned, dict):
         cleaned = {}
 
+    misplaced = {"budget_limit", "target_value", "early_stopping", "early_stopping_patience", "patience"}
+    if misplaced.intersection(cleaned):
+        raise ValueError("Optimization controls cannot be set in model configuration")
+
     provider_values: list[str] = []
     for alias in ("provider", "api_name"):
         if alias not in cleaned:
@@ -324,6 +328,15 @@ def reconcile_optimization_model_config_aliases(
     return normalized[0]
 
 
+def reject_unsupported_budget(config: Mapping[str, Any]) -> None:
+    """Refuse USD caps that no Studio optimizer can enforce before provider dispatch."""
+    params = config.get("strategy_params")
+    if config.get("budget_limit") is not None or (
+        isinstance(params, Mapping) and params.get("budget_limit") is not None
+    ):
+        raise ValueError("budget_limit in USD is not supported for optimization")
+
+
 def normalize_durable_optimization_config(
     value: Any,
     *,
@@ -347,6 +360,10 @@ def normalize_durable_optimization_config(
     for alias in MODEL_CONFIG_ALIASES[1:]:
         cleaned.pop(alias, None)
 
+    if reject_sensitive and "early_stop_no_improve" in cleaned:
+        raise ValueError("Use strategy_params.early_stop_no_improve for MCTS patience")
+    if reject_sensitive and "patience" in cleaned:
+        raise ValueError("Use early_stopping_patience for optimization patience")
     max_iterations = cleaned.get("max_iterations")
     if max_iterations is not None:
         if isinstance(max_iterations, bool) or not isinstance(max_iterations, int):
@@ -392,6 +409,7 @@ __all__ = [
     "optimization_execution_strategy",
     "reconcile_optimization_model_config_aliases",
     "reconcile_optimization_strategy",
+    "reject_unsupported_budget",
     "runtime_model_config",
     "strip_sensitive_durable_mapping",
     "strip_sensitive_optimization_config",

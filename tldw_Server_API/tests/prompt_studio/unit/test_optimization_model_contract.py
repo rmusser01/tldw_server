@@ -274,7 +274,7 @@ def _capture_jobs(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
 
 
 @pytest.mark.asyncio
-async def test_simple_submission_uses_prompt_project_not_compatibility_project_id(
+async def test_simple_submission_accepts_matching_webui_project_id(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     db = _CapturingDb()
@@ -288,7 +288,7 @@ async def test_simple_submission_uses_prompt_project_not_compatibility_project_i
     payload = OptimizationSimpleCreateRequest.model_validate(
         {
             "prompt_id": 12,
-            "project_id": 999,
+            "project_id": 71,
             "name": "WebUI compatibility run",
             "description": "Accepted for compatibility with the checked-in wizard",
             "model_config": _legacy_model_aliases(),
@@ -1211,3 +1211,199 @@ async def test_secret_only_legacy_row_fails_before_default_provider_fallback(
     optimize.assert_not_awaited()
     assert db.config_updates
     _assert_secret_free(db.row["optimization_config"])
+
+
+@pytest.fixture
+def live_submission(monkeypatch: pytest.MonkeyPatch):
+    """Mount every alias with the same owner, counting limiter and store."""
+    app = FastAPI()
+    endpoint = optimization_endpoint
+    app.include_router(endpoint.router)
+    db = _CapturingDb()
+    jobs = _capture_jobs(monkeypatch)
+    app.dependency_overrides[endpoint.get_prompt_studio_db] = lambda: db
+    app.dependency_overrides[endpoint.get_prompt_studio_user] = lambda: {"user_id": "owner-a"}
+    app.dependency_overrides[endpoint.get_security_config] = lambda: {}
+    rate = AsyncMock(return_value=True)
+    monkeypatch.setattr(endpoint._prompt_studio_deps, "check_rate_limit", rate)
+    monkeypatch.setattr(endpoint._prompt_studio_deps, "require_project_write_access", AsyncMock(return_value=True))
+    monkeypatch.setenv("PROMPT_STUDIO_ENABLE_MCTS", "false")
+    monkeypatch.setenv("PROMPT_STUDIO_ENABLE_MCTS_CANARY", "false")
+    with TestClient(app) as client:
+        yield client, db, jobs, rate
+
+
+@pytest.mark.parametrize("path", ["", "/create", "/compare", "/compare-strategies"])
+@pytest.mark.parametrize("failure", ["mismatch", "missing", "disabled"])
+def test_live_submission_checks_every_alias_before_writing(live_submission, monkeypatch, path, failure):
+    client, db, jobs, rate = live_submission
+    if failure == "missing":
+        monkeypatch.setattr(db, "get_prompt_with_project", lambda *a, **kw: None)
+    strategy = "mcts" if failure == "disabled" else "mipro"
+    body = {"project_id": 72 if failure == "mismatch" else 71, "test_case_ids": [3]}
+    if path == "/create":
+        body.update(initial_prompt_id=12, optimization_config={"optimizer_type": strategy, "target_metric": "accuracy"})
+    elif path:
+        body.update(prompt_id=12, strategies=["iterative", strategy])
+    else:
+        body.update(prompt_id=12, strategy=strategy)
+    result = client.post("/api/v1/prompt-studio/optimizations" + path, json=body)
+    assert result.status_code == (400 if failure == "disabled" else 404), result.text
+    assert [call.args[0] for call in rate.await_args_list] == ["optimize"]
+    assert not db.created and not jobs
+
+
+@pytest.mark.parametrize("path", ["", "/create"])
+@pytest.mark.parametrize(
+    "strategy,settings",
+    [
+        ("mipro", {"budget_limit": 0}),
+        ("iterative", {"budget_limit": 0.25}),
+        ("bootstrap", {"early_stopping": True}),
+        ("iterative", {"target_value": 0.7}),
+        ("iterative", {"early_stopping_patience": 2}),
+        ("mipro", {"early_stopping": False, "early_stopping_patience": 1}),
+        ("mipro", {"strategy_params": {"budget_limit": 0}}),
+    ],
+)
+def test_run_controls_refuse_unsupported_combinations_before_dispatch(live_submission, path, strategy, settings):
+    client, db, jobs, _ = live_submission
+    config = {
+        "optimizer_type": strategy,
+        "target_metric": "accuracy",
+        "model_config": _BEDROCK_MODEL_CONFIG,
+        **settings,
+    }
+    if path:
+        body = {"project_id": 71, "initial_prompt_id": 12, "optimization_config": config}
+    else:
+        body = {"prompt_id": 12, "config": config}
+    result = client.post("/api/v1/prompt-studio/optimizations" + path, json={**body, "test_case_ids": [3]})
+    assert result.status_code in {400, 422}, result.text
+    assert not db.created and not jobs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "controls,scores,expected",
+    [
+        ({"early_stopping_patience": 1}, [0.5], 1),
+        ({"early_stopping_patience": 6}, [0.5], 6),
+        ({"early_stopping": False}, [0.5], 8),
+        ({"target_value": 0.5}, [0.5], 0),
+        ({"target_value": 0.505}, [0.5, 0.505], 1),
+    ],
+)
+async def test_mipro_engine_stopping_controls(monkeypatch, controls, scores, expected):
+    db = _LegacyOptimizationDb(controls)
+    db.row["max_iterations"] = 8
+    engine = OptimizationEngine(db)
+    evaluate = AsyncMock(side_effect=scores + [scores[-1]] * 8)
+    monkeypatch.setattr(engine.mipro, "_evaluate_prompt", evaluate)
+    monkeypatch.setattr(engine.mipro, "_generate_instruction_candidates", AsyncMock(return_value=["candidate"]))
+    monkeypatch.setattr(engine.mipro, "_create_prompt_variant", AsyncMock(return_value=22))
+    results = await engine.optimize(44)
+    assert results["iterations"] == expected
+    assert results["final_score"] == scores[-1]
+    assert evaluate.await_count == expected + 1
+
+
+@pytest.mark.asyncio
+async def test_legacy_budget_preflight_stops_before_provider(monkeypatch):
+    db = _LegacyOptimizationDb({"budget_limit": 0, "model_config": _BEDROCK_MODEL_CONFIG})
+    engine = OptimizationEngine(db)
+    provider = AsyncMock(return_value=0.5)
+    monkeypatch.setattr(engine.mipro, "_evaluate_prompt", provider)
+    monkeypatch.setattr(engine.mipro, "_generate_instruction_candidates", AsyncMock(return_value=[]))
+    with pytest.raises(ValueError, match="budget_limit"):
+        await engine.optimize(44)
+    provider.assert_not_awaited()
+
+
+@pytest.mark.parametrize("path", ["", "/create"])
+def test_run_controls_mcts_preserves_native_patience(live_submission, monkeypatch, path):
+    client, db, jobs, _ = live_submission
+    monkeypatch.setenv("PROMPT_STUDIO_ENABLE_MCTS", "true")
+    config = {"optimizer_type": "mcts", "target_metric": "accuracy", "early_stopping_patience": 2}
+    if path:
+        body = {"project_id": 71, "initial_prompt_id": 12, "optimization_config": config}
+    else:
+        body = {"prompt_id": 12, "config": config}
+    response = client.post("/api/v1/prompt-studio/optimizations" + path, json={**body, "test_case_ids": [3]})
+    assert response.status_code in {200, 201}, response.text
+    saved = db.created[0]["optimization_config"]
+    assert saved == jobs[0]["payload"]["optimization_config"]
+    assert saved["strategy_params"]["early_stop_no_improve"] == 2
+    assert "early_stopping_patience" not in saved
+
+
+@pytest.mark.asyncio
+async def test_iterative_engine_stopping_controls(monkeypatch):
+    db = _LegacyOptimizationDb({"early_stopping": False})
+    db.row.update(optimizer_type="iterative", max_iterations=3)
+    engine = OptimizationEngine(db)
+    optimizer = engine.iterative
+    monkeypatch.setattr(optimizer.test_runner, "run_single_test", AsyncMock(return_value={"success": False}))
+    monkeypatch.setattr(optimizer, "_generate_refinement", AsyncMock(return_value="revised"))
+    monkeypatch.setattr(optimizer, "_create_refined_prompt", AsyncMock(return_value=33))
+    monkeypatch.setattr(optimizer, "_evaluate_prompt", AsyncMock(return_value=0.5))
+    result = await engine.optimize(44)
+    assert result["iterations"] == 3
+
+
+@pytest.mark.parametrize("path", ["/compare", "/compare-strategies"])
+def test_run_controls_reject_budget_in_comparison_config(live_submission, path):
+    client, db, jobs, _ = live_submission
+    response = client.post(
+        "/api/v1/prompt-studio/optimizations" + path,
+        json={
+            "prompt_id": 12,
+            "strategies": ["iterative", "mipro"],
+            "config": {"provider": "openai", "model": "paid", "budget_limit": 0},
+            "test_case_ids": [3],
+        },
+    )
+    assert response.status_code in {400, 422}, response.text
+    assert not db.created and not jobs
+
+
+@pytest.mark.asyncio
+async def test_queued_snapshot_cannot_erase_persisted_budget_before_preflight(monkeypatch):
+    """A payload predating the row change cannot remove a caller's budget."""
+    from tldw_Server_API.app.core.Prompt_Management.prompt_studio.job_processor import JobProcessor
+
+    db = _LegacyOptimizationDb({"budget_limit": 0, "model_config": _BEDROCK_MODEL_CONFIG})
+    processor = JobProcessor(db)
+    monkeypatch.setattr(processor, "_validated_optimization_resources", lambda *args: (12, [3]))
+    provider = AsyncMock(return_value={})
+    monkeypatch.setattr(OptimizationEngine, "optimize", provider)
+    payload = {
+        "optimization_id": 44,
+        "optimizer_type": "mipro",
+        "initial_prompt_id": 12,
+        "test_case_ids": [3],
+        "optimization_config": {"model_config": _BEDROCK_MODEL_CONFIG},
+    }
+    with pytest.raises(ValueError, match="budget_limit"):
+        await processor.process_optimization_job(payload, 44)
+    provider.assert_not_awaited()
+    assert db.row["optimization_config"]["budget_limit"] == 0
+
+
+@pytest.mark.parametrize("path", ["/create", ""])
+def test_run_controls_reject_conflicting_mcts_patience(live_submission, monkeypatch, path):
+    client, db, jobs, _ = live_submission
+    monkeypatch.setenv("PROMPT_STUDIO_ENABLE_MCTS", "true")
+    config = {
+        "optimizer_type": "mcts",
+        "target_metric": "accuracy",
+        "early_stop_no_improve": 2,
+        "strategy_params": {"early_stop_no_improve": 5},
+    }
+    if path:
+        body = {"project_id": 71, "initial_prompt_id": 12, "optimization_config": config}
+    else:
+        body = {"prompt_id": 12, "config": config}
+    response = client.post("/api/v1/prompt-studio/optimizations" + path, json={**body, "test_case_ids": [3]})
+    assert response.status_code in {400, 422}
+    assert not db.created and not jobs
