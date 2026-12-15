@@ -1,5 +1,6 @@
 import asyncio
 import threading
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -275,7 +276,8 @@ async def test_active_processing_deadline_uses_remaining_budget_before_quiesce(
     async def _fake_stop_pollers(_app: FastAPI, _handles: list[object]) -> None:
         stop_calls.append("stop")
 
-    monkeypatch.setattr(main_module.time, "monotonic", lambda: next(monotonic_values, 100.25))
+    # Keep asyncio's own timeout clock real while advancing the shutdown budget.
+    monkeypatch.setattr(main_module, "time", SimpleNamespace(monotonic=lambda: next(monotonic_values, 100.25)))
     monkeypatch.setattr(main_module.asyncio, "sleep", _fake_sleep)
     monkeypatch.setattr(main_module, "_stop_registered_job_pollers", _fake_stop_pollers)
 

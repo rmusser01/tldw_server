@@ -4,6 +4,7 @@ Job-poller shutdown handoff helper extracted from the application lifespan.
 
 from __future__ import annotations
 
+import asyncio
 import os as _env_os
 from collections.abc import Awaitable
 from dataclasses import dataclass, field
@@ -11,6 +12,7 @@ from typing import Any, Callable
 
 from loguru import logger
 
+from tldw_Server_API.app.core.Jobs.poller_claims import count_live_poller_claims
 from tldw_Server_API.app.services.lifecycle_workers import ShutdownPhase
 
 
@@ -36,10 +38,20 @@ async def shutdown_job_poller_handoff(
         return JobPollerShutdownHandoffHandles()
 
     wait_for_leases_sec = _resolve_wait_for_leases_sec(startup_guard_exceptions)
-    count_active_processing = _build_count_active_processing(import_exceptions)
     job_poller_handles = _filter_job_poller_quiesce_handles(
         list(worker_lifecycle_session.handles_for_phase(ShutdownPhase.JOB_POLLER_QUIESCE))
     )
+
+    def count_active_processing() -> int:
+        # A cancelled or failed task cannot finish an abandoned lease during grace.
+        return count_live_poller_claims(
+            [
+                claims
+                for handle in job_poller_handles
+                if (claims := getattr(handle, "poller_claims", None)) is not None
+                and not (isinstance(handle.task, asyncio.Future) and handle.task.done())
+            ]
+        )
 
     async def _stop_job_pollers_with_lifecycle_engine(
         _app: Any,
@@ -119,21 +131,6 @@ def _resolve_wait_for_leases_sec(
         return int(_env_os.getenv("JOBS_SHUTDOWN_WAIT_FOR_LEASES_SEC", "0") or "0")
     except startup_guard_exceptions:
         return 0
-
-
-def _build_count_active_processing(
-    import_exceptions: tuple[type[BaseException], ...],
-) -> Callable[[], int]:
-    try:
-        return _load_shutdown_job_manager()().count_active_processing
-    except import_exceptions:
-        return lambda: 0
-
-
-def _load_shutdown_job_manager() -> type[Any]:
-    from tldw_Server_API.app.core.Jobs.manager import JobManager as _ShutdownJM
-
-    return _ShutdownJM
 
 
 def _build_should_run_late_stop(

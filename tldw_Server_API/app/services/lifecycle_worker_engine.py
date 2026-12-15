@@ -7,6 +7,7 @@ from collections.abc import Sequence
 
 from loguru import logger
 
+from tldw_Server_API.app.core.Jobs.poller_claims import PollerClaims, current_poller_claims
 from tldw_Server_API.app.services.lifecycle_worker_session import WorkerLifecycleSession
 from tldw_Server_API.app.services.lifecycle_worker_specs import (
     WorkerFailurePolicy,
@@ -141,10 +142,15 @@ class LifecycleWorkerEngine:
             if spec.factory is None:
                 raise RuntimeError(f"Worker spec {spec.name!r} has no stop-event factory")
             stop_event = asyncio.Event()
-            task = asyncio.create_task(
-                spec.factory(context, stop_event),
-                name=spec.task_name,
-            )
+            claims = PollerClaims() if spec.phase == ShutdownPhase.JOB_POLLER_QUIESCE else None
+            token = current_poller_claims.set(claims)
+            try:
+                task = asyncio.create_task(
+                    spec.factory(context, stop_event),
+                    name=spec.task_name,
+                )
+            finally:
+                current_poller_claims.reset(token)
             try:
                 await asyncio.sleep(0)
             except asyncio.CancelledError:
@@ -165,6 +171,7 @@ class LifecycleWorkerEngine:
                 timeout_sec=spec.timeout_sec,
                 category=spec.category,
                 shutdown_phase=spec.phase,
+                poller_claims=claims,
             )
 
         if spec.shutdown_callback_factory is None:

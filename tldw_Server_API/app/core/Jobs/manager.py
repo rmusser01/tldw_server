@@ -39,6 +39,7 @@ from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
     configure_sqlite_connection,
 )
 from tldw_Server_API.app.core.exceptions import BadRequestError
+from tldw_Server_API.app.core.Jobs.poller_claims import current_poller_claims
 from tldw_Server_API.app.core.Security.crypto import (
     decrypt_json_blob,
     decrypt_json_blob_with_key,
@@ -7226,7 +7227,13 @@ class JobManager:
         conn = self._connect()
         acquired: dict[str, Any] | None = None
         cooperative_option = {"cooperative": True} if cooperative else {}
+        poller = current_poller_claims.get()
+        if poller is not None:
+            poller.begin()
         try:
+            # The gate may have closed during the earlier queue maintenance.
+            if JobManager._ACQUIRE_GATE_ENABLED:
+                return None
             if self.backend == "postgres":
                 result = _postgres_acquire_job(
                     conn,
@@ -7337,6 +7344,8 @@ class JobManager:
                         pass
             return acquired
         finally:
+            if poller is not None:
+                poller.finish(self, worker_id, acquired)
             conn.close()
 
     def renew_job_lease(
