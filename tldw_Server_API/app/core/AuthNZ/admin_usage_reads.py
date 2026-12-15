@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any, Literal
 
+from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import as_dict, dollar
 
 UsageTable = Literal["usage_daily", "llm_usage_log", "api_keys"]
@@ -12,7 +13,9 @@ UsageTable = Literal["usage_daily", "llm_usage_log", "api_keys"]
 
 async def report_rows(db: Any, sql: str, params: Sequence[Any], columns: tuple[str, ...]) -> list[dict[str, Any]]:
     """Handle a pool, asyncpg connection or SQLite transaction without reacquiring."""
-    if callable(getattr(db, "fetch", None)):
+    if isinstance(db, DatabasePool):
+        rows = await db.fetch(sql, tuple(params))
+    elif callable(getattr(db, "fetch", None)):
         rows = await db.fetch(sql, *params)
     else:
         cursor = await db.execute(sql, tuple(params))

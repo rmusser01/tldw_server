@@ -120,7 +120,9 @@ async def _daily_has_bytes(db: Any, pg: bool, report: str) -> bool:
 
 
 async def _report_count(db: Any, pg: bool, sql: str, params: list[Any]) -> int:
-    if pg or _is_db_pool_object(db):
+    if _is_db_pool_object(db):
+        return int(await db.fetchval(sql, tuple(params)) or 0)
+    if pg:
         return int(await db.fetchval(sql, *params) or 0)
     cursor = await db.execute(sql, tuple(params))
     row = await cursor.fetchone()

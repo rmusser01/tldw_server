@@ -244,6 +244,8 @@ def _bucket_expression(*, is_pg: bool, granularity: RouterAnalyticsGranularity) 
 
 
 async def _fetch_rows(db: Any, sql: str, params: list[Any]) -> list[Any]:
+    if _is_db_pool_object(db):
+        return await db.fetch(sql, tuple(params))
     if callable(getattr(db, "fetch", None)):
         return await db.fetch(sql, *params)
     cur = await db.execute(sql, params)
@@ -251,6 +253,8 @@ async def _fetch_rows(db: Any, sql: str, params: list[Any]) -> list[Any]:
 
 
 async def _fetch_value(db: Any, sql: str, params: list[Any]) -> Any:
+    if _is_db_pool_object(db):
+        return await db.fetchval(sql, tuple(params))
     if callable(getattr(db, "fetchval", None)):
         return await db.fetchval(sql, *params)
     cur = await db.execute(sql, params)

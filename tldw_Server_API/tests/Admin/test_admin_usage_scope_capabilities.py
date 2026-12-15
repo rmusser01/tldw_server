@@ -165,3 +165,39 @@ async def test_postgres_usage_transaction(pg_temp_db, scope, mode):
             assert await conn.fetchval("SELECT 1") == 1
     finally:
         await conn.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("org_ids", [[10, 20], [10]])
+async def test_database_pool_single_array_bind_is_not_flattened(org_ids):
+    from contextlib import asynccontextmanager
+
+    from tldw_Server_API.app.core.AuthNZ.admin_usage_reads import report_rows
+    from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
+
+    seen: list[tuple[str, tuple]] = []
+
+    class _FakePGConn:
+        async def fetch(self, query, *args):
+            seen.append((query, args))
+            return [{"n": 1}]
+
+        async def fetchval(self, query, *args):
+            seen.append((query, args))
+            return 1
+
+    class _FakePGPool(DatabasePool):
+        def __init__(self):
+            self.pool = object()
+
+        @asynccontextmanager
+        async def acquire(self):
+            yield _FakePGConn()
+
+    pool = _FakePGPool()
+    await report_rows(pool, "SELECT $1::int[] AS n", [org_ids], ("n",))
+    await admin_usage_service._report_count(pool, True, "SELECT COUNT(*) FROM t WHERE id = ANY($1)", [org_ids])
+    await router._fetch_rows(pool, "SELECT * FROM api_keys WHERE id = ANY($1)", [org_ids])
+    await router._fetch_value(pool, "SELECT COUNT(*) FROM api_keys WHERE id = ANY($1)", [org_ids])
+
+    assert [args for _, args in seen] == [(org_ids,), (org_ids,), (org_ids,), (org_ids,)]
