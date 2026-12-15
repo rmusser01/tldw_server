@@ -2113,6 +2113,11 @@ async def upload_item(
             sprite_cutout=sprite_cutout,
         )
     except Exception as exc:
+        if isinstance(exc, VNAssetGenerationError) and exc.code == "vn_asset_storage_handoff_retryable":
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=vn_error_detail(exc.code, "Retry this upload with the same idempotency key.", retryable=True),
+            ) from exc
         _release_idempotency_claim(
             service,
             owner_user_id=service.owner_user_id,

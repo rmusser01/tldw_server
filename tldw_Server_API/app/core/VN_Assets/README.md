@@ -74,6 +74,22 @@ Cleanup keeps its original selection and tracks confirmed effects separately fro
 - `tests/VN_Assets/test_backend_concurrency.py`
 - `tests/VN_Assets/test_portability_*.py`
 
+## Generation and upload recovery
+
+The Jobs worker waits asynchronously for local image backend capacity while checking
+the batch and its lease. A busy backend consumes no failure or retry budget.
+Direct variant callers can retry `vn_asset_backend_busy` after capacity returns.
+
+An upload reserves a hidden item before registering its file. If storage succeeds
+and attachment fails, repeat the same multipart request and idempotency key after
+HTTP 503. The retry uses the same item and storage registration. A changed payload
+with that key conflicts. Direct service retries without a key reuse only unfinished
+uploads with matching pack, slot, variant, content and MIME type.
+
+A generation retry recovers the registration from the reserved variant. Cancellation
+or final failure releases the unpublished file and charge only after confirming its
+owner, source and lack of other references.
+
 ## Gotchas
 
 - Asset generation is asynchronous and idempotency-sensitive; keep job payload and idempotency key behavior stable.

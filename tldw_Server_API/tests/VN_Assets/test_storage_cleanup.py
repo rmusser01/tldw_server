@@ -2008,6 +2008,12 @@ def test_storage_takeover_fences_expired_holder(chacha_db, scope):
             second.claim_idempotency_record(**key, payload_hash="other", storage_token=next_token)
         successor, claimed = second.claim_idempotency_record(**key, payload_hash="selected", storage_token=next_token)
         assert claimed and successor["id"] == original["id"]
+        if scope == "vn_asset_item_upload":
+            with second.storage_transaction(**resource, storage_token=next_token) as progress:
+                progress["item_id"] = 1
+            first.retry_upload_attachment(
+                owner_user_id=USER_ID, resource_id=resource["resource_id"], storage_token=original_token,
+            )
         first.release_idempotency_claim(**key, storage_token=original_token)
         with pytest.raises(ValueError, match="idempotency_key_in_progress"):
             with first.storage_transaction(**resource, storage_token=original_token):
