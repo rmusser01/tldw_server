@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 from html import escape
-from typing import Any
+from typing import Any, TypeGuard
 
 # ---------------------------------------------------------------------------
 # Context formatting
@@ -41,19 +41,19 @@ def format_page_content(content: str, metadata: dict[str, Any]) -> str:
     spans = metadata.get("page_spans")
     start, end = metadata.get("start_char"), metadata.get("end_char")
 
-    def offset(value: Any) -> bool:
+    def offset(value: Any) -> TypeGuard[int]:
         return type(value) is int and 0 <= value <= 9_007_199_254_740_991
 
     if (not isinstance(spans, list) or not 1 <= len(spans) <= 20
             or not offset(start) or not offset(end) or end - start != len(content)):
         return content
-    parts = []
+    parts: list[str] = []
     previous_end, previous_page = start, 0
     for span in spans:
         if not isinstance(span, dict):
             return content
         page, lower, upper = (span.get(key) for key in ("page_number", "start_char", "end_char"))
-        if (not all(offset(value) for value in (page, lower, upper)) or page <= previous_page
+        if (not offset(page) or not offset(lower) or not offset(upper) or page <= previous_page
                 or not previous_end <= lower < upper <= end or (previous_page == 0 and lower != start)):
             return content
         gap = content[previous_end - start:lower - start]

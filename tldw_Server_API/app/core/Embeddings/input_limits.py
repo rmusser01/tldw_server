@@ -23,7 +23,7 @@ def split_chunks_to_token_budget(
 ) -> list[dict[str, Any]]:
     """Partition exact strings; tokenization only measures, never rewrites source text."""
     limit = effective_token_limit(max_tokens, tokenizer)
-    output = []
+    output: list[dict[str, Any]] = []
     for chunk in chunks:
         text, start, end = chunk.get("text"), chunk.get("start"), chunk.get("end")
         if (
@@ -74,7 +74,7 @@ def validate_token_budget(texts: list[str], tokenizer: Any, max_tokens: int) -> 
     from tldw_Server_API.app.core.Embeddings.request_types import EmbeddingInputError
 
     limit = effective_token_limit(max_tokens, tokenizer)
-    too_long = []
+    too_long: list[dict[str, str | int | float | bool | None]] = []
     for index, text in enumerate(texts):
         count = len(tokenizer.encode(text, add_special_tokens=True, truncation=False))
         if count > limit:

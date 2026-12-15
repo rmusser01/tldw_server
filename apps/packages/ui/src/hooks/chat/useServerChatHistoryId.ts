@@ -38,7 +38,9 @@ export const useServerChatHistoryId = ({
   const selection = useHistorySelectionContext()
   const surfaceScopeKey = scope?.type === "workspace" ? JSON.stringify(["workspace", scope.workspaceId]) : "global"
   const surfaceScopeKeyRef = React.useRef(surfaceScopeKey)
-  surfaceScopeKeyRef.current = surfaceScopeKey
+  React.useLayoutEffect(() => {
+    surfaceScopeKeyRef.current = surfaceScopeKey
+  }, [surfaceScopeKey])
   const scopedCache = React.useRef(new Map<string, string>())
   const historyIdRef = React.useRef(historyId)
   const serverChatHistoryIdRef = React.useRef<{

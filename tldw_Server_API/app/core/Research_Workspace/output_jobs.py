@@ -1052,6 +1052,7 @@ def submit_research_workspace_output_job(
     """Create a pending workspace artifact and enqueue its generation job."""
     _validate_workspace_sources(workspace_db, workspace_id, request.source_ids)
     artifact_id = request.resume_artifact_id or f"{request.artifact_type}-{uuid.uuid4().hex}"
+    resume_key = None
     if request.resume_artifact_id:
         existing = workspace_db.workspace_store.get_workspace_artifact(workspace_id, artifact_id)
         if not existing or existing.get("artifact_type") != request.artifact_type:
@@ -1059,7 +1060,11 @@ def submit_research_workspace_output_job(
         producer = existing.get("producer_metadata") or {}
         if producer.get("origin") != "research_workspace_output_job" or producer.get("source_ids") != request.source_ids:
             raise ResearchWorkspaceOutputJobError("section_checkpoint_changed", status_code=409, retryable=False)
-        old_job = job_manager.get_job(producer.get("job_id"))
+        previous_id = producer.get("job_id")
+        if type(previous_id) is not int:
+            raise ResearchWorkspaceOutputJobError("section_checkpoint_changed", status_code=409, retryable=False)
+        old_job = job_manager.get_job(previous_id)
+        resume_key = f"section-resume:{artifact_id}:{previous_id}"
         if old_job and old_job.get("status") in {"queued", "processing"}:
             raise ResearchWorkspaceOutputJobError("output_job_already_running", status_code=409, retryable=False)
     else:
@@ -1088,7 +1093,7 @@ def submit_research_workspace_output_job(
                 "user_id": str(user_id),
             },
             max_retries=1,
-            **({"idempotency_key": f"section-resume:{artifact_id}:{producer.get('job_id')}"} if request.resume_artifact_id else {}),
+            idempotency_key=resume_key,
         )
     except Exception as exc:
         try:

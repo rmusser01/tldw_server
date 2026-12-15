@@ -27,13 +27,13 @@ def validate_page_map(page_map: Any, content_length: int) -> list[dict[str, Any]
             return []
         page, start, end = (entry.get(key) for key in ("page_number", "start_char", "end_char"))
         if (
-            any(type(value) is not int for value in (page, start, end))
+            type(page) is not int or type(start) is not int or type(end) is not int
             or page != number
             or (number == 1 and start != 0)
             or not previous_end <= start <= end <= content_length
         ):
             return []
-        clean = {"page_number": page, "start_char": start, "end_char": end}
+        clean: dict[str, Any] = {"page_number": page, "start_char": start, "end_char": end}
         label = entry.get("printed_page_label")
         if isinstance(label, str) and label.strip():
             clean["printed_page_label"] = label.strip()
@@ -42,7 +42,7 @@ def validate_page_map(page_map: Any, content_length: int) -> list[dict[str, Any]
     return validated if previous_end == content_length else []
 
 
-def page_spans_for_range(page_map: Any, start_char: int, end_char: int) -> list[dict[str, Any]]:
+def page_spans_for_range(page_map: Any, start_char: int | None, end_char: int | None) -> list[dict[str, Any]]:
     """Clip known physical page spans to a stored-text excerpt's half-open range."""
     if type(start_char) is not int or type(end_char) is not int or not 0 <= start_char < end_char:
         return []
@@ -53,10 +53,10 @@ def page_spans_for_range(page_map: Any, start_char: int, end_char: int) -> list[
         if not isinstance(entry, dict):
             continue
         start, end, number = (entry.get(key) for key in ("start_char", "end_char", "page_number"))
-        if any(type(value) is not int for value in (start, end, number)) or number < 1:
+        if type(start) is not int or type(end) is not int or type(number) is not int or number < 1:
             continue
         if start < end_char and end > start_char and start < end:
-            span = {"page_number": number, "start_char": max(start, start_char), "end_char": min(end, end_char)}
+            span: dict[str, Any] = {"page_number": number, "start_char": max(start, start_char), "end_char": min(end, end_char)}
             if isinstance(entry.get("printed_page_label"), str):
                 span["printed_page_label"] = entry["printed_page_label"]
             spans.append(span)
@@ -100,7 +100,7 @@ def resolve_navigation_span(
             and not re.match(numbered_title, str(item.get("title", "")), re.I)
         )
         if not is_contribution:
-            return page["start_char"]
+            return int(page["start_char"])
         if content is None or len(content) != content_length:
             return None
 
@@ -133,11 +133,12 @@ def resolve_navigation_span(
     if node.get("target_type") == "page":
         end = next_start
     else:
-        end = node.get("target_end")
-        if isinstance(end, float) and end.is_integer():
-            end = int(end)
-        if type(end) is not int or not start < end <= content_length:
+        target_end = node.get("target_end")
+        if isinstance(target_end, float) and target_end.is_integer():
+            target_end = int(target_end)
+        if type(target_end) is not int or not start < target_end <= content_length:
             return None
+        end = target_end
         # A heading's original leaf span may end at its first child heading.
         children = [
             candidate

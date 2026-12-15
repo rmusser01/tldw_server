@@ -184,7 +184,7 @@ class ChatImportStore:
 
         self._require_own_transaction()
         with self._db.transaction() as conn:
-            if scope_type == "workspace":
+            if workspace_id is not None:
                 self.require_owned_workspace(workspace_id, owner, conn=conn)
             if conn.execute("SELECT 1 FROM conversations WHERE id = ?", (conversation_id,)).fetchone() is not None:
                 raise ConflictError(  # noqa: TRY003

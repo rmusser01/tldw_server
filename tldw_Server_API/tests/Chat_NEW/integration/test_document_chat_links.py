@@ -10,6 +10,8 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.Sync.v2.chat_first_link import CHAT_DOMAINS
+from tldw_Server_API.app.core.Sync_Contracts.manual_products import PRODUCT_SELECTIONS
 
 
 @pytest.fixture(params=["sqlite", "postgres"])
@@ -33,11 +35,25 @@ def document_api(request, credentialed_test_client, tmp_path, monkeypatch, auth_
 
 
 def activate_document_sync_profile(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Expose the fixture owner's personal dataset through the real Sync lookup."""
-    dataset = SimpleNamespace(
-        scope_type="personal", metadata={"default_personal": True, "client_family": "chatbook"},
+    """Exercise the real Sync enrollment check with a device that selected both Chat domains."""
+    device = SimpleNamespace(
+        device_id="pdf-client", client_type="chatbook", status="active",
+        capabilities={"requested_domains": list(CHAT_DOMAINS)},
     )
-    service = SimpleNamespace(store=SimpleNamespace(list_datasets_for_user=lambda _: [dataset]))
+    dataset = SimpleNamespace(
+        scope_type="personal", domains=CHAT_DOMAINS,
+        metadata={
+            "default_personal": True, "client_family": "chatbook",
+            PRODUCT_SELECTIONS: {device.device_id: list(CHAT_DOMAINS)},
+        },
+    )
+    manager = SimpleNamespace(
+        _default_personal_dataset=lambda user_id, *, check_notes: dataset if user_id == "1" else None,
+    )
+    service = SimpleNamespace(
+        _profile_manager=lambda: manager,
+        store=SimpleNamespace(list_devices_for_user=lambda user_id: [device] if user_id == "1" else []),
+    )
     monkeypatch.setattr(
         "tldw_Server_API.app.core.Sync.v2.factory.sync_v2_storage_exists_for_user",
         lambda user_id: user_id == "1",

@@ -44,7 +44,10 @@ def _attribution_context(
         return ""
     node = selected[0]
     while True:
-        left, right = spans[node["id"]]
+        span = spans[node["id"]]
+        if span is None:
+            return ""
+        left, right = span
         section = {"source_id": source["id"], "media_id": source["media_id"], "node_id": node["id"],
             "title": node.get("title", ""), "navigation_version": snapshot["navigation_version"],
             "start_char": left, "end_char": right}
@@ -103,7 +106,7 @@ async def resolve_workspace_citations(
                 snapshots[media_id] = None
         snapshot = snapshots[media_id]
         span = _resolve_quote(locator, snapshot) if snapshot else None
-        if not span:
+        if not span or snapshot is None or source is None:
             evidence[citation_id] = {"resolution_error": "citation_source_changed_or_unresolved"}
             continue
         start, end = span

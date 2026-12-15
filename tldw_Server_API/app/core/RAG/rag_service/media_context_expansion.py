@@ -92,7 +92,7 @@ async def expand_media_context(
 
     def run() -> tuple[list[Document], dict[str, int]]:
         output = []
-        parents = {}
+        parents: dict[int, tuple[str | None, list[dict[str, Any]], dict[str, Any]] | None] = {}
         incorporated = set()
         session = (
             nullcontext(media_db)
@@ -140,7 +140,7 @@ async def expand_media_context(
                                 safe_metadata = {}
                         parents[media_id] = (
                             content,
-                            page_map_for_content(safe_metadata, content),
+                            page_map_for_content(safe_metadata, content) if isinstance(content, str) else [],
                             {
                                 "media_id": str(media_id), "source_id": str(media_id),
                                 "source": "media_db", "source_type": "media_db", "evidence_origin": "local_library",
@@ -148,11 +148,11 @@ async def expand_media_context(
                                 "title": parent.get("title"), "url": parent.get("url"),
                             },
                         )
-                parent = parents[media_id]
-                if parent is None:
+                cached_parent = parents[media_id]
+                if cached_parent is None:
                     stats["context_hidden_count"] += 1
                     continue
-                content, page_map, owner_metadata = parent
+                content, page_map, owner_metadata = cached_parent
                 start = _integer(doc.start_char if doc.start_char is not None else metadata.get("start_char"))
                 end = _integer(doc.end_char if doc.end_char is not None else metadata.get("end_char"))
                 cleaned = _without_pages(metadata)

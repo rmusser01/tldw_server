@@ -206,9 +206,10 @@ def get_media_by_id(
             "get_scoped_media_by_id",
             error_message="db must expose the scoped Media DB read contract.",
         )
-        return reader.get_scoped_media_by_id(
+        scoped: dict[str, Any] | None = reader.get_scoped_media_by_id(
             media_id, include_deleted=include_deleted, include_trash=include_trash
         )
+        return scoped
     reader = _require_read_method(
         db,
         "get_media_by_id",

@@ -1302,7 +1302,8 @@ async def preview_chatbook(
             response_payload.update(
                 {key: value for key, value in preview_report.items() if key != "manifest"}
             )
-        return PreviewChatbookResponse(**response_payload)
+        preview: PreviewChatbookResponse = PreviewChatbookResponse.model_validate(response_payload)
+        return preview
 
     except HTTPException:
         raise

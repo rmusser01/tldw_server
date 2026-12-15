@@ -153,7 +153,10 @@ async def verify_section_text(
     """Reuse the Job's already resolved credential and the accounted chat gateway."""
     from tldw_Server_API.app.core.Claims_Extraction.citation_support import verification_options, verify_cited_text
 
-    async def analyze(api_endpoint, input_data, prompt, api_key, system_message, temp=None, **kwargs):
+    async def analyze(
+        api_endpoint: str | None, input_data: Any, prompt: str | None, api_key: str | None,
+        system_message: str | None, temp: float | None = None, *args: Any, **kwargs: Any,
+    ) -> Any:
         response = await chat_fn(
             api_endpoint=settings.provider, model=settings.model,
             messages_payload=[{"role": "user", "content": prompt or str(input_data)}],
@@ -187,7 +190,7 @@ def render_claim_verification(report: Any) -> str:
     if not isinstance(report, dict):
         return "Citation support: not checked."
     label = {"supported": "supported by cited passages", "needs_revision": "needs review", "unverified": "not fully checked"}.get(
-        report.get("verdict"), "not checked"
+        report.get("verdict", ""), "not checked"
     )
     coverage = report.get("coverage") or {}
     lines = [f"**Citation support: {label}.** {coverage.get('evaluated', 0)} of {coverage.get('total', 0)} text units checked. "

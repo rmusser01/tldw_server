@@ -26,7 +26,7 @@ class WorkspaceCitationLocator(BaseModel):
     def validate_coordinates(self) -> "WorkspaceCitationLocator":
         if (self.start_char is None) != (self.end_char is None):
             raise ValueError("Both source offsets are required together")
-        if self.start_char is not None and self.end_char <= self.start_char:
+        if self.start_char is not None and self.end_char is not None and self.end_char <= self.start_char:
             raise ValueError("Source end must follow source start")
         return self
 

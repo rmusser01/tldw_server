@@ -38,7 +38,7 @@ def validate_workspace_references(raw: Any) -> dict[str, Any]:
         raise ValueError("Workspace references require only origin and sources")
     provenance = validate_notes_provenance_payload(raw)
     sources = provenance.get("sources")
-    if provenance["origin"] != "knowledge_qa" or not sources or len(sources) > 64:
+    if provenance["origin"] != "knowledge_qa" or not isinstance(sources, list) or not sources or len(sources) > 64:
         raise ValueError("Workspace references require 1..64 Knowledge sources")
     for source in sources:
         if source["mediaId"] is None or not source["title"].strip() or not source["excerpt"].strip():

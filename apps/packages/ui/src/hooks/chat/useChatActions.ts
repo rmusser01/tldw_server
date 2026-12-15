@@ -1,4 +1,5 @@
 import { updateImageEventSyncMetadataForPayload } from "./useImageEventSync"
+import { useGreetingHistorySync } from "./useGreetingHistorySync"
 import { isSavedRoleplayConversation } from "@/hooks/chat/roleplay-resume-source"
 import type { NativeHistoryEditResend, NativeHistoryRegenerate, HistoryEditAndSendBoundary, HistoryRegenerateBoundary } from "@/types/chat-modes"
 import { NativeHistoryBranchRefusal, NativeHistoryContextRefusal, NativeHistorySettingsReadError, NativeHistoryRoleplaySendError, nativeCharacterPreflightMessage, nativeRegenerationFeedback } from "./native-character-preflight"
@@ -3401,37 +3402,18 @@ export const useChatActions = ({
       items.filter((message) => shouldIncludeMessageForModel(message, modelId))
     )
 
-  const refreshHistoryFromMessages = React.useCallback(() => {
-    const next = buildHistoryFromMessages(messagesRef.current)
-    setHistory(next)
-  }, [buildHistoryFromMessages, setHistory])
+  const refreshHistoryFromMessages = useGreetingHistorySync(
+    messagesRef, greetingEnabled, buildHistoryFromMessages, setHistory
+  )
 
   const extractContinuationDraft = React.useCallback(
     (fullText: string, priorText: string): string => {
       const trimmedFull = fullText.trim()
-      if (!trimmedFull) return ""
-      const trimmedPrior = priorText.trim()
-      if (!trimmedPrior) return trimmedFull
-      if (!fullText.startsWith(priorText)) return trimmedFull
-      const appended = fullText.slice(priorText.length).trim()
-      return appended || trimmedFull
+      if (!trimmedFull || !priorText.trim() || !fullText.startsWith(priorText)) return trimmedFull
+      return fullText.slice(priorText.length).trim() || trimmedFull
     },
     []
   )
-
-  const lastGreetingHistoryProjection = React.useRef<{
-    messages: Message[]
-    greetingEnabled: boolean
-  } | null>(null)
-  React.useEffect(() => {
-    const previous = lastGreetingHistoryProjection.current
-    const source = messagesRef.current
-    // A workspace may restore its transcript between StrictMode effect replays.
-    // Do not overwrite that restored history with the same stale mount projection.
-    if (previous?.messages === source && previous.greetingEnabled === greetingEnabled) return
-    lastGreetingHistoryProjection.current = { messages: source, greetingEnabled }
-    refreshHistoryFromMessages()
-  }, [greetingEnabled, refreshHistoryFromMessages])
 
   const validateBeforeSubmitFn = () => {
     const effectiveSelectedModel = getEffectiveSelectedModel()

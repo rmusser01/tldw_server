@@ -8161,7 +8161,7 @@ class ChatbookService:
                         and payload.get("uuid")
                         and isinstance(provenance, dict)
                         and provenance.get("source_uuid") == payload["uuid"]
-                        and (version or {}).get("content") == (payload.get("content") or "")
+                        and version is not None and version.get("content") == (payload.get("content") or "")
                         and self._portable_media_metadata(stored_metadata, version["content"])
                         == self._portable_media_metadata(payload.get("safe_metadata"), payload.get("content") or "")
                         and self._media_import_artifacts_match(media_db, int(existing["id"]), extract_dir, payload)

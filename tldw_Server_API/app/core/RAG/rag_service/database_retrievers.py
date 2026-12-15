@@ -2351,7 +2351,7 @@ class MediaDBRetriever(BaseRetriever):
             title_text = (row.get("title") or "").strip()
             body_text = row.get("content") or ""
             safe_metadata = row.get("safe_metadata") or {}
-            if not safe_metadata and self.media_db is not None:
+            if not safe_metadata and self.media_db is not None and doc_id is not None:
                 version = get_document_version(self.media_db, media_id=int(doc_id), include_content=True)
                 safe_metadata = (version or {}).get("safe_metadata") or {}
                 if version and isinstance(version.get("content"), str):
@@ -3135,7 +3135,9 @@ class MediaDBRetriever(BaseRetriever):
         # for deterministic equal-score ties across separately keyed indexes.
         fts_docs = fts_docs if alpha < 1 else []
         vector_docs = vector_docs if alpha > 0 else []
-        fts_scores, vector_scores, doc_map = {}, {}, {}
+        fts_scores: dict[str, float] = {}
+        vector_scores: dict[str, float] = {}
+        doc_map: dict[str, Document] = {}
         for docs, scores in ((fts_docs, fts_scores), (vector_docs, vector_scores)):
             for rank, doc in enumerate(docs):
                 scores.setdefault(doc.id, 1.0 / (k + rank + 1))
@@ -3144,9 +3146,9 @@ class MediaDBRetriever(BaseRetriever):
             doc_id: (1 - alpha) * fts_scores.get(doc_id, 0) + alpha * vector_scores.get(doc_id, 0)
             for doc_id in doc_map
         }
-        sorted_ids = sorted(final_scores, key=final_scores.get, reverse=True)
+        sorted_ids = sorted(final_scores, key=final_scores.__getitem__, reverse=True)
         limit = max(0, self.config.max_results)
-        selected = set()
+        selected: set[str] = set()
         if limit >= 2 and fts_docs and vector_docs:
             # Different chunkers use different IDs. Weighted RRF can otherwise
             # fill the entire cap from one lane even when both were requested.

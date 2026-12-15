@@ -91,7 +91,7 @@ def _iter_units(text: str) -> Iterator[dict[str, Any]]:
 
 def _units(text: str, max_units: int | None = None) -> list[dict[str, Any]]:
     """Bound parsed units while retaining the entire overflow tail as unchecked."""
-    units = []
+    units: list[dict[str, Any]] = []
     for index, item in enumerate(_iter_units(text), 1):
         if max_units is not None and index > max_units:
             start = units[-1]["end"] if units else 0
@@ -117,8 +117,9 @@ def _evidence_for_unit(unit: dict[str, Any], evidence: Mapping[str, Any]) -> tup
         context = item.get("attribution_context")
         if isinstance(context, str) and context:
             start, end = item.get("start_char"), item.get("end_char")
-            valid_range = type(start) is int and type(end) is int and 0 <= start < end and end - start == len(text)
-            contexts.setdefault(context, {})[citation_id] = [start, end] if valid_range else None
+            bounds = ([start, end] if type(start) is int and type(end) is int
+                      and 0 <= start < end and end - start == len(text) else None)
+            contexts.setdefault(context, {})[citation_id] = bounds
     context_text = "\n\n".join(
         "CITED PASSAGE CONTEXT BINDINGS (use the following context only for these cited IDs; "
         "source ranges are [start, end), null means unavailable):\n"
@@ -178,9 +179,9 @@ def _measure_failures(
         measure = item["claim"].strip()
         if measure not in proofs:
             continue
-        quotes = [_measure_text(part) for part in item["evidence"].split("||")]
-        if all(q and q.casefold() != "missing" and any(q in p for p in passages) for q in quotes):
-            proofs[measure].update(quotes)
+        fragments = [_measure_text(part) for part in item["evidence"].split("||")]
+        if all(q and q.casefold() != "missing" and any(q in p for p in passages) for q in fragments):
+            proofs[measure].update(fragments)
 
     def terms(text: str) -> set[str]:
         """Allow small inflections such as bus/buses in coordinated objects."""
@@ -420,7 +421,7 @@ async def _verify_unit(
             if inspect.getcoroutinestate(pending) == inspect.CORO_CREATED:
                 pending.close()
 
-    def record_response(raw: Any) -> dict[str, Any]:
+    def record_response(raw: dict[str, Any]) -> dict[str, Any]:
         try:
             observed["judgment"] = _strict_response(raw, unit["text"], documents)
         except ValueError as exc:

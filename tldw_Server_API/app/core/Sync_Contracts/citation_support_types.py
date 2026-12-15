@@ -119,7 +119,7 @@ def validate_claim_verification(raw: Any) -> dict[str, Any]:
         raise ValueError("Citation verification must contain finite JSON values") from exc
     if len(encoded) > MAX_CLAIM_VERIFICATION_BYTES:
         raise ValueError(f"Citation verification exceeds {MAX_CLAIM_VERIFICATION_BYTES} UTF-8 bytes")
-    pending = [raw]
+    pending: list[Any] = [raw]
     while pending:
         value = pending.pop()
         if type(value) is dict:

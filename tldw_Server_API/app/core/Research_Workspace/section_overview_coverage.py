@@ -55,7 +55,7 @@ def _prose_blocks(text: str, titles: set[str]) -> Iterator[str]:
     lines = re.sub(r"<!--[\s\S]*?(?:-->|$)", "", text).splitlines()
     fence: tuple[str, int, int] | None = None
     inventory_level: int | None = None
-    current = []
+    current: list[str] = []
     for index, line in enumerate(lines):
         quote_prefix = re.match(r"^(?:[ \t]{0,3}>[ \t]?)+", line)
         prefix = quote_prefix[0] if quote_prefix else ""
@@ -77,7 +77,7 @@ def _prose_blocks(text: str, titles: set[str]) -> Iterator[str]:
         heading = _HEADING.match(line)
         following = _SETEXT.match(lines[index + 1]) if index + 1 < len(lines) else None
         if heading or (line.strip() and following):
-            level = len(heading[1]) if heading else 1 if following[1][0] == "=" else 2
+            level = len(heading[1]) if heading else 1 if following and following[1][0] == "=" else 2
             title = _label(heading[2] if heading else line)
             if inventory_level is not None and level <= inventory_level:
                 inventory_level = None

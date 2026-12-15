@@ -5264,6 +5264,8 @@ async def import_chat_session(
     try:
         scope = _resolve_chat_scope(import_data.scope_type, import_data.workspace_id)
         if scope.scope_type == "workspace":
+            if not scope.workspace_id:
+                raise HTTPException(status_code=400, detail="Workspace scope requires a workspace ID.")
             await run_in_threadpool(db.chat_imports.require_owned_workspace, scope.workspace_id, owner_id)
         if _active_chat_sync_service(current_user, scope) is not None:
             raise ChatImportError(

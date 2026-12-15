@@ -213,7 +213,7 @@ class MediaLookupRepository:
             query += " AND is_trash = 0"
 
         db = self.session
-        if respect_scope and db.backend_type == BackendType.SQLITE:
+        if respect_scope and getattr(db, "backend_type", BackendType.SQLITE) == BackendType.SQLITE:
             conditions: list[str] = []
             append_sqlite_media_visibility(conditions, params)
             for condition in conditions:

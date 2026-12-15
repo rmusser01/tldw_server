@@ -417,7 +417,8 @@ def contributor_heading(contexts: list[dict[str, Any]], start: int, end: int) ->
     row = overlapping[0]
     if row["type"] != "heading" or not row["start_char"] <= start < end <= row["end_char"]:
         return ""
-    return row.get("heading_quote", "")
+    quote = row.get("heading_quote")
+    return quote if isinstance(quote, str) else ""
 
 
 def contextual_author(author: object, quote_start: int, quote_end: int, source_text: str, contexts: list[dict[str, Any]]) -> str:

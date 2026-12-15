@@ -7,6 +7,7 @@ import html as html_lib
 import json
 import re
 from collections import defaultdict
+from collections.abc import Iterable
 from typing import Any, Protocol
 
 from loguru import logger
@@ -21,6 +22,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.api import (
     list_document_structure_headings,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import MediaDbLike
 from tldw_Server_API.app.core.DB_Management.media_db.section_paths import (
     chunk_section_path,
 )
@@ -289,7 +291,7 @@ def _truncate_multi_entry_title(text: str) -> str:
     return text
 
 
-class MediaNavigationDb(Protocol):
+class MediaNavigationDb(MediaDbLike, Protocol):
     """Structural contract for DB sessions used by navigation helpers."""
 
     backend_type: Any
@@ -514,7 +516,7 @@ def _preorder_with_path_labels(nodes: list[dict[str, Any]]) -> list[dict[str, An
     return ordered
 
 
-def _materialize_navigation_nodes(raw_nodes: list[dict[str, Any] | MediaNavigationNode]) -> list[MediaNavigationNode]:
+def _materialize_navigation_nodes(raw_nodes: Iterable[dict[str, Any] | MediaNavigationNode]) -> list[MediaNavigationNode]:
     nodes: list[MediaNavigationNode] = []
     for raw in raw_nodes:
         try:
@@ -1542,7 +1544,9 @@ def _markdown_to_html(markdown_text: str) -> str:
     if not markdown_text:
         return "<p></p>"
     try:
-        import markdown as markdown_lib
+        from importlib import import_module
+
+        markdown_lib = import_module("markdown")
 
         rendered = markdown_lib.markdown(markdown_text, extensions=["extra", "sane_lists"])
     except Exception:  # noqa: BLE001 - preserve optional source fallback on parser/backend failures

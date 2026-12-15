@@ -30,7 +30,10 @@ from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime i
     PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
     ProviderCallCredentials,
 )
-from tldw_Server_API.app.core.Research_Workspace.research_workspace_outputs import ResearchWorkspaceOutputSettings
+from tldw_Server_API.app.core.Research_Workspace.research_workspace_outputs import (
+    ResearchWorkspaceOutputSettings,
+    ResearchWorkspaceSectionSelection,
+)
 from tldw_Server_API.app.core.Research_Workspace.section_attribution import (
     AuthorNoteContextTooLarge,
     build_section_attribution_contexts,
@@ -193,7 +196,7 @@ def build_section_extraction_prompt(
     """Label bounded contiguous passages; never alter or omit source characters."""
     if source_start is not None and (type(source_start) is not int or source_start < 0):
         raise ValueError("Source start must be a nonnegative integer")
-    passages = []
+    passages: list[dict[str, Any]] = []
     start = 0
     while start < len(source):
         end = min(start + 1000, len(source))
@@ -323,7 +326,7 @@ async def _load_selected_sections(
         raise ResearchWorkspaceOutputJobError("workspace_sources_not_found", status_code=404, retryable=False)
     snapshots = {}
     sections = []
-    selections = settings.sections or [None for _ in selected]
+    selections: Iterable[ResearchWorkspaceSectionSelection | None] = settings.sections or [None] * len(selected)
     for index, selection in enumerate(selections):
         source_id = selection.source_id if selection else selected[index]
         if source_id not in selected:
@@ -347,7 +350,7 @@ async def _load_selected_sections(
             else (0, len(snapshot["content"]))
         )
         available = span is not None and span[1] > span[0]
-        start, end = span if available else (None, None)
+        start, end = span if span is not None and available else (None, None)
         sections.append(
             {
                 "source_id": source_id,
@@ -368,7 +371,7 @@ async def _load_selected_sections(
                     {"start_char": offset, "end_char": min(offset + BATCH_CHARS, end), "status": "unread"}
                     for offset in range(start, end, BATCH_CHARS)
                 ]
-                if available
+                if start is not None and end is not None
                 else [],
             }
         )
@@ -476,7 +479,7 @@ def _extract_batch_evidence(
         unknown_ids=[value[:64] for value in unknown[:_FAILURE_UNKNOWN_IDS]],
         unknown_ids_truncated=len(unknown) > _FAILURE_UNKNOWN_IDS or any(len(value) > 64 for value in unknown),
     )
-    evidence = []
+    evidence: list[dict[str, Any]] = []
     for item in parsed["evidence"]:
         claim = item.get("claim") if isinstance(item, dict) else None
         passage_ids = item.get("source_span_ids") if isinstance(item, dict) else None
@@ -633,12 +636,12 @@ async def _grounded_synthesis(
                      for batch in section["batches"] for item in batch.get("evidence", []))
     for index, section in selected.items():
         for batch in section["batches"]:
-            groups: dict[str | tuple, list[str]] = {}
+            claim_groups: dict[str | tuple, list[str]] = {}
             for key, claim_key in _overview_claim_keys(batch):
                 if key in evidence and counts[key] == 1:
                     owners[key] = index
-                    groups.setdefault(claim_key or ("id", key), []).append(key)
-            for group_ids in groups.values():
+                    claim_groups.setdefault(claim_key or ("id", key), []).append(key)
+            for group_ids in claim_groups.values():
                 siblings.update(dict.fromkeys(group_ids, group_ids))
 
     def passages(text: str) -> dict[str, str]:
@@ -766,7 +769,8 @@ async def _synthesize_sections(
         reduction_round += 1
         if reduction_round > 8:
             raise SectionGenerationError("synthesis_not_reduced")
-        groups, current = [], []
+        groups: list[list[str]] = []
+        current: list[str] = []
         for part in parts:
             if len(part) > BATCH_CHARS:
                 raise SectionGenerationError("synthesis_input_too_large")
@@ -845,7 +849,7 @@ def _initialize_section_analysis(
     """Validate checkpoint identity and rebuild exact attribution from the owned source."""
     if saved and saved.get("fingerprint") != fingerprint:
         raise ResearchWorkspaceOutputJobError("section_checkpoint_changed", status_code=409, retryable=False)
-    analysis = (
+    analysis: dict[str, Any] = (
         copy.deepcopy(saved)
         if saved
         else {
@@ -1106,8 +1110,11 @@ async def process_section_summary(
                     "stage": "extraction", "section_index": section_index + 1, "portion_index": batch_index + 1,
                     "reduction_round": 0, "reduction_group": 0,
                 })
+                if last_completion is None:
+                    raise SectionGenerationError("invalid_response_shape")
                 batch.update(_extract_batch_evidence(
-                    raw, passage_by_id, len(passages), batch, section, snapshot, section_index, batch_index, last_completion,
+                    raw, passage_by_id, len(passages), batch, section, snapshot,
+                    section_index, batch_index, last_completion,
                 ))
                 batch.pop("error", None)
                 batch.pop("error_code", None)
@@ -1133,7 +1140,7 @@ async def process_section_summary(
                 break
         evidence = await verify_section_batches(section, snapshots[section["media_id"]], verify)
         if any(batch["status"] != "completed" for batch in section["batches"]):
-            first_failure = next((batch for batch in section["batches"] if batch.get("error_code")), {})
+            first_failure: dict[str, Any] = next((batch for batch in section["batches"] if batch.get("error_code")), {})
             section.update(
                 status="failed",
                 error_code=first_failure.get("error_code"),
