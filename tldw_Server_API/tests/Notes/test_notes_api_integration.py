@@ -1257,6 +1257,7 @@ def test_search_notes_with_keyword_tokens(client: TestClient):
         sort_order="desc",
         pinned_first=False,
         required_tokens=[],
+        pinned_first=False,
     )
     mock_chacha_db_instance.count_notes_matching_keywords.assert_called_once_with(
         search_term=query_term,
