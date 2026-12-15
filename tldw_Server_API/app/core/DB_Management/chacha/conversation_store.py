@@ -221,6 +221,7 @@ class ConversationStore:
                 CREATE TABLE IF NOT EXISTS conversation_settings(
                   conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
                   settings_json TEXT NOT NULL,
+                  memory_extraction_turns BIGINT,
                   settings_version INTEGER NOT NULL DEFAULT 1 CHECK(settings_version >= 1),
                   last_modified DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
                 )
@@ -228,6 +229,13 @@ class ConversationStore:
                 script=False,
                 commit=True,
             )
+            # Upgrade existing auxiliary tables once. Two workers may observe
+            # a legacy table, so check again while holding the SQLite writer.
+            probe = "SELECT 1 FROM pragma_table_info('conversation_settings') WHERE name = 'memory_extraction_turns'"
+            if self._ctx.get_connection().execute(probe).fetchone() is None:
+                with self._ctx.transaction() as conn:
+                    if conn.execute(probe).fetchone() is None:
+                        conn.execute("ALTER TABLE conversation_settings ADD COLUMN memory_extraction_turns BIGINT")
             return
 
         if self._ctx.backend_type == BackendType.POSTGRESQL:
@@ -238,6 +246,7 @@ class ConversationStore:
                 CREATE TABLE IF NOT EXISTS conversation_settings(
                   conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
                   settings_json TEXT NOT NULL,
+                  memory_extraction_turns BIGINT,
                   settings_version INTEGER NOT NULL DEFAULT 1 CHECK(settings_version >= 1),
                   last_modified TIMESTAMP NOT NULL DEFAULT NOW()
                 )
@@ -250,6 +259,22 @@ class ConversationStore:
             "conversation_settings table creation not supported for backend "
             f"{self._ctx.backend_type.value}"
         )
+
+    def advance_memory_extraction(self, conversation_id: str, *, interval: int, conn: Any) -> bool:
+        """Claim a threshold inside the saved reply transaction without changing public settings."""
+        row = conn.execute(
+            """
+            UPDATE conversation_settings
+               SET memory_extraction_turns = CASE
+                       WHEN COALESCE(memory_extraction_turns, 0) >= ? THEN 0
+                       ELSE COALESCE(memory_extraction_turns, 0) + 1
+                   END
+             WHERE conversation_id = ?
+            RETURNING memory_extraction_turns
+            """,
+            (interval - 1, conversation_id),
+        ).fetchone()
+        return row is not None and row["memory_extraction_turns"] == 0
 
     def upsert_conversation_settings(
         self,

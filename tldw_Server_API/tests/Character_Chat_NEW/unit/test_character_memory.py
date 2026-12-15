@@ -709,61 +709,97 @@ class TestCharacterMemoryEndpointDbErrorMapping:
 
 
 class TestExtractionTrigger:
+    """The counter is attached to saved replies in a single opted-in chat."""
 
     def test_no_background_tasks_skips(self):
-        from tldw_Server_API.app.api.v1.endpoints.character_chat_sessions import (
-            _maybe_trigger_character_memory_extraction,
-        )
-        # Should not raise
-        _maybe_trigger_character_memory_extraction(
-            background_tasks=None, db=MagicMock(), chat_id="c1",
-            settings_row={}, conversation={}, character_id="42",
-            char_name="Luna", user_id="1",
-        )
+        from tldw_Server_API.app.api.v1.endpoints.character_chat_sessions import _save_character_reply
 
-    def test_disabled_extraction_skips(self):
-        from tldw_Server_API.app.api.v1.endpoints.character_chat_sessions import (
-            _extraction_message_counters,
-            _maybe_trigger_character_memory_extraction,
+        db = MagicMock()
+        saved = _save_character_reply(
+            save_assistant=lambda: "saved",
+            background_tasks=None,
+            db=db,
+            chat_id="c1",
+            settings_row={"settings": {"characterMemoryExtraction": {"enabled": True}}},
+            conversation={},
+            character_id="42",
+            char_name="Luna",
+            user_id="1",
         )
+        assert saved == "saved"
+        db.transaction.assert_not_called()
+
+    @pytest.mark.parametrize("enabled", [False, "false"])
+    def test_disabled_extraction_skips(self, enabled):
+        from tldw_Server_API.app.api.v1.endpoints.character_chat_sessions import _save_character_reply
+
         bt = MagicMock()
-        _maybe_trigger_character_memory_extraction(
-            background_tasks=bt, db=MagicMock(), chat_id="c1",
-            settings_row={"settings": {"characterMemoryExtraction": {"enabled": False}}},
-            conversation={}, character_id="42", char_name="Luna", user_id="1",
+        db = MagicMock()
+        saved = _save_character_reply(
+            save_assistant=lambda: "saved",
+            background_tasks=bt,
+            db=db,
+            chat_id="c1",
+            settings_row={"settings": {"characterMemoryExtraction": {"enabled": enabled}}},
+            conversation={},
+            character_id="42",
+            char_name="Luna",
+            user_id="1",
         )
+        assert saved == "saved"
         bt.add_task.assert_not_called()
+        db.transaction.assert_not_called()
 
-    def test_counter_increments(self):
-        from tldw_Server_API.app.api.v1.endpoints.character_chat_sessions import (
-            _extraction_message_counters,
-            _maybe_trigger_character_memory_extraction,
+    @pytest.mark.parametrize("interval", ["unknown", [], float("inf"), 2**70, "3", 3.5, True, 0])
+    def test_invalid_stored_interval_keeps_the_reply(self, interval):
+        from tldw_Server_API.app.api.v1.endpoints.character_chat_sessions import _save_character_reply
+
+        db = MagicMock()
+        tasks = MagicMock()
+        settings = {"characterMemoryExtraction": {"enabled": True, "intervalMessages": interval}}
+        saved = _save_character_reply(
+            save_assistant=lambda: "saved",
+            background_tasks=tasks,
+            db=db,
+            chat_id="c1",
+            settings_row={"settings": settings},
+            conversation={},
+            character_id="42",
+            char_name="Luna",
+            user_id="1",
         )
-        key = "test_user:test_chat"
-        _extraction_message_counters.pop(key, None)
+        assert saved == "saved"
+        db.transaction.assert_not_called()
+        tasks.add_task.assert_not_called()
 
+    def test_counter_increments(self, character_db):
+        from tldw_Server_API.app.api.v1.endpoints import character_chat_sessions
+
+        db = character_db
+        chat = db.add_conversation({"title": "Cadence"})
+        assert db.upsert_conversation_settings(
+            chat, {"characterMemoryExtraction": {"enabled": True, "intervalMessages": 5}}
+        )
+        settings = db.get_conversation_settings(chat)
         bt = MagicMock()
-        settings = {"settings": {"characterMemoryExtraction": {"enabled": True, "intervalMessages": 5}}}
-        for i in range(4):
-            _maybe_trigger_character_memory_extraction(
-                background_tasks=bt, db=MagicMock(), chat_id="test_chat",
-                settings_row=settings, conversation={}, character_id="42",
-                char_name="Luna", user_id="test_user",
+
+        for turn in range(1, 12):
+            saved = character_chat_sessions._save_character_reply(
+                save_assistant=lambda: db.add_message({"conversation_id": chat, "sender": "Luna", "content": "Hi"}),
+                background_tasks=bt,
+                db=db,
+                chat_id=chat,
+                settings_row=settings,
+                conversation=db.get_conversation_by_id(chat),
+                character_id="42",
+                char_name="Luna",
+                user_id="1",
             )
-        assert bt.add_task.call_count == 0
-        assert _extraction_message_counters[key] == 4
+            assert saved
+            assert bt.add_task.call_count == turn // 5
 
-        # 5th message triggers extraction
-        _maybe_trigger_character_memory_extraction(
-            background_tasks=bt, db=MagicMock(), chat_id="test_chat",
-            settings_row=settings, conversation={}, character_id="42",
-            char_name="Luna", user_id="test_user",
-        )
-        assert bt.add_task.call_count == 1
-        assert _extraction_message_counters[key] == 0  # reset
-
-        # Clean up
-        _extraction_message_counters.pop(key, None)
+        assert db.hard_delete_conversation(chat)
+        assert not hasattr(character_chat_sessions, "_extraction_message_counters")
 
 
 @pytest.mark.unit
