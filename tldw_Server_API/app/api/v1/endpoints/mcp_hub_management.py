@@ -2879,14 +2879,10 @@ async def list_shared_workspaces(
             )
         )
     rows = _dedupe_rows(rows)
-    rows_with_readiness: list[dict[str, Any]] = []
-    for row in rows:
-        enriched = dict(row)
-        enriched["readiness_summary"] = await svc.get_shared_workspace_readiness_summary(
-            shared_workspace_id=int(row.get("id") or 0)
-        )
-        rows_with_readiness.append(enriched)
-    return [_shared_workspace_row_to_response(row) for row in rows_with_readiness]
+    summaries = await svc.get_shared_workspace_readiness_summaries(
+        rows, includes_global=any(scope in (None, "global") for scope, _ in filters)
+    )
+    return [_shared_workspace_row_to_response({**row, "readiness_summary": summaries[int(row["id"])]}) for row in rows]
 
 
 @router.get("/audit/findings", response_model=GovernanceAuditFindingListResponse)
