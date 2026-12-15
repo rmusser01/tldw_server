@@ -247,3 +247,20 @@ async def test_control_only_event_is_ended_before_forced_reason(producer):
     assert lines[:2] == ["event: progress\n", "\n"]
     assert json.loads(lines[2].removeprefix("data: "))["error"]["code"] == reason
     assert lines[3:] == ["data: [DONE]\n\n"]
+    assert stream._done_enqueued is True
+
+
+async def test_forced_terminal_error_marks_done_enqueued_and_preserves_on_cancelled_done():
+    stream = SSEStream(queue_maxsize=1, heartbeat_interval_s=0)
+    await stream.send_json({"ok": True})
+    pending_done = asyncio.create_task(stream.done())
+    await asyncio.sleep(0)
+    assert not pending_done.done()
+    await stream.error("idle_timeout", "timed out", close=True, force=True)
+    assert stream._done_enqueued is True
+    pending_done.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await pending_done
+    assert stream._done_enqueued is True
+    lines = [line async for line in stream.iter_sse()]
+    assert lines.count("data: [DONE]\n\n") == 1

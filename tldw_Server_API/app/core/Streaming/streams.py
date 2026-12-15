@@ -256,6 +256,7 @@ class SSEStream:
             # drain the queue before reading the terminal frames.
             self._queue.put_nowait(self._terminal[0])
             self._terminal = self._terminal[1:]
+        self._done_enqueued = True
         self._close()
 
     async def done(self, *, force: bool = False) -> None:
@@ -265,7 +266,8 @@ class SSEStream:
         try:
             await self._enqueue(sse_done(), force=force)
         except asyncio.CancelledError:
-            self._done_enqueued = False
+            if not self._closed:
+                self._done_enqueued = False
             raise
         self._close()
 
