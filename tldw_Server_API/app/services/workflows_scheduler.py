@@ -588,11 +588,12 @@ class _WFRecurringScheduler:
                     if stored.tzinfo is not None:
                         earliest = stored
             due = trigger.get_next_fire_time(None, earliest)
+        if misfire_grace_time == 0:
+            now = trigger.delivery_second(now)
         # Bound restart enumeration by the delivery window. Older slots have
         # already missed their grace period. Persist UTC for cross-store CAS.
-        cutoff = trigger.grace_cutoff(now, misfire_grace_time)
-        if due is not None and due < cutoff:
-            due = trigger.get_next_fire_time(None, cutoff)
+        if due is not None and due < now - dt.timedelta(seconds=misfire_grace_time):
+            due = trigger.get_next_fire_time(None, now - dt.timedelta(seconds=misfire_grace_time))
         if due is not None:
             restored = trigger.nominal_time(due).isoformat()
             if cursor != restored and not db.advance_dispatch_cursor(schedule, cursor, restored):

@@ -20,11 +20,9 @@ class RecurringCronTrigger(CronTrigger):
     delay = timedelta(0)
 
     @staticmethod
-    def grace_cutoff(now: datetime, seconds: int) -> datetime:
-        """Zero allows the delivery second itself, with no later catch-up."""
-        if seconds == 0:
-            return now.replace(microsecond=0)
-        return now - timedelta(seconds=seconds)
+    def delivery_second(now: datetime) -> datetime:
+        """Zero grace allows the scheduled second itself, with no later catch-up."""
+        return now.replace(microsecond=0)
 
     def spread(self, schedule_id: str, seconds: int) -> None:
         self.jitter = seconds or None
@@ -108,7 +106,7 @@ class RecurringCronExecutor(AsyncIOExecutor):
                 if (
                     isinstance(trigger, RecurringCronTrigger)
                     and bound.misfire_grace_time is None
-                    and due < trigger.grace_cutoff(datetime.now(timezone.utc), 0)
+                    and due < trigger.delivery_second(datetime.now(timezone.utc))
                 ):
                     event = JobExecutionEvent(EVENT_JOB_MISSED, job.id, job._jobstore_alias, due)
                 else:
