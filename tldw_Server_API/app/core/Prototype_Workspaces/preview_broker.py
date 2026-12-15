@@ -322,11 +322,67 @@ class PrototypePreviewBroker:
         record = await self._load_record(handle_id, require_active=True)
         if not record:
             raise PrototypePreviewHandleNotFound("preview handle not found")
-        record_dict = self._record_to_dict(record)
-
         if not await self._is_grant_still_authorized(record):
             raise PrototypeTerminalRuntimeError("preview handle is no longer authorized")
+        return self._grant_for_record(record)
 
+    async def stage_promotion(
+        self,
+        writer: PrototypeWorkspacesRepo,
+        *,
+        workspace_id: str,
+        snapshot_id: str,
+        target: str,
+    ) -> tuple[PrototypePreviewHandleRecord, dict[str, Any]]:
+        """Stage a canonical grant in the review transaction without publishing to the cache."""
+        if not target.strip():
+            raise ValueError("runtime_target_url is required")
+        scope = PrototypePreviewScope.CANONICAL
+        scope_id = preview_scope_id(
+            preview_scope=scope.value, prototype_workspace_id=workspace_id, prototype_session_id=None
+        )
+        actor_key = f"workspace:{workspace_id}"
+        profile = "canonical_preview"
+        row = await writer.get_active_preview_handle_for_scope(scope_id)
+        if not self._active_record_matches_request(
+            row,
+            actor_key=actor_key,
+            target_ref=target,
+            runtime_policy_profile=profile,
+            snapshot_id=snapshot_id,
+            runtime_profile_version="v1",
+        ):
+            row = await writer.replace_active_preview_handle_record(
+                preview_handle=f"pph_{uuid.uuid4().hex}",
+                preview_scope=scope.value,
+                scope_id=scope_id,
+                prototype_workspace_id=workspace_id,
+                prototype_session_id=None,
+                actor_key=actor_key,
+                target_ref=target,
+                runtime_policy_profile=profile,
+                metadata={
+                    "snapshot_id": snapshot_id,
+                    "candidate_snapshot_id": snapshot_id,
+                    "validation_mode": "publish",
+                },
+            )
+        if not row:
+            raise RuntimeError("failed to persist canonical preview")
+        record = self._record_from_dict(row)
+        return record, self._grant_for_record(record)
+
+    def cache_committed_promotion(self, record: PrototypePreviewHandleRecord) -> None:
+        """Publish only committed handles. Durable reads remain authoritative across workers."""
+        with self._lock:
+            if self._active_scope_handles.get(record.scope_id) != record.handle_id:
+                self._revoke_scope_locked(scope_id=record.scope_id, revoked_at=_utc_now().isoformat())
+            self._sync_record_cache(record)
+
+    def _grant_for_record(self, record: PrototypePreviewHandleRecord) -> dict[str, Any]:
+        """Sign an active preview record for the caller."""
+        handle_id = record.handle_id
+        record_dict = self._record_to_dict(record)
         token, expires_at = self._mint_grant_token(
             preview_handle=handle_id,
             actor_key=str(record_dict["actor_key"]),
