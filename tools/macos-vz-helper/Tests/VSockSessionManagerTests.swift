@@ -4,10 +4,15 @@ import Testing
 
 final class InMemoryVSockChannel: VSockChanneling {
     private var handler: ((Result<Data, Error>) -> Void)?
+    private(set) var frameLimit: (() -> Int)?
     private(set) var writes: [[String: Any]] = []
     var onWrite: (([String: Any]) -> Void)?
 
-    func startReading(_ handler: @escaping (Result<Data, Error>) -> Void) {
+    func startReading(
+        limit: @escaping () -> Int,
+        _ handler: @escaping (Result<Data, Error>) -> Void
+    ) {
+        self.frameLimit = limit
         self.handler = handler
     }
 
@@ -217,7 +222,8 @@ final class InMemoryVSockChannel: VSockChanneling {
     }
 }
 
-@Test func vsockBridgeExecUsesBoundSessionTransport() throws {
+@Test(arguments: [true, false], [nil, 8192] as [Int?])
+func vsockBridgeExecUsesBoundSessionTransport(supportsCap: Bool, requested: Int?) throws {
     let manager = VSockSessionManager()
     _ = manager.prepareSession(
         vmID: "vm-exec",
@@ -230,6 +236,8 @@ final class InMemoryVSockChannel: VSockChanneling {
         guard payload["type"] as? String == "exec" else {
             return
         }
+        let expected = FrameBudget.execReply(supportsCap ? requested : nil)
+        #expect(channel.frameLimit?() == expected)
         let requestID = payload["request_id"] as? String ?? ""
         channel.push(
             json: #"{"protocol_version":"1","request_id":"\#(requestID)","exit_code":0,"stdout":"ok\n","stderr":""}"#
@@ -237,8 +245,10 @@ final class InMemoryVSockChannel: VSockChanneling {
     }
 
     #expect(manager.accept(channel: channel, for: "vm-exec") == true)
+    #expect(channel.frameLimit?() == FrameBudget.control)
+    let capabilities = supportsCap ? #"["output_cap_v1"]"# : "[]"
     channel.push(
-        json: #"{"protocol_version":"1","request_id":"req-handshake","type":"handshake","vm_id":"vm-exec","connection_token":"token-exec"}"#
+        json: #"{"protocol_version":"1","request_id":"req-handshake","type":"handshake","vm_id":"vm-exec","connection_token":"token-exec","capabilities":\#(capabilities)}"#
     )
     channel.push(
         json: #"{"protocol_version":"1","request_id":"req-ready","type":"ready"}"#
@@ -252,9 +262,11 @@ final class InMemoryVSockChannel: VSockChanneling {
         argv: ["/bin/echo", "ok"],
         cwd: "/workspace",
         env: ["FOO": "1"],
-        timeoutSeconds: 1
+        timeoutSeconds: 1,
+        maxOutputBytes: requested
     )
 
+    #expect(channel.frameLimit?() == FrameBudget.control)
     #expect(result.exitCode == 0)
     #expect(result.stdout == "ok\n")
     #expect(channel.writes.count == 3)

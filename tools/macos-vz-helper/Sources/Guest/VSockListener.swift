@@ -39,14 +39,17 @@ final class FileHandleVSockChannel: VSockChanneling {
     private let connection: VZVirtioSocketConnection
     private let queue: DispatchQueue
     private var readSource: DispatchSourceRead?
-    private var buffer = Data()
+    private var frame = FrameReader()
 
     init(connection: VZVirtioSocketConnection) {
         self.connection = connection
         self.queue = DispatchQueue(label: "vz.helper.vsock.\(UUID().uuidString)")
     }
 
-    func startReading(_ handler: @escaping (Result<Data, Error>) -> Void) {
+    func startReading(
+        limit: @escaping () -> Int,
+        _ handler: @escaping (Result<Data, Error>) -> Void
+    ) {
         let source = DispatchSource.makeReadSource(fileDescriptor: connection.fileDescriptor, queue: queue)
         source.setEventHandler { [weak self] in
             guard let self else { return }
@@ -64,15 +67,16 @@ final class FileHandleVSockChannel: VSockChanneling {
                 return
             }
 
-            chunk.withUnsafeBufferPointer { pointer in
-                if let baseAddress = pointer.baseAddress {
-                    self.buffer.append(baseAddress, count: readCount)
+            var bytes = chunk.prefix(readCount)
+            do {
+                while !bytes.isEmpty {
+                    if let line = try self.frame.take(&bytes, limit: limit()) {
+                        handler(.success(line))
+                    }
                 }
-            }
-            while let newlineRange = self.buffer.firstRange(of: Data([0x0A])) {
-                let line = self.buffer.subdata(in: 0..<newlineRange.lowerBound)
-                self.buffer.removeSubrange(0...newlineRange.lowerBound)
-                handler(.success(line))
+            } catch {
+                self.close()
+                handler(.failure(VSockSessionError.invalidMessage("frame_too_large")))
             }
         }
         source.setCancelHandler { [connection] in
@@ -83,6 +87,7 @@ final class FileHandleVSockChannel: VSockChanneling {
     }
 
     func writeLine(_ data: Data) throws {
+        guard data.count <= FrameBudget.control else { throw FrameError.requestTooLarge }
         var line = data
         line.append(0x0A)
         try line.withUnsafeBytes { rawBuffer in

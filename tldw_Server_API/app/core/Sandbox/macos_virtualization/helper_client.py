@@ -38,6 +38,8 @@ _MAX_EXEC_ENV_COUNT = 128
 _MAX_EXEC_ENV_BYTES = 32 * 1024
 _MAX_EXEC_TIMEOUT_SEC = 3_600.0
 _MAX_EXEC_OUTPUT_BYTES = 256 * 1024 * 1024
+_CONTROL_FRAME_BYTES = 1 << 20
+_JSON_ESCAPE_BYTES = 6
 _MAX_CREATE_VM_ID_BYTES = 128
 _MAX_CREATE_VM_TEXT_BYTES = 1024
 _MAX_CREATE_VM_PATH_BYTES = 4096
@@ -276,12 +278,27 @@ class MacOSVirtualizationHelperClient:
         if socket_family is None:
             raise MacOSVirtualizationHelperUnavailable("macos_virtualization_helper_unavailable")
 
+        wire = bytearray()
+        for part in json.JSONEncoder(ensure_ascii=True).iterencode(payload):
+            if len(wire) + len(part) > _CONTROL_FRAME_BYTES:
+                raise MacOSVirtualizationHelperProtocolError("macos_virtualization_helper_request_too_large")
+            wire.extend(part.encode("ascii"))
+        wire.append(0x0A)
+
+        reply_limit = _CONTROL_FRAME_BYTES
+        if operation == "exec_guest":
+            # Reserve one control frame for metadata in addition to the two
+            # output streams' combined limit, including JSON control escapes.
+            output_limit = request.get("max_output_bytes")
+            if not isinstance(output_limit, int) or not 0 < output_limit <= _MAX_EXEC_OUTPUT_BYTES:
+                output_limit = _MAX_EXEC_OUTPUT_BYTES
+            reply_limit += _JSON_ESCAPE_BYTES * output_limit
         try:
             with socket.socket(socket_family, socket.SOCK_STREAM) as client:
                 client.settimeout(float(timeout_sec if timeout_sec is not None else self._timeout_sec))
                 client.connect(socket_path)
-                client.sendall(json.dumps(payload).encode("utf-8") + b"\n")
-                response = self._read_response(client)
+                client.sendall(wire)
+                response = self._read_response(client, reply_limit)
         except (FileNotFoundError, ConnectionRefusedError, socket.timeout, OSError) as exc:
             raise MacOSVirtualizationHelperUnavailable("macos_virtualization_helper_unavailable") from exc
 
@@ -610,17 +627,22 @@ class MacOSVirtualizationHelperClient:
             raise MacOSVirtualizationHelperFailure("exec_output_limit_invalid", "output_limit_out_of_range")
 
     @staticmethod
-    def _read_response(client: socket.socket) -> dict[str, Any]:
-        chunks: list[bytes] = []
+    def _read_response(client: socket.socket, limit: int = _CONTROL_FRAME_BYTES) -> dict[str, Any]:
+        """Read exactly one bounded LF/CRLF frame, accepting a final JSON value at EOF."""
+        raw = bytearray()
         while True:
-            chunk = client.recv(4096)
-            if not chunk:
+            chunk = client.recv(min(65536, limit + 2 - len(raw)))
+            data, newline, _ = chunk.partition(b"\n")
+            raw.extend(data)
+            if newline and raw.endswith(b"\r"):
+                raw.pop()
+            if len(raw) > limit:
+                # A CR just outside the payload is legal only if LF follows.
+                if not (chunk and not newline and len(raw) == limit + 1 and raw.endswith(b"\r")):
+                    raise MacOSVirtualizationHelperProtocolError("macos_virtualization_helper_response_too_large")
+            if newline or not chunk:
                 break
-            chunks.append(chunk)
-            if b"\n" in chunk:
-                break
-        raw = b"".join(chunks).strip()
-        if not raw:
+        if not raw or raw.isspace():
             raise MacOSVirtualizationHelperProtocolError("macos_virtualization_helper_empty_response")
         try:
             return json.loads(raw.decode("utf-8"))

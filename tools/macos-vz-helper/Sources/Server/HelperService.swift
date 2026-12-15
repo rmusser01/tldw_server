@@ -45,7 +45,6 @@ final class HelperService {
     private static let maxExecEnvCount = 128
     private static let maxExecEnvBytes = 32 * 1024
     private static let maxExecTimeoutSeconds: TimeInterval = 3_600
-    private static let maxExecOutputBytes = 256 * 1024 * 1024
     private static let maxCreateVMIDBytes = 128
     private static let maxCreateVMTextBytes = 1024
     private static let maxCreateVMPathBytes = 4096
@@ -520,7 +519,7 @@ final class HelperService {
         guard let maxOutputBytes else {
             return
         }
-        guard maxOutputBytes > 0, maxOutputBytes <= Self.maxExecOutputBytes else {
+        guard maxOutputBytes > 0, maxOutputBytes <= FrameBudget.maxOutput else {
             throw HelperServiceError.invalidExecOutputLimit("output_limit_out_of_range")
         }
     }
