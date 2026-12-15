@@ -193,15 +193,6 @@ class BedrockSigV4Credentials:
     session_token: str | None = None
 
 
-def _returned_pieces(data: dict[str, Any], size: int) -> list[str] | None:
-    """Accept only complete, aligned pieces. Partial byte arrays need provider decoding."""
-    for key in ("pieces", "token_strings"):
-        pieces = data.get(key)
-        if isinstance(pieces, list) and len(pieces) == size and all(isinstance(piece, str) for piece in pieces):
-            return pieces
-    return None
-
-
 class ProviderNativeTokenizerHTTPAdapter:
     def __init__(
         self,
@@ -292,6 +283,15 @@ class ProviderNativeTokenizerHTTPAdapter:
             if isinstance(value, str):
                 return value, _returned_pieces(data, len(token_ids))
         raise TokenizerUnavailable("Provider-native detokenize response missing text payload")
+
+
+def _returned_pieces(data: dict[str, Any], size: int) -> list[str] | None:
+    """Accept only complete, aligned pieces. Partial byte arrays need provider decoding."""
+    for key in ("pieces", "token_strings"):
+        pieces = data.get(key)
+        if isinstance(pieces, list) and len(pieces) == size and all(isinstance(piece, str) for piece in pieces):
+            return pieces
+    return None
 
 
 def _coerce_int(value: Any) -> int | None:
