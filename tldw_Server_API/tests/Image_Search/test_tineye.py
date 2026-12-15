@@ -1,5 +1,7 @@
 """Direct TinEye wire and score/crawl-date semantics."""
 
+from copy import copy
+
 import httpx
 import pytest
 
@@ -15,7 +17,8 @@ async def test_documented_tineye_auth_and_request(method):
     calls = []
 
     def transport(request):
-        calls.append(request)
+        # The HTTP client restores the logical URL after a pinned send. Save the wire query now.
+        calls.append(copy(request))
         return httpx.Response(200, json=fixture("tineye_matches"))
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as client:
