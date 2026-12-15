@@ -87,7 +87,6 @@ from tldw_Server_API.app.core.VN_Assets.portability.recovery import ImportCleanu
 from tldw_Server_API.app.core.VN_Assets.preflight import generation_preflight, populate_preflight_storage
 from tldw_Server_API.app.core.VN_Assets.runtime_integrity import (
     VNAssetRuntimeIssue,
-    VNAssetRuntimeReference,
     inspect_runtime_assets,
     manifest_runtime_references,
 )
@@ -878,8 +877,7 @@ async def _validate_approval_assets(
     *,
     load_file_records: Callable[[list[int]], Awaitable[list[dict[str, Any]]]] = _load_runtime_file_records,
 ) -> dict[int, VNAssetApprovalFile]:
-    items = [service.get_item_for_pack(pack_id, item_id) for item_id in dict.fromkeys(item_ids)]
-    references = [VNAssetRuntimeReference(item.id, item.generated_file_id, item.mime_type) for item in items]
+    references = service.approval_references_for_pack(pack_id, item_ids)
     issues = await inspect_runtime_assets(
         references, user_id=service.owner_user_id, load_file_records=load_file_records,
     )
