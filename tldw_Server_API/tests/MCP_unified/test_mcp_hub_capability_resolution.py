@@ -77,14 +77,17 @@ class _FakeRepo:
             },
         }
 
-    async def find_active_capability_mapping(
-        self,
-        *,
-        owner_scope_type: str,
-        owner_scope_id: int | None,
-        capability_name: str,
-    ):
-        return self.rows.get((owner_scope_type, owner_scope_id, capability_name))
+    async def find_active_capability_mappings(
+        self, *, capability_names: list[str], scopes: list[tuple[str, int | None]]
+    ) -> dict[str, dict]:
+        result = {}
+        for name in capability_names:
+            for kind, owner in scopes:
+                row = self.rows.get((kind, owner, name))
+                if row is not None:
+                    result[name] = row
+                    break
+        return result
 
 
 @pytest.mark.asyncio
