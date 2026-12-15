@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from pathlib import Path
 from typing import Annotated, Any
 
 from pydantic import AfterValidator
+
+from .LLM_Inference_Exceptions import ServerError
 
 CORE_SERVER_ARG_KEYS: set[str] = {
     "threads",
@@ -201,3 +204,61 @@ def server_arg_formatters() -> dict[str, Callable[[Any], list[str]]]:
         "sys": lambda v: ["--system-prompt", str(v)],
         "prompt": lambda v: ["-p", str(v)],
     }
+
+
+def _validate_arg_path(key: str, value: Any, is_path_allowed: Callable[[Path], bool]) -> None:
+    """Check each file operand before rendering any CLI tokens."""
+    if key == "lora_scaled" and isinstance(value, (list, tuple)):
+        if len(value) != 2:
+            raise ServerError("lora_scaled must be a path/scale pair.")
+        paths = [value[0]]
+    elif key == "lora" and isinstance(value, (list, tuple)):
+        paths = list(value)
+    elif key in PATH_ARG_KEYS or key in {"lora", "lora_scaled"}:
+        paths = [value]
+    else:
+        return
+
+    for item in paths:
+        try:
+            path = Path(item)
+        except (TypeError, ValueError) as exc:
+            raise ServerError(f"File path for '{key}' must be a string or path-like value.") from exc
+        if not is_path_allowed(path):
+            if key in {"lora", "lora_scaled"}:
+                raise ServerError("LoRA path must be under allowed directories.")
+            raise ServerError(f"File path for '{key}' must be under allowed directories.")
+
+
+def format_server_args(
+    args: dict[str, Any],
+    *,
+    is_path_allowed: Callable[[Path], bool],
+    allow_unvalidated_args: bool,
+    structured_keys: set[str],
+) -> list[str]:
+    """Validate all options and render extras in order. Launchers supply core defaults and alias precedence."""
+    formatters = server_arg_formatters()
+    unknown = args.keys() - formatters.keys() - structured_keys
+    if unknown and not allow_unvalidated_args:
+        raise ServerError(f"Unsupported llama.cpp server args: {sorted(unknown)}")
+
+    tokens: list[str] = []
+    for key, value in args.items():
+        if key in structured_keys:
+            continue
+        formatter = formatters.get(key)
+        if formatter is None:
+            if value is not False and value is not None:
+                tokens.append("--" + key.replace("_", "-"))
+                if value is not True:
+                    tokens.append(str(value))
+            continue
+        _validate_arg_path(key, value, is_path_allowed)
+        try:
+            rendered = formatter(value)
+        except (IndexError, TypeError, ValueError, OverflowError) as exc:
+            raise ServerError(f"Invalid value for llama.cpp server arg '{key}'.") from exc
+        if key not in CORE_SERVER_ARG_KEYS:
+            tokens.extend(rendered)
+    return tokens

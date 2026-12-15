@@ -91,11 +91,11 @@ def make_model(config: LlamaCppConfig, name: str = "model.gguf") -> Path:
     return model_path
 
 
-def test_runner_uses_shared_server_arg_formatter_map() -> None:
+def test_runner_uses_shared_server_arg_renderer() -> None:
     from tldw_Server_API.app.core.Local_LLM import llamacpp_process_runner as runner_module
-    from tldw_Server_API.app.core.Local_LLM.llamacpp_server_args import server_arg_formatters
+    from tldw_Server_API.app.core.Local_LLM.llamacpp_server_args import format_server_args
 
-    assert runner_module._server_arg_formatters is server_arg_formatters
+    assert runner_module.format_server_args is format_server_args
 
 
 def profile(
@@ -977,10 +977,10 @@ async def test_runner_tails_only_owned_log_file(monkeypatch: pytest.MonkeyPatch,
     log_path = tmp_path / "llamacpp.log"
     config = make_config(tmp_path, log_output_file=log_path)
     model_path = make_model(config)
-    runner = LlamaCppProcessRunner(config, profile_id="logs")
+    runner = LlamaCppProcessRunner(config, profile_id="default")
     monkeypatch.setattr(runner, "_is_port_free", lambda _host, _port: True)
 
-    await runner.start(model_path, profile=profile("logs"))
+    await runner.start(model_path, profile=profile("default"))
     log_path.write_text("one\napi_key=secret-value\ntwo\n", encoding="utf-8")
 
     result = runner.tail_logs(2)
@@ -989,3 +989,109 @@ async def test_runner_tails_only_owned_log_file(monkeypatch: pytest.MonkeyPatch,
     assert result["truncated"] is True
 
     await runner.stop()
+
+    log_path.write_bytes(b"x" * (300 * 1024))
+    bounded = runner.tail_logs(1)
+    assert bounded["truncated"] is True
+    assert len(bounded["lines"][0]) == 256 * 1024
+    log_path.write_bytes(b"line\n" * 1001)
+    assert len(runner.tail_logs(2000)["lines"]) == 1000
+    log_path.unlink()
+    assert runner.tail_logs(1)["warnings"] == ["Managed llama.cpp log file is unavailable."]
+
+
+@pytest.mark.asyncio
+async def test_named_log_tails_survive_concurrent_restarts(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from tldw_Server_API.app.core.Local_LLM import llamacpp_process_runner as runner_module
+
+    base = tmp_path / "server.log"
+    base.write_text("default\n", encoding="utf-8")
+    config = make_config(tmp_path, log_output_file=base)
+    model = make_model(config)
+    profiles = [profile("first", port=8181), profile("second", port=8182)]
+    runners = [LlamaCppProcessRunner(config, profile_id=p.profile_id) for p in profiles]
+
+    async def spawn(*command: str, **kwargs: Any) -> FakeProcess:
+        port = command[command.index("--port") + 1]
+        assert kwargs["stderr"] is kwargs["stdout"]
+        kwargs["stdout"].write(f"process {port}\n".encode())
+        kwargs["stdout"].flush()
+        return FakeProcess(int(port))
+
+    async def ready(*args: Any, **kwargs: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(runner_module.asyncio, "create_subprocess_exec", spawn)
+    monkeypatch.setattr(runner_module, "wait_for_http_ready", ready)
+    monkeypatch.setattr(runner_module.platform, "system", lambda: "Windows")
+    for runner in runners:
+        monkeypatch.setattr(runner, "_is_port_free", lambda host, port: True)
+    for count in (1, 2):
+        try:
+            await asyncio.gather(*(r.start(model, p) for r, p in zip(runners, profiles, strict=True)))
+            for runner, p in zip(runners, profiles, strict=True):
+                assert runner.tail_logs(10)["lines"] == [f"process {p.port}"] * count
+        finally:
+            await asyncio.gather(*(r.stop() for r in runners))
+    assert base.read_text(encoding="utf-8") == "default\n"
+
+
+@pytest.mark.asyncio
+async def test_legacy_and_managed_server_args(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from tldw_Server_API.app.core.Local_LLM import handler_utils
+    from tldw_Server_API.app.core.Local_LLM.LlamaCpp_Handler import LlamaCppHandler
+    from tldw_Server_API.app.core.Local_LLM.llamacpp_process_runner import validate_profile_server_args
+    from tldw_Server_API.app.core.Local_LLM.llamacpp_server_args import PATH_ARG_KEYS, server_arg_formatters
+
+    config = make_config(tmp_path)
+    model = make_model(config)
+    adapter = make_model(config, "adapter.gguf")
+    legacy = LlamaCppHandler(config, {})
+    runner = LlamaCppProcessRunner(config, profile_id="managed")
+    monkeypatch.setattr(legacy, "_pick_port", lambda host, port: port)
+    launches: list[list[str]] = []
+
+    async def capture(command: list[str], *args: Any) -> None:
+        launches.append(command)
+        raise ServerError("captured command")
+
+    monkeypatch.setattr(handler_utils, "spawn_owned", capture)
+    args: dict[str, Any] = dict.fromkeys(server_arg_formatters(), 1)
+    args.update(dict.fromkeys(PATH_ARG_KEYS, str(model)))
+    args.update(swa_full=True, lora=[str(model), str(adapter)], lora_scaled=[str(adapter), 0.5])
+    host, port = "127.0.0.2", 9090
+    for extra in ({}, {"custom_flag": True, "custom_key": 2, "omit_flag": False}):
+        config.allow_unvalidated_args = bool(extra)
+        flags = {**args, **extra}
+        validate_profile_server_args(config, profile("managed", server_args=flags))
+        expected = runner._build_command(config.executable_path, model, host, port, flags)
+        with pytest.raises(ServerError, match="captured command"):
+            await legacy.start_server(model.name, dict(flags, host=host, port=port))
+        assert launches.pop() == expected
+        assert expected[3:7] == ["--host", host, "--port", str(port)]
+        offset = expected.index("--lora")
+        assert expected[offset : offset + 4] == ["--lora", str(model), "--lora", str(adapter)]
+        if extra:
+            assert expected[-3:] == ["--custom-flag", "--custom-key", "2"]
+        with pytest.raises(ServerError, match="Reserved"):
+            validate_profile_server_args(config, profile("managed", server_args={"host": host, "port": port}))
+
+    config.allow_unvalidated_args = False
+    outside = str(tmp_path / "outside.gguf")
+    for invalid in (
+        {"model_draft": outside},
+        {"lora_scaled": [outside, 1]},
+        {"lora": [str(adapter), outside]},
+        {"custom_flag": True},
+        {"lora_scaled": [str(adapter)]},
+        {"lora_scaled": [None, 1]},
+        {"model_draft": 3},
+        {"batch_size": "invalid"},
+        {"threads": "invalid"},
+    ):
+        with pytest.raises(ServerError) as managed_error:
+            validate_profile_server_args(config, profile("managed", server_args=invalid))
+        with pytest.raises(ServerError) as legacy_error:
+            await legacy.start_server(model.name, invalid)
+        assert str(legacy_error.value) == str(managed_error.value)
+    assert not launches
