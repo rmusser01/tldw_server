@@ -31,7 +31,16 @@ from tldw_Server_API.app.core.Workspaces.eligibility import (
 from tldw_Server_API.app.core.Workspaces.membership_models import (
     WORKSPACE_MEMBERSHIP_MAX_METADATA_BYTES,
     WORKSPACE_MEMBERSHIP_MAX_PROVENANCE_BYTES,
+    WorkspaceMembershipResourceType,
+    WorkspaceMembershipRole,
+    WorkspaceMembershipTransferPolicy,
     normalize_membership_json_object,
+)
+from tldw_Server_API.app.core.Workspaces.models import (
+    WorkspaceRuntimeBindingKind,
+    WorkspaceRuntimeBindingOwnerDomain,
+    WorkspaceRuntimeBindingPortability,
+    WorkspaceRuntimeBindingStatus,
 )
 from tldw_Server_API.app.core.Workspaces.runtime_bindings import (
     normalize_runtime_binding_payload,
@@ -83,27 +92,6 @@ WorkspaceProjectRootState = Literal[
     "cleanup_pending",
     "archived",
 ]
-WorkspaceMembershipResourceType = Literal[
-    "workspace_note",
-    "media",
-    "workspace_source",
-    "workspace_artifact",
-    "chat",
-    "prompt",
-    "workflow",
-    "watchlist",
-    "acp_session",
-    "sandbox_session",
-]
-WorkspaceMembershipRole = Literal[
-    "member",
-    "source",
-    "artifact",
-    "conversation",
-    "runtime",
-    "reference",
-]
-WorkspaceMembershipTransferPolicy = Literal["link", "copy", "promote", "import"]
 
 WorkspaceSourceSavedViewType = Literal["pdf", "video", "audio", "website", "document", "text"]
 WorkspaceSourceSavedViewStatus = Literal["processing", "ready", "error"]
@@ -1075,50 +1063,6 @@ class WorkspaceRuntimeBinding(BaseModel):
     state: WorkspaceCapabilityServiceState
     reason_code: str | None = None
     management_surface: str | None = None
-
-
-WorkspaceRuntimeBindingKind = Literal[
-    "repo",
-    "git_worktree",
-    "local_path",
-    "workspace_project_root",
-    "acp_execution_workspace",
-    "acp_session",
-    "acp_run",
-    "sandbox_root",
-    "sandbox_session",
-    "mcp_workspace_set",
-    "remote_runtime",
-]
-WorkspaceRuntimeBindingOwnerDomain = Literal[
-    "workspaces",
-    "acp",
-    "sandbox",
-    "mcp",
-    "jobs",
-    "workflows",
-    "watchlists",
-    "external",
-]
-WorkspaceRuntimeBindingStatus = Literal[
-    "ready",
-    "missing",
-    "inspect-only",
-    "blocked",
-    "provisioning",
-    "unavailable",
-    "detached",
-    "conflict",
-    "runtime-missing",
-    "archived",
-    "unsupported",
-]
-WorkspaceRuntimeBindingPortability = Literal[
-    "reference",
-    "metadata-only",
-    "local-only",
-    "copy",
-]
 
 
 class WorkspaceRuntimeBindingRedactionReport(BaseModel):

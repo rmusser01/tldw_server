@@ -6,23 +6,31 @@ import binascii
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal, get_args
 
+WorkspaceMembershipResourceType = Literal[
+    "workspace_note",
+    "media",
+    "workspace_source",
+    "workspace_artifact",
+    "chat",
+    "prompt",
+    "workflow",
+    "watchlist",
+    "acp_session",
+    "sandbox_session",
+]
+WorkspaceMembershipRole = Literal[
+    "member",
+    "source",
+    "artifact",
+    "conversation",
+    "runtime",
+    "reference",
+]
+WorkspaceMembershipTransferPolicy = Literal["link", "copy", "promote", "import"]
 
-WORKSPACE_MEMBERSHIP_RESOURCE_TYPES = frozenset(
-    {
-        "workspace_note",
-        "media",
-        "workspace_source",
-        "workspace_artifact",
-        "chat",
-        "prompt",
-        "workflow",
-        "watchlist",
-        "acp_session",
-        "sandbox_session",
-    }
-)
+WORKSPACE_MEMBERSHIP_RESOURCE_TYPES = frozenset(get_args(WorkspaceMembershipResourceType))
 WORKSPACE_MEMBERSHIP_FUTURE_RESOURCE_TYPES = frozenset(
     {
         "note",
@@ -33,10 +41,8 @@ WORKSPACE_MEMBERSHIP_FUTURE_RESOURCE_TYPES = frozenset(
         "study_pack",
     }
 )
-WORKSPACE_MEMBERSHIP_ROLES = frozenset(
-    {"member", "source", "artifact", "conversation", "runtime", "reference"}
-)
-WORKSPACE_MEMBERSHIP_TRANSFER_POLICIES = frozenset({"link", "copy", "promote", "import"})
+WORKSPACE_MEMBERSHIP_ROLES = frozenset(get_args(WorkspaceMembershipRole))
+WORKSPACE_MEMBERSHIP_TRANSFER_POLICIES = frozenset(get_args(WorkspaceMembershipTransferPolicy))
 WORKSPACE_MEMBERSHIP_CURSOR_MAX_BYTES = 2048
 WORKSPACE_MEMBERSHIP_MAX_PROVENANCE_BYTES = 16 * 1024
 WORKSPACE_MEMBERSHIP_MAX_METADATA_BYTES = 16 * 1024
