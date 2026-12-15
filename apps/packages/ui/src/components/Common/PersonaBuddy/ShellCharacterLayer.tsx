@@ -11,10 +11,11 @@ type Props = {
   binding: ShellCharacterBinding
   pack: PersonaVisualPack
   reducedMotion: boolean
+  busy: boolean
 }
 
-export function ShellCharacterLayer({ binding, pack, reducedMotion }: Props) {
-  const { cue, clear } = useShellCharacterCue(binding, pack, reducedMotion)
+export function ShellCharacterLayer({ binding, pack, reducedMotion, busy }: Props) {
+  const { cue, clear } = useShellCharacterCue(binding, pack, reducedMotion, busy)
   const [ready, setReady] = React.useState<number | null>(null)
   const present = React.useCallback(() => {
     if (!cue || !cue.current() || performance.now() >= cue.deadline) clear()
@@ -24,7 +25,7 @@ export function ShellCharacterLayer({ binding, pack, reducedMotion }: Props) {
     // The video renderer keeps its authenticated raster on decode failure.
     if (error !== "video_playback_failed") clear()
   }, [clear])
-  if (!cue) return null
+  if (busy || !cue) return null
   return (
     <span
       key={cue.generation}

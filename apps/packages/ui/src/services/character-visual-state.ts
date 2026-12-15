@@ -16,6 +16,7 @@ type CharacterTarget = {
 }
 
 type VisualHost = CharacterTarget & {
+  presentationBlocked?: boolean
   shareableStates?: () => readonly string[]
   accepts: (state: string) => boolean
   present: (state: string, isCurrent: () => boolean) => void
@@ -85,9 +86,10 @@ function snapshotArtwork(bindings: VisualHost[]) {
     for (const state of states) {
       if (typeof state !== "string" || isPersonaVisualBuiltinStateId(state) ||
           !isPersonaVisualCustomStateIdText(state) || !tryArtwork(() => host.accepts(state))) continue
+      labels.add(state)
+      if (host.presentationBlocked) continue
       if (!artwork.has(host)) artwork.set(host, new Set())
       artwork.get(host)!.add(state)
-      labels.add(state)
     }
   }
   return { artwork, states: [...labels].sort().slice(0, 16) }
@@ -115,7 +117,9 @@ export function beginCharacterVisualTurn({
 }) {
   retireCharacterVisualTurn()
   const bindings = matchingHosts(ownerKey, conversationId, characterId)
-  const candidates = new Map<VisualHost, string | null>(bindings.map(host => [host, null]))
+  const candidates = new Map<VisualHost, string | null>(
+    bindings.filter(host => !host.presentationBlocked).map(host => [host, null])
+  )
   const { artwork, states } = snapshotArtwork(allowSharing && !signal.aborted ? bindings : [])
   const permitted = () => tryArtwork(() => allowSharing?.(states)) === true
   // A UUID plus at most 16 ASCII IDs of at most 96 bytes fits the 2048-byte cap.

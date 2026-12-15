@@ -31,6 +31,7 @@ import type { PersonaVisualRenderError, PersonaVisualVideoPresentation } from ".
 
 type BuddyShellDockProps = {
   characterBinding?: ShellCharacterBinding | null
+  characterBusy?: boolean
   buddySummary: PersonaBuddySummary
   personaId?: string | null
   isOpen: boolean
@@ -77,6 +78,7 @@ type BuddyShellDockProps = {
 
 export const BuddyShellDock: React.FC<BuddyShellDockProps> = ({
   characterBinding,
+  characterBusy = false,
   buddySummary,
   personaId = null,
   isOpen,
@@ -251,15 +253,16 @@ export const BuddyShellDock: React.FC<BuddyShellDockProps> = ({
                 onFailure={onVisualFailure}
                 onComplete={onVisualComplete}
               />
-              {characterBinding && !slot && !isOpen && !liveStatusLabel &&
-                liveControl?.feedback?.status !== "pending" &&
-                visualState === "idle" && companionPhase === "idle" && (
-                  <ShellCharacterLayer
-                    binding={characterBinding}
-                    pack={visualPack}
-                    reducedMotion={reducedMotion}
-                  />
-                )}
+              {characterBinding && (
+                <ShellCharacterLayer
+                  binding={characterBinding}
+                  pack={visualPack}
+                  reducedMotion={reducedMotion}
+                  busy={characterBusy || !!slot || isOpen || !!liveStatusLabel ||
+                    liveControl?.feedback?.status === "pending" ||
+                    visualState !== "idle" || companionPhase !== "idle"}
+                />
+              )}
             </div>
           </AvatarPat>
         ) : (

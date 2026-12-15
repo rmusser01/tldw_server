@@ -10,6 +10,11 @@ import {
 import { getPersonaVisualPack, listPersonaVisualPacks } from "@/services/persona-visuals"
 import type { PersonaVisualPack } from "@/types/persona-visuals"
 import { beginCharacterVisualTurn, retireCharacterVisualTurn, shareableCharacterStates } from "@/services/character-visual-state"
+import { getBuddyPreferences } from "@/services/persona-buddy"
+import { tldwClient } from "@/services/tldw/TldwApiClient"
+import { wantsVisualStream } from "@/services/visual-state-permission"
+import { chatDraftOwnerKey } from "@/utils/chat-draft-owner"
+import CharacterReactionSettings from "../CharacterReactionSettings"
 import { useStoreMessageOption } from "@/store/option"
 import { useBuddyManagementStore } from "@/store/buddy-management"
 import { usePersonaVisualRuntimeStore } from "@/store/persona-visual-runtime"
@@ -37,7 +42,25 @@ const mocks = vi.hoisted(() => ({
   }>
 }))
 
-vi.mock("../shellCharacterBinding", () => ({ useShellCharacterBinding: mocks.binding }))
+vi.mock("../shellCharacterBinding", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../shellCharacterBinding")>()),
+  useShellCharacterBinding: mocks.binding
+}))
+
+vi.mock("react-i18next", () => ({
+  useTranslation: () => ({ t: (_: string, fallback: string) => fallback })
+}))
+
+vi.mock("@/hooks/chat/useHistorySelection", () => {
+  const owner = {
+    kind: "native", conversation_id: "conversation", validate_lease: () => true,
+    request_scope: { userId: 1, config: { serverUrl: "https://owner.test", authMode: "multi-user" } }
+  }
+  const getCurrent = () => ({
+    owner, view: { conversation_id: owner.conversation_id, view_session_id: "one" }
+  })
+  return { useHistorySelectionContext: () => ({ ...getCurrent(), getCurrent }) }
+})
 
 vi.mock("../personaCompanionEngine", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../personaCompanionEngine")>()
@@ -679,6 +702,7 @@ describe("BuddyShellHost real companion integration", () => {
     })
 
     afterEach(() => {
+      vi.mocked(listPersonaVisualPacks).mockReset()
       HTMLImageElement.prototype.decode = originalDecode
     })
 
@@ -756,6 +780,93 @@ describe("BuddyShellHost real companion integration", () => {
       expect(screen.getByTestId("persona-buddy-dock")).toHaveStyle({ left: "20px", top: "100px" })
       expect(screen.getByTestId("persona-buddy-dock")).toHaveAttribute("data-companion-requested-state", "idle")
     })
+
+    it("keeps the checked sharing choice through an automatic action without replaying busy cues", async () => {
+      const previous = useStoreMessageOption.getState()
+      const scope = { userId: 1, config: { serverUrl: "https://owner.test", authMode: "multi-user" as const } }
+      const address = { ownerKey: chatDraftOwnerKey(scope), conversationId: "conversation", characterId: "42" }
+      mocks.binding.mockReturnValue({ ...link, ...address, requestScope: scope })
+      mocks.visualPack = {
+        ...mocks.visualPack, user_id: "1",
+        review: { pack_id: mocks.visualPack?.id, user_id: "1", fingerprint: "f".repeat(64) },
+        companion_behavior: {
+          schema_version: 1, entries: [{ state: clickState, trigger: "ambient", category: "reaction" }]
+        }
+      }
+      vi.mocked(getBuddyPreferences).mockResolvedValueOnce({ ambient_mode: "expressive", version: 1, stored: true })
+      vi.spyOn(tldwClient, "getChat").mockResolvedValue({
+        id: "conversation", title: "Conversation", created_at: "2026-01-01",
+        scope_type: "global", character_id: 42, assistant_kind: "character", assistant_id: "42"
+      })
+      vi.spyOn(Math, "random").mockReturnValue(0)
+      vi.useFakeTimers()
+      useStoreMessageOption.setState({
+        serverChatId: "conversation", serverChatCharacterId: 42, serverChatAssistantKind: "character",
+        temporaryChat: false, selectedModel: "tldw:openai:gpt-4o-mini"
+      })
+      try {
+        const view = renderControllableRealHost()
+        render(<CharacterReactionSettings conversationId="conversation" characterId="42" />)
+        await act(async () => {})
+        fireEvent.click(screen.getByText("Buddy reactions"))
+        await act(async () => { fireEvent.click(screen.getByRole("checkbox")) })
+        expect(screen.getByRole("checkbox")).toBeChecked()
+        await act(async () => { vi.advanceTimersByTime(30_000) })
+        expect(screen.getByTestId("persona-buddy-dock")).toHaveAttribute("data-companion-phase", "action")
+        expect(screen.getByRole("checkbox")).toBeChecked()
+        const during = beginCharacterVisualTurn({ ...address, attemptId: "attempt", signal: new AbortController().signal })
+        during.event({ state: "joy", at_char: 0 }, 0)
+        await act(async () => { vi.advanceTimersByTime(3000) })
+        expect(screen.getByTestId("persona-buddy-dock")).toHaveAttribute("data-companion-phase", "idle")
+        await settle(during)
+        expect(cue()).toBeNull()
+        act(() => view.setContext({ ...context, live_voice_is_listening: true }))
+        expect(screen.getByRole("checkbox")).toBeChecked()
+        expect(wantsVisualStream(address.ownerKey, "conversation", "42", "gpt-4o-mini")).toBe(true)
+      } finally {
+        cleanup()
+        useStoreMessageOption.setState(previous)
+      }
+    })
+
+    it.each(["replaced", "archived", "deleted", "failed"])(
+      "revalidates on visibility return without a local activation event (%s)",
+      async (change) => {
+        await mount()
+        const visibility = vi.spyOn(document, "visibilityState", "get")
+        const names = () => shareableCharacterStates(target.ownerKey, target.conversationId, target.characterId)
+        expect(names()).toContain("joy")
+        const pack = mocks.visualPack as unknown as PersonaVisualPack
+        const replacement = {
+          ...pack, revision_number: 3,
+          manifest: { ...pack.manifest, states: { idle: { animation_id: "idle" }, wave: { animation_id: "drag" } } }
+        } as PersonaVisualPack
+        let finish!: () => void
+        vi.mocked(listPersonaVisualPacks).mockClear().mockImplementationOnce(() => new Promise((resolve, reject) => {
+          finish = () => {
+            if (change === "failed") reject(new Error("offline"))
+            else if (change === "deleted") resolve({ packs: [], active_pack: null })
+            else if (change === "archived") resolve({ packs: [{ ...pack, status: "archived" }], active_pack: null })
+            else resolve({ packs: [replacement], active_pack: replacement })
+          }
+        }))
+        await act(async () => {
+          visibility.mockReturnValue("hidden")
+          document.dispatchEvent(new Event("visibilitychange"))
+          visibility.mockReturnValue("visible")
+          document.dispatchEvent(new Event("visibilitychange"))
+        })
+        expect(names()).toEqual([])
+        expect(listPersonaVisualPacks).toHaveBeenCalledWith(link.personaId, link.requestScope)
+        const pending = begin()
+        await act(async () => finish())
+        expect(names()).toEqual(change === "replaced" ? ["wave"] : [])
+        await settle(pending)
+        expect(cue()).toBeNull()
+        await settle()
+        expect(cue()).toBeNull()
+      }
+    )
 
     it("offers exact custom state names and honors only the negotiated cue", async () => {
       await mount()

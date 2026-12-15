@@ -274,14 +274,6 @@ const BuddyShellHostInner: React.FC<BuddyShellHostInnerProps> = ({
     return () => window.removeEventListener("keydown", closeOnEscape)
   }, [closeControls, isOpen])
 
-  React.useEffect(() => {
-    const handleVisibility = () => setVisibility(
-      document.visibilityState === "hidden" ? "hidden" : "visible"
-    )
-    document.addEventListener("visibilitychange", handleVisibility)
-    return () => document.removeEventListener("visibilitychange", handleVisibility)
-  }, [])
-
   React.useLayoutEffect(() => {
     const clampPersistedPosition = () => {
       const nextViewport = {
@@ -575,27 +567,38 @@ const BuddyShellHostInner: React.FC<BuddyShellHostInnerProps> = ({
 
   React.useEffect(() => {
     if (typeof window === "undefined") return undefined
+    const refreshPack = () => {
+      visualPackRequestRef.current = null
+      setVisualPack(null)
+      setVisualPackRefreshNonce((current) => current + 1)
+    }
+    const handleVisibility = () => {
+      const hidden = document.visibilityState === "hidden"
+      setVisibility(hidden ? "hidden" : "visible")
+      // Another tab can change the active pack without a local activation event.
+      if (binding && !hidden) refreshPack()
+    }
     const handlePackActivated = (event: Event) => {
       const detail = (event as CustomEvent<{ personaId?: unknown }>).detail
       const eventPersonaId = String(detail?.personaId ?? "").trim()
       const activePersonaId = String(
         resolvedPersona.activePersonaId ?? ""
       ).trim()
-      if (eventPersonaId && eventPersonaId === activePersonaId) {
-        setVisualPackRefreshNonce((current) => current + 1)
-      }
+      if (eventPersonaId && eventPersonaId === activePersonaId) refreshPack()
     }
+    document.addEventListener("visibilitychange", handleVisibility)
     window.addEventListener(
       PERSONA_VISUAL_PACK_ACTIVATED_EVENT,
       handlePackActivated
     )
     return () => {
+      document.removeEventListener("visibilitychange", handleVisibility)
       window.removeEventListener(
         PERSONA_VISUAL_PACK_ACTIVATED_EVENT,
         handlePackActivated
       )
     }
-  }, [resolvedPersona.activePersonaId])
+  }, [binding, resolvedPersona.activePersonaId])
 
   React.useEffect(() => {
     const activePersonaId = String(resolvedPersona.activePersonaId || "").trim()
@@ -649,13 +652,13 @@ const BuddyShellHostInner: React.FC<BuddyShellHostInnerProps> = ({
     let cancelled = false
     void request.promise.then(
       (activePack) => {
-        if (!cancelled) {
+        if (!cancelled && visualPackRequestRef.current === request) {
           setVisualPack(activePack)
           setVisualPackLoadStatus("loaded")
         }
       },
       (error) => {
-        if (!cancelled) {
+        if (!cancelled && visualPackRequestRef.current === request) {
           setVisualPack(null)
           setVisualPackLoadStatus("error")
           setVisualPackLoadError(error)
@@ -1099,17 +1102,18 @@ const BuddyShellHostInner: React.FC<BuddyShellHostInnerProps> = ({
     !videoTiming.mirrorSafeStates.includes(requestedState)
   ) ? "right" : companionSnapshot.turnPresentationFacing ?? companionSnapshot.facing
 
-  const allowCharacterCue = binding && binding.personaId === resolvedPersona.activePersonaId &&
+  const allowCharacterCue =
     visualState === "idle" && !applicableRuntimeOverride &&
     !renderContext.live_voice_is_listening &&
     (!renderContext.live_voice_state || renderContext.live_voice_state === "idle") &&
     !renderContext.active_tool_name && !renderContext.active_tool_status &&
     !renderContext.wake_armed && (!renderContext.recovery_mode || renderContext.recovery_mode === "none") &&
-    !focusWithin && !isDragging && !nudgeActive && visibility === "visible"
+    !focusWithin && !isDragging && !nudgeActive
 
   return createPortal(
     <BuddyShellDock
-      characterBinding={allowCharacterCue ? binding : null}
+      characterBinding={visibility === "visible" && binding?.personaId === resolvedPersona.activePersonaId ? binding : null}
+      characterBusy={!allowCharacterCue}
       buddySummary={dockSummary}
       personaId={resolvedPersona.activePersonaId}
       isOpen={isOpen}

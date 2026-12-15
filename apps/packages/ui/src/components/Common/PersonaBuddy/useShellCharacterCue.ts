@@ -22,7 +22,8 @@ type Cue = {
 export function useShellCharacterCue(
   binding: ShellCharacterBinding,
   pack: PersonaVisualPack,
-  reducedMotion: boolean
+  reducedMotion: boolean,
+  busy: boolean
 ) {
   const thinking = useStoreMessageOption((state) => Boolean(state.streaming || state.isProcessing))
   const [cue, setCue] = React.useState<Cue | null>(null)
@@ -32,49 +33,44 @@ export function useShellCharacterCue(
     if (!isLinkedShellPack(pack, binding)) return
     const states = shellCharacterStates(pack, reducedMotion)
     if (!states.length) return
-    let detach: (() => void) | undefined
     const current = () => document.visibilityState !== "hidden" &&
       !useBuddyManagementStore.getState().attached && binding.isCurrent()
-    const bind = () => {
-      detach?.()
-      if (!current()) return
-      const accepts = (state: string): state is PersonaVisualCustomStateId =>
-        current() && states.some((candidate) => candidate === state)
-      detach = subscribeCharacterVisualHost({
-        ownerKey: binding.ownerKey,
-        conversationId: binding.conversationId,
-        characterId: binding.characterId,
-        shareableStates: () => current() ? states : [],
-        accepts,
-        present(state, ownsTurn) {
-          if (!accepts(state) || !ownsTurn()) return
-          setCue({
-            state,
-            generation: ++generation.current,
-            current: () => current() && ownsTurn(),
-            deadline: performance.now() + 1000,
-            playing: false
-          })
-        },
-        clear: () => setCue(null)
-      })
-    }
+    if (!current()) return
+    const accepts = (state: string): state is PersonaVisualCustomStateId =>
+      current() && states.some((candidate) => candidate === state)
+    // Busy transitions retire captured playback while keeping the same approved names.
+    const detach = subscribeCharacterVisualHost({
+      ownerKey: binding.ownerKey,
+      conversationId: binding.conversationId,
+      characterId: binding.characterId,
+      presentationBlocked: busy,
+      shareableStates: () => current() ? states : [],
+      accepts,
+      present(state, ownsTurn) {
+        if (!accepts(state) || !ownsTurn()) return
+        setCue({
+          state,
+          generation: ++generation.current,
+          current: () => current() && ownsTurn(),
+          deadline: performance.now() + 1000,
+          playing: false
+        })
+      },
+      clear: () => setCue(null)
+    })
     const invalidatePack = (event: Event) => {
       const detail = (event as CustomEvent<{ personaId?: string }>).detail
-      if (detail?.personaId === binding.personaId) {
-        document.removeEventListener("visibilitychange", bind)
-        detach?.()
-      }
+      if (detail?.personaId === binding.personaId) detach()
     }
-    bind()
-    document.addEventListener("visibilitychange", bind)
+    // Only the host can resubscribe, after its scoped pack read succeeds.
+    document.addEventListener("visibilitychange", detach)
     window.addEventListener(PERSONA_VISUAL_PACK_ACTIVATED_EVENT, invalidatePack)
     return () => {
-      document.removeEventListener("visibilitychange", bind)
+      document.removeEventListener("visibilitychange", detach)
       window.removeEventListener(PERSONA_VISUAL_PACK_ACTIVATED_EVENT, invalidatePack)
-      detach?.()
+      detach()
     }
-  }, [binding, pack, reducedMotion])
+  }, [binding, pack, reducedMotion, busy])
 
   const clear = React.useCallback(() => {
     setCue((active) => active === cue ? null : active)
