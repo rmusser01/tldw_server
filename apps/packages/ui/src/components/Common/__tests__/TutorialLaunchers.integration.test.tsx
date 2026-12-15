@@ -138,7 +138,7 @@ async function askForKnowledge(
   fireEvent.click(screen.getByRole("button", { name: "Ask guide" }))
 }
 
-const answer = (target: string | null) =>
+const answer = (target: string | null, message = "Try Knowledge.") =>
   new Response(
     JSON.stringify({
       choices: [
@@ -146,7 +146,7 @@ const answer = (target: string | null) =>
           message: {
             content: JSON.stringify({
               target,
-              message: "Try Knowledge.",
+              message,
               expression: "happy"
             })
           }
@@ -668,4 +668,71 @@ it("actual Notes dialog close completion preserves tour focus and returns to its
   expect(
     screen.getByRole("textbox", { name: "Exact Notes launch draft" })
   ).toHaveValue("Exact Notes draft.  ")
+})
+
+it.each(["new-chat-button", "chat-sidebar-new-chat"])(
+  "points Start Fresh at the visible %s instead of the draft",
+  async (testId) => {
+    const { askGuide } = await import("../guide-answer")
+    const request = vi.spyOn(tldwClient, "createChatCompletion").mockResolvedValue(
+      answer("Start Fresh", "Choose New chat.")
+    )
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(10, 10, 120, 40)
+    )
+    render(
+      <>
+        {testId === "chat-sidebar-new-chat" && (
+          <button disabled data-testid="new-chat-button" />
+        )}
+        <button data-testid={testId}>New saved chat</button>
+        <textarea data-testid="chat-input" />
+        <MemoryRouter initialEntries={["/chat"]}>
+          <TutorialRunner />
+        </MemoryRouter>
+      </>
+    )
+    const { point, tutorialId } = await askGuide({
+      model: "llama.cpp:local",
+      pathname: "/chat",
+      completedTutorialIds: [],
+      translate: (_key, fallback) => fallback,
+      question: "Where can I start a new chat?",
+      signal: new AbortController().signal
+    })
+    const instructions = request.mock.calls[0][0].messages[0].content
+    expect(instructions).toMatch(/Start Fresh: .*new chat/i)
+    expect(instructions).not.toMatch(/Start Fresh: .*?(sidebar|shortcut)/i)
+    expect(point?.element).toBe(screen.getByTestId(testId))
+    act(() => useTutorialStore.getState().startTutorial(tutorialId!, undefined, point))
+    expect(await screen.findByText("Choose New chat.")).toBeVisible()
+    fireEvent.click(document.querySelector('[data-action="primary"]')!)
+    await waitFor(() => expect(useTutorialStore.getState().activeRun).toBeNull())
+  }
+)
+
+it("omits absent, hidden and disabled Chat controls from guide choices", async () => {
+  const { askGuide } = await import("../guide-answer")
+  const request = vi.spyOn(tldwClient, "createChatCompletion").mockResolvedValue(answer(null))
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(10, 10, 120, 40)
+  )
+  render(
+    <>
+      <button hidden data-testid="new-chat-button" />
+      <button disabled data-testid="composer-options-toggle" />
+      <textarea data-testid="chat-input" />
+    </>
+  )
+  await askGuide({
+    model: "llama.cpp:local",
+    pathname: "/chat",
+    completedTutorialIds: [],
+    translate: (_key, fallback) => fallback,
+    question: "What can I do here?",
+    signal: new AbortController().signal
+  })
+  const grammar = request.mock.calls[0][0].extra_body?.grammar
+  expect(grammar).toContain("Start a Conversation")
+  expect(grammar).not.toMatch(/Choose a Model|Customize Responses|Start Fresh/)
 })
