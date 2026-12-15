@@ -7,7 +7,7 @@ import hashlib
 import json
 from datetime import datetime, timedelta, timezone
 
-from apscheduler.events import EVENT_JOB_EXECUTED, EVENT_JOB_MISSED
+from apscheduler.events import EVENT_JOB_EXECUTED, EVENT_JOB_MISSED, JobExecutionEvent
 from apscheduler.executors.asyncio import AsyncIOExecutor, run_coroutine_job
 from apscheduler.executors.base import MaxInstancesReachedError
 from apscheduler.job import Job
@@ -18,6 +18,13 @@ class RecurringCronTrigger(CronTrigger):
     """Spread a schedule across its jitter window by a repeatable UTC time offset."""
 
     delay = timedelta(0)
+
+    @staticmethod
+    def grace_cutoff(now: datetime, seconds: int) -> datetime:
+        """Zero allows the delivery second itself, with no later catch-up."""
+        if seconds == 0:
+            return now.replace(microsecond=0)
+        return now - timedelta(seconds=seconds)
 
     def spread(self, schedule_id: str, seconds: int) -> None:
         self.jitter = seconds or None
@@ -96,7 +103,16 @@ class RecurringCronExecutor(AsyncIOExecutor):
                     kwargs={**job.kwargs, "scheduled_for": nominal},
                     misfire_grace_time=job.misfire_grace_time,
                 )
-                [event] = await run_coroutine_job(bound, job._jobstore_alias, [due], self._logger.name)
+                # Only our cron registration uses None for zero grace. Compare
+                # delivery time (including jitter), not the nominal UTC slot.
+                if (
+                    isinstance(trigger, RecurringCronTrigger)
+                    and bound.misfire_grace_time is None
+                    and due < trigger.grace_cutoff(datetime.now(timezone.utc), 0)
+                ):
+                    event = JobExecutionEvent(EVENT_JOB_MISSED, job.id, job._jobstore_alias, due)
+                else:
+                    [event] = await run_coroutine_job(bound, job._jobstore_alias, [due], self._logger.name)
                 events.append(event)
                 if event.code == EVENT_JOB_MISSED or (event.code == EVENT_JOB_EXECUTED and event.retval is not False):
                     self._confirm_times(job, first, due)

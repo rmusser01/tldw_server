@@ -550,7 +550,8 @@ def test_add_acp_job_applies_explicit_concurrency_metadata(monkeypatch):
     assert captured_jobs[1]["id"] == "acp-skip"
     assert captured_jobs[1]["max_instances"] == 1
     assert captured_jobs[1]["coalesce"] is True
-    assert captured_jobs[1]["misfire_grace_time"] == 0
+    # APScheduler rejects 0, so RecurringCronExecutor enforces the delivery second.
+    assert captured_jobs[1]["misfire_grace_time"] is None
     assert history_updates == [{"next_run_at": next_run.isoformat()}] * 2
 
 def test_create_with_message_list_prompt(scheduler):

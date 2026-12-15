@@ -567,7 +567,13 @@ class _WFRecurringScheduler:
         job = self._aps.get_job(schedule.id)
         args = (schedule.id, user_id)
         kwargs = {"expected_cron": self._cron_definition(schedule)}
-        options = {"max_instances": max_instances, "coalesce": coalesce, "misfire_grace_time": misfire_grace_time}
+        # APScheduler rejects zero. Disable its elapsed-time check only for
+        # zero grace, which RecurringCronExecutor checks at cron resolution.
+        options = {
+            "max_instances": max_instances,
+            "coalesce": coalesce,
+            "misfire_grace_time": misfire_grace_time or None,
+        }
         db = self._get_db(self._schedule_sources.get(schedule.id, user_id))
         cursor = schedule.dispatch_cursor
         now = datetime.now(dt.timezone.utc)
@@ -584,8 +590,9 @@ class _WFRecurringScheduler:
             due = trigger.get_next_fire_time(None, earliest)
         # Bound restart enumeration by the delivery window. Older slots have
         # already missed their grace period. Persist UTC for cross-store CAS.
-        if due is not None and due < now - dt.timedelta(seconds=misfire_grace_time):
-            due = trigger.get_next_fire_time(None, now - dt.timedelta(seconds=misfire_grace_time))
+        cutoff = trigger.grace_cutoff(now, misfire_grace_time)
+        if due is not None and due < cutoff:
+            due = trigger.get_next_fire_time(None, cutoff)
         if due is not None:
             restored = trigger.nominal_time(due).isoformat()
             if cursor != restored and not db.advance_dispatch_cursor(schedule, cursor, restored):
