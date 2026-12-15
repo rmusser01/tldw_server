@@ -550,12 +550,12 @@ export const DocumentGeneratorDrawer: React.FC<DocumentGeneratorDrawerProps> = (
         </Alert>
       )}
 
-      <div className="space-y-4">
+      <div className="space-y-4 text-caption">
         <div className="space-y-1">
-          <div className="text-xs font-semibold uppercase tracking-wide text-text-subtle">
+          <div className="text-label font-semibold uppercase text-text-subtle">
             {t("playground:documentGenerator.source", "Source")}
           </div>
-          <div className="text-xs text-text-muted">
+          <div className="break-words text-text-muted">
             {conversationId
               ? t(
                   "playground:documentGenerator.sourceId",
@@ -568,7 +568,7 @@ export const DocumentGeneratorDrawer: React.FC<DocumentGeneratorDrawerProps> = (
                 )}
           </div>
           {seedMessageId && (
-            <div className="text-[10px] text-text-subtle">
+            <div className="break-words text-text-subtle">
               {t(
                 "playground:documentGenerator.sourceMessageId",
                 "Message {{id}}",
@@ -580,7 +580,7 @@ export const DocumentGeneratorDrawer: React.FC<DocumentGeneratorDrawerProps> = (
 
         <div className="space-y-3">
           <div>
-            <div className="text-xs font-medium text-text">
+            <div className="font-medium text-text">
               {t("playground:documentGenerator.documentType", "Document type")}
             </div>
             <Select<DocumentType>
@@ -592,7 +592,7 @@ export const DocumentGeneratorDrawer: React.FC<DocumentGeneratorDrawerProps> = (
           </div>
 
           <div>
-            <div className="text-xs font-medium text-text">
+            <div className="font-medium text-text">
               {t("playground:documentGenerator.model", "Model")}
             </div>
             {modelOptions.length > 0 ? (
@@ -625,7 +625,7 @@ export const DocumentGeneratorDrawer: React.FC<DocumentGeneratorDrawerProps> = (
               </div>
             )}
             {activeProvider && (
-              <div className="mt-1 text-[10px] text-text-subtle">
+              <div className="mt-1 break-words text-text-subtle">
                 {t(
                   "playground:documentGenerator.providerLabel",
                   "Provider: {{provider}}",
@@ -637,7 +637,7 @@ export const DocumentGeneratorDrawer: React.FC<DocumentGeneratorDrawerProps> = (
 
           <div>
             <div className="flex items-center justify-between">
-              <div className="text-xs font-medium text-text">
+              <div className="font-medium text-text">
                 {t(
                   "playground:documentGenerator.specificMessage",
                   "Focus on a specific message"
@@ -664,7 +664,7 @@ export const DocumentGeneratorDrawer: React.FC<DocumentGeneratorDrawerProps> = (
           </div>
 
           <div>
-            <div className="text-xs font-medium text-text">
+            <div className="font-medium text-text">
               {t("playground:documentGenerator.customPrompt", "Custom prompt")}
             </div>
             <Input.TextArea
@@ -679,7 +679,7 @@ export const DocumentGeneratorDrawer: React.FC<DocumentGeneratorDrawerProps> = (
           </div>
 
           <div className="flex items-center justify-between">
-            <div className="text-xs font-medium text-text">
+            <div className="font-medium text-text">
               {t(
                 "playground:documentGenerator.asyncGeneration",
                 "Generate asynchronously"
@@ -696,13 +696,13 @@ export const DocumentGeneratorDrawer: React.FC<DocumentGeneratorDrawerProps> = (
           <div className="rounded-md border border-border bg-surface2 p-3">
             <div className="flex items-center justify-between">
               <div>
-                <div className="text-xs font-semibold text-text">
+                <div className="font-semibold text-text">
                   {t(
                     "playground:documentGenerator.promptPresetTitle",
                     "Prompt preset"
                   )}
                 </div>
-                <div className="text-[10px] text-text-muted">
+                <div className="text-text-muted">
                   {t(
                     "playground:documentGenerator.promptPresetHint",
                     "Customize the system/user prompts used for this document type."
@@ -815,18 +815,18 @@ export const DocumentGeneratorDrawer: React.FC<DocumentGeneratorDrawerProps> = (
         />
 
         <div className="space-y-2">
-          <div className="text-xs font-semibold uppercase tracking-wide text-text-subtle">
+          <div className="text-label font-semibold uppercase text-text-subtle">
             {t(
               "playground:documentGenerator.documentsTitle",
               "Generated documents"
             )}
           </div>
           {docsLoading ? (
-            <div className="text-xs text-text-muted">
+            <div className="text-text-muted">
               {t("playground:documentGenerator.loading", "Loading…")}
             </div>
           ) : documents.length === 0 ? (
-            <div className="text-xs text-text-muted">
+            <div className="text-text-muted">
               {t(
                 "playground:documentGenerator.noDocuments",
                 "No documents yet."
@@ -839,12 +839,12 @@ export const DocumentGeneratorDrawer: React.FC<DocumentGeneratorDrawerProps> = (
                   key={doc.id}
                   className="rounded-md border border-border bg-surface p-2"
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <div className="text-sm font-medium text-text">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1 basis-32 break-words">
+                      <div className="text-body font-medium text-text">
                         {doc.title || doc.document_type || "Document"}
                       </div>
-                      <div className="text-[10px] text-text-subtle">
+                      <div className="text-text-subtle">
                         {doc.document_type && (
                           <span className="mr-2">
                             {t(
@@ -883,7 +883,7 @@ export const DocumentGeneratorDrawer: React.FC<DocumentGeneratorDrawerProps> = (
 
         {jobs.length > 0 && (
           <div className="space-y-2">
-            <div className="text-xs font-semibold uppercase tracking-wide text-text-subtle">
+            <div className="text-label font-semibold uppercase text-text-subtle">
               {t(
                 "playground:documentGenerator.jobsTitle",
                 "Generation jobs"
@@ -893,21 +893,21 @@ export const DocumentGeneratorDrawer: React.FC<DocumentGeneratorDrawerProps> = (
               {jobs.map((job) => (
                 <div
                   key={job.job_id}
-                  className="rounded-md border border-border bg-surface2 p-2 text-xs"
+                  className="rounded-md border border-border bg-surface2 p-2"
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <div>
-                      <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0 flex-1 basis-32 break-words">
+                      <div className="flex flex-wrap items-center gap-2">
                         <Tag>{job.document_type || "doc"}</Tag>
                         <span className="text-text-subtle">
                           {job.status || "pending"}
                         </span>
                       </div>
-                      <div className="text-[10px] text-text-subtle">
+                      <div className="text-text-subtle">
                         {job.job_id}
                       </div>
                       {job.progress_percentage != null && (
-                        <div className="text-[10px] text-text-subtle">
+                        <div className="text-text-subtle">
                           {t(
                             "playground:documentGenerator.progress",
                             "{{percent}}% complete",
@@ -916,7 +916,7 @@ export const DocumentGeneratorDrawer: React.FC<DocumentGeneratorDrawerProps> = (
                         </div>
                       )}
                       {job.error_message && (
-                        <div className="text-[10px] text-danger">
+                        <div className="text-danger">
                           {job.error_message}
                         </div>
                       )}
@@ -960,7 +960,7 @@ export const DocumentGeneratorDrawer: React.FC<DocumentGeneratorDrawerProps> = (
         {activeDoc?.content ? (
           <React.Suspense
             fallback={
-              <div className="text-sm text-text-muted">
+              <div className="text-body text-text-muted">
                 {t("playground:documentGenerator.loading", "Loading…")}
               </div>
             }
@@ -971,7 +971,7 @@ export const DocumentGeneratorDrawer: React.FC<DocumentGeneratorDrawerProps> = (
             />
           </React.Suspense>
         ) : (
-          <div className="text-sm text-text-muted">
+          <div className="text-body text-text-muted">
             {t(
               "playground:documentGenerator.noContent",
               "No content available."
