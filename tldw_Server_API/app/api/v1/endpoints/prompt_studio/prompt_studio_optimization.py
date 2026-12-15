@@ -1366,6 +1366,13 @@ async def get_optimization(
             db=db,
         )
 
+        metrics = optimization.get("final_metrics") or {}
+        report = metrics.get("held_out")
+        if isinstance(report, dict) and report.get("protocol") == "studio_ablation_v1":
+            from tldw_Server_API.app.core.Prompt_Management.prompt_studio.ablation_worker import detail
+
+            state = db.get_bootstrap_state(optimization_id)
+            optimization = {**optimization, "final_metrics": {**metrics, "held_out": detail(db, state, report)}}
         if optimization.get("optimizer_type") == "bootstrap" and not (optimization.get("final_metrics") or {}).get("held_out"):
             optimization = {**optimization, "final_metrics": {**(optimization.get("final_metrics") or {}),
                                                               "held_out": {"protocol": "legacy_unverified"}}}

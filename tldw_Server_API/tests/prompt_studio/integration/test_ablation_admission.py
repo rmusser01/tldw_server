@@ -16,13 +16,30 @@ ACTOR = {"user_id": "7", "is_admin": True}
 MODEL = {"provider": "ollama", "model": "test"}
 
 
-def selection(db):
+def selection(db, *, structured=False):
     project = db.create_project(name="Experiment", user_id="7")["id"]
-    original = db.create_prompt(project, "Owner", user_prompt="Review {{q}}")
-    rewrite = db.create_prompt_version(original["id"], user_prompt="Who owns {{q}}?", change_description="Clarify")
+    if structured:
+        from tldw_Server_API.tests.prompt_studio.test_structured_prompt_versions import _make_prompt_definition_payload
+
+        sig = db.create_signature(project, "Output", input_schema=[], output_schema=[{"name": "owner"}])
+
+        def fields(task):
+            return {
+                "prompt_format": "structured",
+                "prompt_schema_version": 1,
+                "prompt_definition": _make_prompt_definition_payload(task),
+            }
+
+        original = db.create_prompt(project, "Owner", signature_id=sig["id"], **fields("Review {{input}}"))
+        rewrite = db.create_prompt_version(
+            original["id"], change_description="Clarify", frozen_signature=sig, **fields("Who owns {{input}}?")
+        )
+    else:
+        original = db.create_prompt(project, "Owner", user_prompt="Review {{q}}")
+        rewrite = db.create_prompt_version(original["id"], user_prompt="Who owns {{q}}?", change_description="Clarify")
     cases = []
     for i in range(6):
-        inputs = {"q": str(i)}
+        inputs = {"input" if structured else "q": str(i)}
         row = db.create_reviewed_case(
             project,
             {"name": str(i), "inputs": inputs, "expected_outputs": {"response": "Secret answer"}},
@@ -217,3 +234,34 @@ async def test_config_bound_and_missing_project(prompt_studio_dual_backend_db, m
     with pytest.raises(HTTPException) as error:
         await preview(db, {**data, "project_id": 9999999})
     assert error.value.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_concurrent_first_submission_and_signature_drift(prompt_studio_dual_backend_db, monkeypatch):
+    _, db = prompt_studio_dual_backend_db
+    data = selection(db, structured=True)
+    monkeypatch.setenv("TLDW_PS_ABLATION_ENABLED", "true")
+    calls = []
+
+    def dispatch(self, **kwargs):
+        calls.append(kwargs["idempotency_key"])
+        return {"uuid": "one-job"}
+
+    monkeypatch.setattr(PromptStudioJobsAdapter, "create_job", dispatch)
+    approved = await preview(db, data)
+    sig = db.get_prompt(data["rewrite_prompt_id"])["signature_id"]
+    db.update_signature(sig, {"output_schema": [{"name": "changed"}]})
+    with pytest.raises(HTTPException) as stale:
+        await launch(db, data, approved)
+    assert stale.value.status_code == 409 and not calls
+    db.update_signature(sig, {"output_schema": [{"name": "owner"}]})
+    fresh = await preview(db, data)
+    with ThreadPoolExecutor(2) as pool:
+        results = await asyncio.gather(
+            *(
+                asyncio.get_running_loop().run_in_executor(pool, lambda: asyncio.run(launch(db, data, fresh)))
+                for _ in range(2)
+            )
+        )
+    assert len({r["optimization"]["id"] for r in results}) == len(set(calls)) == 1
+    assert db.list_optimizations(project_id=data["project_id"])["pagination"]["total"] == 1

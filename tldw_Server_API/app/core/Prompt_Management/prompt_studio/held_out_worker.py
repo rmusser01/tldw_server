@@ -23,13 +23,15 @@ class _FrozenRunData:
         self.snapshot = snapshot
         self.validate = validate
         self.client_id = db.client_id
-        self.prompts = {snapshot["prompt"]["id"]: snapshot["prompt"]}
+        sources = snapshot.get("sources") or {"original": snapshot["prompt"]}
+        self.project_id = sources["original"]["project_id"]
+        self.prompts = {source["id"]: source for source in sources.values()}
 
     def get_prompt(self, prompt_id: int) -> dict | None:
         if not self.validate():
             raise RuntimeError("Bootstrap execution lease is unavailable")
         live = self.db.get_prompt(prompt_id)
-        if not live or live["project_id"] != self.snapshot["prompt"]["project_id"]:
+        if not live or live["project_id"] != self.project_id:
             raise ValueError("A selected prompt is unavailable")
         return self.prompts.get(prompt_id)
 
@@ -37,12 +39,12 @@ class _FrozenRunData:
         if not self.validate():
             raise RuntimeError("Bootstrap execution lease is unavailable")
         live = self.db.get_test_case(case_id)
-        if not live or live["project_id"] != self.snapshot["prompt"]["project_id"]:
+        if not live or live["project_id"] != self.project_id:
             raise ValueError("A selected case is unavailable")
         return self.snapshot["cases"][str(case_id)]
 
     def get_signature(self, signature_id: int) -> dict | None:
-        signature = self.snapshot["signature"]
+        signature = self.snapshot.get("signature") or self.snapshot.get("signatures", {}).get(str(signature_id))
         if signature and signature["id"] == signature_id:
             return signature
         return None
@@ -57,7 +59,7 @@ class _FrozenRunData:
             return self.db.create_test_run(**kwargs)
 
 
-async def run_held_out(
+async def _prepare_execution(
     db: Any,
     optimization_id: int,
     *,
@@ -68,8 +70,9 @@ async def run_held_out(
     model_config: dict,
     provider_credentials: Any,
     on_provider_success: Callable[[], Awaitable[None]] | None,
-) -> dict:
-    """Build one candidate, resume missing held-out sides, and compute a paired decision."""
+    renderer_version: str,
+) -> tuple:
+    """Claim one attempt and share live authority, inference and error handling."""
 
     def validate() -> None:
         if not validate_lease():
@@ -81,30 +84,35 @@ async def run_held_out(
     # A previous attempt may have checkpointed while this attempt was taking ownership.
     state = db.get_bootstrap_state(optimization_id)
     snapshot = state["snapshot"]
+
     async def check_authority() -> None:
         validate()
+        if state.get("version") == 1 and not db.bootstrap.active(optimization_id, attempt, lease):
+            raise RuntimeError("Ablation lease lost")
         if validate_access is not None:
             await validate_access(snapshot["actor"])
             validate()
 
     await check_authority()
-    if snapshot["renderer_version"] != RENDERER_VERSION:
+    if snapshot["renderer_version"] != renderer_version:
         raise ValueError("Unsupported bootstrap renderer version")
-    prompt = snapshot["prompt"]
-    baseline = prompt["id"]
-    preview = snapshot["preview"]
-    target_metric = preview["target_metric"]
-    sides = state["sides"]
     data = _FrozenRunData(db, snapshot, validate_lease)
     runner = TestRunner(data)
 
     async def after_provider() -> None:
+        if state.get("version") == 1 and not state["provider_succeeded"]:
+            await check_authority()
+            db.bootstrap.provider_succeeded(
+                optimization_id, attempt=attempt, lease=lease, validate_lease=validate_lease
+            )
+            state["provider_succeeded"] = True
         if on_provider_success is not None:
             await on_provider_success()
         await check_authority()
 
-    async def execute(version: int, case_id: int) -> dict:
+    async def execute(version: int, case_id: int, *, binding: dict | None = None) -> dict:
         await check_authority()
+        prompt = data.prompts[version]
         if prompt.get("signature_id") and not db.get_signature(prompt["signature_id"]):
             raise ValueError("The selected signature is unavailable")
         if not db.get_project(prompt["project_id"]):
@@ -122,6 +130,7 @@ async def run_held_out(
                 provider_credentials=provider_credentials,
                 on_provider_success=after_provider,
                 strict_provider_errors=True,
+                **({"ablation_binding": binding} if binding else {}),
             )
         except SanitizedProviderStreamError as error:
             await check_authority()
@@ -131,6 +140,41 @@ async def run_held_out(
         await check_authority()
         return result
 
+    return state, data, validate, check_authority, execute
+
+
+async def run_held_out(
+    db: Any,
+    optimization_id: int,
+    *,
+    attempt: int,
+    lease: str,
+    validate_lease: Callable[[], bool],
+    validate_access: Callable[[str], Awaitable[None]] | None = None,
+    model_config: dict,
+    provider_credentials: Any,
+    on_provider_success: Callable[[], Awaitable[None]] | None,
+) -> dict:
+    """Build one candidate, resume missing held-out sides, and compute a paired decision."""
+
+    state, data, validate, check_authority, execute = await _prepare_execution(
+        db,
+        optimization_id,
+        attempt=attempt,
+        lease=lease,
+        validate_lease=validate_lease,
+        validate_access=validate_access,
+        model_config=model_config,
+        provider_credentials=provider_credentials,
+        on_provider_success=on_provider_success,
+        renderer_version=RENDERER_VERSION,
+    )
+    snapshot = state["snapshot"]
+    prompt = snapshot["prompt"]
+    baseline = prompt["id"]
+    preview = snapshot["preview"]
+    target_metric = preview["target_metric"]
+    sides = state["sides"]
     candidate = state.get("candidate_id")
     demos = state.get("demonstrations") or []
     if candidate is None and preview["ready"] and not state.get("training_exhausted"):

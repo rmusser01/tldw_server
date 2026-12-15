@@ -283,6 +283,16 @@ class OptimizationsRepository:
                         if reason == "quota_exhausted":
                             reason = "budget_exhausted"
                         report = ablation_report(snapshot, checkpoint["sides"], checkpoint["variant_ids"], reason=reason)
+                        # Jobs may revoke completion after Studio published a winner.
+                        metrics = {}
+                        original = snapshot["sources"]["original"]["id"]
+                        record.update(optimized_prompt_id=original, initial_metrics=None, improvement_percentage=None)
+                        db._cursor_exec(
+                            conn,
+                            "UPDATE prompt_studio_optimizations SET optimized_prompt_id = ?, "
+                            "initial_metrics = NULL, improvement_percentage = NULL WHERE id = ?",
+                            (original, optimization_id),
+                        )
                     else:
                         report = held_out_report(
                             snapshot, checkpoint["sides"], candidate_id=checkpoint["candidate_id"], reason=reason

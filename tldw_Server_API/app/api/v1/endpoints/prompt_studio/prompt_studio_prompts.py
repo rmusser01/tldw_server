@@ -1217,7 +1217,7 @@ async def update_prompt(
             input_detail_attr="safe_message",
         ) from e
 
-@router.get("/{prompt_id}/lineage", response_model=LineageResponse)
+@router.get("/{prompt_id}/lineage", response_model=LineageResponse, response_model_exclude_unset=True)
 async def get_prompt_lineage(
     prompt_id: int = Path(..., gt=0),
     page: int = Query(1, ge=1),

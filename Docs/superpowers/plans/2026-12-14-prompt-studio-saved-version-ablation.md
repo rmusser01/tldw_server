@@ -190,7 +190,7 @@ identity = fingerprint(["studio_ablation_v1", project_id, initial_prompt_id,
 
 ## Stage 3. Execute, resume and publish safely
 
-**Status:** In Progress
+**Status:** Complete
 **Goal:** Persist truthful outputs and recover after failures without fabricating a winner.
 **Success criteria:** Four executions per intact row, one child per enhanced role and no uncommitted promotion.
 **Tests:** Tasks 4 and 5 with provider fakes and real Studio storage.
@@ -201,11 +201,11 @@ identity = fingerprint(["studio_ablation_v1", project_id, initial_prompt_id,
 
 **Interfaces.** Add `BootstrapRepository.ensure_ablation_children(optimization_id: int, *, attempt: int, lease: str, create: Callable[[str], dict], validate_lease: Callable[[], bool]) -> dict[str, int]` and a matching facade method. Add `run_ablation` with the keyword arguments and return envelope of `run_held_out`. Route by snapshot protocol at the existing measured bootstrap branch. Unknown protocols fail closed.
 
-- [ ] Extend the real processor scenario in ST `integration/test_reviewed_bootstrap_worker.py` as a new independent suite. Use the existing structured prompt payload factory and a legacy template. Stub the provider boundary and collect the actual messages, input case, prompt ID and normalized model settings. Inject an exception on the second child creation and a worker loss after the first durable cell.
-- [ ] Run `python -m pytest -q "$ST/integration/test_ablation_worker.py"`. Confirm the existing worker cannot build two children or produce the required four role IDs.
-- [ ] Claim the lease, reread the durable state, check current authorization and validate renderer version. Create both children under the same owning transaction. For each use `create_prompt_version` with the corresponding historical parent, frozen fields and signature, common demonstrations and an experimental label. Roll back the entire operation on either failure. Verify nested writes and sync records participate in rollback on both backends.
-- [ ] In DB `prompt_versions.py` use `name=f"Experiment {optimization_uuid} {role}"` for children, preserve family and historical parents and persist the role in provenance. Test normal source editing both before and after cancellation, retention on failure, selection and explicit deletion. Ensure the ordinary name’s next number is untouched.
-- [ ] Extend PS `test_runner.py` and DB `test_runs.py` with server-owned run metadata. Carry it through both exact and generic persistence paths. Store the following fields and reject any externally supplied substitute. Record output truncation before cutting at 4,000 characters and collect only observed usage. Assert adapter settings match preview including expanded defaults. Confirm no total-token fallback.
+- [x] Extend the real processor scenario in ST `integration/test_reviewed_bootstrap_worker.py` as a new independent suite. Use the existing structured prompt payload factory and a legacy template. Stub the provider boundary and collect the actual messages, input case, prompt ID and normalized model settings. Inject an exception on the second child creation and a worker loss after the first durable cell.
+- [x] Run `python -m pytest -q "$ST/integration/test_ablation_worker.py"`. Confirm the existing worker cannot build two children or produce the required four role IDs.
+- [x] Claim the lease, reread the durable state, check current authorization and validate renderer version. Create both children under the same owning transaction. For each use `create_prompt_version` with the corresponding historical parent, frozen fields and signature, common demonstrations and an experimental label. Roll back the entire operation on either failure. Verify nested writes and sync records participate in rollback on both backends.
+- [x] In DB `prompt_versions.py` use `name=f"Experiment {optimization_uuid} {role}"` for children, preserve family and historical parents and persist the role in provenance. Test normal source editing both before and after cancellation, retention on failure, selection and explicit deletion. Ensure the ordinary name’s next number is untouched.
+- [x] Extend PS `test_runner.py` and DB `test_runs.py` with server-owned run metadata. Carry it through both exact and generic persistence paths. Store the following fields and reject any externally supplied substitute. Record output truncation before cutting at 4,000 characters and collect only observed usage. Assert adapter settings match preview including expanded defaults. Confirm no total-token fallback.
 
 ```python
 binding = dict(optimization_uuid=optimization_uuid, protocol=snapshot["protocol"],
@@ -213,8 +213,8 @@ binding = dict(optimization_uuid=optimization_uuid, protocol=snapshot["protocol"
                preview_digest=snapshot["preview"]["digest"])
 ```
 
-- [ ] Bind every stored run to the expected project, six fields, score and unique ID before saving a cell. Have the provider callback persist success under lease independently of the grade, including before grader failure. A failed grade retains the run when available. Reject stale callbacks and a foreign experiment with identical case, prompt and model.
-- [ ] Support per-source frozen signatures in the execution adapter. Compare each augmented request to the previewed rendering before dispatch. Reuse `TestRunner.run_single_test`, live provider credentials, strict errors, existing budget scope and `side_outcome`. Validate lease and permissions before and after calls. Never regenerate examples. Extract the existing local `check_authority() -> None` and `execute(version: int, case_id: int) -> dict` coroutines from the paired worker for shared use. Iterate as follows on the normal path after populating the four-role matrix.
+- [x] Bind every stored run to the expected project, six fields, score and unique ID before saving a cell. Have the provider callback persist success under lease independently of the grade, including before grader failure. A failed grade retains the run when available. Reject stale callbacks and a foreign experiment with identical case, prompt and model.
+- [x] Support per-source frozen signatures in the execution adapter. Compare each augmented request to the previewed rendering before dispatch. Reuse `TestRunner.run_single_test`, live provider credentials, strict errors, existing budget scope and `side_outcome`. Validate lease and permissions before and after calls. Never regenerate examples. Extract the existing local `check_authority() -> None` and `execute(version: int, case_id: int) -> dict` coroutines from the paired worker for shared use. Iterate as follows on the normal path after populating the four-role matrix.
 
 ```python
 for index, case_id in enumerate(snapshot["preview"]["held_out_ids"]):
@@ -235,8 +235,8 @@ for index, case_id in enumerate(snapshot["preview"]["held_out_ids"]):
         sides[str(case_id)][role] = outcome
 ```
 
-- [ ] Persist failed provider/length cases with bounded reasons. Stop on authority loss, budget exhaustion or a stale lease. Guard role/ID membership and valid state transitions in `checkpoint_bootstrap_side`. Reject writes for foreign cases and stale attempts. Persist compact mutable state only in DB `_save`. Build the running report from the snapshot and checkpoint at detail read with reason `running`. Never project four-way state through the old candidate-only key list.
-- [ ] Verify no duplicated durable children or completed cells after redelivery. In a clean six-case fixture assert eight evaluation calls, no training calls, exactly two saved child IDs and identical demonstration inserts. Simulate changed live answers after launch and inspect the frozen grades. Run the new worker suite and existing reviewed bootstrap worker suite. Commit `Execute four saved variants with fenced cell checkpoints (TASK-16162)`.
+- [x] Persist failed provider/length cases with bounded reasons. Stop on authority loss, budget exhaustion or a stale lease. Guard role/ID membership and valid state transitions in `checkpoint_bootstrap_side`. Reject writes for foreign cases and stale attempts. Persist compact mutable state only in DB `_save`. Build the running report from the snapshot and checkpoint at detail read with reason `running`. Never project four-way state through the old candidate-only key list.
+- [x] Verify no duplicated durable children or completed cells after redelivery. In a clean six-case fixture assert eight evaluation calls, no training calls, exactly two saved child IDs and identical demonstration inserts. Simulate changed live answers after launch and inspect the frozen grades. Run the new worker suite and existing reviewed bootstrap worker suite. Commit `Execute four saved variants with fenced cell checkpoints (TASK-16162)`.
 
 ### Task 5. Fence the decision, recover the result and preserve compatibility
 
@@ -244,7 +244,7 @@ for index, case_id in enumerate(snapshot["preview"]["held_out_ids"]):
 
 **Interfaces.** Dispatch `matches_checkpointed_report(state, report) -> bool` and `summary_metrics(metrics) -> dict` by protocol. Provide `final_metrics.held_out` and per-version availability on authorized detail. Retain the accepted optimization ID for report reopening.
 
-- [ ] Write competing-cancellation and revoked-access tests at the last grade and immediately before commit. Copy the real lease/worker entry pattern from `test_final_checkpoint_cannot_publish_a_stopped_candidate`. On the stored record assert the following for a cancelled run with a high-scoring RE.
+- [x] Write competing-cancellation and revoked-access tests at the last grade and immediately before commit. Copy the real lease/worker entry pattern from `test_final_checkpoint_cannot_publish_a_stopped_candidate`. On the stored record assert the following for a cancelled run with a high-scoring RE.
 
 ```python
 held = record["final_metrics"]["held_out"]
@@ -254,8 +254,8 @@ assert record["optimized_prompt_id"] in (None, original_id)
 assert held["complete_count"] == held["held_out_count"]
 ```
 
-- [ ] Run the publication suite. Confirm it detects any candidate-only checkpoint access, early promotion or missing lease validation. Add a completed retry with no new provider marker, a tampered run ID, a missing cell and a changed signature.
-- [ ] Update the Jobs worker's explicit paired-protocol test, no-provider recovery proof and completion callback. Preserve the existing pair branch. Under the current lease derive the four-way report from durable state and compare the entire report. Refuse unknown roles, missing cells or tampered identities. Use the same decision function for finalization, stopped jobs and replay. First verify the complete frozen case and variant key sets and all persisted run-to-case and run-to-version links. Verify each successful grade has a durable run ID. A failed side may lack a run ID. A checkpoint with no provider success ever recorded cannot satisfy the provider check just by containing failures.
+- [x] Run the publication suite. Confirm it detects any candidate-only checkpoint access, early promotion or missing lease validation. Add a completed retry with no new provider marker, a tampered run ID, a missing cell and a changed signature.
+- [x] Update the Jobs worker's explicit paired-protocol test, no-provider recovery proof and completion callback. Preserve the existing pair branch. Under the current lease derive the four-way report from durable state and compare the entire report. Refuse unknown roles, missing cells or tampered identities. Use the same decision function for finalization, stopped jobs and replay. First verify the complete frozen case and variant key sets and all persisted run-to-case and run-to-version links. Verify each successful grade has a durable run ID. A failed side may lack a run ID. A checkpoint with no provider success ever recorded cannot satisfy the provider check just by containing failures.
 
 ```python
 if snapshot["protocol"] == "studio_ablation_v1":
@@ -266,10 +266,10 @@ if snapshot["protocol"] == "studio_ablation_v1":
     )
 ```
 
-- [ ] Verify all six binding fields, persisted scores, project and uniqueness at recovery and publication even if fresh inference also occurred. Exercise all-provider-failed, provider success with every grade failed, marker-only partial state and same-case wrong-job replay. Require an identical terminal state after restart. Test that neither failure path can recommend a change.
-- [ ] Modify API `schemas/prompt_studio_test.py` and `endpoints/prompt_studio/prompt_studio_test_cases.py` for authorized run detail and redacted experiment histories. Test sentinels across list, sync, exports, events and logs. Preserve ordinary history. Detail exposes verified identity, output state and limit. Test a literal truncation suffix, 4,000 and 4,001 characters, inaccessible output, and changed run binding. Redact inherited fields on nested summaries too.
-- [ ] Recheck source and child digests, liveness, actor and Jobs lease within the publication path. Preserve O for stale sources. Guard `optimized_prompt_id`, scores and terminal metrics in one transaction. Branch DB `OptimizationsRepository.update` on snapshot protocol when rebuilding cancelled/failed evidence. Return null relative improvement for a zero original. On authorized reads compute current availability separately from the frozen decision.
-- [ ] Run `python -m pytest -q "$ST/integration/test_ablation_publication.py" "$ST/unit/test_jobs_worker_completion_callbacks.py" "$ST/integration/test_reviewed_bootstrap_worker.py" "$ST/unit/test_optimization_atomic_transitions.py"`. Expect both complete recovery without fresh inference and refusal of forged evidence. Commit `Publish four-way evidence only under an authorized Jobs lease (TASK-16162)`.
+- [x] Verify all six binding fields, persisted scores, project and uniqueness at recovery and publication even if fresh inference also occurred. Exercise all-provider-failed, provider success with every grade failed, marker-only partial state and same-case wrong-job replay. Require an identical terminal state after restart. Test that neither failure path can recommend a change.
+- [x] Modify API `schemas/prompt_studio_test.py` and `endpoints/prompt_studio/prompt_studio_test_cases.py` for authorized run detail and redacted experiment histories. Test sentinels across list, sync, exports, events and logs. Preserve ordinary history. Detail exposes verified identity, output state and limit. Test a literal truncation suffix, 4,000 and 4,001 characters, inaccessible output, and changed run binding. Redact inherited fields on nested summaries too.
+- [x] Recheck source and child digests, liveness, actor and Jobs lease within the publication path. Preserve O for stale sources. Guard `optimized_prompt_id`, scores and terminal metrics in one transaction. Branch DB `OptimizationsRepository.update` on snapshot protocol when rebuilding cancelled/failed evidence. Return null relative improvement for a zero original. On authorized reads compute current availability separately from the frozen decision.
+- [x] Run `python -m pytest -q "$ST/integration/test_ablation_publication.py" "$ST/unit/test_jobs_worker_completion_callbacks.py" "$ST/integration/test_reviewed_bootstrap_worker.py" "$ST/unit/test_optimization_atomic_transitions.py"`. Expect both complete recovery without fresh inference and refusal of forged evidence. Commit `Publish four-way evidence only under an authorized Jobs lease (TASK-16162)`.
 
 ## Stage 4. Make the experiment usable in Chatbook
 
@@ -412,7 +412,13 @@ git diff --check origin/dev...HEAD
 
 ## Implementation checkpoint
 
-Stage 2 is complete locally. Gates for new admission default to off. Accepted receipts can be recovered with the switch off. The 72-test admission and contract run passed across SQLite and PostgreSQL. The Stage 3 worker supplies mutable-only checkpoint writes and running detail. Stage 5 measures resource use before rollout.
+Stages 2 and 3 are complete locally on `codex/studio-ablation-16162`. New submissions remain disabled by default. Stage 4 covers the Chatbook client. Stage 5 still gates rollout on cross-client verification and the large-selection tests.
+
+- Stage 2 commit `7d4a6d016af` adds preview and creation. The receipt survives lost responses and disabling new admissions. The schema comparison added just the two ablation paths. The admission and contract run passed 72 tests.
+- Stage 3 keeps execution and publication together in one commit so that a worker cannot execute this protocol before the completion checks are present. The worker uses the existing historical-version API and database facade. Both children are committed together. A six-case experiment made eight calls, including after a simulated interruption following the first durable cell. A real Jobs lease test verified completed replay without new inference, redaction and rejection of altered grades.
+- Local review covered receipt privacy, liveness, signature and configuration drift, run ownership, cancellation before and after Studio completion, partial scores, stale claims, and the ordinary history response. A separate evidence query reads bindings and grades without fetching full prompts or outputs. The authorized prompt picker includes experiment identity while examples remain on detail.
+- The Prompt Studio directory plus the backlog format check passed 1,866 tests with 17 skips and 32,556 warnings. Fourteen backend-specific cases skipped on the other backend, two cases required a local case limit and one used the unfinished test-case importer. No ablation test skipped. The separate authenticated run history and tenant isolation suites passed 24 tests. The final focused run passed 81 tests, including the added rollback, stale write and post-cancellation version checks. These suites overlap.
+- Tests used deterministic provider doubles. The local Ruff and Bandit comparisons found no new diagnostics. The Stage 3 scope retains 54 existing Ruff diagnostics and seven existing Bandit B311 findings in unrelated sampling code. Test scans exclude pytest assertions. ADR-332 remains proposed.
 
 ## Review coverage and rollout gates
 

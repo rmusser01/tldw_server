@@ -859,6 +859,18 @@ class OptimizationEngine:
         if strategy == "bootstrap" and callable(getattr(self.db, "get_bootstrap_state", None)):
             holdout_state = self.db.get_bootstrap_state(optimization_id)
         measured = isinstance(holdout_state, dict)
+        metrics = optimization.get("final_metrics")
+        held = metrics.get("held_out") if isinstance(metrics, dict) else None
+        expected = held.get("protocol") if isinstance(held, dict) else None
+        if measured or expected in ("studio_ablation_v1", "bootstrap_holdout_v1"):
+            protocol = ((holdout_state or {}).get("snapshot") or {}).get("protocol")
+            if (
+                not measured
+                or protocol != expected
+                or protocol not in ("studio_ablation_v1", "bootstrap_holdout_v1")
+                or (protocol == "studio_ablation_v1") != (holdout_state.get("version") == 1)
+            ):
+                raise ValueError("Missing or invalid held-out checkpoint")
         if measured and (holdout_attempt is None or validate_holdout_lease is None):
             raise ValueError("Held-out bootstrap requires an active Jobs lease")
 
@@ -896,12 +908,23 @@ class OptimizationEngine:
                 )
 
             elif measured:
-                from .held_out_worker import run_held_out
+                if protocol == "studio_ablation_v1":
+                    from .ablation_worker import run_ablation as execute_holdout
+                elif protocol == "bootstrap_holdout_v1":
+                    from .held_out_worker import run_held_out as execute_holdout
+                else:
+                    raise ValueError("Unsupported held-out protocol")
 
-                results = await run_held_out(
-                    self.db, optimization_id, attempt=holdout_attempt[0], lease=holdout_attempt[1],
-                    validate_lease=validate_holdout_lease, validate_access=validate_holdout_access, model_config=model_config,
-                    provider_credentials=provider_credentials, on_provider_success=on_provider_success,
+                results = await execute_holdout(
+                    self.db,
+                    optimization_id,
+                    attempt=holdout_attempt[0],
+                    lease=holdout_attempt[1],
+                    validate_lease=validate_holdout_lease,
+                    validate_access=validate_holdout_access,
+                    model_config=model_config,
+                    provider_credentials=provider_credentials,
+                    on_provider_success=on_provider_success,
                 )
             elif strategy == "bootstrap":
                 results = await self.bootstrap.optimize(
@@ -972,6 +995,15 @@ class OptimizationEngine:
                 if measured and validate_holdout_access is not None:
                     await validate_holdout_access(holdout_state["snapshot"]["actor"])
                 with transition():
+                    if measured and protocol == "studio_ablation_v1":
+                        from .ablation_worker import publish
+
+                        saved = self.db.get_bootstrap_state(optimization_id)
+                        if saved["status"] != "running":
+                            return self._terminal_optimization_result(
+                                optimization_id, self._get_optimization(optimization_id)
+                            )
+                        results = publish(self.db, saved, holdout_attempt, validate_holdout_lease)
                     completion_applied = self._update_optimization_results(optimization_id, results)
                 if measured and not completion_applied:
                     # A terminal transition can win while access is being rechecked.
@@ -1047,7 +1079,9 @@ class OptimizationEngine:
             "iterations_completed": results.get("iterations", 1),
             "initial_metrics": {"score": results.get("initial_score", 0)},
             "final_metrics": final_metrics,
-            "improvement_percentage": results.get("improvement", 0) * 100,
+            "improvement_percentage": None
+            if results.get("improvement", 0) is None
+            else results.get("improvement", 0) * 100,
             "total_tokens": results.get("total_tokens"),
             "total_cost": results.get("total_cost"),
         }

@@ -119,6 +119,7 @@ def _ablation_admission(snapshot: dict) -> tuple[str, str, dict]:
     checkpoint = compact_json(
         {
             "version": 1,
+            "preview_digest": preview["digest"],
             "attempt": -1,
             "lease": None,
             "variant_ids": variant_ids,
@@ -152,14 +153,20 @@ class BootstrapRepository:
 
     @contextmanager
     def selection(
-        self, project_id: int, prompt_id: int, case_ids: list[int], *, rewrite_prompt_id: int | None = None
+        self,
+        project_id: int,
+        prompt_id: int,
+        case_ids: list[int],
+        *,
+        rewrite_prompt_id: int | None = None,
+        child_ids: tuple[int, ...] = (),
     ) -> Iterator[None]:
         """Keep all sources stable across render, digest comparison and receipt insert."""
         with self.db._write_lock, self.db.transaction() as conn:
             if self.postgres:
                 # Project lock serializes scoped receipts. Shared source locks prevent edits until commit.
                 conn.execute("SELECT id FROM prompt_studio_projects WHERE id = ? FOR UPDATE", (project_id,)).fetchone()
-                prompts = {prompt_id}
+                prompts = {prompt_id, *child_ids}
                 if rewrite_prompt_id is not None:
                     prompts.add(rewrite_prompt_id)
                 signatures = set()
@@ -267,21 +274,78 @@ class BootstrapRepository:
             if not row:
                 raise ConflictError("Dispatch receipt changed")
 
-    def state(self, optimization_id: int, *, lock: bool = False) -> dict | None:
+    def run_evidence(self, project_id: int, run_ids: set[int], *, lock: bool = False) -> dict[int, dict]:
+        """Verify run ownership and grades in one bounded query without stored answer text."""
+        if not run_ids:
+            return {}
+        placeholders = ", ".join("?" for _ in run_ids)
         sql = (
-            "SELECT holdout_snapshot, holdout_checkpoint, status FROM prompt_studio_optimizations "
-            "WHERE id = ? AND deleted = FALSE"
+            "SELECT id, project_id, prompt_id, test_case_id, model_params, scores "  # nosec B608 - placeholders only
+            "FROM prompt_studio_test_runs WHERE project_id = ? "
+            f"AND id IN ({placeholders}) ORDER BY id"
         )
+        if lock and self.postgres:
+            sql += " FOR SHARE"
+        cursor = self.db._execute(sql, (project_id, *sorted(run_ids)))
+        rows = [self.db._row_to_dict(cursor, row) for row in cursor.fetchall()]
+        if len(rows) != len(run_ids):
+            raise ValueError("Missing ablation run evidence")
+        return {row["id"]: row for row in rows}
+
+    def active(self, optimization_id: int, attempt: int, lease: str) -> bool:
+        """Check the active claim without fetching the frozen execution inputs."""
+        claim = (
+            "holdout_checkpoint::jsonb ->> 'attempt' = ? AND holdout_checkpoint::jsonb ->> 'lease' = ?"
+            if self.postgres
+            else "CAST(json_extract(holdout_checkpoint, '$.attempt') AS TEXT) = ? AND json_extract(holdout_checkpoint, '$.lease') = ?"
+        )
+        return (
+            self.db._execute(
+                "SELECT id FROM prompt_studio_optimizations WHERE id = ? AND status = 'running' AND deleted = FALSE AND "
+                + claim,  # nosec B608 - fixed backend expressions
+                (optimization_id, str(attempt), lease),
+            ).fetchone()
+            is not None
+        )
+
+    def optimization_by_uuid(self, project_id: int, uuid: str) -> int | None:
+        """Resolve a protected run binding only within the authorized project."""
+        row = self.db._execute(
+            "SELECT id FROM prompt_studio_optimizations WHERE project_id = ? AND uuid = ? AND deleted = FALSE",
+            (project_id, uuid),
+        ).fetchone()
+        return row[0] if row else None
+
+    def state(self, optimization_id: int, *, lock: bool = False, mutable_only: bool = False) -> dict | None:
+        """Avoid reading the potentially large frozen snapshot on each ablation write."""
+        sql = "SELECT holdout_checkpoint, status, uuid, project_id"
+        if not mutable_only:
+            sql += ", holdout_snapshot"
+        sql += " FROM prompt_studio_optimizations WHERE id = ? AND deleted = FALSE"
         if lock and self.postgres:
             sql += " FOR UPDATE"
         row = self.db._execute(sql, (optimization_id,)).fetchone()
         if not row or not row[0]:
             return None
-        return {"snapshot": restore_snapshot(row[0]), **json.loads(row[1]), "status": row[2]}
+        state = json.loads(row[0])
+        if not mutable_only:
+            state["snapshot"] = restore_snapshot(row[4])
+        if state.get("version") == 1:
+            state.update(optimization_uuid=str(row[2]), project_id=row[3])
+        return {**state, "status": row[1]}
 
     def _save(self, optimization_id: int, state: dict) -> None:
         from tldw_Server_API.app.core.Prompt_Management.prompt_studio.comparison_scores import held_out_report
 
+        if state.get("version") == 1:
+            fields = ("version", "preview_digest", "attempt", "lease", "variant_ids", "provider_succeeded", "sides")
+            encoded = compact_json({k: state[k] for k in fields})
+            if len(encoded.encode()) > _MAX_STATE_BYTES or len((state["lease"] or "").encode()) > 256:
+                raise AdmissionConflict("experiment_too_large")
+            self.db._execute(
+                "UPDATE prompt_studio_optimizations SET holdout_checkpoint = ? WHERE id = ?", (encoded, optimization_id)
+            )
+            return
         checkpoint = {k: state[k] for k in ("attempt", "lease", "candidate_id", "demonstrations", "sides")}
         checkpoint["training_exhausted"] = state.get("training_exhausted", False)
         report = held_out_report(
@@ -319,7 +383,9 @@ class BootstrapRepository:
     def _owned(
         self, optimization_id: int, attempt: int, lease: str, validate_lease: Callable[[], bool] | None = None
     ) -> dict | None:
-        state = self.state(optimization_id, lock=True)
+        state = self.state(optimization_id, lock=True, mutable_only=True)
+        if state and state.get("version") != 1:
+            state = self.state(optimization_id)
         if (
             state
             and state["status"] in ("pending", "running")
@@ -329,6 +395,43 @@ class BootstrapRepository:
         ):
             return state
         return None
+
+    def ablation_children(
+        self,
+        optimization_id: int,
+        *,
+        attempt: int,
+        lease: str,
+        validate_lease: Callable[[], bool],
+        create: Callable[[str], dict],
+    ) -> dict:
+        """Allocate both historical children and their durable identities atomically."""
+        with lease_guard(validate_lease), self.db._write_lock, self.db.transaction():
+            state = self._owned(optimization_id, attempt, lease, validate_lease)
+            if not state or state.get("version") != 1:
+                raise ConflictError("Ablation lease lost")
+            ids = state["variant_ids"]
+            if ids["original_examples"] is None and ids["rewrite_examples"] is None:
+                for role in ("original_examples", "rewrite_examples"):
+                    ids[role] = create(role)["id"]
+                if not validate_lease():
+                    raise ConflictError("Ablation lease lost")
+                self._save(optimization_id, state)
+            if None in ids.values() or len(set(ids.values())) != 4:
+                raise ValueError("Invalid experimental prompt identities")
+            return ids
+
+    def provider_succeeded(
+        self, optimization_id: int, *, attempt: int, lease: str, validate_lease: Callable[[], bool]
+    ) -> None:
+        """Persist the inference fact before grading under the active claim."""
+        with lease_guard(validate_lease), self.db._write_lock, self.db.transaction():
+            state = self._owned(optimization_id, attempt, lease, validate_lease)
+            if not state or state.get("version") != 1:
+                raise ConflictError("Ablation lease lost")
+            if not state["provider_succeeded"]:
+                state["provider_succeeded"] = True
+                self._save(optimization_id, state)
 
     def candidate(
         self,
@@ -377,11 +480,20 @@ class BootstrapRepository:
             state = self._owned(optimization_id, attempt, lease, validate_lease)
             if state is None:
                 return False
-            pair = state["sides"][str(case_id)]
+            pair = state["sides"].get(str(case_id))
+            if not pair:
+                raise ValueError("Unknown held-out case")
             if side not in pair or outcome.get("outcome") not in ("failed", "graded"):
                 raise ValueError("Invalid held-out side checkpoint")
             if pair[side]["outcome"] != "not_run":
                 return pair[side] == outcome
+            if state.get("version") == 1:
+                from tldw_Server_API.app.core.Prompt_Management.prompt_studio.ablation_evidence import verify_cell
+
+                seen = {
+                    cell["run_id"] for row in state["sides"].values() for cell in row.values() if cell.get("run_id")
+                }
+                verify_cell(self.db, state, case_id, side, outcome, seen)
             pair[side] = outcome
             self._save(optimization_id, state)
             return True
