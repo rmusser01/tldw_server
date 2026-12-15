@@ -3,9 +3,12 @@ from __future__ import annotations
 import json
 import math
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from threading import Barrier
 from typing import Any
 
 import pytest
@@ -14,6 +17,7 @@ from tldw_Server_API.app.core.DB_Management.Scheduled_Tasks_DB import (
     DefinitionRow,
     RunRow,
     ScheduledTasksDatabase,
+    ScheduledTasksTransaction,
 )
 
 pytestmark = pytest.mark.unit
@@ -39,7 +43,7 @@ def _future_expires_at() -> str:
 
 
 def _create_preview(
-    repo: ScheduledTasksDatabase,
+    repo: ScheduledTasksDatabase | ScheduledTasksTransaction,
     *,
     owner_id: int = 101,
     family: str = "recurring_question",
@@ -76,7 +80,7 @@ def _create_preview(
 
 
 def _create_definition(
-    repo: ScheduledTasksDatabase,
+    repo: ScheduledTasksDatabase | ScheduledTasksTransaction,
     *,
     owner_id: int = 101,
     family: str = "recurring_question",
@@ -1196,36 +1200,25 @@ def test_update_definition_expected_version_conflicts_if_row_changes_between_rea
     repo = _repo(tmp_path, monkeypatch)
     definition = _create_definition(repo, name="Original")
     concurrent_repo = ScheduledTasksDatabase(repo.db_path)
-    original_get_definition = repo.get_definition
-    raced = False
-
-    def _get_definition_after_concurrent_update(owner_id: int, definition_id: str):
-        nonlocal raced
-        row = original_get_definition(owner_id=owner_id, definition_id=definition_id)
-        if row is not None and not raced:
-            raced = True
-            concurrent_repo.update_definition(
-                owner_id=owner_id,
-                definition_id=definition_id,
-                patch={
-                    "name": "Concurrent update",
-                    "updated_by": "202",
-                },
-                expected_version=None,
-            )
-        return row
-
-    monkeypatch.setattr(repo, "get_definition", _get_definition_after_concurrent_update)
+    # A competing writer can still commit after the caller's read, but the
+    # repository now holds a write lock throughout its internal read and patch.
+    snapshot = repo.get_definition(101, definition.id)
+    assert snapshot is not None  # nosec B101
+    concurrent_repo.update_definition(
+        owner_id=101,
+        definition_id=definition.id,
+        patch={"name": "Concurrent update", "updated_by": "202"},
+    )
 
     with pytest.raises(ValueError, match="definition version conflict"):
         repo.update_definition(
             owner_id=101,
             definition_id=definition.id,
             patch={"name": "Stale update", "updated_by": "101"},
-            expected_version=1,
+            expected_version=snapshot.version,
         )
 
-    loaded = original_get_definition(owner_id=101, definition_id=definition.id)
+    loaded = repo.get_definition(owner_id=101, definition_id=definition.id)
     assert loaded.version == 2  # nosec B101
     assert loaded.name == "Concurrent update"  # nosec B101
 
@@ -1456,3 +1449,184 @@ def test_agent_task_definition_and_audit_storage_do_not_contain_raw_message_secr
 
     assert sentinel not in persisted_text  # nosec B101
     assert sentinel.encode("utf-8") not in _database_bytes(repo)  # nosec B101
+
+
+@pytest.mark.parametrize("transactional", [False, True])
+def test_storage_command_parity(tmp_path, monkeypatch, transactional):
+    repo = _repo(tmp_path, monkeypatch)
+
+    def exercise(store: ScheduledTasksDatabase | ScheduledTasksTransaction) -> DefinitionRow:
+        definition = _create_definition(store)
+        pending = _create_preview(store)
+        preview = store.mark_preview_consumed(101, pending.id, definition.id)
+        assert store.get_preview(101, pending.id) == preview  # nosec B101
+        with pytest.raises(ValueError, match="already consumed"):
+            store.mark_preview_consumed(101, definition.preview_id, definition.id)
+        with pytest.raises(KeyError):
+            store.update_definition(202, definition.id, {})
+        updated = store.update_definition(101, definition.id, {"name": "Changed"}, 1)
+        with pytest.raises(ValueError, match="version conflict"):
+            store.update_definition(101, definition.id, {"name": "stale"}, 1)
+        event = store.create_audit_event(
+            owner_id=101,
+            definition_id=definition.id,
+            event_type="updated",
+            actor="101",
+            summary="Renamed",
+            before=None,
+            after={"name": updated.name},
+        )
+        record = store.create_idempotency_record(
+            owner_id=101,
+            route="update",
+            key="once",
+            payload_hash="hash",
+            response_ref={"audit": event.id},
+            expires_at=_future_expires_at(),
+        )
+        assert store.get_idempotency_record(101, "update", "once") == record  # nosec B101
+        return updated
+
+    updated = repo.write_transaction(exercise) if transactional else exercise(repo)
+    assert repo.get_definition(101, updated.id) == updated  # nosec B101
+    assert repo.list_audit_events(101, updated.id, actor="101", event_type="updated")[1] == 1  # nosec B101
+
+
+@pytest.mark.parametrize("expected_version", [None, 1])
+def test_storage_concurrent_patches(tmp_path, monkeypatch, expected_version):
+    repo = _repo(tmp_path, monkeypatch)
+    definition = _create_definition(repo)
+    start = Barrier(2)
+    stale_reads = Barrier(2)
+    read = repo.get_definition
+
+    def synchronized_read(owner_id: int, definition_id: str) -> DefinitionRow | None:
+        # Force any standalone, unlocked reads to see the same pre-update state.
+        row = read(owner_id, definition_id)
+        stale_reads.wait(timeout=5)
+        return row
+
+    monkeypatch.setattr(repo, "get_definition", synchronized_read)
+
+    def patch(column: str) -> int:
+        start.wait(timeout=5)
+        try:
+            return repo.update_definition(101, definition.id, {column: column}, expected_version).version
+        except ValueError as exc:
+            assert str(exc) == "definition version conflict"  # nosec B101
+            return 0
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        versions = sorted(pool.map(patch, ("name", "description")))
+    final = read(101, definition.id)
+    assert final is not None  # nosec B101
+    if expected_version is None:
+        assert versions == [2, 3]  # nosec B101
+        assert (final.version, final.name, final.description) == (3, "name", "description")  # nosec B101
+    else:
+        assert versions == [0, 2] and final.version == 2  # nosec B101
+
+
+def _trace_storage(repo, monkeypatch):
+    """Measure actual statements and VM work on the repository connection."""
+    statements: list[str] = []
+    steps: list[int] = []
+    connect = repo._connect
+
+    @contextmanager
+    def traced():
+        with connect() as conn:
+            conn.set_trace_callback(statements.append)
+            conn.set_progress_handler(lambda: steps.append(1), 1)
+            yield conn
+
+    monkeypatch.setattr(repo, "_connect", traced)
+    return statements, steps
+
+
+@pytest.mark.parametrize("field", ["family", "lifecycle"])
+def test_storage_selective_pages(tmp_path, monkeypatch, field):
+    repo = _repo(tmp_path, monkeypatch)
+    with repo._connect() as conn:
+        tx = ScheduledTasksTransaction(conn)
+        for _ in range(500):
+            _create_definition(tx)
+        ids = [_create_definition(tx, family="rare", lifecycle="rare").id for _ in range(3)]
+        _create_definition(tx, owner_id=202, family="rare", lifecycle="rare")
+        conn.execute("UPDATE scheduled_task_definitions SET updated_at = '2026-01-01'")
+    statements, steps = _trace_storage(repo, monkeypatch)
+    page, total = repo.list_definitions(101, **{field: "rare"}, offset=1, limit=1)
+    assert (total, [row.id for row in page]) == (3, sorted(ids)[1:2])  # nosec B101
+    assert len(steps) < 1000  # nosec B101
+    selects = [sql for sql in statements if "FROM scheduled_task_definitions" in sql]
+    assert len(selects) == 2  # nosec B101
+    with repo._connect() as conn:
+        for sql in selects:
+            plan = conn.execute("EXPLAIN QUERY PLAN " + sql).fetchall()
+            assert any(f"{field}=?" in row["detail"] for row in plan)  # nosec B101
+    assert repo.list_definitions(101)[1] == 503  # nosec B101
+    assert repo.list_definitions(101, family="rare", lifecycle="rare", query="Daily")[1] == 3  # nosec B101
+
+
+def test_storage_bounded_expiry_sweep(tmp_path, monkeypatch):
+    repo = _repo(tmp_path, monkeypatch)
+    definition = _create_definition(repo)
+    live = [
+        repo.create_idempotency_record(
+            owner_id=owner,
+            route="preview",
+            key="live",
+            payload_hash="hash",
+            response_ref={"snapshot": {"name": definition.name}},
+            expires_at=_future_expires_at(),
+        )
+        for owner in (101, 202)
+    ]
+    with repo._connect() as conn:
+        conn.executemany(
+            """INSERT INTO scheduled_task_idempotency
+               VALUES (?, 'preview', ?, 'hash', '{}', '2019-01-01', '2020-01-01T01:00:00+01:00')""",
+            [(101 if i % 2 else 202, str(i)) for i in range(250)],
+        )
+    statements, _ = _trace_storage(repo, monkeypatch)
+    repo.create_idempotency_record(
+        owner_id=101,
+        route="preview",
+        key="new",
+        payload_hash="hash",
+        response_ref={},
+        expires_at=_future_expires_at(),
+    )
+    with repo._connect() as conn:
+        remaining = conn.execute("SELECT COUNT(*) FROM scheduled_task_idempotency").fetchone()[0]
+        assert 3 < remaining < 253  # nosec B101
+        sweep = next(sql for sql in statements if "DELETE FROM scheduled_task_idempotency" in sql and "LIMIT" in sql)
+        plan = conn.execute("EXPLAIN QUERY PLAN " + sweep).fetchall()
+        assert any("SEARCH" in row["detail"] and "expiry" in row["detail"] for row in plan)  # nosec B101
+    for record in live:
+        assert repo.get_idempotency_record(record.owner_id, record.route, record.key) == record  # nosec B101
+    assert repo.get_preview(101, definition.preview_id) is not None  # nosec B101
+
+
+@pytest.mark.parametrize(
+    ("status", "expired", "expected"),
+    [
+        (None, None, ["valid", "expired", "expired", "invalid"]),
+        (None, False, ["valid", "invalid"]),
+        ("expired", True, ["expired", "expired"]),
+        ("valid", True, []),
+        ("expired", False, []),
+        ("invalid", False, ["invalid"]),
+    ],
+)
+def test_storage_combined_preview_expiry(tmp_path, monkeypatch, status, expired, expected):
+    repo = _repo(tmp_path, monkeypatch)
+    _create_preview(repo)
+    _create_preview(repo, expires_at="2020-01-01T00:00:00+00:00")
+    _create_preview(repo, status="expired")
+    _create_preview(repo, status="invalid", expires_at="2020-01-01T00:00:00+00:00")
+    _create_preview(repo, owner_id=202)
+    _create_preview(repo, family="other")
+    rows, total = repo.list_previews(101, family="recurring_question", status=status, expired=expired)
+    assert total == len(expected)  # nosec B101
+    assert sorted(row.status for row in rows) == sorted(expected)  # nosec B101
