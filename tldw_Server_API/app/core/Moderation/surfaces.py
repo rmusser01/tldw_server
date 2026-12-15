@@ -31,6 +31,7 @@ MODERATED_SURFACES: frozenset[str] = frozenset(
         "chat.macros",
         "chat.dialogue_workflows",
         "sharing.workspace_chat",
+        "telegram.ask",
         # messages and character
         "messages",
         "character.completion",
