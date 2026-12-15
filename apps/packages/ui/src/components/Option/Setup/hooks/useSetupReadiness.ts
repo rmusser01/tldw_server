@@ -131,8 +131,9 @@ export const useSetupReadiness = (options: UseSetupReadinessOptions = {}) => {
     void refresh()
   }, [refresh])
 
+  const polling = isActiveStatus(status)
   React.useEffect(() => {
-    if (!isActiveStatus(status)) return
+    if (!polling) return
 
     let cancelled = false
     let timeout: number | null = null
@@ -155,7 +156,7 @@ export const useSetupReadiness = (options: UseSetupReadinessOptions = {}) => {
       cancelled = true
       if (timeout !== null) window.clearTimeout(timeout)
     }
-  }, [refreshStatus, status?.operation_status, status?.readiness_status])
+  }, [refreshStatus, polling, status?.operation_id])
 
   const previewSelection = React.useCallback(
     async (request: SetupReadinessPreviewRequest) => {
@@ -188,10 +189,14 @@ export const useSetupReadiness = (options: UseSetupReadinessOptions = {}) => {
           { mode }
         )
         selectedOperation.current = { mode, id: result.operation_id }
-        setStatus((previous) => ({
-          ...previous, operation_id: result.operation_id, operation_status: result.operation_status,
-          readiness_status: result.status
-        }))
+        // The previous receipt may contain an unrelated failure if this refresh fails.
+        setStatus({
+          operation_id: result.operation_id,
+          operation_status: result.operation_status,
+          readiness_status: result.status,
+          lanes: result.lanes,
+          overlays: result.overlays
+        })
         setProvisionResult(result)
         setVerification(null)
         setGuard(null)
