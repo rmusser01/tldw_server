@@ -129,8 +129,8 @@ from .openwebui_hydration import (
     MAX_PREVIEW_WARNING_ITEMS,
     OpenWebUIHydrationScope,
     extract_openwebui_hydration_references,
+    extract_registered_openwebui_original,
     hydrate_image_reference,
-    process_registered_openwebui_original,
     register_non_image_reference,
     resolve_openwebui_file_path,
     validate_openwebui_data_root,
@@ -4057,7 +4057,7 @@ class ChatbookService:
         def process_original(**kwargs: Any) -> str:
             """Count successful extractions in this run independently of persisted completion."""
             nonlocal processed_files
-            outcome = process_registered_openwebui_original(storage_root=storage_root, **kwargs)
+            outcome = extract_registered_openwebui_original(storage_root=storage_root, **kwargs)
             if outcome == "completed":
                 processed_files += 1
             return outcome

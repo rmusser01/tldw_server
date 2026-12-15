@@ -471,7 +471,7 @@ def hydrate_image_reference(
     )
 
 
-def process_registered_openwebui_original(
+def extract_registered_openwebui_original(
     *,
     media_db: Any,
     media_id: int,
