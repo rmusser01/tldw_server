@@ -2578,6 +2578,33 @@ class MessageStore:
         columns = [column[0] for column in cursor.description]
         return [dict(row) if isinstance(row, dict) else dict(zip(columns, row)) for row in cursor.fetchall()]
 
+    def iter_live_message_id_pages(self, conversation_id: str) -> Iterator[list[str]]:
+        """Page through live message IDs in conversation order without loading content or images."""
+        page_size = 500
+        owner_filter, owner_params = self._ctx.owner_filter(self._ctx.owner_user_id, "c", table="conversations")
+        select = """
+            SELECT m.id, m.timestamp, m.last_modified
+            FROM messages m JOIN conversations c ON c.id = m.conversation_id
+            WHERE m.conversation_id = ? AND m.deleted = FALSE AND c.deleted = FALSE
+        """
+        select += owner_filter
+        after: tuple[Any, ...] = ()
+        while True:
+            query = select
+            if after:
+                query += " AND (m.timestamp, m.last_modified, m.id) > (?, ?, ?)"
+            query += " ORDER BY m.timestamp, m.last_modified, m.id LIMIT ?"
+            rows = self._ctx.execute_query(
+                query, (conversation_id, *owner_params, *after, page_size), read_only=True,
+            ).fetchall()
+            if not rows:
+                return
+            yield [str(row["id"]) for row in rows]
+            if len(rows) < page_size:
+                return
+            last = rows[-1]
+            after = (last["timestamp"], last["last_modified"], last["id"])
+
     def get_messages_for_conversation(self, conversation_id: str, limit: int = 100, offset: int = 0,
                                       order_by_timestamp: str = "ASC", include_deleted: bool = False, *,
                                       strict_images: bool = False,
@@ -2948,6 +2975,43 @@ class MessageStore:
     # Message update
     # ------------------------------------------------------------------
 
+    def _metadata_after_shortening_reply(self, conn: Any, message_id: str, content: str) -> dict[str, Any] | None:
+        """Trim a previously valid track only when the edit cuts off a cue."""
+        row = conn.execute(
+            "SELECT m.content, mm.extra_json FROM messages m "
+            "JOIN message_metadata mm ON mm.message_id = m.id "
+            "WHERE m.id = ? AND m.sender = 'assistant' AND mm.extra_json IS NOT NULL",
+            (message_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        previous = self._row_value(row, "content")
+        if not isinstance(previous, str) or previous == content:
+            return None
+
+        from tldw_Server_API.app.core.Character_Chat.emote_directives import validate_emote_events_for_text
+
+        try:
+            extra = self._metadata_json_value(self._row_value(row, "extra_json", 1))
+            if not isinstance(extra, dict) or extra.get("sender_role", "assistant") != "assistant":
+                return None
+            if "emote_events" not in extra:
+                return None
+            events = validate_emote_events_for_text(extra["emote_events"], previous)
+        except ValueError:
+            # A content edit cannot legitimize malformed metadata for a strict fork.
+            return None
+        if not events or events[-1].state != extra.get("mood_label"):
+            return None
+        end = len(content.encode("utf-16-le", errors="surrogatepass")) // 2
+        if events[-1].at_char <= end:
+            return None
+
+        retained = [event.model_dump() for event in events if event.at_char <= end]
+        if retained:
+            return {**extra, "emote_events": retained, "mood_label": retained[-1]["state"]}
+        return {key: value for key, value in extra.items() if key not in {"emote_events", "mood_label"}}
+
     def update_message(
         self,
         message_id: str,
@@ -2962,6 +3026,8 @@ class MessageStore:
         Succeeds if `expected_version` matches the current database version.
         `version` is incremented, `last_modified` updated, and `client_id` set.
         Updatable fields from `update_data`: 'content', 'ranking', 'parent_message_id'.
+        Shortening an assistant reply trims out-of-range emotes and updates
+        the mood to the last surviving cue, or clears it when none remain.
         Image data can also be updated: 'image_data' and 'image_mime_type'.
         If 'image_data' is set to `None` in `update_data`, both 'image_data' and
         'image_mime_type' columns will be set to NULL in the database.
@@ -3054,6 +3120,12 @@ class MessageStore:
                         entity="messages", entity_id=message_id
                     )
 
+                content = update_data.get("content")
+                remaining = (
+                    self._metadata_after_shortening_reply(transaction_conn, message_id, content)
+                    if isinstance(content, str)
+                    else None
+                )
                 cursor = transaction_conn.execute(query, final_params_for_execute)
 
                 if cursor.rowcount == 0:
@@ -3070,6 +3142,16 @@ class MessageStore:
                     elif final_state['version'] != expected_version:
                         msg = f"Message ID {message_id} version changed to {final_state['version']} concurrently."
                     raise ConflictError(msg, entity="messages", entity_id=message_id)  # noqa: TRY301
+
+                if remaining is not None:
+                    # Under the same owner lock and CAS, with one history advance.
+                    updated = transaction_conn.execute(
+                        "UPDATE message_metadata SET extra_json = ?, last_modified = CURRENT_TIMESTAMP "
+                        "WHERE message_id = ?",
+                        (json.dumps(remaining), message_id),
+                    )
+                    if updated.rowcount != 1:
+                        raise CharactersRAGDBError("Failed to retire stale message emotes")
 
                 self._advance_history_version(
                     transaction_conn,
