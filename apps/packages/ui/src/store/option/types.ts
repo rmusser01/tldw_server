@@ -265,7 +265,8 @@ export type State = {
     state: "idle" | "loading" | "loaded" | "failed"
   ) => void
   serverChatLoadError: string | null
-  setServerChatLoadError: (error: string | null) => void
+  serverChatLoadRecovery: string | null
+  setServerChatLoadError: (error: string | null, recovery?: string | null) => void
   serverChatState: ConversationState | null
   setServerChatState: (state: ConversationState | null) => void
   serverChatVersion: number | null
