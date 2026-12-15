@@ -163,3 +163,76 @@ def resolve_module_yaml(
         return override_path
 
     return resolve_config_root() / filename
+
+
+def _resolve_path(path: Path) -> Path:
+    try:
+        return path.expanduser().resolve()
+    except (OSError, RuntimeError, ValueError):
+        return path.expanduser()
+
+
+def get_tldw_env_file_path() -> Path | None:
+    """Return the explicit runtime .env path selected by TLDW_ENV_FILE."""
+    raw_path = os.getenv("TLDW_ENV_FILE")
+    if not raw_path or not raw_path.strip():
+        return None
+    return _resolve_path(Path(raw_path.strip()))
+
+
+def is_tldw_env_file_exclusive() -> bool:
+    """Return whether only the explicit ``TLDW_ENV_FILE`` may be loaded."""
+    return os.getenv("TLDW_ENV_FILE_EXCLUSIVE", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
+
+def candidate_env_paths(project_root: Path, repo_root: Path | None = None) -> list[Path]:
+    """Return .env candidates in load precedence order.
+
+    `TLDW_ENV_FILE` is an explicit user/runtime selection. It must be loaded
+    before canonical repo paths because python-dotenv uses override=False.
+    """
+    candidates: list[Path] = []
+    explicit_env_file = get_tldw_env_file_path()
+    if explicit_env_file:
+        candidates.append(explicit_env_file)
+        if is_tldw_env_file_exclusive():
+            if not explicit_env_file.is_file():
+                raise FileNotFoundError(
+                    "TLDW_ENV_FILE_EXCLUSIVE requires TLDW_ENV_FILE to reference "
+                    f"an existing file: {explicit_env_file}"
+                )
+            return candidates
+
+    candidates.extend(
+        [
+            project_root / 'Config_Files' / '.env',
+            project_root / 'Config_Files' / '.ENV',
+            project_root / '.env',
+            project_root / '.ENV',
+        ]
+    )
+    if repo_root is not None:
+        candidates.extend(
+            [
+                repo_root / 'Config_Files' / '.env',
+                repo_root / 'Config_Files' / '.ENV',
+                repo_root / '.env',
+                repo_root / '.ENV',
+            ]
+        )
+
+    resolved_candidates: list[Path] = []
+    seen: set[str] = set()
+    for path in candidates:
+        resolved = _resolve_path(path)
+        key = str(resolved)
+        if key in seen:
+            continue
+        resolved_candidates.append(resolved)
+        seen.add(key)
+    return resolved_candidates
