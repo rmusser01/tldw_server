@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from bisect import bisect_right
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from functools import lru_cache
 from math import ceil
@@ -66,7 +67,7 @@ class PromptPreview:
     warnings: tuple[str, ...] = field(default_factory=tuple)
 
     def __post_init__(self) -> None:
-        omitted = {bucket: 0 for bucket in SOURCE_BUCKETS}
+        omitted = dict.fromkeys(SOURCE_BUCKETS, 0)
         omitted.update(self.omitted_source_counts)
         self.omitted_source_counts = omitted
         self.warnings = tuple(self.warnings)
@@ -86,7 +87,7 @@ def build_prompt_preview(
 ) -> PromptPreview:
     """Build a deterministic prompt preview with source budget enforcement."""
     effective_budgets = budgets or PromptBudgets()
-    omitted_source_counts = {bucket: 0 for bucket in SOURCE_BUCKETS}
+    omitted_source_counts = dict.fromkeys(SOURCE_BUCKETS, 0)
     token_estimates: dict[str, int] = {}
     warnings: list[str] = []
 
@@ -178,33 +179,37 @@ def _get_prompt_token_encoder() -> Any | None:
 
 
 def _truncate_to_budget(text: str, budget: int) -> tuple[str, int]:
-    normalized = _normalize_text(text)
-    original_tokens = estimate_prompt_tokens(normalized)
-    if original_tokens <= budget:
-        return normalized, 0
-    if budget <= 0:
-        return "", original_tokens
+    return _truncate_to_join_budget(text, budget, existing_parts=[], total_budget=budget)
 
-    words = normalized.split()
-    low = 0
-    high = len(words)
-    best = ""
-    while low <= high:
-        midpoint = (low + high) // 2
-        candidate = " ".join(words[:midpoint])
-        if estimate_prompt_tokens(candidate) <= budget:
-            best = candidate
-            low = midpoint + 1
-        else:
-            high = midpoint - 1
 
-    if not best:
-        best = normalized[: budget * 4].strip()
-        while best and estimate_prompt_tokens(best) > budget:
-            best = best[:-1].strip()
+def _fit_first_word(word: str, limit: int, fits_join: Callable[[str], bool]) -> str:
+    """Keep whole Unicode characters within the existing four-character-per-token cap."""
+    size = min(len(word), limit * 4)
+    # Keep short spellings exact. Allow two probes per bisection level for
+    # longer words so compressible prefixes can shrink by the token cap.
+    window = max(16, 2 * size.bit_length())
 
-    omitted = max(original_tokens - estimate_prompt_tokens(best), 1)
-    return best, omitted
+    def too_large(n: int) -> bool:
+        candidate = word[:n]
+        return estimate_prompt_tokens(candidate) > limit or not fits_join(candidate)
+
+    for probe in range(2 * window):
+        if not size or limit <= 0:
+            return ""
+        if probe == window and size > window:
+            # Token counts can fall when a longer prefix forms a merged token.
+            # Center the second backwards pass on the estimated cutoff.
+            # Only an exactly checked prefix can be returned.
+            boundary = bisect_right(range(1, size + 1), False, key=too_large)
+            size = min(size, boundary + window // 2)
+        candidate = word[:size]
+        used = estimate_prompt_tokens(candidate)
+        if used <= limit:
+            if fits_join(candidate):
+                return candidate
+            limit = used - 1
+        size = min(size - 1, limit * 4)
+    return ""
 
 
 def _truncate_to_join_budget(
@@ -214,18 +219,46 @@ def _truncate_to_join_budget(
     existing_parts: list[str],
     total_budget: int,
 ) -> tuple[str, int]:
-    truncated, omitted = _truncate_to_budget(text, bucket_budget)
-    while truncated and estimate_prompt_tokens("\n\n".join(existing_parts + [truncated])) > total_budget:
-        reduced, _ = _truncate_to_budget(truncated, max(estimate_prompt_tokens(truncated) - 1, 0))
-        if reduced == truncated:
-            truncated = ""
+    """Fit whole words to both limits, falling back to a partial first word."""
+    normalized = _normalize_text(text)
+    original = estimate_prompt_tokens(normalized)
+    if not normalized or bucket_budget <= 0 or total_budget <= 0:
+        return "", original
+
+    prefix = "\n\n".join(existing_parts)
+    if not prefix:
+        bucket_budget = min(bucket_budget, total_budget)
+
+    def fits_join(value: str) -> bool:
+        return not prefix or estimate_prompt_tokens(f"{prefix}\n\n{value}") <= total_budget
+
+    if original <= bucket_budget and fits_join(normalized):
+        return normalized, 0
+
+    words = normalized.split()
+    low, high = 0, len(words)
+    while high - low > 1:
+        mid = (low + high) // 2
+        candidate = " ".join(words[:mid])
+        if estimate_prompt_tokens(candidate) <= bucket_budget and fits_join(candidate):
+            low = mid
         else:
-            truncated = reduced
-    if not truncated:
-        original_tokens = estimate_prompt_tokens(text)
-        return "", max(original_tokens, omitted)
-    original_tokens = estimate_prompt_tokens(text)
-    return truncated, max(original_tokens - estimate_prompt_tokens(truncated), omitted)
+            high = mid
+
+    # A smaller token allowance must exclude the entire first rejected
+    # token count, even if several word prefixes cost the same amount.
+    rejected = original if high == len(words) else estimate_prompt_tokens(" ".join(words[:high]))
+    limit = min(bucket_budget, rejected - 1)
+    best = " ".join(words[:low])
+    if estimate_prompt_tokens(best) > limit:
+        low = bisect_right(range(1, high), limit, key=lambda n: estimate_prompt_tokens(" ".join(words[:n])))
+        best = " ".join(words[:low])
+
+    if not best and limit > 0:
+        best = _fit_first_word(words[0], limit, fits_join)
+    if best and not fits_join(best):
+        best = ""
+    return best, max(original - estimate_prompt_tokens(best), 1)
 
 
 def _build_slot_source(
