@@ -271,3 +271,41 @@ async def test_broker_records_structured_lane_errors_without_failing_collection(
             "message": "web search failed",
         }
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("policy", "local_count", "expected_order"),
+    [
+        ("local_only", 0, ["local"]),
+        ("external_only", 2, ["academic", "web"]),
+        ("balanced", 2, ["local", "academic", "web"]),
+        ("external_first", 2, ["academic", "web", "local"]),
+        ("local_first", 1, ["local", "academic", "web"]),
+        ("local_first", 2, ["local"]),
+    ],
+)
+async def test_collection_calls_only_selected_lanes_in_policy_order(policy, local_count, expected_order):
+    from tldw_Server_API.app.core.Research.broker import ResearchBroker
+
+    calls = []
+
+    def provider(lane, count):
+        async def search(**kwargs):
+            calls.append(lane)
+            return [{"id": f"{lane}-{i}", "title": f"{lane} source {i}"} for i in range(count)]
+
+        return search
+
+    broker = ResearchBroker(
+        local_search_fn=provider("local", local_count),
+        academic_search_fn=provider("academic", 1),
+        web_search_fn=provider("web", 1),
+    )
+    result = await broker.collect_focus_area(
+        session_id="run", owner_user_id="1", focus_area="evidence", plan=_plan(policy)
+    )
+    assert calls == expected_order
+    assert result.collection_metrics["lane_attempts"] == {
+        lane: expected_order.count(lane) for lane in ("local", "academic", "web")
+    }

@@ -1,4 +1,5 @@
 {
+  "chatToolsReadFailed": "Chat could not load this chat’s instructions and tool settings. Check them before sending. Changes won’t be saved until you reopen the chat.",
   "requestedWorkspace": {
     "localWork": "Your local draft or saved Chat has been kept. Return to the account where it was created to save or export it, then retry.",
     "account": "Check account",

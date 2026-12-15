@@ -332,10 +332,11 @@ describe("useChatToolState", () => {
     const read = vi.spyOn(db().chatToolStates, "get").mockRejectedValueOnce(new Error("temporary"))
     try {
       vi.useFakeTimers()
-      renderHook(() => useChatToolState())
+      const view = renderHook(() => useChatToolState())
       await open("c1")
       await open("c2")
       await act(async () => { await vi.advanceTimersByTimeAsync(300) })
+      expect(view.result.current).toBe(false)
       expect(read.mock.calls.filter(([id]) => id === "c1")).toHaveLength(1)
     } finally {
       vi.useRealTimers()
@@ -373,11 +374,12 @@ describe("useChatToolState", () => {
     const read = vi.spyOn(db().chatToolStates, "get").mockRejectedValue(new Error("unavailable"))
     try {
       vi.useFakeTimers()
-      renderHook(() => useChatToolState())
+      const view = renderHook(() => useChatToolState())
       await open("c1")
       await typeDraft({ systemPrompt: "Unsaved" })
       await act(async () => { await vi.advanceTimersByTimeAsync(300) })
       expect(read).toHaveBeenCalledTimes(3)
+      expect(view.result.current).toBe(true)
       expect(model().systemPrompt).toBe("Unsaved")
     } finally {
       vi.useRealTimers()

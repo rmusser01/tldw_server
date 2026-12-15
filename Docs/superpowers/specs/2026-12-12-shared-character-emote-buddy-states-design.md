@@ -59,7 +59,12 @@ Saved Roleplay writes the emote metadata in the same transaction as the answer. 
 
 A fork uses its own conversation-bound snapshot address. The receipt’s historical source card cannot receive the fork’s cue. Regenerate and Continue keep the selected reply visible until settlement and clean character recovery text without playing a new reaction.
 
-The provider tool and Persona shell adapter remain future work.
+TASK-16449 adds a [browser regression and recovery guide](../../Code_Documentation/Buddy_Legacy_Emote_Recovery.md) for the versioned edit and strict fork behavior from TASK-16432. The browser test covers WebUI and extension Options against saved Roleplay with a deterministic provider.
+
+## Deferred work
+
+- The [Persona shell adapter](../plans/2026-12-14-persona-shell-character-emotes.md) depends on a verified owner link between the Persona and the specific character conversation.
+- The [scoped provider tool](../plans/2026-12-14-scoped-set-visual-state.md) needs a decision on provider visibility, admission and transport before implementation.
 
 ## ADR check
 

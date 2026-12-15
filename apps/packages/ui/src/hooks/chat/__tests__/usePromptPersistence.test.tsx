@@ -29,6 +29,21 @@ describe("usePromptPersistence", () => {
     expect(storedPromptArrivesLate("chat-own")).not.toHaveBeenCalled()
   })
 
+  it("keeps an explicitly selected library prompt in a new draft", () => {
+    useStoreMessageOption.getState().setHistoryId(null as never)
+    expect(storedPromptArrivesLate("from-library")).not.toHaveBeenCalled()
+  })
+
+  it("does not pair explicit draft text with a late stored library selection", () => {
+    useStoreMessageOption.getState().setHistoryId(null as never)
+    useStoreChatModelSettings.getState().setSystemPrompt("Explicit text")
+    try {
+      expect(storedPromptArrivesLate(null)).not.toHaveBeenCalled()
+    } finally {
+      useStoreChatModelSettings.getState().reset()
+    }
+  })
+
   it("still restores the stored prompt into a new draft", () => {
     useStoreMessageOption.getState().setHistoryId(null as never)
     expect(storedPromptArrivesLate(null)).toHaveBeenCalledWith("global-last")

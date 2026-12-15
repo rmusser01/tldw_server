@@ -1,4 +1,5 @@
 import React from "react";
+import { useStoreChatModelSettings } from "@/store/model";
 import { chatToolStateOwned } from "@/utils/chat-tool-state";
 import { useStorage } from "@plasmohq/storage/hook";
 import { useStoreMessageOption } from "@/store/option";
@@ -58,8 +59,9 @@ export const usePromptPersistence = ({
       });
       storedSystemPromptRef.current = storedSystemPrompt;
       hydratedSystemPromptFromStorageRef.current = true;
-      // A saved chat /chat has opened keeps its own prompt; the stored one is only for new drafts.
+      // Browser storage only supplies a default for an empty draft.
       if (ownsSavedChatPrompt()) return;
+      if (chatToolStateOwned() && (selectedSystemPrompt || useStoreChatModelSettings.getState().systemPrompt)) return;
       setSelectedSystemPrompt(storedSystemPrompt);
     }
   }, [

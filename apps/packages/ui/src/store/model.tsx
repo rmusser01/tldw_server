@@ -84,7 +84,10 @@ type ChatModelSettingsStore = ChatModelSettings & {
   chatLevelKeys: readonly string[]
   /** While /chat owns chat-level keys: the shared values when it took them, put back when it lets go. */
   chatLevelBaseline?: ChatModelSettings
-  setChatLevelKeys: (keys: readonly string[]) => void
+  /** A Prompts action for the next Chat draft, independent of the active model. */
+  pendingChatPrompt?: { value?: string }
+  setChatDraftPrompt: (value: string | undefined) => void
+  setChatLevelKeys: (keys: readonly string[], prompt?: { value?: string }) => void
 
   setActiveSettingsScope: (scopeKey?: string | null) => void
   updateScopedSetting: <K extends keyof ChatModelSettings>(
@@ -330,19 +333,35 @@ export const useStoreChatModelSettings = createWithEqualityFn<ChatModelSettingsS
     scopedSettingsByModelKey: {},
     chatLevelKeys: [],
 
-    setChatLevelKeys: (keys) =>
+    setChatDraftPrompt: (value) =>
       set((state) => {
-        // /chat starts from the shared values (a page may have handed it instructions) and gives
-        // them back when it leaves, so other pages never see the last chat's values.
+        if (state.chatLevelKeys.length) {
+          return applyActiveSettingsUpdate(state, { systemPrompt: value, systemPromptTemplateId: undefined })
+        }
+        // Selecting a library id still retires the previous temporary override.
+        const cleared = value === undefined ? applyActiveSettingsUpdate(state, { systemPrompt: undefined }) : {}
+        return { ...cleared, pendingChatPrompt: { value } }
+      }),
+
+    setChatLevelKeys: (keys, prompt) =>
+      set((state) => {
+        // Restore shared settings on exit, keeping explicit draft instructions out of other pages.
+        const handoff = prompt ?? state.pendingChatPrompt
         let { globalSettings, chatLevelBaseline } = state
         if (keys.length > 0 && state.chatLevelKeys.length === 0) {
           chatLevelBaseline = pickKeys(globalSettings, keys)
+          if (handoff) {
+            globalSettings = stripUndefinedScopedSettings({
+              ...globalSettings, systemPrompt: handoff.value, systemPromptTemplateId: undefined
+            })
+          }
         } else if (keys.length === 0 && state.chatLevelKeys.length > 0) {
           globalSettings = { ...withoutKeys(globalSettings, state.chatLevelKeys), ...chatLevelBaseline }
           chatLevelBaseline = undefined
         }
         return {
           chatLevelKeys: keys,
+          pendingChatPrompt: undefined,
           globalSettings,
           chatLevelBaseline,
           ...getEffectiveSettingsState(globalSettings, state.scopedSettingsByModelKey, state.activeSettingsScope, keys)
@@ -396,6 +415,7 @@ export const useStoreChatModelSettings = createWithEqualityFn<ChatModelSettingsS
         globalSettings: apiProvider === undefined ? EMPTY_GLOBAL_SETTINGS : { apiProvider },
         scopedSettingsByModelKey: {},
         // Everything starts over, so nothing set aside comes back either.
+        pendingChatPrompt: undefined,
         chatLevelBaseline: undefined
       }),
 
@@ -539,6 +559,7 @@ const stopWatchingAccount = watchChatAccountChanges((invalidated) => {
     systemPrompt: undefined,
     systemPromptTemplateId: undefined,
     globalSettings: withoutPrompt(state.globalSettings),
+    pendingChatPrompt: undefined,
     chatLevelBaseline: state.chatLevelBaseline && withoutPrompt(state.chatLevelBaseline),
     scopedSettingsByModelKey: Object.fromEntries(
       Object.entries(state.scopedSettingsByModelKey).map(([key, settings]) => [key, withoutPrompt(settings)])
