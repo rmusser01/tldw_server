@@ -127,7 +127,7 @@ vi.mock("@/store/workspace", async original => ({
   ...await original<typeof import("@/store/workspace")>(),
   useWorkspaceStore: Object.assign(
     (selector: (state: typeof testState) => unknown) => selector(testState),
-    { getState: () => testState }
+    { getState: () => testState, subscribe: vi.fn(() => () => {}) }
   ),
   createWorkspaceStorage: () => ({
     getItem: vi.fn(() => null),

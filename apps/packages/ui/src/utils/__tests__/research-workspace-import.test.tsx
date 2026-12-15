@@ -2398,6 +2398,8 @@ it("does not revive a discarded completed local import when the server workspace
 })
 
 it("waits for server workspace confirmation before starting a fresh canonical import", async () => {
+  // Canonical enrollment survives store resets for the lifetime of the page.
+  useWorkspaceStore.setState({ workspaceId: "fresh-confirmation" })
   const { tldwClient } = await import("@/services/tldw/TldwApiClient")
   const client = tldwClient as Pick<typeof tldwClient, "getConfig"> & {
     upsertWorkspace?: (...args: Parameters<typeof tldwClient.upsertWorkspace>) => Promise<Partial<Awaited<ReturnType<typeof tldwClient.upsertWorkspace>>>>
@@ -3554,9 +3556,11 @@ describe("captured-owner legacy import seed", () => {
 })
 
 it("retires mounted migration loading and prevents cleanup when the account changes", async () => {
-  const key = "tldw-workspace:workspace:workspace-a:snapshot";
+  useWorkspaceStore.setState({ workspaceId: "legacy-retirement" })
+  await flushWorkspacePersistence()
+  const key = "tldw-workspace:workspace:legacy-retirement:snapshot";
   const raw = JSON.stringify({
-    workspaceId: "workspace-a",
+    workspaceId: "legacy-retirement",
     currentNote: { content: "Keep Alice" },
   });
   localStorage.setItem(key, raw);

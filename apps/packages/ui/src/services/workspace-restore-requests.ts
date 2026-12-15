@@ -10,6 +10,7 @@ import type {
   WorkspaceNoteApiResponse,
 } from "@/services/tldw/domains/workspace-api";
 import type { ClientPath, ClientPathRuntimeWithQuery } from "@/services/tldw/openapi-guard";
+import { researchQuickNotesPath, type ResearchQuickNoteLinkFields } from "@/services/research-quick-notes";
 import type { KnowledgeNoteHead } from "@/utils/knowledge-note-provenance";
 
 type RestoreRequest = {
@@ -17,7 +18,8 @@ type RestoreRequest = {
   abortSignal: AbortSignal;
 };
 
-type RestoreNote = KnowledgeNoteHead & {
+type RestoreNote = KnowledgeNoteHead & ResearchQuickNoteLinkFields & {
+  workspace_note_id?: number | null;
   id: string;
   title: string;
   content: string;
@@ -38,7 +40,12 @@ const scopedGet = <T>(
 });
 
 export const workspaceRestoreRequests = {
-  searchNotes(workspaceId: string, request: RestoreRequest) {
+  searchNotes(workspaceId: string, request: RestoreRequest, workspaceTag?: string) {
+    if (workspaceTag) {
+      return scopedGet<RestoreNote[] | { notes?: RestoreNote[] }>(
+        researchQuickNotesPath(workspaceId, workspaceTag, 100), request,
+      );
+    }
     const token = encodeURIComponent(`workspace:${workspaceId}`);
     return scopedGet<{ notes?: RestoreNote[] }>(
       `${NOTES_SEARCH_PATH}?tokens=${token}&limit=100&include_keywords=true`,

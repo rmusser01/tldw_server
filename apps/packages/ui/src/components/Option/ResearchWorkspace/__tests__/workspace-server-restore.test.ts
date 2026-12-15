@@ -1187,6 +1187,12 @@ it("leaves multiple canonical Quick Notes for visible selection instead of choos
   await reenter(apply);
   expect(apply.mock.calls[0][0].currentNote.id).toBeUndefined();
   expect(apply.mock.calls[0][0].currentNote.content).toBe("");
+  const migrated = vi.fn<NonNullable<Parameters<typeof restore>[0]>>();
+  migrated.mockReturnValue(true);
+  await expect(restore(migrated)).resolves.toBe(true);
+  expect(migrated).toHaveBeenCalledOnce();
+  // The migration installer receives the staged payload before store defaults.
+  expect(migrated.mock.calls[0][0].currentNote).toBeUndefined();
 });
 
 describe("post-migration saved chat identity", () => {

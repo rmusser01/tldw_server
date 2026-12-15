@@ -7,12 +7,17 @@ import { PlaygroundChat } from "../PlaygroundChat"
 import { PlaygroundMessage } from "@/components/Common/Playground/Message"
 import type { ChatLinkedResearchRun } from "@/services/tldw/TldwApiClient"
 
+const requestScope = {
+  config: { serverUrl: "https://research.test", authMode: "multi-user" as const },
+  userId: "owner-a"
+}
+
 const state = vi.hoisted(() => ({
   runs: [] as ChatLinkedResearchRun[],
   realQueries: false,
   selection: null as {
     view: { owner_key: string; conversation_id: string }
-    owner: { kind: "native"; conversation_id: string; validate_lease: () => boolean }
+    owner: { kind: "native"; conversation_id: string; validate_lease: () => boolean; request_scope: typeof requestScope }
   } | null,
   messageOptions: {
     messages: [] as (typeof completionMessage)[], setMessages: vi.fn(), setHistory: vi.fn(),
@@ -214,7 +219,7 @@ describe("research action freshness with real memoized message controls", () => 
     state.realQueries = true
     state.selection = {
       view: { owner_key: "owner-a", conversation_id: "chat-1" },
-      owner: { kind: "native", conversation_id: "chat-1", validate_lease: () => true }
+      owner: { kind: "native", request_scope: requestScope, conversation_id: "chat-1", validate_lease: () => true }
     }
     clients.listChatResearchRuns.mockResolvedValueOnce({ runs: [reviewRun] })
       .mockRejectedValue(new Error("New scope has no loaded policy"))
@@ -259,7 +264,7 @@ describe("research action freshness with real memoized message controls", () => 
     let valid = true
     state.selection = {
       view: { owner_key: "owner-a", conversation_id: "chat-1" },
-      owner: { kind: "native", conversation_id: "chat-1", validate_lease: () => valid }
+      owner: { kind: "native", request_scope: requestScope, conversation_id: "chat-1", validate_lease: () => valid }
     }
     state.runs = [completedRun]
     const attach = vi.fn()
@@ -282,7 +287,7 @@ describe("research action freshness with real memoized message controls", () => 
     let valid = true
     state.selection = {
       view: { owner_key: "owner-a", conversation_id: "chat-1" },
-      owner: { kind: "native", conversation_id: "chat-1", validate_lease: () => valid }
+      owner: { kind: "native", request_scope: requestScope, conversation_id: "chat-1", validate_lease: () => valid }
     }
     state.runs = [completedRun]
     const pending = held<unknown>()
@@ -296,7 +301,7 @@ describe("research action freshness with real memoized message controls", () => 
     if (boundary === "chat") {
       state.messageOptions.serverChatId = "chat-2"
       state.selection = { view: { owner_key: "owner-a", conversation_id: "chat-2" },
-        owner: { kind: "native", conversation_id: "chat-2", validate_lease: () => true } }
+        owner: { kind: "native", request_scope: requestScope, conversation_id: "chat-2", validate_lease: () => true } }
     } else if (boundary === "owner") {
       state.selection = { ...state.selection, view: { owner_key: "owner-b", conversation_id: "chat-1" },
         owner: { ...state.selection.owner, validate_lease: () => true } }
@@ -312,7 +317,7 @@ describe("research action freshness with real memoized message controls", () => 
   it.each(["initialize", "bundle"] as const)("keeps same-owner Use in Chat working while %s is held", async phase => {
     state.selection = {
       view: { owner_key: "owner-a", conversation_id: "chat-1" },
-      owner: { kind: "native", conversation_id: "chat-1", validate_lease: () => true }
+      owner: { kind: "native", request_scope: requestScope, conversation_id: "chat-1", validate_lease: () => true }
     }
     state.runs = [completedRun]
     const pending = held<unknown>()

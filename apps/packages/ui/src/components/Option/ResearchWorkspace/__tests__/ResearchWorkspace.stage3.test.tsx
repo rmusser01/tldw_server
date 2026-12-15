@@ -136,7 +136,13 @@ const testState = {
   }
 }
 
-const workspaceChangeListeners = new Set<() => void>()
+type WorkspaceListener = (next: typeof testState, previous: typeof testState) => void
+const workspaceChangeListeners = new Set<WorkspaceListener>()
+const switchTestWorkspace = (workspaceId: string) => {
+  const previous = { ...testState }
+  testState.workspaceId = workspaceId
+  workspaceChangeListeners.forEach(listener => listener(testState, previous))
+}
 const realWorkspace = vi.hoisted(() => ({ enabled: false, invalidated: new AbortController() }))
 
 vi.mock("react-i18next", () => ({
@@ -169,7 +175,7 @@ vi.mock("@/store/workspace", async (importOriginal) => {
       ? actual.useWorkspaceStore(selector) : selector(testState),
     {
       getState: () => realWorkspace.enabled ? actual.useWorkspaceStore.getState() : testState,
-      subscribe: (listener: () => void) => {
+      subscribe: (listener: WorkspaceListener & Parameters<typeof actual.useWorkspaceStore.subscribe>[0]) => {
         if (realWorkspace.enabled) return actual.useWorkspaceStore.subscribe(listener)
         workspaceChangeListeners.add(listener)
         return () => workspaceChangeListeners.delete(listener)
@@ -213,7 +219,7 @@ vi.mock("@/store/workspace-migration", async (importOriginal) => ({
 }))
 
 vi.mock("@/services/service-prompts", () => ({
-  loadServicePromptSnapshot: async (_ids: unknown, options: { signal: AbortSignal }) => ({
+  loadServicePromptSnapshot: async (_ids: unknown, options: { signal: AbortSignal } = { signal: new AbortController().signal }) => ({
     scopeKey: "workspace-alice",
     requestScope: { config: { serverUrl: "https://workspace.test", authMode: "multi-user" }, userId: "alice" },
     scopeSignal: options.signal,
@@ -955,10 +961,8 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
           testState.workspaceId = "workspace-other";
         else if (kind === "workspace-round-trip") {
           await act(async () => {
-            testState.workspaceId = "workspace-other";
-            workspaceChangeListeners.forEach((listener) => listener());
-            testState.workspaceId = "workspace-1";
-            workspaceChangeListeners.forEach((listener) => listener());
+            switchTestWorkspace("workspace-other");
+            switchTestWorkspace("workspace-1");
           });
         } else
           await act(async () =>
@@ -1273,16 +1277,15 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
     expect(window.localStorage.getItem("test-migration-key")).toBe("new edit")
 
     const identities: string[] = []
+    const beforeSubscription = workspaceChangeListeners.size
     const unsubscribe = input.subscribeToWorkspaceChanges(() => {
       identities.push(input.getCurrentWorkspace().workspaceId)
     })
-    testState.workspaceId = "other"
-    workspaceChangeListeners.forEach((listener) => listener())
-    testState.workspaceId = "workspace-1"
-    workspaceChangeListeners.forEach((listener) => listener())
+    switchTestWorkspace("other")
+    switchTestWorkspace("workspace-1")
     unsubscribe()
     expect(identities).toEqual(["other", "workspace-1"])
-    expect(workspaceChangeListeners.size).toBe(0)
+    expect(workspaceChangeListeners.size).toBe(beforeSubscription)
   })
 
   it("truthfully shows automatic cleanup disabled for an eligible metadata receipt", async () => {
@@ -2272,11 +2275,18 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
       status: "ready", addedAt: new Date("2026-05-23T12:00:00Z")
     }]
     testState.serverWorkspace = {
-      scopeKey: "owner-a", notes: [],
+      scopeKey: "workspace-alice", notes: [],
       metadata: { ...serverWorkspaceMetadata, id: testState.workspaceId, name: testState.workspaceName },
       sourceSignature: buildResearchWorkspaceServerSourceSignature(testState.sources),
       selectedSourceSignature: ""
     }
+    const layout = vi.fn()
+    const getWorkspace = vi.fn(async () => ({ ...testState.serverWorkspace!.metadata, source_revision: "rev-a" }))
+    Object.assign(tldwClient, { applyWorkspaceSourceLayout: layout, getWorkspace })
+    const options = expect.objectContaining({
+      expectedRevision: "rev-a",
+      requestScope: expect.objectContaining({ userId: "alice" })
+    })
     const firstWrite = createDeferred<void>()
     let persisted: string[] = []
     mockGetWorkspaceSources.mockImplementation(async () => [{
@@ -2286,16 +2296,16 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
       if (ids.length && timing === "in-flight") await firstWrite.promise
       persisted = ids
     })
-    const { rerender } = render(<ResearchWorkspace />)
-    await act(async () => {})
-    expect(mockUpdateWorkspaceSourceSelection).not.toHaveBeenCalled()
-
-    testState.selectedSourceIds = ["local-source"]
-    rerender(<ResearchWorkspace />)
-    await waitFor(() => expect(mockUpdateWorkspaceSourceSelection).toHaveBeenCalledWith("workspace-1", ["server-source"]))
-    if (timing === "settled") expect(persisted).toEqual(["server-source"])
-
     try {
+      const { rerender } = render(<ResearchWorkspace />)
+      await act(async () => {})
+      expect(mockUpdateWorkspaceSourceSelection).not.toHaveBeenCalled()
+
+      testState.selectedSourceIds = ["local-source"]
+      rerender(<ResearchWorkspace />)
+      await waitFor(() => expect(mockUpdateWorkspaceSourceSelection).toHaveBeenCalledWith("workspace-1", ["server-source"], options))
+      if (timing === "settled") expect(persisted).toEqual(["server-source"])
+
       testState.selectedSourceIds = []
       rerender(<ResearchWorkspace />)
       if (timing === "in-flight") {
@@ -2303,9 +2313,12 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
         expect(mockUpdateWorkspaceSourceSelection).toHaveBeenCalledTimes(1)
         await act(async () => firstWrite.resolve())
       }
-      await waitFor(() => expect(mockUpdateWorkspaceSourceSelection).toHaveBeenLastCalledWith("workspace-1", []))
+      await waitFor(() => expect(mockUpdateWorkspaceSourceSelection).toHaveBeenLastCalledWith("workspace-1", [], options))
       expect(persisted).toEqual([])
+      expect(layout).not.toHaveBeenCalled()
     } finally {
+      Reflect.deleteProperty(tldwClient, "getWorkspace")
+      Reflect.deleteProperty(tldwClient, "applyWorkspaceSourceLayout")
       firstWrite.resolve()
     }
   })

@@ -3,6 +3,8 @@ import {
   readResearchWebCaptures,
   retainResearchWebCapturePins,
 } from "@/utils/research-workspace-prefill";
+import { researchQuickNoteTagBase } from "@/services/research-quick-notes";
+import { servicePromptAuthorityKey } from "@/services/tldw/domains/service-prompts";
 import { normalizeNoteKeyword } from "@/services/note-keywords";
 import { resolveKnowledgeNoteProvenance, knowledgeNoteHead, retainKnowledgeNoteProvenance } from "@/utils/knowledge-note-provenance";
 import { loadServicePromptSnapshot, type ServicePromptSnapshot } from "@/services/service-prompts";
@@ -101,6 +103,7 @@ export const hydrateCanonicalWorkspaceNote = async (
   local: LocalWorkspaceState,
   scope: Pick<ServicePromptSnapshot, "scopeKey" | "requestScope">,
   signal: AbortSignal,
+  supportsLinks = false,
 ): Promise<void> => {
   const workspaceId = local.id;
   const workspaceTag = `workspace:${createSlug(local.name) || workspaceId.slice(0, 8)}`;
@@ -108,30 +111,43 @@ export const hydrateCanonicalWorkspaceNote = async (
     requestScope: scope.requestScope,
     abortSignal: signal,
   };
-  const found = await workspaceRestoreRequests.searchNotes(workspaceId, request);
+  const found = await workspaceRestoreRequests.searchNotes(
+    workspaceId, request, supportsLinks ? workspaceTag : undefined,
+  );
   signal.throwIfAborted();
-  let canonical: NonNullable<typeof found.notes>[number] | undefined;
-  for (const candidate of found.notes || []) {
-    if (typeof candidate.id !== "string") continue;
+  const candidates = Array.isArray(found) ? found : found.notes || [];
+  let canonical: (typeof candidates)[number] | undefined;
+  const seen = new Set<string>();
+  for (const candidate of candidates) {
+    if (typeof candidate.id !== "string" || seen.has(candidate.id)) continue;
+    seen.add(candidate.id);
     // Search rows may omit metadata or truncate content. Resolve the exact owned head.
     const full = await workspaceRestoreRequests.getNote(candidate.id, request);
     signal.throwIfAborted();
     if (full.id !== candidate.id) throw new Error("Research note identity changed");
     if (typeof full.content !== "string") continue;
     const belongsToWorkspace = (full.keywords || []).map(normalizeNoteKeyword).includes(`workspace:${workspaceId}`);
-    if (belongsToWorkspace || resolveKnowledgeNoteProvenance(full).provenance?.research?.workspace_id === workspaceId) {
-      canonical = full;
-      break;
+    const linked = supportsLinks && candidate.workspace_note_id != null;
+    if (linked || belongsToWorkspace || resolveKnowledgeNoteProvenance(full).provenance?.research?.workspace_id === workspaceId) {
+      // With multiple matching notes the user must choose which to open.
+      if (canonical) return;
+      canonical = linked ? {
+        ...full, workspace_tags: candidate.workspace_tags, workspace_link_version: candidate.workspace_link_version,
+      } : full;
     }
   }
   if (!canonical) return;
   const provenance = resolveKnowledgeNoteProvenance(canonical).provenance;
+  const workspaceTagBase = researchQuickNoteTagBase(
+    workspaceId, canonical, servicePromptAuthorityKey(scope.requestScope),
+  );
   local.currentNote = {
     id: canonical.id,
     title: canonical.title,
     content: retainKnowledgeNoteProvenance(canonical.content, canonical),
     ...knowledgeNoteHead(canonical),
-    keywords: (canonical.keywords || [])
+    workspaceTagBase,
+    keywords: workspaceTagBase?.tags ?? (canonical.keywords || [])
       .map(normalizeNoteKeyword)
       .filter((keyword): keyword is string =>
         keyword !== null && keyword !== workspaceTag && keyword !== `workspace:${workspaceId}`),
@@ -259,7 +275,9 @@ export const restoreMigratedResearchWorkspace = async (options: {
       return { ...source, status, readiness: authoritative.readiness };
     });
     await hydrateCanonicalWorkspaceCapturePins(local, scope, assertCurrent);
-    await hydrateCanonicalWorkspaceNote(local, scope, scope.scopeSignal);
+    await hydrateCanonicalWorkspaceNote(
+      local, scope, scope.scopeSignal, context.capabilities?.versioned_quick_note_unlink === true,
+    );
     assertCurrent();
     local.artifacts.forEach(artifact => bindWorkspaceArtifactOrigin(artifact, scope.scopeKey, workspaceId));
     if (!options.apply(local, scope.scopeKey))

@@ -38,12 +38,12 @@ describe("Service Prompt scope policy", () => {
     expect(isServicePromptRequestPath(path, method)).toBe(allowed)
   })
   it.each([
-    "/api/v1/workspaces/ws-1", "/api/v1/workspaces/ws-1/sources",
-    "/api/v1/workspaces/ws-1/notes"
-  ])("allows only GET for captured activation read %s", (path) => {
-    expect(isServicePromptRequestPath(path, "GET")).toBe(true)
-    for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
-      expect(isServicePromptRequestPath(path, method)).toBe(false)
+    ["/api/v1/workspaces/ws-1", ["GET", "PUT"]],
+    ["/api/v1/workspaces/ws-1/sources", ["GET", "POST"]],
+    ["/api/v1/workspaces/ws-1/notes", ["GET"]]
+  ] as const)("bounds activation and source operations for %s", (path, allowed) => {
+    for (const method of ["GET", "POST", "PUT", "PATCH", "DELETE"]) {
+      expect(isServicePromptRequestPath(path, method)).toBe(allowed.some(value => value === method))
     }
   })
   it("allows the owned artifact collection read and create, not other methods", () => {

@@ -892,6 +892,11 @@ describe("background proxy web token refresh", () => {
     unexpectedLogs = []
     for (const method of ["warn", "error", "log", "info", "debug"] as const) {
       consoleSpies.push(vi.spyOn(console, method).mockImplementation((...args: unknown[]) => {
+        // Dexie reports these two page lifecycle events when the real API client loads.
+        if (method === "debug" && args.length === 1 && (
+          args[0] === "Dexie: handling persisted pagehide" ||
+          args[0] === "Dexie: handling persisted pageshow"
+        )) return
         if (!EXPECTED_LOG.has(args[0])) {
           unexpectedLogs.push(`console.${method}: ${args.map(String).join(" ")}`)
         }

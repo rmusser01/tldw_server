@@ -265,7 +265,10 @@ vi.mock("@/services/rag/unified-rag", () => ({
 }))
 
 vi.mock("@/store/model", () => ({
-  useStoreChatModelSettings: () => ({ apiProvider: undefined })
+  useStoreChatModelSettings: Object.assign(
+    () => ({ apiProvider: undefined }),
+    { getState: () => ({ apiProvider: undefined, chatLevelKeys: [] }) }
+  )
 }))
 
 vi.mock("@/store/option", () => ({
