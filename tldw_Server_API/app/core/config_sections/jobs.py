@@ -80,6 +80,27 @@ def _parse_csv(raw: object) -> list[str]:
     return [item.strip() for item in text.split(",") if item.strip()]
 
 
+@dataclass(frozen=True)
+class CodeGraphJobLimits:
+    """Upper bounds set on the worker, independently of queued foreground settings."""
+
+    max_files: int
+    max_bytes: int
+    max_seconds: int
+
+    @classmethod
+    def load(cls) -> CodeGraphJobLimits:
+        """Read positive job caps, refusing malformed worker configuration."""
+        limits = cls(
+            max_files=int(resolve(("CODEGRAPH_JOBS_MAX_FILES",)).value or 10_000),
+            max_bytes=int(resolve(("CODEGRAPH_JOBS_MAX_BYTES",)).value or 1_000_000_000),
+            max_seconds=int(resolve(("CODEGRAPH_JOBS_MAX_SECONDS",)).value or 300),
+        )
+        if min(limits.max_files, limits.max_bytes, limits.max_seconds) < 1:
+            raise ValueError("CodeGraph worker limits must be positive")
+        return limits
+
+
 def data_tables_jobs_queue() -> str:
     """Resolve the queue shared by Data Tables admission and the worker."""
     return (resolve(("DATA_TABLES_JOBS_QUEUE",)).value or "default").strip()
