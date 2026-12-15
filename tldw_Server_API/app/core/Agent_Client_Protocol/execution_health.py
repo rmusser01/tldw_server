@@ -5,6 +5,7 @@ classification and aggregation rules for ACP session health reporting.
 """
 from __future__ import annotations
 
+from collections.abc import Iterator
 from datetime import datetime, timezone
 from typing import Any, Iterable
 
@@ -154,30 +155,42 @@ def session_within_range(record: Any, *, since: datetime) -> bool:
 
 def collect_reason_codes(payload: Any, reasons: set[str]) -> None:
     """Collect normalized failure/status codes from nested ACP payload data."""
-    stack: list[Any] = [payload]
+    # Preserve last-child-first traversal without copying a wide node to the stack.
+    stack: list[Iterator[Any]] = [iter((payload,))]
     seen_containers: set[int] = set()
     visited = 0
-
     while stack and visited < MAX_REASON_NODES:
-        current = stack.pop()
+        try:
+            current = next(stack[-1])
+        except StopIteration:
+            stack.pop()
+            continue
         visited += 1
-
+        if not isinstance(current, (dict, list, tuple)) or id(current) in seen_containers:
+            continue
+        seen_containers.add(id(current))
         if isinstance(current, dict):
-            identity = id(current)
-            if identity in seen_containers:
-                continue
-            seen_containers.add(identity)
             for key in REASON_KEYS:
                 value = current.get(key)
-                if value is not None:
+                if isinstance(value, (str, int, float, bool)):
                     reasons.add(str(value).strip().lower())
-            stack.extend(current.values())
-        elif isinstance(current, (list, tuple)):
-            identity = id(current)
-            if identity in seen_containers:
-                continue
-            seen_containers.add(identity)
-            stack.extend(current)
+            stack.append(reversed(current.values()))
+        else:
+            stack.append(reversed(current))
+
+
+_SUMMARY_REASONS = (
+    REVIEW_REJECTION_REASONS
+    | REVIEW_FAILURE_REASONS
+    | GOVERNANCE_DENIAL_REASONS
+    | SETUP_BLOCKER_REASONS
+    | RUNNER_SESSION_FAILURE_REASONS
+    | STRUCTURED_COMPLETION_FAILURE_REASONS
+    | SANDBOX_RUNTIME_ERROR_REASONS
+    | RETENTION_REDACTION_ACTION_REASONS
+    | MCP_INJECTION_FAILURE_REASONS
+    | SCHEDULER_TRIGGER_FAILURE_REASONS
+)
 
 
 def iter_session_reason_codes(record: Any) -> set[str]:
@@ -188,9 +201,13 @@ def iter_session_reason_codes(record: Any) -> set[str]:
             continue
         if str(message.get("role") or "").lower() == "user":
             continue
-        collect_reason_codes(message.get("content"), reasons)
-        collect_reason_codes(message.get("raw_result"), reasons)
-        collect_reason_codes(message.get("raw_data"), reasons)
+        # Retain only evidence used in the rollup, even for a very long session.
+        codes: set[str] = set()
+        for key in ("content", "raw_result", "raw_data"):
+            collect_reason_codes(message.get(key), codes)
+        reasons.update(codes & _SUMMARY_REASONS)
+        if _has_runner_session_failure("", codes):
+            reasons.add("runner_failed")
     return reasons
 
 
@@ -302,10 +319,12 @@ def _session_has_mcp_evidence(record: Any) -> bool:
 
 def build_setup_health_summary(
     *,
-    sessions: list[Any],
+    workspace_evidence: int,
+    mcp_evidence: int,
+    mcp_failures: int,
+    scheduler_failures: int,
     agent_summaries: list[dict[str, Any]],
     buckets: dict[str, int],
-    reason_sets: list[set[str]],
 ) -> dict[str, Any]:
     """Summarize readiness blockers across ACP setup dimensions."""
     agent_blockers = [
@@ -326,17 +345,6 @@ def build_setup_health_summary(
     )
     if session_setup_blocked:
         agent_blockers.append("session_setup_blockers")
-
-    workspace_evidence = sum(
-        1 for session in sessions if _session_has_workspace_evidence(session)
-    )
-    mcp_evidence = sum(1 for session in sessions if _session_has_mcp_evidence(session))
-    mcp_failures = sum(
-        1 for reasons in reason_sets if reasons & MCP_INJECTION_FAILURE_REASONS
-    )
-    scheduler_failures = sum(
-        1 for reasons in reason_sets if reasons & SCHEDULER_TRIGGER_FAILURE_REASONS
-    )
 
     return {
         "agent": _setup_dimension(
@@ -380,17 +388,19 @@ def summarize_execution_health(
     agents: Iterable[Any],
 ) -> dict[str, Any]:
     """Aggregate ACP sessions and agent metadata into the admin summary contract."""
-    session_list = list(sessions)
+    workspace_evidence = mcp_evidence = mcp_failures = scheduler_failures = 0
     buckets = default_failure_buckets()
     status_counts: dict[str, int] = {}
-    reason_sets: list[set[str]] = []
 
-    for record in session_list:
+    for record in sessions:
         status_value = str(_get_field(record, "status", "unknown") or "unknown")
         status_counts[status_value] = status_counts.get(status_value, 0) + 1
         normalized_status = status_value.lower()
         reasons = iter_session_reason_codes(record)
-        reason_sets.append(reasons)
+        workspace_evidence += int(_session_has_workspace_evidence(record))
+        mcp_evidence += int(_session_has_mcp_evidence(record))
+        mcp_failures += int(bool(reasons & MCP_INJECTION_FAILURE_REASONS))
+        scheduler_failures += int(bool(reasons & SCHEDULER_TRIGGER_FAILURE_REASONS))
         increment_failure_buckets(
             status_value=normalized_status,
             reasons=reasons,
@@ -427,7 +437,7 @@ def summarize_execution_health(
 
     return {
         "sessions": {
-            "total": len(session_list),
+            "total": sum(status_counts.values()),
             "by_status": status_counts,
         },
         "failure_buckets": buckets,
@@ -438,9 +448,11 @@ def summarize_execution_health(
             "live_certification_required": bool(documented_unverified),
         },
         "setup_health": build_setup_health_summary(
-            sessions=session_list,
+            workspace_evidence=workspace_evidence,
+            mcp_evidence=mcp_evidence,
+            mcp_failures=mcp_failures,
+            scheduler_failures=scheduler_failures,
             agent_summaries=agent_summaries,
             buckets=buckets,
-            reason_sets=reason_sets,
         ),
     }
