@@ -854,7 +854,7 @@ class SQLiteMCPStore:
             result = connection.execute(statement)
             if expected is not None and result.rowcount != 1:
                 raise GatewayPatchConflictError(item_id)
-            return result.rowcount == 1
+            return bool(result.rowcount == 1)
 
     def _insert_row(self, table_name: str, values: Mapping[str, Any]) -> None:
         table = self._table(table_name)
