@@ -75,3 +75,34 @@ def test_explicit_repair_and_trigger_maintenance_after_legacy_gap(claims):
     assert len(db.search_claims("amethyst", fallback_to_like=False)) == 1
     db.soft_delete_claims_for_media(media_id)
     assert not db.search_claims("amethyst")
+
+
+@pytest.mark.parametrize("claims", ["sqlite"], indirect=True)
+def test_soft_delete_media_claims_preserves_surviving_media_fts_search(claims):
+    db, media_id = claims
+    other_media_id, *_ = db.add_media_with_keywords(
+        title="Second source",
+        media_type="text",
+        content="surviving quartz claim",
+        keywords=["test"],
+        owner_user_id=71,
+    )
+    db.upsert_claims(
+        [
+            {
+                "media_id": other_media_id,
+                "chunk_index": 0,
+                "claim_text": "surviving quartz claim on second media",
+                "extractor": "unit",
+                "extractor_version": "v1",
+                "chunk_hash": "hash-media-2",
+            }
+        ]
+    )
+    assert db.soft_delete_claims_for_media(media_id) == 2
+    # Second call must be an idempotent no-op without corrupting claims_fts.
+    assert db.soft_delete_claims_for_media(media_id) == 0
+    rows = db.search_claims("quartz", fallback_to_like=False)
+    assert len(rows) == 1
+    assert rows[0]["media_id"] == other_media_id
+    assert isinstance(rows[0]["relevance_score"], float)
