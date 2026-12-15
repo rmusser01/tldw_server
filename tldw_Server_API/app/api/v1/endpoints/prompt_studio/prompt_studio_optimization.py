@@ -62,6 +62,7 @@ from tldw_Server_API.app.api.v1.utils.prompt_studio_resource_binding import (
 )
 from tldw_Server_API.app.core.DB_Management.jobs_exception_policy import _PG_ERRORS
 from tldw_Server_API.app.core.DB_Management.prompt_studio_db.repositories.bootstrap import AdmissionConflict
+from tldw_Server_API.app.core.DB_Management.Prompts_DB import InputError
 from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import DatabaseError
 from tldw_Server_API.app.core.Logging.log_context import (
     ensure_request_id,
@@ -579,6 +580,14 @@ def _full_config(data: OptimizationCreate) -> dict[str, Any]:
     return normalize_durable_optimization_config(config, reject_sensitive=True)
 
 
+def _with_training_history(db: PromptStudioDatabase, prompt: dict) -> dict:
+    """Resolve prior training only after authorization and receipt lookup."""
+    try:
+        return {**prompt, "inherited_examples": db.inherited_training(prompt)}
+    except InputError as exc:
+        raise HTTPException(422, {"code": "incomplete_training_provenance"}) from exc
+
+
 async def _bootstrap_submission(
     *, db: PromptStudioDatabase, user_context: dict, project_id: int, prompt_id: int, case_ids: list[int],
     config: dict, name: str | None = None, description: str | None = None, preview_digest: str | None = None,
@@ -613,7 +622,7 @@ async def _bootstrap_submission(
         else:
             try:
                 snapshot = freeze_bootstrap(
-                    prompt=prompt,
+                    prompt=_with_training_history(db, prompt),
                     signature=signature,
                     cases=db.get_test_cases_by_ids(case_ids),
                     actor=actor,
