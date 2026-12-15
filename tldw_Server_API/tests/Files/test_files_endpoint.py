@@ -336,7 +336,16 @@ def test_create_and_export_xlsx(client_with_user):
         "title": "Roster",
         "payload": {
             "sheets": [
-                {"name": "Sheet1", "columns": ["Name", "Score"], "rows": [["Ada", 95]]},
+                {
+                    "name": "Roster",
+                    "columns": ["Name", "Score", "=Note"],
+                    "rows": [["Ada", 95, None], ["Béa", -3.5, " =1+2"]],
+                },
+                {
+                    "name": "Archive",
+                    "columns": ["Status", "Reason"],
+                    "rows": [[False, "+text"], [True, "-text"], [None, "@text"]],
+                },
             ]
         },
         "export": {"format": "xlsx", "mode": "url", "async_mode": "sync"},
@@ -353,12 +362,22 @@ def test_create_and_export_xlsx(client_with_user):
 
     from openpyxl import load_workbook
 
-    wb = load_workbook(BytesIO(download.content))
-    ws = wb.active
-    assert ws.cell(row=1, column=1).value == "Name"
-    assert ws.cell(row=1, column=2).value == "Score"
-    assert ws.cell(row=2, column=1).value == "Ada"
-    assert ws.cell(row=2, column=2).value == 95
+    wb = load_workbook(BytesIO(download.content), read_only=True)
+    try:
+        assert wb.sheetnames == ["Roster", "Archive"]
+        assert list(wb["Roster"].values) == [
+            ("Name", "Score", "'=Note"),
+            ("Ada", 95, None),
+            ("Béa", -3.5, "' =1+2"),
+        ]
+        assert list(wb["Archive"].values) == [
+            ("Status", "Reason"),
+            (False, "'+text"),
+            (True, "'-text"),
+            (None, "'@text"),
+        ]
+    finally:
+        wb.close()
 
 
 def test_create_and_export_csv_table(client_with_user):

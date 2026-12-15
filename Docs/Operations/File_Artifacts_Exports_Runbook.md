@@ -10,6 +10,12 @@ The API checks the requested export format before saving the artifact or submitt
 
 XLSX cells accept strings, finite numbers within the workbook range, booleans and null. JSON exports can also retain nested arrays and objects. An invalid worksheet title, an unsupported cell value or a character that workbook XML cannot store returns HTTP 422 with the field path in `detail.errors`.
 
+## XLSX export memory and temporary storage
+
+The XLSX writer streams each sheet to a temporary XML file, then packages those files into the returned XLSX bytes. Allow space in the worker's temporary directory for all sheets in uncompressed form. Each sheet closes before the next opens. An interrupted write or save discards this workbook's temporary files. The source rows and final ZIP still occupy memory.
+
+In a local comparison on Python 3.14.3 with openpyxl 3.1.5, peak Python allocations during export fell from **50.93 MiB to 1.12 MiB** (97.8%). Each run warmed up the writer and started `tracemalloc` after constructing the same two sheets of 5,000 rows and 20 columns each, with headers `col0` through `col19` and consecutive integers 0 through 199,999. Both byte results reopened in read-only mode with identical sheet order, headers and values. This measures writer allocations for that input and excludes source construction and native library memory.
+
 ## Worker Modes
 - In-process: set `FILES_JOBS_WORKER_ENABLED=true` on the API server.
 - External: run `python -m tldw_Server_API.app.core.File_Artifacts.jobs_worker`.
