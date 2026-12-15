@@ -20,7 +20,6 @@ from tldw_Server_API.app.core.Agent_Client_Protocol.hardening import (
     bounded_session_update_payload,
     make_session_update_queue,
     prepare_mcp_servers_for_session,
-    redact_agent_output,
 )
 from tldw_Server_API.app.core.Agent_Client_Protocol.runner_client import (
     ActivePrompt,
@@ -1379,20 +1378,19 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
                     continue
                 ftype = frame.get("type")
                 if ftype in {"stdout", "stderr"}:
-                    enc = frame.get("encoding") or "utf8"
                     data_field = frame.get("data")
-                    if not isinstance(data_field, str):
+                    if not isinstance(data_field, str) or not data_field:
                         continue
+                    if ftype == "stderr":
+                        logger.debug("ACP sandbox stderr drained frame chars={}", len(data_field))
+                        continue
+                    enc = frame.get("encoding") or "utf8"
                     try:
                         raw = base64.b64decode(data_field) if enc == "base64" else data_field.encode("utf-8")
                     except _ACP_SANDBOX_NONCRITICAL_EXCEPTIONS:
                         raw = b""
-                    if not raw:
-                        continue
-                    if ftype == "stdout":
+                    if raw:
                         await client.feed_bytes(raw)
-                    else:
-                        logger.debug("ACP sandbox stderr: {}", redact_agent_output(raw).rstrip())
                 elif ftype == "event" and frame.get("event") == "end":
                     return
         except asyncio.CancelledError:

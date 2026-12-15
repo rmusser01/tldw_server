@@ -8,7 +8,7 @@ from typing import Any
 
 from loguru import logger
 
-from .hardening import ACP_DEFAULT_RPC_TIMEOUT_SECONDS, redact_agent_output
+from .hardening import ACP_DEFAULT_RPC_TIMEOUT_SECONDS
 from .rpc_client import (
     ACPMessage as ACPMessage,
 )
@@ -65,6 +65,7 @@ class ACPStdioClient(ACPProtocolClient):
         self._notification_handler = handler
 
     def set_stderr_handler(self, handler: Callable[[str], None] | None) -> None:
+        """Observe decoded stderr lines within the stream limit, which may contain private text."""
         self._stderr_handler = handler
 
     @property
@@ -158,14 +159,29 @@ class ACPStdioClient(ACPProtocolClient):
                 await self._end_connection("ACP connection closed")
 
     async def _stderr_loop(self) -> None:
+        """Drain stderr while keeping runner content out of application logs."""
         proc = self._proc
         if proc is None or proc.stderr is None:
             return
+        discarded = 0
         while True:
-            line = await proc.stderr.readline()
+            try:
+                line = await proc.stderr.readuntil(b"\n")
+            except asyncio.LimitOverrunError as exc:
+                # Discard through the next newline without buffering an unbounded line
+                # or presenting its tail to the observer as a complete diagnostic.
+                await proc.stderr.readexactly(exc.consumed)
+                discarded += exc.consumed
+                continue
+            except asyncio.IncompleteReadError as exc:
+                line = exc.partial
+            if discarded:
+                logger.debug("ACP runner stderr discarded oversized line bytes={}", discarded + len(line))
+                discarded = 0
+                continue
             if not line:
                 break
-            logger.debug("ACP runner stderr: {}", redact_agent_output(line).rstrip())
+            logger.debug("ACP runner stderr drained bytes={}", len(line))
             handler = self._stderr_handler
             if handler is not None:
                 try:
