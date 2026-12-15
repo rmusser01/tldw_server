@@ -2,6 +2,8 @@
 Integration tests for streaming stub (offline-sim) and persist endpoint.
 """
 
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 import pytest
@@ -679,6 +681,177 @@ def test_persist_streamed_message_retry_reuses_assistant_message_id_when_metadat
 
     messages = test_client.get(f"/api/v1/chats/{chat_id}/messages", headers=auth_headers).json()["messages"]
     assert [m["content"] for m in messages].count("metadata failure duplicate guard") == 1
+
+
+def _stream_parent(db, chat_id: str) -> str:
+    parent = db.add_message({"conversation_id": chat_id, "sender": "user", "content": "Question"})
+    assert parent
+    return parent
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_fallback_retry_after_history_growth(test_client: TestClient, auth_headers, character_db, legacy: bool) -> None:
+    from tldw_Server_API.app.api.v1.endpoints import character_chat_sessions as sessions
+
+    speaker, chat_id = _create_character_and_chat(test_client, auth_headers)
+    parent = _stream_parent(character_db, chat_id)
+    url = f"/api/v1/chats/{chat_id}/completions/persist"
+    payload = {"user_message_id": parent, "assistant_content": "original", "ranking": 1}
+    if legacy:
+        original_id = character_db.add_message(
+            {
+                "conversation_id": chat_id,
+                "parent_message_id": parent,
+                "sender": "StreamChar",
+                "content": "original",
+                "ranking": 1,
+            }
+        )
+        fingerprint = sessions._build_stream_persist_fingerprint(chat_id, "original", parent, speaker, 1)
+        assert character_db.add_message_metadata(original_id, extra={"stream_persist_fingerprint": fingerprint})
+    else:
+        first = test_client.post(url, json=payload, headers=auth_headers)
+        assert first.status_code == 200
+        original_id = first.json()["assistant_message_id"]
+
+    with character_db.transaction() as conn:
+        for index in range(101):
+            character_db.add_message(
+                {"conversation_id": chat_id, "sender": "user", "content": f"Later {index}"}, conn=conn
+            )
+    count = character_db.count_messages_for_conversation(chat_id)
+    retry = test_client.post(url, json=payload, headers=auth_headers)
+    assert retry.status_code == 200
+    assert retry.json()["assistant_message_id"] == original_id
+    assert character_db.count_messages_for_conversation(chat_id) == count
+
+
+def test_fallback_retry_recovers_from_lost_metadata(
+    test_client: TestClient, auth_headers, character_db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, chat_id = _create_character_and_chat(test_client, auth_headers)
+    parent = _stream_parent(character_db, chat_id)
+    url = f"/api/v1/chats/{chat_id}/completions/persist"
+    payload = {"user_message_id": parent, "assistant_content": "answer", "mood_label": "happy"}
+    with monkeypatch.context() as patch:
+        patch.setattr(character_db, "add_message_metadata", lambda *args, **kwargs: False)
+        first = test_client.post(url, json=payload, headers=auth_headers)
+    assert first.status_code == 200
+    saved_id = first.json()["assistant_message_id"]
+    assert not character_db.get_message_metadata(saved_id)
+
+    retry = test_client.post(url, json=payload, headers=auth_headers)
+    assert retry.status_code == 200
+    assert retry.json()["assistant_message_id"] == saved_id
+    assert len(character_db.message_store.get_messages_for_conversation_by_parent_ids(chat_id, [parent])) == 1
+    assert character_db.get_message_metadata(saved_id)["extra"]["mood_label"] == "happy"
+
+
+def test_fallback_overlapping_deliveries_save_once(
+    test_client: TestClient, auth_headers, character_db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tldw_Server_API.app.core.Character_Chat.character_rate_limiter import get_character_rate_limiter
+
+    _, chat_id = _create_character_and_chat(test_client, auth_headers)
+    parent = _stream_parent(character_db, chat_id)
+    url = f"/api/v1/chats/{chat_id}/completions/persist"
+    payload = {"user_message_id": parent, "assistant_content": "overlapping"}
+    barrier = asyncio.Barrier(2)
+    arrivals: list[int] = []
+    limiter = get_character_rate_limiter()
+    check = limiter.check_message_limit
+
+    async def overlap(chat: str, count: int) -> bool:
+        # Both requests must finish the initial lookup before either can write.
+        arrivals.append(await asyncio.wait_for(barrier.wait(), timeout=10))
+        return await check(chat, count)
+
+    monkeypatch.setattr(limiter, "check_message_limit", overlap)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        requests = [pool.submit(test_client.post, url, json=payload, headers=auth_headers) for _ in range(2)]
+        first, second = [request.result(timeout=20) for request in requests]
+    assert sorted(arrivals) == [0, 1]
+    assert first.status_code == second.status_code == 200
+    assert first.json()["assistant_message_id"] == second.json()["assistant_message_id"]
+    assert len(character_db.message_store.get_messages_for_conversation_by_parent_ids(chat_id, [parent])) == 1
+
+
+def test_fallback_variants_distinguish_speaker_parent_and_ranking(
+    test_client: TestClient, auth_headers, character_db
+) -> None:
+    speaker, chat_id = _create_character_and_chat(test_client, auth_headers)
+    other = test_client.post(
+        "/api/v1/characters/", json={"name": "Other", "description": "Second speaker"}, headers=auth_headers
+    )
+    assert other.status_code == 201
+    other_id = other.json()["id"]
+    settings = test_client.put(
+        f"/api/v1/chats/{chat_id}/settings",
+        json={
+            "settings": {
+                "schemaVersion": 2,
+                "updatedAt": datetime.now(timezone.utc).isoformat(),
+                "turnTakingMode": "round_robin",
+                "participantCharacterIds": [other_id],
+            }
+        },
+        headers=auth_headers,
+    )
+    assert settings.status_code == 200
+    payload = {
+        "assistant_content": "same reply",
+        "user_message_id": _stream_parent(character_db, chat_id),
+        "ranking": 1,
+        "speaker_character_id": speaker,
+    }
+    ids = set()
+    for change in (
+        {},
+        {"ranking": 2},
+        {"speaker_character_id": other_id},
+        {"user_message_id": _stream_parent(character_db, chat_id)},
+    ):
+        result = test_client.post(
+            f"/api/v1/chats/{chat_id}/completions/persist", json={**payload, **change}, headers=auth_headers
+        )
+        assert result.status_code == 200, result.text
+        ids.add(result.json()["assistant_message_id"])
+    assert len(ids) == 4
+
+
+def test_fallback_retry_rejects_a_colliding_message(test_client: TestClient, auth_headers, character_db) -> None:
+    _, chat_id = _create_character_and_chat(test_client, auth_headers)
+    parent = _stream_parent(character_db, chat_id)
+    url = f"/api/v1/chats/{chat_id}/completions/persist"
+    payload = {"user_message_id": parent, "assistant_content": "answer", "ranking": 1}
+    first = test_client.post(url, json=payload, headers=auth_headers)
+    assert first.status_code == 200
+    saved_id = first.json()["assistant_message_id"]
+    original = character_db.get_message_by_id(saved_id)
+    assert character_db.update_message(saved_id, {"ranking": 2}, original["version"])
+    retry = test_client.post(url, json=payload, headers=auth_headers)
+    assert retry.status_code == 409
+    assert len(character_db.message_store.get_messages_for_conversation_by_parent_ids(chat_id, [parent])) == 1
+
+
+@pytest.mark.parametrize(
+    ("access", "expected"),
+    [({"client_id": "2"}, 403), ({"scope_type": "workspace", "workspace_id": "ws"}, 404), ({}, 400)],
+)
+def test_fallback_persist_checks_owner_and_scope_before_parent_lookup(
+    test_client: TestClient, auth_headers, character_db, access: dict[str, str], expected: int
+) -> None:
+    speaker, original = _create_character_and_chat(test_client, auth_headers)
+    if "workspace_id" in access:
+        character_db.workspace_store.upsert_workspace(access["workspace_id"], "Restricted")
+    chat_id = character_db.add_conversation({"character_id": speaker, "title": "Restricted", **access})
+    result = test_client.post(
+        f"/api/v1/chats/{chat_id}/completions/persist",
+        json={"user_message_id": _stream_parent(character_db, original), "assistant_content": "answer"},
+        headers=auth_headers,
+    )
+    assert result.status_code == expected
+    assert character_db.count_messages_for_conversation(chat_id) == 0
 
 
 def test_persist_streamed_message_retry_reapplies_metadata_and_rating(
