@@ -1,11 +1,11 @@
 from __future__ import annotations
 
+import threading
 from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
 
-import tldw_Server_API.app.core.Web_Scraping.enhanced_web_scraping as enhanced_core_mod
 import tldw_Server_API.app.services.enhanced_web_scraping_service as enhanced_svc_mod
 import tldw_Server_API.app.services.web_scraping_service as legacy_svc_mod
 from tldw_Server_API.app.api.v1.schemas.media_request_models import ScrapeMethod
@@ -325,16 +325,14 @@ def test_sitemap_scraper_explicitly_forwards_analysis_intent(monkeypatch, analys
 @pytest.mark.parametrize("method", ["trafilatura", "playwright", "beautifulsoup"])
 async def test_async_scrapers_offload_extraction_pipeline(monkeypatch, method):
     scraper = EnhancedWebScraper(config={})
-    offload_calls: list[dict[str, object]] = []
-
-    async def fake_to_thread(func, *args, **kwargs):
-        offload_calls.append({"func": func, "args": args, "kwargs": kwargs})
-        return func(*args, **kwargs)
+    event_loop_thread = threading.get_ident()
+    extraction_threads: list[int] = []
 
     async def fake_fetch_html(*_args, **_kwargs):
         return "<html><body>article</body></html>", "httpx", 0.01
 
     def fake_extract(html, url, **kwargs):
+        extraction_threads.append(threading.get_ident())
         return {
             "url": url,
             "title": "Article",
@@ -374,7 +372,6 @@ async def test_async_scrapers_offload_extraction_pipeline(monkeypatch, method):
         async def new_context(self, **_kwargs):
             return FakeContext()
 
-    monkeypatch.setattr(enhanced_core_mod.asyncio, "to_thread", fake_to_thread)
     monkeypatch.setattr(scraper, "_fetch_html", fake_fetch_html)
     monkeypatch.setattr(scraper, "_extract_from_html_with_pipeline", fake_extract)
     monkeypatch.setattr(scraper, "_apply_dedup", lambda _url, data: data)
@@ -387,8 +384,8 @@ async def test_async_scrapers_offload_extraction_pipeline(monkeypatch, method):
     )
 
     assert result["allow_llm_extraction"] is False
-    assert len(offload_calls) == 1
-    assert offload_calls[0]["func"] is fake_extract
+    assert len(extraction_threads) == 1
+    assert extraction_threads[0] != event_loop_thread
 
 
 @pytest.mark.unit

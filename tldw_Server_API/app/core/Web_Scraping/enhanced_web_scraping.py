@@ -257,6 +257,7 @@ from .contracts.execution import CrawlReport, DiscoveryResult, PageData
 from .jobs.models import JobPriority, ScrapingJob
 from .jobs.models import JobStatus as JobStatus
 from .jobs.queue import ProcessLocalJobQueue
+from .orchestration.article_models import ArticleFailure, article_failure_result
 from .orchestration.crawl import execute_crawl
 from .runtime.controls import PhysicalWork, WorkHandle, owned_to_thread, physical_work
 
@@ -1328,6 +1329,8 @@ class EnhancedWebScraper:
 
         except asyncio.CancelledError:
             raise
+        except ArticleFailure as failure:
+            return _attach_preflight({"url": url, **article_failure_result(failure)})
         except _WEBSCRAPE_NONCRITICAL_EXCEPTIONS as e:
             logger.error("Failed to scrape {} ({})", redact_url_for_log(url), exception_type_for_log(e))
             return _attach_preflight(_failed_scrape_result(url, e))
@@ -1740,7 +1743,6 @@ class EnhancedWebScraper:
 
     def _browser_http_fallback(self) -> bool:
         """Preserve legacy manual-instance fallback only after fresh transport admission."""
-        from .orchestration.article_models import ArticleFailure
 
         transport = resolve_browser_transport_decision(
             default_browser_transport_decision, component="enhanced_web_scraper"

@@ -62,6 +62,12 @@ Preflight is advisory and fail-open for extraction. Primary policy admission is
 blocking and happens before analyzer or acquisition network work. Explicit route
 and configuration choices override analyzer advice. Cancellation propagates.
 
+Multiline ingestion reads nonempty URLs as the batch admits work. Blank title
+lines still consume their position. Legacy article parsing and enhanced extraction
+share the bounded worker pool. Cancelling a caller leaves its slot occupied until
+the worker stops. A direct scrape that runs out of capacity reports an
+`extraction_error`.
+
 ### Web Search Ownership
 
 `WebSearch_APIs.py` remains the compatibility import path for existing callers.

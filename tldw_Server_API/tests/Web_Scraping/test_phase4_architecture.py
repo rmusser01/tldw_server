@@ -529,6 +529,13 @@ def test_phase4b_crawl_bound_article_helper_forwards_guarded_html_to_canonical_e
     calls: list[tuple[str, str, dict[str, bool]]] = []
     event_loop_thread = threading.get_ident()
     extraction_threads: list[int] = []
+    parse = article.BeautifulSoup
+
+    def parse_html(*args, **kwargs):
+        extraction_threads.append(threading.get_ident())
+        return parse(*args, **kwargs)
+
+    monkeypatch.setattr(article, "BeautifulSoup", parse_html)
 
     def extract(html: str, url: str, **kwargs: bool) -> dict[str, Any]:
         extraction_threads.append(threading.get_ident())
@@ -548,7 +555,7 @@ def test_phase4b_crawl_bound_article_helper_forwards_guarded_html_to_canonical_e
             {"allow_llm_extraction": False},
         )
     ]
-    assert extraction_threads and extraction_threads[0] != event_loop_thread
+    assert len(extraction_threads) == 2 and event_loop_thread not in extraction_threads
     assert result == {"title": "Browser title", "content": "markdown:Body", "extraction_successful": True}
     acquire.assert_awaited_once()
 
@@ -1101,11 +1108,20 @@ print("SELECTOR_ARCH=" + json.dumps(loaded))
     assert json.loads(marker.removeprefix("SELECTOR_ARCH=")) == []
 
 
-def test_watchlists_endpoint_imports_validation_from_canonical_facade() -> None:
+def test_watchlists_selector_validation_reaches_the_canonical_facade() -> None:
     facade_module = "tldw_Server_API.app.core.Web_Scraping.selectors"
     fetchers_module = "tldw_Server_API.app.core.Watchlists.fetchers"
 
-    assert _imported_names(ENDPOINT_PATH, facade_module) == {"validate_selector_rules"}
+    assert "validate_selector_rules" in _imported_names(FETCHERS_PATH, facade_module)
+    for module, entrypoint in (
+        ("source_preview", "build_source_preview"),
+        ("source_validation", "normalize_and_validate_source_url"),
+    ):
+        consumer = FETCHERS_PATH.with_name(f"{module}.py")
+        assert entrypoint in _imported_names(ENDPOINT_PATH, f"tldw_Server_API.app.core.Watchlists.{module}")
+        assert "validate_selector_rules" in _imported_names(consumer, fetchers_module)
+        assert "validate_selector_rules" in _called_names(_tree(consumer))
+
     # TASK-13950.20 E3 reads collaborators through a module alias (`_fetchers.fetch_site_items_with_rules`).
     assert _names_taken_from(ENDPOINT_PATH, fetchers_module) == {
         "fetch_rss_feed",
