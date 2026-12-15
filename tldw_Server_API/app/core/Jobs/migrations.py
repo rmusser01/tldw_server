@@ -1566,17 +1566,23 @@ def ensure_jobs_tables(db_path: Path | None = None) -> Path:
             from .operations.sqlite.resource import ensure_resource_schema
 
             ensure_resource_schema(conn)
+            from tldw_Server_API.app.core.DB_Management import jobs_chatbook_lookup
+
             from .study_anchors import CANDIDATE_INDEX_SQL, INDEX_SQL
 
             if "study_anchor_key" not in columns:
                 conn.execute("ALTER TABLE jobs ADD COLUMN study_anchor_key TEXT")
             conn.execute(INDEX_SQL)
             conn.execute(CANDIDATE_INDEX_SQL)
+            if "chatbook_job_key" not in columns:
+                conn.execute("ALTER TABLE jobs ADD COLUMN chatbook_job_key TEXT")
+            conn.execute(jobs_chatbook_lookup.INDEX_SQL)
+            conn.execute(jobs_chatbook_lookup.LEGACY_INDEX_SQL)
             # The anchor is derived metadata. Repairing it must not make an old
             # failure or pending refresh appear newer than a ready snapshot.
             activity_columns = ", ".join(
                 '"' + row[1].replace('"', '""') + '"' for row in conn.execute("PRAGMA table_info(jobs)")
-                if row[1] != "study_anchor_key"
+                if row[1] not in {"study_anchor_key", "chatbook_job_key"}
             )
             trigger = (
                 f"CREATE TRIGGER trg_jobs_updated_at AFTER UPDATE OF {activity_columns} ON jobs "  # nosec B608

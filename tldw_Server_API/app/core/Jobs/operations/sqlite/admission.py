@@ -9,6 +9,7 @@ from contextlib import nullcontext
 from datetime import datetime, timezone
 from typing import Any
 
+from tldw_Server_API.app.core.DB_Management.jobs_chatbook_lookup import stored_chatbook_key
 from tldw_Server_API.app.core.DB_Management.jobs_failed_requeue import count_recent_job_admissions
 from tldw_Server_API.app.core.Jobs.operations.contracts import (
     AdmissionRejectionReason,
@@ -284,6 +285,9 @@ def _insert_job(
     key = stored_anchor_key(command.domain, command.job_type, command.payload)
     if key is not None:
         conn.execute("UPDATE jobs SET study_anchor_key = ? WHERE id = ?", (key, job_id))
+    chatbook_key = stored_chatbook_key(command.domain, command.job_type, command.payload, uuid_value)
+    if chatbook_key is not None:
+        conn.execute("UPDATE jobs SET chatbook_job_key = ? WHERE id = ?", (chatbook_key, job_id))
     return job_id
 
 

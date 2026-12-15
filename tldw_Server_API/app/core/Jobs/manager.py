@@ -5497,7 +5497,7 @@ class JobManager:
 
                         key = stored_anchor_key(row["domain"], row["job_type"], serialized)
                         cur.execute(
-                            "UPDATE jobs SET payload = %s::jsonb, study_anchor_key = %s, "
+                            "UPDATE jobs SET payload = %s::jsonb, study_anchor_key = %s, chatbook_job_key = NULL, "
                             f"updated_at = NOW() WHERE {where_sql}",  # nosec B608
                             (serialized, key, *guards),
                         )
@@ -5546,7 +5546,7 @@ class JobManager:
 
                 key = stored_anchor_key(row["domain"], row["job_type"], serialized)
                 cursor = conn.execute(
-                    "UPDATE jobs SET payload = ?, study_anchor_key = ?, updated_at = DATETIME('now') "
+                    "UPDATE jobs SET payload = ?, study_anchor_key = ?, chatbook_job_key = NULL, updated_at = DATETIME('now') "
                     f"WHERE {where_sql}",  # nosec B608
                     (serialized, key, *guards),
                 )
@@ -6313,6 +6313,14 @@ class JobManager:
                 return out
         finally:
             conn.close()
+
+    def chatbook_jobs(
+        self, *, owner: str, job_type: str, business_ids: set[str], active_only: bool = False
+    ) -> list[dict[str, Any]]:
+        """Resolve Chatbook business IDs to queue identities in the caller's scope."""
+        from tldw_Server_API.app.core.DB_Management.jobs_chatbook_lookup import chatbook_jobs
+
+        return chatbook_jobs(self, owner=owner, job_type=job_type, business_ids=business_ids, active_only=active_only)
 
     def study_anchor_status_jobs(
         self, *, owner: str | None, queue: str, anchor_type: str, anchor_id: int,
