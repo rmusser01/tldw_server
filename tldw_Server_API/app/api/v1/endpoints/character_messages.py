@@ -1519,6 +1519,7 @@ async def edit_message(
                     message["conversation_id"],
                     {},
                     conversation["version"],
+                    conn=conn,
                 ):
                     raise InputError("Failed to update conversation metadata")
 

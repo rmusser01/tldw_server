@@ -318,16 +318,20 @@ def test_receipt_resurrection_respects_workspace_gate(
 
 
 @pytest.mark.parametrize("writer", ["restore", "sync"])
-def test_legacy_nonreceipt_resurrection_retains_closing_workspace_behavior(
+def test_legacy_nonreceipt_resurrection_obeys_writer_admission(
     creation_db: CharactersRAGDB, writer: str,
 ) -> None:
-    """The new receipt gate must not broaden legacy nonreceipt admission policy."""
+    """Local restores require active parents; legacy Sync projections retain separate authority."""
     cid = creation_db.add_conversation({"title": "Legacy", "scope_type": "workspace", "workspace_id": "ws"})
     creation_db.soft_delete_conversation(cid, 1)
     with creation_db.transaction() as conn:
         conn.execute("UPDATE workspaces SET native_chat_admission_closed = ? WHERE id = ?", (True, "ws"))
     if writer == "restore":
-        assert creation_db.restore_conversation(cid, 2)
+        with pytest.raises(ConflictError, match="Workspace not found or deleted"):
+            creation_db.restore_conversation(cid, 2)
+        retained = creation_db.get_conversation_by_id(cid, include_deleted=True)
+        assert retained["deleted"] and retained["version"] == 2
+        return
     else:
         assert creation_db.upsert_conversation_from_sync(
             conversation_id=cid, title="Legacy restored", sync_client_id="user-1",

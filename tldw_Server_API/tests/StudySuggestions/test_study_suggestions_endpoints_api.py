@@ -993,6 +993,7 @@ def test_snapshot_actions_force_regenerate_bypasses_duplicate_open_behavior(
     assert created_link is not None  # nosec B101
 
 
+@pytest.mark.parametrize("db", ["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)], indirect=True)
 def test_flashcard_follow_up_force_regenerate_creates_real_deck_and_link(
     client: TestClient,
     db: CharactersRAGDB,
@@ -1059,6 +1060,7 @@ def test_flashcard_follow_up_force_regenerate_creates_real_deck_and_link(
     assert linked is not None  # nosec B101
 
 
+@pytest.mark.parametrize("db", ["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)], indirect=True)
 def test_flashcard_follow_up_finalization_failure_rolls_back_generated_deck(
     client: TestClient,
     db: CharactersRAGDB,

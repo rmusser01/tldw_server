@@ -364,7 +364,7 @@ def test_local_conversation_patch_settles_metadata_and_links(tmp_path, request, 
 
         with monkeypatch.context() as patch:
             patch.setattr(db, "unlink_conversation_from_keyword", lambda *args: False)
-            assert client.patch(path, json=payload).status_code == 500
+            assert client.patch(path, json=payload).status_code == 409
         with db.transaction():
             assert snapshot() == original
             assert db.get_keyword_by_text("New") is None

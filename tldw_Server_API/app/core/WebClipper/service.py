@@ -29,6 +29,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     InputError,
     KeywordPublicationBusyError,
     KeywordPublicationCommittedCleanupError,
+    MergedKeywordIdentityConflict,
 )
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db.errors import (
@@ -937,6 +938,7 @@ class WebClipperService:
         existing_ids_by_text = {
             normalize_keyword_identity(str(row["keyword"])): int(row["id"]) for row in existing_keywords
         }
+        existing_ids = set(existing_ids_by_text.values())
         desired_keyword_ids: set[int] = set()
 
         for identity, text in normalized_keywords.items():
@@ -948,8 +950,9 @@ class WebClipperService:
                 if keyword_id is None:
                     warnings.append(f"Keyword '{text}' could not be created.")
                     continue
+                if keyword_id not in desired_keyword_ids and keyword_id not in existing_ids:
+                    self.db.link_note_to_keyword(note_id, keyword_id)
                 desired_keyword_ids.add(keyword_id)
-                self.db.link_note_to_keyword(note_id, keyword_id)
             except (CharactersRAGDBError, UniqueConstraintError) as exc:
                 warnings.append(f"Keyword '{text}' could not be linked: {exc}")
 
@@ -969,6 +972,10 @@ class WebClipperService:
         if row is None:
             try:
                 return self.db.add_keyword(text)
+            except MergedKeywordIdentityConflict:
+                with self.db._keyword_publication() as conn:
+                    survivor, = self.db.keyword_store.resolve_desired_keywords(conn, [text])
+                    return int(survivor["id"])
             except (ConflictError, UniqueConstraintError):
                 row = self.db.get_keyword_by_text(text)
                 if row is None:

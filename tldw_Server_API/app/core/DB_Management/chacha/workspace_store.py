@@ -3982,7 +3982,7 @@ class WorkspaceStore:
         """Fence child writes against deletion while permitting staged clone targets."""
         postgres = self._ctx.backend_type == BackendType.POSTGRESQL
         lock = (" FOR UPDATE" if exclusive else " FOR SHARE") if postgres else ""
-        owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id, table="workspaces")
+        owner_clause, owner_params = self._ctx.owner_filter(self._ctx.owner_user_id, table="workspaces")
         row = conn.execute(
             "SELECT id FROM workspaces WHERE id = ? "  # nosec B608 - fixed backend owner predicate and lock suffix
             "AND deleted = FALSE AND native_chat_admission_closed = FALSE" + owner_clause + lock,

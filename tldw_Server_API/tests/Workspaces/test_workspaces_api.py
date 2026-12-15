@@ -664,16 +664,17 @@ def test_workspace_chat_metadata_does_not_lock_child_before_parent(deletion_db, 
         threading.Event(), threading.Event(), threading.Event()
     )
     get_messages = db.get_messages_for_conversation
-    lock_parent = db._lock_workspace_for_content_write
+    # Publication serializes these writers before the workspace row lock.
+    publication = db._keyword_publication
 
     def pause_before_children(*args, **kwargs):
         parent_claimed.set()
         assert finish_delete.wait(10)
         return get_messages(*args, **kwargs)
 
-    def observe_parent_admission(conn, workspace_id):
+    def observe_publication():
         update_attempting.set()
-        return lock_parent(conn, workspace_id)
+        return publication()
 
     def delete():
         try:
@@ -688,7 +689,7 @@ def test_workspace_chat_metadata_does_not_lock_child_before_parent(deletion_db, 
             db.close_connection()
 
     monkeypatch.setattr(db, "get_messages_for_conversation", pause_before_children)
-    monkeypatch.setattr(db, "_lock_workspace_for_content_write", observe_parent_admission)
+    monkeypatch.setattr(db, "_keyword_publication", observe_publication)
     with ThreadPoolExecutor(max_workers=2) as executor:
         deleting = executor.submit(delete)
         try:
@@ -1169,11 +1170,21 @@ def test_message_send_image_only_preserves_parent_and_limits(deletion_db, monkey
     assert len(message_send_limiter[1]) == 1
 
 
+def test_message_edit_transaction_cannot_change_conversation_fields(deletion_db):
+    db = deletion_db
+    conversation_id, *_ = _seed_deletion_graph(db)
+    with db.transaction() as conn:
+        before = db.get_conversation_by_id(conversation_id)
+        with pytest.raises(InputError, match="keyword publication"):
+            db.update_conversation(conversation_id, {"title": "Bypass"}, before["version"], conn=conn)
+        assert db.get_conversation_by_id(conversation_id) == before
+
+
 def test_message_send_commit_boundary_failure_rolls_back(deletion_db, monkeypatch, message_send_limiter):
     db = deletion_db
     conversation_id, *_ = _seed_deletion_graph(db)
     before = _message_edit_snapshot(db)
-    transaction = db.transaction
+    publication = db._keyword_publication
     published = False
     add = db.add_message
 
@@ -1185,17 +1196,13 @@ def test_message_send_commit_boundary_failure_rolls_back(deletion_db, monkeypatc
 
     @contextmanager
     def fail_before_commit():
-        outermost = (
-            not db.in_transaction if db.backend_type == BackendType.SQLITE
-            else getattr(db._connection_state(), "tx_depth", 0) == 0
-        )
-        with transaction() as conn:
+        with publication() as conn:
             yield conn
-            if published and outermost:
+            if published:
                 raise CharactersRAGDBError("injected failure at publication commit boundary")
 
     monkeypatch.setattr(db, "add_message", mark_published)
-    monkeypatch.setattr(db, "transaction", fail_before_commit)
+    monkeypatch.setattr(db, "_keyword_publication", fail_before_commit)
     with pytest.raises(HTTPException) as exc:
         _send_workspace_message(db, conversation_id)
     assert exc.value.status_code == 500
@@ -1209,16 +1216,17 @@ def test_message_send_claims_workspace_before_reply_and_conversation(deletion_db
     conversation_id, message_ids, *_ = _seed_deletion_graph(db)
     parent_claimed, finish_delete, attempting = threading.Event(), threading.Event(), threading.Event()
     get_messages = db.get_messages_for_conversation
-    lock_parent = db._lock_workspace_for_content_write
+    # Publication serializes these writers before the workspace row lock.
+    publication = db._keyword_publication
 
     def pause_before_children(*args, **kwargs):
         parent_claimed.set()
         assert finish_delete.wait(10)
         return get_messages(*args, **kwargs)
 
-    def observe_parent(conn, workspace_id):
+    def observe_publication():
         attempting.set()
-        return lock_parent(conn, workspace_id)
+        return publication()
 
     def delete():
         try:
@@ -1233,7 +1241,7 @@ def test_message_send_claims_workspace_before_reply_and_conversation(deletion_db
             db.close_connection()
 
     monkeypatch.setattr(db, "get_messages_for_conversation", pause_before_children)
-    monkeypatch.setattr(db, "_lock_workspace_for_content_write", observe_parent)
+    monkeypatch.setattr(db, "_keyword_publication", observe_publication)
     with ThreadPoolExecutor(max_workers=2) as executor:
         deleting = executor.submit(delete)
         try:
@@ -1361,8 +1369,10 @@ def test_message_send_driver_commit_failure_rolls_back(deletion_db, monkeypatch,
     db = deletion_db
     conversation_id, *_ = _seed_deletion_graph(db)
     before = _message_edit_snapshot(db)
-    connection_type = type(db.get_connection()._connection)
-    commit = connection_type.commit
+    import psycopg
+
+    # The publication owner bypasses the guarded subclass's public commit method.
+    commit = psycopg.Connection.commit
     add = db.add_message
     published = False
     failed = False
@@ -1381,7 +1391,7 @@ def test_message_send_driver_commit_failure_rolls_back(deletion_db, monkeypatch,
         return commit(connection)
 
     monkeypatch.setattr(db, "add_message", mark_published)
-    monkeypatch.setattr(connection_type, "commit", fail_commit)
+    monkeypatch.setattr(psycopg.Connection, "commit", fail_commit)
     with pytest.raises(HTTPException) as exc:
         _send_workspace_message(db, conversation_id)
     assert failed is True
@@ -1618,14 +1628,13 @@ def test_message_edit_claims_parent_before_child_locks(deletion_db, monkeypatch,
             assert parent_claimed.wait(10)
             editing = executor.submit(edit)
             assert attempting.wait(10)
-            with pytest.raises(FutureTimeout):
-                editing.result(timeout=0.2)
+            # Admission is already closed. Refuse before the cascade releases its child locks.
+            with pytest.raises(HTTPException) as exc:
+                editing.result(timeout=5)
+            assert exc.value.status_code == 409
         finally:
             finish_delete.set()
         assert deleting.result(timeout=10)
-        with pytest.raises(HTTPException) as exc:
-            editing.result(timeout=10)
-        assert exc.value.status_code == 409
 
 
 @pytest.mark.parametrize("workspace_scoped", [False, True])
@@ -1863,7 +1872,15 @@ def test_workspace_deletion_waits_for_chat_settings_transaction(deletion_db, com
     with ThreadPoolExecutor(max_workers=1) as executor:
         try:
             with db.transaction():
-                assert _update_workspace_chat_settings(db, conversation_id).settings["authorNote"] == "Updated"
+                # Own the transaction on the same thread as the endpoint's synchronous worker.
+                from tldw_Server_API.app.api.v1.endpoints.character_chat_sessions import _update_chat_settings_sync
+                from tldw_Server_API.app.api.v1.schemas.chat_session_schemas import ChatSettingsUpdate
+
+                response = _update_chat_settings_sync(
+                    ChatSettingsUpdate(settings={"authorNote": "Updated"}),
+                    conversation_id, "workspace", "ws-delete", db, SimpleNamespace(id=db.client_id),
+                )
+                assert response.settings["authorNote"] == "Updated"
                 future = executor.submit(delete)
                 assert attempting.wait(10)
                 with pytest.raises(FutureTimeout):
@@ -1921,14 +1938,13 @@ def test_workspace_chat_settings_do_not_lock_child_before_parent(deletion_db, mo
             assert parent_claimed.wait(10)
             updating = executor.submit(update)
             assert settings_attempting.wait(10)
-            with pytest.raises(FutureTimeout):
-                updating.result(timeout=0.2)
+            # Admission is already closed. Refuse before the cascade releases its child locks.
+            with pytest.raises(HTTPException) as exc:
+                updating.result(timeout=5)
+            assert exc.value.status_code == 409
         finally:
             finish_delete.set()
         assert deleting.result(timeout=10)
-        with pytest.raises(HTTPException) as exc:
-            updating.result(timeout=10)
-        assert exc.value.status_code == 409
     assert db.workspace_store.get_workspace("ws-delete") is None
     assert db.get_conversation_by_id(conversation_id) is None
     assert db.get_conversation_settings(conversation_id) is None
@@ -1972,14 +1988,16 @@ def test_workspace_chat_restore_rejects_sync_projection_without_active_parent(
 
 @pytest.mark.parametrize("deletion_db", ["postgresql"], indirect=True)
 @pytest.mark.parametrize("destination_scope", ["workspace", "global"])
-def test_workspace_chat_restore_rejects_concurrent_scope_reassignment(
+def test_workspace_chat_restore_serializes_sync_scope_reassignment(
     deletion_db, monkeypatch, destination_scope,
 ):
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import KeywordPublicationBusyError
+
     db = deletion_db
     conversation = _seed_trashed_workspace_chat(db)
     db.workspace_store.upsert_workspace("other-workspace", "Other workspace")
     lock_parent = db._lock_workspace_for_content_write
-    after_reassignment = None
+    refused = threading.Event()
 
     def reassign():
         try:
@@ -1989,21 +2007,22 @@ def test_workspace_chat_restore_rejects_concurrent_scope_reassignment(
                 scope_type=destination_scope,
                 workspace_id="other-workspace" if destination_scope == "workspace" else None,
             )
-            assert db.soft_delete_conversation(conversation["id"], 1)
+        except KeywordPublicationBusyError:
+            refused.set()
         finally:
             db.close_connection()
 
     def reassign_after_parent_lock(conn, workspace_id):
-        nonlocal after_reassignment
         lock_parent(conn, workspace_id)
         with ThreadPoolExecutor(max_workers=1) as executor:
             executor.submit(reassign).result(timeout=10)
-        after_reassignment = _deletion_snapshot(db)
 
     monkeypatch.setattr(db, "_lock_workspace_for_content_write", reassign_after_parent_lock)
-    with pytest.raises(ConflictError, match="scope changed"):
-        db.restore_conversation(conversation["id"], conversation["version"])
-    assert _deletion_snapshot(db) == after_reassignment
+    assert db.restore_conversation(conversation["id"], conversation["version"])
+    assert refused.is_set()
+    restored = db.get_conversation_by_id(conversation["id"])
+    assert restored["scope_type"] == "workspace"
+    assert restored["workspace_id"] == "ws-delete"
 
 
 @pytest.mark.parametrize("workspace_scoped", [False, True])
@@ -2028,50 +2047,48 @@ def test_chat_restore_preserves_versions_and_parent_metadata(deletion_db, worksp
 
 
 @pytest.mark.parametrize("deletion_db", ["postgresql"], indirect=True)
-def test_global_chat_restore_rejects_move_into_deleted_workspace(deletion_db, monkeypatch):
+@pytest.mark.parametrize("source, destination", [("global", "deleted"), ("workspace", "other"), ("workspace", None)])
+def test_restore_rechecks_scope_after_uncoordinated_move(deletion_db, monkeypatch, source, destination):
+    """Even a legacy writer outside publication cannot change the scope we admit."""
     db = deletion_db
-    db.workspace_store.upsert_workspace("ws-delete", "Workspace")
-    assert db.workspace_store.delete_workspace("ws-delete", 1)
-    conversation_id = db.add_conversation({"title": "Global chat"})
-    assert db.soft_delete_conversation(conversation_id, 1)
-    read, proceed = threading.Event(), threading.Event()
-    execute = db.backend.execute
-    restoring_thread = None
+    if source == "global":
+        db.workspace_store.upsert_workspace("deleted", "Workspace")
+        assert db.workspace_store.delete_workspace("deleted", 1)
+        conversation_id = db.add_conversation({"title": "Global chat"})
+        assert db.soft_delete_conversation(conversation_id, 1)
+    else:
+        conversation_id = _seed_trashed_workspace_chat(db)["id"]
+        db.workspace_store.upsert_workspace("other", "Other workspace")
 
-    def pause_after_scope_read(query, *args, **kwargs):
-        result = execute(query, *args, **kwargs)
-        if (
-            threading.get_ident() == restoring_thread
-            and "SELECT deleted, version, scope_type, workspace_id" in query
-            and "FOR UPDATE" not in query
-        ):
-            read.set()
-            assert proceed.wait(10)
-        return result
+    read, proceed = threading.Event(), threading.Event()
+    store = db.conversation_store
+    admit = store._lock_receipt_admission
+
+    def pause_after_scope_read(*args, **kwargs):
+        read.set()
+        assert proceed.wait(10)
+        return admit(*args, **kwargs)
 
     def restore():
-        nonlocal restoring_thread
-        restoring_thread = threading.get_ident()
         try:
             return db.restore_conversation(conversation_id, 2)
         finally:
             db.close_connection()
 
-    # Delay real I/O only; both competing writes still use the production store.
-    monkeypatch.setattr(db.backend, "execute", pause_after_scope_read)
+    monkeypatch.setattr(store, "_lock_receipt_admission", pause_after_scope_read)
     with ThreadPoolExecutor(max_workers=1) as executor:
         future = executor.submit(restore)
         try:
             assert read.wait(10)
-            assert db.upsert_conversation_from_sync(
-                conversation_id=conversation_id, title="Moved chat", sync_client_id=db.client_id,
-                object_revision=1, object_hash="moved", scope_type="workspace", workspace_id="ws-delete",
-            )
-            assert db.soft_delete_conversation(conversation_id, 1)
+            with db.transaction() as conn:
+                assert conn.execute(
+                    "UPDATE conversations SET scope_type=?, workspace_id=? WHERE id=? AND deleted=TRUE",
+                    ("workspace" if destination else "global", destination, conversation_id),
+                ).rowcount == 1
             after_move = _deletion_snapshot(db)
         finally:
             proceed.set()
-        with pytest.raises(ConflictError, match="scope changed"):
+        with pytest.raises(ConflictError, match="native_conversation_scope_changed"):
             future.result(timeout=10)
     assert _deletion_snapshot(db) == after_move
 
@@ -2122,7 +2139,7 @@ def test_workspace_deletion_waits_for_chat_restore_transaction(deletion_db, comm
 
     with ThreadPoolExecutor(max_workers=1) as executor:
         try:
-            with db.transaction():
+            with db._keyword_publication():
                 assert db.restore_conversation(conversation["id"], conversation["version"])
                 future = executor.submit(delete)
                 assert attempting.wait(10)
@@ -4407,10 +4424,12 @@ def test_upsert_workspace_maps_input_error_to_400(workspace_fastapi_app):
             workspace_id: str,
             name: str,
             *,
+            description: str | None,
+            archived: bool | None,
             study_materials_policy: str,
-            workspace_profile: str,
+            workspace_profile: str | None,
         ):
-            _ = (workspace_id, name, study_materials_policy, workspace_profile)
+            _ = (workspace_id, name, description, archived, study_materials_policy, workspace_profile)
             raise InputError("invalid workspace create")
 
     async def _allow_rate_limit() -> None:
@@ -4443,10 +4462,12 @@ def test_upsert_workspace_maps_database_error_to_contextual_500(workspace_fastap
             workspace_id: str,
             name: str,
             *,
+            description: str | None,
+            archived: bool | None,
             study_materials_policy: str,
-            workspace_profile: str,
+            workspace_profile: str | None,
         ):
-            _ = (workspace_id, name, study_materials_policy, workspace_profile)
+            _ = (workspace_id, name, description, archived, study_materials_policy, workspace_profile)
             raise CharactersRAGDBError("sqlite backend unavailable")
 
     async def _allow_rate_limit() -> None:

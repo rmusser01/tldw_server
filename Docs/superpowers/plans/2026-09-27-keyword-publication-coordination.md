@@ -2154,9 +2154,48 @@ No release, route activation or merge into dev is authorized here.
   owner-filter correction, `surfaceTag02` passed all 33 workspace-tag
   cases, including that failure, and `taglite01` passed all 46 selected
   SQLite/global enrichment cases. Do not count the reruns twice.
-- Still pending: full native tagging and publication controls, writer
-  groups, remaining Notes, database and workspace API regressions, and
-  final integrated verification before any push.
+
+#### December 14 integration acceptance
+
+- Integrated dev through `2b60336db09` without replacing PR #3020 history.
+  `nativeTag3` passed all 46 PostgreSQL cases. `workLite5` passed 334
+  non-PostgreSQL workspace API cases. Message edits may touch the version
+  on their connection, but field changes still require publication.
+- `chatGuard6`: 29 passed, including the standalone Unicode lock-key
+  property and chat snippet rollback on both engines. Untagged card writes
+  join an existing publication instead of attempting a forbidden savepoint.
+- `reconcile7`: 39 passed. Rebuild Studio Markdown before claiming write
+  locks, verify inputs under lock and reconcile the latest diagram in the
+  same commit. WebClipper resolves merged names without relinking a survivor.
+- Native PostgreSQL required, Python 3.12.13. These are overlapping
+  runs, not an additive total or a claim of a single clean batch:
+  - `nativePub3`: 182 passed. Hypothesis exceeded its generation health
+    budget under load; the unchanged Unicode lock-key property passed
+    separately in `chatGuard6`. No health check or test was disabled.
+  - `writers6`: 104 passed; the two merged-alias WebClipper cases passed
+    in `reconcile7`. `caller8`: 367 passed; the three Study Suggestions
+    failures passed in `study9`, then `study10` passed all 46 with native
+    receipt commit and rollback added. Retry the entire publication on
+    a deck-name conflict, never just the deck inside a receipt transaction.
+  - `db7`: 676 passed; both bounded tagging snapshot tests passed in
+    `notes8`. That run passed 799 cases. Its 38 failures all passed in
+    `v61seed` (65 passed) or `api9` (71 passed). Seed v60 fixtures without
+    invoking a modern purge check. Keep the runtime identity guard intact.
+  - `workspaceFinal`: 235 PostgreSQL API cases passed. Test publication
+    contention before the parent row lock, prompt refusal on a closed
+    parent, and failure of the driver's actual commit primitive.
+  - `startup8`: 644 passed, 12 backend-specific skips. All ten failures
+    passed on rerun (`owner15`: nine passed; `retry16`: 89 passed, two
+    SQLite skips for PostgreSQL-only races). The renamed legacy restore
+    test requires refusal after closure without blocking Sync projection.
+    Use immutable ownership for the PostgreSQL parent fence. Recheck
+    receipt changes before generic scope conflicts so only an owned,
+    confirmed rollback permits one fresh admission attempt.
+- Integrated dev through `47ff60e31fb` in `2d19524a0e5`. Regenerated the
+  combined OpenAPI fingerprint; fingerprint and path-union checks passed.
+  All 16 changed Python files compile. Ruff and Bandit flagged no new
+  changed-line issues outside test assertions. ADR assessment unchanged:
+  the existing owner and publication boundaries remain in effect.
 
 ## Dependencies And Parallelism
 

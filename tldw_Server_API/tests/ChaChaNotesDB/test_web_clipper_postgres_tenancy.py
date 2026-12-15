@@ -16,7 +16,7 @@ from tldw_Server_API.app.core.DB_Management.backends.base import (
 from tldw_Server_API.app.core.DB_Management.chacha import postgres_schema
 from tldw_Server_API.app.core.DB_Management.chacha.migrations import postgres_steps
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, SchemaError
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError, SchemaError
 
 # Runs under `pg_restricted_backend`, whose role is NOSUPERUSER NOBYPASSRLS.
 # The plain `pg_database_config` role is a superuser, and a superuser is exempt
@@ -659,13 +659,14 @@ def test_postgres_source_constraints_and_foreign_selection_remain_enforced(pg_re
         first = db_a.workspace_store.add_workspace_source(workspace, {"id": "a", "media_id": 1, "title": "A", "source_type": "web"})
         with pytest.raises(DatabaseError):
             db_a.workspace_store.add_workspace_source(workspace, {"id": "invalid", "media_id": 2, "title": None, "source_type": "web"})
-        with pytest.raises(DatabaseError):
+        with pytest.raises(ConflictError, match="Workspace not found or deleted"):
             db_a.workspace_store.add_workspace_source(
                 "nonexistent-workspace", {"id": "missing", "media_id": 2, "title": "B", "source_type": "web"}
             )
-        with pytest.raises(DatabaseError):
+        with pytest.raises(ConflictError, match="Workspace not found or deleted"):
             db_b.workspace_store.add_workspace_source(workspace, {"id": "foreign", "media_id": 2, "title": "B", "source_type": "web"})
-        db_b.workspace_store.update_workspace_source_selection(workspace, selected_ids=[])
+        with pytest.raises(ConflictError, match="Workspace not found or deleted"):
+            db_b.workspace_store.update_workspace_source_selection(workspace, selected_ids=[])
         assert db_a.workspace_store.list_workspace_sources(workspace) == [first]
         assert db_b.workspace_store.list_workspace_sources(workspace) == []
     finally:

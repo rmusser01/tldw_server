@@ -355,8 +355,9 @@ def _persist_flashcard_deck(
     snapshot_row: dict[str, Any],
     selected_topics: list[str],
     raw_flashcards: list[Any],
+    publish: Callable[[Callable[[], str]], str] | None = None,
 ) -> str:
-    """Publish the deck, generated cards and keyword links in one transaction."""
+    """Commit the deck, cards, keywords and optional action receipt in one publication."""
     snapshot_id = int(snapshot_row["id"])
     retries_left = 2
     while True:
@@ -364,22 +365,28 @@ def _persist_flashcard_deck(
             note_db, snapshot_id=snapshot_id, selected_topics=selected_topics,
         )
         deck_id = None
+
+        def write_deck(name: str = deck_name) -> str:
+            nonlocal deck_id
+            deck_id = note_db.flashcard_store.add_deck(
+                name,
+                description=f"Generated from study suggestion snapshot {snapshot_id}.",
+            )
+            payloads = build_flashcard_generation_payload(
+                deck_id=deck_id, selected_topics=selected_topics, raw_flashcards=raw_flashcards,
+            )
+            if not payloads:
+                raise CharactersRAGDBError("No valid follow-up flashcards")  # noqa: TRY003
+            card_ids = note_db.flashcard_store.add_flashcards_bulk(payloads)
+            if len(card_ids) != len(payloads):
+                raise CharactersRAGDBError("Incomplete follow-up flashcard batch")  # noqa: TRY003
+            return str(deck_id)
+
         result = None
         try:
+            # A name collision must release both the snapshot lock and publication before retry.
             with note_db._keyword_publication():
-                deck_id = note_db.flashcard_store.add_deck(
-                    deck_name,
-                    description=f"Generated from study suggestion snapshot {snapshot_id}.",
-                )
-                payloads = build_flashcard_generation_payload(
-                    deck_id=deck_id, selected_topics=selected_topics, raw_flashcards=raw_flashcards,
-                )
-                if not payloads:
-                    raise CharactersRAGDBError("No valid follow-up flashcards")  # noqa: TRY003
-                card_ids = note_db.flashcard_store.add_flashcards_bulk(payloads)
-                if len(card_ids) != len(payloads):
-                    raise CharactersRAGDBError("Incomplete follow-up flashcard batch")  # noqa: TRY003
-                result = str(deck_id)
+                result = publish(write_deck) if publish is not None else write_deck()
             return result
         except KeywordPublicationCommittedCleanupError:
             if result is None:
@@ -469,9 +476,9 @@ async def _dispatch_follow_up_action(
             raise HTTPException(status_code=500, detail="Flashcard follow-up generation returned no valid cards")
         write_deck = partial(
             _persist_flashcard_deck, note_db, snapshot_row=snapshot_row,
-            selected_topics=selected_topics, raw_flashcards=raw_flashcards or [],
+            selected_topics=selected_topics, raw_flashcards=raw_flashcards or [], publish=publish,
         )
-        deck_id = await await_owned_worker(asyncio.to_thread(publish, write_deck))
+        deck_id = await await_owned_worker(asyncio.to_thread(write_deck))
         return {
             "target_service": "flashcards",
             "target_type": target_type,

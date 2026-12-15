@@ -1746,8 +1746,12 @@ class ConversationStore:
             )
             raise
 
-    def update_conversation(self, conversation_id: str, update_data: dict[str, Any], expected_version: int) -> bool | None:
-        """CAS-update a locked binding, invalidating startup only on actual identity changes."""
+    def update_conversation(
+        self, conversation_id: str, update_data: dict[str, Any], expected_version: int, *, conn: Any | None = None,
+    ) -> bool | None:
+        """CAS-update a locked binding. Only version touches may join a message edit."""
+        if conn is not None and update_data:
+            raise InputError("Conversation field updates require their own keyword publication.")
         if {"assistant_startup", "assistant_startup_json"}.intersection(update_data):
             raise InputError("Conversation startup fields cannot be updated directly.")
         logger.debug(
@@ -1786,7 +1790,8 @@ class ConversationStore:
         now = self._ctx.utc_now_iso()
 
         try:
-            with keyword_publication(self._ctx.db) as conn:
+            transaction = nullcontext(conn) if conn is not None else keyword_publication(self._ctx.db)
+            with transaction as conn:
                 current_query = "SELECT * FROM conversations WHERE id = ?"
                 if self._ctx.backend_type == BackendType.POSTGRESQL:
                     current_query += " FOR UPDATE"
@@ -2176,16 +2181,15 @@ class ConversationStore:
                         entity="conversations",
                         entity_id=conversation_id,
                     )
+                # Receipt changes retry only after a confirmed rollback of an owned publication.
+                self._recheck_receipt_admission(conversation_id, preflight, record_status, associated, conn=conn)
                 if (record_status["scope_type"], record_status["workspace_id"]) != (
                     preflight["scope_type"], preflight["workspace_id"]
                 ):
                     raise ConflictError("native_conversation_scope_changed", entity="conversations", entity_id=conversation_id)
-                self._recheck_receipt_admission(conversation_id, preflight, record_status, associated, conn=conn)
                 if protected:
                     if (
                         record_status["client_id"] != preflight["client_id"]
-                        or record_status["scope_type"] != preflight["scope_type"]
-                        or record_status["workspace_id"] != preflight["workspace_id"]
                         or any(record_status[column] != preflight[column] for column in protected_columns)
                     ):
                         raise ConflictError("native_conversation_scope_changed", entity="conversations", entity_id=conversation_id)

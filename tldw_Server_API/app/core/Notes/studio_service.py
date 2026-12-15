@@ -347,6 +347,23 @@ class NotesStudioService:
                     studio_document=repaired_studio_document,
                 )
 
+        # Rebuild without a write lock: a diagram may finish while Markdown is parsed.
+        note = self._require_note(note_id, include_studio_summary=coordinator is not None)
+        current_version = int(note.get("version") or 0)
+        if current_version != expected_version:
+            raise ConflictError(
+                f"Note ID {note_id} regenerate failed: version mismatch "
+                f"(db has {current_version}, client expected {expected_version}).",
+                entity="notes",
+                entity_id=note_id,
+            )  # noqa: TRY003
+        studio_document = self._require_studio_document(note_id, for_edit=True)
+        payload, markdown, rebuilt_title = self._rebuild_studio_markdown(
+            note=note,
+            studio_document=studio_document,
+            current_markdown=current_markdown,
+        )
+
         publication = self.db._keyword_publication() if coordinator is None else nullcontext()
         result = None
         try:
@@ -354,22 +371,15 @@ class NotesStudioService:
                 if conn is not None:
                     # Match note lifecycle lock order; a diagram edit can change only the sidecar.
                     self.db._require_selected_owner_row(conn, "notes", note_id, self.db.client_id)
-                note = self._require_note(note_id, include_studio_summary=conn is None)
-                current_version = int(note.get("version") or 0)
-                if current_version != expected_version:
-                    raise ConflictError(
-                        f"Note ID {note_id} regenerate failed: version mismatch "
-                        f"(db has {current_version}, client expected {expected_version}).",
-                        entity="notes",
-                        entity_id=note_id,
-                    )  # noqa: TRY003
-                studio_document = self._require_studio_document(note_id, conn=conn, for_edit=True)
-                payload, markdown, rebuilt_title = self._rebuild_studio_markdown(
-                    note=note,
-                    studio_document=studio_document,
-                    current_markdown=current_markdown,
-                )
-
+                    current = self._require_studio_document(note_id, conn=conn, for_edit=True)
+                    # Diagram-only changes are reconciled by _persist_regenerated_sections.
+                    if any(current.get(key) != studio_document.get(key) for key in (
+                        "dataset_id", "payload_json", "template_type", "handwriting_mode",
+                        "render_version", "source_note_id",
+                    )):
+                        raise ConflictError(
+                            "Studio inputs changed during regeneration.", entity="note_studio", entity_id=note_id,
+                        )
                 if coordinator is None:
                     self.db.update_note(
                         note_id=note_id,

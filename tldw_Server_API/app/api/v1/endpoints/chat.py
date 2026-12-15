@@ -2060,8 +2060,26 @@ def save_chat_knowledge(
                     if not note_id:
                         raise CharactersRAGDBError("Snippet note creation returned no ID")
                     if payload.tags:
-                        for keyword in db.keyword_store.resolve_desired_keywords(conn, payload.tags):
-                            if not db.link_note_to_keyword(note_id, keyword["id"]):
+                        # Skip only rejected inputs. A failed mutation must abort the whole save.
+                        keyword_ids = {}
+                        missing = []
+                        rejected = 0
+                        for tag in payload.tags:
+                            try:
+                                existing = db.get_keyword_by_text(tag)
+                            except InputError:
+                                rejected += 1
+                                continue
+                            if existing is None:
+                                missing.append(tag)
+                            else:
+                                keyword_ids[existing["id"]] = None
+                        if rejected:
+                            logger.warning("Could not attach {} chat knowledge tags", rejected)
+                        for keyword in db.keyword_store.resolve_desired_keywords(conn, missing):
+                            keyword_ids[keyword["id"]] = None
+                        for keyword_id in keyword_ids:
+                            if not db.link_note_to_keyword(note_id, keyword_id):
                                 raise CharactersRAGDBError("Snippet keyword link was not created")
 
                     if payload.make_flashcard:

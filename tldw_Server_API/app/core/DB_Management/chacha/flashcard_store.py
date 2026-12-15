@@ -1260,7 +1260,12 @@ class FlashcardStore:
 
     @contextlib.contextmanager
     def _flashcard_write_transaction(self) -> Iterator[Any]:
-        """Isolate a card write even when a caller catches its error inside a larger transaction."""
+        """Join an admitted publication or isolate an ordinary card write with a savepoint."""
+        if getattr(self._ctx.connection_state(), "publication_admission", None) is not None:
+            # A failed join marks the entire publication rollback-only, even if caught.
+            with keyword_publication(self._ctx.db) as conn:
+                yield conn
+            return
         with self._ctx.transaction(preserve_existing=True) as conn:
             conn.execute("SAVEPOINT flashcard_write")
             try:
