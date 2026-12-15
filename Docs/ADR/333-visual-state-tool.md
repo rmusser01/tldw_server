@@ -4,7 +4,7 @@
 **Date:** 2026-12-15
 **Decision owner:** TASK-16456 implementation session
 **Related task:** TASK-16456
-**Related spec/plan:** [Tool plan](../superpowers/plans/2026-12-14-scoped-set-visual-state.md)
+**Related spec/plan:** [Tool plan](https://github.com/rmusser01/tldw_server/blob/dev/Docs/superpowers/plans/2026-12-14-scoped-set-visual-state.md)
 
 ## Decision
 

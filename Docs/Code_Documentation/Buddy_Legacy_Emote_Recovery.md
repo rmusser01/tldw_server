@@ -33,11 +33,11 @@ Keep the same authentication and scope on every request. For workspace chats inc
 
 Do not rewrite the database, run a blanket backfill or weaken capture validation. A stale offset cannot prove the prior text, sender or integrity of other metadata. Mismatched moods, invalid states, unordered cues and unexpected event fields require separate investigation.
 
-[The regression test](../../tldw_Server_API/tests/Chat/unit/test_native_forks_h2_api.py) exercises both recovery paths with versioned store edits and strict API capture and commit. See [ADR-049](../ADR/049-chat-history-selection-ownership.md) and [ADR-050](../ADR/050-native-chat-fork-storage-lifecycle.md) for ownership and fork guarantees.
+[The regression test](https://github.com/rmusser01/tldw_server/blob/dev/tldw_Server_API/tests/Chat/unit/test_native_forks_h2_api.py) exercises both recovery paths with versioned store edits and strict API capture and commit. See [ADR-049](../ADR/049-chat-history-selection-ownership.md) and [ADR-050](../ADR/050-native-chat-fork-storage-lifecycle.md) for ownership and fork guarantees.
 
 ## Browser regression
 
-[The Playwright test](../../apps/extension/tests/e2e/buddy-emotes.spec.ts) exercises WebUI and Chrome extension Options against [a loopback fixture](../../tldw_Server_API/tests/Chat/buddy_emote_browser.py). The fixture uses temporary SQLite, one synthetic owner, stub artwork and a deterministic provider. It runs the server's saved Roleplay completion, message edit, history selection and native fork handlers. The separate legacy test above covers previously damaged rows.
+[The Playwright test](https://github.com/rmusser01/tldw_server/blob/dev/apps/extension/tests/e2e/buddy-emotes.spec.ts) exercises WebUI and Chrome extension Options against [a loopback fixture](https://github.com/rmusser01/tldw_server/blob/dev/tldw_Server_API/tests/Chat/buddy_emote_browser.py). The fixture uses temporary SQLite, one synthetic owner, stub artwork and a deterministic provider. It runs the server's saved Roleplay completion, message edit, history selection and native fork handlers. The separate legacy test above covers previously damaged rows.
 
 Use an environment with the backend test dependencies, the app dependencies and Playwright Chromium installed. From the repository root, start the fixture with the Python environment active. Leave the native temporary directory setting intact.
 

@@ -4,7 +4,7 @@
 **Date:** 2026-12-15
 **Decision owner:** TASK-16456 implementation session
 **Related task:** TASK-16456
-**Related spec/plan:** [Shell adapter](../superpowers/plans/2026-12-14-persona-shell-character-emotes.md)
+**Related spec/plan:** [Shell adapter](https://github.com/rmusser01/tldw_server/blob/dev/Docs/superpowers/plans/2026-12-14-persona-shell-character-emotes.md)
 
 ## Decision
 
