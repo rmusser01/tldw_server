@@ -1,9 +1,9 @@
 """Per-user limits on identity writes: wrong current passwords, self-service email changes and wrong MFA codes (TASK-15641, TASK-15901).
 
-Both are counted in the database on the caller's connection: the count commits or rolls back with the request
+All are counted in the database on the caller's connection: the count commits or rolls back with the request
 that made it, and it works on SQLite, where a request transaction holds the only write lock. A caller that
 counts a wrong password must therefore answer with a returned response, not a raise. The limits do not lock
-the account and do not touch sign-in.
+the account; the wrong-MFA-code limit also closes the code step of sign-in.
 
 The wrong-MFA-code limit is the exception to the raise rule: it is counted on sign-in's statement-autocommit
 connection, so its callers may raise after counting. It still does not lock the account.

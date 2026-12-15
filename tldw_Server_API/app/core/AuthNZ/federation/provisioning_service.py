@@ -46,7 +46,7 @@ def email_claim_trusted(provider: Mapping[str, Any], mapped_claims: Mapping[str,
     """True when the provider vouched for the mapped email, by claim or by policy."""
     verified = mapped_claims.get("email_verified")
     if verified is None:
-        return bool((provider.get("provisioning_policy") or {}).get("assume_email_verified"))
+        return (provider.get("provisioning_policy") or {}).get("assume_email_verified") is True
     return verified is True
 
 
