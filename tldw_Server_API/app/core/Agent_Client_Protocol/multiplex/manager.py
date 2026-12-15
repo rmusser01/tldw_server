@@ -15,7 +15,7 @@ from typing import Any, Awaitable, Callable, Optional
 
 from loguru import logger
 
-from tldw_Server_API.app.core.Agent_Client_Protocol.event_bus import SessionEventBus
+from tldw_Server_API.app.core.Agent_Client_Protocol.event_bus import SessionEventBus, SessionSubscription
 from tldw_Server_API.app.core.Agent_Client_Protocol.multiplex.protocol import (
     MultiplexMessage,
     MultiplexMessageType,
@@ -137,8 +137,6 @@ class MultiplexManager:
             )
             return
 
-        bus = self._get_bus_fn(stream_id)
-
         last_sequence = 0
         if isinstance(msg.payload, dict) and "last_sequence" in msg.payload:
             try:
@@ -172,6 +170,7 @@ class MultiplexManager:
                 )
                 return
 
+        bus = self._get_bus_fn(stream_id)
         if bus is None:
             await self._release_stream(stream_id, release_state)
             await self._send(
@@ -225,8 +224,10 @@ class MultiplexManager:
     # Event forwarding
     # ------------------------------------------------------------------
 
-    async def _forward_events(self, stream_id: str, queue: asyncio.Queue) -> None:  # type: ignore[type-arg]
+    async def _forward_events(self, stream_id: str, queue: SessionSubscription) -> None:
         """Read events from *queue* and send as STREAM_DATA frames."""
+        # Register once running so cancellation cannot bypass the cleanup below.
+        queue.forwarder = asyncio.current_task()
         try:
             while not self._stopped:
                 event = await queue.get()
@@ -241,6 +242,14 @@ class MultiplexManager:
                 stream_id,
                 exc,
             )
+        finally:
+            queue.forwarder = None
+            # A retired bus wakes the forwarder even if the socket remains open.
+            info = self._streams.get(stream_id)
+            if info is not None and info["task"] is asyncio.current_task():
+                del self._streams[stream_id]
+                info["bus"].unsubscribe(info["consumer_id"])
+                await self._release_stream(stream_id, info.get("release_state"))
 
     # ------------------------------------------------------------------
     # Keepalive

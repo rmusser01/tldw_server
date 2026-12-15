@@ -3993,13 +3993,10 @@ async def acp_session_events_stream(
     client = await get_runner_client()
     await _require_session_access(client, session_id=session_id, user_id=int(user.id))
 
-    # Verify session exists in the store
-    store = await get_acp_session_store()
-    rec = await store.get_session(session_id)
-    if not rec:
+    _, record = await _require_persisted_session_access(session_id=session_id, user_id=int(user.id))
+    bus = get_session_event_bus(session_id)
+    if record.status != "active" or bus is None or bus.owner_id != int(user.id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="session_not_found")
-
-    bus = get_or_create_session_event_bus(session_id)
     consumer = SSEConsumer(
         from_sequence=max(0, last_event_id),
         heartbeat_interval=15.0,

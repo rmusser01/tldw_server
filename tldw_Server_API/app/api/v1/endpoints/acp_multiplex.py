@@ -25,7 +25,7 @@ from tldw_Server_API.app.api.v1.endpoints.agent_client_protocol import (
     _resolve_acp_session_persona_id,
     get_runner_client,
 )
-from tldw_Server_API.app.core.Agent_Client_Protocol.event_bus import get_session_event_bus
+from tldw_Server_API.app.core.Agent_Client_Protocol.event_bus import SessionEventBus, get_session_event_bus
 from tldw_Server_API.app.core.Agent_Client_Protocol.multiplex.protocol import MultiplexMessage
 import tldw_Server_API.app.core.Agent_Client_Protocol.multiplex.manager as _manager
 
@@ -88,10 +88,14 @@ async def acp_multiplex_ws(websocket: WebSocket) -> None:
         del stream_id
         _acp_ws_release_quota(quota_token)
 
+    def _owned_bus(stream_id: str) -> SessionEventBus | None:
+        bus = get_session_event_bus(stream_id)
+        return bus if bus is not None and bus.owner_id in (None, int(user_id)) else None
+
     manager = _manager.MultiplexManager(
         connection_id=connection_id,
         send_fn=websocket.send_text,
-        get_bus_fn=get_session_event_bus,
+        get_bus_fn=_owned_bus,
         authorize_stream_fn=_authorize_stream,
         release_stream_fn=_release_stream,
     )

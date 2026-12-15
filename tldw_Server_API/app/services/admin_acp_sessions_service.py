@@ -429,11 +429,16 @@ class ACPSessionStore:
 
     async def _evict_expired_sessions(self) -> int:
         """Evict sessions past TTL or max duration. Returns count evicted."""
-        return self._db.evict_expired_sessions()
+        from tldw_Server_API.app.core.Agent_Client_Protocol.event_bus import retire_session_event_bus
+
+        expired = self._db.evict_expired_session_ids()
+        for session_id in expired:
+            retire_session_event_bus(session_id)
+        return len(expired)
 
     async def run_retention_maintenance(self, *, audit_db: Any | None = None) -> dict[str, int]:
         """Enforce ACP TTL and hard-delete retention policies."""
-        sessions_evicted = self._db.evict_expired_sessions()
+        sessions_evicted = await self._evict_expired_sessions()
         sessions_purged = self._db.purge_retained_sessions(
             retention_days=self._session_retention_days,
         )
@@ -540,7 +545,12 @@ class ACPSessionStore:
 
         Returns True if the session was terminated due to budget exhaustion.
         """
-        return self._db.check_budget_and_terminate(session_id)
+        from tldw_Server_API.app.core.Agent_Client_Protocol.event_bus import retire_session_event_bus
+
+        terminated = self._db.check_budget_and_terminate(session_id)
+        if terminated:
+            retire_session_event_bus(session_id)
+        return terminated
 
     async def update_policy_snapshot_state(
         self,
@@ -565,7 +575,10 @@ class ACPSessionStore:
         return await self.get_session(session_id)
 
     async def close_session(self, session_id: str) -> None:
+        from tldw_Server_API.app.core.Agent_Client_Protocol.event_bus import retire_session_event_bus
+
         self._db.close_session(session_id)
+        retire_session_event_bus(session_id)
 
     async def record_prompt(
         self,

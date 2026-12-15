@@ -38,9 +38,11 @@ async def sandbox_stream():
     client.set_request_handler(lambda msg: manager._handle_request(msg, source_client=client))
     reader = asyncio.create_task(manager._reader_loop("owned-run", incoming, client))
     manager._sessions["owned"] = SandboxSessionHandle("owned", 7, "sandbox", "owned-run", client, reader)
+    manager._start_notifications("owned", 7)
     try:
         yield manager, client, incoming, sent
     finally:
+        manager._stop_notifications("owned")
         await client.close()
         reader.cancel()
         await asyncio.gather(reader, return_exceptions=True)
