@@ -553,9 +553,10 @@ async def create_prompt(
             raise DatabaseError("Prompt creation returned empty record")
 
         logger.info(
-            "Prompt Studio prompt created (project_id={}, prompt_id={})",
+            "Prompt Studio prompt created (project_id={}, prompt_id={}, version={})",
             prompt_data.project_id,
             prompt_record.get("id"),
+            prompt_record.get("version_number"),
         )
 
         # Record idempotency mapping if provided
