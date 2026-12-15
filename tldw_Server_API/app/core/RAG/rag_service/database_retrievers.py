@@ -62,6 +62,7 @@ from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResol
 from tldw_Server_API.app.core.RAG.exceptions import RAGDatabaseError
 from tldw_Server_API.app.core.testing import is_production_like_env
 
+from .database_reads import offload_read, run_database_read
 from .hyde import _embed_texts_via_runtime
 from .retrieval_plan import RetrievalPlan
 from .types import DataSource, Document
@@ -1186,7 +1187,8 @@ class MediaDBRetriever(BaseRetriever):
             logger.warning(f"Could not initialize vector store: {e}")
             self.vector_store = None
 
-    async def retrieve_slides_source_candidates_v1(
+    @offload_read
+    def retrieve_slides_source_candidates_v1(
         self,
         *,
         query: str,
@@ -1316,7 +1318,8 @@ class MediaDBRetriever(BaseRetriever):
             )
         return documents
 
-    async def project_slides_source_documents_v1(
+    @offload_read
+    def project_slides_source_documents_v1(
         self,
         *,
         projections: list[tuple[Document, int]],
@@ -1469,7 +1472,8 @@ class MediaDBRetriever(BaseRetriever):
                     else:
                         prefer_text_late_chunking = bool(getattr(self.config, "enable_text_late_chunking", False))
                     if prefer_text_late_chunking:
-                        media_documents = self._retrieve_via_backend(
+                        media_documents = await run_database_read(
+                            self.media_db, self._retrieve_via_backend,
                             query,
                             media_type,
                             apply_min_score=False,
@@ -1483,10 +1487,13 @@ class MediaDBRetriever(BaseRetriever):
                         if late_chunk_documents:
                             return late_chunk_documents
                         return media_documents
-                    chunk_documents, chunk_raw_count = self._retrieve_chunk_fts_with_stats(query, media_type, **kwargs)
+                    chunk_documents, chunk_raw_count = await run_database_read(
+                        self.media_db, self._retrieve_chunk_fts_with_stats, query, media_type, **kwargs
+                    )
                     if chunk_raw_count > 0:
                         return chunk_documents
-                    media_documents = self._retrieve_via_backend(
+                    media_documents = await run_database_read(
+                        self.media_db, self._retrieve_via_backend,
                         query,
                         media_type,
                         apply_min_score=False,
@@ -1503,7 +1510,7 @@ class MediaDBRetriever(BaseRetriever):
             except (AttributeError, RuntimeError, TypeError, ValueError):
                 # Fall back gracefully to media-level
                 pass
-            return self._retrieve_via_backend(query, media_type, **kwargs)
+            return await run_database_read(self.media_db, self._retrieve_via_backend, query, media_type, **kwargs)
 
         documents = []
 
@@ -1586,7 +1593,7 @@ class MediaDBRetriever(BaseRetriever):
         params.append(self.config.max_results)
 
         # Execute query and normalize scores to [0,1] (higher is better)
-        rows = list(self._execute_query(sql, tuple(params)))
+        rows = await run_database_read(self.media_db, self._execute_query, sql, tuple(params))
         raw_scores = [float(r["rank"]) if r["rank"] is not None else 0.0 for r in rows]
         # bm25 (SQLite) is lower-better; invert before normalization
         inv_scores = [-s for s in raw_scores]
@@ -2850,14 +2857,19 @@ class MediaDBRetriever(BaseRetriever):
                     raise
                 return error
 
-        # Retain usable documents across database failures. Provider/credential
-        # errors and cancellation still propagate immediately through gather.
-        fts_task = self._retrieve_fts(query, media_type, **kwargs)
-        vector_task = self._retrieve_vector(query, media_type, **kwargs)
-
-        results = await asyncio.gather(
-            _read_component(fts_task), _read_component(vector_task)
-        )
+        # A failure in one component must not leave the other using a handle
+        # that the caller is about to release. Preserve the original exception.
+        components = [
+            asyncio.create_task(_read_component(self._retrieve_fts(query, media_type, **kwargs))),
+            asyncio.create_task(_read_component(self._retrieve_vector(query, media_type, **kwargs))),
+        ]
+        try:
+            results = await asyncio.gather(*components)
+        except BaseException:
+            for component in components:
+                component.cancel()
+            await asyncio.gather(*components, return_exceptions=True)
+            raise
         fts_docs, vector_docs = [
             [] if isinstance(result, RAGDatabaseError) else result for result in results
         ]
@@ -2927,7 +2939,8 @@ class MediaDBRetriever(BaseRetriever):
         logger.debug(f"Hybrid search merged {len(merged_docs)} documents")
         return merged_docs
 
-    async def get_metadata(self, doc_id: str) -> dict[str, Any]:
+    @offload_read
+    def get_metadata(self, doc_id: str) -> dict[str, Any]:
         """Get full metadata for a media item."""
         aggregator = "GROUP_CONCAT(t.name)"
         media_adapter = getattr(self, "media_db", None)
@@ -2995,7 +3008,8 @@ class NotesDBRetriever(BaseRetriever):
         super().__init__(db_path, config, db_adapter=chacha_db)
         self.chacha_db = chacha_db
 
-    async def retrieve_slides_source_candidates_v1(
+    @offload_read
+    def retrieve_slides_source_candidates_v1(
         self,
         *,
         query: str,
@@ -3115,7 +3129,8 @@ class NotesDBRetriever(BaseRetriever):
             )
         return documents
 
-    async def project_slides_source_documents_v1(
+    @offload_read
+    def project_slides_source_documents_v1(
         self,
         *,
         projections: list[tuple[Document, int]],
@@ -3247,7 +3262,8 @@ class NotesDBRetriever(BaseRetriever):
             owner_user_id=owner_user_id,
         )
 
-    async def retrieve(self, query: str, notebook_id: Optional[int] = None, **kwargs) -> list[Document]:
+    @offload_read
+    def retrieve(self, query: str, notebook_id: Optional[int] = None, **kwargs) -> list[Document]:
         """Retrieve from notes database."""
         from tldw_Server_API.app.core.DB_Management.notes_deletion_home import require_existing_product_owner
 
@@ -3255,21 +3271,19 @@ class NotesDBRetriever(BaseRetriever):
         allowed_note_ids = self._normalize_allowed_note_ids(kwargs.get("allowed_note_ids"))
         if allowed_note_ids:
             if self.chacha_db is not None:
-                return await asyncio.to_thread(
-                    self._retrieve_allowed_notes_via_chacha,
+                return self._retrieve_allowed_notes_via_chacha(
                     allowed_note_ids,
                     notebook_id,
                     query,
                 )
-            return await asyncio.to_thread(
-                self._retrieve_allowed_notes_via_sql,
+            return self._retrieve_allowed_notes_via_sql(
                 allowed_note_ids,
                 notebook_id,
                 query,
             )
 
         if self.chacha_db is not None and not self.config.tags_filter:
-            return await asyncio.to_thread(self._retrieve_via_chacha, query, notebook_id)
+            return self._retrieve_via_chacha(query, notebook_id)
 
         documents = []
 
@@ -3485,7 +3499,8 @@ class NotesDBRetriever(BaseRetriever):
         documents.sort(key=lambda x: getattr(x, "score", 0.0), reverse=True)
         return documents
 
-    async def get_metadata(self, doc_id: str) -> dict[str, Any]:
+    @offload_read
+    def get_metadata(self, doc_id: str) -> dict[str, Any]:
         """Get metadata for a note."""
         # Extract numeric ID
         note_id = doc_id.replace("note_", "")
@@ -3563,7 +3578,8 @@ class KanbanDBRetriever(BaseRetriever):
             self._owns_db = True
         return self.kanban_db
 
-    async def retrieve(
+    @offload_read
+    def retrieve(
         self,
         query: str,
         *,
@@ -3580,8 +3596,7 @@ class KanbanDBRetriever(BaseRetriever):
 
         # Vector and hybrid modes embed through the runtime's blocking bridge (TASK-13950.222): off the event loop.
         if getattr(self.config, "use_vector", False) and getattr(self.config, "use_fts", True):
-            cards = await asyncio.to_thread(
-                self._hybrid_search,
+            cards = self._hybrid_search(
                 db,
                 query=query,
                 board_id=board_id,
@@ -3591,8 +3606,7 @@ class KanbanDBRetriever(BaseRetriever):
                 limit=limit,
             )
         elif getattr(self.config, "use_vector", False):
-            cards = await asyncio.to_thread(
-                self._vector_search,
+            cards = self._vector_search(
                 db,
                 query=query,
                 board_id=board_id,
@@ -3790,7 +3804,8 @@ class KanbanDBRetriever(BaseRetriever):
         documents.sort(key=lambda d: getattr(d, "score", 0.0), reverse=True)
         return documents
 
-    async def get_metadata(self, doc_id: str) -> dict[str, Any]:
+    @offload_read
+    def get_metadata(self, doc_id: str) -> dict[str, Any]:
         """Get metadata for a Kanban card document."""
         if not doc_id:
             return {}
