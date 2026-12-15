@@ -394,6 +394,8 @@ def test_evaluations_snapshot_preserves_yaml_profile_and_nested_sources(tmp_path
     monkeypatch.setenv("TLDW_CONFIG_FILE", str(ini))
     monkeypatch.setenv("EVALUATIONS_CONFIG_OVERRIDES", '{"limits": {"timeout": 7}}')
 
+    # The first import creates a default manager before this test sets its INI path.
+    core_config.clear_config_cache()
     manager = EvaluationsConfigManager(config_path=path, environment="development", enable_hot_reload=False)
     snapshot = manager.get_config_snapshot()
     assert snapshot["config"]["limits"] == {"batch": 16, "timeout": 7, "retries": 3}
