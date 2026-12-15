@@ -233,6 +233,11 @@ def _cleanup_blocker_provider(
 
 def _handle_value_error(exc: ValueError) -> HTTPException:
     detail = str(exc) or "invalid_request"
+    if detail == "idempotency_key_in_progress":
+        return HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=vn_error_detail(detail, "An identical VN operation is already in progress.", retryable=True),
+        )
     if isinstance(exc, VNAssetApprovalConflict):
         return HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -296,6 +301,7 @@ def _claim_or_replay_idempotency(
     idempotency_key: str | None,
     payload_hash: str,
     response_model: type[BaseModel],
+    storage_token: str | None = None,
     generation_pack_id: int | None = None,
     jobs_manager: JobManager | None = None,
 ) -> BaseModel | None:
@@ -307,6 +313,7 @@ def _claim_or_replay_idempotency(
             resource_id=resource_id,
             idempotency_key=idempotency_key,
             payload_hash=payload_hash,
+            storage_token=storage_token,
             generation_pack_id=generation_pack_id,
             jobs_manager=jobs_manager,
         )
@@ -314,14 +321,7 @@ def _claim_or_replay_idempotency(
         if str(exc) == "idempotency_key_conflict":
             raise _idempotency_conflict(scope=scope, resource_id=resource_id) from exc
         if str(exc) == "idempotency_key_in_progress":
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=vn_error_detail(
-                    "idempotency_key_in_progress",
-                    "An identical VN operation is already in progress.",
-                    retryable=True,
-                ),
-            ) from exc
+            raise _handle_value_error(exc) from exc
         if isinstance(exc, VNAssetGenerationError):
             raise _handle_value_error(exc) from exc
         raise
@@ -356,6 +356,7 @@ def _release_idempotency_claim(
     scope: str,
     resource_id: str,
     idempotency_key: str | None,
+    storage_token: str | None = None,
 ) -> None:
     if not idempotency_key:
         return
@@ -364,6 +365,7 @@ def _release_idempotency_claim(
         scope=scope,
         resource_id=resource_id,
         idempotency_key=idempotency_key,
+        storage_token=storage_token,
     )
 
 
@@ -1004,6 +1006,7 @@ async def cleanup_pack(
     scope = "vn_asset_cleanup"
     resource_id = f"pack:{pack_id}"
     idempotency_key = None
+    storage_token = uuid.uuid4().hex
     if not request.dry_run:
         idempotency_key = _require_idempotency_key(request.idempotency_key)
         payload_hash = canonical_payload_hash(
@@ -1021,6 +1024,7 @@ async def cleanup_pack(
             idempotency_key=idempotency_key,
             payload_hash=payload_hash,
             response_model=VNAssetCleanupResponse,
+            storage_token=storage_token,
         )
         if replay is not None:
             return replay
@@ -1036,12 +1040,17 @@ async def cleanup_pack(
             )
             if receipt is None:
                 raise RuntimeError("cleanup_audit_claim_not_found")
+            if receipt["storage_token"] != storage_token:
+                raise ValueError("idempotency_key_in_progress")
             audit = CleanupAudit(
                 repo=service.repo,
                 owner_user_id=service.owner_user_id,
                 pack_id=pack_id,
                 audit_id=int(receipt["id"]),
                 selection=cleanup_audit_selection(request),
+                storage_token=storage_token,
+                progress=json.loads(receipt["storage_progress_json"] or "{}"),
+                prior_snapshot=json.loads(receipt["response_json"]),
             )
         response = await service.cleanup_pack(
             pack_id,
@@ -1049,7 +1058,7 @@ async def cleanup_pack(
             files_repo=files_repo,
             unregister_generated_file=storage_service.unregister_generated_file,
             blocker_provider=blocker_provider,
-            checkpoint=audit.save if audit is not None else None,
+            audit=audit,
         )
         if audit is not None:
             await audit.save(response, None, complete=True)
@@ -1060,6 +1069,7 @@ async def cleanup_pack(
             scope=scope,
             resource_id=resource_id,
             idempotency_key=idempotency_key,
+            storage_token=storage_token,
         )
         if isinstance(exc, ValueError):
             raise _handle_value_error(exc) from exc
@@ -2077,6 +2087,7 @@ async def upload_item(
         filename=file.filename,
         content_type=mime_type,
     )
+    storage_token = uuid.uuid4().hex
     replay = _claim_or_replay_idempotency(
         service,
         owner_user_id=service.owner_user_id,
@@ -2084,50 +2095,35 @@ async def upload_item(
         resource_id=f"pack:{pack_id}:slot:{slot_id}",
         idempotency_key=idempotency_key,
         payload_hash=payload_hash,
+        storage_token=storage_token,
         response_model=VNAssetItemResponse,
     )
     if replay is not None:
         return replay
 
     try:
-        response = await service.upload_item(
+        return await service.upload_item(
             pack_id,
             slot_id=slot_id,
             image_bytes=image_bytes,
             mime_type=mime_type,
             variant_index=variant_index,
+            storage_token=storage_token,
             parent_item_id=parent_item_id,
             sprite_cutout=sprite_cutout,
         )
-    except ValueError as exc:
+    except Exception as exc:
         _release_idempotency_claim(
             service,
             owner_user_id=service.owner_user_id,
             scope="vn_asset_item_upload",
             resource_id=f"pack:{pack_id}:slot:{slot_id}",
             idempotency_key=idempotency_key,
+            storage_token=storage_token,
         )
-        raise _handle_value_error(exc) from exc
-    except Exception:
-        _release_idempotency_claim(
-            service,
-            owner_user_id=service.owner_user_id,
-            scope="vn_asset_item_upload",
-            resource_id=f"pack:{pack_id}:slot:{slot_id}",
-            idempotency_key=idempotency_key,
-        )
+        if isinstance(exc, ValueError):
+            raise _handle_value_error(exc) from exc
         raise
-
-    _record_idempotency_response(
-        service,
-        owner_user_id=service.owner_user_id,
-        scope="vn_asset_item_upload",
-        resource_id=f"pack:{pack_id}:slot:{slot_id}",
-        idempotency_key=idempotency_key,
-        payload_hash=payload_hash,
-        response=response,
-    )
-    return response
 
 
 @router.post("/packs/{pack_id}/items/{item_id}/preferred", response_model=VNAssetItemResponse)
