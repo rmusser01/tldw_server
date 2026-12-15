@@ -816,6 +816,20 @@ def _install_base(mp: pytest.MonkeyPatch, rec: Rec) -> None:
 
     async def _log_llm_usage(**kwargs: Any) -> None:
         kwargs.pop("request", None)
+        # Compare the internal handoff to the original tracker calculation.
+        # The golden records the ledger arguments, once, without a derived copy.
+        if "normalized_usage" in kwargs:
+            cached = kwargs.pop("normalized_usage")
+            expected = _usage_tracker.normalize_llm_usage(
+                provider=kwargs["provider"],
+                usage=kwargs["usage_metadata"],
+                prompt_tokens=kwargs["prompt_tokens"],
+                completion_tokens=kwargs["completion_tokens"],
+                total_tokens=kwargs["total_tokens"],
+                choice_count=kwargs["choice_count"],
+                estimate_source=kwargs["estimate_source"],
+            )
+            assert cached == expected
         rec.usage.append(_drop_volatile(kwargs))
 
     def _submit_accounting(make_coro: Callable[[], Any]) -> bool:
