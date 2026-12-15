@@ -1,5 +1,5 @@
 import { browser } from "wxt/browser"
-import { useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import {
   getElevenLabsModel,
   getElevenLabsVoiceId,
@@ -10,6 +10,8 @@ import {
 import { splitMessageContent } from "@/utils/tts"
 import { resolveTtsProviderContext } from "@/services/tts-provider"
 import {
+  beginBrowserSpeechRequest,
+  hasBrowserSpeechOwner,
   interruptBrowserSpeech,
   registerInterruptibleBrowserSpeech
 } from "@/services/browser-speech"
@@ -37,13 +39,8 @@ export interface VoiceOptions {
   isRevisionCurrent?: () => boolean
 }
 
-let browserSpeechOwner: symbol | null = null
-
 export const useTTS = ({ preserveBrowserSpeech = false } = {}) => {
   const [isSpeaking, setIsSpeaking] = useState(false)
-  const [audioElement, setAudioElement] = useState<HTMLAudioElement | null>(
-    null
-  )
   // Refs (stable across renders) let cancel()/unmount always free the in-flight
   // segment: the current object URL, the current audio element, and a settler
   // that resolves the pending playAudio() promise so speak()'s loop unwinds.
@@ -53,7 +50,7 @@ export const useTTS = ({ preserveBrowserSpeech = false } = {}) => {
   // Every async provider result and playback callback belongs to one speech call.
   // Cancelling or starting another call permanently retires that authority.
   const speechGenerationRef = useRef(0)
-  const browserSpeech = useRef<symbol | null>(null)
+  const browserSpeech = useRef<(() => void) | null>(null)
   const notification = useAntdNotification()
   const { t } = useTranslation(["playground", "common"])
 
@@ -64,6 +61,7 @@ export const useTTS = ({ preserveBrowserSpeech = false } = {}) => {
     isRevisionCurrent
   }: VoiceOptions) => {
     cancel()
+    const isLatestRequest = preserveBrowserSpeech ? null : beginBrowserSpeechRequest()
     const generation = speechGenerationRef.current
     const isCurrent = () =>
       generation === speechGenerationRef.current &&
@@ -110,9 +108,9 @@ export const useTTS = ({ preserveBrowserSpeech = false } = {}) => {
         const tag = Object.prototype.toString.call(value)
         if (
           tag === "[object ArrayBuffer]" &&
-          typeof (value as any).slice === "function"
+          typeof (value as ArrayBuffer).slice === "function"
         ) {
-          return (value as any).slice(0)
+          return (value as ArrayBuffer).slice(0)
         }
         if (
           Array.isArray(value) &&
@@ -121,7 +119,7 @@ export const useTTS = ({ preserveBrowserSpeech = false } = {}) => {
           return new Uint8Array(value).buffer
         }
         if (typeof value === "object") {
-          const record = value as Record<string, any>
+          const record = value as Record<string, unknown>
           if (
             typeof record.byteLength === "number" &&
             typeof record.slice === "function"
@@ -233,37 +231,34 @@ export const useTTS = ({ preserveBrowserSpeech = false } = {}) => {
         if (!isCurrent()) return
         const extensionTts = isChromiumTarget && browser.runtime?.id ? browser.tts : null
         const synthesis = typeof window === "undefined" ? null : window.speechSynthesis
-        if (preserveBrowserSpeech) {
-          if (browserSpeechOwner) return
+        if (!isLatestRequest) {
+          if (hasBrowserSpeechOwner()) return
           const busy = extensionTts
             ? await extensionTts.isSpeaking()
             : synthesis?.speaking || synthesis?.pending
-          if (busy || browserSpeechOwner || !isCurrent()) return
+          if (busy || hasBrowserSpeechOwner() || !isCurrent()) return
         } else {
-          interruptBrowserSpeech()
+          if (!isLatestRequest()) return
+          interruptBrowserSpeech(extensionTts ? null : synthesis)
         }
-        const owner = Symbol()
+        const owner = () => cancel()
         await new Promise<void>((resolve, reject) => {
           let done = false
           let cleanup = () => {}
-          const release = preserveBrowserSpeech
-            ? registerInterruptibleBrowserSpeech(cancel)
-            : undefined
+          const release = registerInterruptibleBrowserSpeech(owner)
           const finish = (error?: Error) => {
             if (done) return
             done = true
             if (settlePlaybackRef.current === settle)
               settlePlaybackRef.current = null
             cleanup()
-            release?.()
-            if (browserSpeechOwner === owner) browserSpeechOwner = null
+            release()
             if (browserSpeech.current === owner) browserSpeech.current = null
             if (error) reject(error)
             else resolve()
           }
           const settle = () => finish()
           settlePlaybackRef.current = settle
-          browserSpeechOwner = owner
           browserSpeech.current = owner
           // The web shim has a no-op tts object; use native speech outside an extension.
           if (extensionTts) {
@@ -356,7 +351,7 @@ export const useTTS = ({ preserveBrowserSpeech = false } = {}) => {
         if (!isCurrent()) return
 
         const resolvedBuffer = await resolveArrayBuffer(
-          (currentAudioData as any)?.buffer ?? currentAudioData
+          currentAudioData?.buffer ?? currentAudioData
         )
         if (!isCurrent()) return
         if (!resolvedBuffer) {
@@ -414,7 +409,6 @@ export const useTTS = ({ preserveBrowserSpeech = false } = {}) => {
         }
 
         currentAudioRef.current = audio
-        setAudioElement(audio)
 
         let settleSegment: (() => void) | null = null
         const playAudio = () =>
@@ -522,11 +516,9 @@ export const useTTS = ({ preserveBrowserSpeech = false } = {}) => {
       if (!isCurrent()) return
       currentAudioRef.current = null
       setIsSpeaking(false)
-      setAudioElement(null)
     } catch (error) {
       if (!isCurrent()) return
       cancel()
-      // eslint-disable-next-line no-console
       console.error("[tldw][tts] Playback failed", error, debugMeta)
       notification.error({
         message: t("tts.playErrorTitle", "Error"),
@@ -535,9 +527,8 @@ export const useTTS = ({ preserveBrowserSpeech = false } = {}) => {
     }
   }
 
-  const cancel = () => {
-    const ownsBrowserSpeech =
-      browserSpeech.current !== null && browserSpeech.current === browserSpeechOwner
+  const cancel = useCallback(() => {
+    const ownsBrowserSpeech = browserSpeech.current !== null
     speechGenerationRef.current++
 
     // Settle the in-flight playAudio() promise so speak()'s loop unwinds and its
@@ -555,22 +546,18 @@ export const useTTS = ({ preserveBrowserSpeech = false } = {}) => {
       currentUrlRef.current = null
     }
 
-    // Prefer the ref (stable) so unmount can stop the latest audio even when the
-    // captured `audioElement` state closure is stale.
-    const activeAudio = currentAudioRef.current || audioElement
+    const activeAudio = currentAudioRef.current
     if (activeAudio) {
       try {
         activeAudio.pause()
         activeAudio.currentTime = 0
       } catch {}
       currentAudioRef.current = null
-      setAudioElement(null)
       setIsSpeaking(false)
       return
     }
 
-    if (!preserveBrowserSpeech || ownsBrowserSpeech) {
-      browserSpeechOwner = null
+    if (ownsBrowserSpeech) {
       if (isChromiumTarget && browser.runtime?.id && browser.tts) {
         browser.tts.stop()
       } else if (typeof window !== "undefined" && window.speechSynthesis) {
@@ -578,13 +565,9 @@ export const useTTS = ({ preserveBrowserSpeech = false } = {}) => {
       }
     }
     setIsSpeaking(false)
-  }
-
-  useEffect(() => {
-    return () => {
-      cancel()
-    }
   }, [])
+
+  useEffect(() => cancel, [cancel])
 
   return {
     speak,

@@ -64,6 +64,9 @@ APP_DIR = "tldw_Server_API/app"
 TESTS_DIR = "tldw_Server_API/tests"
 RUFF_TARGET = "tldw_Server_API/"
 
+STATIC_RATCHET_SCRIPT = "Helper_Scripts/ci/check_python_static_ratchet.py"
+STATIC_LINT_SUITE_SCRIPT = "Helper_Scripts/ci/static_lint_suite.py"
+
 GUARD_SCRIPTS = (
     "Helper_Scripts/checks/guard_http_client_patching.py",
     "Helper_Scripts/checks/guard_no_nonempty_legacy_complete.py",
@@ -297,26 +300,25 @@ def phase_compileall(ctx: Context) -> PhaseResult:
 
 
 def phase_ruff(ctx: Context, full: bool) -> PhaseResult:
-    """Run the non-blocking Ruff visibility phase."""
-    # Non-blocking, mirroring the CI `lint` job (continue-on-error against a large
-    # baseline). Reported for visibility but never fails the local run.
+    """Run the blocking Ruff diff-ratchet phase (ADR-324)."""
     start = time.time()
     if shutil.which("ruff") is None:
         rc, _ = _capture(_py("-m", "ruff", "--version"), ctx.repo_root)
         if rc != 0:
-            return PhaseResult("ruff (non-blocking)", True, time.time() - start, skipped=True,
-                               note="ruff not installed (pip install ruff)")
+            return PhaseResult(
+                "ruff diff-ratchet",
+                False,
+                time.time() - start,
+                note="ruff not installed (pip install ruff==0.15.10)",
+            )
     _check_tool_version(ctx.repo_root, "ruff", CI_RUFF_VERSION)
-    if full:
-        targets = [RUFF_TARGET]
-    else:
-        if not ctx.changed_py:
-            return PhaseResult("ruff (non-blocking)", True, time.time() - start, skipped=True,
-                               note="no changed .py files")
-        targets = ctx.changed_py
-    rc = _run(_py("-m", "ruff", "check", *targets), ctx.repo_root)
-    note = "" if rc == 0 else "lint findings reported (informational, like CI)"
-    return PhaseResult("ruff (non-blocking)", True, time.time() - start, note=note)
+    if not full and not ctx.changed_py:
+        return PhaseResult("ruff diff-ratchet", True, time.time() - start, skipped=True, note="no changed .py files")
+    cmd = _py(STATIC_RATCHET_SCRIPT, "--tool", "ruff")
+    if ctx.base:
+        cmd += ["--base", ctx.base]
+    rc = _run(cmd, ctx.repo_root)
+    return PhaseResult("ruff diff-ratchet", rc == 0, time.time() - start)
 
 
 def phase_guards(ctx: Context, full: bool = False) -> PhaseResult:
@@ -364,13 +366,34 @@ def phase_pytest(ctx: Context, paths: list[str], jobs: str, extra: list[str]) ->
 
 
 def phase_mypy(ctx: Context) -> PhaseResult:
-    """Run the non-blocking mypy visibility phase."""
+    """Run the blocking mypy diff-ratchet phase (ADR-324)."""
     start = time.time()
+    rc_ver, _ = _capture(_py("-m", "mypy", "--version"), ctx.repo_root)
+    if rc_ver != 0:
+        return PhaseResult(
+            "mypy diff-ratchet",
+            False,
+            time.time() - start,
+            note="mypy not installed (pip install mypy==1.20.1)",
+        )
     _check_tool_version(ctx.repo_root, "mypy", CI_MYPY_VERSION)
-    rc = _run(_py("-m", "mypy", RUFF_TARGET), ctx.repo_root)
-    # mypy is non-blocking in CI (baseline backlog); report but never fail the run.
-    return PhaseResult("mypy (non-blocking)", True, time.time() - start,
-                       note="" if rc == 0 else "type errors reported (informational)")
+    if not ctx.changed_py:
+        return PhaseResult("mypy diff-ratchet", True, time.time() - start, skipped=True, note="no changed .py files")
+    cmd = _py(STATIC_RATCHET_SCRIPT, "--tool", "mypy")
+    if ctx.base:
+        cmd += ["--base", ctx.base]
+    rc = _run(cmd, ctx.repo_root)
+    return PhaseResult("mypy diff-ratchet", rc == 0, time.time() - start)
+
+
+def phase_static_lint_suite(ctx: Context) -> PhaseResult:
+    """Run the canonical bare-Python pure-AST static lint suite (ADR-324)."""
+    start = time.time()
+    cmd = _py(STATIC_LINT_SUITE_SCRIPT, "--run")
+    if ctx.base:
+        cmd += ["--base", ctx.base]
+    rc = _run(cmd, ctx.repo_root)
+    return PhaseResult("static lint suite", rc == 0, time.time() - start)
 
 
 # --------------------------------------------------------------------------- #
@@ -392,7 +415,16 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--base", help="Git ref to diff against for changed-file detection.")
     p.add_argument("--jobs", default="auto",
                    help="pytest-xdist worker count ('auto', a number, or '0' to disable). Default: auto.")
-    p.add_argument("--mypy", action="store_true", help="Also run mypy (non-blocking, like CI).")
+    p.add_argument(
+        "--mypy",
+        action="store_true",
+        help="Backward-compatible flag; mypy diff-ratchet now runs by default in --fast and --full.",
+    )
+    p.add_argument(
+        "--no-static-lint",
+        action="store_true",
+        help="Skip the canonical pure-AST static lint suite locally.",
+    )
     p.add_argument("--no-pytest", action="store_true", help="Skip the pytest phase.")
     p.add_argument("--pytest-args", default="",
                    help="Extra args appended to pytest, e.g. --pytest-args \"-k embeddings\".")
@@ -429,11 +461,14 @@ def main(argv: list[str]) -> int:
 
     results: list[PhaseResult] = []
     results.append(phase_compileall(ctx))
-    if not lane:  # ruff covered by lint job; lane runs skip it for speed
+    if not lane:  # ruff/mypy covered by static ratchets; lane runs skip them for speed
         results.append(phase_ruff(ctx, full=full))
-    results.append(phase_guards(ctx, full=full))
-    if args.mypy:
         results.append(phase_mypy(ctx))
+    elif args.mypy:
+        results.append(phase_mypy(ctx))
+    results.append(phase_guards(ctx, full=full))
+    if not lane and not args.no_pytest and not args.no_static_lint:
+        results.append(phase_static_lint_suite(ctx))
 
     if not args.no_pytest:
         if lane:

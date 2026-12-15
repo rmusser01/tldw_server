@@ -116,7 +116,7 @@ const NotesCollectionControls: React.FC<NotesCollectionControlsProps> = ({
       data-testid="notes-moodboard-controls"
     >
       <div className="flex items-center justify-between">
-        <Typography.Text className="text-[11px] uppercase tracking-[0.04em] font-semibold text-text-muted">
+        <Typography.Text className="text-label uppercase font-semibold text-text-muted">
           {t('option:notesSearch.moodboardLabel', {
             defaultValue: 'Collection'
           })}
@@ -243,7 +243,7 @@ const NotesCollectionControls: React.FC<NotesCollectionControlsProps> = ({
             <Typography.Text
               id={addReasonId}
               type="secondary"
-              className="block text-[11px] text-text-muted"
+              className="block text-caption text-text-muted"
               data-testid="notes-moodboard-add-open-note-reason"
             >
               {addDisabledReason}
@@ -335,7 +335,7 @@ const NotesCollectionControls: React.FC<NotesCollectionControlsProps> = ({
         </div>
       )}
       {selectedMoodboard?.description ? (
-        <Typography.Text type="secondary" className="block text-[11px] text-text-muted">
+        <Typography.Text type="secondary" className="block text-caption text-text-muted">
           {String(selectedMoodboard.description)}
         </Typography.Text>
       ) : null}
