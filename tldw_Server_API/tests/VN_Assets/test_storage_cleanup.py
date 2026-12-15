@@ -1856,3 +1856,80 @@ async def test_cleanup_offloads_storage_unlink_to_thread(
 
     assert response.files_deleted == 1
     assert service_module.unlink_vn_asset_storage_file in to_thread_calls
+
+
+@pytest.mark.parametrize("kind", ["sprite", "depth_companion"])
+def test_upload_derived_asset(
+    client: TestClient,
+    chacha_db: CharactersRAGDB,
+    character_id: int,
+    outputs_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+) -> None:
+    """Derived images retain their metadata and require their own review."""
+    from io import BytesIO
+
+    from PIL import Image
+
+    from tldw_Server_API.app.core.Storage import generated_file_helpers
+    from tldw_Server_API.app.core.VN_Assets.vn_asset_schemas import VNAssetSlotCreate
+
+    fake = FakeStorageService()
+
+    async def storage() -> FakeStorageService:
+        return fake
+
+    monkeypatch.setattr(generated_file_helpers, "get_storage_service", storage)
+    service = VNAssetPackService(chacha_db, owner_user_id=USER_ID)
+    pack = service.create_pack(VNAssetPackCreate(title="Derived", primary_character_id=character_id))
+    bg = service.create_slot(pack.id, VNAssetSlotCreate(asset_type="background", slot_key="background.day"))
+    parent = service.repo.create_item(
+        pack_id=pack.id,
+        slot_id=bg.id,
+        width=8,
+        height=8,
+        review_status="approved",
+    )
+    slot = service.create_slot(
+        pack.id,
+        VNAssetSlotCreate(
+            asset_type=kind,
+            slot_key=f"{kind}.day",
+            depends_on_slot_id=bg.id if kind == "depth_companion" else None,
+        ),
+    )
+    image = Image.new("RGB", (8, 8), "white")
+    image.paste("black", (2, 2, 6, 6))
+    image.putpixel((3, 3), (255, 255, 255))
+    image.putpixel((2, 2), (255, 255, 255))
+    buf = BytesIO()
+    image.save(buf, "PNG")
+    url = f"/api/v1/vn/vn-assets/packs/{pack.id}/items/upload"
+    data = {"slot_id": slot.id, "idempotency_key": "derive"}
+    files = {"file": ("source.png", buf.getvalue(), "image/png")}
+    if kind == "depth_companion":
+        data["parent_item_id"] = parent["id"]
+        bad = client.post(url, data=data, files={"file": ("small.png", VALID_PNG_BYTES, "image/png")})
+        assert bad.status_code == 400
+        assert not fake.calls
+    else:
+        data["sprite_cutout"] = "true"
+    response = client.post(url, data=data, files=files)
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert client.post(url, data=data, files=files).json()["id"] == body["id"]
+    assert len(fake.calls) == 1
+    assert body["review_status"] == "draft"
+    if kind == "sprite":
+        assert body["has_alpha"] and body["trim_status"] == "processed"
+        assert body["crop_box"] == {"x": 2, "y": 2, "width": 4, "height": 4}
+        with Image.open(outputs_dir / fake.calls[0]["storage_path"]) as result:
+            assert result.size == (4, 4)
+            assert result.getpixel((0, 0))[3] == 0
+            assert result.getpixel((1, 1)) == (255, 255, 255, 255)
+        data.pop("sprite_cutout")
+    else:
+        assert (body["parent_item_id"], body["depth_kind"]) == (parent["id"], "uploaded")
+        data.pop("parent_item_id")
+    assert client.post(url, data=data, files=files).status_code == 409
