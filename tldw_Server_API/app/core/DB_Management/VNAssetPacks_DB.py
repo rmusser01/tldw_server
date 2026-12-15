@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager, closing, contextmanager
 from contextvars import copy_context
 from functools import partial
+from itertools import batched
 from threading import Lock
 from typing import Any, ParamSpec, TypeVar
 
@@ -35,6 +36,9 @@ _R = TypeVar("_R")
 LegacyActivityReader = Callable[
     [int, int, int, Mapping[int, str], set[tuple[int, int, str]], tuple[int, str] | None], tuple[bool, bool]
 ]
+
+# Limit each JSON parameter and result set even for large custom matrices.
+_SLOT_LOOKUP_BATCH_SIZE = 500
 
 _VARIANT_OUTCOME_QUERY = """
     SELECT outcome_status, item_id, claim_token, claim_lease_id, deleted_item_json
@@ -1598,11 +1602,17 @@ class VNAssetPacksRepository:
                     raise ValueError("dependent_slot_not_found")
                 pending_dependent_specs = unresolved_specs
 
-        return [
-            slot
-            for slot_id in created_slot_ids
-            if (slot := self.get_slot(slot_id)) is not None
-        ]
+            # Read inside the transaction so a failed lookup rolls back the matrix.
+            rows_by_id: dict[int, dict[str, Any]] = {}
+            for ids in batched(created_slot_ids, _SLOT_LOOKUP_BATCH_SIZE):
+                rows = conn.execute(
+                    "SELECT * FROM vn_asset_slots WHERE pack_id = ? AND id IN (SELECT value FROM json_each(?))",
+                    (pack_id, json.dumps(ids)),
+                )
+                rows_by_id.update((row["id"], dict(row)) for row in rows)
+            if len(rows_by_id) != len(created_slot_ids):
+                raise RuntimeError("created_slot_not_found")
+            return [rows_by_id[slot_id] for slot_id in created_slot_ids]
 
     def _insert_slot_row(
         self,
@@ -1692,14 +1702,13 @@ class VNAssetPacksRepository:
 
     def _existing_slot_keys(self, conn: Any, pack_id: int, slot_keys: list[str]) -> set[str]:
         existing: set[str] = set()
-        for slot_key in slot_keys:
-            cursor = conn.execute(
-                "SELECT slot_key FROM vn_asset_slots WHERE pack_id = ? AND slot_key = ?",
-                (pack_id, slot_key),
+        for keys in batched(slot_keys, _SLOT_LOOKUP_BATCH_SIZE):
+            rows = conn.execute(
+                "SELECT slot_key FROM vn_asset_slots WHERE pack_id = ? "
+                "AND slot_key IN (SELECT value FROM json_each(?))",
+                (pack_id, json.dumps(keys)),
             )
-            row = cursor.fetchone()
-            if row is not None:
-                existing.add(str(row["slot_key"]))
+            existing.update(str(row["slot_key"]) for row in rows)
         return existing
 
     def update_slot(self, slot_id: int, fields: Mapping[str, Any]) -> dict[str, Any] | None:
