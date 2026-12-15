@@ -47,6 +47,7 @@ from tldw_Server_API.app.core.StudySuggestions.actions import (
     release_generation_link_reservation,
     reserve_generation_link,
     resolve_lineage_equivalent_topic_selection,
+    resolve_review_follow_up,
     resolve_selected_topic_identity_groups,
     resolve_selected_topic_labels,
     resolve_selected_topic_normalization_version,
@@ -312,31 +313,14 @@ def _resolve_quiz_sources(
         workspace_id = quiz.get("workspace_id")
         workspace_tag = quiz.get("workspace_tag")
     elif anchor_type == "flashcard_review_session":
-        session = note_db.flashcard_store.get_flashcard_review_session(anchor_id)
-        if not session:
-            raise HTTPException(status_code=404, detail="Flashcard review session not found")
-        deck_id = session.get("deck_id")
-        if deck_id is None:
-            raise HTTPException(status_code=400, detail="Flashcard review session has no deck lineage for quiz follow-up")
-        deck = note_db.flashcard_store.get_deck(int(deck_id))
+        session, deck, cards = resolve_review_follow_up(note_db, anchor_id, for_quiz=True)
         workspace_id = str(deck.get("workspace_id") or "").strip() or None if deck else None
-        tag_filter = str(session.get("tag_filter") or "").strip() or None
-        if tag_filter:
-            cards = note_db.flashcard_store.list_flashcards(
-                deck_id=int(deck_id),
-                tag=tag_filter,
-                due_status="all",
-                limit=25,
-            )
-            sources = [
-                {"source_type": "flashcard_card", "source_id": str(card["uuid"])}
-                for card in cards
-                if str(card.get("uuid") or "").strip()
-            ]
-            if not sources:
-                sources = [{"source_type": "flashcard_deck", "source_id": str(int(deck_id))}]
+        if cards:
+            sources = [{"source_type": "flashcard_card", "source_id": str(card["uuid"])} for card in cards]
+        elif session.get("deck_id") is not None:
+            sources = [{"source_type": "flashcard_deck", "source_id": str(session["deck_id"])}]
         else:
-            sources = [{"source_type": "flashcard_deck", "source_id": str(int(deck_id))}]
+            raise HTTPException(status_code=400, detail="Flashcard review session has no deck lineage for quiz follow-up")
     else:
         raise HTTPException(status_code=400, detail="Quiz follow-up actions require quiz-attempt or flashcard-session lineage")
     if not sources:

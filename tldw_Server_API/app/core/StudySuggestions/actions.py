@@ -12,6 +12,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
+from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
 from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
 
 from .topic_aliases import (
@@ -26,6 +27,7 @@ DEFAULT_GENERATOR_VERSION = "v1"
 LEGACY_NORMALIZATION_VERSION = "legacy"
 SELECTION_FINGERPRINT_VERSION = "study-suggestions:v2"
 PENDING_GENERATION_TARGET_PREFIX = "pending:"
+_REVIEW_CARD_LIMIT = 25
 FOLLOW_UP_ACTION_CONTRACTS = {
     "follow_up_quiz": {
         "target_service": "quiz",
@@ -443,8 +445,29 @@ def _titleize_label(value: object) -> str:
     return " ".join(word.capitalize() for word in words)
 
 
-def _get_flashcard_review_session(note_db: CharactersRAGDB, *, session_id: int) -> dict[str, Any] | None:
-    return note_db.flashcard_store.get_flashcard_review_session(int(session_id))
+def resolve_review_follow_up(
+    note_db: CharactersRAGDB, session_id: int, *, for_quiz: bool,
+) -> tuple[dict[str, Any], dict[str, Any] | None, list[dict[str, Any]]]:
+    """Resolve the same bounded review evidence for both generation paths."""
+    store = note_db.flashcard_store
+    session = store.get_flashcard_review_session(session_id)
+    if not session:
+        raise NotFoundError("Flashcard review session not found")
+    deck_id = session.get("deck_id")
+    deck = store.get_deck(int(deck_id)) if deck_id is not None else None
+    if deck_id is not None and (not deck or deck.get("deleted")):
+        raise NotFoundError("Flashcard review deck not found")
+
+    cards = store.get_flashcard_follow_up_cards(session_id, limit=_REVIEW_CARD_LIMIT)
+    # Hard deletes cascade through the review rows but leave the session totals.
+    if not cards and (session.get("cards_reviewed") or 0) > 0:
+        raise NotFoundError("Reviewed cards are no longer available")
+    tag = str(session.get("tag_filter") or "").strip() or None
+    # Legacy untagged quizzes use a deck source. Other legacy actions
+    # retain the original first page, restricted to the session tag if set.
+    if not cards and deck_id is not None and (tag or not for_quiz):
+        cards = store.list_flashcards(deck_id=int(deck_id), tag=tag, due_status="all", limit=_REVIEW_CARD_LIMIT)
+    return session, deck, cards
 
 
 def build_follow_up_flashcard_deck_name(
@@ -515,37 +538,21 @@ def build_follow_up_flashcard_source_text(
         return "\n".join(line for line in lines if line).strip()[:8000]
 
     if anchor_type == "flashcard_review_session":
-        session = _get_flashcard_review_session(note_db, session_id=anchor_id)
-        if not session:
-            raise ConflictError(  # noqa: TRY003
-                "Flashcard review session not found",
-                entity="flashcard_review_sessions",
-                identifier=anchor_id,
-            )
+        session, deck, cards = resolve_review_follow_up(note_db, anchor_id, for_quiz=False)
         lines = ["Create focused follow-up flashcards from this review session."]
-        deck_id = session.get("deck_id")
-        if deck_id is not None:
-            deck = note_db.flashcard_store.get_deck(int(deck_id))
-            if deck and deck.get("name"):
-                lines.append(f"Deck: {str(deck['name']).strip()}")
+        if deck and deck.get("name"):
+            lines.append(f"Deck: {str(deck['name']).strip()}")
         if session.get("tag_filter"):
             lines.append(f"Tag filter: {str(session['tag_filter']).strip()}")
         if normalized_topics:
             lines.append(f"Focus topics: {', '.join(normalized_topics)}")
-        if deck_id is not None:
-            cards = note_db.flashcard_store.list_flashcards(
-                deck_id=int(deck_id),
-                tag=str(session.get("tag_filter") or "").strip() or None,
-                due_status="all",
-                limit=25,
-            )
-            for card in cards:
-                front = str(card.get("front") or "").strip()
-                back = str(card.get("back") or "").strip()
-                if front:
-                    lines.append(f"Front: {front}")
-                if back:
-                    lines.append(f"Back: {back}")
+        for card in cards:
+            front = str(card.get("front") or "").strip()
+            back = str(card.get("back") or "").strip()
+            if front:
+                lines.append(f"Front: {front}")
+            if back:
+                lines.append(f"Back: {back}")
         return "\n".join(line for line in lines if line).strip()[:8000]
 
     topic_text = ", ".join(normalized_topics) or "study suggestions"
@@ -790,6 +797,7 @@ __all__ = [
     "release_generation_link_reservation",
     "reserve_generation_link",
     "resolve_lineage_equivalent_topic_selection",
+    "resolve_review_follow_up",
     "resolve_selected_topic_labels",
     "resolve_selected_topic_identity_groups",
     "resolve_selected_topic_normalization_version",
