@@ -117,6 +117,7 @@ async def test_iterative_refinement_optimizer_smoke(temp_ps_db, monkeypatch):
     ("usage", "tokens", "cost"),
     [
         ({"total_tokens": 0, "cost": 0}, 9, 0.125),
+        ({"prompt_tokens": 0, "completion_tokens": 0, "cost": 0}, 9, 0.125),
         ({"cost": 0.25}, None, 0.375),
         ({"total_tokens": 11}, 20, None),
         ({}, None, None),

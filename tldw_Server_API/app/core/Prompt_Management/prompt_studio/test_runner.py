@@ -42,7 +42,7 @@ from .optimization_budget import (
     OptimizationBudgetExhausted,
     OptimizationTokenBudget,
     check_provider_budget,
-    reported_usage,
+    measured_totals,
 )
 from .program_evaluator import ProgramEvaluator
 from .prompt_executor import PromptExecutor
@@ -362,7 +362,7 @@ class TestRunner:
                     exhaustion_message="Prompt Studio adapter capacity is exhausted",
                 )
                 text = self._extract_response_text(response)
-                tokens, cost = reported_usage(provider, response)
+                tokens, cost = measured_totals(provider, response)
                 if budget is not None:
                     budget.estimate_unreported(tokens, text)
                 return text, tokens, cost
