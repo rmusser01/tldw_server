@@ -2103,6 +2103,50 @@ async def test_submit_turn_preserves_fresh_active_turn_lock(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failing_read", ["history", "recent", "sources"])
+async def test_context_failure_releases_submit_and_retry(
+    service: VNPlayService, ready_session, monkeypatch: pytest.MonkeyPatch, failing_read: str
+) -> None:
+    """A context read outage must leave the admitted turn retryable."""
+    session_id = ready_session.id
+    repo = service.repo
+    read_events = repo.list_events
+
+    def fail_read(*args, **kwargs):
+        raise RuntimeError("cannot read /private/context.db")
+
+    def events(*args, **kwargs):
+        if service.get_session(session_id).active_turn_request_id is not None:
+            if (kwargs.get("limit") is None) == (failing_read == "history"):
+                fail_read()
+        return read_events(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        if failing_read == "sources":
+            patch.setattr(repo, "read_turn_sources", fail_read)
+        else:
+            patch.setattr(repo, "list_events", events)
+        for key in ("submit", "retry"):
+            with pytest.raises(VNPlayTurnError, match="model_failed"):
+                if key == "submit":
+                    await service.submit_turn(
+                        session_id, input_text="Look around", client_scene_version=0, idempotency_key=key
+                    )
+                else:
+                    await service.retry_last_turn(session_id, client_scene_version=0, idempotency_key=key)
+            assert service.get_session(session_id).active_turn_request_id is None
+            request = repo.get_turn_request_by_key(
+                session_id=session_id, owner_user_id=service.owner_user_id, idempotency_key=key
+            )
+            assert request["status"] == "model_failed"
+            assert "/private/context.db" not in str(request["error"])
+
+    response = await service.retry_last_turn(session_id, client_scene_version=0, idempotency_key="recovered")
+    assert response.status == "completed"
+    assert "/private/context.db" not in str(repo.list_events(session_id))
+
+
+@pytest.mark.asyncio
 async def test_model_failure_marks_turn_failed_and_clears_lock(
     service_with_failing_adapter: VNPlayService,
     failing_ready_session,
