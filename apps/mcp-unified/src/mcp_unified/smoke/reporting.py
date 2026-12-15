@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Sized
+from collections.abc import Callable, Sized
 from dataclasses import dataclass, field
 from itertools import islice
 
@@ -107,6 +107,7 @@ class SmokeReport:
 def summarize_result(result: object, max_text_chars: int = MAX_TEXT_CHARS) -> dict[str, object]:
     """Return a bounded and redacted summary of a JSON-RPC result object."""
 
+    env_values = _sensitive_env_values()
     if isinstance(result, dict):
         summary: dict[str, object] = {"kind": "dict"}
         for key, value in islice(result.items(), MAX_MAPPING_ITEMS):
@@ -116,77 +117,83 @@ def summarize_result(result: object, max_text_chars: int = MAX_TEXT_CHARS) -> di
                 normalized=normalized,
                 value=value,
                 max_text_chars=max_text_chars,
+                env_values=env_values,
             )
             if redacted is not _USE_GENERIC_REDACTION:
                 summary[key_text] = redacted
                 continue
             if normalized in {"tools", "resources", "prompts"} and isinstance(value, list):
                 summary[f"{normalized}_count"] = len(value)
-                names = _safe_item_names(value, normalized)
+                names = _safe_item_names(value, normalized, env_values)
                 if names:
                     summary[f"{normalized}_sample"] = names
                 continue
-            summary[key_text] = _redact(value, max_text_chars=max_text_chars)
+            summary[key_text] = _redact(value, max_text_chars=max_text_chars, env_values=env_values)
         omitted_keys = _omitted_count(result, MAX_MAPPING_ITEMS)
         if omitted_keys is not None:
             summary["omitted_keys"] = omitted_keys
         return summary
     return {
         "kind": type(result).__name__,
-        "value": _redact(result, max_text_chars=max_text_chars),
+        "value": _redact(result, max_text_chars=max_text_chars, env_values=env_values),
     }
 
 
 def redact_detail(value: object) -> object:
     """Return a recursively redacted, size-bounded diagnostic detail."""
 
-    return _redact(value, max_text_chars=MAX_TEXT_CHARS)
+    return _redact(value, max_text_chars=MAX_TEXT_CHARS, env_values=_sensitive_env_values())
 
 
 def report_to_json(report: SmokeReport) -> dict[str, object]:
-    """Convert a smoke report to a bounded JSON-compatible dictionary."""
+    """Render one bounded report with a fresh, shared set of environment replacements."""
 
-    steps = [_step_to_json(step) for step in report.steps]
+    env_values = _sensitive_env_values()
+
+    def redact(value: object) -> object:
+        return _redact(value, max_text_chars=MAX_TEXT_CHARS, env_values=env_values)
+
+    steps = [_step_to_json(step, redact) for step in report.steps]
     return {
         "ok": _report_ok(report),
-        "transport": redact_detail(report.transport),
-        "server_info": redact_detail(report.metadata.get("server_info")),
-        "started_at": redact_detail(report.started_at),
+        "transport": redact(report.transport),
+        "server_info": redact(report.metadata.get("server_info")),
+        "started_at": redact(report.started_at),
         "duration_ms": report.elapsed_ms,
         "elapsed_ms": report.elapsed_ms,
-        "scenario": redact_detail(report.metadata.get("scenario")),
-        "profile_id": redact_detail(report.metadata.get("profile_id")),
-        "metadata": redact_detail(report.metadata),
+        "scenario": redact(report.metadata.get("scenario")),
+        "profile_id": redact(report.metadata.get("profile_id")),
+        "metadata": redact(report.metadata),
         "steps": steps,
         "summary": _report_summary(report.steps),
-        "traces": [_trace_to_json(trace) for trace in report.traces],
+        "traces": [_trace_to_json(trace, redact) for trace in report.traces],
     }
 
 
-def _step_to_json(step: SmokeStepReport) -> dict[str, object]:
+def _step_to_json(step: SmokeStepReport, redact: Callable[[object], object]) -> dict[str, object]:
     status = _step_status(step)
     return {
-        "name": redact_detail(step.name),
+        "name": redact(step.name),
         "ok": step.ok,
         "status": status,
-        "method": redact_detail(step.method),
-        "request_id": redact_detail(step.request_id),
+        "method": redact(step.method),
+        "request_id": redact(step.request_id),
         "elapsed_ms": step.elapsed_ms,
-        "result_summary": redact_detail(step.result_summary),
+        "result_summary": redact(step.result_summary),
         "error_code": step.error_code,
-        "reason_code": redact_detail(step.reason_code),
-        "message": _step_message(step, status=status),
-        "detail": redact_detail(step.detail),
+        "reason_code": redact(step.reason_code),
+        "message": _step_message(step, status=status, redact=redact),
+        "detail": redact(step.detail),
     }
 
 
-def _trace_to_json(trace: SmokeTraceSummary) -> dict[str, object]:
+def _trace_to_json(trace: SmokeTraceSummary, redact: Callable[[object], object]) -> dict[str, object]:
     return {
-        "request_id": redact_detail(trace.request_id),
-        "method": redact_detail(trace.method),
-        "status": redact_detail(trace.status),
+        "request_id": redact(trace.request_id),
+        "method": redact(trace.method),
+        "status": redact(trace.status),
         "elapsed_ms": trace.elapsed_ms,
-        "detail": redact_detail(trace.detail),
+        "detail": redact(trace.detail),
     }
 
 
@@ -212,13 +219,13 @@ def _step_status(step: SmokeStepReport) -> str:
     return "passed"
 
 
-def _step_message(step: SmokeStepReport, *, status: str) -> object | None:
+def _step_message(step: SmokeStepReport, *, status: str, redact: Callable[[object], object]) -> object | None:
     if isinstance(step.detail, dict):
         message = step.detail.get("message")
         if isinstance(message, str) and message:
-            return redact_detail(message)
+            return redact(message)
     if step.reason_code:
-        return redact_detail(step.reason_code)
+        return redact(step.reason_code)
     if status == "passed":
         return None
     return status
@@ -228,6 +235,7 @@ def _redact(
     value: object,
     *,
     max_text_chars: int,
+    env_values: tuple[str, ...],
     depth: int = 0,
     in_env: bool = False,
     in_content_payload: bool = False,
@@ -239,7 +247,7 @@ def _redact(
     if isinstance(value, str):
         if in_env:
             return _REDACTED
-        return _redact_string(value, max_text_chars=max_text_chars)
+        return _redact_string(value, max_text_chars=max_text_chars, env_values=env_values)
     if isinstance(value, (bytes, bytearray, memoryview)):
         return {"kind": "bytes", "byte_count": len(value)}
     if isinstance(value, dict):
@@ -251,6 +259,7 @@ def _redact(
                 normalized=normalized,
                 value=nested,
                 max_text_chars=max_text_chars,
+                env_values=env_values,
                 in_content_payload=in_content_payload,
             )
             if redacted is not _USE_GENERIC_REDACTION:
@@ -259,6 +268,7 @@ def _redact(
             output[key_text] = _redact(
                 nested,
                 max_text_chars=max_text_chars,
+                env_values=env_values,
                 depth=depth + 1,
                 in_env=in_env or normalized in _ENV_KEYS,
                 in_content_payload=in_content_payload or normalized in _CONTENT_KEYS,
@@ -272,6 +282,7 @@ def _redact(
             _redact(
                 item,
                 max_text_chars=max_text_chars,
+                env_values=env_values,
                 depth=depth + 1,
                 in_env=in_env,
                 in_content_payload=in_content_payload,
@@ -282,12 +293,12 @@ def _redact(
         if omitted_items is not None:
             output.append({"omitted_items": omitted_items})
         return output
-    return _redact_string(repr(value), max_text_chars=max_text_chars)
+    return _redact_string(repr(value), max_text_chars=max_text_chars, env_values=env_values)
 
 
-def _redact_string(value: str, *, max_text_chars: int) -> str:
+def _redact_string(value: str, *, max_text_chars: int, env_values: tuple[str, ...]) -> str:
     text = _BEARER_RE.sub("[redacted bearer token]", value)
-    for env_value in _sensitive_env_values():
+    for env_value in env_values:
         text = text.replace(env_value, _REDACTED)
     text = _FILE_URI_RE.sub(f"file://{_REDACTED_PATH}", text)
     text = _UNIX_ABSOLUTE_PATH_RE.sub(_REDACTED_PATH, text)
@@ -328,6 +339,7 @@ def _redact_keyed_value(
     normalized: str,
     value: object,
     max_text_chars: int,
+    env_values: tuple[str, ...],
     in_content_payload: bool = False,
 ) -> object:
     if _is_sensitive_key(normalized):
@@ -339,7 +351,7 @@ def _redact_keyed_value(
     if in_content_payload and normalized in _CONTENT_BLOCK_KEYS:
         return _summarize_content(value)
     if normalized in _ENV_KEYS:
-        return _redact(value, max_text_chars=max_text_chars, in_env=True)
+        return _redact(value, max_text_chars=max_text_chars, env_values=env_values, in_env=True)
     return _USE_GENERIC_REDACTION
 
 
@@ -353,12 +365,12 @@ def _omitted_count(value: object, limit: int) -> int | None:
     return omitted
 
 
-def _safe_item_names(value: list[object], kind: str) -> list[object]:
+def _safe_item_names(value: list[object], kind: str, env_values: tuple[str, ...]) -> list[object]:
     field_name = "uri" if kind == "resources" else "name"
     names: list[object] = []
     for item in value[:MAX_SEQUENCE_ITEMS]:
         if isinstance(item, dict) and field_name in item:
-            names.append(_redact(item[field_name], max_text_chars=MAX_TEXT_CHARS))
+            names.append(_redact(item[field_name], max_text_chars=MAX_TEXT_CHARS, env_values=env_values))
     return names
 
 
