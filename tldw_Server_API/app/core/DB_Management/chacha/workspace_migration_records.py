@@ -45,10 +45,12 @@ def workspace_migration_session_from_row(row: Mapping[str, Any], *, chunks: list
     session["_chunks"] = chunks
     # Hashes and byte counts do not store or read back the original content.
     session["client_delete_eligible"] = False
-    recovery = parse_workspace_migration_json(session.get("recovery_manifest_json"), fallback={})
-    if isinstance(recovery, dict) and recovery:
+    stored = parse_workspace_migration_json(session.get("recovery_manifest_json"), fallback=None)
+    recovery = dict(stored) if isinstance(stored, dict) else {}
+    if recovery or session.get("status") == "finalized":
         recovery.update(client_delete_eligible=False, can_delete_legacy_storage=False, server_readback_verified=False)
-        if recovery.get("verification_status") == "verified":
+        # Historical success markers and damaged manifests cannot supply content proof.
+        if recovery.get("verification_status") not in ("no_declared_chunks", "missing_chunks", "verification_failed"):
             recovery["verification_status"] = "content_not_migrated"
         session["recovery_manifest_json"] = serialize_workspace_migration_json(
             recovery, "recovery_manifest", default={}
