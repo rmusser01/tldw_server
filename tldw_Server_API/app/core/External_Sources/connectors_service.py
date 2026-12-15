@@ -12,7 +12,7 @@ from loguru import logger
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.repos.datetime_utils import _strip_tzinfo
 from tldw_Server_API.app.core.DB_Management.Connectors_DB import ensure_connectors_tables
-from tldw_Server_API.app.core.DB_Management.Connectors_DB import fetch_owner_source_health, patch_source_sync_state
+from tldw_Server_API.app.core.DB_Management.Connectors_DB import fetch_owner_source_health
 from tldw_Server_API.app.core.External_Sources.gmail import GmailConnector
 from tldw_Server_API.app.core.External_Sources.google_drive import GoogleDriveConnector
 from tldw_Server_API.app.core.External_Sources.notion import NotionConnector
@@ -20,12 +20,7 @@ from tldw_Server_API.app.core.External_Sources.onedrive import OneDriveConnector
 from tldw_Server_API.app.core.External_Sources.sync_adapter import FileSyncAdapter
 from tldw_Server_API.app.core.External_Sources.zotero import ZoteroConnector
 from tldw_Server_API.app.core.config_sections.auth import load_auth_config
-from tldw_Server_API.app.core.exceptions import (
-    ConnectorServiceError,
-    DailyJobQuotaCheckError,
-    DailyJobQuotaExceeded,
-    TransactionPassthroughError,
-)
+from tldw_Server_API.app.core.exceptions import ConnectorServiceError, TransactionPassthroughError
 from tldw_Server_API.app.core.testing import is_production_like_env
 
 _CONNECTORS_NONCRITICAL_EXCEPTIONS = (
@@ -917,6 +912,8 @@ async def get_source_sync_state(db, *, source_id: int) -> dict[str, Any] | None:
 
 async def upsert_source_sync_state(db, *, source_id: int, **updates: Any) -> dict[str, Any]:
     """Create missing state or patch only the caller's fields, including explicit clears."""
+    from tldw_Server_API.app.core.DB_Management.Connectors_DB import patch_source_sync_state
+
     await _ensure_tables(db)
     is_pg = _is_postgres_connection(db)
     if is_pg:
@@ -2352,6 +2349,8 @@ async def create_import_job(
     max_jobs_per_day: int = 0,
 ) -> dict[str, Any]:
     """Reuse owned source work or atomically admit a new connector job under the daily limit."""
+    from tldw_Server_API.app.core.exceptions import DailyJobQuotaCheckError, DailyJobQuotaExceeded
+
     try:
         from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
         from tldw_Server_API.app.core.Jobs.manager import JobManager
