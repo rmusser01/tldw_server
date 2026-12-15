@@ -45,7 +45,9 @@ class EvaluationConfig(BaseModel):
     top_p: Optional[float] = Field(None, ge=0, le=1)
     frequency_penalty: Optional[float] = Field(None, ge=-2, le=2)
     presence_penalty: Optional[float] = Field(None, ge=-2, le=2)
-    api_endpoint: Optional[str] = Field(None, max_length=500)
+    api_endpoint: Optional[str] = Field(
+        None, max_length=500, description="Legacy metadata. Select the adapter with provider or api_name."
+    )
     api_key_name: Optional[str] = Field(None, max_length=100)
     timeout_seconds: Optional[int] = Field(None, ge=1, le=3600)
     retry_count: Optional[int] = Field(None, ge=0, le=10)
@@ -92,6 +94,26 @@ class EvaluationConfig(BaseModel):
             raise ValueError("Model is required for an explicit non-OpenAI provider")
         return self
 
+    def effective_settings(self) -> dict[str, Any]:
+        """Normalize aliases and defaults while keeping recorded public fields unchanged."""
+        data = self.model_dump(exclude_none=True, exclude={"provider", "api_name", "model_name", "model"})
+        data["provider"] = self.provider or self.api_name or "openai"
+        data["model"] = self.model_name or self.model or "gpt-3.5-turbo"
+        data.setdefault("temperature", 0.7)
+        data.setdefault("max_tokens", 1000)
+        return data
+
+    @classmethod
+    def for_execution(cls, configs: list["EvaluationConfig"]) -> "EvaluationConfig":
+        """Require a single unambiguous provider selection before any inference."""
+        if len(configs) > 1:
+            raise ValueError("Computed evaluations support one model configuration per request")
+        config = configs[0] if configs else cls()
+        if config.api_endpoint and not (config.provider or config.api_name):
+            raise ValueError("Select provider or api_name explicitly when supplying api_endpoint")
+        return config
+
+
 class EvaluationCreate(BaseModel):
     """Create evaluation request"""
     project_id: int = Field(..., description="Project ID")
@@ -104,34 +126,28 @@ class EvaluationCreate(BaseModel):
     model_configs: Optional[list[EvaluationConfig]] = Field(
         None,
         max_length=20,
-        description="Legacy list form; the first model configuration is used",
+        description="Legacy list form. Computed evaluations accept one configuration.",
     )
     run_async: bool = Field(default=False, description="Run evaluation asynchronously")
     test_case_ids: Optional[list[int]] = Field(None, description="Specific test cases to run")
     tags: Optional[list[str]] = Field(None, max_length=20, description="Tags for categorization")
 
-    @staticmethod
-    def _effective_config(config: EvaluationConfig) -> dict[str, Any]:
-        data = config.model_dump(exclude_none=True)
-        provider = data.pop("provider", None) or data.pop("api_name", None) or "openai"
-        data.pop("api_name", None)
-        model = data.pop("model_name", None) or data.pop("model", None)
-        data.pop("model", None)
-        data["provider"] = provider
-        data["model"] = model or "gpt-3.5-turbo"
-        data.setdefault("temperature", 0.7)
-        data.setdefault("max_tokens", 1000)
-        return data
-
     @model_validator(mode="after")
     def _validate_config_shapes(self) -> "EvaluationCreate":
+        if self.metrics is None:
+            EvaluationConfig.for_execution(self.configurations())
         if self.config is None or not self.model_configs:
             return self
 
-        current = self._effective_config(self.config)
-        if any(self._effective_config(item) != current for item in self.model_configs):
+        current = self.config.effective_settings()
+        if any(item.effective_settings() != current for item in self.model_configs):
             raise ValueError("config and model_configs conflict")
         return self
+
+    def configurations(self) -> list[EvaluationConfig]:
+        """Read either the legacy list or the equivalent single configuration."""
+        return self.model_configs or ([self.config] if self.config else [])
+
 
 class EvaluationUpdate(BaseModel):
     """Update evaluation request"""

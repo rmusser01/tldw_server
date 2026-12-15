@@ -230,7 +230,6 @@ def test_computed_evaluations_keep_recorded_settings_and_runs(studio, monkeypatc
         "timeout_seconds": 11,
         "top_p": 0.81,
     }
-    other = {"provider": "ollama", "model_name": "second-model"}
     for label in ("First snapshot", "Second snapshot"):
         payload = {
             **studio.identity,
@@ -239,7 +238,6 @@ def test_computed_evaluations_keep_recorded_settings_and_runs(studio, monkeypatc
             "test_case_ids": studio.ids,
             "model_configs": [
                 {**config, "api_key_name": "private-key-label", "api_endpoint": "private-endpoint"},
-                other,
             ],
             "run_async": mode != "sync",
         }
@@ -252,7 +250,7 @@ def test_computed_evaluations_keep_recorded_settings_and_runs(studio, monkeypatc
         assert created["name"] == detail["name"] == label  # nosec B101
         assert created["description"] == detail["description"] == payload["description"]  # nosec B101
         assert created["config"] == detail["config"] == config  # nosec B101
-        assert created["model_configs"] == detail["model_configs"] == [config, other]  # nosec B101
+        assert created["model_configs"] == detail["model_configs"] == [config]  # nosec B101
         assert created["created_at"] == detail["created_at"] and created["test_case_ids"] == studio.ids  # nosec B101
         assert detail["metrics"]["total_tests"] == 2 and detail["status"] == "completed"  # nosec B101
         runs = [studio.db.get_test_run(run_id) for run_id in detail["test_run_ids"]]
@@ -346,3 +344,99 @@ async def test_invalid_historical_sqlite_json_is_visible_as_failed(isolated_db, 
     stored = isolated_db.get_evaluation(row["id"])
     assert stored["status"] == "failed" and stored["aggregate_metrics"] is None  # nosec B101
     assert not provider  # nosec B101
+
+
+@pytest.mark.parametrize("run_async", [False, True])
+@pytest.mark.parametrize(
+    "selection",
+    [
+        {"model_configs": [{"provider": "ollama", "model": "first"}, {"model": "second"}]},
+        {"config": {"api_endpoint": "ollama", "model_name": "local"}},
+    ],
+)
+def test_ambiguous_dispatch_is_rejected_before_creating_work(studio, monkeypatch, run_async, selection):
+    """Never bill the first model alone or default an endpoint override to OpenAI."""
+    runtime = AsyncMock()
+    monkeypatch.setattr(endpoint._provider_credential_runtime, "ProviderCredentialRuntime", lambda **kw: runtime)
+    result = studio.client.post(
+        URL, json={**studio.identity, **selection, "test_case_ids": studio.ids, "run_async": run_async}
+    )
+    assert result.status_code == 422
+    runtime.resolve.assert_not_awaited()
+    assert studio.db.list_evaluations(**studio.identity)["evaluations"] == []
+
+
+def test_precomputed_metrics_preserve_multiple_configurations(studio, provider):
+    """Provenance can list several models without making inference requests."""
+    configs = [{"provider": "ollama", "model_name": "first"}, {"model": "second"}]
+    result = studio.client.post(
+        URL, json={**studio.identity, "model_configs": configs, "metrics": {"accuracy": 0.75}}
+    )
+    assert result.status_code == 200, result.text
+    for row in (result.json(), *reads(studio, result.json()["id"])):
+        assert row["model_configs"] == configs
+        assert row["config"] == configs[0]
+        assert row["status"] == "completed"
+    assert not provider
+
+
+@pytest.mark.asyncio
+async def test_worker_rejects_ambiguous_stored_models_before_resolution(studio):
+    """Older rows with multiple model inputs cannot be executed as a single request."""
+    runtime = AsyncMock()
+    configs = [{"model": "one"}, {"model": "two"}]
+    row = studio.db.create_evaluation(**studio.identity, test_case_ids=studio.ids, model_configs=configs)
+    await endpoint.run_evaluation_async(row["id"], studio.db, credential_runtime=runtime)
+    runtime.resolve.assert_not_awaited()
+    runtime.close.assert_awaited_once_with()
+    failed = studio.db.get_evaluation(row["id"])
+    assert failed["status"] == "failed" and failed["completed_at"] is not None
+    assert not failed["test_run_ids"] and failed["model_configs"] == configs
+
+
+@pytest.mark.parametrize("run_async", [False, True])
+@pytest.mark.parametrize(
+    "selection",
+    [
+        {"config": {"provider": "ollama", "model_name": "local-model"}},
+        {"model_configs": [{"api_name": "ollama", "model": "local-model"}]},
+    ],
+)
+def test_dispatch_selects_requested_resolver_and_gateway_adapter(studio, monkeypatch, run_async, selection):
+    """Exercise the production manager, runner, credential runtime and adapter lookup."""
+    from tldw_Server_API.app.core.Prompt_Management.prompt_studio import evaluation_manager
+    from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ResolvedByokCredentials
+    from tldw_Server_API.tests.helpers.gateway_routing import route_gateway_adapters
+
+    resolutions, adapters, models = [], [], []
+
+    async def resolve(provider, **kwargs):
+        resolutions.append(provider)
+        return ResolvedByokCredentials(
+            provider=provider, api_key=None, app_config={}, credential_fields={}, source="server", allowlisted=True
+        )
+
+    class LocalAdapter:
+        def chat(self, request, timeout=None):
+            models.append(request["model"])
+            return {"choices": [{"message": {"content": "red"}}]}
+
+    def adapter_for(provider):
+        adapters.append(provider)
+        return LocalAdapter()
+
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setattr(endpoint._testing, "is_test_mode", lambda: False)
+    monkeypatch.setattr(evaluation_manager, "is_test_mode", lambda: False)
+    monkeypatch.setattr(endpoint._provider_credential_runtime, "resolve_byok_credentials", resolve)
+    route_gateway_adapters(monkeypatch, adapter_for)
+    result = studio.client.post(
+        URL, json={**studio.identity, **selection, "test_case_ids": studio.ids[:1], "run_async": run_async}
+    )
+    assert result.status_code == 200, result.text
+    assert result.json()["status"] == ("running" if run_async else "completed")
+    assert resolutions == ["ollama"]
+    assert adapters == ["ollama"]
+    assert models == ["local-model"]
+    detail, listed = reads(studio, result.json()["id"])
+    assert detail == listed and detail["status"] == "completed"
