@@ -47,7 +47,7 @@ def list_chat_loop_events(
     after_seq: int = Query(0, ge=0),
     _current_user: User = Depends(get_request_user),
 ) -> ChatLoopEventsResponse:
-    """Return up to 200 retained events. Continue with the last sequence as after_seq."""
+    # Continue with the last returned sequence as after_seq.
     events = ChatLoopStore(str(_current_user.id)).list_after(run_id, after_seq)
     if events is None:
         raise _not_found()
