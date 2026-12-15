@@ -428,6 +428,7 @@ async def _update_workspace_chat_metadata_async(
 def test_workspace_history_reads_leave_fresh_publication_available(deletion_db):
     db = deletion_db
     conversation_id, *_ = _seed_deletion_graph(db)
+    assert db.get_latest_sync_log_change_id() >= 0
     db.get_sync_log_entries(limit=10)
     assert db.search_messages_by_content("deletionneedle")
     assert db.count_messages_for_conversation(conversation_id) == 2
@@ -2099,6 +2100,15 @@ def test_workspace_deletion_waits_for_chat_restore_transaction(deletion_db, comm
     assert db.get_conversation_by_id(conversation["id"], include_deleted=True)["deleted"]
 
 
+def _assert_only_admission_closed(db, before):
+    """The admission fence survives failure; all cascade writes must roll back."""
+    after = _deletion_snapshot(db)
+    assert not before["workspace"]["native_chat_admission_closed"]
+    assert after["workspace"]["native_chat_admission_closed"]
+    before["workspace"]["native_chat_admission_closed"] = True
+    assert after == before
+
+
 @pytest.mark.parametrize("failure_stage", ["message", "conversation", "quiz", "deck"])
 @pytest.mark.parametrize("error_type", [CharactersRAGDBError, sqlite3.OperationalError, BackendDatabaseError])
 def test_workspace_deletion_rolls_back_entire_graph(deletion_db, monkeypatch, failure_stage, error_type):
@@ -2106,20 +2116,21 @@ def test_workspace_deletion_rolls_back_entire_graph(deletion_db, monkeypatch, fa
     _seed_deletion_graph(db)
     before = _deletion_snapshot(db)
     if failure_stage in {"message", "conversation"}:
-        name = f"soft_delete_{failure_stage}"
-        original = getattr(db, name)
+        target = db if failure_stage == "message" else db.conversation_store
+        name = "soft_delete_message" if failure_stage == "message" else "_soft_delete_conversation"
+        original = getattr(target, name)
 
         def fail_after_write(*args, **kwargs):
             original(*args, **kwargs)
             raise error_type("injected cascade failure")
 
-        monkeypatch.setattr(db, name, fail_after_write)
+        monkeypatch.setattr(target, name, fail_after_write)
     else:
-        original_transaction = db.transaction
+        cascade = db.workspace_store._workspace_delete_cascade
 
         @contextmanager
-        def failing_transaction():
-            with original_transaction() as conn:
+        def failing_cascade(*args, **kwargs):
+            with cascade(*args, **kwargs) as conn:
                 def execute(query, params=()):
                     result = conn.execute(query, params)
                     table = "quizzes" if failure_stage == "quiz" else "decks"
@@ -2129,31 +2140,34 @@ def test_workspace_deletion_rolls_back_entire_graph(deletion_db, monkeypatch, fa
 
                 yield SimpleNamespace(execute=execute)
 
-        monkeypatch.setattr(db, "transaction", failing_transaction)
+        monkeypatch.setattr(db.workspace_store, "_workspace_delete_cascade", failing_cascade)
 
-    with pytest.raises(CharactersRAGDBError):
+    with pytest.raises(ConflictError, match="workspace_delete_incomplete") as error:
         db.workspace_store.delete_workspace("ws-delete", 1)
-    assert _deletion_snapshot(db) == before
+    assert isinstance(error.value.__cause__, error_type)
+    assert str(error.value.__cause__) == "injected cascade failure"
+    _assert_only_admission_closed(db, before)
 
 
-@pytest.mark.parametrize("helper", ["soft_delete_message", "soft_delete_conversation"])
+@pytest.mark.parametrize("helper", ["soft_delete_message", "_soft_delete_conversation"])
 def test_workspace_deletion_rejects_unsuccessful_cascade(deletion_db, monkeypatch, helper):
     db = deletion_db
     _seed_deletion_graph(db)
     before = _deletion_snapshot(db)
-    original = getattr(db, helper)
+    target = db if helper == "soft_delete_message" else db.conversation_store
+    original = getattr(target, helper)
 
     def unsuccessful(*args, **kwargs):
         original(*args, **kwargs)
         return False
 
-    monkeypatch.setattr(db, helper, unsuccessful)
-    with pytest.raises(CharactersRAGDBError):
+    monkeypatch.setattr(target, helper, unsuccessful)
+    with pytest.raises(ConflictError, match="workspace_delete_incomplete"):
         db.workspace_store.delete_workspace("ws-delete", 1)
-    assert _deletion_snapshot(db) == before
+    _assert_only_admission_closed(db, before)
 
 
-def test_workspace_deletion_tombstone_precedes_children_and_preserves_helpers(deletion_db, monkeypatch):
+def test_workspace_deletion_fence_precedes_children_and_preserves_helpers(deletion_db, monkeypatch):
     db = deletion_db
     conversation_id, message_ids, quiz_id, deck_id = _seed_deletion_graph(db, message_count=101)
     before_history = db.get_conversation_by_id(conversation_id)["history_version"]
@@ -2162,11 +2176,13 @@ def test_workspace_deletion_tombstone_precedes_children_and_preserves_helpers(de
 
     def check_parent(*args, **kwargs):
         parent = db.workspace_store.get_workspace("ws-delete", include_deleted=True)
-        assert parent["deleted"] and parent["version"] == 2
+        assert parent["native_chat_admission_closed"]
+        assert not parent["deleted"] and parent["version"] == 1
         return original(*args, **kwargs)
 
     monkeypatch.setattr(db, "soft_delete_message", check_parent)
     assert db.workspace_store.delete_workspace("ws-delete", 1) is True
+    assert db.workspace_store.get_workspace("ws-delete", include_deleted=True)["deleted"]
     conversation = dict(db.execute_query("SELECT * FROM conversations WHERE id = ?", (conversation_id,), read_only=True).fetchone())
     assert conversation["deleted"]
     assert conversation["history_version"] == before_history + len(message_ids)
@@ -2180,10 +2196,10 @@ def test_workspace_deletion_tombstone_precedes_children_and_preserves_helpers(de
 
 def test_workspace_deletion_stale_version_has_no_side_effects(deletion_db):
     _seed_deletion_graph(deletion_db)
-    deletion_db.update_workspace("ws-delete", {"name": "Changed"}, 1)
+    deletion_db.workspace_store.update_workspace("ws-delete", {"name": "Changed"}, 1)
     before = _deletion_snapshot(deletion_db)
     with pytest.raises(ConflictError):
-        deletion_db.delete_workspace("ws-delete", 1)
+        deletion_db.workspace_store.delete_workspace("ws-delete", 1)
     assert _deletion_snapshot(deletion_db) == before
 
 
@@ -2201,7 +2217,7 @@ def test_message_deletion_postgres_sync_is_idempotent(deletion_db, entity_column
     assert db.get_sync_log_entries(since_change_id=before_sync, entity_type="messages") == []
 
     timestamp = "2026-09-20T12:00:00.000Z"
-    monkeypatch.setattr(db, "_get_current_utc_timestamp_iso", lambda: timestamp)
+    monkeypatch.setattr(type(db.message_store._ctx), "utc_now_iso", lambda self: timestamp)
     assert db.soft_delete_message(message_ids[0], 1) is True
     assert db.soft_delete_message(message_ids[0], 1) is True
     entries = db.get_sync_log_entries(since_change_id=before_sync, entity_type="messages")
@@ -2263,9 +2279,16 @@ def test_workspace_deletion_rolls_back_on_postgres_message_sync_failure(deletion
             return result
 
         monkeypatch.setattr(db.backend, "execute", execute)
-    with pytest.raises(CharactersRAGDBError):
+    with pytest.raises(ConflictError, match="workspace_delete_incomplete") as error:
         db.workspace_store.delete_workspace("ws-delete", 1)
-    assert _deletion_snapshot(db) == before
+    cause = error.value.__cause__
+    if failure == "columns":
+        assert isinstance(cause, CharactersRAGDBError)
+        assert "no supported entity identifier" in str(cause)
+    else:
+        assert isinstance(cause, BackendDatabaseError)
+        assert "injected sync" in str(cause)
+    _assert_only_admission_closed(db, before)
 
 
 @pytest.fixture
@@ -2276,12 +2299,12 @@ def deletion_client(workspace_fastapi_app, db, monkeypatch):
     async def cleanup(*args):
         return None
 
-    workspace_fastapi_app.dependency_overrides[get_request_user] = lambda: SimpleNamespace(id=1)
+    workspace_fastapi_app.dependency_overrides[get_request_user] = lambda: SimpleNamespace(id=1, id_int=1)
     workspace_fastapi_app.dependency_overrides[get_auth_principal] = lambda: AuthPrincipal(kind="user", user_id=1)
     workspace_fastapi_app.dependency_overrides[get_chacha_db_for_user] = lambda: db
     workspace_fastapi_app.dependency_overrides[WORKSPACES_READ_RATE_LIMIT] = allow
     workspace_fastapi_app.dependency_overrides[WORKSPACES_DELETE_RATE_LIMIT] = allow
-    monkeypatch.setattr(workspaces_endpoint, "on_workspace_deleted", cleanup)
+    monkeypatch.setattr(workspaces_endpoint._workspace_deletion_hook, "on_workspace_deleted", cleanup)
     with TestClient(workspace_fastapi_app, raise_server_exceptions=False) as client:
         yield client
 
@@ -2362,7 +2385,7 @@ def test_workspace_deletion_status_db_failure_is_not_cached(deletion_client, db,
     def unavailable(*args, **kwargs):
         raise CharactersRAGDBError("private storage error")
 
-    monkeypatch.setattr(db, "get_workspace", unavailable)
+    monkeypatch.setattr(db.workspace_store, "get_workspace", unavailable)
     response = deletion_client.get("/api/v1/workspaces/ws-delete/deletion-status")
     assert response.status_code == 500
     assert response.headers["cache-control"] == "no-store"
@@ -2439,7 +2462,7 @@ def test_workspace_deletion_db_operation_runs_in_worker(deletion_client, db, mon
 def test_workspace_deletion_worker_releases_connection(deletion_client, db, monkeypatch, method, failure):
     db.workspace_store.upsert_workspace("ws-delete", "Private")
     original_pool = workspaces_endpoint.run_in_threadpool
-    original_read = db.get_workspace
+    original_read = db.workspace_store.get_workspace
     original_close = db.close_connection
     worker_threads = []
     closed_threads = []
@@ -2469,11 +2492,11 @@ def test_workspace_deletion_worker_releases_connection(deletion_client, db, monk
                 retained.append(getattr(db._local, "conn", None))
         return await original_pool(operation)
 
-    monkeypatch.setattr(db, "get_workspace", read)
+    monkeypatch.setattr(db.workspace_store, "get_workspace", read)
     monkeypatch.setattr(db, "close_connection", close)
     monkeypatch.setattr(workspaces_endpoint, "run_in_threadpool", pool)
     if failure == "cascade":
-        monkeypatch.setattr(db, "delete_workspace", fail_cascade)
+        monkeypatch.setattr(db.workspace_store, "delete_workspace", fail_cascade)
     suffix = "?expected_version=1" if method == "delete" else "/deletion-status"
     response = getattr(deletion_client, method)("/api/v1/workspaces/ws-delete" + suffix)
     assert response.status_code == (500 if failure else 204 if method == "delete" else 200)
@@ -2494,7 +2517,7 @@ async def test_workspace_deletion_worker_preserves_request_owner(deletion_db, mo
     async def cleanup(*args, **kwargs):
         return None
 
-    monkeypatch.setattr(workspaces_endpoint, "on_workspace_deleted", cleanup)
+    monkeypatch.setattr(workspaces_endpoint._workspace_deletion_hook, "on_workspace_deleted", cleanup)
     with chacha_operation(independent=True):
         connection = db.get_connection()
         if method == "delete":
@@ -2510,6 +2533,21 @@ async def test_workspace_deletion_worker_preserves_request_owner(deletion_db, mo
         assert bool(workspace["deleted"]) is (method == "delete")
         if db.backend_type == BackendType.POSTGRESQL:
             assert db.get_connection()._connection is connection._connection
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("deletion_db", ["postgresql"], indirect=True)
+async def test_workspace_deletion_worker_rejects_caller_transaction(deletion_db):
+    db = deletion_db
+    before = db.workspace_store.upsert_workspace("ws-delete", "Private")
+    with chacha_operation(independent=True), db.transaction() as conn:
+        with pytest.raises(HTTPException) as error:
+            await workspaces_endpoint.delete_workspace(
+                "ws-delete", expected_version=1, db=db, current_user=SimpleNamespace(id=1, id_int=1),
+            )
+        assert error.value.status_code == 409
+        assert conn.in_transaction
+    assert db.workspace_store.get_workspace("ws-delete", include_deleted=True) == before
 
 
 @pytest.mark.asyncio
@@ -2531,7 +2569,7 @@ async def test_workspace_deletion_cancelled_owner_preserves_worker_outcome(
     checkouts, returns, outcomes = [], [], []
 
     def execute(query, *args, **kwargs):
-        target = "UPDATE workspaces" if method == "delete" else "SELECT * FROM workspaces"
+        target = "UPDATE workspaces SET native_chat_admission_closed" if method == "delete" else "SELECT * FROM workspaces"
         if target not in query:
             return original_execute(query, *args, **kwargs)
         checkouts.append(kwargs["connection"])
@@ -2602,7 +2640,7 @@ async def test_workspace_deletion_worker_cancellation_defers_release(db, monkeyp
     finished = threading.Event()
     closed = threading.Event()
     events = []
-    original_read = db.get_workspace
+    original_read = db.workspace_store.get_workspace
     original_close = db.close_connection
     original_pool = workspaces_endpoint.run_in_threadpool
 
@@ -2628,7 +2666,7 @@ async def test_workspace_deletion_worker_cancellation_defers_release(db, monkeyp
                 finished.set()
         return await original_pool(operation)
 
-    monkeypatch.setattr(db, "get_workspace", blocked_read)
+    monkeypatch.setattr(db.workspace_store, "get_workspace", blocked_read)
     monkeypatch.setattr(db, "close_connection", close)
     monkeypatch.setattr(workspaces_endpoint, "run_in_threadpool", pool)
     if method == "delete":

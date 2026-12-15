@@ -170,6 +170,25 @@ def test_fresh_publication_commits(publication_db):
     assert db.workspace_store.get_workspace("published") is not None
 
 
+def test_publication_workspace_create_race_preserves_winner(publication_db, monkeypatch):
+    """A duplicate insert must not abort the publication or overwrite the winner."""
+    db = publication_db
+    store = db.workspace_store
+    original = store.get_workspace
+    before = original("existing")
+
+    def miss_once(workspace_id, **kwargs):
+        monkeypatch.setattr(store, "get_workspace", original)
+        return None
+
+    monkeypatch.setattr(store, "get_workspace", miss_once)
+    with db._keyword_publication():
+        assert store.upsert_workspace("existing", "Losing write") == before
+        store.upsert_workspace("later", "Later", archived=True)
+    assert original("existing") == before
+    assert original("later")["archived"]
+
+
 def test_publication_persists_explicit_workspace_assistant_opt_out(publication_db):
     db = publication_db
     with db._keyword_publication():

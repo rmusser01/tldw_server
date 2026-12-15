@@ -108,7 +108,7 @@ from tldw_Server_API.app.core.Collections.reading_bookmark_exchange import Bookm
 from tldw_Server_API.app.core.DB_Management import research_studio_exchange, research_studio_history
 from tldw_Server_API.app.core.DB_Management.chacha.research_quick_notes import ResearchQuickNoteCheckpointPending
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
-from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import current_connection_state
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation, current_connection_state
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
@@ -1274,14 +1274,19 @@ async def delete_workspace(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="invalid_user_id")
 
     def delete_operation() -> None:
-        # Capture ownership before cancellation can close the inherited request scope.
-        request_owned = db.backend_type == BackendType.POSTGRESQL and current_connection_state(db) is not None
+        # A cancelled request may retire its checkout between the two commits.
+        # Give the worker its own lifetime, but never escape a caller transaction.
+        state = current_connection_state(db) if db.backend_type == BackendType.POSTGRESQL else None
+        if state is not None and (state.borrowed or state.tx_depth or (state.conn is not None and db.in_transaction)):
+            raise ConflictError("Workspace deletion requires an outermost transaction boundary.",
+                                entity="workspaces", entity_id=workspace_id)
         try:
-            ws = _require_workspace(db, workspace_id)
-            version = ws["version"] if expected_version is None else expected_version
-            db.workspace_store.delete_workspace(workspace_id, version)
+            with chacha_operation(independent=True) if state is not None else contextlib.nullcontext():
+                ws = _require_workspace(db, workspace_id)
+                version = ws["version"] if expected_version is None else expected_version
+                db.workspace_store.delete_workspace(workspace_id, version)
         finally:
-            if not request_owned:
+            if state is None:
                 db.close_connection()
 
     try:

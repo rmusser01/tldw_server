@@ -2080,12 +2080,11 @@ The local verification above does not certify integration with current dev.
 Read-only merge previews at `e08bb26cf25` found 36 conflicting files against
 `651e415f89a` and 34 against draft #3020 (`332a95cd288`). The draft has
 eight commits outside this checkpoint. Do not force-push this branch over it.
-Reconcile separately against dev's conversation tagging journal
-(`9da41a8fef3`), native Sync selection and migration history (dev ADR-312),
-and renumber the branch-local ADR-319/122 references before publication.
-Retain the draft's clone, UI and message fences. Repeat native and SQLite
-acceptance on the resulting tree; the local shard guard still flags eight
-unrelated files. No release, route activation or merge is authorized here.
+The integration below reconciles dev's conversation tagging journal
+(`9da41a8fef3`), native Sync selection and migration history (ADR-312).
+The branch-local decisions now use ADR-319 (publication) and ADR-320
+(Workspace tag capture). Preserve the draft's clone, UI and message fences.
+No release, route activation or merge into dev is authorized here.
 
 #### Integration worktree checkpoint (2026-12-14, in progress)
 
@@ -2099,8 +2098,28 @@ unrelated files. No release, route activation or merge is authorized here.
   `int-bound03` (20 passed), `int-cloneunit01` (49 passed).
 - UI runs: `store02` 295, `mgr02` 66, `owned05` 13, `header05` 132,
   `route02` 131 passed. These are focused results, not a full suite.
-- Publish remains blocked pending current dev integration and a complete
-  two-backend rerun, including the wider API, Sync and workspace UI gates.
+- Local merge `e40245335b3` retains PR #3020; `0822561b4ce` also retains
+  `origin/dev` at `1c962ff70f0`. No branch rewrite. UI connection tests:
+  71 passed. Shared typecheck: 33 diagnostics outside the integration paths.
+- The first acceptance run exposed SQLite archive parameter rejection and
+  a PostgreSQL savepoint inside publication. Use a typed SQLite value and
+  conflict-targeted insert, then classify the visible winner without disclosing
+  a hidden owner. Both new race cases failed before the fix. `freshgreen01`:
+  14 passed, one SQLite-only test skipped on PostgreSQL.
+- `syncdec14`: 311 passed (Sync materializers, guarded mutation, organization,
+  provenance, notes tasks and conversation store). This run started before
+  the final deletion and Sync watermark fixes. `maxread02`: both history
+  reads and the 101-message cascade passed on both databases after scoping
+  the Sync watermark read. PostgreSQL message log tests: four passed with
+  both identifier columns; `pgdel02`: three injected failures passed.
+- `apiw04`: 28 SQLite worker/status tests passed. `canc01`: seven native
+  PostgreSQL worker cases passed. The deletion worker
+  owns its checkout across both commits; an existing caller transaction is
+  rejected. Cancellation no longer tears down an active publication. The
+  admission fence persists after a failed cascade; all other rows roll back.
+- The current shard guard flags 16 files, none added by this integration;
+  the workflow and guard match dev. Publication remains blocked pending the
+  remaining Task 9 groups, wider workspace API and UI reruns on the final tree.
 
 ## Dependencies And Parallelism
 

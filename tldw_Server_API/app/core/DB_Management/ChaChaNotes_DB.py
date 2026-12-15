@@ -11733,7 +11733,7 @@ class CharactersRAGDB:
         """Returns the highest change_id from the sync_log table."""
         query = "SELECT MAX(change_id) as max_id FROM sync_log"
         try:
-            cursor = self.execute_query(query)
+            cursor = self.execute_query(query, read_only=True)
             row = cursor.fetchone()
             return row['max_id'] if row and row['max_id'] is not None else 0
         except CharactersRAGDBError as e:

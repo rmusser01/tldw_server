@@ -892,7 +892,7 @@ class WorkspaceStore:
             "INSERT INTO workspaces "
             "(id, name, description, metadata_json, study_materials_policy, workspace_profile, "
             "created_at, last_modified, deleted, client_id, version, assistant_defaults_explicit_none, archived) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 1, ?, ?)"
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 1, ?, ?) ON CONFLICT(id) DO NOTHING"
         )
         params = (
             workspace_id,
@@ -907,34 +907,23 @@ class WorkspaceStore:
             int(initial_assistant_opt_out)
             if self._ctx.backend_type == BackendType.SQLITE
             else initial_assistant_opt_out,
-            bool(archived),
+            int(bool(archived)) if self._ctx.backend_type == BackendType.SQLITE else bool(archived),
         )
         try:
             with self._ctx.transaction() as conn:
-                # This insert can hit an invisible or concurrently-created target.
-                # PostgreSQL needs a rollback before the ownership read below.
-                nested_postgres = (
-                    self._ctx.backend_type == BackendType.POSTGRESQL and self._ctx.connection_state().tx_depth > 1
-                )
-                with _workspace_savepoint(conn) if nested_postgres else contextlib.nullcontext():
-                    conn.execute(query, params)
+                # A duplicate must not abort a borrowed PostgreSQL transaction.
+                # Publication owns transaction control, including savepoints.
+                inserted = conn.execute(query, params).rowcount
         except (sqlite3.IntegrityError, BackendDatabaseError) as exc:
-            # Race condition: another thread inserted between our check and insert.
-            existing = self.get_workspace(workspace_id)
-            if existing is not None:
-                if create_only:
-                    raise ConflictError("Workspace identity is already in use.", entity="workspaces", entity_id=workspace_id) from exc
-                return existing
-            if self._get_workspace_internal(workspace_id, include_deleted=True) is not None:
-                raise ConflictError(  # noqa: TRY003
-                    f"Workspace '{workspace_id}' already exists.",
-                    entity="workspaces",
-                    entity_id=workspace_id,
-                ) from exc
-            if isinstance(exc, UniqueConstraintError):
-                # RLS can hide a conflicting ID; do not disclose its owner or row.
-                raise NotFoundError("Workspace not found") from exc  # noqa: TRY003
             raise CharactersRAGDBError("Workspace creation failed.") from exc  # noqa: TRY003
+        if inserted == 0:
+            existing = self.get_workspace(workspace_id)
+            if existing is not None and not create_only:
+                return existing
+            if existing is not None or self._get_workspace_internal(workspace_id, include_deleted=True) is not None:
+                raise ConflictError("Workspace identity is already in use.", entity="workspaces", entity_id=workspace_id)
+            # RLS can hide a conflicting ID; do not disclose its owner or row.
+            raise NotFoundError("Workspace not found")  # noqa: TRY003
         return self.get_workspace(workspace_id)  # type: ignore[return-value]
 
     def get_workspace(
@@ -1379,6 +1368,8 @@ class WorkspaceStore:
         except KeywordPublicationCommittedCleanupError as exc:
             # Only admission closure committed. The cascade has not started.
             raise self._workspace_delete_incomplete(workspace_id) from exc
+        except (sqlite3.Error, BackendDatabaseError) as exc:
+            raise CharactersRAGDBError("Workspace deletion admission failed.") from exc
         return True
 
     def _workspace_closed_admission_value(self) -> bool | int:
