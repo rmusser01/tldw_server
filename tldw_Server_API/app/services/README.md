@@ -97,6 +97,12 @@ Background workers should follow the same cooperative stop pattern:
 Cancel-only helpers are acceptable for legacy tasks that do not support a stop
 event yet, but new workers should prefer cooperative stop events.
 
+When a starter returns an asyncio task, use `wait_for_started_task_or_stop`
+to keep the lifecycle handle in sync with the child. An early return, failure,
+or cancellation ends the handle even before shutdown. If both finish together,
+the adapter observes the child outcome before running cleanup. A configured
+stopper still runs once. Opaque service handles wait for explicit shutdown.
+
 ## Exception Policy
 
 Lifecycle helpers should make failure semantics explicit.
