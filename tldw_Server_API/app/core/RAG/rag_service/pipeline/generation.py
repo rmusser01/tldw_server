@@ -260,6 +260,9 @@ async def synthesize_multi_turn(rcfg: RagRunConfig, state: "PipelineState") -> N
 
 async def generate_standard_answer(rcfg: RagRunConfig, state: "PipelineState") -> None:
     """Run the generation phase and fold its result into the pipeline result."""
+    generated = False
+    generated_payload: Any = None
+
     async def _generate_standard_answer(
         *,
         query: str,
@@ -267,6 +270,7 @@ async def generate_standard_answer(rcfg: RagRunConfig, state: "PipelineState") -
         generation_prompt: Optional[str] = None,
         max_generation_tokens: Optional[int] = None,
     ) -> Any:
+        nonlocal generated, generated_payload
         payload = await state.resilient_call(
             "generation",
             state.generator.generate,
@@ -275,7 +279,8 @@ async def generate_standard_answer(rcfg: RagRunConfig, state: "PipelineState") -
             prompt_template=generation_prompt,
             max_tokens=max_generation_tokens,
         )
-        await telemetry.record_generation_cost(state, payload)
+        generated = True
+        generated_payload = payload
         return payload
 
     state.resolved_request.payload["generation_prompt"] = state.generation_prompt
@@ -329,6 +334,8 @@ async def generate_standard_answer(rcfg: RagRunConfig, state: "PipelineState") -
         state.result.metadata["chunk_citations"] = list(generation_result.chunk_citations or [])
         if generation_result.verification_report is not None:
             state.result.metadata["verification_report"] = generation_result.verification_report
+    if generated:
+        await telemetry.record_generation_cost(state, generated_payload)
 
 
 async def finish_generation(rcfg: RagRunConfig, state: "PipelineState") -> None:

@@ -198,6 +198,22 @@ async def test_telemetry_failure_isolated(
         assert backends.monitor.total_queries == 1
 
 
+async def test_telemetry_errors_preserve_both_startup_and_cost_failures(
+    backends: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Metadata merge after generation must not overwrite earlier telemetry errors."""
+
+    def fail(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("private telemetry details")
+
+    monkeypatch.setattr(backends.tracer, "start_span", fail)
+    monkeypatch.setattr(backends.cost, "track_cost", fail)
+    result = await _search("question", **_research_flags())
+    assert result.generated_answer == "Answer for question"
+    assert not result.errors
+    assert result.metadata["telemetry_errors"] == ["tracer", "cost"]
+
+
 @pytest.mark.parametrize("options", [{"enable_generation": False}, {"strict_extractive": True}])
 async def test_no_provider_no_cost(backends: SimpleNamespace, options: dict[str, bool]) -> None:
     """Retrieval and local extraction have no paid generation to estimate."""
