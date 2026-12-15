@@ -50,6 +50,14 @@ Agent_Orchestration coordinates ACP-backed workspaces, projects, tasks, runs, re
 - ACP completion markers are parsed in `completion_signals.py`; reviewer markers are parsed separately so completion and review decisions cannot be conflated.
 - Artifact promotion is a post-review step. `artifact_promotion.py` only promotes accepted ACP work products into ChaChaNotes workspace artifacts, preserving run, review, and source lineage.
 
+### Interrupted dispatches
+
+The dispatch route owns one renewable run at a time in orchestration.db (schema 6). Each ACP session opening and prompt renews its run every 30 seconds. A producer commits its result and either the reviewer reservation or final completion together. Automated review results commit with the vote and task transition.
+
+- Request cancellation marks an active producer failed and sends its task to triage. Cancelling a reviewer leaves the completed producer available for manual review. Neither cancellation fabricates a vote.
+- If a process dies, the 90-second lease expires. The next task or run read, project task listing or dispatch reconciles the failed attempt and moves the task to triage. Project listings repair at most 64 attempts per write transaction, using the same cutoff across pages. A retry starts a new attempt and retains previous run and session IDs for inspection. Verify any external effects before retrying.
+- Drain older dispatchers before upgrading. Schema 6 gives existing running attempts on in-progress or review tasks one grace period from migration. New standalone runs created outside the dispatch path have no request lease.
+
 ### State And Data
 
 - `DB_Management/Orchestration_DB.py` owns projects, tasks, runs, reviews, ACP workspaces, and workspace MCP servers in a per-user SQLite store.
