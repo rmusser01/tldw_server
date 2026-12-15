@@ -19,6 +19,7 @@ from __future__ import annotations
 import threading
 import uuid
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -29,6 +30,7 @@ from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.API_Deps import ChaCha_Notes_DB_Deps as deps
 from tldw_Server_API.app.api.v1.endpoints import character_chat_sessions as chats
+from tldw_Server_API.app.api.v1.endpoints import character_messages as messages
 from tldw_Server_API.app.core.Character_Chat.character_rate_limiter import CharacterRateLimiter
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
@@ -48,14 +50,22 @@ def _count(db: CharactersRAGDB, *, include_deleted: bool = True) -> int:
     return int(db.execute_query(query, read_only=True).fetchone()["n"])
 
 
-def _client(db: CharactersRAGDB, monkeypatch: pytest.MonkeyPatch, *, user_id: int = 1):
+def _client(
+    db: CharactersRAGDB, monkeypatch: pytest.MonkeyPatch, *, user_id: int = 1,
+    limiter: CharacterRateLimiter | None = None,
+) -> TestClient:
     app = FastAPI()
     app.add_middleware(ChaChaOperationMiddleware)
     app.include_router(chats.router, prefix="/api/v1/chats")
     app.dependency_overrides[deps.get_chacha_db_for_user] = lambda: db
     app.dependency_overrides[chats.get_request_user] = lambda: SimpleNamespace(id=user_id)
     app.dependency_overrides[chats.require_expected_user] = lambda: None
-    limiter = CharacterRateLimiter(enabled=False, max_chats_per_user=100)
+    if limiter is not None:
+        app.include_router(messages.router, prefix="/api/v1")
+        monkeypatch.setattr(messages, "get_character_rate_limiter", lambda: limiter)
+        monkeypatch.setattr(messages, "_active_message_sync_service", lambda *_args: None)
+    else:
+        limiter = CharacterRateLimiter(enabled=False, max_chats_per_user=100)
     monkeypatch.setattr(chats, "get_character_rate_limiter", lambda: limiter)
     # No Sync v2 profile: these tests pin the plain path.
     monkeypatch.setattr(chats, "_active_chat_sync_service", lambda *_args: None)
@@ -444,3 +454,99 @@ def test_concurrent_duplicate_creates_produce_one_chat(
     assert statuses == [200] * (workers - 1) + [201], [response.text for response in results]
     assert {response.json()["id"] for response in results} == {CHAT_ID}
     assert _count(db) == 1
+
+
+def test_chat_limit_spans_all_workspaces_for_one_owner(owners, monkeypatch) -> None:
+    limiter = CharacterRateLimiter(enabled=False, max_chats_per_user=3)
+    first = _client(owners.first, monkeypatch, limiter=limiter)
+    assert _create(first).status_code == 201
+    for workspace in ("one", "two"):
+        owners.first.workspace_store.upsert_workspace(workspace, workspace)
+        body = {"scope_type": "workspace", "workspace_id": workspace, "assistant_kind": None}
+        response = first.post(PATH, json=body)
+        assert response.status_code == 201, response.text
+    assert _create(first).status_code == 200
+    assert first.post(PATH, json=BODY).status_code == 403
+    assert first.post(PATH, json=body).status_code == 403
+    other = _client(owners.second, monkeypatch, user_id=2, limiter=limiter)
+    assert other.post(PATH, json=BODY).status_code == 201
+
+
+def test_concurrent_creates_share_last_slot(owners, monkeypatch) -> None:
+    limiter = CharacterRateLimiter(enabled=False, max_chats_per_user=1)
+    client = _client(owners.first, monkeypatch, limiter=limiter)
+    gate = threading.Barrier(2, timeout=15)
+    original = chats.server_origin_stable_key
+
+    def together(**kwargs):
+        gate.wait()
+        return original(**kwargs)
+
+    monkeypatch.setattr(chats, "server_origin_stable_key", together)
+    with ThreadPoolExecutor(2) as pool:
+        responses = list(pool.map(lambda _: client.post(PATH, json=BODY), range(2)))
+    assert sorted(r.status_code for r in responses) == [201, 403], [r.text for r in responses]
+    assert _count(owners.first) == 1
+
+
+def test_stream_persist_and_send_share_last_slot(owners, monkeypatch) -> None:
+    limiter = CharacterRateLimiter(enabled=False, max_messages_per_chat=1)
+    client = _client(owners.first, monkeypatch, limiter=limiter)
+    character_id = owners.first.add_character_card({"name": "Assistant"})
+    assert _create(client, {"character_id": character_id}).status_code == 201
+    gate = threading.Barrier(2, timeout=15)
+    check = limiter.check_message_limit
+
+    async def together(chat_id, count):
+        await check(chat_id, count)
+        gate.wait()
+
+    monkeypatch.setattr(limiter, "check_message_limit", together)
+    with ThreadPoolExecutor(2) as pool:
+        a = pool.submit(client.post, f"{PATH}{CHAT_ID}/messages", json={"role": "user", "content": "Hi"})
+        b = pool.submit(client.post, f"{PATH}{CHAT_ID}/completions/persist", json={"assistant_content": "Hi"})
+        results = [a.result(), b.result()]
+    assert sorted(r.status_code for r in results) in ([200, 403], [201, 403]), [r.text for r in results]
+    assert owners.first.count_messages_for_conversation(CHAT_ID) == 1
+
+
+@pytest.mark.parametrize("competing_write", [False, True], ids=["failed-reply", "slot-taken"])
+def test_two_message_completion_is_atomic(owners, monkeypatch, competing_write: bool) -> None:
+    """Provider work cannot leave a half turn or spend a slot taken after preflight."""
+    for flag in ("ENABLE_LOCAL_LLM_PROVIDER", "DISABLE_OFFLINE_SIM", "ALLOW_LOCAL_LLM_CALLS"):
+        monkeypatch.setenv(flag, "false")
+    limiter = CharacterRateLimiter(enabled=False, max_messages_per_chat=2)
+    client = _client(owners.first, monkeypatch, limiter=limiter)
+    character_id = owners.first.add_character_card({"name": "Assistant"})
+    assert _create(client, {"character_id": character_id}).status_code == 201
+    payload = {"provider": "local-llm", "model": "local-test", "append_user_message": "Hi",
+               "stream": False, "save_to_db": True, "include_character_context": False}
+    insert = owners.first.add_message
+
+    def fail_reply(data, **kwargs):
+        if data["sender"] != "user":
+            return None
+        return insert(data, **kwargs)
+
+    if competing_write:
+        preflight = limiter.check_message_limit
+
+        async def take_slot(chat_id: str, count: int) -> None:
+            await preflight(chat_id, count)
+            insert({"conversation_id": chat_id, "sender": "user", "content": "Concurrent post"})
+
+        monkeypatch.setattr(limiter, "check_message_limit", take_slot)
+        refused = client.post(f"{PATH}{CHAT_ID}/complete-v2", json=payload)
+        assert refused.status_code == 403, refused.text
+        rows = owners.first.get_messages_for_conversation(CHAT_ID)
+        assert [row["content"] for row in rows] == ["Concurrent post"]
+        return
+
+    monkeypatch.setattr(owners.first, "add_message", fail_reply)
+    failed = client.post(f"{PATH}{CHAT_ID}/complete-v2", json=payload)
+    assert failed.status_code == 500, failed.text
+    assert owners.first.count_messages_for_conversation(CHAT_ID) == 0
+    monkeypatch.setattr(owners.first, "add_message", insert)
+    retry = client.post(f"{PATH}{CHAT_ID}/complete-v2", json=payload)
+    assert retry.status_code == 200, retry.text
+    assert owners.first.count_messages_for_conversation(CHAT_ID) == 2

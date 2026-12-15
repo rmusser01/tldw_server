@@ -203,11 +203,16 @@ def chacha_db(tmp_path: Path) -> CharactersRAGDB:
 
 @pytest.fixture()
 def sync_service(tmp_path: Path, chacha_db: CharactersRAGDB) -> SyncV2Service:
+    return _sync_service(SyncDatabase(sqlite_path=tmp_path / "Sync_v2.db"), chacha_db)
+
+
+def _sync_service(database: SyncDatabase, chacha_db: CharactersRAGDB) -> SyncV2Service:
+    """Build the same server-frontend profile for either journal backend."""
     registry = SyncAdapterRegistry(
         [StaticSyncAdapter(domain=domain, supported_adapter_versions={1}) for domain in M1_SYNC_DOMAINS]
     )
     service = SyncV2Service(
-        store=SyncV2Store(SyncDatabase(sqlite_path=tmp_path / "Sync_v2.db")),
+        store=SyncV2Store(database),
         adapters=registry,
         materializers={
             "chat.conversation": ChatConversationMaterializer(chacha_db),
@@ -1867,14 +1872,43 @@ def test_inactive_sync_chat_hard_delete_keeps_existing_direct_behavior(
     assert chacha_db.get_conversation_by_id(chat_id, include_deleted=True) is None
 
 
+@pytest.mark.postgres
+def test_chat_quota_replays_on_postgres(pg_database_config, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run both the journal and product writes on fixture-managed PostgreSQL."""
+    from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+
+    backend = DatabaseBackendFactory.create_backend(pg_database_config)
+    product = CharactersRAGDB(":memory:", client_id="user-1", backend=backend)
+    journal = SyncDatabase(backend=DatabaseBackendFactory.create_backend(pg_database_config))
+    try:
+        _assert_quota_replays(monkeypatch, _sync_service(journal, product), product)
+    finally:
+        product.close_all_connections()
+        backend.get_pool().close_all()
+        journal.backend.get_pool().close_all()
+
+
 def test_active_sync_chat_and_message_create_idempotency_keys_are_replayable(
     monkeypatch: pytest.MonkeyPatch,
     sync_service: SyncV2Service,
     chacha_db: CharactersRAGDB,
 ) -> None:
+    _assert_quota_replays(monkeypatch, sync_service, chacha_db)
+
+
+def _assert_quota_replays(
+    monkeypatch: pytest.MonkeyPatch, sync_service: SyncV2Service, chacha_db: CharactersRAGDB,
+) -> None:
+    """At both exact limits, retries succeed, changed payloads conflict and fresh writes fail."""
     character_id = chacha_db.add_character_card({"name": "Assistant"})
     assert character_id is not None
     client = _chat_messages_app(monkeypatch, chacha_db=chacha_db, sync_service=sync_service)
+
+    from tldw_Server_API.app.core.Character_Chat.character_rate_limiter import CharacterRateLimiter
+
+    limiter = CharacterRateLimiter(enabled=False, max_chats_per_user=1, max_messages_per_chat=1)
+    monkeypatch.setattr(chat_sessions_endpoint, "get_character_rate_limiter", lambda: limiter)
+    monkeypatch.setattr(messages_endpoint, "get_character_rate_limiter", lambda: limiter)
 
     chat_payload = {"character_id": character_id, "title": "Retryable chat"}
     chat_headers = {"Idempotency-Key": "chat-create-retry"}
@@ -1915,6 +1949,10 @@ def test_active_sync_chat_and_message_create_idempotency_keys_are_replayable(
     )
     assert message_conflict.status_code == 409
     assert message_conflict.json()["detail"]["error_code"] == "sync_server_origin_idempotency_conflict"
+
+    # New writes must be refused before even a pending envelope is accepted.
+    assert client.post("/api/v1/chats/", json=chat_payload).status_code == 403
+    assert client.post(f"/api/v1/chats/{chat_id}/messages", json=message_payload).status_code == 403
 
     dataset_id = sync_service.profile(user_id="user-1").active_dataset_id or ""
     envelopes = sync_service.store.list_envelopes_after(

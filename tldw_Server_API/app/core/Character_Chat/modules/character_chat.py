@@ -51,16 +51,6 @@ _CHAR_CHAT_NONCRITICAL_EXCEPTIONS = (
     InputError,
 )
 
-_MESSAGE_LIMIT_LOCKS: dict[str, threading.RLock] = {}
-_MESSAGE_LIMIT_LOCKS_GUARD = threading.Lock()
-
-
-def _get_message_limit_lock(conversation_id: str) -> threading.RLock:
-    """Serialize per-conversation message-limit preflight and insert in this process."""
-    with _MESSAGE_LIMIT_LOCKS_GUARD:
-        return _MESSAGE_LIMIT_LOCKS.setdefault(str(conversation_id), threading.RLock())
-
-
 from .character_db import load_character_and_image
 from .character_utils import (
     NON_CHARACTER_SENDER_ALIASES as _NON_CHARACTER_SENDER_ALIASES,
@@ -1231,9 +1221,7 @@ def post_character_turn(
     """Publish a linked user/assistant pair or roll back the complete exchange."""
     role = "user"
     try:
-        # Take the quota lock before the database write lock, as standalone user posts do.
-        # The user writer below re-enters the same lock.
-        with _get_message_limit_lock(conversation_id), db.transaction() as conn:
+        with db.transaction() as conn:
             if is_cancelled():
                 raise asyncio.CancelledError
             if not db.conversation_store.lock_owned_global_conversation(conversation_id, owner_id, conn=conn):
@@ -1331,12 +1319,12 @@ def post_message_to_conversation(
         "image_mime_type": image_mime_type,
     }
 
-    limit_context = _get_message_limit_lock(conversation_id) if is_user_message else nullcontext()
+    limit_context = db.transaction() if is_user_message else nullcontext()
     try:
-        with limit_context:
+        with limit_context as limit_conn:
             if is_user_message:
                 try:
-                    current_message_count = db.count_messages_for_conversation(conversation_id)
+                    current_message_count = db.message_store.lock_and_count_messages(conversation_id, conn=limit_conn)
                 except _CHAR_CHAT_NONCRITICAL_EXCEPTIONS as exc:
                     logger.error(
                         "Failed to count messages for conversation {} before posting: {}",

@@ -676,3 +676,10 @@ def test_core_admission_failure_rechecks_winner_before_mapping(
     assert _counts(creation_db) == ((1, 1) if winner else (0, 0))
     with creation_db.transaction():
         assert creation_db.get_persona_profile("persona-a", user_id="user-1")["is_active"]
+
+
+def test_startup_counts_global_chats_against_owner_limit(creation_db: CharactersRAGDB) -> None:
+    """A strict startup needs a free slot even in an empty workspace."""
+    creation_db.add_conversation({"title": "Global", "client_id": "user-1"})
+    with pytest.raises(WorkspaceStartupError, match="workspace_chat_quota_exceeded"):
+        _start(creation_db, chat_limit=1)

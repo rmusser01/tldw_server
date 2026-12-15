@@ -5,8 +5,10 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractContextManager
+from copy import copy
 from dataclasses import dataclass, replace
-from typing import Literal, TypeVar
+from typing import TYPE_CHECKING, Literal, TypeVar
 from uuid import uuid4
 
 from loguru import logger
@@ -51,6 +53,9 @@ from .models import (
 from .personal_context_ongoing_contract import PersonalContextAuthorityMetadata
 from .service import STRANDED_TOMBSTONE_RESOLUTION_NOTE, SyncV2Service, is_default_personal_dataset
 from .store import SyncV2Store
+
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 
 SERVER_ORIGIN_DEVICE_ID = "server-origin"
 _APPLIED_CAPTURE_ADAPTER_VERSION = 1
@@ -203,6 +208,7 @@ def capture_server_origin_mutation(
     expected_product_version: int | None = None,
     expected_base_server_cursor: int | None = None,
     existing_note: Mapping[str, object] | None = None,
+    chat_admission: Callable[[CharactersRAGDB], AbstractContextManager[None]] | None = None,
 ) -> ServerOriginCaptureResult:
     """Append and materialize one trusted server-origin Sync v2 mutation.
 
@@ -213,6 +219,10 @@ def capture_server_origin_mutation(
 
     Wikilink edits require a server-supplied product version. The persisted,
     owner-bound guard also checks the atomic product write on every replay.
+
+    For a quota-limited chat write, take the Sync projection fence first.
+    Resolve stable-key replays inside it before acquiring the product lock.
+    A refused write leaves neither a new envelope nor a product row.
 
     ``expected_base_server_cursor`` pins the state the mutation builds on: unless
     the dataset's object state is still at that cursor, nothing is appended and
@@ -252,9 +262,9 @@ def capture_server_origin_mutation(
         if outcome not in {"captured", "projected"}:
             raise SyncStoreError("notes_first_link_source_changed")
 
-    def append() -> ServerOriginCaptureResult:
+    def append_with_store(active: SyncV2Service) -> ServerOriginCaptureResult:
         return _append_server_origin_mutation(
-            service,
+            active,
             dataset,
             user_id=user_id,
             domain=domain,
@@ -268,7 +278,16 @@ def capture_server_origin_mutation(
             expected_product_version=expected_product_version,
             expected_base_server_cursor=expected_base_server_cursor,
             expected_note_version=existing_note["version"] if existing_note is not None else None,
+            chat_admission=chat_admission,
         )
+
+    def append() -> ServerOriginCaptureResult:
+        if chat_admission is None:
+            return append_with_store(service)
+        with service.store.projection_fence(dataset.dataset_id, [domain]) as guarded:
+            active = copy(service)
+            active.store = guarded
+            return append_with_store(active)
 
     try:
         return append()
@@ -295,6 +314,7 @@ def _append_server_origin_mutation(
     expected_product_version: int | None,
     expected_base_server_cursor: int | None = None,
     expected_note_version: int | None,
+    chat_admission: Callable[[CharactersRAGDB], AbstractContextManager[None]] | None = None,
 ) -> ServerOriginCaptureResult:
     """Append one server-origin envelope to ``dataset`` and require its projection."""
 
@@ -421,10 +441,24 @@ def _append_server_origin_mutation(
                     inserted = guarded.insert_envelope(envelope)
             except CapturedNoteSourceChanged as exc:
                 raise SyncServerOriginRestoreConflictError(object_id) from exc
-    else:
+        inserted = _require_capture_applied(service, inserted)
+        return ServerOriginCaptureResult(dataset=dataset, envelope=inserted)
+
+    def insert_and_apply() -> ServerOriginCaptureResult:
         inserted = service.store.insert_envelope(envelope)
-    inserted = _require_capture_applied(service, inserted)
-    return ServerOriginCaptureResult(dataset=dataset, envelope=inserted)
+        inserted = _require_capture_applied(service, inserted)
+        return ServerOriginCaptureResult(dataset=dataset, envelope=inserted)
+
+    if chat_admission is None:
+        return insert_and_apply()
+    from .materializers.chat import ChatConversationMaterializer, ChatMessageMaterializer
+
+    materializer = service.materializers.get(domain)
+    if not isinstance(materializer, (ChatConversationMaterializer, ChatMessageMaterializer)):
+        raise SyncStoreError("Chat projection unavailable")
+    # The materializer can use a different handle from the HTTP dependency.
+    with chat_admission(materializer.note_db):
+        return insert_and_apply()
 
 
 def _require_active_notes_dataset(store: SyncV2Store, dataset_id: str, owner: str) -> None:

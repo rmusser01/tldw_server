@@ -4115,6 +4115,15 @@ class MessageStore:
     # Count / query helpers
     # ------------------------------------------------------------------
 
+    def lock_and_count_messages(self, conversation_id: str, *, conn: Any) -> int:
+        """Count after acquiring the same row lock as append, held until the caller commits."""
+        self._lock_history_owner(conn, conversation_id)
+        row = conn.execute(
+            "SELECT COUNT(*) AS n FROM messages WHERE conversation_id = ? AND deleted = FALSE",
+            (conversation_id,),
+        ).fetchone()
+        return int(row["n"])
+
     def count_messages_for_conversation(self, conversation_id: str, include_deleted: bool = False) -> int:
         """
         Count messages for a conversation, ensuring the parent conversation is active.
