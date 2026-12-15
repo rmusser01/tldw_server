@@ -470,3 +470,94 @@ async def test_worker_replaying_an_old_lease_preserves_completed_optimization(
         await jobs_worker._reconcile_rejected_optimization_completion(delayed, result, manager)
     winner = studio.get_optimization(opt["id"])
     assert (winner["status"], winner["final_metrics"]) == ("completed", {"score": 1})  # nosec B101
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("unified", [True, False])
+async def test_project_stream_filters_before_taking_latest_jobs(stores, monkeypatch, unified):
+    """Both transports must read past unrelated jobs, including ties on created_at."""
+    import asyncio
+    import json
+
+    from tldw_Server_API.app.api.v1.endpoints.prompt_studio import prompt_studio_websocket as ws
+
+    manager, studio = stores
+    monkeypatch.setenv("STREAMS_UNIFIED", "1" if unified else "0")
+    monkeypatch.setattr(jobs_adapter, "_ENTITY_LOOKUP_PAGE_SIZE", 4)
+    project = studio.create_project("Active", user_id="7")["id"]
+    other = studio.create_project("Other", user_id="7")["id"]
+    created, expected = [], []
+    for i in range(36):
+        project_id = project if i < 24 and i % 2 == 0 else other
+        row = manager.create_job(
+            domain="prompt_studio",
+            queue="default",
+            job_type="generation",
+            owner_user_id="7",
+            project_id=project_id,
+            payload={"entity_id": i},
+        )
+        created.append(row)
+        if project_id == project:
+            expected.append(row["uuid"])
+    created.append(
+        manager.create_job(
+            domain="prompt_studio",
+            queue="default",
+            job_type="generation",
+            owner_user_id="8",
+            project_id=project,
+            payload={},
+        )
+    )
+    stamp(manager, created)
+    response = await ws.sse_endpoint("client", project, studio, {"user_id": "7", "is_admin": False})
+    frames = response.body_iterator
+
+    async def next_data():
+        async for line in frames:
+            if line.startswith("data:"):
+                return json.loads(line[5:])
+        raise AssertionError("SSE connection ended before initial state")
+
+    try:
+        connected = await asyncio.wait_for(next_data(), 5)
+        assert connected == {"type": "connection", "status": "connected", "client_id": "client"}
+        state = await asyncio.wait_for(next_data(), 5)
+        assert state["type"] == "initial_state"
+        assert state["project_id"] == project
+        assert [job["uuid"] for job in state["jobs"]] == expected[::-1][:10]
+    finally:
+        await frames.aclose()
+
+
+@pytest.mark.asyncio
+async def test_project_stream_rejects_inaccessible_projects_before_connecting(stores):
+    from fastapi import HTTPException
+
+    from tldw_Server_API.app.api.v1.endpoints.prompt_studio import prompt_studio_websocket as ws
+
+    _, studio = stores
+    other = studio.create_project("Other owner", user_id="8")["id"]
+    for project, admin, status_code in [(other, False, 403), (0, False, 404), (other + 1, True, 404)]:
+        with pytest.raises(HTTPException) as exc:
+            await ws.sse_endpoint("client", project, studio, {"user_id": "7", "is_admin": admin})
+        assert exc.value.status_code == status_code
+
+
+def test_job_project_scope_accepts_legacy_payload_but_rejects_conflicting_metadata(stores):
+    """A payload-only legacy record is usable, but two project claims must agree."""
+    manager, studio = stores
+    adapter = jobs_adapter.PromptStudioJobsAdapter()
+    for column, payload in [(None, "11"), (11, 22), (22, "11"), (None, None)]:
+        manager.create_job(
+            domain="prompt_studio",
+            queue="default",
+            job_type="generation",
+            owner_user_id="7",
+            project_id=column,
+            payload={"project_id": payload},
+        )
+    rows = adapter.list_jobs(db=studio, user_id="7", project_id=11, limit=10)
+    assert [row["project_id"] for row in rows] == ["11"]
+    assert not adapter.list_jobs(db=studio, user_id="7", project_id=22)
