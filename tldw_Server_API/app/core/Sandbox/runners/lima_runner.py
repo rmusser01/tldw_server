@@ -6,7 +6,6 @@ import json
 import os
 import re
 import shutil
-import stat
 import subprocess
 import tempfile
 import threading
@@ -21,6 +20,7 @@ from tldw_Server_API.app.core.testing import is_truthy
 from ..models import RunPhase, RunSpec, RunStatus, RuntimeType
 from ..runtime_capabilities import RuntimePreflightResult
 from ..streams import get_hub
+from .guest_logs import guest_log_limit, tail_guest_log, write_entry_script
 from .lima_enforcer import build_lima_enforcer
 from .resource_limits import collect_runner_artifacts, log_limit_counters
 
@@ -43,7 +43,6 @@ _LIMA_RUNNER_NONCRITICAL_EXCEPTIONS = (
     subprocess.SubprocessError,
 )
 
-_OWNER_EXEC_ONLY_FILE_MODE = stat.S_IRUSR | stat.S_IWUSR | stat.S_IXUSR
 _ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
@@ -594,47 +593,7 @@ class LimaRunner:
                 with contextlib.suppress(_LIMA_RUNNER_NONCRITICAL_EXCEPTIONS):
                     shutil.copy2(s, t)
 
-    @staticmethod
-    def _write_entry_script(workspace: str, command: list[str]) -> None:
-        """Write the entry script that will run inside the VM."""
-        import shlex
-
-        log_path = "/workspace/run.log"
-        status_path = "/workspace/.sandbox_status.json"
-        user_cmd = " ".join(shlex.quote(x) for x in command)
-        stored_log_bytes = LimaRunner._max_log_bytes() + 1
-
-        script = f"""#!/bin/sh
-set -e
-if [ -f /workspace/.env ]; then
-  . /workspace/.env
-fi
-start_ts=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-start_ms=$(date +%s%3N 2>/dev/null || date +%s)
-# Retain one extra byte so the host can report truncation; drain the rest.
-log_dir=$(mktemp -d)
-log_pipe="$log_dir/output"
-mkfifo "$log_pipe"
-{{ head -c {stored_log_bytes}; cat >/dev/null; }} < "$log_pipe" > {log_path} &
-log_pid=$!
-set +e
-/bin/sh -lc {shlex.quote(user_cmd)} > "$log_pipe" 2>&1
-exit_code=$?
-wait "$log_pid"
-rm -rf "$log_dir"
-set -e
-end_ts=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-end_ms=$(date +%s%3N 2>/dev/null || date +%s)
-duration_ms=$((end_ms - start_ms))
-cat > {status_path} <<EOF_STATUS
-{{"exit_code": $exit_code, "reason": "exit", "duration_ms": $duration_ms, "timestamp": "$end_ts"}}
-EOF_STATUS
-sync {status_path} 2>/dev/null || true
-exit $exit_code
-        """
-        entry = Path(workspace) / "entry.sh"
-        entry.write_text(script, encoding="utf-8")
-        os.chmod(entry, _OWNER_EXEC_ONLY_FILE_MODE)
+    _write_entry_script = staticmethod(write_entry_script)
 
     @staticmethod
     def _write_env_file(workspace: str, env: dict[str, str]) -> None:
@@ -655,41 +614,10 @@ exit $exit_code
 
     @staticmethod
     def _tail_log(run_id: str, log_path: str, stop_flag: dict[str, bool]) -> None:
-        """Tail the log file and stream to hub."""
-        hub = get_hub()
-        max_log = LimaRunner._max_log_bytes()
+        """Publish guest output once through the final drain."""
+        tail_guest_log(get_hub(), run_id, log_path, stop_flag)
 
-        # Wait for log file to appear
-        deadline = time.time() + 10
-        while not os.path.exists(log_path) and time.time() < deadline:
-            if stop_flag.get("stop"):
-                return
-            time.sleep(0.1)
-
-        if not os.path.exists(log_path):
-            return
-
-        try:
-            with open(log_path, "rb") as fh:
-                while True:
-                    chunk = fh.read(64 * 1024)
-                    if not chunk:
-                        if stop_flag.get("stop"):
-                            break
-                        time.sleep(0.05)
-                        continue
-                    hub.publish_stdout(run_id, chunk, max_log)
-        except _LIMA_RUNNER_NONCRITICAL_EXCEPTIONS:
-            return
-
-    @staticmethod
-    def _max_log_bytes() -> int:
-        """Return the configured Lima stream log cap in bytes."""
-        try:
-            cap = int(os.getenv("SANDBOX_MAX_LOG_BYTES", "10485760"))
-            return cap if cap > 0 else 10 * 1024 * 1024
-        except _LIMA_RUNNER_NONCRITICAL_EXCEPTIONS:
-            return 10 * 1024 * 1024
+    _max_log_bytes = staticmethod(guest_log_limit)
 
     @staticmethod
     def _collect_artifacts(

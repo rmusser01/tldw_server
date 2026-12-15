@@ -22,6 +22,7 @@ from ..policy import SandboxPolicy
 from ..runtime_capabilities import RuntimePreflightResult
 from ..snapshots import SnapshotManager
 from ..streams import get_hub
+from .output_capture import capture_tail
 from .resource_limits import collect_runner_artifacts, log_limit_counters
 from .seatbelt_policy import build_seatbelt_env, render_seatbelt_profile, resolve_command_argv
 from .vz_common import vz_host_facts
@@ -212,28 +213,6 @@ class SeatbeltRunner:
     def _collect_artifacts(workspace: str, capture_patterns: list[str] | None) -> dict[str, bytes]:
         return collect_runner_artifacts(workspace, capture_patterns).artifacts
 
-    @staticmethod
-    def _read_capped_output(path: Path, max_bytes: int) -> bytes:
-        if max_bytes <= 0 or not path.is_file():
-            return b""
-        try:
-            size = path.stat().st_size
-            with path.open("rb") as handle:
-                if size > max_bytes:
-                    handle.seek(size - max_bytes)
-                return handle.read(max_bytes)
-        except _SEATBELT_NONCRITICAL_EXCEPTIONS:
-            return b""
-
-    @staticmethod
-    def _output_file_exceeds_cap(path: Path, max_bytes: int) -> bool:
-        if max_bytes <= 0 or not path.is_file():
-            return False
-        try:
-            return int(path.stat().st_size) > int(max_bytes)
-        except _SEATBELT_NONCRITICAL_EXCEPTIONS:
-            return False
-
     @classmethod
     def _process_group_exists(cls, proc: subprocess.Popen[bytes]) -> bool:
         """Treat inaccessible groups as live until absence is confirmed."""
@@ -314,7 +293,6 @@ class SeatbeltRunner:
         phase = RunPhase.failed
         stdout_data = b""
         stderr_data = b""
-        log_truncated = False
         proc: subprocess.Popen[bytes] | None = None
         run_dir: str | None = None
 
@@ -359,17 +337,14 @@ class SeatbeltRunner:
             )
             profile_path = os.path.join(control, "seatbelt.sb")
             Path(profile_path).write_text(profile_text, encoding="utf-8")
-            stdout_path = Path(control) / "stdout.log"
-            stderr_path = Path(control) / "stderr.log"
-
-            with stdout_path.open("wb") as stdout_handle, stderr_path.open("wb") as stderr_handle:
+            with capture_tail(max_log_bytes) as stdout, capture_tail(max_log_bytes) as stderr:
                 # The launcher is fixed to sandbox-exec and the command argv is resolved without a shell.
                 proc = subprocess.Popen(  # nosec B603
                     [_SANDBOX_EXEC_PATH, "-f", profile_path, *command_argv],
                     cwd=workspace,
                     env=env,
-                    stdout=stdout_handle,
-                    stderr=stderr_handle,
+                    stdout=stdout.writer,
+                    stderr=stderr.writer,
                     stdin=subprocess.DEVNULL,
                     start_new_session=True,
                 )
@@ -392,18 +367,13 @@ class SeatbeltRunner:
                         else f"seatbelt execution failed (exit={exit_code})"
                     )
 
-            stdout_data = self._read_capped_output(stdout_path, max_log_bytes)
-            stderr_data = self._read_capped_output(stderr_path, max_log_bytes)
-            log_truncated = self._output_file_exceeds_cap(
-                stdout_path,
-                max_log_bytes,
-            ) or self._output_file_exceeds_cap(stderr_path, max_log_bytes)
-
+            stdout_data = bytes(stdout.data)
+            stderr_data = bytes(stderr.data)
             if stdout_data:
                 hub.publish_stdout(run_id, stdout_data, max_log_bytes=max_log_bytes)
             if stderr_data:
                 hub.publish_stderr(run_id, stderr_data, max_log_bytes=max_log_bytes)
-            if log_truncated:
+            if stdout.truncated or stderr.truncated:
                 hub.mark_log_truncated(run_id)
 
             if phase != RunPhase.timed_out:

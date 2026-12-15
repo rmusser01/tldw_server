@@ -27,6 +27,7 @@ from tldw_Server_API.app.core.testing import is_truthy
 from ..models import RunPhase, RunSpec, RunStatus, RuntimeType
 from ..runtime_capabilities import RuntimePreflightResult
 from ..streams import get_hub
+from .output_capture import capture_tail
 from .resource_limits import collect_runner_artifacts, log_limit_counters
 
 # ---------------------------------------------------------------------------
@@ -418,28 +419,6 @@ class WorktreeRunner:
             return 10 * 1024 * 1024
 
     @staticmethod
-    def _read_capped_output(path: Path, max_bytes: int) -> bytes:
-        if max_bytes <= 0 or not path.is_file():
-            return b""
-        try:
-            size = path.stat().st_size
-            with path.open("rb") as handle:
-                if size > max_bytes:
-                    handle.seek(size - max_bytes)
-                return handle.read(max_bytes)
-        except _WORKTREE_NONCRITICAL_EXCEPTIONS:
-            return b""
-
-    @staticmethod
-    def _output_file_exceeds_cap(path: Path, max_bytes: int) -> bool:
-        if max_bytes <= 0 or not path.is_file():
-            return False
-        try:
-            return int(path.stat().st_size) > int(max_bytes)
-        except _WORKTREE_NONCRITICAL_EXCEPTIONS:
-            return False
-
-    @staticmethod
     def _path_within_root(root_path: Path, candidate: Path) -> bool:
         try:
             root = root_path.resolve()
@@ -499,7 +478,6 @@ class WorktreeRunner:
         message = "worktree execution failed"
         exit_code: int | None = None
         phase = RunPhase.failed
-        log_truncated = False
         proc: subprocess.Popen[bytes] | None = None
         run_dir: str | None = None
         repo_path_for_cleanup: str | None = None
@@ -579,11 +557,6 @@ class WorktreeRunner:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(data)
 
-            control_dir = os.path.join(run_dir, "control")
-            os.makedirs(control_dir, exist_ok=True)
-            stdout_path = Path(control_dir) / "stdout.log"
-            stderr_path = Path(control_dir) / "stderr.log"
-
             env = self._safe_env(spec.env or {})
             command = list(spec.command or [])
             if not command:
@@ -591,13 +564,13 @@ class WorktreeRunner:
 
             full_command = self._build_command(command, worktree_path)
 
-            with stdout_path.open("wb") as stdout_handle, stderr_path.open("wb") as stderr_handle:
+            with capture_tail(max_log_bytes) as stdout, capture_tail(max_log_bytes) as stderr:
                 proc = subprocess.Popen(  # nosec B603
                     full_command,
                     cwd=worktree_path,
                     env=env,
-                    stdout=stdout_handle,
-                    stderr=stderr_handle,
+                    stdout=stdout.writer,
+                    stderr=stderr.writer,
                     stdin=subprocess.DEVNULL,
                     start_new_session=True,
                 )
@@ -629,18 +602,13 @@ class WorktreeRunner:
                         phase = RunPhase.failed
                         message = f"worktree execution failed (exit={exit_code})"
 
-            stdout_data = self._read_capped_output(stdout_path, max_log_bytes)
-            stderr_data = self._read_capped_output(stderr_path, max_log_bytes)
-            log_truncated = self._output_file_exceeds_cap(
-                stdout_path,
-                max_log_bytes,
-            ) or self._output_file_exceeds_cap(stderr_path, max_log_bytes)
-
+            stdout_data = bytes(stdout.data)
+            stderr_data = bytes(stderr.data)
             if stdout_data:
                 hub.publish_stdout(run_id, stdout_data, max_log_bytes=max_log_bytes)
             if stderr_data:
                 hub.publish_stderr(run_id, stderr_data, max_log_bytes=max_log_bytes)
-            if log_truncated:
+            if stdout.truncated or stderr.truncated:
                 hub.mark_log_truncated(run_id)
 
             if phase != RunPhase.timed_out:

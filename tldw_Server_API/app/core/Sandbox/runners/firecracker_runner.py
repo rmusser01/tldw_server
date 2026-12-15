@@ -7,7 +7,6 @@ import os
 import re
 import shutil
 import socket
-import stat
 import subprocess
 import sys
 import tempfile
@@ -22,6 +21,8 @@ from tldw_Server_API.app.core.testing import is_truthy
 
 from ..models import RunPhase, RunSpec, RunStatus
 from ..streams import get_hub
+from .guest_logs import guest_log_limit, tail_guest_log
+from .guest_logs import write_entry_script as _write_entry_script
 from .resource_limits import collect_runner_artifacts, log_limit_counters
 
 _FIRECRACKER_RUNNER_NONCRITICAL_EXCEPTIONS = (
@@ -36,7 +37,6 @@ _FIRECRACKER_RUNNER_NONCRITICAL_EXCEPTIONS = (
     subprocess.SubprocessError,
 )
 
-_OWNER_EXEC_ONLY_FILE_MODE = stat.S_IRUSR | stat.S_IWUSR | stat.S_IXUSR
 _ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
@@ -157,38 +157,6 @@ def _fc_api_request(sock_path: str, method: str, path: str, payload: dict | None
             sock.close()
 
 
-def _write_entry_script(workspace: str, command: list[str]) -> None:
-    import shlex
-
-    log_path = "/workspace/run.log"
-    status_path = "/workspace/.sandbox_status.json"
-    user_cmd = " ".join(shlex.quote(x) for x in command)
-    script = f"""#!/bin/sh
-set -e
-if [ -f /workspace/.env ]; then
-  . /workspace/.env
-fi
-start_ts=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-start_ms=$(date +%s%3N 2>/dev/null || date +%s)
-# Run command, capture stdout/stderr
-set +e
-/bin/sh -lc "{user_cmd}" > {log_path} 2>&1
-exit_code=$?
-set -e
-end_ts=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-end_ms=$(date +%s%3N 2>/dev/null || date +%s)
-duration_ms=$((end_ms - start_ms))
-cat > {status_path} <<EOF_STATUS
-{{\"exit_code\": $exit_code, \"reason\": \"exit\", \"duration_ms\": $duration_ms, \"timestamp\": \"$end_ts\"}}
-EOF_STATUS
-sync {status_path} 2>/dev/null || true
-exit $exit_code
-    """
-    entry = Path(workspace) / "entry.sh"
-    entry.write_text(script, encoding="utf-8")
-    os.chmod(entry, _OWNER_EXEC_ONLY_FILE_MODE)
-
-
 def _write_env_file(workspace: str, env: dict[str, str]) -> None:
     import shlex
 
@@ -237,22 +205,8 @@ def _terminate_process(proc: subprocess.Popen | None, name: str) -> bool:
 
 
 def _tail_log(run_id: str, log_path: str, stop_flag: dict[str, bool]) -> None:
-    hub = get_hub()
-    max_log = None
-    try:
-        max_log = int(os.getenv("SANDBOX_MAX_LOG_BYTES", "10485760"))
-    except _FIRECRACKER_RUNNER_NONCRITICAL_EXCEPTIONS:
-        max_log = 10 * 1024 * 1024
-    try:
-        with open(log_path, "rb") as fh:
-            while not stop_flag.get("stop"):
-                line = fh.readline()
-                if not line:
-                    time.sleep(0.05)
-                    continue
-                hub.publish_stdout(run_id, line, max_log)
-    except _FIRECRACKER_RUNNER_NONCRITICAL_EXCEPTIONS:
-        return
+    """Publish guest output once through the final drain."""
+    tail_guest_log(get_hub(), run_id, log_path, stop_flag)
 
 
 class FirecrackerRunner:
@@ -469,10 +423,7 @@ class FirecrackerRunner:
             except _FIRECRACKER_RUNNER_NONCRITICAL_EXCEPTIONS:
                 log_bytes_total = 0
             art_bytes = sum(len(v) for v in artifacts_map.values()) if artifacts_map else 0
-            try:
-                max_log_bytes = int(os.getenv("SANDBOX_MAX_LOG_BYTES", "10485760"))
-            except _FIRECRACKER_RUNNER_NONCRITICAL_EXCEPTIONS:
-                max_log_bytes = 10 * 1024 * 1024
+            max_log_bytes = guest_log_limit()
             usage: dict[str, int] = {
                 "cpu_time_sec": 0,
                 "wall_time_sec": int(max(0.0, (finished - started).total_seconds())),
