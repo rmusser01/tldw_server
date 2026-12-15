@@ -1121,6 +1121,8 @@ class GuardianDB:
         enabled: bool = True,
         metadata: dict[str, Any] | None = None,
         governance_policy_id: str | None = None,
+        *,
+        connection: sqlite3.Connection | None = None,
     ) -> SupervisedPolicy:
         if action not in ("block", "redact", "warn", "notify"):
             raise ValueError(f"Invalid action: {action}")
@@ -1153,7 +1155,7 @@ class GuardianDB:
             updated_at=now,
         )
         with self._lock:
-            with self._wizard_connection() as conn:
+            with nullcontext(connection) if connection is not None else self._wizard_connection() as conn:
                 conn.execute(
                     """INSERT INTO supervised_policies
                     (id, relationship_id, governance_policy_id, policy_type,
@@ -1339,11 +1341,13 @@ class GuardianDB:
         policy_id: str | None = None,
         detail: str = "",
         metadata: dict[str, Any] | None = None,
+        *,
+        connection: sqlite3.Connection | None = None,
     ) -> str:
         entry_id = _new_id()
         now = _utcnow_iso()
         with self._lock:
-            with self._wizard_connection() as conn:
+            with nullcontext(connection) if connection is not None else self._wizard_connection() as conn:
                 conn.execute(
                     """INSERT INTO supervision_audit_log
                     (id, relationship_id, actor_user_id, action,
@@ -3396,17 +3400,48 @@ class GuardianDB:
                     for row in rows
                 ]
 
+    @contextmanager
+    def queued_guardrail_plan(
+        self, relationship_id: str, plan_draft_id: str
+    ) -> Iterator[tuple[sqlite3.Connection, dict[str, Any]] | None]:
+        """Recheck the queue under SQLite's writer lock and commit one plan at a time."""
+        with self.household_invite_transaction() as conn:
+            row = conn.execute(
+                """SELECT p.id, p.household_draft_id, p.dependent_user_id, p.template_id, p.overrides
+                   FROM guardian_guardrail_plan_drafts p
+                   JOIN guardian_relationship_drafts r ON r.id = p.relationship_draft_id
+                   WHERE p.id = ? AND p.status = 'queued' AND r.relationship_id = ?""",
+                (plan_draft_id, relationship_id),
+            ).fetchone()
+            if row is None:
+                yield None
+                return
+            plan = dict(row)
+            plan["overrides"] = self._loads_json_or_default(row["overrides"], {})
+            # The caller may record failure before returning to an outer invite
+            # transaction. Undo every partial policy write before that readback.
+            conn.execute("SAVEPOINT activate_guardrail_plan")
+            try:
+                yield conn, plan
+            except BaseException:
+                conn.execute("ROLLBACK TO activate_guardrail_plan")
+                raise
+            finally:
+                conn.execute("RELEASE activate_guardrail_plan")
+
     def update_guardrail_plan_draft_status(
         self,
         plan_draft_id: str,
         status: str,
         materialized_policy_id: str | None = None,
         failure_reason: str | None = None,
+        *,
+        connection: sqlite3.Connection | None = None,
     ) -> bool:
         if status not in ("queued", "active", "failed"):
             raise ValueError(f"Invalid plan status: {status}")
         with self._lock:
-            with self._wizard_connection() as conn:
+            with nullcontext(connection) if connection is not None else self._wizard_connection() as conn:
                 result = conn.execute(
                     """UPDATE guardian_guardrail_plan_drafts
                        SET status = ?,
@@ -3433,12 +3468,14 @@ class GuardianDB:
         status: str,
         detail: str = "",
         metadata: dict[str, Any] | None = None,
+        *,
+        connection: sqlite3.Connection | None = None,
     ) -> str:
         if status not in ("queued", "active", "failed"):
             raise ValueError(f"Invalid activation status: {status}")
         run_id = _new_id()
         with self._lock:
-            with self._wizard_connection() as conn:
+            with nullcontext(connection) if connection is not None else self._wizard_connection() as conn:
                 conn.execute(
                     """INSERT INTO guardian_activation_runs
                     (id, household_draft_id, relationship_id, dependent_user_id, plan_draft_id,
