@@ -1367,7 +1367,7 @@ def start_page(
                     parent.check()
                     if transform is not None:
                         original = result
-                        result = transform(url, result)
+                        result = await owned_to_thread(transform, url, result)
                         if "preflight_analysis" in original:
                             result.setdefault("preflight_analysis", original["preflight_analysis"])
                         parent.check()

@@ -15,7 +15,6 @@ Persistent caches:
 """
 
 import asyncio
-import atexit
 import contextlib
 import hashlib
 import json
@@ -26,9 +25,11 @@ import uuid
 import warnings
 from collections import defaultdict
 from collections.abc import Awaitable, Iterable, Mapping
+from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Optional
 from urllib.parse import urlparse
@@ -42,6 +43,7 @@ from playwright.async_api import Browser, async_playwright
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from tldw_Server_API.app.core.config import load_and_log_configs
+from tldw_Server_API.app.core.DB_Management.scrape_fingerprints import ScrapeFingerprintStore
 from tldw_Server_API.app.core.exceptions import NetworkError
 from tldw_Server_API.app.core.http_client import afetch
 from tldw_Server_API.app.core.Ingestion_Media_Processing.logging_safety import (
@@ -477,135 +479,103 @@ class CookieManager:
 
 
 class ContentDeduplicator:
-    """Handles content deduplication"""
+    """Store an indexed history of the most recent distinct hashes per owner."""
 
     _LEGACY_PICKLE_ENV_VAR = "WEBSCRAPER_ALLOW_LEGACY_PICKLE_HASHES"
 
-    def __init__(self, storage_path: Optional[Path] = None):
-        if storage_path is None:
-            base = Path(get_database_dir()) / "webscraper"
-            base.mkdir(parents=True, exist_ok=True)
-            storage_path = base / "content_hashes.json"
-        self.storage_path = Path(storage_path)
-        self._legacy_storage_path = self.storage_path.with_suffix(".pkl")
-        self._allow_legacy_pickle_hashes = is_truthy(os.getenv(self._LEGACY_PICKLE_ENV_VAR, "false"))
-        self._hashes: dict[str, dict[str, Any]] = {}
-        self._load_hashes()
+    def __init__(self, storage_path: Optional[Path] = None, *, max_entries: int = 1_000):
+        legacy_path = (
+            Path(storage_path) if storage_path else Path(get_database_dir()) / "webscraper/content_hashes.json"
+        )
+        self.storage_path = legacy_path.with_suffix(".sqlite3")
+        self._store = ScrapeFingerprintStore(
+            self.storage_path,
+            max_entries,
+            partial(
+                self._load_legacy,
+                legacy_path,
+                is_truthy(os.getenv(self._LEGACY_PICKLE_ENV_VAR, "false")),
+            ),
+        )
 
-    def _load_hashes(self):
-        """Load content hashes from storage"""
-        if self.storage_path.exists():
-            try:
-                with open(self.storage_path, encoding="utf-8") as f:
-                    loaded = json.load(f)
-                self._hashes = self._normalize_hash_data(loaded)
-                logger.info(f"Loaded {len(self._hashes)} content hashes")
-                return
-            except _WEBSCRAPE_NONCRITICAL_EXCEPTIONS as e:
-                logger.error("Failed to load hashes ({})", exception_type_for_log(e))
-                # If the configured path itself is the legacy .pkl file, continue
-                # to optional compatibility loading below.
-                if self.storage_path != self._legacy_storage_path:
-                    return
-
-        if self._legacy_storage_path.exists():
-            if not self._allow_legacy_pickle_hashes:
-                logger.warning(
-                    "Legacy dedupe hash file detected at {} but loading is disabled. Set {}=true to migrate it.",
-                    self._legacy_storage_path,
-                    self._LEGACY_PICKLE_ENV_VAR,
-                )
-                return
-
-            try:
-                with open(self._legacy_storage_path, "rb") as f:
-                    loaded = safe_pickle_loads(f.read())
-                self._hashes = self._normalize_hash_data(loaded)
-                self._save_hashes()
-                logger.info(
-                    "Loaded and migrated {} legacy content hashes from {}",
-                    len(self._hashes),
-                    self._legacy_storage_path,
-                )
-            except _WEBSCRAPE_NONCRITICAL_EXCEPTIONS as e:
-                logger.error("Failed to load legacy hashes ({})", exception_type_for_log(e))
-
-    def _save_hashes(self):
-        """Save content hashes to storage"""
+    @staticmethod
+    def _load_legacy(path: Path, allow_pickle: bool) -> dict[str, dict[str, str]] | None:
+        """Keep legacy files intact, preferring JSON over the opt-in pickle."""
         try:
-            self.storage_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp_path = self.storage_path.with_name(f"{self.storage_path.name}.tmp")
-            with open(tmp_path, "w", encoding="utf-8") as f:
-                json.dump(self._hashes, f, ensure_ascii=True, indent=2)
-            tmp_path.replace(self.storage_path)
-        except _WEBSCRAPE_NONCRITICAL_EXCEPTIONS as e:
-            logger.error("Failed to save hashes ({})", exception_type_for_log(e))
+            legacy_pickle = path.with_suffix(".pkl")
+            if path.suffix not in {".pkl", ".sqlite3"} and path.exists():
+                with path.open(encoding="utf-8") as handle:
+                    loaded = json.load(handle)
+            elif legacy_pickle.exists():
+                if not allow_pickle:
+                    logger.warning("Skipping disabled legacy scraper pickle migration")
+                    return None
+                loaded = safe_pickle_loads(legacy_pickle.read_bytes())
+            else:
+                return {}
+        except _WEBSCRAPE_NONCRITICAL_EXCEPTIONS as exc:
+            logger.warning("Cannot import legacy scraper history ({})", exception_type_for_log(exc))
+            return None
 
-    def _normalize_hash_data(self, data: Any) -> dict[str, dict[str, Any]]:
-        """Normalize persisted hash data into the expected dictionary shape."""
-        if not isinstance(data, dict):
-            return {}
-
-        normalized: dict[str, dict[str, Any]] = {}
-        for key, value in data.items():
-            if not isinstance(key, str) or not isinstance(value, dict):
+        if not isinstance(loaded, dict):
+            return None
+        valid: dict[str, dict[str, str]] = {}
+        for digest, row in loaded.items():
+            if not isinstance(digest, str) or not isinstance(row, dict):
                 continue
-
-            normalized[key] = {
-                "url": str(value.get("url", "")),
-                "title": str(value.get("title", "")),
-                "first_seen": str(value.get("first_seen", "")),
-                "last_seen": str(value.get("last_seen", "")),
+            if not isinstance(row.get("url"), str) or not row["url"]:
+                continue
+            try:
+                datetime.fromisoformat(row["first_seen"])
+                datetime.fromisoformat(row["last_seen"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            valid[digest] = {
+                "url": row["url"],
+                "title": str(row.get("title", "")),
+                "first_seen": row["first_seen"],
+                "last_seen": row["last_seen"],
             }
-
-        return normalized
+        return valid
 
     def compute_hash(self, content: str) -> str:
-        """Compute hash for content"""
-        # Normalize content before hashing
+        """Preserve the legacy case and whitespace normalization."""
         normalized = " ".join(content.lower().split())
         return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
 
-    def is_duplicate(self, url: str, content: str) -> bool:
-        """Check if content is duplicate"""
-        content_hash = self.compute_hash(content)
+    @staticmethod
+    def _scope(owner: str | None) -> str:
+        """An unowned legacy record cannot be attributed to a signed-in user."""
+        return "" if owner is None else f"user:{owner}"
 
-        # Check if exact hash exists
-        if content_hash in self._hashes:
-            existing = self._hashes[content_hash]
-            if existing["url"] != url:
-                logger.info(
-                    "Duplicate content found: {} duplicates {}",
-                    redact_url_for_log(url),
-                    redact_url_for_log(existing["url"]),
-                )
-                return True
+    def lookup(self, content_hash: str, *, owner: str | None = None) -> dict[str, str] | None:
+        """Return one owner's record for an already computed digest."""
+        return self._store.lookup(self._scope(owner), content_hash)
 
-        return False
+    def check_and_record(self, url: str, content: str, title: str = "", *, owner: str | None = None) -> bool:
+        """Hash once, then atomically determine whether this is a duplicate."""
+        return self._store.check_and_record(self._scope(owner), self.compute_hash(content), url, title)
 
-    def add_content(self, url: str, content: str, title: str = ""):
-        """Add content hash to deduplication store"""
-        content_hash = self.compute_hash(content)
-        self._hashes[content_hash] = {
-            "url": url,
-            "title": title,
-            "first_seen": datetime.now().isoformat(),
-            "last_seen": datetime.now().isoformat(),
-        }
-        self._save_hashes()
+    def is_duplicate(self, url: str, content: str, *, owner: str | None = None) -> bool:
+        """Check without recording a visit."""
+        existing = self.lookup(self.compute_hash(content), owner=owner)
+        return existing is not None and existing["url"] != url
 
-    def update_seen(self, content_hash: str):
-        """Update last seen time for content"""
-        if content_hash in self._hashes:
-            self._hashes[content_hash]["last_seen"] = datetime.now().isoformat()
-            self._save_hashes()
+    def add_content(self, url: str, content: str, title: str = "", *, owner: str | None = None) -> None:
+        """Record a visit using the same first-URL rule as the scraper."""
+        self.check_and_record(url, content, title, owner=owner)
 
-    def flush(self):
-        """Force a save to disk"""
-        try:
-            self._save_hashes()
-        except _WEBSCRAPE_NONCRITICAL_EXCEPTIONS as e:
-            logger.error("Failed to flush content hashes ({})", exception_type_for_log(e))
+    def update_seen(self, content_hash: str, *, owner: str | None = None) -> None:
+        """Refresh a known fingerprint."""
+        self._store.update_seen(self._scope(owner), content_hash)
+
+    def flush(self) -> None:
+        """Compatibility hook. Each update already commits before returning."""
+
+
+# The historical single-page callback has a fixed signature. Bind only the
+# admitted job owner to this task, including its owned thread offloads.
+_queue_owner: ContextVar[str | None] = ContextVar("scraper_queue_owner", default=None)
 
 
 def _owned_adapter_page(operation: Callable[[], Awaitable[PageData]]) -> WorkHandle[PageData]:
@@ -659,7 +629,11 @@ class ScrapingJobQueue(ProcessLocalJobQueue):
                 user_id=payload.owner,
                 metadata=payload.options,
             )
-            result = await callback(job)
+            token = _queue_owner.set(payload.owner)
+            try:
+                result = await callback(job)
+            finally:
+                _queue_owner.reset(token)
             return PageData(result, DiscoveryResult(payload.url, payload.url, ()))
 
         return _owned_adapter_page(run)
@@ -942,20 +916,26 @@ class EnhancedWebScraper:
         handler_path = str(getattr(plan, "handler", "") or "")
         return plan, backend_choice, handler_path
 
-    def _apply_dedup(self, url: str, data: dict[str, Any]) -> dict[str, Any]:
+    def _apply_dedup(self, url: str, data: dict[str, Any], *, owner: str | None = None) -> dict[str, Any]:
         if not data.get("extraction_successful"):
             return data
         content = data.get("content", "") or ""
         title = data.get("title", "") or ""
-        if self.deduplicator.is_duplicate(url, content):
+        if owner is None:
+            owner = _queue_owner.get()
+        if self.deduplicator.check_and_record(url, content, title, owner=owner):
             return {
                 "url": url,
                 "error": "Duplicate content",
                 "extraction_successful": False,
                 "is_duplicate": True,
             }
-        self.deduplicator.add_content(url, content, title)
         return data
+
+    async def _dedup_page(self, url: str, data: dict[str, Any]) -> dict[str, Any]:
+        """Retain ownership of legacy single-page storage work through cancellation."""
+        result: dict[str, Any] = await owned_to_thread(self._apply_dedup, url, data)
+        return result
 
     def _emit_scrape_metrics(
         self,
@@ -1146,8 +1126,6 @@ class EnhancedWebScraper:
                 self._playwright = None
                 self._browser = None
 
-        # Ensure dedup flush on process exit
-        atexit.register(lambda: self.deduplicator.flush())
         logger.info("Enhanced web scraper started")
 
     async def stop(self):
@@ -1159,8 +1137,6 @@ class EnhancedWebScraper:
             await self._browser.close()
         if self._playwright:
             await self._playwright.stop()
-        # Final flush
-        self.deduplicator.flush()
 
         logger.info("Enhanced web scraper stopped")
 
@@ -1401,7 +1377,7 @@ class EnhancedWebScraper:
             elapsed_s=elapsed,
             content=data.get("content") if outcome == "success" else None,
         )
-        return self._apply_dedup(url, data)
+        return await self._dedup_page(url, data)
 
     def _extract_trafilatura_json(self, html: str, url: str) -> dict[str, Any]:
         """Extract using trafilatura JSON output to preserve legacy enhanced behavior."""
@@ -1553,7 +1529,7 @@ class EnhancedWebScraper:
                     elapsed_s=elapsed,
                     content=data.get("content") if outcome == "success" else None,
                 )
-                return self._apply_dedup(url, data)
+                return await self._dedup_page(url, data)
             pipeline_trace = data.get("extraction_trace") if isinstance(data.get("extraction_trace"), list) else []
 
             # Extract content (Playwright fallback)
@@ -1606,7 +1582,7 @@ class EnhancedWebScraper:
                 elapsed_s=elapsed,
                 content=content,
             )
-            return self._apply_dedup(url, data)
+            return await self._dedup_page(url, data)
 
         except _WEBSCRAPE_NONCRITICAL_EXCEPTIONS as exc:
             elapsed = max(0.0, time.time() - t0)
@@ -1691,7 +1667,7 @@ class EnhancedWebScraper:
                 elapsed_s=elapsed,
                 content=data.get("content") if outcome == "success" else None,
             )
-            return self._apply_dedup(url, data)
+            return await self._dedup_page(url, data)
         data = self._extract_beautifulsoup_html(html, url, data.get("extraction_trace"))
         self._emit_scrape_metrics(
             backend=backend_used,
@@ -1699,7 +1675,7 @@ class EnhancedWebScraper:
             elapsed_s=elapsed,
             content=data["content"],
         )
-        return self._apply_dedup(url, data)
+        return await self._dedup_page(url, data)
 
     @staticmethod
     def _extract_beautifulsoup_html(html: str, url: str, pipeline_trace=None) -> dict[str, Any]:
@@ -1882,7 +1858,9 @@ class EnhancedWebScraper:
                 dependencies=dependencies,
                 allow_llm_extraction=payload.options.get("allow_llm_extraction", True),
                 discovery_gate=lambda _result: False,
-                transform=self._apply_dedup,
+                transform=(
+                    partial(self._apply_dedup, owner=payload.owner) if payload.owner is not None else self._apply_dedup
+                ),
                 method_intent=method,
             )
             physical_work.get().observe(handle.drained)
@@ -2100,7 +2078,7 @@ class EnhancedWebScraper:
                 },
                 hooks=CrawlHooks(url_filter=url_filter, on_progress=progress),
                 queue=self.job_queue,
-                transform=self._apply_dedup,
+                transform=partial(self._apply_dedup, owner=user_id) if user_id is not None else self._apply_dedup,
                 browser_http_fallback=self._browser_http_fallback,
                 page_dependencies=self._controlled_dependencies,
             )
