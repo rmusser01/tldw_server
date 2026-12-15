@@ -53,7 +53,7 @@ Use the repository's `prompt_studio_dual_backend_db` fixture for persistence. Re
 
 ## Stage 1. Freeze a fair experiment and define its decision
 
-**Status:** Not Started
+**Status:** In Progress
 **Goal:** Establish the experiment's pure domain contracts before creating a job.
 **Success criteria:** Identical inputs yield identical partitions and demonstrations. Hand-computed outcomes agree with the report, including incomplete runs.
 **Tests:** Tasks 1 and 2.
@@ -105,7 +105,7 @@ preview["digest"] = fingerprint([snapshot, preview])
 
 **Interfaces.** Export `VARIANTS: tuple[str, ...]`, `choose_variant(totals: dict[str, float], *, complete: bool) -> tuple[str, str]` and `ablation_report(snapshot: dict, sides: dict, variant_ids: dict, *, reason: str | None) -> dict`. The last function returns the spec's detail block. An explicit reason overrides selection for non-final states.
 
-- [ ] Write a table test for four strict winners, every tied lead, a tie below the winner and one missing grade. Include a real zero, invalid numbers, provider timeout and an unattempted side. Assert contrasts by hand for the five-case example in the spec.
+- [x] Write a table test for four strict winners, every tied lead, a tie below the winner and one missing grade. Include a real zero, invalid numbers, provider timeout and an unattempted side. Assert contrasts by hand for the five-case example in the spec.
 
 ```python
 totals = dict(zip(VARIANTS, (2, 3, 3, 5)))
@@ -114,8 +114,8 @@ assert choose_variant(totals, complete=False) == ("original", "incomplete_eviden
 assert choose_variant({**totals, "rewrite": 5}, complete=True) == ("original", "tie")
 ```
 
-- [ ] Run `python -m pytest -q "$ST/unit/test_ablation_scores.py"`. Confirm the expected missing decision function.
-- [ ] Implement the comparison using stable sums over the same complete rows, preserving raw counts for every row. Reject malformed cells and reconstruct all missing cells explicitly from the frozen held-out IDs. Use this selection rule after checking reasons and evidence.
+- [x] Run `python -m pytest -q "$ST/unit/test_ablation_scores.py"`. Confirm the expected missing decision function.
+- [x] Implement the comparison using stable sums over the same complete rows, preserving raw counts for every row. Reject malformed cells and reconstruct all missing cells explicitly from the frozen held-out IDs. Use this selection rule after checking reasons and evidence.
 
 ```python
 VARIANTS = ("original", "rewrite", "original_examples", "rewrite_examples")
@@ -132,7 +132,7 @@ def choose_variant(totals: dict[str, float], *, complete: bool) -> tuple[str, st
     return role, "original_best" if role == "original" else "variant_improved"
 ```
 
-- [ ] Add per-variant `usage` with `mean` and `observed` per quantity on complete rows. Cover missing, mixed currencies, zero, total-only token reports and failed rows. Ensure usage cannot change the winning role. Carry denominators and all six contrasts for Task 7.
+- [x] Add per-variant `usage` with `mean` and `observed` per quantity on complete rows. Cover missing, mixed currencies, zero, total-only token reports and failed rows. Ensure usage cannot change the winning role. Carry denominators and all six contrasts for Task 7.
 - [ ] Emit the same comparable denominator for all four means and six contrasts from the spec. Suppress means at zero coverage. Check `graded + failed + not_run == H`, `gained + regressed + unchanged == complete_count` and invariance under row ordering. Run both stage 1 files. Commit `Report effects and require a unique fully measured winner (TASK-16162)`.
 
 ## Stage 2. Admit one recoverable experiment
