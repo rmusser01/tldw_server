@@ -1,7 +1,7 @@
 ---
 id: TASK-16162
 title: Measure the contribution of rewrites and few-shot examples in Studio
-status: To Do
+status: In Progress
 labels:
 - prompt-studio
 - evaluation
@@ -33,6 +33,7 @@ Follow up after the first three features ship. Show whether instructions, exampl
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Schedule after the first three tasks. Reuse their comparison output, reviewed cases and held-out split. Use identical selected demonstrations for both variants that include examples. ADR required: no additional ADR anticipated while this uses the same execution, provenance and scoring contracts.
+2026-12-14 design investigation. Prerequisites landed in rmusser01/tldw_server#4454 and rmusser01/tldw_chatbook#4059. On ca13393d725, 35 existing split, admission, and worker tests passed (6 warnings). The current bootstrap worker, repository checkpoint and report all assume one generated candidate and two sides per case. Four-way scoring must preserve existing bootstrap_holdout_v1 reports, exclude training overlap under both renderings, and avoid recommending from partial evidence. ADR assessment revised after inspecting the code. ADR required: yes for a new four-variant scoring protocol. Docs/ADR/154-prompt-studio-held-out-bootstrap-scoring.md is proposed and covers one candidate only. Keep its v1 semantics and use the backend-neutral repository from Docs/ADR/055-prompt-studio-db-single-implementation.md. Design selection pending before implementation.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
