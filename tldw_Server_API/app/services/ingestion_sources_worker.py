@@ -31,6 +31,7 @@ from tldw_Server_API.app.core.Ingestion_Sources.attempt import (
 )
 from tldw_Server_API.app.core.Ingestion_Sources.diffing import diff_snapshots
 from tldw_Server_API.app.core.Ingestion_Sources.git_repository import (
+    AppliedGitBlobs,
     build_git_repository_snapshot_with_failures,
 )
 from tldw_Server_API.app.core.Ingestion_Sources.jobs import (
@@ -60,6 +61,7 @@ from tldw_Server_API.app.core.Ingestion_Sources.service import (
     source_sink_acks,
     start_source_sync_job,
     update_source_artifact,
+    update_source_item_state,
     update_source_snapshot,
     upsert_source_item,
 )
@@ -127,8 +129,8 @@ class _SourceDisabled(ValueError):
     """Leave an accepted archive staged rather than marking it failed on disable."""
 
 
-class _AccountTokenPool(Protocol):
-    """Minimal pool interface required for linked-account token lookups."""
+class _SourcePool(Protocol):
+    """Minimal pool interface required for Git source and linked-account lookups."""
 
     def transaction(self) -> Any:
         ...
@@ -297,17 +299,43 @@ def _load_git_repository_snapshot_data(
     config: dict[str, Any],
     sink_type: str,
     access_token: str | None,
+    applied_blobs: AppliedGitBlobs | None = None,
 ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
     return build_git_repository_snapshot_with_failures(
         config,
         sink_type=sink_type,
         access_token=access_token,
+        applied_blobs=applied_blobs,
     )
+
+
+async def _applied_git_blobs(pool: _SourcePool, sink_db: Any, source_id: int) -> AppliedGitBlobs:
+    """Exclude paths whose unacknowledged Notes write can change the diff during recovery."""
+    async with pool.transaction() as db:
+        rows = await list_source_items(db, source_id=source_id, include_absent=False)
+        acknowledged = await source_sink_acks(db, source_id)
+    applied = {}
+    for row in rows:
+        binding = row["binding"]
+        if (
+            row["sync_status"] == "sync_managed"
+            and binding.get("sync_status") == "sync_managed"
+            and binding.get("note_id")
+            and binding.get("git_blob")
+            and row["content_hash"]
+        ):
+            applied[row["normalized_relative_path"]] = (binding["git_blob"], row["content_hash"])
+    if applied:
+        receipts = IngestionSinkReceipts(sink_db, "notes", source_id)
+        for path, receipt_id in await asyncio.to_thread(receipts.identities):
+            if receipt_id != acknowledged.get(path):
+                applied.pop(path, None)
+    return applied
 
 
 async def _resolve_git_repository_access_token(
     *,
-    pool: _AccountTokenPool,
+    pool: _SourcePool,
     source: dict[str, Any],
     user_id: int,
 ) -> str | None:
@@ -334,6 +362,7 @@ async def _load_current_source_snapshot(
     source: dict[str, Any],
     sink_type: str,
     user_id: int,
+    applied_blobs: AppliedGitBlobs | None = None,
 ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
     source_type = str(source.get("source_type") or "").strip().lower()
     if source_type == "local_directory":
@@ -355,6 +384,7 @@ async def _load_current_source_snapshot(
             config=source.get("config") or {},
             sink_type=sink_type,
             access_token=access_token,
+            applied_blobs=applied_blobs,
         )
         return current_items, extraction_failures
 
@@ -367,11 +397,14 @@ def _product_projection(sink_db, sink_type, *, binding, previous, change, policy
                                    change=change, policy=policy)
     status = _sync_status_for_result(sink_type=sink_type, event_type=change["event_type"],
                                      result=result, previous_row=previous)
-    return {
-        "action": result["action"], "status": status,
-        "binding": (_build_notes_binding(sink_db, result, binding) if sink_type == "notes"
-                    else _build_media_binding(result, binding)),
-    }
+    next_binding = (
+        _build_notes_binding(sink_db, result, binding)
+        if sink_type == "notes"
+        else _build_media_binding(result, binding)
+    )
+    if status == "sync_managed" and change.get("git_blob"):
+        next_binding["git_blob"] = change["git_blob"]
+    return {"action": result["action"], "status": status, "binding": next_binding}
 
 
 async def _publish_item_receipt(db, source_id, receipt):
@@ -448,6 +481,21 @@ async def _apply_snapshot_changes(
     }
 
     unchanged = {item["relative_path"] for item in diff_result["unchanged"]}
+    for item in diff_result["unchanged"]:
+        # A newly verified blob can decode to the same text. Refresh the
+        # catalog without writing another note version or changing its ID.
+        unchanged_path = item["relative_path"]
+        if not unchanged_path or not item.get("git_blob"):
+            continue
+        row = all_rows_map[unchanged_path]
+        binding = row["binding"]
+        if binding.get("sync_status") == "sync_managed" and binding.get("note_id"):
+            await update_source_item_state(
+                db,
+                item_id=row["id"],
+                sync_status="sync_managed",
+                binding={**binding, "git_blob": item["git_blob"]},
+            )
     for receipt in recovered:
         result_summary["processed"] += 1
         result_summary[receipt["event"]] += 1
@@ -797,11 +845,17 @@ async def _publish_sync_job(pool, source, attempt, user_id):
     try:
         sink_type = str(source.get("sink_type") or "").strip().lower()
         policy = str(source.get("policy") or "canonical").strip().lower()
+        sink_db = None
+        applied_blobs = None
+        if source["source_type"] == "git_repository" and source["config"].get("repo_url"):
+            sink_db = await asyncio.to_thread(_create_sink_db, sink_type=sink_type, user_id=user_id)
+            applied_blobs = await _applied_git_blobs(pool, sink_db, source_id)
         current_items, extraction_failures = await _load_current_source_snapshot(
             pool=pool,
             source=source,
             sink_type=sink_type,
             user_id=user_id,
+            applied_blobs=applied_blobs,
         )
 
         async with attempt.transaction(pool) as (db, _state, _record):
@@ -819,7 +873,8 @@ async def _publish_sync_job(pool, source, attempt, user_id):
                 )
                 await record_source_result(db, source_id, attempt.job_uuid, attempt.lease, result)
                 return result
-            sink_db = await asyncio.to_thread(_create_sink_db, sink_type=sink_type, user_id=user_id)
+            if sink_db is None:
+                sink_db = await asyncio.to_thread(_create_sink_db, sink_type=sink_type, user_id=user_id)
             result_summary = await _apply_snapshot_changes(
                 db=db,
                 sink_db=sink_db,

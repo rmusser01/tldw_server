@@ -63,6 +63,8 @@ Ingestion_Sources manages persistent sync sources that feed Media DB or Notes fr
 - `service.py` reads and writes the tables for sources, snapshots, artifacts, source items, state, and events. `active_job_id`, `last_successful_snapshot_id`, and item sync status are the progress model.
 - Archive uploads are stored under the ingestion-source artifact path and referenced from artifact rows; workers reload the persisted bytes rather than trusting request-local state.
 - Source identity is intentionally immutable after the first successful sync so a source cannot silently point at a different root or repository.
+- Remote GitHub scans still enumerate the full tree for deletion detection. Managed Notes bindings keep a verified Git blob ID, byte count and extraction policy in `git_blob`. Matching paths reuse their text hash. Changed, legacy, degraded and unreconciled paths fetch content, sharing a single attempt per blob within that scan. A matching text hash refreshes the binding without creating a note version. Bump `_GITHUB_EXTRACTION_POLICY` when changing how Git bytes decode to text.
+- The worker reserves the source before scanning and excludes paths with unacknowledged Notes writes. If a hash-only entry still becomes a creation or update during publication, Notes rejects missing text and the worker marks the path degraded for retry. Missing or malformed tree identities always require a download. A successful note update replaces the binding, so changed text cannot inherit an earlier blob ID.
 
 ### Security And Operations
 
