@@ -29,6 +29,14 @@ Freeze both sources, their rendering and grading contracts, one deterministic pa
 
 This doubles clean held-out inference relative to one pair. Preview the count and the actual examples before launch. Keep the original on a tied lead, incomplete evidence, cancellation or loss of authority. Choosing another saved version remains a separate user action.
 
+## Evidence ownership and version lifecycle
+
+Require a fresh approval of the exact proposed training pairs bound to the launch. Preserve immutable capture evidence across edits. Resolve effective inputs under both renderers and keep both task digests compatible with paired scoring. Freeze only settings the adapter actually honors.
+
+Give each experimental child a distinct name scoped to optimization UUID and role, preserving family and parent links without advancing the ordinary name’s edit history. Retain children after cancellation until explicit deletion. Selection in Compare has no publication effect.
+
+Bind each run to the optimization UUID, protocol, role, case, prompt and preview digest. Verify this binding and the durable grade even on redelivery. Record provider success separately from successful grading. Keep recovery receipts account-scoped and summaries redacted, including run-history lists and exports. Disclose output truncation. Bound snapshots and mutable state separately and measure checkpoint costs before committing to a storage layout. Evidence labels, resource comparisons and interaction prose are descriptive only.
+
 ## Follow-up
 
 Verify the two database backends under [ADR-055](055-prompt-studio-db-single-implementation.md), the family rules in [ADR-153](153-prompt-studio-reviewed-case-provenance.md), old-client behavior and recovery across worker attempts before enabling new submissions.
