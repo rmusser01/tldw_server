@@ -4187,6 +4187,7 @@ def test_approved_background_item_enqueues_lazy_depth_generation(
     assert job["job_type"] == "vn_asset_enqueue_batch"
     batch = service.repo.get_batch(job["payload"]["batch_id"])
     assert batch is not None
+    assert json.loads(batch["recipe_json"])["slots"][0]["parent_item_id"] == item["id"]
     assert batch["total_variants"] == 1
     assert '"variant_count": 1' in batch["options_json"]
     assert f'"slot_ids": [{depth.id}]' in batch["options_json"]
@@ -4208,6 +4209,13 @@ async def test_zero_variant_full_batch_preserves_active_lazy_depth_outcome(
         def generate(self, request: Any) -> ImageGenResult:
             if variant_fails:
                 raise RuntimeError("depth generation failed")
+            from io import BytesIO
+
+            from PIL import Image
+
+            buf = BytesIO()
+            Image.new("L", (2, 2)).save(buf, "PNG")
+            self.content = buf.getvalue()
             return super().generate(request)
 
     pack = service.create_pack(VNAssetPackCreate(title="Active depth", primary_character_id=character_id))
@@ -4250,6 +4258,9 @@ async def test_zero_variant_full_batch_preserves_active_lazy_depth_outcome(
             await worker.handle_generate_variant(child["payload"])
     else:
         await worker.handle_generate_variant(child["payload"])
+        generated = next(row for row in service.repo.list_items(pack.id) if row["slot_id"] == depth.id)
+        assert (generated["parent_item_id"], generated["depth_kind"]) == (item["id"], "prompted")
+        assert (generated["width"], generated["height"]) == (2, 2)
 
     stored_depth = service.repo.get_slot(depth.id)
     assert stored_depth["status"] == ("failed" if variant_fails else "reviewing")
@@ -5066,3 +5077,31 @@ def test_regenerate_item_api_replays_same_idempotency_key_and_conflicts_on_diffe
     )["batch_id"] == first.json()["batch_id"]
     assert conflict.status_code == 409
     assert conflict.json()["detail"]["code"] == "idempotency_key_conflict"
+
+
+@pytest.mark.parametrize("preferred", [False, True])
+def test_selected_depth_never_guesses_between_approved_backgrounds(
+    service: VNAssetPackService,
+    pack_with_slots: SimpleNamespace,
+    preferred: bool,
+) -> None:
+    """Explicit generation pins a preferred variant but leaves ambiguous drafts unattached."""
+    depth = next(slot for slot in pack_with_slots.slots if slot.asset_type == "depth_companion")
+    for index in range(2):
+        parent = service.repo.create_item(
+            pack_id=pack_with_slots.id,
+            slot_id=depth.depends_on_slot_id,
+            variant_index=index,
+            review_status="approved",
+            preferred=preferred and index == 1,
+            width=500,
+            height=400,
+        )
+    batch = service.start_generation(
+        pack_with_slots.id,
+        VNAssetGenerationRequest(slot_ids=[depth.id], variant_count=1),
+    )
+    recipe = json.loads(service.repo.get_batch(batch.batch_id)["recipe_json"])["slots"][0]
+    assert recipe.get("parent_item_id") == (parent["id"] if preferred else None)
+    if preferred:
+        assert (recipe["width"], recipe["height"]) == (500, 400)
