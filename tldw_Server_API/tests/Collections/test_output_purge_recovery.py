@@ -178,15 +178,17 @@ def test_accepted_renewal_between_selection_and_cleanup_keeps_bytes_and_row(reop
     output_id, path = seed(db)
     selected = Event()
     renewed = Event()
-    find = outputs_service.find_outputs_to_purge
+    find = outputs_service.iter_outputs_to_purge
 
     def hold_selection(*args, **kwargs):
         candidates = find(*args, **kwargs)
+        first = next(candidates)
         selected.set()
         assert renewed.wait(10)  # nosec B101
-        return candidates
+        yield first
+        yield from candidates
 
-    monkeypatch.setattr(outputs_service, "find_outputs_to_purge", hold_selection)
+    monkeypatch.setattr(outputs_service, "iter_outputs_to_purge", hold_selection)
     with ThreadPoolExecutor(max_workers=1) as workers:
         future = workers.submit(purge, db)
         try:
@@ -374,7 +376,7 @@ def test_concurrent_shared_path_cleanup_respects_both_admitted_options(reopen, m
     both_delete = delete_a and delete_b
 
     def scan_pending(db):
-        rows = pending(db)
+        rows = list(pending(db))
         selected.wait(15)
         return rows
 
@@ -473,7 +475,7 @@ def _exit_before_final_delete(db_path, output_path):
     cleanup.store.finish = lambda *args: os._exit(17)
     cleanup.purge_candidates(
         db,
-        outputs_service.find_outputs_to_purge(db, FUTURE, 30, True),
+        outputs_service.iter_outputs_to_purge(db, FUTURE, 30, True),
         now_iso=FUTURE,
         grace_days=30,
         include_retention=True,

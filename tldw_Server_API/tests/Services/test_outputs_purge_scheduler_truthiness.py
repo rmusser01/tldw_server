@@ -241,9 +241,9 @@ def _purge_store(monkeypatch, *, retention=None, deleted=None):
         result = retention if soft_deleted_grace_days is None else deleted
         if isinstance(result, Exception):
             raise result
-        return result or {}
+        return (result or {}).items()
 
-    db.list_due_output_paths.side_effect = list_paths
+    db.iter_due_output_paths.side_effect = list_paths
     monkeypatch.setattr(scheduler.CollectionsDatabase, "for_user", lambda user_id: contextlib.nullcontext(db))
     return db
 

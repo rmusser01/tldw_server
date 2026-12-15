@@ -876,7 +876,7 @@ async def purge_outputs(
     now = utc_now_iso()
     try:
         paths = await run_in_threadpool(
-            _outputs_service.find_outputs_to_purge, cdb=cdb, now_iso=now, soft_deleted_grace_days=payload.soft_deleted_grace_days,
+            _outputs_service.iter_outputs_to_purge, cdb=cdb, now_iso=now, soft_deleted_grace_days=payload.soft_deleted_grace_days,
             include_retention=payload.include_retention,
         )
     except (*_OUTPUTS_NONCRITICAL_EXCEPTIONS, DatabaseError):
