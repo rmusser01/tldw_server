@@ -1542,10 +1542,10 @@ class MessageStore:
                 total = conn.execute("SELECT COUNT(*) AS n FROM messages WHERE conversation_id = ? AND deleted = FALSE",
                                      (conversation_id,)).fetchone()["n"]
             output = []
-            # ponytail: at most 200 rows reuse existing live-state proofs; batch only if read latency warrants it.
+            page_images = self.get_message_images_map([str(raw["id"]) for raw in rows], strict=True)
             for raw in rows:
                 row = dict(raw)
-                row["images"] = self.get_message_images(row["id"], strict=True)
+                row["images"] = page_images[str(row["id"])]
                 row["tldw_history_recovery_v1"] = self._history_recovery_projection(row, scope=dict(conversation),
                     owner_client_id=owner_client_id, owner_key=owner_key, conn=conn)
                 row.pop("history_admission_json", None)
@@ -2092,11 +2092,13 @@ class MessageStore:
             logger.error(f"Failed to fetch images for message {message_id}: {e}")
             return []
 
-    def get_message_images_map(self, message_ids: list[str]) -> dict[str, list[dict[str, Any]]]:
-        """Fetch ordered images for many messages in batched queries (non-strict).
+    def get_message_images_map(
+        self, message_ids: list[str], *, strict: bool = False,
+    ) -> dict[str, list[dict[str, Any]]]:
+        """Fetch ordered images for many messages in batched queries.
 
-        Non-strict per-message semantics: a failed read contributes an empty
-        list rather than raising. Mirrors ``get_message_images`` row shape.
+        Protected reads require the same contiguous positions and nonempty data
+        as strict single-message reads. Other callers tolerate unavailable rows.
         """
         unique_ids = list(dict.fromkeys(message_ids))
         images_by_message: dict[str, list[dict[str, Any]]] = {message_id: [] for message_id in unique_ids}
@@ -2118,9 +2120,14 @@ class MessageStore:
                     img_bytes = record.get("image_data")
                     if isinstance(img_bytes, memoryview):
                         record["image_data"] = img_bytes.tobytes()
-                    images_by_message.setdefault(str(record.get("message_id")), []).append(record)
+                    images = images_by_message[str(record["message_id"])]
+                    if strict and (record["position"] != len(images) or not record.get("image_data")):
+                        raise CharactersRAGDBError("Saved chat attachment positions or data are incomplete")
+                    images.append(record)
             return images_by_message  # noqa: TRY300
         except CharactersRAGDBError as e:
+            if strict:
+                raise
             logger.error(f"Failed to fetch images for message batch: {e}")
             return images_by_message
 
@@ -2900,6 +2907,62 @@ class MessageStore:
             last = rows[-1]
             after = (last["timestamp"], last["last_modified"], last["id"])
 
+    def _message_page_with_images(self, cursor: Any, *, ancestry: bool = False) -> list[dict[str, Any]]:
+        """Normalize primary blobs and load ordered attachments for a selected page."""
+        raw_rows = cursor.fetchall()
+        columns = [col[0] for col in cursor.description] if cursor.description else []
+        results: list[dict[str, Any]] = []
+        for row in raw_rows:
+            record = dict(row) if isinstance(row, dict) else {columns[idx]: row[idx] for idx in range(len(columns))}
+            if ancestry:
+                if record["id"] is None:
+                    raise ConflictError("Continuation parent chain crossed conversation boundary.")
+                if record.pop("visits") > 1:
+                    raise ConflictError("Detected a cycle while resolving continuation ancestry.")
+            image_blob = record.get("image_data")
+            if isinstance(image_blob, memoryview):
+                record["image_data"] = image_blob.tobytes()
+            results.append(record)
+        page_images = self.get_message_images_map([str(record["id"]) for record in results])
+        for record in results:
+            record["images"] = page_images.get(str(record["id"]), [])
+        return results
+
+    def get_message_ancestry(
+        self, conversation_id: str, anchor_id: str, limit: int,
+    ) -> list[dict[str, Any]]:
+        """Return a live anchor and its nearest parents, newest first.
+
+        Walk only IDs up to the requested depth. Collapse repeated IDs before
+        fetching blobs so even a cycle cannot multiply the attachment payload.
+        A foreign parent ends the walk and exposes no foreign message content.
+        """
+        if limit <= 0:
+            return []
+        cursor = self._ctx.execute_query(
+            """
+            WITH RECURSIVE ancestry(id, conversation_id, parent_id, depth) AS (
+                SELECT m.id, m.conversation_id, m.parent_message_id, 1
+                  FROM messages m JOIN conversations c ON c.id = m.conversation_id
+                 WHERE m.id = ? AND m.conversation_id = ? AND m.deleted = FALSE AND c.deleted = FALSE
+                UNION ALL
+                SELECT p.id, p.conversation_id, p.parent_message_id, a.depth + 1
+                  FROM ancestry a JOIN messages p ON p.id = TRIM(a.parent_id)
+                  JOIN conversations c ON c.id = p.conversation_id
+                 WHERE a.depth < ? AND a.conversation_id = ? AND p.deleted = FALSE AND c.deleted = FALSE
+            ), chain AS (
+                SELECT id, MIN(depth) AS depth, COUNT(*) AS visits FROM ancestry GROUP BY id
+            )
+            SELECT m.id, m.conversation_id, m.parent_message_id, m.sender, m.content,
+                   m.image_data, m.image_mime_type, m.timestamp, m.ranking,
+                   m.last_modified, m.version, m.client_id, m.deleted, chain.visits
+              FROM chain LEFT JOIN messages m ON m.id = chain.id AND m.conversation_id = ?
+             ORDER BY chain.depth
+            """,
+            (anchor_id, conversation_id, limit, conversation_id, conversation_id),
+        )
+        return self._message_page_with_images(cursor, ancestry=True)
+
     def get_messages_for_conversation(self, conversation_id: str, limit: int = 100, offset: int = 0,
                                       order_by_timestamp: str = "ASC", include_deleted: bool = False, *,
                                       strict_images: bool = False,
@@ -2988,19 +3051,7 @@ class MessageStore:
                             message["image_mime_type"] = image_mime
                 return list(by_id.values())
             cursor = self._ctx.execute_query(query, (conversation_id, limit, offset))
-            raw_rows = cursor.fetchall()
-            columns = [col[0] for col in cursor.description] if cursor.description else []
-            results: list[dict[str, Any]] = []
-            for row in raw_rows:
-                record = dict(row) if isinstance(row, dict) else {columns[idx]: row[idx] for idx in range(len(columns))}
-                image_blob = record.get("image_data")
-                if isinstance(image_blob, memoryview):
-                    record["image_data"] = image_blob.tobytes()
-                results.append(record)
-            page_images = self.get_message_images_map([str(record["id"]) for record in results])
-            for record in results:
-                record["images"] = page_images.get(str(record["id"]), [])
-            return results  # noqa: TRY300
+            return self._message_page_with_images(cursor)
         except CharactersRAGDBError as e:
             logger.error(f"Database error fetching messages for conversation ID {conversation_id}: {e}")
             raise
@@ -3702,9 +3753,15 @@ class MessageStore:
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _metadata_json_value(value: Any) -> Any:
+    def _metadata_json_value(value: Any, *, strict: bool = True) -> Any:
         """Decode stored JSON text while accepting backend-decoded JSON values."""
-        return json.loads(value) if isinstance(value, str) else value
+        try:
+            return json.loads(value) if isinstance(value, str) else value
+        except ValueError:
+            if strict:
+                raise
+            logger.warning("Skipping unreadable optional message metadata field")
+            return None
 
     def _add_message_metadata_with_conn(
         self,
@@ -3812,11 +3869,11 @@ class MessageStore:
         self._ctx.db.ensure_message_metadata_table(force=True)
         return True
 
-    def _message_metadata_from_row(self, row: Any) -> dict[str, Any]:
+    def _message_metadata_from_row(self, row: Any, *, strict: bool = True) -> dict[str, Any]:
         """Decode the same three metadata columns on both backends."""
         return {
-            "tool_calls": self._metadata_json_value(self._row_value(row, "tool_calls_json")),
-            "extra": self._metadata_json_value(self._row_value(row, "extra_json", 1)),
+            "tool_calls": self._metadata_json_value(self._row_value(row, "tool_calls_json"), strict=strict),
+            "extra": self._metadata_json_value(self._row_value(row, "extra_json", 1), strict=strict),
             "last_modified": self._row_value(row, "last_modified", 2),
         }
 
@@ -3853,8 +3910,16 @@ class MessageStore:
                 raise CharactersRAGDBError("Message metadata could not be read completely.") from exc
             return None
 
-    def get_message_metadata_map(self, message_ids: list[str]) -> dict[str, dict[str, Any]]:
-        """Read an arbitrary-size selection through the connection-owning facade."""
+    def get_message_metadata_map(
+        self, message_ids: list[str], *, required_ids: set[str] | None = None,
+    ) -> dict[str, dict[str, Any]]:
+        """Read a selection in one query. By default all rows must decode.
+
+        Best-effort display callers can mark only image rows as required or
+        pass an empty set for purely optional metadata. Optional fields decode
+        independently so a malformed tool list cannot discard valid pins.
+        Absent rows are valid.
+        """
         unique_ids = list(dict.fromkeys(message_ids))
         if not unique_ids:
             return {}
@@ -3885,11 +3950,17 @@ class MessageStore:
                 if not self._heal_message_metadata_table_if_missing(fetch_exc):
                     raise
                 cursor = _fetch()
-            return {
-                str(self._row_value(row, "message_id", 3)): self._message_metadata_from_row(row)
-                for row in cursor.fetchall()
-            }
+            result = {}
+            for row in cursor.fetchall():
+                message_id = str(self._row_value(row, "message_id", 3))
+                result[message_id] = self._message_metadata_from_row(
+                    row, strict=required_ids is None or message_id in required_ids,
+                )
+            return result
         except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
+            if required_ids == set():
+                logger.warning("Optional message metadata could not be read")
+                return {}
             raise CharactersRAGDBError("Message metadata could not be read completely.") from exc
 
     def _get_message_metadata_for_merge(
@@ -4140,7 +4211,7 @@ class MessageStore:
 
             # Attach RAG context via one batched metadata query (was one
             # round-trip per message).
-            message_ids = [msg.get('id') for msg in messages if msg.get('id')]
+            message_ids = [msg["id"] for msg in messages if msg.get("id")]
             if message_ids:
                 metadata_map = self.get_message_metadata_map(message_ids)
                 for msg in messages:
