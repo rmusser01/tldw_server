@@ -6007,21 +6007,26 @@ class WorkspaceStore:
         artifact_id: str,
         export_ref: Mapping[str, Any],
     ) -> None:
-        """Write one receipt only when both its artifact and matching snapshot exist."""
+        """Append a receipt only while the workspace and requested snapshot are available."""
         version_id = export_ref.get("artifact_version_id") or None
+        owner, owner_params = self._ctx.owner_filter(self._ctx.owner_user_id, "w", table="workspaces")
+        # A concurrent deletion must wait for the receipt, or close admission before we select it.
+        lock = " FOR SHARE OF w" if self._ctx.backend_type == BackendType.POSTGRESQL else ""
         with self._ctx.transaction() as conn:
             cursor = conn.execute(
-                "INSERT INTO workspace_artifact_export_receipts "
+                "INSERT INTO workspace_artifact_export_receipts "  # nosec B608 - fixed owner predicate and lock
                 "(workspace_id, artifact_id, artifact_version_id, export_ref_json) "
                 "SELECT a.workspace_id, a.id, v.artifact_version_id, ? "
                 "FROM workspace_artifacts a JOIN workspace_artifact_versions v "
                 "ON v.workspace_id = a.workspace_id AND v.artifact_id = a.id "
-                "WHERE a.workspace_id = ? AND a.id = ? AND v.artifact_version_id = COALESCE(?, a.artifact_version_id)",
-                (self._dump_workspace_artifact_json(dict(export_ref), {}), workspace_id, artifact_id, version_id),
+                "JOIN workspaces w ON w.id = a.workspace_id "
+                "WHERE a.workspace_id = ? AND a.id = ? AND v.artifact_version_id = COALESCE(?, a.artifact_version_id) "
+                "AND w.deleted = FALSE AND w.native_chat_admission_closed = FALSE" + owner + lock,
+                (self._dump_workspace_artifact_json(dict(export_ref), {}), workspace_id, artifact_id, version_id, *owner_params),
             )
             if cursor.rowcount != 1:
                 raise ConflictError(  # noqa: TRY003
-                    f"Workspace artifact version missing for artifact '{artifact_id}'.",
+                    f"Workspace artifact version missing or unavailable for artifact '{artifact_id}'.",
                     entity="workspace_artifact_versions",
                     entity_id=version_id or artifact_id,
                 )

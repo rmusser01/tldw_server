@@ -142,3 +142,24 @@ def test_clone_snapshot_has_ordered_receipts_and_no_cross_artifact_leakage(artif
     snapshot = store.read_workspace_clone_snapshot("w")
     by_id = {item["id"]: list(item["export_refs"]) for item in snapshot.artifacts}
     assert by_id == {"a": [{"legacy": 1}, {"seq": 2}, {"seq": 4}], "other": [{"seq": 3}]}
+
+
+@pytest.mark.parametrize("artifact_db", ["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize("deleted", [False, True])
+def test_receipts_respect_workspace_deletion_fence(artifact_db: CharactersRAGDB, deleted: bool) -> None:
+    """A snapshot selected before closure cannot gain a receipt after admission closes."""
+    store = artifact_db.workspace_store
+    receipt = {"seq": 1, "artifact_version_id": "a:v1"}
+    store.append_workspace_artifact_export_ref("w", "a", receipt)
+    if deleted:
+        assert store.delete_workspace("w", expected_version=1)
+    else:
+        assert store._begin_native_workspace_delete("w", expected_version=1, hard=False)
+    with pytest.raises(ConflictError, match="Workspace artifact version missing or unavailable"):
+        store.append_workspace_artifact_export_ref("w", "a", {**receipt, "seq": 2})
+    with artifact_db.transaction() as conn:
+        count = conn.execute(
+            "SELECT COUNT(*) AS n FROM workspace_artifact_export_receipts WHERE workspace_id=? AND artifact_id=?",
+            ("w", "a"),
+        ).fetchone()
+        assert count["n"] == 1
