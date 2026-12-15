@@ -61,6 +61,45 @@ describe("real shared note keyword reads retain captured ownership", () => {
   })
   afterEach(() => vi.unstubAllGlobals())
 
+  it("shares concurrent keyword stats only until the request settles", async () => {
+    const gate = deferred<unknown>()
+    boundary.request.mockReturnValue(gate.promise)
+    const first = service.getAllNoteKeywordStats()
+    const second = service.getAllNoteKeywordStats()
+    await waitFor(() => expect(boundary.request).toHaveBeenCalled())
+    gate.resolve([{ keyword: "private-alice", note_count: 4 }])
+    expect(await Promise.all([first, second])).toEqual([
+      [{ keyword: "private-alice", noteCount: 4 }],
+      [{ keyword: "private-alice", noteCount: 4 }]
+    ])
+    expect(boundary.request).toHaveBeenCalledTimes(1)
+    boundary.request.mockResolvedValue([])
+    expect(await service.getAllNoteKeywordStats()).toEqual([])
+    expect(boundary.request).toHaveBeenCalledTimes(2)
+  })
+
+  it("does not share a pending stats read across a silent credential rotation", async () => {
+    const gate = deferred<unknown>()
+    boundary.request.mockReturnValueOnce(gate.promise)
+    const old = service.getAllNoteKeywordStats().catch(error => error)
+    await waitFor(() => expect(boundary.request).toHaveBeenCalledTimes(1))
+    boundary.config = config("alice", "https://keywords.test", "second")
+    boundary.request.mockResolvedValue([])
+    try {
+      const fresh = service.getAllNoteKeywordStats()
+      await waitFor(() => expect(boundary.request).toHaveBeenCalledTimes(2))
+      expect(await fresh).toEqual([])
+    } finally {
+      gate.resolve([{ keyword: "private-alice", note_count: 4 }])
+    }
+    expect(await old).toMatchObject({ status: 412 })
+  })
+
+  it("keeps distinct keyword page sizes separate", async () => {
+    await Promise.all([service.getAllNoteKeywordStats(2), service.getAllNoteKeywordStats(5)])
+    expect(boundary.request).toHaveBeenCalledTimes(2)
+  })
+
   for (const operation of operations) {
     it.each(transitions)(`${operation.name} does not reuse old results across %s`, async kind => {
       expect(await operation.run()).toEqual(operation.result("private-alice"))

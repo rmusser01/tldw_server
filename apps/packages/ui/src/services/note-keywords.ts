@@ -19,6 +19,42 @@ export type NoteKeywordStat = {
 type KeywordRequest = (path: string) => Promise<unknown>
 const keywordCredentialFields = ["accessToken", "refreshToken", "apiKey", "apiBearer"] as const
 
+type PendingKeywordRead = {
+  path: string
+  userId: string | number | null
+  config: Readonly<TldwConfig>
+  signal: AbortSignal
+  response: Promise<unknown>
+}
+
+const pendingKeywordReads = new Set<PendingKeywordRead>()
+
+// Share only the transport. Each caller still verifies its own scope before and
+// after every page. Never index by credentials or retain a completed response.
+const requestKeywordPage = async (
+  page: Omit<PendingKeywordRead, "response">,
+  send: () => Promise<unknown>
+): Promise<unknown> => {
+  if (page.config.authSource === "cookie-session" && page.userId === null) return send()
+  for (const pending of pendingKeywordReads) {
+    if (!pending.signal.aborted && pending.path === page.path && pending.userId === page.userId &&
+      servicePromptTargetsMatch(pending.config, page.config) &&
+      keywordCredentialFields.every(key => pending.config[key] === page.config[key])) {
+      return pending.response
+    }
+  }
+  const pending = { ...page, response: send() }
+  pendingKeywordReads.add(pending)
+  const forget = () => pendingKeywordReads.delete(pending)
+  page.signal.addEventListener("abort", forget, { once: true })
+  try {
+    return await pending.response
+  } finally {
+    page.signal.removeEventListener("abort", forget)
+    forget()
+  }
+}
+
 const withKeywordRead = async <T>(read: (request: KeywordRequest) => Promise<T>): Promise<T> => {
   const controller = new AbortController()
   let capturedConfig: Readonly<TldwConfig> | null = null
@@ -60,9 +96,12 @@ const withKeywordRead = async <T>(read: (request: KeywordRequest) => Promise<T>)
       await assertCurrent()
       assertActive()
       // These paths use the captured-config transport, not the Service Prompt allowlist.
-      const response = await bgRequest({
-        path: path as any, method: "GET", configSnapshot, headers, abortSignal: controller.signal
-      })
+      const response = await requestKeywordPage(
+        { path, userId: scope.userId, config: configSnapshot, signal: controller.signal },
+        () => bgRequest({
+          path: path as any, method: "GET", configSnapshot, headers, abortSignal: controller.signal
+        })
+      )
       await assertCurrent()
       assertActive()
       return response
