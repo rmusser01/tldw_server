@@ -1,9 +1,10 @@
-"""Owner-local undo journal and ordered publication of native Chroma media rows."""
+"""Recoverable Chroma and transactional PostgreSQL publication of generated media vectors."""
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import stat
 from contextlib import closing, contextmanager
@@ -13,6 +14,23 @@ from .chroma_storage_errors import ChromaStorageError
 from .db_path_utils import DatabasePaths
 
 _BATCH = 128
+
+
+class MediaVectorConflict(ValueError):
+    """An unrelated row already occupies a generated chunk ID."""
+
+
+def is_generated_media_chunk(key: str, meta: dict | None, media_id: int) -> bool:
+    """Require both the deterministic ID and the generating endpoint's metadata."""
+    if (
+        not isinstance(meta, dict)
+        or meta.get("source") != "media_db"
+        or type(meta.get("media_id")) is not int
+        or meta["media_id"] != media_id
+    ):
+        return False
+    index = meta.get("chunk_index")
+    return type(index) is int and index >= 0 and key == f"media_{media_id}_chunk_{index}"
 
 
 class MediaGenerationSuperseded(ValueError):
@@ -47,6 +65,12 @@ def _initialize(db: sqlite3.Connection) -> None:
             )
             db.execute("CREATE TABLE IF NOT EXISTS prior (id TEXT PRIMARY KEY, data TEXT NOT NULL)")
             db.execute("PRAGMA user_version=1")
+    if db.execute("PRAGMA user_version").fetchone()[0] == 1:
+        # Existing worker journals have no incoming IDs and keep their original recovery semantics.
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("CREATE TABLE IF NOT EXISTS refresh_ids (id TEXT PRIMARY KEY)")
+            db.execute("PRAGMA user_version=2")
 
 
 @contextmanager
@@ -85,7 +109,13 @@ def media_status_current(user_id, config, media_id: int, generation: int):
 
 def _restore(db, collection, media_id: int) -> None:
     # The StorageSession excludes every native reader until all pages are back.
-    collection.delete(where={"media_id": str(media_id)})
+    if db.execute("SELECT 1 FROM refresh_ids LIMIT 1").fetchone():
+        # A user store may also hold manual vectors or imports with matching media_id.
+        incoming = db.execute("SELECT id FROM refresh_ids")
+        while page := incoming.fetchmany(_BATCH):
+            collection.delete(ids=[key for (key,) in page])
+    else:
+        collection.delete(where={"media_id": str(media_id)})
     rows = db.execute("SELECT id, data FROM prior ORDER BY id")
     while page := rows.fetchmany(_BATCH):
         documents, embeddings, metadatas = zip(*(json.loads(data) for _, data in page), strict=True)
@@ -98,6 +128,7 @@ def _restore(db, collection, media_id: int) -> None:
     with db:
         db.execute("DELETE FROM pending")
         db.execute("DELETE FROM prior")
+        db.execute("DELETE FROM refresh_ids")
 
 
 def recover_media_publication(path: Path, client=None) -> None:
@@ -134,15 +165,30 @@ def delete_media_vector_ids(collection, ids: list[str]) -> None:
         collection.delete(ids=ids)
 
 
-def replace_media_vectors(manager, media_id: int, generation: int, *, texts, embeddings, metadatas, model) -> None:
+def replace_media_vectors(
+    manager, media_id: int, generation: int | None, *, texts, embeddings, metadatas, model,
+    store_name: str | None = None, chunk_ids: list[str] | None = None,
+) -> None:
     """Publish one complete media snapshot under the same lock as search and status."""
-    name = media_embedding_collection(manager.user_id)
-    ids = [f"media_{media_id}_chunk_{i}" for i in range(len(texts))]
+    refresh = store_name is not None
+    if refresh:
+        if not chunk_ids or generation is not None:
+            raise ValueError("Expected a nonempty vector store refresh")
+        name, ids = store_name, chunk_ids
+    else:
+        if generation is None:
+            raise ValueError("Missing worker generation")
+        name = media_embedding_collection(manager.user_id)
+        ids = [f"media_{media_id}_chunk_{i}" for i in range(len(texts))]
     current = set(ids)
     with manager.storage_access(), manager.media_publication_database() as db:
-        collection = manager.get_or_create_collection(name)
-        last = db.execute("SELECT generation, chunks FROM published WHERE media=?", (media_id,)).fetchone()
-        if last and generation <= last[0]:
+        if refresh:
+            collection = manager.get_existing_collection_strict(name)
+            last = None
+        else:
+            collection = manager.get_or_create_collection(name)
+            last = db.execute("SELECT generation, chunks FROM published WHERE media=?", (media_id,)).fetchone()
+        if last and generation is not None and generation <= last[0]:
             if generation == last[0] and len(ids) == last[1]:
                 return
             raise MediaGenerationSuperseded(last[1])
@@ -158,7 +204,7 @@ def replace_media_vectors(manager, media_id: int, generation: int, *, texts, emb
             offset = 0
             while True:
                 page = target.get(
-                    where={"media_id": str(media_id)},
+                    where={"media_id": media_id if refresh else str(media_id)},
                     limit=_BATCH,
                     offset=offset,
                     include=["documents", "embeddings", "metadatas"],
@@ -173,16 +219,32 @@ def replace_media_vectors(manager, media_id: int, generation: int, *, texts, emb
                         for key, doc, vec, meta in zip(
                             keys, page["documents"], page["embeddings"], page["metadatas"], strict=True
                         )
+                        if not refresh or is_generated_media_chunk(key, meta, media_id)
                     ),
                 )
                 offset += len(keys)
                 if len(keys) < _BATCH:
                     break
+            if refresh:
+                prior_ids = {key for (key,) in db.execute("SELECT id FROM prior")}
+                # An ID collision can be outside the metadata filter, even without any metadata.
+                for start in range(0, len(ids), _BATCH):
+                    page_ids = ids[start:start + _BATCH]
+                    if set(target.get(ids=page_ids, include=[])["ids"]) - prior_ids:
+                        raise MediaVectorConflict("A generated chunk ID belongs to an unrelated vector")
+                db.executemany("INSERT INTO refresh_ids VALUES (?)", ((key,) for key in ids))
             identity = str(target.id)
             db.execute("INSERT INTO pending VALUES (?,?,?)", (name, media_id, identity))
 
         try:
-            if texts:
+            if refresh:
+                for start in range(0, len(ids), _BATCH):
+                    page = slice(start, start + _BATCH)
+                    collection = manager.store_in_chroma(
+                        name, texts[page], embeddings[page], ids[page], metadatas[page], model,
+                        before_upsert=save_previous if start == 0 else None,
+                    )
+            elif texts:
                 manager.store_in_chroma(name, texts, embeddings, ids, metadatas, model, before_upsert=save_previous)
             else:
                 save_previous(collection)
@@ -191,7 +253,10 @@ def replace_media_vectors(manager, media_id: int, generation: int, *, texts, emb
                 obsolete = [key for (key,) in batch if key not in current]
                 delete_media_vector_ids(collection, obsolete)
             with db:
-                db.execute("INSERT OR REPLACE INTO published VALUES (?,?,?)", (media_id, generation, len(ids)))
+                if refresh:
+                    db.execute("DELETE FROM refresh_ids")
+                else:
+                    db.execute("INSERT OR REPLACE INTO published VALUES (?,?,?)", (media_id, generation, len(ids)))
                 db.execute("DELETE FROM prior")
                 db.execute("DELETE FROM pending")
         except BaseException:
@@ -216,3 +281,39 @@ def publication_database(chroma_path: Path, memory_db: sqlite3.Connection | None
     else:
         _initialize(memory_db)
         yield memory_db
+
+
+def replace_pg_store_media_vectors(conn, table: str, media_id: int, ids, vectors, documents, metadatas) -> None:
+    """Serialize a refresh with competing writes and commit its exact ID changes together."""
+    if not re.fullmatch(r"[a-zA-Z0-9_]+", table):
+        raise ValueError("Invalid vector store table")
+    current = set(ids)
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute(f"LOCK TABLE {table} IN SHARE ROW EXCLUSIVE MODE")
+            cursor.execute(
+                f"SELECT id, metadata FROM {table} WHERE metadata->>'media_id' = %s OR id = ANY(%s)",  # nosec B608
+                (str(media_id), ids),
+            )
+            obsolete = []
+            for key, meta in cursor:
+                if is_generated_media_chunk(key, meta, media_id):
+                    if key not in current:
+                        obsolete.append(key)
+                elif key in current:
+                    raise MediaVectorConflict("A generated chunk ID belongs to an unrelated vector")
+            cursor.executemany(
+                f"INSERT INTO {table} (id, content, metadata, embedding) VALUES (%s, %s, %s, %s) "  # nosec B608
+                "ON CONFLICT (id) DO UPDATE SET content=EXCLUDED.content, metadata=EXCLUDED.metadata, "
+                "embedding=EXCLUDED.embedding",
+                [
+                    (key, doc, json.dumps(meta), vec)
+                    for key, doc, meta, vec in zip(ids, documents, metadatas, vectors, strict=True)
+                ],
+            )
+            if obsolete:
+                cursor.execute(f"DELETE FROM {table} WHERE id = ANY(%s)", (obsolete,))  # nosec B608
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
