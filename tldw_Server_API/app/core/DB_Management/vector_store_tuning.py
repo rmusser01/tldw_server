@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Callable, Mapping
 from contextlib import closing
 from typing import TYPE_CHECKING
 
@@ -19,16 +20,22 @@ def _scope(config: VectorStoreConfig) -> str:
     if dsn := params.get("dsn"):
         # Let libpq interpret both URI and key/value DSNs. Keep passwords out
         # of the digest so changing credentials never creates a new scope.
+        parse: Callable[[str], Mapping[str, object]]
+        parse_error: type[Exception]
         try:
             from psycopg import ProgrammingError
             from psycopg.conninfo import conninfo_to_dict
         except ImportError:  # Same optional driver fallback as the pgvector adapter.
-            from psycopg2 import ProgrammingError
-            from psycopg2.extensions import parse_dsn as conninfo_to_dict
+            from psycopg2 import ProgrammingError as LegacyProgrammingError
+            from psycopg2.extensions import parse_dsn
+
+            parse, parse_error = parse_dsn, LegacyProgrammingError
+        else:
+            parse, parse_error = conninfo_to_dict, ProgrammingError
 
         try:
-            target = conninfo_to_dict(dsn)
-        except ProgrammingError:
+            target = parse(dsn)
+        except parse_error:
             raise ValueError("Invalid pgvector target configuration.") from None
     else:
         target = {**params, "dbname": params.get("database")}
