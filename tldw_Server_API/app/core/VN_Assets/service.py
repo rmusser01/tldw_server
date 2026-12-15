@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import inspect
 import json
 import sqlite3
@@ -693,32 +694,28 @@ class VNAssetPackService:
                 storage_token=storage_token,
             )
 
+        direct_hash = None
+        if storage_token is None:
+            direct_hash = f"{mime_type}:{parent_item_id}:{sprite_cutout}:{hashlib.sha256(image_bytes).hexdigest()}"
         with transaction() as progress:
-            if "item_id" in progress:
-                item_id = progress["item_id"]
-                item = self._require_item_in_pack(pack_id, item_id)
-                if item["slot_id"] != slot_id or item["source"] != "uploaded":
-                    raise ValueError("item_not_found")
-            else:
-                item = self.repo.create_item(
-                    pack_id=pack_id,
-                    capacity_limit=self.item_limit,
-                    slot_id=slot_id,
-                    variant_index=variant_index,
-                    mime_type="image/png" if crop else mime_type,
-                    width=width,
-                    height=height,
-                    bytes=len(image_bytes),
-                    review_status="draft",
-                    source="uploaded",
-                    parent_item_id=parent_item_id,
-                    depth_kind="uploaded" if parent_item_id else None,
-                    has_alpha=True if crop else None,
-                    crop_box=crop,
-                    trim_status="processed" if crop else "unknown",
-                )
-                item_id = int(item["id"])
-                progress["item_id"] = item_id
+            item = self.repo.reserve_upload_item(
+                pack_id=pack_id,
+                capacity_limit=self.item_limit,
+                slot_id=slot_id,
+                variant_index=variant_index,
+                mime_type="image/png" if crop else mime_type,
+                width=width,
+                height=height,
+                bytes=len(image_bytes),
+                parent_item_id=parent_item_id,
+                depth_kind="uploaded" if parent_item_id else None,
+                has_alpha=True if crop else None,
+                crop_box=crop,
+                trim_status="processed" if crop else "unknown",
+                progress=progress,
+                direct_hash=direct_hash,
+            )
+        item_id = int(item["id"])
         # AuthNZ returns the existing registration for this owner/item pair
         # after a crash between its commit and the local attachment.
         try:
@@ -731,8 +728,13 @@ class VNAssetPackService:
                 asset_type=str(slot["asset_type"]),
                 labels=_loads_json(slot["labels_json"], {}),
             )
-            with transaction() as progress:
-                updated_item = self.repo.update_item_storage(
+        except Exception:
+            if storage_token is None:
+                self.repo.delete_item(item_id)
+            raise
+        try:
+            with transaction() as progress, self.repo.generation_transaction():
+                updated_item = self.repo.attach_registered_item(
                     item_id,
                     generated_file_id=int(record["id"]),
                     storage_ref=record.get("storage_path"),
@@ -747,15 +749,15 @@ class VNAssetPackService:
                         }
                     },
                 )
-                if updated_item is None:
-                    raise ValueError("item_not_found")
                 response = self._item_response(updated_item)
                 progress["uploaded"] = response.model_dump(mode="json")
-        except Exception:
-            # A registration failure can be reported after the remote commit.
-            # Keep keyed reservations so the original source reference survives.
-            if storage_token is None:
-                self.repo.delete_item(item_id)
+        except VNAssetGenerationError as exc:
+            if storage_token is not None and exc.code == "vn_asset_storage_handoff_retryable":
+                self.repo.retry_upload_attachment(
+                    owner_user_id=self.owner_user_id,
+                    resource_id=f"pack:{pack_id}:slot:{slot_id}",
+                    storage_token=storage_token,
+                )
             raise
         return response
 
