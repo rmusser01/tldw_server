@@ -233,6 +233,10 @@ def publish_setup_asset(
             return
         if destination.is_symlink():
             raise ValueError("Setup cannot replace a configured symbolic link; choose its model destination")
+        if kind == "file" and destination.is_dir():
+            raise ValueError("Setup model file path already exists as a directory")
+        if kind == "tree" and destination.exists() and not destination.is_dir():
+            raise ValueError("Setup model directory path already exists as a file")
         with tempfile.TemporaryDirectory(dir=state, suffix=".stage") as temp:
             work = Path(temp)
             (work / "setup-owner").write_bytes(b"tldw-setup-asset-v1")

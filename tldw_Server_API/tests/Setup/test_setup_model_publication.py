@@ -476,3 +476,26 @@ def test_download_policy_precedes_skip_and_revision_changes_require_refresh(tmp_
     monkeypatch.setenv("TLDW_SETUP_FORCE_DOWNLOADS", "1")
     fetch("file", dest)
     assert [call["revision"] for call in calls] == ["pinned", "updated"]
+
+
+def test_type_mismatch_preserves_existing_destination_without_downloading(tmp_path, hub, monkeypatch):
+    _cache, calls = hub
+    existing_file = tmp_path / "voices-v1.0.bin"
+    existing_file.write_bytes(b"user voices binary")
+    with pytest.raises(ValueError, match="already exists as a file"):
+        fetch("tree", existing_file)
+    assert existing_file.is_file()
+    assert existing_file.read_bytes() == b"user voices binary"
+    assert calls == []
+
+    existing_dir = tmp_path / "model-dir"
+    existing_dir.mkdir()
+    (existing_dir / "keep.bin").write_bytes(b"user dir file")
+    for force in ("0", "1"):
+        monkeypatch.setenv("TLDW_SETUP_FORCE_DOWNLOADS", force)
+        with pytest.raises(ValueError, match="already exists as a directory"):
+            fetch("file", existing_dir)
+    assert existing_dir.is_dir()
+    assert (existing_dir / "keep.bin").read_bytes() == b"user dir file"
+    assert calls == []
+    assert not list((tmp_path / ".tldw-setup-assets").rglob("inventory.json"))
