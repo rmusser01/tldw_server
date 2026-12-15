@@ -1,6 +1,7 @@
 import { SavedChatFileComposer } from "@/components/Common/Playground/SavedChatFileComposer"
 import type { ChatDropResult } from "@/components/Chat/composer/hooks/useComposerAttachments";
 import { useCompareFromPicker } from "./hooks/useCompareFromPicker";
+import { webSearchSupport } from "./tools-rows";
 import { useCasualComposerDisclosure } from "./hooks/useCasualComposerDisclosure";
 import { useModelSelectorOpenRequests } from "./hooks/useModelSelectorOpenRequests";
 import { useModelSettingsOverlayState } from "@/hooks/useModelSettingsOverlayState"
@@ -5741,7 +5742,7 @@ export const PlaygroundForm = ({
   const toolsSources = { pinned: ragPinnedResults.length, tabs: selectedDocuments.length, files: uploadedFiles.length, sourcesOnly: chatMode === "rag" };
   const toggleInteractiveResponse = () => { openUIRequestRevisionRef.current++; setOpenUIRequestMode((current) => !current); };
   const toolsRows = useComposerToolsRows({
-    hasWebSearch: capabilities ? Boolean(capabilities.hasWebSearch) : null,
+    hasWebSearch: webSearchSupport(capsLoading, capabilities),
     webSearch,
     onToggleWebSearch: handleToggleWebSearch,
     sources: toolsSources,

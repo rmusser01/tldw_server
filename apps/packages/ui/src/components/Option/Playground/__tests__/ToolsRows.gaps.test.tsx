@@ -39,9 +39,11 @@ describe("Tools rows: value lines and focus targets", () => {
     )
   })
 
-  it("shows no Web search row when the server doesn't offer it and it is off", () => {
+  it("keeps the Web search row, off and explained, when the server doesn't offer it", () => {
     render(<RowsPanel hasWebSearch={false} webSearch={false} />)
-    expect(screen.queryByRole("switch", { name: "Web search" })).toBeNull()
+    const toggle = screen.getByRole("switch", { name: "Web search" })
+    expect(toggle).toBeDisabled()
+    expect(toggle).toHaveAccessibleDescription("Off This server doesn't offer web search")
   })
 
   it("adds no reason while it doesn't yet know whether the server offers web search", () => {
@@ -53,6 +55,7 @@ describe("Tools rows: value lines and focus targets", () => {
     render(<RowsPanel modelTools={modelTools({ unavailableReason: "Model tools need MCP" })} />)
     act(() => focusToolsRow("modelTools"))
     expect(document.activeElement).toHaveAccessibleName("Model tools")
+    expect(document.activeElement).toHaveAccessibleDescription("Model tools need MCP")
   })
 
   it("describes each Style preset with the value line", () => {

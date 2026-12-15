@@ -80,14 +80,13 @@ describe("chat-level model settings", () => {
     expect(store().systemPrompt).toBeUndefined()
   })
 
-  it("brings the chat's values back when /chat opens again", () => {
-    store().updateSettings({ temperature: 0.5 })
+  it("shows /chat the instructions another page handed it after an earlier visit", () => {
     store().setChatLevelKeys(CHAT_LEVEL_SETTING_KEYS)
-    store().updateSettings({ temperature: 0.3, systemPrompt: "chat" })
+    store().updateSettings({ systemPrompt: "chat" })
     store().setChatLevelKeys([])
+    store().setSystemPrompt("FROM PROMPTS PAGE")
     store().setChatLevelKeys(CHAT_LEVEL_SETTING_KEYS)
-    expect(store().temperature).toBe(0.3)
-    expect(store().systemPrompt).toBe("chat")
+    expect(store().systemPrompt).toBe("FROM PROMPTS PAGE")
   })
 
   it("brings nothing back after a reset", () => {

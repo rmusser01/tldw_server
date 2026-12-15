@@ -82,10 +82,8 @@ type ChatModelSettingsStore = ChatModelSettings & {
   scopedSettingsByModelKey: Record<string, Partial<ChatModelSettings>>
   /** Keys written to and read from `globalSettings` only, whatever the active model scope. */
   chatLevelKeys: readonly string[]
-  /** While /chat owns chat-level keys: the shared values it set aside, put back when it lets go. */
+  /** While /chat owns chat-level keys: the shared values when it took them, put back when it lets go. */
   chatLevelBaseline?: ChatModelSettings
-  /** While /chat doesn't: its own values from last time, put back when it takes the keys again. */
-  chatLevelStash?: ChatModelSettings
   setChatLevelKeys: (keys: readonly string[]) => void
 
   setActiveSettingsScope: (scopeKey?: string | null) => void
@@ -334,13 +332,12 @@ export const useStoreChatModelSettings = createWithEqualityFn<ChatModelSettingsS
 
     setChatLevelKeys: (keys) =>
       set((state) => {
-        // /chat's values and everyone else's take turns in globalSettings, so neither sees the other's.
-        let { globalSettings, chatLevelBaseline, chatLevelStash } = state
+        // /chat starts from the shared values (a page may have handed it instructions) and gives
+        // them back when it leaves, so other pages never see the last chat's values.
+        let { globalSettings, chatLevelBaseline } = state
         if (keys.length > 0 && state.chatLevelKeys.length === 0) {
           chatLevelBaseline = pickKeys(globalSettings, keys)
-          if (chatLevelStash) globalSettings = { ...withoutKeys(globalSettings, keys), ...chatLevelStash }
         } else if (keys.length === 0 && state.chatLevelKeys.length > 0) {
-          chatLevelStash = pickKeys(globalSettings, state.chatLevelKeys)
           globalSettings = { ...withoutKeys(globalSettings, state.chatLevelKeys), ...chatLevelBaseline }
           chatLevelBaseline = undefined
         }
@@ -348,7 +345,6 @@ export const useStoreChatModelSettings = createWithEqualityFn<ChatModelSettingsS
           chatLevelKeys: keys,
           globalSettings,
           chatLevelBaseline,
-          chatLevelStash,
           ...getEffectiveSettingsState(globalSettings, state.scopedSettingsByModelKey, state.activeSettingsScope, keys)
         }
       }),
@@ -400,8 +396,7 @@ export const useStoreChatModelSettings = createWithEqualityFn<ChatModelSettingsS
         globalSettings: apiProvider === undefined ? EMPTY_GLOBAL_SETTINGS : { apiProvider },
         scopedSettingsByModelKey: {},
         // Everything starts over, so nothing set aside comes back either.
-        chatLevelBaseline: undefined,
-        chatLevelStash: undefined
+        chatLevelBaseline: undefined
       }),
 
     // Individual setters
@@ -544,6 +539,7 @@ const stopWatchingAccount = watchChatAccountChanges((invalidated) => {
     systemPrompt: undefined,
     systemPromptTemplateId: undefined,
     globalSettings: withoutPrompt(state.globalSettings),
+    chatLevelBaseline: state.chatLevelBaseline && withoutPrompt(state.chatLevelBaseline),
     scopedSettingsByModelKey: Object.fromEntries(
       Object.entries(state.scopedSettingsByModelKey).map(([key, settings]) => [key, withoutPrompt(settings)])
     )

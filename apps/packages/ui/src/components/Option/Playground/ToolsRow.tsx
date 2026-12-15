@@ -22,7 +22,7 @@ export const ToolsRow: React.FC<Props> = ({ id, icon: Icon, name, value, reason,
   const describedBy = reason ? `${valueId} ${reasonId}` : valueId
   return (
     // A named group, so focusing the row itself (no enabled control) still says which row it is.
-    <div data-tools-row={id} role="group" aria-labelledby={nameId} tabIndex={-1} className="min-w-0 rounded-md p-2 outline-none focus-visible:ring-2 focus-visible:ring-focus">
+    <div data-tools-row={id} role="group" aria-labelledby={nameId} aria-describedby={describedBy} tabIndex={-1} className="min-w-0 rounded-md p-2 outline-none focus-visible:ring-2 focus-visible:ring-focus">
       <div className="flex min-w-0 items-start gap-2">
       <Icon className="mt-0.5 h-4 w-4 shrink-0 text-text-subtle" aria-hidden="true" />
       <div className="min-w-0 flex-1">

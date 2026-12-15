@@ -43,6 +43,11 @@ export function webSearchRowState(
   }
 }
 
+/** Whether the server offers web search: null only while capabilities load; a failed load counts as no. */
+export function webSearchSupport(loading: boolean, capabilities: { hasWebSearch?: boolean } | null | undefined): boolean | null {
+  return loading ? null : Boolean(capabilities?.hasWebSearch)
+}
+
 export function characterValueLine(i: { name: string | null; sceneOn: boolean }, t: TFunction): string {
   if (!i.name) return t("playground:composer.tools.characterNone", "None")
   return i.sceneOn ? t("playground:composer.tools.characterSceneOn", "{{name}} · scene on", { name: i.name }) : i.name

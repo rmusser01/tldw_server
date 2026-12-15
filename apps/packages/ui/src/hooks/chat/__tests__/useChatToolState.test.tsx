@@ -252,4 +252,21 @@ describe("useChatToolState", () => {
       read.mockRestore()
     }
   })
+
+  it("leaves a chat's record alone when /chat lets go of its values", async () => {
+    await saveChatToolState({
+      history_id: "c1", webSearch: false, toolChoice: "none",
+      instructions: { systemPrompt: "Keep", templateId: null, selectedSystemPrompt: null }, style: { temperature: 0.3 }, updatedAt: 1
+    })
+    const view = renderHook(() => useChatToolState())
+    await open("c1")
+    await waitFor(() => expect(model().systemPrompt).toBe("Keep"))
+    // Playground's cleanup runs before useChatToolState's, so the save subscription still listens.
+    act(() => model().setChatLevelKeys([]))
+    view.unmount()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(await getChatToolState("c1")).toMatchObject({
+      instructions: { systemPrompt: "Keep" }, style: { temperature: 0.3 }, updatedAt: 1
+    })
+  })
 })

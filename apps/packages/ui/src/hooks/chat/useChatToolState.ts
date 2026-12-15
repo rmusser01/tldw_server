@@ -110,6 +110,8 @@ export function useChatToolState(): void {
         save()
     })
     const stopModel = useStoreChatModelSettings.subscribe((state, previous) => {
+      // /chat taking or releasing its keys changes the live values without anyone editing them.
+      if (state.chatLevelKeys !== previous.chatLevelKeys) return
       if (CHAT_TOOL_MODEL_KEYS.some((key) => state[key] !== previous[key])) save()
     })
     return () => {

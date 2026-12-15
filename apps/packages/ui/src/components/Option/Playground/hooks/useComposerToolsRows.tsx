@@ -68,25 +68,22 @@ export function useComposerToolsRows(input: ComposerToolsRowsInput): { thisChat:
           </button>
         }
       />
-      {/* Also shown while on without server support, so its chip has a row and it can be turned off. */}
-      {input.hasWebSearch === true || input.webSearch ? (
-        <ToolsRow
-          id="webSearch"
-          icon={Globe}
-          name={webSearchName}
-          value={webSearch.value}
-          reason={webSearch.reason}
-          control={
-            <Switch
-              data-testid="web-search-toggle"
-              aria-label={webSearchName}
-              checked={input.webSearch}
-              disabled={!webSearch.canTurnOn}
-              onChange={() => input.onToggleWebSearch()}
-            />
-          }
-        />
-      ) : null}
+      <ToolsRow
+        id="webSearch"
+        icon={Globe}
+        name={webSearchName}
+        value={webSearch.value}
+        reason={webSearch.reason}
+        control={
+          <Switch
+            data-testid="web-search-toggle"
+            aria-label={webSearchName}
+            checked={input.webSearch}
+            disabled={!webSearch.canTurnOn}
+            onChange={() => input.onToggleWebSearch()}
+          />
+        }
+      />
       <ToolsRow
         id="instructions"
         icon={FileText}

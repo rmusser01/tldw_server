@@ -85,7 +85,7 @@ export function chatToolValuesFrom(record: Partial<ChatToolStateRecord>): ChatTo
   const style: ChatStyleValues = {}
   for (const key of CHAT_STYLE_KEYS) {
     const value = (record.style as Record<string, unknown> | undefined)?.[key]
-    if (typeof value === "number") style[key] = value
+    if (typeof value === "number" && Number.isFinite(value)) style[key] = value
   }
   return {
     webSearch: typeof record.webSearch === "boolean" ? record.webSearch : defaults.webSearch,

@@ -9,6 +9,11 @@ describe("chatToolValuesFrom", () => {
     })
   })
 
+  it("drops a Style value that isn't a finite number", () => {
+    expect(chatToolValuesFrom({ style: { temperature: Number.NaN, topP: Number.POSITIVE_INFINITY, topK: 2 } } as never).style)
+      .toEqual({ topK: 2 })
+  })
+
   it("keeps a well-formed record as it is", () => {
     const values = {
       webSearch: true,
