@@ -173,6 +173,79 @@ def test_reserved_name_uses_all_function_declarations(key):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("field", [
+    "reasoning_content", "reasoning", "reasoning_details", "thinking",
+    "analysis", "signature", "thinking_signature", "redacted_thinking",
+])
+@pytest.mark.parametrize("part", [0, 1])
+async def test_private_stream_fields_invalidate_every_visual_fragment(field, part):
+    deltas = [
+        {"tool_calls": [_delta(0, "visual", '{"state":')]},
+        {"tool_calls": [{"index": 0, "function": {"arguments": '"curious"}'}}]},
+    ]
+    deltas[part][field] = "private"
+    response, _ = await _stream_visual_fragments(deltas)
+    assert "tldw_visual_state_v1" not in response
+    assert "set_visual_state" not in response
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first,second", [(128, 128), ("0", 0), (0, "0"), (None, 0), (False, 0)])
+async def test_invalid_visual_index_cannot_leak_continuations_to_other_tools(first, second):
+    sibling = {"index": 1, "type": "function", "id": "lookup",
+               "function": {"name": "lookup", "arguments": "{}"}}
+    response, tools = await _stream_visual_fragments([
+        {"tool_calls": [_delta(first, "visual", '{"state":'), sibling]},
+        {"tool_calls": [{"index": second, "function": {"arguments": '"curious"}'}}]},
+    ])
+    assert "set_visual_state" not in response
+    assert "tldw_visual_state_v1" not in response
+    assert "curious" not in response
+    assert "lookup" in response
+    assert [tool["function"] for tool in tools] == [sibling["function"]]
+
+
+def test_out_of_range_quarantine_stays_bounded_and_keeps_named_siblings():
+    calls = visual.VisualCalls(_negotiate())
+    for index in range(128, 300):
+        _consume(calls, _delta(index, "ignored", '{"state":'))
+    assert len(calls.invalid_indices) <= 128
+    assert not calls.calls
+    sibling = {"index": 301, "function": {"name": "lookup", "arguments": "{}"}}
+    delta = {"tool_calls": [{"index": "299", "function": {"arguments": '"curious"}'}}, sibling]}
+    calls.filter_delta(delta)
+    assert delta == {"tool_calls": [sibling]}
+    assert calls.events() == []
+
+
+async def _stream_visual_fragments(deltas):
+    from tldw_Server_API.app.core.Chat.streaming_utils import create_streaming_response_with_timeout
+    from tldw_Server_API.app.core.LLM_Calls.sse import sse_data, sse_done
+
+    calls = visual.VisualCalls(_negotiate())
+    saved = []
+
+    async def provider():
+        for delta in deltas:
+            yield sse_data({"choices": [{"index": 0, "delta": delta}]})
+        yield sse_data({"choices": [{"index": 0, "delta": {"content": "Answer"}}]})
+        yield sse_data({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
+        yield sse_done()
+
+    def save(text, tools, function, generation):
+        saved.append(tools)
+        calls.settled = True
+        return "message"
+
+    response = "".join([chunk async for chunk in create_streaming_response_with_timeout(
+        stream=provider(), conversation_id="chat", model_name="gpt-4o-mini", visual_calls=calls,
+        save_callback=save, defer_provider_finish=True,
+    )])
+    assert "Answer" in response
+    return response, saved[0]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("late", [True, False])
 async def test_first_finish_freezes_visuals_without_losing_usage(late):
     from tldw_Server_API.app.core.Chat.streaming_utils import create_streaming_response_with_timeout

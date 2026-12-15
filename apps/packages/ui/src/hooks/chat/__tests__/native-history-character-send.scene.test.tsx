@@ -579,6 +579,51 @@ describe("native admitted reasoning progress", () => {
     }
   )
 
+  it.each(["revoke", "replace"])(
+    "stops native Roleplay dispatch if sharing changes during settings (%s)", async (change) => {
+      const mounted = await mountAdmitted(false, "fresh", visualScope)
+      const previous = useStoreMessageOption.getState()
+      useStoreMessageOption.setState({
+        serverChatAssistantKind: "character", serverChatCharacterId: "12"
+      })
+      const grant = () => permitVisualStates({
+        ownerKey: chatDraftOwnerKey(visualScope), conversationId: "native-reasoning-chat",
+        characterId: "12", isCurrent: () => true
+      }, ["curious"], "gpt-4o-mini")
+      let revoke = grant()
+      let resume!: () => void
+      const held = new Promise<void>((resolve) => { resume = resolve })
+      io.settings.mockImplementationOnce(async () => {
+        await held
+        return { conversation_id: "native-reasoning-chat", settings: {} }
+      })
+      const pending = sendNativeHistoryCharacter({ ...mounted.params, model: "openai:gpt-4o-mini" })
+        .catch(error => error)
+      try {
+        await waitFor(() => expect(io.settings).toHaveBeenCalledOnce())
+        revoke()
+        if (change === "replace") revoke = grant()
+        mounted.release()
+        resume()
+        const result = await pending
+        expect(io.stream).not.toHaveBeenCalled()
+        expect(result).toMatchObject({ message: "stale_selection" })
+        expect(await mounted.journal()).toHaveLength(0)
+        expect(useStoreMessageOption.getState().messages).toEqual(mounted.originalRows)
+        expect(mounted.params.releaseActivity).toHaveBeenCalledOnce()
+      } finally {
+        resume()
+        mounted.release()
+        revoke()
+        mounted.selection.unmount()
+        useStoreMessageOption.setState({
+          serverChatAssistantKind: previous.serverChatAssistantKind,
+          serverChatCharacterId: previous.serverChatCharacterId
+        })
+      }
+    }
+  )
+
   it.each(["conflict", "missing", "legacy"] as const)(
     "keeps tool cues separate from cleaned saved portrait history (%s)", async (mode) => {
       const mounted = await mountAdmitted(false, "fresh", visualScope, mode)

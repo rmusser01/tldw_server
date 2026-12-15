@@ -40,6 +40,12 @@ export function permitVisualStates(
   }
 }
 
+// An identical replacement is a new decision, even if it names the same model.
+export function captureVisualStreamPermission() {
+  const original = grant
+  return () => !!original && grant === original && original.isCurrent()
+}
+
 export function wantsVisualStream(
   ownerKey: string,
   conversationId: string,

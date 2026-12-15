@@ -36,7 +36,7 @@ from tldw_Server_API.app.core.Chat.retained_thinking import (
     sanitize_provider_continuation,
     sanitize_retained_thinking,
 )
-from tldw_Server_API.app.core.Chat.visual_state_tool import MODE_FIELD, STATE_FIELD, VisualCalls
+from tldw_Server_API.app.core.Chat.visual_state_tool import MODE_FIELD, STATE_FIELD, VisualCalls, stream_tool_index
 from tldw_Server_API.app.core.config import load_comprehensive_config
 from tldw_Server_API.app.core.exception_types import ModerationExecutionError
 from tldw_Server_API.app.core.LLM_Calls import bounded_daemon as bounded_daemon_module
@@ -1708,13 +1708,7 @@ class StreamingResponseHandler:
         for idx, entry in enumerate(tool_calls):
             if not isinstance(entry, dict):
                 continue
-            call_index = entry.get("index")
-            if call_index is None:
-                call_index = idx
-            try:
-                call_index = int(call_index)
-            except _STREAMING_NONCRITICAL_EXCEPTIONS:
-                call_index = idx
+            call_index = stream_tool_index(entry, idx)
 
             # Bounds check to prevent memory exhaustion
             if call_index < 0 or call_index > MAX_TOOL_CALL_INDEX:
@@ -2156,6 +2150,9 @@ class StreamingResponseHandler:
                                 if not isinstance(delta, dict):
                                     delta = {}
 
+                                has_thinking = self._has_thinking_or_signature_delta(
+                                    delta, extra_reasoning=extra_reasoning
+                                )
                                 if delta.get("tool_calls") or delta.get("function_call"):
                                     self.semantic_output_seen = True
                                     first_output_pending = True
@@ -2163,7 +2160,7 @@ class StreamingResponseHandler:
                                     self.visual_calls.filter_delta(
                                         delta, assistant=(
                                             len(choices) == 1 and type(index) is int and index == 0
-                                            and "event" not in data and not extra_reasoning
+                                            and "event" not in data and not extra_reasoning and not has_thinking
                                         ),
                                     )
                                 tool_calls_delta = delta.get("tool_calls")
@@ -2174,7 +2171,7 @@ class StreamingResponseHandler:
                                 function_call_delta = delta.get("function_call")
                                 if function_call_delta:
                                     self._accumulate_function_call(function_call_delta)
-                                if self._has_thinking_or_signature_delta(delta, extra_reasoning=extra_reasoning):
+                                if has_thinking:
                                     self.semantic_output_seen = True
                                     first_output_pending = True
                                     self._accumulate_thinking_delta(delta, extra_reasoning=extra_reasoning)

@@ -3,7 +3,7 @@ import {
   retireCharacterVisualTurn,
   type CharacterVisualTurn
 } from "@/services/character-visual-state"
-import { canShareVisualStates, subscribeVisualStatePermission } from "@/services/visual-state-permission"
+import { canShareVisualStates, captureVisualStreamPermission, subscribeVisualStatePermission } from "@/services/visual-state-permission"
 import { isSnapshotAddress, settleCharacterVisualTurn } from "./character-visual-settlement"
 import { createCharacterEmoteStream } from "./character-emote-stream"
 import { isSavedRoleplayConversation, requireSettledRoleplay, shouldResumeRoleplay } from "./roleplay-resume-source"
@@ -252,9 +252,14 @@ export const sendNativeHistoryCharacter = async (
       params.releaseActivity()
     }
   }
-  if (!explicitAction && !existing && !greetingSeed && isSavedRoleplayConversation(controller)) {
+  // Bypassing saved Roleplay changes which model receives the message. Pin
+  // that choice through preparation even when this turn has no artwork offer.
+  const routeIsCurrent = !explicitAction && !existing && !greetingSeed && isSavedRoleplayConversation(controller)
+    ? captureVisualStreamPermission()
+    : null
+  if (routeIsCurrent) {
     const { view, bookmarkScope, owner } = resumeOrigin
-    const current = () => params.originIsCurrent() && draftIsCurrent() &&
+    const current = () => routeIsCurrent() && params.originIsCurrent() && draftIsCurrent() &&
       owner?.kind === "native" && owner.validate_lease() &&
       controller.getCurrent().owner === owner && controller.getCurrent().view === view
     try {
@@ -579,6 +584,7 @@ export const sendNativeHistoryCharacter = async (
       )
     }
     const preparingIsCurrent = () =>
+      (!routeIsCurrent || routeIsCurrent()) &&
       sameView() &&
       selectionCurrent() &&
       leaseValid() &&
@@ -897,6 +903,7 @@ export const sendNativeHistoryCharacter = async (
           signal
         })
       }
+      if (routeIsCurrent && !routeIsCurrent()) throw new Error("stale_selection")
       dispatched = true
       // The transport sets stream=true. Never give it the frozen provenance object.
       const payload = structuredClone(prepared.payload) as ChatCompletionRequest

@@ -198,12 +198,21 @@ class _Call:
         return value if isinstance(value, str) and value in offer.states else None
 
 
+def stream_tool_index(entry: dict[str, Any], position: int) -> int:
+    """Match generic stream assembly for tracking, never for visual authorization."""
+    try:
+        return int(entry.get("index", position))
+    except (ValueError, TypeError, OverflowError):
+        return position
+
+
 class VisualCalls:
     """Strip the reserved channel even when the client did not negotiate it."""
 
     def __init__(self, turn: VisualTurn | None):
         self.turn = turn
         self.calls: dict[int, _Call | None] = {}
+        self.invalid_indices: set[int] = set()
         self.legacy = False
         self.settled = False
 
@@ -218,15 +227,27 @@ class VisualCalls:
             if is_reserved(entries):
                 delta.pop("tool_calls")
             return
-        assistant = assistant and delta.get("role", "assistant") == "assistant" and not any(
-            delta.get(k) for k in ("reasoning_content", "reasoning", "thinking", "refusal")
-        )
+        assistant = assistant and delta.get("role", "assistant") == "assistant" and not delta.get("refusal")
         siblings = []
-        for entry in entries:
-            index = entry.get("index") if isinstance(entry, dict) else None
-            if type(index) is not int or not 0 <= index < _MAX_CALLS:
-                if not is_reserved(entry):
-                    siblings.append(entry)
+        for position, entry in enumerate(entries):
+            if not isinstance(entry, dict):
+                siblings.append(entry)
+                continue
+            index = stream_tool_index(entry, position)
+            # A malformed opener still owns its subsequent argument fragments.
+            # Bound the quarantine separately from valid visual slots. At capacity
+            # discard ambiguous out-of-range continuations, never ordinary openers.
+            if not 0 <= index < _MAX_CALLS:
+                if is_reserved(entry):
+                    if len(self.invalid_indices) < _MAX_CALLS:
+                        self.invalid_indices.add(index)
+                elif index not in self.invalid_indices:
+                    function = entry.get("function")
+                    if len(self.invalid_indices) < _MAX_CALLS or (isinstance(function, dict) and function.get("name")):
+                        siblings.append(entry)
+                continue
+            if type(entry.get("index")) is not int and (is_reserved(entry) or index in self.calls):
+                self.calls[index] = None
                 continue
             if index not in self.calls:
                 if not is_reserved(entry):
