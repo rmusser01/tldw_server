@@ -98,6 +98,8 @@ def _sqlite_allows_creation(db_path: str) -> bool:
 class _PublicationSQLiteCursor(sqlite3.Cursor):
     """Retained cursors consult their connection's live generation fence."""
 
+    connection: "_PublicationSQLiteConnection"
+
     def execute(self, *args, **kwargs):
         """Dispatch with current-command refusal attribution."""
         with self.connection._publication_dispatch():

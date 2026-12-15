@@ -177,7 +177,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     KeywordPublicationCommittedCleanupError,
 )
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-from tldw_Server_API.app.core.DB_Management.transaction_utils import sync_db_transaction
+from tldw_Server_API.app.core.DB_Management.transaction_utils import sync_keyword_publication
 from tldw_Server_API.app.core.exceptions import (
     LLMPolicyRefusal,
     LLMQuotaExceededError,
@@ -2091,7 +2091,7 @@ def save_chat_knowledge(
                 )
         else:
             try:
-                with db._keyword_publication() as conn:
+                with sync_keyword_publication(db) as conn:
                     note_id = db.add_note(
                         title=note_title,
                         content=payload.snippet,
@@ -2103,7 +2103,7 @@ def save_chat_knowledge(
                         raise CharactersRAGDBError("Snippet note creation returned no ID")
                     if payload.tags:
                         # Skip only rejected inputs. A failed mutation must abort the whole save.
-                        keyword_ids = {}
+                        keyword_ids: dict[int, None] = {}
                         missing = []
                         rejected = 0
                         for tag in payload.tags:
