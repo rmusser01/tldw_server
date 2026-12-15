@@ -5741,7 +5741,7 @@ export const PlaygroundForm = ({
   const toolsSources = { pinned: ragPinnedResults.length, tabs: selectedDocuments.length, files: uploadedFiles.length, sourcesOnly: chatMode === "rag" };
   const toggleInteractiveResponse = () => { openUIRequestRevisionRef.current++; setOpenUIRequestMode((current) => !current); };
   const toolsRows = useComposerToolsRows({
-    hasWebSearch: !!capabilities?.hasWebSearch,
+    hasWebSearch: capabilities ? Boolean(capabilities.hasWebSearch) : null,
     webSearch,
     onToggleWebSearch: handleToggleWebSearch,
     sources: toolsSources,
