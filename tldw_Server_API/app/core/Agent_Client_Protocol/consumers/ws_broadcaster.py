@@ -34,12 +34,14 @@ SendCallback = Callable[[str], Awaitable[None]]
 class _ConnectionInfo:
     """Internal bookkeeping for a single WebSocket connection."""
 
-    __slots__ = ("conn_id", "send_callback", "verbosity")
+    __slots__ = ("conn_id", "send_callback", "verbosity", "ready", "replay_through")
 
     def __init__(self, conn_id: str, send_callback: SendCallback, verbosity: str) -> None:
         self.conn_id = conn_id
         self.send_callback = send_callback
         self.verbosity = verbosity
+        self.ready = asyncio.Event()
+        self.replay_through = 0
 
 
 class WSBroadcaster(EventConsumer):
@@ -71,8 +73,6 @@ class WSBroadcaster(EventConsumer):
         self._bus: SessionEventBus | None = None
         self._queue: asyncio.Queue[AgentEvent] | None = None
         self._task: asyncio.Task[None] | None = None
-        self._running: bool = False
-        self._stop_event: asyncio.Event = asyncio.Event()
 
     # ------------------------------------------------------------------ #
     # Connection management
@@ -93,16 +93,26 @@ class WSBroadcaster(EventConsumer):
         """
         info = _ConnectionInfo(conn_id, send_callback, verbosity)
 
-        # Replay buffered events before going live
+        # Install the target before the first await. The reader can receive a
+        # new event during replay, but its send waits for this connection.
+        self._connections[conn_id] = info
         if from_sequence > 0 and self._bus is not None:
+            info.replay_through = self._bus.current_sequence
+
             async def _emit(event: AgentEvent) -> None:
                 if _passes_filter(event.kind, verbosity):
                     msg = json.dumps(event.to_dict())
                     await send_callback(msg)
 
-            await replay_events(self._bus, from_sequence, _emit)
-
-        self._connections[conn_id] = info
+            try:
+                await replay_events(self._bus, from_sequence, _emit)
+            except (Exception, asyncio.CancelledError):
+                self.remove_connection(conn_id)
+                raise
+            finally:
+                info.ready.set()
+        else:
+            info.ready.set()
 
     def remove_connection(self, conn_id: str) -> None:
         """Unregister a WebSocket connection."""
@@ -126,7 +136,8 @@ class WSBroadcaster(EventConsumer):
         """
         targets = [
             info for info in self._connections.values()
-            if _passes_filter(event.kind, info.verbosity)
+            if (not info.replay_through or event.sequence > info.replay_through)
+            and _passes_filter(event.kind, info.verbosity)
         ]
         if not targets:
             return
@@ -135,7 +146,9 @@ class WSBroadcaster(EventConsumer):
 
         async def _safe_send(info: _ConnectionInfo) -> None:
             try:
-                await info.send_callback(msg)
+                await info.ready.wait()
+                if self._connections.get(info.conn_id) is info:
+                    await info.send_callback(msg)
             except Exception:
                 logger.warning(
                     "WSBroadcaster: send failed for conn {}, removing",
@@ -146,18 +159,28 @@ class WSBroadcaster(EventConsumer):
 
         await asyncio.gather(*(_safe_send(info) for info in targets))
 
-    async def start(self, bus: SessionEventBus) -> None:
-        """Subscribe to *bus* and spawn the consume-loop task."""
+    async def start(
+        self,
+        bus: SessionEventBus,
+        *,
+        from_sequence: int = 0,
+        replay_to: SendCallback | None = None,
+    ) -> None:
+        """Subscribe once and finish any dedicated replay before starting the reader."""
         self._bus = bus
-        self._queue = bus.subscribe(self.consumer_id)
-        self._running = True
-        self._stop_event.clear()
+        queue = bus.subscribe(self.consumer_id, from_sequence=from_sequence)
+        self._queue = queue
+        if replay_to is not None:
+            for event in queue.initial_replay():
+                await replay_to(json.dumps(event.to_dict()))
         self._task = asyncio.create_task(self._consume_loop())
 
     async def stop(self) -> None:
         """Signal the consume loop to exit and unsubscribe."""
-        self._running = False
-        self._stop_event.set()
+        if self._bus is not None:
+            self._bus.unsubscribe(self.consumer_id)
+            self._bus = None
+        self._connections.clear()
         if self._task is not None:
             self._task.cancel()
             try:
@@ -165,33 +188,14 @@ class WSBroadcaster(EventConsumer):
             except asyncio.CancelledError:
                 pass
             self._task = None
-        if self._bus is not None:
-            self._bus.unsubscribe(self.consumer_id)
-            self._bus = None
-
-    # ------------------------------------------------------------------ #
-    # Internal
-    # ------------------------------------------------------------------ #
+        self._queue = None
 
     async def _consume_loop(self) -> None:
-        """Read events from the queue and dispatch to connections."""
+        """Read directly so cancelling this task also cancels the pending get."""
         if self._queue is None:
             return
-        stop_task = asyncio.create_task(self._stop_event.wait())
-        try:
-            while self._running:
-                get_task = asyncio.create_task(self._queue.get())
-                done, _ = await asyncio.wait(
-                    {get_task, stop_task}, return_when=asyncio.FIRST_COMPLETED,
-                )
-                if stop_task in done:
-                    get_task.cancel()
-                    break
-                await self.on_event(get_task.result())
-        except asyncio.CancelledError:
-            pass
-        finally:
-            stop_task.cancel()
+        while True:
+            await self.on_event(await self._queue.get())
 
 
 def _passes_filter(kind: AgentEventKind, verbosity: str) -> bool:
@@ -229,7 +233,7 @@ async def start_reconnect_replay(
             ``consumer_id`` (``ws_broadcaster:<conn_id>``).
         send_callback: Awaitable callback that delivers each serialized event
             to the reconnected WebSocket.
-        from_sequence: Sequence number after which buffered events are
+        from_sequence: First sequence number (inclusive) whose events are
             replayed to the new connection.
 
     Returns:
@@ -242,14 +246,10 @@ async def start_reconnect_replay(
             stopped (best-effort) first.
     """
     broadcaster = WSBroadcaster(consumer_id=f"ws_broadcaster:{conn_id}")
-    await broadcaster.start(bus)
     try:
-        await broadcaster.add_connection(
-            conn_id=conn_id,
-            send_callback=send_callback,
-            from_sequence=from_sequence,
-        )
-    except Exception:
+        await broadcaster.add_connection(conn_id=conn_id, send_callback=send_callback)
+        await broadcaster.start(bus, from_sequence=from_sequence, replay_to=send_callback)
+    except (Exception, asyncio.CancelledError):
         # replay/send can fail mid-registration; without this stop() the
         # bus subscription and consume task would leak (caller never gets
         # the broadcaster reference to clean up)
