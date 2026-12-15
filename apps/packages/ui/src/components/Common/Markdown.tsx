@@ -30,6 +30,7 @@ import {
 } from "@/types/chat-settings"
 import { normalizeLanguage, resolveTheme, safeLanguage } from "@/utils/code-theme"
 import {
+  createChatHeadingOutline,
   normalizeChatRichTextMode,
   renderStCompatMarkdownToHtml
 } from "@/utils/chat-rich-text"
@@ -55,7 +56,29 @@ const MANAGED_ASSET_MARKER = "flashcard-asset://"
 // re-parses the message on every render, whatever these identities are. The
 // `Markdown` export is wrapped in React.memo so unchanged messages skip that.
 const REMARK_PLUGINS = [remarkGfm, remarkMath]
+type MarkdownParent = Pick<NonNullable<ExtraProps["node"]>, "children">
+
+// Compute the outline in document order before React renders any headings.
+const rehypeChatHeadings = () => (tree: MarkdownParent) => {
+  const nextHeading = createChatHeadingOutline()
+  const visit = (parent: MarkdownParent) => {
+    for (const child of parent.children) {
+      if (child.type !== "element") continue
+      if (/^h[1-6]$/.test(child.tagName)) {
+        const original = child.tagName
+        child.tagName = nextHeading(original)
+        if (original !== child.tagName) {
+          child.properties["data-chat-markdown-heading"] = original
+        }
+      }
+      visit(child)
+    }
+  }
+  visit(tree)
+}
+
 const REHYPE_PLUGINS = [rehypeKatex]
+const CHAT_REHYPE_PLUGINS = [rehypeChatHeadings, rehypeKatex]
 const SAFE_URL_PROTOCOL = /^(https?:|mailto:|tel:|blob:)/i
 const DATA_IMAGE_URL_PROTOCOL = /^data:image\//i
 const FENCE_START = /^(\s*)(`{3,}|~{3,})([^\n]*)$/
@@ -182,6 +205,7 @@ function MarkdownContent({
   allowExternalImages,
   richTextModeOverride,
   headingAnchorIds,
+  nestHeadings = false,
   enableCodeArtifactActions = true,
   enableMermaidDiagrams = false,
   enableMermaidArtifactActions = false,
@@ -195,6 +219,7 @@ function MarkdownContent({
   allowExternalImages?: boolean
   richTextModeOverride?: ChatRichTextMode
   headingAnchorIds?: string[]
+  nestHeadings?: boolean
   enableCodeArtifactActions?: boolean
   enableMermaidDiagrams?: boolean
   enableMermaidArtifactActions?: boolean
@@ -315,9 +340,10 @@ function MarkdownContent({
     if (richTextMode !== "st_compat") return ""
     return renderStCompatMarkdownToHtml(
       processedMessage,
-      resolvedAllowExternalImages
+      resolvedAllowExternalImages,
+      nestHeadings
     )
-  }, [processedMessage, resolvedAllowExternalImages, richTextMode])
+  }, [nestHeadings, processedMessage, resolvedAllowExternalImages, richTextMode])
   const hasManagedAssetImages = React.useMemo(
     () => processedMessage.includes(MANAGED_ASSET_MARKER),
     [processedMessage]
@@ -390,7 +416,7 @@ function MarkdownContent({
       <MarkdownRenderContext.Provider value={renderContext}>
         <ReactMarkdown
           remarkPlugins={REMARK_PLUGINS}
-          rehypePlugins={REHYPE_PLUGINS}
+          rehypePlugins={nestHeadings ? CHAT_REHYPE_PLUGINS : REHYPE_PLUGINS}
           urlTransform={transformMarkdownUrl}
           components={MARKDOWN_COMPONENTS}
         >
@@ -488,6 +514,7 @@ const renderHighlightedChildren = (
 
 const createHeading = (Tag: "h1" | "h2" | "h3" | "h4" | "h5" | "h6") =>
   function MarkdownHeading({
+    node: _node,
     children,
     ...props
   }: React.ComponentProps<"h1"> & ExtraProps) {
@@ -498,7 +525,11 @@ const createHeading = (Tag: "h1" | "h2" | "h3" | "h4" | "h5" | "h6") =>
     const anchorProps = anchorId
       ? { "data-section-anchor": anchorId, id: anchorId }
       : {}
-    return <Tag {...props} {...anchorProps}>{renderHighlightedChildren(children, searchQuery)}</Tag>
+    return (
+      <Tag {...props} {...anchorProps}>
+        {renderHighlightedChildren(children, searchQuery)}
+      </Tag>
+    )
   }
 
 // Tag components live at module level so their identity never changes.
@@ -578,55 +609,29 @@ const MARKDOWN_COMPONENTS: Components = {
     }
 
     if (codeBlockVariant === "plain") {
-      return <div className="my-2 rounded-lg border border-border bg-surface2/70 px-3 py-2 text-xs font-mono leading-relaxed text-text whitespace-pre overflow-x-auto">{value}</div>
-    }
-    if (codeBlockVariant === "compact") {
-      const highlightLanguage = rawLanguage ? normalizedLanguage : "plaintext"
       return (
-        <div data-code-block className={`not-prose my-2 rounded-lg border border-border bg-surface2/70 ${CODE_BLOCK_GROUP_CLASS}`}>
-          <CodeBlockToolbar language={highlightLanguage} value={value} />
-          <div className="overflow-x-auto px-3 py-2">
-            <Highlight code={value} language={safeLanguage(highlightLanguage)} theme={codeTheme === "auto" ? autoCodeTheme : resolveTheme(codeTheme || "dracula")}>
-              {({ className: highlightClassName, style, tokens, getLineProps, getTokenProps }) => (
-                <pre
-                  className={`${highlightClassName} m-0 text-xs font-mono leading-relaxed`}
-                  style={{
-                    ...style,
-                    backgroundColor: "transparent",
-                    fontFamily: "var(--font-mono)",
-                  }}
-                >
-                  {tokens.map((line, i) => {
-                    const { key: _lineKey, ...lineProps } = getLineProps({
-                      line,
-                      key: i
-                    })
-                    return (
-                      <div key={i} {...lineProps}>
-                        {line.map((token, key) => {
-                          const { key: _tokenKey, ...tokenProps } =
-                            getTokenProps({ token, key })
-                          return <span key={key} {...tokenProps} />
-                        })}
-                      </div>
-                    )
-                  })}
-                </pre>
-              )}
-            </Highlight>
-          </div>
-        </div>
+        <pre className="not-prose my-2 overflow-x-auto whitespace-pre rounded-lg border border-border bg-surface2/70 px-3 py-2 font-mono text-xs leading-relaxed text-text">
+          <code className="[font:inherit]">{value}</code>
+        </pre>
       )
     }
-    if (codeBlockVariant === "github") {
+    if (codeBlockVariant === "compact" || codeBlockVariant === "github") {
+      const isGithub = codeBlockVariant === "github"
+      const frameClass = isGithub ? "rounded-md border-border/80" : "rounded-lg border-border"
+      const paddingClass = isGithub ? "px-4 py-3" : "px-3 py-2"
+      const theme = isGithub || codeTheme === "auto"
+        ? autoCodeTheme
+        : resolveTheme(codeTheme || "dracula")
       return (
-        <div data-code-block className={`not-prose my-2 rounded-md border border-border/80 bg-surface2/70 ${CODE_BLOCK_GROUP_CLASS}`}>
+        <div
+          data-code-block
+          className={`not-prose my-2 border bg-surface2/70 ${frameClass} ${CODE_BLOCK_GROUP_CLASS}`}>
           <CodeBlockToolbar language={normalizedLanguage} value={value} />
-          <div className="overflow-x-auto px-4 py-3">
+          <div className={`overflow-x-auto ${paddingClass}`}>
             <Highlight
               code={value}
               language={safeLanguage(normalizedLanguage)}
-              theme={autoCodeTheme}
+              theme={theme}
             >
               {({
                 className: highlightClassName,
@@ -643,21 +648,16 @@ const MARKDOWN_COMPONENTS: Components = {
                     fontFamily: "var(--font-mono)"
                   }}
                 >
-                  {tokens.map((line, i) => {
-                    const { key: _lineKey, ...lineProps } = getLineProps({
-                      line,
-                      key: i
-                    })
-                    return (
-                      <div key={i} {...lineProps}>
-                        {line.map((token, key) => {
-                          const { key: _tokenKey, ...tokenProps } =
-                            getTokenProps({ token, key })
-                          return <span key={key} {...tokenProps} />
-                        })}
-                      </div>
-                    )
-                  })}
+                  <code className="[font:inherit]">
+                    {tokens.map((line, lineIndex) => (
+                      <span key={lineIndex} {...getLineProps({ line })}>
+                        {line.map((token, tokenIndex) =>
+                          token.empty ? null : <span key={tokenIndex} {...getTokenProps({ token })} />
+                        )}
+                        {lineIndex + 1 < tokens.length && "\n"}
+                      </span>
+                    ))}
+                  </code>
                 </pre>
               )}
             </Highlight>

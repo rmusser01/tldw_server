@@ -246,7 +246,7 @@ class ChatImportStore:
 
         with self._db.transaction() as conn:
             if conn.execute("SELECT 1 FROM conversations WHERE id = ?", (conversation_id,)).fetchone() is not None:
-                raise ConflictError(  # noqa: TRY003
+                raise ConflictError(
                     f"Conversation with ID '{conversation_id}' already exists.",
                     entity="conversations",
                     entity_id=conversation_id,
@@ -255,7 +255,7 @@ class ChatImportStore:
                 self._db.conversation_store.add_conversation(conv_data, conn=conn)
             except UniqueConstraintError as error:
                 # A row the caller cannot see (another owner's, under PostgreSQL RLS) holds the id.
-                raise ConflictError(  # noqa: TRY003
+                raise ConflictError(
                     f"Conversation with ID '{conversation_id}' already exists.",
                     entity="conversations",
                     entity_id=conversation_id,

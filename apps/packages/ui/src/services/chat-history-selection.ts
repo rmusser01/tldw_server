@@ -1,6 +1,7 @@
 /** Owner selection is separate from workspace routing, view identity and inference connection. */
 import type { SavedChatFileInput } from "@/services/saved-chat-files"
 import { z } from "zod"
+import { EMOTE_EVENT_LIMIT, isValidCharacterEmoteEvent } from "@/utils/character-emotes"
 import type { NativeHistoryEditResend, NativeHistoryRegenerate } from "@/types/chat-modes"
 import type { ChatScope } from "@/types/chat-scope"
 import type {
@@ -559,6 +560,49 @@ const nativeEditPreservedState = (
   tool_calls: target.content.tool_calls ?? null
 })
 
+// Save trims only cues beyond the edited reply's UTF-16 length.
+// Recapture must match the surviving cues, their mood and all unrelated fields.
+// Older servers can save text alone. An unchanged metadata revision still requires
+// exact equality. Only an upgraded server can make that reply safe to fork.
+const expectedEditState = (
+  before: ReturnType<typeof nativeEditTarget>,
+  after: ReturnType<typeof nativeEditTarget>
+) => {
+  const state = nativeEditPreservedState(before)
+  const extra = state.extra_metadata
+  const events = extra?.emote_events
+  const [prior] = state.metadata
+  const [next] = after.node.metadata ?? []
+  if (
+    state.role !== "assistant" || !extra ||
+    (extra.sender_role !== undefined && extra.sender_role !== "assistant") ||
+    !Array.isArray(events) || !events.length || events.length > EMOTE_EVENT_LIMIT ||
+    !events.every((event, i) => isValidCharacterEmoteEvent(event) &&
+      Object.keys(event).length === 2 && event.at_char <= before.content.message.length &&
+      (!i || event.at_char >= events[i - 1].at_char)) ||
+    events.at(-1).state !== extra.mood_label ||
+    events.at(-1).at_char <= after.content.message.length ||
+    state.metadata.length !== 1 || prior.kind !== "message_metadata" ||
+    prior.id !== before.node.id || !prior.revision || !next?.revision ||
+    next.revision === prior.revision
+  ) return state
+
+  const remaining = { ...extra }
+  const retained = events.filter(event => event.at_char <= after.content.message.length)
+  if (retained.length) {
+    remaining.emote_events = retained
+    remaining.mood_label = retained.at(-1).state
+  } else {
+    delete remaining.emote_events
+    delete remaining.mood_label
+  }
+  return {
+    ...state,
+    metadata: [{ ...prior, revision: next.revision }],
+    extra_metadata: remaining
+  }
+}
+
 /** A content-only edit must be canonically recaptured before replacing its mounted source. */
 export const qualifyNativeMessageEditCapture = (
   original: HistorySelectionCaptureV1,
@@ -576,7 +620,7 @@ export const qualifyNativeMessageEditCapture = (
     receipt.version <= 1 ||
     after.node.revision === before.node.revision ||
     after.content.message !== receipt.message ||
-    canonicalHistoryJson(nativeEditPreservedState(before)) !==
+    canonicalHistoryJson(expectedEditState(before, after)) !==
       canonicalHistoryJson(nativeEditPreservedState(after))
   )
     fail("message_changed")
