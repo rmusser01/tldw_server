@@ -99,6 +99,15 @@ class _BrokenChatSessionDb:
     def transaction(self):
         return nullcontext(None)
 
+    def _keyword_publication(self) -> nullcontext[_BrokenChatSessionDb]:
+        """Admit the update so the injected failure occurs at the write."""
+        return nullcontext(self)
+
+    @property
+    def conversation_resume_store(self) -> _BrokenChatSessionDb:
+        """Expose the same resume state through the store interface."""
+        return self
+
     def get_roleplay_resume_state(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
         return {"conversation": _conversation(deleted=self.deleted)}
 
