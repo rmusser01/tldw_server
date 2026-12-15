@@ -61,7 +61,7 @@ class CanonicalWorkspaceBridgeConflictError(ValueError):
     """Raised when a canonical workspace bridge would create an ambiguous link."""
 
 
-_SCHEMA_VERSION = 5
+_SCHEMA_VERSION = 6
 CANONICAL_WORKSPACE_ID_METADATA_KEY = "canonical_workspace_id"
 CANONICAL_WORKSPACE_SOURCE_METADATA_KEY = "canonical_workspace_source"
 CANONICAL_WORKSPACE_LINK_STATUS_METADATA_KEY = "link_status"
@@ -429,6 +429,11 @@ class OrchestrationDB:
             if current_version < 5:
                 execute_sqlite_schema(conn, _SCHEMA_V5_SQL)
                 current_version = 5
+
+            if current_version < 6:
+                # Reviewer names cannot disambiguate prior attempts. Leave old votes unlinked.
+                conn.execute("ALTER TABLE reviews ADD COLUMN run_id INTEGER REFERENCES runs(id) ON DELETE SET NULL")
+                conn.execute("CREATE UNIQUE INDEX idx_reviews_run ON reviews(run_id) WHERE run_id IS NOT NULL")
 
     def _migrate_v1_to_v2(self, conn: sqlite3.Connection) -> None:
         """Apply v2 schema additions: workspace tables + projects.workspace_id."""
@@ -1588,6 +1593,7 @@ class OrchestrationDB:
         reviewer: str | None = None,
         *,
         expected_review_count: int | None = None,
+        run_id: int | None = None,
     ) -> AgentTask:
         self._ensure_schema()
         conn = self._get_conn()
@@ -1622,13 +1628,24 @@ class OrchestrationDB:
             ).fetchone()
             if updated is None:
                 raise OrchestrationConflictError(f"Task {task_id} changed or its reviewer is still running")
+            if run_id is not None and conn.execute(
+                "SELECT 1 FROM runs WHERE id = ? AND task_id = ? AND status = ? AND agent_type = ? "
+                "AND NOT EXISTS (SELECT 1 FROM reviews WHERE run_id = runs.id)",
+                (run_id, task_id, RunStatus.COMPLETED.value, reviewer),
+            ).fetchone() is None:
+                raise OrchestrationConflictError(f"Run {run_id} cannot supply this review")
             conn.execute(
-                "INSERT INTO reviews (task_id, approved, feedback, reviewer, created_at) VALUES (?, ?, ?, ?, ?)",
-                (task_id, int(approved), feedback, reviewer, now),
+                "INSERT INTO reviews (task_id, approved, feedback, reviewer, created_at, run_id) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (task_id, int(approved), feedback, reviewer, now, run_id),
             )
         return self._row_to_task(updated)
 
     def list_reviews(self, task_id: int) -> list[dict[str, Any]]:
+        return self.review_history(task_id)[0]
+
+    def review_history(self, task_id: int) -> tuple[list[dict[str, Any]], dict[int, dict[str, Any]]]:
+        """Read chronological task votes and index only explicitly linked decisions."""
         self._ensure_schema()
         conn = self._get_conn()
         rows = conn.execute(
@@ -1638,8 +1655,10 @@ class OrchestrationDB:
             "ORDER BY r.id",
             (task_id, self._user_id),
         ).fetchall()
-        return [
-            {
+        reviews = []
+        by_run = {}
+        for r in rows:
+            review = {
                 "id": r["id"],
                 "task_id": r["task_id"],
                 "approved": bool(r["approved"]),
@@ -1647,8 +1666,10 @@ class OrchestrationDB:
                 "reviewer": r["reviewer"],
                 "created_at": r["created_at"],
             }
-            for r in rows
-        ]
+            reviews.append(review)
+            if r["run_id"] is not None:
+                by_run[r["run_id"]] = review
+        return reviews, by_run
 
     # ------------------------------------------------------------------
     # Summary
