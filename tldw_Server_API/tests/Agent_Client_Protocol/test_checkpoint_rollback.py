@@ -1,23 +1,22 @@
 """Tests for CheckpointConsumer and checkpoint-based rollback."""
+
 from __future__ import annotations
 
 import asyncio
-import builtins
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi import HTTPException
 
+from tldw_Server_API.app.core.Agent_Client_Protocol.consumers.checkpoint_consumer import (
+    CheckpointConsumer,
+)
 from tldw_Server_API.app.core.Agent_Client_Protocol.event_bus import SessionEventBus
 from tldw_Server_API.app.core.Agent_Client_Protocol.events import (
     AgentEvent,
     AgentEventKind,
 )
-from tldw_Server_API.app.core.Agent_Client_Protocol.consumers.checkpoint_consumer import (
-    CheckpointConsumer,
-)
-
 
 # --------------------------------------------------------------------------- #
 # Helpers
@@ -229,24 +228,22 @@ async def test_stop_unsubscribes():
 
 
 @pytest.mark.asyncio
-async def test_ensure_checkpoint_consumer_sanitizes_sandbox_service_errors(monkeypatch):
-    """Sandbox service setup failures should not expose import/config details."""
+async def test_checkpoint_listing_sanitizes_shared_service_errors(monkeypatch):
+    """Shared sandbox lookup failures should not expose backend details."""
     from tldw_Server_API.app.api.v1.endpoints import agent_client_protocol as acp_mod
+    from tldw_Server_API.app.core.Sandbox import default_service
 
-    with acp_mod._CHECKPOINT_CONSUMERS_LOCK:
-        acp_mod._CHECKPOINT_CONSUMERS.clear()
-
-    original_import = builtins.__import__
-
-    def fake_import(name, globals=None, locals=None, fromlist=(), level=0):
-        if name == "tldw_Server_API.app.core.Sandbox.service":
-            raise ImportError("sandbox backend exploded")
-        return original_import(name, globals, locals, fromlist, level)
-
-    monkeypatch.setattr(builtins, "__import__", fake_import)
-
+    service = _make_sandbox_service()
+    service.get_session_owner.side_effect = RuntimeError("sandbox backend exploded")
+    client = SimpleNamespace(
+        verify_session_access=AsyncMock(return_value=True),
+        get_session_metadata=AsyncMock(return_value={"sandbox_session_id": "workspace-redacted"}),
+    )
+    monkeypatch.setattr(default_service, "sandbox_service", service)
+    monkeypatch.setattr(acp_mod, "get_runner_client", AsyncMock(return_value=client))
+    monkeypatch.setattr(acp_mod, "_acp_enforce_control_rate_limit", lambda **_kwargs: None)
     with pytest.raises(HTTPException) as exc_info:
-        await acp_mod._ensure_checkpoint_consumer("session-redacted")
+        await acp_mod.acp_session_checkpoints("session-redacted", user=SimpleNamespace(id=1))
 
     assert exc_info.value.status_code == 400
     assert exc_info.value.detail == "Sandbox service unavailable"
@@ -256,38 +253,37 @@ async def test_ensure_checkpoint_consumer_sanitizes_sandbox_service_errors(monke
 async def test_acp_session_rollback_sanitizes_restore_errors(monkeypatch):
     """Sandbox restore failures should not expose backend exception details."""
     from tldw_Server_API.app.api.v1.endpoints import agent_client_protocol as acp_mod
+    from tldw_Server_API.app.core.Sandbox import default_service
 
-    class FakeUser:
-        id = 1
-
-    class FailingSandboxService:
-        def restore_snapshot(self, _session_id, _snapshot_id):
-            raise RuntimeError("sandbox restore backend exploded")
-
-    async def fake_runner_client():
-        return object()
-
-    async def fake_require_access(_client, *, session_id, user_id):
-        return None
-
-    original_import = builtins.__import__
-
-    def fake_import(name, globals=None, locals=None, fromlist=(), level=0):
-        if name == "tldw_Server_API.app.core.Sandbox.service":
-            return SimpleNamespace(SandboxService=FailingSandboxService)
-        return original_import(name, globals, locals, fromlist, level)
-
-    monkeypatch.setattr(acp_mod, "get_runner_client", fake_runner_client)
-    monkeypatch.setattr(acp_mod, "_require_session_access", fake_require_access)
+    service = _make_sandbox_service()
+    service.get_session_owner.return_value = "1"
+    service.list_snapshots.return_value = [{"snapshot_id": "snapshot-redacted"}]
+    service.restore_snapshot.side_effect = RuntimeError("sandbox restore backend exploded")
+    client = SimpleNamespace(
+        verify_session_access=AsyncMock(return_value=True),
+        get_session_metadata=AsyncMock(return_value={"sandbox_session_id": "workspace-redacted"}),
+    )
+    monkeypatch.setattr(default_service, "sandbox_service", service)
+    monkeypatch.setattr(acp_mod, "get_runner_client", AsyncMock(return_value=client))
     monkeypatch.setattr(acp_mod, "_acp_enforce_control_rate_limit", lambda **_kwargs: None)
-    monkeypatch.setattr(builtins, "__import__", fake_import)
-
     with pytest.raises(HTTPException) as exc_info:
         await acp_mod.acp_session_rollback(
             "session-redacted",
             acp_mod.ACPRollbackRequest(to_snapshot_id="snapshot-redacted"),
-            user=FakeUser(),
+            user=SimpleNamespace(id=1),
         )
 
     assert exc_info.value.status_code == 409
     assert exc_info.value.detail == "Rollback failed"
+    service.restore_snapshot.assert_called_once_with("workspace-redacted", "snapshot-redacted")
+
+
+@pytest.mark.asyncio
+async def test_snapshot_quota_may_evict_just_created_archive():
+    service = _make_sandbox_service()
+    service.create_snapshot.return_value = {"snapshot_id": "oversized", "evicted_snapshot_ids": ["oversized"]}
+    consumer = CheckpointConsumer(service, "workspace")
+    event = _make_event()
+    event.sequence = 1
+    await consumer.on_event(event)
+    assert consumer.get_checkpoints() == {}

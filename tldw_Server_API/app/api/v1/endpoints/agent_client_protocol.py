@@ -104,12 +104,6 @@ import tldw_Server_API.app.core.Streaming.streams as _streams
 
 router = APIRouter(prefix="/acp", tags=["acp"])
 
-# ---------------------------------------------------------------------------
-# Per-session checkpoint consumer registry
-# ---------------------------------------------------------------------------
-
-_CHECKPOINT_CONSUMERS: dict[str, CheckpointConsumer] = {}
-_CHECKPOINT_CONSUMERS_LOCK = threading.Lock()
 _DETACHED_PROMPT_TASKS: set[asyncio.Task[Any]] = set()
 
 
@@ -4414,47 +4408,34 @@ async def aggregate_acp_runs(
 # -----------------------------------------------------------------------------
 
 
-def _get_checkpoint_consumer(session_id: str) -> CheckpointConsumer | None:
-    """Return the CheckpointConsumer for *session_id*, if one exists."""
-    with _CHECKPOINT_CONSUMERS_LOCK:
-        return _CHECKPOINT_CONSUMERS.get(session_id)
-
-
-async def _ensure_checkpoint_consumer(session_id: str) -> CheckpointConsumer:
-    """Return or create a CheckpointConsumer for *session_id*.
-
-    Lazily creates the consumer and starts it on the session's event bus.
-    The SandboxService is instantiated on demand so the endpoint module
-    does not import it at module level.
-    """
-    with _CHECKPOINT_CONSUMERS_LOCK:
-        consumer = _CHECKPOINT_CONSUMERS.get(session_id)
-        if consumer is not None:
-            return consumer
-
-    # Build consumer outside the lock (SandboxService init may be expensive)
+async def _checkpoint_workspace(
+    client: Any, *, session_id: str, user_id: int
+) -> tuple[Any, str, CheckpointConsumer | None, set[str]]:
+    """Resolve the owned sandbox and reconcile live sequences with retained archives."""
+    getter = getattr(client, "get_session_metadata", None)
+    if not callable(getter):
+        raise HTTPException(status_code=400, detail="Checkpoints require a sandbox session")
     try:
-        from tldw_Server_API.app.core.Sandbox.service import SandboxService
-        svc = SandboxService()
+        from tldw_Server_API.app.core.Sandbox import default_service
+
+        metadata = await getter(session_id, user_id=user_id)
+        sandbox_id = metadata.get("sandbox_session_id") if metadata else None
+        service = default_service.sandbox_service
+        if not sandbox_id or str(await asyncio.to_thread(service.get_session_owner, sandbox_id)) != str(user_id):
+            raise HTTPException(status_code=404, detail="session_not_found")
+
+        lookup = getattr(client, "get_checkpoint_consumer", None)
+        consumer = lookup(session_id, user_id=user_id, sandbox_session_id=sandbox_id) if callable(lookup) else None
+        indexed = set(consumer.get_checkpoints().values()) if consumer else set()
+        snapshots = await asyncio.to_thread(service.list_snapshots, sandbox_id)
+        available = {row["snapshot_id"] for row in snapshots if row.get("snapshot_id")}
+        if consumer:
+            consumer.discard(indexed - available)
+        return service, sandbox_id, consumer, available
+    except HTTPException:
+        raise
     except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Sandbox service unavailable",
-        ) from exc
-
-    consumer = CheckpointConsumer(sandbox_service=svc, session_id=session_id)
-    bus = get_or_create_session_event_bus(session_id)
-    await consumer.start(bus)
-
-    with _CHECKPOINT_CONSUMERS_LOCK:
-        # Double-check: another request may have raced us
-        existing = _CHECKPOINT_CONSUMERS.get(session_id)
-        if existing is not None:
-            await consumer.stop()
-            return existing
-        _CHECKPOINT_CONSUMERS[session_id] = consumer
-
-    return consumer
+        raise HTTPException(status_code=400, detail="Sandbox service unavailable") from exc
 
 
 @router.post(
@@ -4483,52 +4464,25 @@ async def acp_session_rollback(
             detail="Provide either to_sequence or to_snapshot_id",
         )
 
-    # Resolve snapshot_id
-    snapshot_id: str | None = body.to_snapshot_id
+    service, sandbox_id, consumer, available = await _checkpoint_workspace(
+        client, session_id=session_id, user_id=int(user.id)
+    )
+    snapshot_id = body.to_snapshot_id
     resolved_sequence: int | None = None
-
-    consumer = _get_checkpoint_consumer(session_id)
-
-    if snapshot_id is None:
-        # Must resolve from sequence via the consumer
-        if consumer is None:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="No checkpoint consumer active for this session; provide to_snapshot_id directly or ensure checkpointing is enabled",
-            )
-        if body.to_sequence is None:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Provide either to_sequence or to_snapshot_id",
-            )
-        result = consumer.get_nearest_checkpoint(body.to_sequence)
+    if snapshot_id is None and body.to_sequence is not None:
+        result = consumer.get_nearest_checkpoint(body.to_sequence) if consumer else None
         if result is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"No checkpoint found at or before sequence {body.to_sequence}",
-            )
+            raise HTTPException(status_code=404, detail="No checkpoint found at or before this sequence")
         resolved_sequence, snapshot_id = result
 
-    if snapshot_id is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Checkpoint snapshot not found",
-        )
+    if not snapshot_id or snapshot_id not in available:
+        raise HTTPException(status_code=404, detail="Checkpoint snapshot not found")
 
-    # Perform the restore via SandboxService
     try:
-        from tldw_Server_API.app.core.Sandbox.service import SandboxService
-        svc = SandboxService()
-        restored = svc.restore_snapshot(session_id, snapshot_id)
+        restored = await asyncio.to_thread(service.restore_snapshot, sandbox_id, snapshot_id)
     except Exception as exc:
-        logger.error(
-            "Rollback failed for session {} snapshot {}: {}",
-            session_id, snapshot_id, exc,
-        )
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Rollback failed",
-        ) from exc
+        logger.warning("Sandbox rollback failed (error_type={})", type(exc).__name__)
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Rollback failed") from exc
 
     if not restored:
         raise HTTPException(
@@ -4578,10 +4532,8 @@ async def acp_session_checkpoints(
     client = await get_runner_client()
     await _require_session_access(client, session_id=session_id, user_id=int(user.id))
 
-    consumer = _get_checkpoint_consumer(session_id)
-    checkpoints: dict[int, str] = {}
-    if consumer is not None:
-        checkpoints = consumer.get_checkpoints()
+    _, _, consumer, available = await _checkpoint_workspace(client, session_id=session_id, user_id=int(user.id))
+    checkpoints = {seq: sid for seq, sid in consumer.get_checkpoints().items() if sid in available} if consumer else {}
 
     return ACPCheckpointListResponse(
         session_id=session_id,

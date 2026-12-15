@@ -16,6 +16,8 @@ from loguru import logger
 
 from tldw_Server_API.app.core.Sandbox import default_service as _sandbox_default
 from tldw_Server_API.app.core.Agent_Client_Protocol.config import ACPSandboxConfig, load_acp_sandbox_config
+from tldw_Server_API.app.core.Agent_Client_Protocol.consumers.checkpoint_consumer import CheckpointConsumer
+from tldw_Server_API.app.core.Agent_Client_Protocol.event_bus import get_or_create_session_event_bus
 from tldw_Server_API.app.core.Agent_Client_Protocol.hardening import (
     bounded_session_update_payload,
     make_session_update_queue,
@@ -98,6 +100,7 @@ class SandboxSessionHandle:
     workspace_id: str | None = None
     workspace_group_id: str | None = None
     scope_snapshot_id: str | None = None
+    checkpoints: CheckpointConsumer | None = None
 
 
 class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
@@ -599,6 +602,10 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
                 scope_snapshot_id=scope_snapshot_id,
             )
 
+            # The interactive process owns the workspace until it exits. This
+            # is the last guaranteed idle boundary before the agent can write.
+            checkpoints = CheckpointConsumer(sandbox_service, sandbox_session.id)
+            initial_snapshot = await checkpoints.capture()
             status = sandbox_service.start_run_scaffold(
                 user_id=user_id,
                 spec=run_spec,
@@ -613,7 +620,7 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
                     "scope_snapshot_id": scope_snapshot_id,
                 },
             )
-        except _ACP_SANDBOX_NONCRITICAL_EXCEPTIONS:
+        except (*_ACP_SANDBOX_NONCRITICAL_EXCEPTIONS, asyncio.CancelledError):
             if status is not None:
                 with contextlib.suppress(_ACP_SANDBOX_NONCRITICAL_EXCEPTIONS):
                     sandbox_service.cancel_run(status.id)
@@ -693,9 +700,15 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
                 self._sessions[session_id] = handle
 
             self._store_control_record(handle, required=True)
+            handle.checkpoints = checkpoints
+            await checkpoints.start(get_or_create_session_event_bus(session_id))
+            if initial_snapshot:
+                sequence = await _publish_acp_bus_event(session_id, "lifecycle", {"action": "workspace_initial"})
+                checkpoints.record(sequence, initial_snapshot)
             session_registered = True
             return session_id
-        except _ACP_SANDBOX_NONCRITICAL_EXCEPTIONS:
+        except (*_ACP_SANDBOX_NONCRITICAL_EXCEPTIONS, asyncio.CancelledError):
+            await checkpoints.stop(clear=True)
             with contextlib.suppress(_ACP_SANDBOX_NONCRITICAL_EXCEPTIONS):
                 reader_task.cancel()
             with contextlib.suppress(_ACP_SANDBOX_NONCRITICAL_EXCEPTIONS):
@@ -870,6 +883,9 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
         if not sess and not control:
             return
         if sess:
+            if sess.checkpoints is not None:
+                await sess.checkpoints.stop(clear=True)
+                sess.checkpoints = None
             operation = self._active_prompts.get(session_id)
             if operation is not None:
                 await self._retire_prompt_permissions(session_id, operation)
@@ -954,6 +970,15 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
             return str(ssh_host), int(ssh_port), str(ssh_user), str(ssh_private_key)
         except _ACP_SANDBOX_NONCRITICAL_EXCEPTIONS:
             return None
+
+    def get_checkpoint_consumer(
+        self, session_id: str, *, user_id: int, sandbox_session_id: str
+    ) -> CheckpointConsumer | None:
+        """Return only the live index belonging to this exact workspace."""
+        sess = self._sessions.get(session_id)
+        if sess and sess.user_id == user_id and sess.sandbox_session_id == sandbox_session_id:
+            return sess.checkpoints
+        return None
 
     async def get_session_metadata(self, session_id: str, user_id: int | None = None) -> dict[str, Any] | None:
         control = await self._get_session_control_record(session_id)
@@ -1520,6 +1545,10 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
                         await restored.client.close()
                 else:
                     self._store_control_record(existing)
+                    existing.checkpoints = CheckpointConsumer(
+                        _sandbox_default.sandbox_service, existing.sandbox_session_id
+                    )
+                    await existing.checkpoints.start(get_or_create_session_event_bus(session_id))
                 return existing
 
         if required:
