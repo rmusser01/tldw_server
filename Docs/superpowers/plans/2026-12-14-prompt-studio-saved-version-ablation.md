@@ -141,7 +141,7 @@ def choose_variant(totals: dict[str, float], *, complete: bool) -> tuple[str, st
 
 ## Stage 2. Admit one recoverable experiment
 
-**Status:** Not Started
+**Status:** In Progress
 **Goal:** Provide two strict routes and durable, scoped replay.
 **Success criteria:** No side effects on preview, no duplicate work on retry, and no launch against changed data.
 **Tests:** Task 3 against both database backends.
@@ -149,6 +149,8 @@ def choose_variant(totals: dict[str, float], *, complete: bool) -> tuple[str, st
 ### Task 3. Add protocol-aware admission behind a disabled rollout switch
 
 **Files.** Modify API `schemas/prompt_studio_optimization.py`, `endpoints/prompt_studio/prompt_studio_optimization.py` near `_bootstrap_submission`, DB `bootstrap.py` and `optimizations.py`. Create ST `integration/test_ablation_admission.py`. Use PS `jobs_adapter.py` for dispatch and the existing optimization model normalizer in `tldw_Server_API/app/core/Prompt_Management/optimization_model_config.py`.
+
+- [x] Test strict input, approval and replay identity with `python -m pytest -q "$ST/unit/test_ablation_contracts.py"`. PS `ablation_admission.py` provides `launch_identity` and `validate_approval` for the fresh admission path. Route wiring follows below.
 
 **Interfaces.** Add `AblationPreviewRequest`, `AblationCreateRequest`, `AblationPreviewResponse`, `preview_ablation` and `create_ablation`. Use the existing `StandardResponse` envelope. Extend `BootstrapRepository.selection(project_id, prompt_id, case_ids, *, rewrite_prompt_id: int | None = None)` and route `admit` by frozen protocol. The existing paired call signature still works.
 
@@ -166,7 +168,7 @@ with pytest.raises(ValidationError):
 ```
 
 - [ ] Run `python -m pytest -q "$ST/integration/test_ablation_admission.py"`. Expect missing models/routes. Keep new admissions disabled by default with a server-side `TLDW_PS_ABLATION_ENABLED` boolean read through project configuration. A disabled preview or fresh launch returns 503 `ablation_disabled`. Tests opt in explicitly. Existing detail, cancellation and replay of an accepted receipt must survive disabling new work.
-- [ ] Define strict positive IDs, 1–1,000 unique cases and a finite normalized nonsecret model mapping. Use the same field aliases in both clients. Exclude `preview_digest` from the preview body. Require it and the existing idempotency header on creation. Register both static routes on the Studio optimization router with existing auth and rate limits.
+- [ ] Use the validated request schema with positive signed 64-bit IDs, 1–1,000 unique cases and normalized finite sampling values. Use the same field aliases in both clients. Exclude `preview_digest` from the preview body. Require it and the existing idempotency header on creation. Register both static routes on the Studio optimization router with existing auth and rate limits.
 
 ```python
 class AblationCreateRequest(AblationPreviewRequest):
