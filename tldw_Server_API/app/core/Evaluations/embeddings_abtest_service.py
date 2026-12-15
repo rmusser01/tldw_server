@@ -11,6 +11,7 @@ import sys
 import time
 import uuid
 from collections import Counter
+from collections.abc import AsyncIterator, Callable
 from itertools import combinations, groupby
 from operator import itemgetter
 from sqlite3 import Error as SQLiteError
@@ -33,11 +34,12 @@ from tldw_Server_API.app.core.DB_Management.jobs_exception_policy import _PG_ERR
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import MediaDbLike, MediaDbReadLike
 from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
 from tldw_Server_API.app.core.Evaluations.embeddings_abtest_corpus import (
-    collection_hash as _compute_collection_hash,
-)
-from tldw_Server_API.app.core.Evaluations.embeddings_abtest_corpus import (
+    CorpusSnapshot,
     load_snapshot,
     matches_evidence,
+)
+from tldw_Server_API.app.core.Evaluations.embeddings_abtest_corpus import (
+    collection_hash as _compute_collection_hash,
 )
 from tldw_Server_API.app.core.Evaluations.embeddings_abtest_jobs import (
     ABTEST_JOBS_CLEANUP_TYPE,
@@ -71,7 +73,7 @@ _ABTEST_NONCRITICAL_EXCEPTIONS = (
     TimeoutError,
     json.JSONDecodeError,
 )
-_ABTEST_CLEANUP_EXCEPTIONS = (
+_ABTEST_CLEANUP_EXCEPTIONS: tuple[type[BaseException], ...] = (
     *_ABTEST_NONCRITICAL_EXCEPTIONS,
     SQLiteError,
     DatabaseError,
@@ -403,12 +405,67 @@ def get_collection_manager(
     )
 
 
+class _DeadlineExceeded(EmbeddingsABTestRunError):
+    """The request budget is exhausted, so another Jobs attempt should not start."""
+
+    def __init__(self) -> None:
+        super().__init__("A/B evaluation exceeded limits.timeout_s", retryable=False)
+
+
+def _remaining(deadline: float | None) -> float | None:
+    """Check the same monotonic budget between synchronous execution steps."""
+    if deadline is None:
+        return None
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise _DeadlineExceeded()
+    return remaining
+
+
+@contextlib.asynccontextmanager
+async def _provider_budget(deadline: float | None) -> AsyncIterator[None]:
+    """Interrupt cancellable calls without abandoning a thread holding a build reservation."""
+    if deadline is None:
+        yield
+        return
+    timer = asyncio.timeout(_remaining(deadline))
+    try:
+        async with timer:
+            yield
+    except _ABTEST_NONCRITICAL_EXCEPTIONS as exc:
+        if timer.expired() or time.monotonic() >= deadline:
+            raise _DeadlineExceeded() from exc
+        raise
+    # A provider may suppress cancellation or return after blocking the loop.
+    if timer.expired():
+        raise _DeadlineExceeded()
+    _remaining(deadline)
+
+
+def _publish_before_deadline(
+    deadline: float, write: Callable[[], None], discard: Callable[[], bool],
+) -> None:
+    """Keep the build reservation locked while discarding any late vector write."""
+    _remaining(deadline)
+    try:
+        write()
+    finally:
+        if time.monotonic() >= deadline:
+            try:
+                discard()
+            except _ABTEST_CLEANUP_EXCEPTIONS as exc:
+                logger.warning("Expired A/B generation needs cleanup ({})", type(exc).__name__)
+            raise _DeadlineExceeded()
+
+
 async def build_collections_vector_only(
     db: EvaluationsDatabase,
     config: EmbeddingsABTestConfig,
     test_id: str,
     user_id: str,
     media_db: MediaDbReadLike,
+    deadline: float | None = None,
+    snapshot: CorpusSnapshot | None = None,
     *,
     manager_factory: Any | None = None,
 ) -> list[dict[str, str]]:
@@ -457,12 +514,15 @@ async def build_collections_vector_only(
     test_row = db.get_abtest(test_id) or {}
     created_by = test_row.get("created_by")
 
-    snapshot = load_snapshot(config, media_db, user_id)
+    if snapshot is None:
+        snapshot = load_snapshot(config, media_db, user_id, before_read=lambda: _remaining(deadline))
+    _remaining(deadline)
     corpus_texts = snapshot.texts
     if not corpus_texts:
         raise EmbeddingsABTestRunError("No usable sources in the A/B corpus", retryable=False)
 
     for i, arm in enumerate(config.arms):
+        _remaining(deadline)
         collection_name = f"user_{user_id}_abtest_{test_id}_arm_{i}"
         revision = _get_model_revision(arm.provider, arm.model)
         collection_hash = _compute_collection_hash(config, i, corpus_hash=snapshot.digest, revision=revision)
@@ -519,6 +579,7 @@ async def build_collections_vector_only(
             metadatas: list[dict[str, str]] = []
             ids: list[str] = []
             for (mid, text) in corpus_texts:
+                _remaining(deadline)
                 chunks = chunker.chunk_text_with_metadata(
                     text=text,
                     method=config.chunking.method,
@@ -526,6 +587,7 @@ async def build_collections_vector_only(
                     overlap=config.chunking.overlap,
                 )
                 for idx, ch in enumerate(chunks):
+                    _remaining(deadline)
                     all_texts.append(ch.text)
                     ids.append(f"mid{mid}_ch{idx}")
                     md = {
@@ -543,12 +605,17 @@ async def build_collections_vector_only(
             # Embed and store
             if not all_texts:
                 raise EmbeddingsABTestRunError("No indexable chunks in the A/B corpus", retryable=False)
-            vectors = await _embed_arm(arm, user_id, all_texts)
+            async with _provider_budget(deadline):
+                vectors = await _embed_arm(arm, user_id, all_texts)
             emb_dim = len(vectors[0])
-            publish = functools.partial(
+            publish: Callable[[], None] = functools.partial(
                 manager.store_in_chroma, texts=all_texts, embeddings=vectors, ids=ids,
                 metadatas=metadatas, collection_name=collection_name,
             )
+            if deadline is not None:
+                publish = functools.partial(
+                    _publish_before_deadline, deadline, publish, functools.partial(remove_collection, collection_name),
+                )
             if not await asyncio.to_thread(
                 db.finish_abtest_arm_build, arm_id=arm_id, owner=created_by, collection_name=collection_name,
                 status="ready", dimensions=emb_dim, publish=publish,
@@ -641,6 +708,7 @@ async def run_vector_search_and_score(
     manager_factory: Any | None = None,
     media_db: MediaDbLike | None = None,
     execution_id: str | None = None,
+    deadline: float | None = None,
 ) -> dict[str, dict[str, float]]:
     """Run vector-only search across arms and compute metrics, storing results in DB.
 
@@ -681,6 +749,7 @@ async def run_vector_search_and_score(
     metric_level = config.metric_level or "media"
     include_media_ids = config.media_ids or None
     for i, mapping in enumerate(arm_collections):
+        _remaining(deadline)
         arm_id = mapping["arm_id"]
         collection_name = mapping["collection_name"]
         k = config.retrieval.k
@@ -697,11 +766,14 @@ async def run_vector_search_and_score(
                     user_id=str(user_id), embedding_config=_resolve_abtest_embedding_config(app_settings),
                     manager_factory=manager_factory,
                 )
+            _remaining(deadline)
             vectors = await _embed_arm(
                 config.arms[i], user_id, [texts[idx] for idx, _ in pending],
                 width=width,
             )
+            _remaining(deadline)
         for position, (q_idx, qid) in enumerate(pending):
+            _remaining(deadline)
             start = time.time()
             ranked: list[str] = []
             distances: list[list[float]] = [[]]
@@ -775,6 +847,7 @@ async def run_vector_search_and_score(
                 except _ABTEST_NONCRITICAL_EXCEPTIONS as e:
                     raise EmbeddingsABTestRunError(f"Vector retrieval failed for arm {arm_id}, query {qid}") from e
                 retrieval_scores = [1.0 - float(value) for value in distances[0]] if distances and distances[0] else None
+                _remaining(deadline)
                 # Optional rerank controlled by toggle
                 if getattr(config.retrieval, 're_ranker', None) and bool(getattr(config.retrieval, 'apply_reranker', False)):
                     from tldw_Server_API.app.core.RAG.rag_service.advanced_reranking import (
@@ -830,6 +903,7 @@ async def run_vector_search_and_score(
                         strat = _map_strategy(getattr(rr, 'provider', None), getattr(rr, 'model', None)) if rr else RerankingStrategy.FLASHRANK
                         rconf = RerankingConfig(strategy=strat, top_k=k, model_name=(getattr(rr, 'model', None) if rr else None))
                         reranker = await asyncio.to_thread(create_reranker, strat, rconf)
+                        _remaining(deadline)
                         scored = await reranker.rerank(query=texts[q_idx], documents=list(docs), original_scores=list(orig_scores))
                         by_chunk = {chunk_id: index for index, chunk_id in enumerate(ranked)}
                         selection = [(by_chunk[str(item.document.id)], float(item.rerank_score)) for item in scored]
@@ -840,6 +914,8 @@ async def run_vector_search_and_score(
                             retrieval_scores = [retrieval_scores[index] for index, _ in selection]
                         rerank_scores_out = [score for _, score in selection]
                         distances = [[1.0 - score for _, score in selection]]
+                    except _DeadlineExceeded:
+                        raise
                     except _ABTEST_NONCRITICAL_EXCEPTIONS as e:
                         logger.warning(f"Reranking failed; using original ordering: {e}")
             elapsed = (time.time() - start) * 1000.0
@@ -880,6 +956,7 @@ async def run_vector_search_and_score(
                     "hit_at_k": hit_at_k(ranked_for_metrics, gt_ids, k),
                 }
             pair = json.dumps([test_id, arm_id, qid], separators=(",", ":")).encode()
+            _remaining(deadline)
             db.insert_abtest_result(
                 result_id=prefix + hashlib.sha256(pair).hexdigest()[:28],
                 test_id=test_id,
@@ -920,6 +997,9 @@ async def run_abtest_full(
 ) -> None:
     """Background job that builds collections and executes evaluation, updating DB progress."""
     run_start = time.monotonic()
+    timeout = config.limits.timeout_s if config.limits else None
+    deadline = run_start + timeout if timeout is not None else None
+
     run_logger = logger.bind(test_id=test_id)
     run_logger.info("Embeddings A/B test run starting")
     try:
@@ -933,12 +1013,27 @@ async def run_abtest_full(
                 raise EmbeddingsABTestRunError(f"A/B test not found: {test_id}", retryable=False)
             return
         validate_abtest_policy(config)
-        arm_info = await build_collections_vector_only(db, config, test_id, user_id, media_db)
+        _remaining(deadline)
+        corpus = None
+        if config.limits and config.limits.max_docs is not None:
+            corpus = load_snapshot(config, media_db, user_id, before_read=lambda: _remaining(deadline))
+            _remaining(deadline)
+            if not corpus.texts:
+                raise EmbeddingsABTestRunError(
+                    "A/B evaluation has no usable documents within limits.max_docs", retryable=False,
+                )
+            config = config.model_copy(update={"media_ids": [mid for mid, _ in corpus.texts]})
+        arm_info = await build_collections_vector_only(db, config, test_id, user_id, media_db, deadline, corpus)
+        _remaining(deadline)
         db.set_abtest_status(
             test_id, "running", stats_json={"progress": {"phase": 0.5}}, score_run=prefix,
         )
-        aggregates = await run_vector_search_and_score(db, config, test_id, user_id, arm_info, execution_id=execution_id, media_db=media_db)
-        sig = compute_significance(db, test_id, metric="ndcg", result_prefix=prefix)
+        async with _provider_budget(deadline):
+            aggregates = await run_vector_search_and_score(
+                db, config, test_id, user_id, arm_info, execution_id=execution_id, media_db=media_db, deadline=deadline,
+            )
+        sig = compute_significance(db, test_id, metric="ndcg", result_prefix=prefix, deadline=deadline)
+        _remaining(deadline)
         published = db.set_abtest_status(test_id, "completed", score_run=prefix, stats_json={
             "aggregates": aggregates, "significance": sig, "score_run": prefix, "progress": {"phase": 1.0}
         })
@@ -1074,6 +1169,7 @@ def compute_significance(
     metric: SignificanceMetric = "ndcg",
     *,
     result_prefix: str | None = None,
+    deadline: float | None = None,
 ) -> dict[str, dict[str, float]]:
     """Compare only paired observations and mirror each exact p-value across the matrix."""
     if metric not in get_args(SignificanceMetric):
@@ -1094,6 +1190,7 @@ def compute_significance(
     wins: Counter[tuple[str, str]] = Counter()
     rows = db.iter_abtest_result_metrics(test_id, _SIGNIFICANCE_BATCH_SIZE, result_prefix=result_prefix)
     for _, observations in groupby(rows, key=itemgetter(0)):
+        _remaining(deadline)
         values = {}
         for _, arm, raw in observations:
             if arm in matrix and (value := _observed_metric(raw, metric)) is not None:
@@ -1105,5 +1202,6 @@ def compute_significance(
                 wins[b, a] += 1
 
     for a, b in combinations(arms, 2):
+        _remaining(deadline)
         matrix[a][b] = matrix[b][a] = _sign_test_pvalue(wins[a, b], wins[b, a])
     return matrix
