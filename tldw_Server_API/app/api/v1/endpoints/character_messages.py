@@ -79,6 +79,7 @@ from tldw_Server_API.app.core.Character_Chat.roleplay_resume_contract import Rol
 from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.chacha.chat_files import public_metadata, read_files
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
+    KeywordPublicationCommittedCleanupError,
     CharactersRAGDB,
     CharactersRAGDBError,
     ConflictError,
@@ -754,51 +755,57 @@ async def send_message(
             # This endpoint owns commit. Borrowed callers use the strict helper
             # directly and keep their own rollback and postcommit responsibilities.
             with get_message_publication_lock(chat_id):
-                with db._keyword_publication() as conn:
-                    db._lock_workspace_for_content_write(conn, scope.workspace_id)
-                    # Match the history writer order so a blocked reply never holds the editor's message.
-                    resume = db.conversation_resume_store.get_roleplay_resume_state(
-                        chat_id, conn=conn, lock_for_update=True, owner_client_id=str(current_user.id),
-                    )
-                    locked = resume.get("conversation")
-                    if not isinstance(locked, Mapping):
-                        raise CharactersRAGDBError("Message publication has incomplete conversation state")
-                    if (
-                        str(locked.get("client_id", "")).strip() != str(current_user.id).strip()
-                        or locked.get("scope_type") != "workspace"
-                        or locked.get("workspace_id") != scope.workspace_id
-                    ):
-                        raise HTTPException(status_code=404, detail=f"Chat session {chat_id} not found")
-                    if message_data.parent_message_id:
-                        db.lock_message_for_edit(message_data.parent_message_id, conn=conn)
-                        parent = db.get_message_by_id(message_data.parent_message_id, include_deleted=True, strict_images=True)
-                        if not parent or parent.get("deleted") or parent.get("conversation_id") != chat_id:
-                            raise HTTPException(status_code=404, detail="Parent message no longer belongs to this conversation")
-                    get_character_rate_limiter().validate_message_limit(chat_id, resume["message_count"] + 1)
-                    conversation = db.get_conversation_by_id(chat_id)
-                    if not conversation:
-                        raise NotFoundError("Conversation not found.")
-                    character_id = conversation.get("character_id")
-                    character = db.get_character_card_by_id(character_id) if character_id else None
-                    character_name = character.get("name", "Assistant") if character else "Assistant"
-                    user_name = conversation.get("user_name", "User")
-                    created_id = _Character_Chat_Lib_facade.post_message_to_conversation(
-                        db=db, conversation_id=chat_id, character_name=character_name,
-                        message_content=message_data.content, is_user_message=is_user_message,
-                        parent_message_id=message_data.parent_message_id, image_data=image_data,
-                        image_mime_type=image_mime_type, sender_override=sender_override,
-                        owner_user_id=current_user.id, conn=conn,
-                        metadata_extra=message_data.metadata_extra, original_files=originals,
-                    )
-                    if extra_decoded_images:
-                        images = extra_decoded_images if db.get_message_images(created_id, strict=True) else decoded_images
-                        for extra_bytes, extra_mime in images:
-                            db.append_message_image(created_id, extra_bytes, extra_mime, conn=conn, commit=False)
-                    created_msg = db.get_message_by_id(created_id, strict_images=True)
-                    if not created_msg:
-                        raise CharactersRAGDBError("Message publication could not read the created message")
-                    created_msg["content"] = replace_placeholders(created_msg.get("content") or "", character_name, user_name)
-                    response = _convert_db_message_to_response(created_msg)
+                response = None
+                try:
+                    with db._keyword_publication() as conn:
+                        db._lock_workspace_for_content_write(conn, scope.workspace_id)
+                        # Match the history writer order so a blocked reply never holds the editor's message.
+                        resume = db.conversation_resume_store.get_roleplay_resume_state(
+                            chat_id, conn=conn, lock_for_update=True, owner_client_id=str(current_user.id),
+                        )
+                        locked = resume.get("conversation")
+                        if not isinstance(locked, Mapping):
+                            raise CharactersRAGDBError("Message publication has incomplete conversation state")
+                        if (
+                            str(locked.get("client_id", "")).strip() != str(current_user.id).strip()
+                            or locked.get("scope_type") != "workspace"
+                            or locked.get("workspace_id") != scope.workspace_id
+                        ):
+                            raise HTTPException(status_code=404, detail=f"Chat session {chat_id} not found")
+                        if message_data.parent_message_id:
+                            db.lock_message_for_edit(message_data.parent_message_id, conn=conn)
+                            parent = db.get_message_by_id(message_data.parent_message_id, include_deleted=True, strict_images=True)
+                            if not parent or parent.get("deleted") or parent.get("conversation_id") != chat_id:
+                                raise HTTPException(status_code=404, detail="Parent message no longer belongs to this conversation")
+                        get_character_rate_limiter().validate_message_limit(chat_id, resume["message_count"] + 1)
+                        conversation = db.get_conversation_by_id(chat_id)
+                        if not conversation:
+                            raise NotFoundError("Conversation not found.")
+                        character_id = conversation.get("character_id")
+                        character = db.get_character_card_by_id(character_id) if character_id else None
+                        character_name = character.get("name", "Assistant") if character else "Assistant"
+                        user_name = conversation.get("user_name", "User")
+                        created_id = _Character_Chat_Lib_facade.post_message_to_conversation(
+                            db=db, conversation_id=chat_id, character_name=character_name,
+                            message_content=message_data.content, is_user_message=is_user_message,
+                            parent_message_id=message_data.parent_message_id, image_data=image_data,
+                            image_mime_type=image_mime_type, sender_override=sender_override,
+                            owner_user_id=current_user.id, conn=conn,
+                            metadata_extra=message_data.metadata_extra, original_files=originals,
+                        )
+                        if extra_decoded_images:
+                            images = extra_decoded_images if db.get_message_images(created_id, strict=True) else decoded_images
+                            for extra_bytes, extra_mime in images:
+                                db.append_message_image(created_id, extra_bytes, extra_mime, conn=conn, commit=False)
+                        created_msg = db.get_message_by_id(created_id, strict_images=True)
+                        if not created_msg:
+                            raise CharactersRAGDBError("Message publication could not read the created message")
+                        created_msg["content"] = replace_placeholders(created_msg.get("content") or "", character_name, user_name)
+                        response = _convert_db_message_to_response(created_msg)
+                except KeywordPublicationCommittedCleanupError:
+                    if response is None:
+                        raise
+                    logger.warning("Workspace message committed but publication cleanup failed for chat {}", chat_id)
             # Publication is durable and locks are released. Enrichment failure
             # must not encourage clients to retry a message that was committed.
             try:

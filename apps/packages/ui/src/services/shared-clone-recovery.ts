@@ -44,6 +44,19 @@ export class CloneRecoveryScopeMismatchError extends Error {
   }
 }
 
+export function cloneRecoveryKey(scope: string): string {
+  return `${CLONE_RECOVERY_KEY}:${scope}`
+}
+
+function belongsTo(raw: string | null, scope: string): boolean {
+  if (!raw || raw.length > MAX_BYTES) return false
+  try {
+    return JSON.parse(raw)?.scope === scope
+  } catch {
+    return false
+  }
+}
+
 let generation = 0
 
 /** All map access, including read cleanup, shares one origin-wide lock. */
@@ -97,15 +110,12 @@ export async function clearCloneRecovery(
   expectedScope?: string
 ): Promise<void> {
   generation++
-  if (typeof window === "undefined") return
+  if (!expectedScope || typeof window === "undefined") return
   const clear = () => {
-    if (expectedScope !== undefined) {
-      const raw = window.localStorage.getItem(CLONE_RECOVERY_KEY)
-      if (!raw || raw.length > MAX_BYTES) return
-      const value = envelopeSchema.safeParse(JSON.parse(raw))
-      if (!value.success || value.data.scope !== expectedScope) return
+    for (const key of [cloneRecoveryKey(expectedScope), CLONE_RECOVERY_KEY]) {
+      const raw = window.localStorage.getItem(key)
+      if (belongsTo(raw, expectedScope)) window.localStorage.removeItem(key)
     }
-    window.localStorage.removeItem(CLONE_RECOVERY_KEY)
   }
   try {
     if (typeof navigator === "undefined" || !navigator.locks?.request) {
@@ -124,8 +134,12 @@ function readUnlocked(
   scope: string,
   now = Date.now()
 ): CloneRecoveryEntry[] {
-  const raw = storage.getItem(CLONE_RECOVERY_KEY)
-  if (!raw) return []
+  const key = cloneRecoveryKey(scope)
+  const scoped = storage.getItem(key)
+  const legacy = storage.getItem(CLONE_RECOVERY_KEY)
+  const migrate = belongsTo(legacy, scope)
+  const raw = scoped ?? (migrate ? legacy : null)
+  if (raw === null) return []
   let value: z.infer<typeof envelopeSchema>
   try {
     if (
@@ -146,13 +160,17 @@ function readUnlocked(
     }
   } catch (error) {
     if (error instanceof CloneRecoveryScopeMismatchError) throw error
-    storage.removeItem(CLONE_RECOVERY_KEY)
+    storage.removeItem(scoped === null ? CLONE_RECOVERY_KEY : key)
     return []
   }
   const records = value.records.filter((entry) => entry.expires_at > now)
-  if (records.length !== value.records.length) {
-    storage.setItem(CLONE_RECOVERY_KEY, JSON.stringify({ ...value, records }))
+  if (!records.length) {
+    if (scoped !== null) storage.removeItem(key)
+  } else if (scoped === null || records.length !== value.records.length) {
+    storage.setItem(key, JSON.stringify({ ...value, records }))
   }
+  // Commit the scoped copy before retiring legacy data, even on quota errors.
+  if (migrate) storage.removeItem(CLONE_RECOVERY_KEY)
   return records
 }
 
@@ -215,8 +233,9 @@ export async function writeCloneRecovery(
     })
     if (new TextEncoder().encode(withPointers).byteLength > MAX_BYTES)
       throw new CloneRecoveryFullError("Recovery map is full")
-    if (storage.getItem(CLONE_RECOVERY_KEY) !== raw)
-      storage.setItem(CLONE_RECOVERY_KEY, raw)
+    const key = cloneRecoveryKey(scope)
+    if (!updated.length) storage.removeItem(key)
+    else if (storage.getItem(key) !== raw) storage.setItem(key, raw)
     return entry
   }, options.signal)
 }

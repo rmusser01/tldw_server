@@ -24,6 +24,23 @@ def publication_db(request, tmp_path):
     yield from publication_tests.publication_db.__wrapped__(request, tmp_path)
 
 
+def test_publication_pins_read_committed_before_admission(publication_db, monkeypatch):
+    """A waiting writer must see commits made while it waited for admission."""
+    from tldw_Server_API.app.core.DB_Management.backends import postgresql_backend as pg
+
+    connection = pg._PublicationPostgreSQLConnection
+    begin = connection._publication_owner_begin
+
+    def start_with_repeatable_read(raw, control):
+        Cursor(raw).execute("SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        pg.psycopg.Connection.commit(raw)
+        begin(raw, control)
+
+    monkeypatch.setattr(connection, "_publication_owner_begin", start_with_repeatable_read)
+    with publication_db._keyword_publication() as conn:
+        assert conn.execute("SHOW transaction_isolation").fetchone()["transaction_isolation"] == "read committed"
+
+
 def _observe(db, expected, *, guarded=False):
     observer = db.backend.connect()
     try:

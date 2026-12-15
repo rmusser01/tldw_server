@@ -171,9 +171,6 @@ def save_chat_history_to_db_wrapper(
             )
 
         try:
-            conv_version_for_update: int | None = None
-            conv_title_for_update: str | None = None
-
             with db.transaction() if is_new_conversation else db._keyword_publication():
                 if not is_new_conversation:
                     existing_conv_details = db.get_conversation_by_id(current_conversation_id)
@@ -202,9 +199,6 @@ def save_chat_history_to_db_wrapper(
                             current_conversation_id,
                             "Error: Mismatch in character association for resaving chat. The conversation belongs to a different character.",
                         )
-
-                    conv_version_for_update = existing_conv_details.get("version")
-                    conv_title_for_update = existing_conv_details.get("title")
 
                 if not chatbot_history:
                     logging.warning("Chatbot history is empty; nothing to save. Returning current conversation ID.")
@@ -303,48 +297,17 @@ def save_chat_history_to_db_wrapper(
                     "Successfully saved %s messages to conversation %s.", message_save_count, current_conversation_id
                 )
 
-                # Update conversation metadata with retry logic for version conflicts
-                # This handles TOCTOU race conditions where another process may have
-                # updated the conversation between our version fetch and update
-                if not is_new_conversation and conv_version_for_update is not None:
-                    max_retries = 3
-                    for retry_attempt in range(max_retries):
-                        try:
-                            if retry_attempt > 0:
-                                # Re-fetch conversation to get fresh version
-                                fresh_conv = db.get_conversation_by_id(current_conversation_id)
-                                if fresh_conv:
-                                    conv_version_for_update = fresh_conv.get("version")
-                                    conv_title_for_update = fresh_conv.get("title")
-                                else:
-                                    logging.warning(
-                                        "Conversation %s disappeared during retry. Messages saved, metadata update skipped.",
-                                        current_conversation_id,
-                                    )
-                                    break
-                            db.update_conversation(
-                                current_conversation_id,
-                                {"title": conv_title_for_update},
-                                conv_version_for_update,
-                            )
-                            break  # Success
-                        except ConflictError:
-                            if retry_attempt < max_retries - 1:
-                                logging.debug(
-                                    "Version conflict on conversation %s (attempt %d/%d), retrying...",
-                                    current_conversation_id,
-                                    retry_attempt + 1,
-                                    max_retries,
-                                )
-                            else:
-                                # Final attempt failed, log warning but continue
-                                # Messages were saved successfully
-                                logging.warning(
-                                    "Version conflict updating conversation %s metadata after %d retries. "
-                                    "Messages were saved successfully.",
-                                    current_conversation_id,
-                                    max_retries,
-                                )
+                # Read the version after replacement writes. A nested conflict
+                # marks this publication rollback-only, so let it unwind.
+                if not is_new_conversation and existing_conv_details.get("version") is not None:
+                    current = db.get_conversation_by_id(current_conversation_id)
+                    if not current:
+                        raise ConflictError("Conversation disappeared during history replacement.")
+                    db.update_conversation(
+                        current_conversation_id,
+                        {"title": current.get("title")},
+                        current["version"],
+                    )
 
         except KeywordPublicationCommittedCleanupError:
             logging.warning("Chat history committed but publication cleanup failed.")

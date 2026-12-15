@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import {
   CLONE_RECOVERY_KEY,
+  cloneRecoveryKey,
   CLONE_RECOVERY_TTL,
   CloneRecoveryFullError,
   clearCloneRecovery,
@@ -10,6 +11,7 @@ import {
 import { operationId } from "../tldw/domains/__tests__/shared-workspace-clone.fixture"
 
 const scope = "https://server.example|user:42"
+const accountKey = cloneRecoveryKey(scope)
 const now = 1_800_000_000_000
 const record = (share_id = 42) => ({
   share_id,
@@ -58,7 +60,7 @@ describe("bounded scoped clone recovery", () => {
     expect(await readCloneRecovery(window.localStorage, scope, now)).toEqual([
       terminal
     ])
-    expect(window.localStorage.getItem(CLONE_RECOVERY_KEY)).not.toContain(
+    expect(window.localStorage.getItem(accountKey)).not.toContain(
       "Research"
     )
   })
@@ -70,17 +72,27 @@ describe("bounded scoped clone recovery", () => {
       record(2)
     ])
   })
-  it("preserves foreign recovery and rejects the scoped read", async () => {
+  it("keeps both accounts recoverable across unscoped logout", async () => {
+    await writeCloneRecovery(localStorage, scope, record(), now)
+    await writeCloneRecovery(localStorage, "B", record(2), now)
+    await clearCloneRecovery()
+    expect(await readCloneRecovery(localStorage, scope, now)).toEqual([record()])
+    expect(await readCloneRecovery(localStorage, "B", now)).toEqual([record(2)])
+    await clearCloneRecovery(scope)
+    expect(await readCloneRecovery(localStorage, scope, now)).toEqual([])
+    expect(await readCloneRecovery(localStorage, "B", now)).toEqual([record(2)])
+  })
+  it("isolates recovery for the same user on another server", async () => {
     await writeCloneRecovery(window.localStorage, scope, record(), now)
-    const raw = window.localStorage.getItem(CLONE_RECOVERY_KEY)
+    const raw = window.localStorage.getItem(accountKey)
     await expect(
       readCloneRecovery(
         window.localStorage,
         "https://other.example|user:42",
         now
       )
-    ).rejects.toMatchObject({ name: "CloneRecoveryScopeMismatchError" })
-    expect(window.localStorage.getItem(CLONE_RECOVERY_KEY)).toBe(raw)
+    ).resolves.toEqual([])
+    expect(window.localStorage.getItem(accountKey)).toBe(raw)
   })
 
   it.each(["stale update", "new admission", "removal"])(
@@ -111,11 +123,11 @@ describe("bounded scoped clone recovery", () => {
         scope: "B",
         records: [record(43)]
       })
-      window.localStorage.setItem(CLONE_RECOVERY_KEY, raw)
+      window.localStorage.setItem(accountKey, raw)
       release()
       await held
       await rejected
-      expect(window.localStorage.getItem(CLONE_RECOVERY_KEY)).toBe(raw)
+      expect(window.localStorage.getItem(accountKey)).toBe(raw)
     }
   )
 
@@ -127,13 +139,15 @@ describe("bounded scoped clone recovery", () => {
       [{ ...record(), secret: "foreign" }]
     ].map((records) => ({ records }))
   )(
-    "checks foreign scope before empty, expiry or schema cleanup: %j",
+    "ignores foreign legacy data even before expiry or schema cleanup: %j",
     async ({ records }) => {
       const raw = JSON.stringify({ version: 1, scope: "B", records })
       window.localStorage.setItem(CLONE_RECOVERY_KEY, raw)
       await expect(
         readCloneRecovery(window.localStorage, scope, now)
-      ).rejects.toMatchObject({ name: "CloneRecoveryScopeMismatchError" })
+      ).resolves.toEqual([])
+      await writeCloneRecovery(localStorage, scope, record(), now)
+      expect(await readCloneRecovery(localStorage, scope, now)).toEqual([record()])
       expect(window.localStorage.getItem(CLONE_RECOVERY_KEY)).toBe(raw)
     }
   )
@@ -147,16 +161,27 @@ describe("bounded scoped clone recovery", () => {
         records: [record()],
         ...extra
       })
-      window.localStorage.setItem(CLONE_RECOVERY_KEY, raw)
+      window.localStorage.setItem(accountKey, raw)
       await expect(
         readCloneRecovery(window.localStorage, scope, now)
       ).rejects.toMatchObject({ name: "CloneRecoveryScopeMismatchError" })
       await expect(
         writeCloneRecovery(window.localStorage, scope, record(), now)
       ).rejects.toMatchObject({ name: "CloneRecoveryScopeMismatchError" })
-      expect(window.localStorage.getItem(CLONE_RECOVERY_KEY)).toBe(raw)
+      expect(window.localStorage.getItem(accountKey)).toBe(raw)
     }
   )
+  it("migrates only the owner's legacy commands and removes the last entry", async () => {
+    const raw = JSON.stringify({ version: 1, scope, records: [record()] })
+    localStorage.setItem(CLONE_RECOVERY_KEY, raw)
+    await clearCloneRecovery("B")
+    expect(localStorage.getItem(CLONE_RECOVERY_KEY)).toBe(raw)
+    expect(await readCloneRecovery(localStorage, scope, now)).toEqual([record()])
+    expect(localStorage.getItem(CLONE_RECOVERY_KEY)).toBeNull()
+    expect(localStorage.getItem(accountKey)).not.toBeNull()
+    await writeCloneRecovery(localStorage, scope, null, now, 42)
+    expect(localStorage.getItem(accountKey)).toBeNull()
+  })
   it("expires records after seven days", async () => {
     await writeCloneRecovery(window.localStorage, scope, record(), now)
     expect(
@@ -172,9 +197,9 @@ describe("bounded scoped clone recovery", () => {
     "x".repeat(33 * 1024),
     JSON.stringify({ version: 99, scope, records: [] })
   ])("discards corrupt or oversized input", async (raw) => {
-    window.localStorage.setItem(CLONE_RECOVERY_KEY, raw)
+    window.localStorage.setItem(accountKey, raw)
     expect(await readCloneRecovery(window.localStorage, scope, now)).toEqual([])
-    expect(window.localStorage.getItem(CLONE_RECOVERY_KEY)).toBeNull()
+    expect(window.localStorage.getItem(accountKey)).toBeNull()
   })
   it("rejects unknown fields and an unbounded expiry", async () => {
     for (const extra of [
@@ -182,7 +207,7 @@ describe("bounded scoped clone recovery", () => {
       { expires_at: now + CLONE_RECOVERY_TTL * 2 }
     ]) {
       window.localStorage.setItem(
-        CLONE_RECOVERY_KEY,
+        accountKey,
         JSON.stringify({
           version: 1,
           scope,
@@ -208,11 +233,11 @@ describe("bounded scoped clone recovery", () => {
   it("does not rewrite unchanged records or reorder shares during polling", async () => {
     await writeCloneRecovery(window.localStorage, scope, record(1), now)
     await writeCloneRecovery(window.localStorage, scope, record(2), now)
-    const before = window.localStorage.getItem(CLONE_RECOVERY_KEY)
+    const before = window.localStorage.getItem(accountKey)
     const set = vi.spyOn(window.localStorage, "setItem")
     await writeCloneRecovery(window.localStorage, scope, record(1), now)
     expect(set).not.toHaveBeenCalled()
-    expect(window.localStorage.getItem(CLONE_RECOVERY_KEY)).toBe(before)
+    expect(window.localStorage.getItem(accountKey)).toBe(before)
   })
 
   it("waits for the cross-tab lock before merging independent commands", async () => {
@@ -232,7 +257,7 @@ describe("bounded scoped clone recovery", () => {
       record(2),
       now
     )
-    const before = window.localStorage.getItem(CLONE_RECOVERY_KEY)
+    const before = window.localStorage.getItem(accountKey)
     release()
     await held
     await Promise.all([first, second])
@@ -244,7 +269,7 @@ describe("bounded scoped clone recovery", () => {
   })
 
   it("serializes read cleanup with a new command instead of deleting it", async () => {
-    window.localStorage.setItem(CLONE_RECOVERY_KEY, "{")
+    window.localStorage.setItem(accountKey, "{")
     let release!: () => void
     const held = navigator.locks.request(
       CLONE_RECOVERY_KEY,
@@ -255,7 +280,7 @@ describe("bounded scoped clone recovery", () => {
     )
     await Promise.resolve()
     const cleanup = readCloneRecovery(window.localStorage, scope, now)
-    const before = window.localStorage.getItem(CLONE_RECOVERY_KEY)
+    const before = window.localStorage.getItem(accountKey)
     const write = writeCloneRecovery(window.localStorage, scope, record(), now)
     release()
     await held
@@ -298,13 +323,13 @@ describe("bounded scoped clone recovery", () => {
     await Promise.resolve()
     const rejected = expect(write).rejects.toMatchObject({ name: "AbortError" })
     const clear = clearCloneRecovery()
-    const before = window.localStorage.getItem(CLONE_RECOVERY_KEY)
+    const before = window.localStorage.getItem(accountKey)
     release()
     await held
     await rejected
     await clear
     expect(before).toBeNull()
-    expect(window.localStorage.getItem(CLONE_RECOVERY_KEY)).toBeNull()
+    expect(window.localStorage.getItem(accountKey)).toBeNull()
   })
 
   it("checks the departing scope inside the lock before clearing a newer tab's recovery", async () => {
@@ -336,16 +361,16 @@ describe("bounded scoped clone recovery", () => {
 
   it("refuses durable storage without Web Locks but clears logout data synchronously", async () => {
     vi.stubGlobal("navigator", {})
-    window.localStorage.setItem(CLONE_RECOVERY_KEY, "{")
+    window.localStorage.setItem(accountKey, JSON.stringify({ version: 1, scope, records: [record()] }))
     await expect(async () =>
       readCloneRecovery(window.localStorage, scope, now)
     ).rejects.toThrow()
     await expect(async () =>
       writeCloneRecovery(window.localStorage, scope, record(), now)
     ).rejects.toThrow()
-    expect(window.localStorage.getItem(CLONE_RECOVERY_KEY)).toBe("{")
-    const clear = clearCloneRecovery()
-    expect(window.localStorage.getItem(CLONE_RECOVERY_KEY)).toBeNull()
+    expect(window.localStorage.getItem(accountKey)).not.toBeNull()
+    const clear = clearCloneRecovery(scope)
+    expect(window.localStorage.getItem(accountKey)).toBeNull()
     await clear
   })
 
@@ -406,7 +431,7 @@ describe("bounded scoped clone recovery", () => {
     await held
     await write
     expect(atDeadline).toBe("TimeoutError")
-    expect(window.localStorage.getItem(CLONE_RECOVERY_KEY)).toBeNull()
+    expect(window.localStorage.getItem(accountKey)).toBeNull()
   })
 
   it("reserves enough bytes for every admitted Unicode command to gain an operation pointer", async () => {
@@ -443,7 +468,7 @@ describe("bounded scoped clone recovery", () => {
       true
     )
     expect(
-      new TextEncoder().encode(window.localStorage.getItem(CLONE_RECOVERY_KEY)!)
+      new TextEncoder().encode(window.localStorage.getItem(accountKey)!)
         .byteLength
     ).toBeLessThanOrEqual(32 * 1024)
   })

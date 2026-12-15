@@ -12,7 +12,7 @@ import {
 } from "@/services/shared-clone-manager"
 import {
   CLONE_RECOVERY_KEY,
-  clearCloneRecovery,
+  cloneRecoveryKey,
   type CloneStorage
 } from "@/services/shared-clone-recovery"
 
@@ -111,7 +111,6 @@ export function useSharedWorkspaceClones() {
         reset()
         current.current?.manager.dispose()
         current.current = null
-        void clearCloneRecovery()
         setStatus("auth_required")
       } else void verify()
     }
@@ -123,9 +122,10 @@ export function useSharedWorkspaceClones() {
         void verify()
         return
       }
-      if (event.key !== CLONE_RECOVERY_KEY && event.key !== null) return
+      const ownKey = current.current && cloneRecoveryKey(current.current.scope)
+      if (event.key !== CLONE_RECOVERY_KEY && event.key !== ownKey && event.key !== null) return
       if (
-        event.key === CLONE_RECOVERY_KEY &&
+        event.key !== null &&
         event.newValue &&
         event.newValue.length <= 32 * 1024 &&
         ready.current &&

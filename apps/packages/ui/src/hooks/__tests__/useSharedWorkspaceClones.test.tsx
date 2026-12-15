@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { useSharedWorkspaceClones } from "../useSharedWorkspaceClones"
 import {
   CLONE_RECOVERY_KEY,
+  cloneRecoveryKey,
   CLONE_RECOVERY_TTL
 } from "@/services/shared-clone-recovery"
 import { clonePayload } from "@/services/tldw/domains/__tests__/shared-workspace-clone.fixture"
@@ -50,6 +51,8 @@ vi.mock("@/services/tldw/domains/shared-workspaces", () => ({
   }
 }))
 
+const accountKey = cloneRecoveryKey('["https://server.example","","42"]')
+
 describe("clone session scope", () => {
   beforeEach(() => {
     window.localStorage.clear()
@@ -83,7 +86,7 @@ describe("clone session scope", () => {
     expect(mocks.clone).not.toHaveBeenCalled()
   })
 
-  it("clears rows and recovery immediately at logout, ignoring a late response", async () => {
+  it("clears rows without deleting unverified recovery at logout, ignoring a late response", async () => {
     let resolve!: (value: unknown) => void
     mocks.clone.mockImplementation(
       () =>
@@ -105,7 +108,7 @@ describe("clone session scope", () => {
     await act(async () => resolve(clonePayload("succeeded")))
     expect(result.current.rows).toEqual([])
     expect(result.current.scope).toBeNull()
-    expect(window.localStorage.getItem(CLONE_RECOVERY_KEY)).toBeNull()
+    expect(window.localStorage.getItem(accountKey)).not.toBeNull()
   })
 
   it("preserves the previous server's recovery and resumes only after switching back", async () => {
@@ -113,16 +116,15 @@ describe("clone session scope", () => {
     await waitFor(() => expect(result.current.status).toBe("ready"))
     act(() => result.current.begin(42, "Research"))
     await waitFor(() => expect(result.current.rows[0]?.operation).toBeTruthy())
-    const raw = window.localStorage.getItem(CLONE_RECOVERY_KEY)
+    const raw = window.localStorage.getItem(accountKey)
     mocks.url.mockResolvedValue("https://other.example")
     act(() => window.dispatchEvent(new Event("tldw:config-updated")))
-    await waitFor(() => expect(result.current.status).toBe("recovery_conflict"))
-    expect(result.current.scope).toBeNull()
+    await waitFor(() => expect(result.current.status).toBe("ready"))
+    expect(result.current.scope).not.toBeNull()
     expect(result.current.rows).toEqual([])
-    act(() => result.current.begin(43, "Blocked"))
-    expect(window.localStorage.getItem(CLONE_RECOVERY_KEY)).toBe(raw)
+    expect(window.localStorage.getItem(accountKey)).toBe(raw)
     mocks.url.mockResolvedValue("https://server.example")
-    act(() => result.current.refresh())
+    act(() => window.dispatchEvent(new Event("tldw:config-updated")))
     await waitFor(() => expect(result.current.status).toBe("ready"))
     await waitFor(() => expect(result.current.rows[0]?.operation).toBeTruthy())
     expect(mocks.clone).toHaveBeenCalledTimes(1)
@@ -146,12 +148,12 @@ describe("clone session scope", () => {
       })
       act(() => result.current.begin(42, "Queued"))
       const raw = JSON.stringify({ version: 1, scope: "B", records: [] })
-      window.localStorage.setItem(CLONE_RECOVERY_KEY, raw)
+      window.localStorage.setItem(accountKey, raw)
       if (timing === "after event")
         act(() =>
           window.dispatchEvent(
             new StorageEvent("storage", {
-              key: CLONE_RECOVERY_KEY,
+              key: accountKey,
               newValue: raw
             })
           )
@@ -170,7 +172,7 @@ describe("clone session scope", () => {
         expect(result.current.status).toBe("recovery_conflict")
       )
       act(() => result.current.begin(43, "Blocked"))
-      expect(window.localStorage.getItem(CLONE_RECOVERY_KEY)).toBe(raw)
+      expect(window.localStorage.getItem(accountKey)).toBe(raw)
       expect(mocks.clone).not.toHaveBeenCalled()
       expect(mocks.cloneStatus).not.toHaveBeenCalled()
     }
@@ -198,7 +200,7 @@ describe("clone session scope", () => {
       await held
     })
     expect(pendingStatus).toBe("loading")
-    await waitFor(() => expect(result.current.status).toBe("recovery_conflict"))
+    await waitFor(() => expect(result.current.status).toBe("ready"))
     expect(window.localStorage.getItem(CLONE_RECOVERY_KEY)).toBe(raw)
   })
 
@@ -297,7 +299,7 @@ describe("clone session scope", () => {
     )
     expect(mocks.clone).not.toHaveBeenCalled()
     expect(result.current.rows).toEqual([])
-    expect(window.localStorage.getItem(CLONE_RECOVERY_KEY)).toBeNull()
+    expect(window.localStorage.getItem(accountKey)).toBeNull()
   })
 
   it.each(["poll", "uncertain retry"])(
@@ -426,19 +428,19 @@ describe("clone session scope", () => {
     await waitFor(() => expect(result.current.status).toBe("auth_required"))
     expect(result.current.scope).toBeNull()
     expect(
-      JSON.parse(window.localStorage.getItem(CLONE_RECOVERY_KEY)!).records[0]
+      JSON.parse(window.localStorage.getItem(accountKey)!).records[0]
         .idempotency_key
     ).toBeTruthy()
     expect(mocks.user).toHaveBeenCalledTimes(1)
     act(() => result.current.begin(42, "Stale retry"))
     expect(mocks.clone).toHaveBeenCalledTimes(1)
-    const raw = window.localStorage.getItem(CLONE_RECOVERY_KEY)
+    const raw = window.localStorage.getItem(accountKey)
     mocks.user.mockResolvedValue({ id: 99 })
     act(() => result.current.refresh())
-    await waitFor(() => expect(result.current.status).toBe("recovery_conflict"))
-    expect(result.current.scope).toBeNull()
+    await waitFor(() => expect(result.current.status).toBe("ready"))
+    expect(result.current.scope).not.toBeNull()
     expect(result.current.rows).toEqual([])
-    expect(window.localStorage.getItem(CLONE_RECOVERY_KEY)).toBe(raw)
+    expect(window.localStorage.getItem(accountKey)).toBe(raw)
     expect(mocks.clone).toHaveBeenCalledTimes(1)
   })
 
@@ -564,7 +566,7 @@ describe("clone session scope", () => {
       expect(result.current.rows[0]?.operation?.status).toBe("running")
     )
     expect(
-      JSON.parse(window.localStorage.getItem(CLONE_RECOVERY_KEY)!).records
+      JSON.parse(window.localStorage.getItem(cloneRecoveryKey(scope))!).records
     ).toEqual([record])
     expect(mocks.clone).not.toHaveBeenCalled()
   })
@@ -615,11 +617,11 @@ describe("clone session scope", () => {
         scope: result.current.scope,
         records: [otherTabRecord]
       })
-      window.localStorage.setItem(CLONE_RECOVERY_KEY, raw)
+      window.localStorage.setItem(accountKey, raw)
       act(() =>
         window.dispatchEvent(
           new StorageEvent("storage", {
-            key: CLONE_RECOVERY_KEY,
+            key: accountKey,
             newValue: raw
           })
         )
@@ -647,7 +649,7 @@ describe("clone session scope", () => {
         new Set([42, 43])
       )
       const stored = JSON.parse(
-        window.localStorage.getItem(CLONE_RECOVERY_KEY)!
+        window.localStorage.getItem(accountKey)!
       )
       expect(
         stored.records.map((entry: { share_id: number }) => entry.share_id)
@@ -655,7 +657,7 @@ describe("clone session scope", () => {
     }
   )
 
-  it.each([null, CLONE_RECOVERY_KEY])(
+  it.each([null, accountKey])(
     "revalidates auth and cancels a queued click when storage key %s is cleared",
     async (key) => {
       const { result } = renderHook(() => useSharedWorkspaceClones())

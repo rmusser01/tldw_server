@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { SharedCloneManager } from "../shared-clone-manager"
 import {
   CLONE_RECOVERY_KEY,
+  cloneRecoveryKey,
   CLONE_RECOVERY_TTL,
   readCloneRecovery,
   writeCloneRecovery
@@ -14,6 +15,7 @@ import {
 import { sharedCloneOperationSchema } from "@/types/shared-workspace-clone"
 
 const scope = "https://server.example|user:42"
+const accountKey = cloneRecoveryKey(scope)
 const receipt = (status = "queued", shareId = 42) =>
   sharedCloneOperationSchema.parse(clonePayload(status, shareId))
 const flush = async () => {
@@ -105,11 +107,11 @@ describe("shared clone operation lifecycle", () => {
           }
         ]
       })
-      window.localStorage.setItem(CLONE_RECOVERY_KEY, raw)
+      window.localStorage.setItem(accountKey, raw)
       release()
       await held
       await work
-      expect(window.localStorage.getItem(CLONE_RECOVERY_KEY)).toBe(raw)
+      expect(window.localStorage.getItem(accountKey)).toBe(raw)
       expect(blocked).toHaveBeenCalledWith("recovery_conflict")
       await manager.begin(44, "Blocked")
       manager.setVisible(true)
@@ -137,7 +139,7 @@ describe("shared clone operation lifecycle", () => {
     await manager.begin(43, "Second")
     await flush()
     const raw = JSON.stringify({ version: 1, scope: "B", records: [] })
-    window.localStorage.setItem(CLONE_RECOVERY_KEY, raw)
+    window.localStorage.setItem(accountKey, raw)
     complete[0](receipt())
     await flush()
     expect(blocked).toHaveBeenCalledWith("recovery_conflict")
@@ -146,7 +148,7 @@ describe("shared clone operation lifecycle", () => {
     await manager.begin(44, "Blocked")
     manager.refresh()
     await vi.advanceTimersByTimeAsync(40_000)
-    expect(window.localStorage.getItem(CLONE_RECOVERY_KEY)).toBe(raw)
+    expect(window.localStorage.getItem(accountKey)).toBe(raw)
     expect(api.clone).toHaveBeenCalledTimes(2)
     expect(api.cloneStatus).not.toHaveBeenCalled()
     expect(
@@ -292,10 +294,10 @@ describe("shared clone operation lifecycle", () => {
       await manager.resume(rotated)
       await flush()
       expect(rotated.clone.mock.calls[0].slice(0, 3)).toEqual(original)
-      const after = window.localStorage.getItem(CLONE_RECOVERY_KEY)
+      const after = window.localStorage.getItem(accountKey)
       if (late) late(receipt("succeeded"))
       await flush()
-      expect(window.localStorage.getItem(CLONE_RECOVERY_KEY)).toBe(after)
+      expect(window.localStorage.getItem(accountKey)).toBe(after)
       expect(manager.rows()[0].operation?.status).toBe("queued")
     }
   )
@@ -399,14 +401,14 @@ describe("shared clone operation lifecycle", () => {
       await flush()
       expect(api.clone.mock.calls[1].slice(0, 3)).toEqual(original)
       expect(other.rows()[0].issue).toBe("uncertain")
-      const raw = window.localStorage.getItem(CLONE_RECOVERY_KEY)
+      const raw = window.localStorage.getItem(accountKey)
       rejectFirst(
         new TldwApiError("Permission revoked", 403, {
           code: "sharing_permission_required"
         })
       )
       await flush()
-      expect(window.localStorage.getItem(CLONE_RECOVERY_KEY)).toBe(raw)
+      expect(window.localStorage.getItem(accountKey)).toBe(raw)
       other.suspend()
       await manager.begin(42, "Wrong new attempt")
       manager.refresh()
@@ -540,7 +542,7 @@ describe("shared clone operation lifecycle", () => {
       await flush()
       unavailable = false
       const raw = JSON.stringify({ version: 1, scope: "B", records: [] })
-      window.localStorage.setItem(CLONE_RECOVERY_KEY, raw)
+      window.localStorage.setItem(accountKey, raw)
       if (phase === "sync") await manager.sync()
       else complete(receipt())
       await flush()
@@ -550,7 +552,7 @@ describe("shared clone operation lifecycle", () => {
       await vi.advanceTimersByTimeAsync(40_000)
       expect(api.clone).toHaveBeenCalledTimes(1)
       expect(api.cloneStatus).not.toHaveBeenCalled()
-      expect(window.localStorage.getItem(CLONE_RECOVERY_KEY)).toBe(raw)
+      expect(window.localStorage.getItem(accountKey)).toBe(raw)
     }
   )
 
@@ -569,7 +571,7 @@ describe("shared clone operation lifecycle", () => {
     resolve(receipt("succeeded"))
     await flush()
     expect(signal.aborted).toBe(true)
-    expect(window.localStorage.getItem(CLONE_RECOVERY_KEY)).toContain(
+    expect(window.localStorage.getItem(accountKey)).toContain(
       "idempotency_key"
     )
   })
@@ -647,9 +649,7 @@ describe("shared clone operation lifecycle", () => {
     manager.setVisible(false)
     await vi.advanceTimersByTimeAsync(1000)
     expect(manager.rows()).toEqual([])
-    expect(
-      JSON.parse(window.localStorage.getItem(CLONE_RECOVERY_KEY)!).records
-    ).toEqual([])
+    expect(window.localStorage.getItem(accountKey)).toBeNull()
   })
 
   it("ignores a late success after an abort-ignoring admission times out", async () => {
@@ -832,7 +832,7 @@ describe("shared clone operation lifecycle", () => {
     release()
     await held
     await flush()
-    expect(window.localStorage.getItem(CLONE_RECOVERY_KEY)).toBeNull()
+    expect(window.localStorage.getItem(accountKey)).toBeNull()
     expect(api.clone).not.toHaveBeenCalled()
   })
 
@@ -844,7 +844,7 @@ describe("shared clone operation lifecycle", () => {
       recoveryAvailable: false,
       operation: { status: "queued" }
     })
-    expect(window.localStorage.getItem(CLONE_RECOVERY_KEY)).toBeNull()
+    expect(window.localStorage.getItem(accountKey)).toBeNull()
   })
 
   it("arbitrates simultaneous new attempts and terminal retries with the same expiry", async () => {
@@ -912,7 +912,7 @@ describe("shared clone operation lifecycle", () => {
     releaseWrite()
     await held
     await begin
-    expect(window.localStorage.getItem(CLONE_RECOVERY_KEY)).toBeNull()
+    expect(window.localStorage.getItem(accountKey)).toBeNull()
     expect(api.clone).not.toHaveBeenCalled()
   })
 
@@ -980,7 +980,7 @@ describe("shared clone operation lifecycle", () => {
       recoveryAvailable: false,
       operation: { status: "queued" }
     })
-    expect(window.localStorage.getItem(CLONE_RECOVERY_KEY)).toBeNull()
+    expect(window.localStorage.getItem(accountKey)).toBeNull()
   })
 
   it("retains accepted receipts and keeps polling when a legacy Unicode recovery map has no pointer capacity", async () => {

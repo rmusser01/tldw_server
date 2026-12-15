@@ -588,7 +588,9 @@ if PSYCOPG2_AVAILABLE:
                         raise PublicationControlError()
                     cursor = psycopg.Cursor(self, row_factory=dict_row)
                     try:
-                        psycopg.Cursor.execute(cursor, "BEGIN")
+                        # Admission can wait for another writer. Later statements must
+                        # see its commit even if the session defaults to repeatable read.
+                        psycopg.Cursor.execute(cursor, "BEGIN ISOLATION LEVEL READ COMMITTED")
                     finally:
                         control.owner_began = self.info.transaction_status in {
                             psycopg.pq.TransactionStatus.INTRANS,

@@ -13,6 +13,7 @@ import pytest
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ConnectionState, chacha_operation
+from tldw_Server_API.app.core.DB_Management.chacha.organization_sync_store import NotesOrganizationSyncStore
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
@@ -161,6 +162,50 @@ def _workspace_snapshot(db):
     """Read whole rows without settling a preexisting caller transaction."""
     rows = db.execute_query("SELECT * FROM workspaces", read_only=True).fetchall()
     return sorted((dict(row) for row in rows), key=lambda row: json.dumps(row, sort_keys=True, default=str))
+
+
+@pytest.mark.parametrize("change", ["rename", "tombstone", "restore"])
+@pytest.mark.parametrize("rollback", [False, True], ids=["commit", "rollback"])
+def test_sync_keyword_mirror_publication(publication_db, monkeypatch, change, rollback):
+    """Publish ordered tags with the keyword or roll both back after a mirror fault."""
+    db = publication_db
+    cards = db.flashcard_store
+    sync = NotesOrganizationSyncStore(db)
+    card = cards.add_flashcard({"front": "Prompt", "back": "Answer", "tags": ["Zulu", "Old", "Bravo"]})
+    key = db.get_keyword_by_text("Old")
+    if change == "restore":
+        assert db.soft_delete_keyword(key["id"], expected_version=key["version"])
+    original = cards.get_flashcard(card)
+    resource = sync.get_resource("notes.keyword", key["sync_id"])
+    envelope = {
+        "domain": "notes.keyword",
+        "object_id": key["sync_id"],
+        "operation": "tombstone" if change == "tombstone" else "upsert",
+        "payload": {} if change == "tombstone" else {"keyword": "Old" if change == "restore" else "Alpha"},
+    }
+    if rollback:
+        refresh = type(cards).refresh_flashcard_keyword_mirrors
+
+        def fail_after_refresh(self, conn, prior):
+            refresh(self, conn, prior)
+            raise RuntimeError("mirror fault")
+
+        monkeypatch.setattr(type(cards), "refresh_flashcard_keyword_mirrors", fail_after_refresh)
+        with pytest.raises(RuntimeError, match="mirror fault"):
+            sync.apply_resource(**envelope)
+        assert sync.get_resource("notes.keyword", key["sync_id"]) == resource
+        assert cards.get_flashcard(card) == original
+        return
+
+    sync.apply_resource(**envelope)
+    saved = cards.get_flashcard(card)
+    expected = {
+        "rename": ["Zulu", "Alpha", "Bravo"],
+        "tombstone": ["Zulu", "Bravo"],
+        "restore": ["Zulu", "Bravo", "Old"],
+    }
+    assert json.loads(saved["tags_json"]) == expected[change]
+    assert saved["version"] == original["version"] + 1
 
 
 def test_fresh_publication_commits(publication_db):

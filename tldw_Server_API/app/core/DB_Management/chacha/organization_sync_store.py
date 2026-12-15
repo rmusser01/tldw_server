@@ -736,6 +736,9 @@ class NotesOrganizationSyncStore:
                         )
                 if existing.deleted:
                     return existing
+                if domain == "notes.keyword":
+                    flashcards = self._db.flashcard_store
+                    prior = flashcards.snapshot_flashcard_keyword_order(conn, (existing.local_id,))
                 conn.execute(
                     f"UPDATE {table} SET deleted = ?, last_modified = ?, client_id = ?, version = ? "  # nosec B608
                     "WHERE sync_id = ? AND client_id = ?",
@@ -748,6 +751,8 @@ class NotesOrganizationSyncStore:
                         self._owner_id,
                     ),
                 )
+                if domain == "notes.keyword":
+                    flashcards.refresh_flashcard_keyword_mirrors(conn, prior)
                 return cast(OrganizationResource, self._get_resource_locked(conn, domain, object_id))
 
             if domain == "notes.folder":
@@ -827,11 +832,16 @@ class NotesOrganizationSyncStore:
                         self._owner_id,
                     ]
                 )
+                if domain == "notes.keyword":
+                    flashcards = self._db.flashcard_store
+                    prior = flashcards.snapshot_flashcard_keyword_order(conn, (existing.local_id,))
                 conn.execute(
                     f"UPDATE {table} SET {', '.join(set_parts)} "  # nosec B608
                     "WHERE sync_id = ? AND client_id = ?",
                     tuple(values),
                 )
+                if domain == "notes.keyword":
+                    flashcards.refresh_flashcard_keyword_mirrors(conn, prior)
             resource = cast(
                 OrganizationResource,
                 self._get_resource_locked(conn, domain, object_id),

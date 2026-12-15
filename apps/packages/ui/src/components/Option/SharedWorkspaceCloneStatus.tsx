@@ -1,8 +1,7 @@
 import React from "react"
 import { Button } from "antd"
-import { ExportOutlined, ReloadOutlined } from "@ant-design/icons"
+import { ReloadOutlined } from "@ant-design/icons"
 import { useTranslation } from "react-i18next"
-import { useNavigate } from "react-router-dom"
 import type { CloneRowState } from "@/services/shared-clone-manager"
 
 const phaseCopy = {
@@ -46,7 +45,6 @@ export function SharedWorkspaceCloneStatus({
   onRefresh: () => void
 }) {
   const { t } = useTranslation("common")
-  const navigate = useNavigate()
   const { operation, issue } = row
   const result = operation?.status === "succeeded" ? operation.result : null
   const failure = operation?.status === "failed" ? operation.error : null
@@ -213,22 +211,6 @@ export function SharedWorkspaceCloneStatus({
         </p>
       )}
       <div className="flex flex-wrap items-center gap-2">
-        {result && (
-          <Button
-            icon={<ExportOutlined />}
-            onClick={() =>
-              navigate(
-                `/research-workspace?workspace=${encodeURIComponent(result.workspace_id)}`
-              )
-            }
-            aria-label={t("sharedWithMe.clone.openLabel", {
-              defaultValue: "Open copy of {{name}}",
-              name: label
-            })}
-          >
-            {t("sharedWithMe.clone.open", "Open copy")}
-          </Button>
-        )}
         {failure && operation?.retryable && canRetry && (
           <Button
             icon={<ReloadOutlined />}

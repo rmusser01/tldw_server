@@ -269,6 +269,7 @@ from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError a
 from tldw_Server_API.app.core.DB_Management.chacha.message_store import MAX_CHAT_ATTACHMENT_READ_BYTES
 from tldw_Server_API.app.core.DB_Management.chacha.workspace_chat_startup_store import WorkspaceStartupError
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
+    KeywordPublicationCommittedCleanupError,
     CharactersRAGDB,
     CharactersRAGDBError,
     ConflictError,
@@ -8359,28 +8360,35 @@ async def update_chat_session(
             except Exception as sync_exc:
                 raise _chat_sync_http_error(sync_exc) from sync_exc
         else:
-            with db._keyword_publication() as conn:
-                # Admit the parent before locking the conversation, as deletion
-                # claims the parent before walking scoped children.
-                if scope.scope_type == "workspace":
-                    db._lock_workspace_for_content_write(conn, scope.workspace_id)
-                resume_state = db.conversation_resume_store.get_roleplay_resume_state(
-                    chat_id, conn=conn, lock_for_update=True,
-                    owner_client_id=str(current_user.id),
-                )
-                _verify_chat_ownership(
-                    resume_state.get("conversation"), current_user.id, chat_id, scope,
-                )
-                # Metadata updates advance the version even for an empty payload.
-                db.update_conversation(chat_id, allowed_update, expected_version)
-                updated_conv = db.get_conversation_by_id(chat_id)
-                messages = db.get_messages_for_conversation(chat_id, limit=1000)
-                updated_conv['message_count'] = len(messages) if messages else 0
-                return _convert_db_conversation_to_response(
-                    _attach_conversation_assistant_names(db, updated_conv, str(current_user.id)),
-                    resume_state=db.conversation_resume_store.get_roleplay_resume_state(chat_id, conn=conn),
-                    db=db, user_id=str(current_user.id),
-                )
+            response = None
+            try:
+                with db._keyword_publication() as conn:
+                    # Admit the parent before locking the conversation, as deletion
+                    # claims the parent before walking scoped children.
+                    if scope.scope_type == "workspace":
+                        db._lock_workspace_for_content_write(conn, scope.workspace_id)
+                    resume_state = db.conversation_resume_store.get_roleplay_resume_state(
+                        chat_id, conn=conn, lock_for_update=True,
+                        owner_client_id=str(current_user.id),
+                    )
+                    _verify_chat_ownership(
+                        resume_state.get("conversation"), current_user.id, chat_id, scope,
+                    )
+                    # Metadata updates advance the version even for an empty payload.
+                    db.update_conversation(chat_id, allowed_update, expected_version)
+                    updated_conv = db.get_conversation_by_id(chat_id)
+                    messages = db.get_messages_for_conversation(chat_id, limit=1000)
+                    updated_conv['message_count'] = len(messages) if messages else 0
+                    response = _convert_db_conversation_to_response(
+                        _attach_conversation_assistant_names(db, updated_conv, str(current_user.id)),
+                        resume_state=db.conversation_resume_store.get_roleplay_resume_state(chat_id, conn=conn),
+                        db=db, user_id=str(current_user.id),
+                    )
+            except KeywordPublicationCommittedCleanupError:
+                if response is None:
+                    raise
+                logger.warning("Session update committed but publication cleanup failed for chat {}", chat_id)
+            return response
 
         # Retrieve updated conversation
         updated_conv = db.get_conversation_by_id(chat_id)
