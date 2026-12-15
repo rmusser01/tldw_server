@@ -14,7 +14,10 @@ import Virtualization
         try? FileManager.default.removeItem(at: workspace)
     }
 
-    let configuration = try builder.build(spec: spec, workspacePath: workspace.path())
+    let disk = try VMWritableDisk()
+    defer { try? disk.remove() }
+    try disk.stage(spec)
+    let configuration = try builder.build(spec: spec, writableDisk: disk, workspacePath: workspace.path())
 
     #expect(configuration.platform is VZGenericPlatformConfiguration)
     #expect(configuration.bootLoader is VZLinuxBootLoader)
@@ -37,7 +40,10 @@ import Virtualization
         try? FileManager.default.removeItem(at: workspace)
     }
 
-    let configuration = try builder.build(spec: spec, workspacePath: workspace.path())
+    let disk = try VMWritableDisk()
+    defer { try? disk.remove() }
+    try disk.stage(spec)
+    let configuration = try builder.build(spec: spec, writableDisk: disk, workspacePath: workspace.path())
 
     #expect(configuration.platform is VZGenericPlatformConfiguration)
     #expect(configuration.bootLoader is VZEFIBootLoader)
@@ -65,8 +71,12 @@ import Virtualization
         try? FileManager.default.removeItem(at: workspace)
     }
 
+    let disk = try VMWritableDisk()
+    defer { try? disk.remove() }
+    try disk.stage(spec)
     let configuration = try builder.build(
         spec: spec,
+        writableDisk: disk,
         workspacePath: workspace.path(),
         guestTransport: guestTransport
     )
