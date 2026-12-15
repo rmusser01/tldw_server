@@ -41,6 +41,7 @@ from .schemas import (
 from .session import VoiceSessionManager, get_voice_session_manager
 from .workflow_handler import VoiceWorkflowHandler, get_voice_workflow_handler
 
+_ActionHandler = Callable[[VoiceIntent, VoiceSessionContext], Awaitable[ActionResult]]
 _ActionStart = Callable[[ActionType], Awaitable[None]]
 
 _PERSONA_CONNECTION_MEMORY_TYPE = "persona_connection"
@@ -156,7 +157,7 @@ class VoiceCommandRouter:
         self.workflow_handler = workflow_handler or get_voice_workflow_handler()
 
         # Custom action handlers
-        self._custom_handlers: dict[str, Callable] = {}
+        self._custom_handlers: dict[str, _ActionHandler] = {}
         self._register_builtin_handlers()
 
     def _register_builtin_handlers(self) -> None:
@@ -173,7 +174,7 @@ class VoiceCommandRouter:
     def register_custom_handler(
         self,
         action_name: str,
-        handler: Callable,
+        handler: _ActionHandler,
     ) -> None:
         """
         Register a custom action handler.
