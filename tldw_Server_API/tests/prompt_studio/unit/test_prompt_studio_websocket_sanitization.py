@@ -276,6 +276,9 @@ async def test_base_websocket_keeps_projectless_subscribe_in_owner_global_scope(
         async def start(self):
             return None
 
+        async def stop(self):
+            return None
+
         async def send_json(self, payload):
             sent.append(payload)
 
