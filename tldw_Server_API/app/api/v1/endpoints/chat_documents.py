@@ -53,6 +53,7 @@ from tldw_Server_API.app.core.Chat.document_generator import (
 from tldw_Server_API.app.core.Chat.document_generator import (
     GenerationStatus as GenStatus,
 )
+from tldw_Server_API.app.core.Chat.document_jobs_worker import submit_documents
 from tldw_Server_API.app.core.Chat.response_processor import extract_text_from_content
 from tldw_Server_API.app.core.Chat.streaming_utils import (
     invoke_stream_close_bounded,
@@ -484,16 +485,13 @@ async def generate_document(
             )
 
         if request.async_generation:
-            job_id = service.create_generation_job(
-                conversation_id=request.conversation_id,
-                document_type=doc_type,
-                provider=provider_name,
-                model=request.model,
-                prompt_config={
-                    "specific_message": request.specific_message,
-                    "custom_prompt": request.custom_prompt,
-                },
-            )
+            if not user_id_int:
+                raise HTTPException(status_code=401, detail="Authenticated user required")
+            (job_id,) = await await_owned_worker(asyncio.to_thread(
+                submit_documents, db, service, user_id_int, team_ids, org_ids, provider_name, request.model,
+                [(request.conversation_id, doc_type)],
+                specific_message=request.specific_message, custom_prompt=request.custom_prompt,
+            ))
 
             return AsyncGenerationResponse(
                 job_id=job_id,
@@ -787,7 +785,7 @@ async def get_job_status(
     """Get the status of a document generation job."""
     try:
         service = service_cls(db)
-        job = service.get_job_status(job_id)
+        job = await await_owned_worker(asyncio.to_thread(service.get_job_status, job_id))
 
         if not job:
             raise HTTPException(
@@ -815,6 +813,7 @@ async def get_job_status(
             provider=job["provider"],
             model=job["model"],
             result_content=job["result_content"],
+            document_id=job.get("document_id"),
             error_message=job["error_message"],
             created_at=job["created_at"],
             started_at=job["started_at"],
@@ -848,11 +847,7 @@ async def cancel_job(
     try:
         service = service_cls(db)
 
-        if service.cancel_job(job_id):
-            return {"message": f"Job {job_id} cancelled successfully"}
-
-        # A worker may have finished first. Only a rejected update needs a status lookup.
-        job = service.get_job_status(job_id)
+        job = await await_owned_worker(asyncio.to_thread(service.get_job_status, job_id))
         if not job:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -869,10 +864,15 @@ async def cancel_job(
                 detail=f"Job {job_id} is already {job['status']}",
             )
 
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to cancel job",
-        )
+        success = await await_owned_worker(asyncio.to_thread(service.cancel_job, job_id))
+
+        if not success:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Job already settled",
+            )
+
+        return {"message": f"Job {job_id} cancelled successfully"}
     except HTTPException:
         raise
     except CharactersRAGDBError as e:
@@ -1180,34 +1180,35 @@ async def get_prompt_config(
     "/documents/bulk",
     response_model=BulkGenerateResponse,
     summary="Bulk generate documents",
-    description="Submit multiple document generations in one request. May return async job IDs.",
+    description="Submit up to 300 unique conversation/type pairs asynchronously using configured credentials.",
     tags=["chat-documents"],
 )
 async def bulk_generate_documents(
     request: BulkGenerateRequest,
+    http_request: Request,
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     service_cls: type[DocumentGeneratorService] = Depends(get_document_generator_service),
+    principal: AuthPrincipal = Depends(get_auth_principal),
 ) -> BulkGenerateResponse:
-    """Generate multiple documents in bulk (async)."""
+    """Admit the entire Cartesian product as one durable dispatch."""
     try:
         service = service_cls(db)
-
-        job_ids: list[str] = []
-        total_jobs = len(request.conversation_ids) * len(request.document_types)
-
-        for conv_id in request.conversation_ids:
-            for doc_type_str in request.document_types:
-                doc_type = DocumentType(doc_type_str.value)
-
-                job_id = service.create_generation_job(
-                    conversation_id=conv_id,
-                    document_type=doc_type,
-                    provider=request.provider,
-                    model=request.model,
-                    prompt_config={},
-                )
-                job_ids.append(job_id)
-
+        owner, team_ids, org_ids, _ = _byok_helpers.derive_trusted_credential_scope(http_request, principal)
+        if not owner:
+            raise HTTPException(status_code=401, detail="Authenticated user required")
+        provider = canonical_provider_name(request.provider)
+        if not provider or not request.model.strip():
+            raise HTTPException(status_code=400, detail="Provider and model are required")
+        await enforce_llm_quota(owner, provider=provider)
+        items = [
+            (conversation_id, DocumentType(kind.value))
+            for conversation_id in request.conversation_ids
+            for kind in request.document_types
+        ]
+        job_ids = await await_owned_worker(asyncio.to_thread(
+            submit_documents, db, service, owner, team_ids, org_ids, provider, request.model, items,
+        ))
+        total_jobs = len(job_ids)
         estimated_time = total_jobs * 10
 
         return BulkGenerateResponse(

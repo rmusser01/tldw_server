@@ -381,6 +381,7 @@ class DocumentGeneratorService:
         credentials_resolved: bool = False,
         provider_credentials: Optional[ProviderCallCredentials] = None,
         return_record: bool = False,
+        persist: bool = True,
     ) -> Union[str, dict[str, Any]]:
         """
         Generate a document from conversation.
@@ -397,6 +398,7 @@ class DocumentGeneratorService:
             credentials_resolved: Whether the supplied key/config snapshot is authoritative
             provider_credentials: Opaque in-memory credential snapshot for this call
             return_record: Return the exact saved row for a non-streaming request
+            persist: False lets a worker save the output under its own active lease.
 
         Returns:
             Generated document content or job info for async generation
@@ -457,8 +459,8 @@ class DocumentGeneratorService:
                 provider_credentials=provider_credentials,
             )
 
-            if not stream:
-                # Save the generated document
+            if not stream and persist:
+                # Workers defer publication until the lease and cancellation checks.
                 generation_time_ms = int((time.time() - start_time) * 1000)
                 record = self._save_generated_document(
                     conversation_id=normalized_conversation_id,
@@ -478,7 +480,7 @@ class DocumentGeneratorService:
             return result
 
         except _DOCGEN_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Failed to generate {document_type.value}: {e}")
+            logger.error("Failed to generate {}: {}", document_type.value, type(e).__name__)
             raise ChatAPIError(f"Failed to generate document: {str(e)}") from e
 
     def _call_llm(
@@ -808,7 +810,7 @@ class DocumentGeneratorService:
         """
         from uuid import uuid4
 
-        job_id=str(uuid4())
+        job_id = str(uuid4())
         try:
             self.store.create_job(
                 job_id,
@@ -836,6 +838,26 @@ class DocumentGeneratorService:
         if row is None:
             return None
         job = dict(row)
+        config = job.pop("prompt_config")
+        # Older rows lack a dispatch. Keep these pollable and cancellable without automatically billing an owner.
+        if job["status"] in {"pending", "in_progress"} and config.get("dispatch"):
+            from tldw_Server_API.app.core.Jobs.worker_utils import jobs_manager_from_env
+
+            dispatch = jobs_manager_from_env().get_job_or_archived_by_uuid(
+                config["dispatch"], domain="chat_documents", owner_user_id=str(config["owner"])
+            )
+            state = dispatch.get("status") if dispatch else None
+            if state in {"failed", "quarantined", "cancelled"}:
+                if state == "cancelled":
+                    self.store.cancel_job(job_id)
+                else:
+                    self.store.fail_unsettled(job_id)
+                updated = self.store.job(job_id)
+                if not updated:
+                    return None
+                job = dict(updated)
+                config = job.pop("prompt_config")
+        job["document_id"] = config.get("document_id")
         conversation_id = job["conversation_id"]
         job["conversation_id"] = str(conversation_id) if conversation_id is not None else ""
         return job
