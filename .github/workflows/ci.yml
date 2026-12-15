@@ -2018,6 +2018,7 @@ jobs:
               tldw_Server_API/tests/Services/test_jobs_*.py
               tldw_Server_API/tests/Services/test_kanban_*.py
               tldw_Server_API/tests/Services/test_lifecycle_*.py
+              tldw_Server_API/tests/Services/test_quality_eval_scheduler.py
               tldw_Server_API/tests/Services/test_loop_*.py
               tldw_Server_API/tests/Services/test_media_*.py
               tldw_Server_API/tests/Services/test_notes_graph_projection_worker.py
