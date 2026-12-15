@@ -8,6 +8,7 @@ import sqlite3
 from pathlib import Path
 
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.Personalization_DB import PersonalizationDB
 
 _COMPANION_STORAGE_ID_NAMESPACE = b"tldw-companion-storage-user-id"
 
@@ -89,7 +90,7 @@ def _personalization_db_has_profile(storage_user_id: str, logical_user_id: str) 
     if not db_path.is_file():
         return False
     try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        conn = sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True)
         try:
             row = conn.execute(
                 "SELECT 1 FROM profiles WHERE user_id = ? LIMIT 1",
@@ -120,7 +121,19 @@ def resolve_existing_companion_storage_user_id(user_id: str | int) -> str:
     return preferred
 
 
+def open_companion_database(user_id: str | int) -> PersonalizationDB:
+    """Open the chosen store and recover split legacy rows for this logical owner."""
+    owner = _normalized_raw_user_id(user_id)
+    storage_id = resolve_existing_companion_storage_user_id(owner)
+    database = PersonalizationDB.for_user(storage_id)
+    for candidate in resolve_legacy_companion_storage_user_ids(owner):
+        if candidate != storage_id and _personalization_db_has_profile(candidate, owner):
+            database.recover_legacy_owner(owner, candidate)
+    return database
+
+
 __all__ = [
+    "open_companion_database",
     "resolve_companion_storage_user_id",
     "resolve_companion_storage_user_id_candidates",
     "resolve_existing_companion_storage_user_id",

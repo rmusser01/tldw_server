@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import sqlite3
 from datetime import datetime, timezone
 from typing import Any
 
@@ -11,8 +12,8 @@ from apscheduler.triggers.cron import CronTrigger
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ import blocked_owners
-from tldw_Server_API.app.core.DB_Management.Personalization_DB import PersonalizationDB
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.Personalization_DB import PersonalizationDB
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Personalization.companion_reflection_jobs import (
     COMPANION_REFLECTION_DOMAIN,
@@ -20,12 +21,14 @@ from tldw_Server_API.app.core.Personalization.companion_reflection_jobs import (
     companion_reflection_enabled_for_profile,
     companion_reflection_queue,
 )
+from tldw_Server_API.app.core.Personalization.companion_user_ids import open_companion_database
 from tldw_Server_API.app.core.testing import env_flag_enabled
 
 _NONCRITICAL_EXCEPTIONS = (
     AttributeError,
     LookupError,
     OSError,
+    sqlite3.Error,
     RuntimeError,
     TimeoutError,
     TypeError,
@@ -146,7 +149,9 @@ class _CompanionReflectionScheduler:
                     normalized_user_id = str(user_id).strip()
                     if not normalized_user_id or normalized_user_id in seen_user_ids:
                         continue
-                    user_profiles.append((normalized_user_id, db.get_or_create_profile(normalized_user_id)))
+                    # Directory order must not select a stale consent profile.
+                    owner_db = db if path.name == normalized_user_id else open_companion_database(normalized_user_id)
+                    user_profiles.append((normalized_user_id, owner_db.get_or_create_profile(normalized_user_id)))
                     seen_user_ids.add(normalized_user_id)
         except _NONCRITICAL_EXCEPTIONS as exc:
             logger.debug("Companion reflection scheduler failed to enumerate users: {}", exc)
@@ -186,7 +191,7 @@ async def stop_companion_reflection_scheduler(task: asyncio.Task | None) -> None
                 await task
     except _NONCRITICAL_EXCEPTIONS:
         pass
-    with contextlib.suppress(_NONCRITICAL_EXCEPTIONS):
+    with contextlib.suppress(*_NONCRITICAL_EXCEPTIONS):
         await get_companion_reflection_scheduler().stop()
 
 
