@@ -44,23 +44,14 @@ from .facade import (
     build_execution_context,
     evaluate_target,
 )
+from .observations import DIFFICULTY_CHECKS
 from .options import PreflightOptions, ScanDepth
 from .probes import ProbeError
 from .recommendations.recommender import generate_recommendations
 from .scoring.scoring_engine import calculate_difficulty_score
 from .target import PreflightTarget
 
-ANALYZER_KEYS = (
-    "robots",
-    "tls",
-    "js",
-    "behavioral",
-    "captcha",
-    "fingerprint",
-    "integrity",
-    "rate_limit",
-    "waf",
-)
+ANALYZER_KEYS = ("robots", *DIFFICULTY_CHECKS)
 
 _ANALYZER_FAILURE_MESSAGES = {
     "robots": "Robots.txt check failed.",

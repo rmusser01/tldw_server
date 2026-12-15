@@ -159,6 +159,13 @@ compatibility strings such as `Blocked by outbound policy` or
 results may be unsuccessful without any `error` field. Optional successful
 preflight output is attached under `preflight_analysis` only when configured.
 
+Difficulty summaries use the eight analyzer checks that measure the target.
+The robots result supplies policy metadata and crawl delay separately.
+Without measurements the label is `Unknown` and the numeric zero is a
+compatibility placeholder. Partial summaries score only observed checks and
+state their count in the strategy list. Only a complete set of observations
+can trigger the default recommendation that ordinary access will work.
+
 Metrics use sanitized, bounded stages, backends, outcomes, and failure codes;
 they have no hostname or domain labels. Logs may include a bounded sanitized
 hostname. Do not add full URLs, query strings, raw errors, cookies, headers, or
