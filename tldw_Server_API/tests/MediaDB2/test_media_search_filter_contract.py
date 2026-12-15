@@ -254,3 +254,11 @@ def test_title_directions_are_stable_across_pages_with_and_without_fts(search_st
                 assert equal_ids == sorted(equal_ids, reverse=direction == "desc")
                 orders.append(ids)
             assert orders[0] == list(reversed(orders[1]))
+
+
+def test_explicit_search_operators_use_the_selected_field_index(search_store, corpus):
+    """Both spellings select the same scoped rows, including the field-specific negation path."""
+    with scoped_context(user_id=17):
+        for query in ('"rowan leaf"', "rowan <-> leaf", "rowan NOT ledger", "ROWAN & !ledger", "row:*"):
+            rows, total = search_store.search_media_db(query, search_fields=["content"])
+            assert ([row["id"] for row in rows], total) == ([corpus["content"][0]], 1), query

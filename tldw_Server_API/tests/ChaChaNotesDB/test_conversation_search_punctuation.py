@@ -208,3 +208,19 @@ def test_postgres_punctuation_preserves_scoped_search(pg_database_config: Databa
             assert _ids(database, marker, paged=paged, deleted_only=True, **options) == {"deleted"}
     finally:
         database.close_all_connections()
+
+
+def test_tsquery_through_each_sqlite_title_lookup(db: CharactersRAGDB) -> None:
+    """All three title searches keep order, exclusion and unsupported complements consistent."""
+    _add(db, "near", "cedar sidepanel")
+    _add(db, "far", "cedar maple sidepanel")
+    _add(db, "reverse", "sidepanel cedar")
+    for query, expected in (
+        ("cedar <-> sidepanel", {"near"}),
+        ("ced:* & !maple", {"near", "reverse"}),
+        ("!maple", set()),
+        ("cedar <2> sidepanel", set()),
+    ):
+        for paged in (True, False):
+            assert _ids(db, query, paged=paged, client_id="alice") == expected, query
+        assert {row["id"] for row in db.search_conversations_by_title(query)} == expected, query
