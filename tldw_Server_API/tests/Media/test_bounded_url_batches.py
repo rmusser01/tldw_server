@@ -106,3 +106,38 @@ async def test_cancel_joins_admitted_downloads_before_closing(tmp_path, monkeypa
         await task
     assert history == ["start", "start", "stop", "stop", "close"]
     assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.asyncio
+async def test_download_urls_isolates_network_and_retry_errors(monkeypatch, tmp_path):
+    from tldw_Server_API.app.core.exceptions import HTTPHopError, NetworkError, RetryExhaustedError
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.download_batch import download_urls
+
+    async def fake_download(*, url, target_dir, **_kwargs):
+        if url == "https://bad-net.example/a.txt":
+            raise NetworkError("connection reset")
+        if url == "https://bad-retry.example/b.txt":
+            raise RetryExhaustedError("retries exhausted")
+        if url == "https://bad-hop.example/c.txt":
+            raise HTTPHopError("transport_error")
+        path = target_dir / Path(url).name
+        path.write_text("ok", encoding="utf-8")
+        return path
+
+    monkeypatch.setattr(download_utils, "download_url_async", fake_download)
+    outcomes = await download_urls(
+        [
+            "https://ok.example/first.txt",
+            "https://bad-net.example/a.txt",
+            "https://bad-retry.example/b.txt",
+            "https://bad-hop.example/c.txt",
+            "https://ok.example/last.txt",
+        ],
+        target_dir=tmp_path,
+        allowed_extensions={".txt"},
+    )
+    assert outcomes[0] == tmp_path / "first.txt"
+    assert isinstance(outcomes[1], NetworkError)
+    assert isinstance(outcomes[2], RetryExhaustedError)
+    assert isinstance(outcomes[3], HTTPHopError)
+    assert outcomes[4] == tmp_path / "last.txt"

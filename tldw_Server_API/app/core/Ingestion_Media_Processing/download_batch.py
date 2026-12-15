@@ -7,13 +7,26 @@ from collections.abc import Sequence
 from http.cookiejar import DefaultCookiePolicy
 from pathlib import Path
 
-from tldw_Server_API.app.core.exceptions import DownloadError, EgressPolicyError
+from tldw_Server_API.app.core.exceptions import (
+    DownloadError,
+    EgressPolicyError,
+    HTTPHopError,
+    NetworkError,
+    RetryExhaustedError,
+)
 from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 
 from . import download_utils
 from .persistence import _document_like_concurrency_limit
 
-_DOWNLOAD_ERRORS = (*download_utils._DOWNLOAD_UTILS_DOWNLOAD_EXCEPTIONS, DownloadError, EgressPolicyError)
+_DOWNLOAD_ERRORS = (
+    *download_utils._DOWNLOAD_UTILS_DOWNLOAD_EXCEPTIONS,
+    DownloadError,
+    EgressPolicyError,
+    HTTPHopError,
+    NetworkError,
+    RetryExhaustedError,
+)
 
 
 async def download_urls(
