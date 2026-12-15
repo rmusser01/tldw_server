@@ -763,6 +763,35 @@ class ACPSessionStore:
         records = [self._dict_to_record(d) for d in rows]
         return records, total
 
+    async def get_event_page(
+        self, session_id: str, *, user_id: int, limit: int, offset: int
+    ) -> tuple[list[dict[str, Any]], int] | None:
+        """Return only the requested owner's visible page of messages."""
+        result = await asyncio.to_thread(
+            self._db.get_event_page, session_id, user_id=user_id, limit=limit, offset=offset
+        )
+        if result is None:
+            return None
+        rows, total = result
+        return self._db_messages_to_record_messages(rows), total
+
+    async def summarize_execution_health(
+        self, *, since: datetime, agents: list[Any]
+    ) -> dict[str, Any]:
+        """Read and aggregate the session cursor entirely on its worker thread."""
+        from tldw_Server_API.app.core.Agent_Client_Protocol.execution_health import (
+            session_within_range,
+            summarize_execution_health,
+        )
+
+        def summarize() -> dict[str, Any]:
+            start = since.astimezone(timezone.utc) if since.tzinfo else since.replace(tzinfo=timezone.utc)
+            rows = self._db.iter_execution_health_sessions(start.isoformat())
+            sessions = (row for row in rows if session_within_range(row, since=start))
+            return summarize_execution_health(sessions=sessions, agents=agents)
+
+        return await asyncio.to_thread(summarize)
+
     async def list_sessions_with_messages_since(
         self,
         *,

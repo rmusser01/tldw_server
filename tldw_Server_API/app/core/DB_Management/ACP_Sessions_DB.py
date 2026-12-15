@@ -16,6 +16,8 @@ from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from itertools import chain, groupby
+from operator import itemgetter
 from typing import Any
 
 from loguru import logger
@@ -1516,6 +1518,52 @@ class ACPSessionsDB:
 
         with closing(conn.execute(sql, params)) as rows:
             return [_message_dict(row) for row in rows]
+
+    def get_event_page(
+        self, session_id: str, *, user_id: int, limit: int, offset: int
+    ) -> tuple[list[dict[str, Any]], int] | None:
+        """Check ownership and read an ordered page and exact count from one snapshot."""
+        with self._transaction() as conn:
+            row = conn.execute(
+                "SELECT (SELECT COUNT(*) FROM session_messages WHERE session_id = s.session_id) "
+                "FROM sessions s WHERE s.session_id = ? AND s.user_id = ?",
+                (session_id, user_id),
+            ).fetchone()
+            if row is None:
+                return None
+            total = row[0]
+            if offset >= total:
+                return [], total
+            return self.get_messages(session_id, limit=limit, offset=offset), total
+
+    def iter_execution_health_sessions(self, since_iso: str) -> Iterator[dict[str, Any]]:
+        """Stream one snapshot. Consume each session's messages before advancing.
+
+        The outer rowid scan and indexed inner join keep messages together
+        without sorting the transcript. A user-only session still contributes
+        its status and setup evidence. Normalized text cannot contain reason
+        fields, so only the structured non-user payload is needed.
+        """
+        rows = self._get_conn().execute(
+            "SELECT s.session_id, s.status, s.created_at, s.last_activity_at, "
+            "s.workspace_id, s.workspace_group_id, s.scope_snapshot_id, s.mcp_servers, "
+            "m.message_index, m.raw_data FROM sessions s "
+            "LEFT JOIN session_messages m ON m.session_id = s.session_id AND lower(m.role) <> 'user' "
+            "WHERE s.created_at >= ? OR s.last_activity_at >= ? "
+            "ORDER BY s.rowid, m.message_index",
+            (since_iso, since_iso),
+        )
+        with closing(rows):
+            for _, messages in groupby(rows, key=itemgetter("session_id")):
+                first = next(messages)
+                session = self._row_to_dict(first)
+                del session["raw_data"], session["message_index"]
+                session["messages"] = (
+                    _message_dict(row)
+                    for row in chain((first,), messages)
+                    if row["message_index"] is not None
+                )
+                yield session
 
     def get_messages_for_sessions(
         self,
