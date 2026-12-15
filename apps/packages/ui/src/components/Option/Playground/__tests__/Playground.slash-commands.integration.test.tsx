@@ -297,22 +297,24 @@ describe("Playground slash commands", { timeout: 60_000 }, () => {
     expect(instructionsState()).toEqual(before)
   })
 
-  it("lists the server's chat commands and sends a picked one as typed", async () => {
+  it.each(["/ti", "/tim"])("sends a listed server command once after picking it from %s", async (prefix) => {
     const server = createFakeTldwServer({
       chatCommands: [{ name: "time", description: "Show the current time" }]
     })
     const view = await renderPlayground({ server })
 
     await view.user.click(view.composer)
-    await view.user.type(view.composer, "/ti")
-    expect(await screen.findByText("Show the current time", {}, HARNESS_WAIT)).toBeInTheDocument()
-    // Local matches (e.g. "active") stay ahead of server commands.
-    const list = within(screen.getByRole("listbox", { name: "Commands" }))
-    const options = list.getAllByRole("option")
-    const time = list.getByRole("option", { name: /Show the current time/ })
-    for (let i = 0; i < options.indexOf(time); i++) {
-      await view.user.keyboard("{ArrowDown}")
+    await view.user.type(view.composer, prefix)
+    const time = await screen.findByRole("option", { name: /Show the current time/ }, HARNESS_WAIT)
+    // "/ti" also matches the local "Steer active agent" label.
+    if (prefix === "/ti") {
+      const list = within(screen.getByRole("listbox", { name: "Commands" }))
+      const options = list.getAllByRole("option")
+      for (let i = 0; i < options.indexOf(time); i++) {
+        await view.user.keyboard("{ArrowDown}")
+      }
     }
+    expect(time).toBeVisible()
     expect(time).toHaveAttribute("aria-selected", "true")
     await view.user.keyboard("{Enter}")
     await waitFor(() => expect(view.composer).toHaveValue("/time "), HARNESS_WAIT)

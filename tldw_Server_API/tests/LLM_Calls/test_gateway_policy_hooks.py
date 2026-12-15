@@ -61,6 +61,33 @@ def recorded():
     remove()
 
 
+def test_replace_policy_hooks_preserves_order_and_captured_pair(monkeypatch):
+    monkeypatch.setattr(gateway, "_POLICY_HOOKS", [])
+    seen = []
+    old = seen.append
+    new = seen.extend
+    remove_old = gateway.add_policy_hooks(pre_call=old)
+    remove_last = gateway.add_policy_hooks(pre_call=seen.count)
+    captured = tuple(gateway._POLICY_HOOKS)
+    remove_new = gateway.replace_policy_hooks((old, None), pre_call=new)
+    remove_old()
+    assert captured[0] == (old, None)
+    assert tuple(gateway._POLICY_HOOKS) == ((new, None), captured[1])
+    remove_new()
+    remove_last()
+    assert not gateway._POLICY_HOOKS
+
+
+def test_split_hooks_keep_the_original_stream_handler_after_removal(monkeypatch):
+    monkeypatch.setattr(gateway, "_POLICY_HOOKS", [])
+    call = gateway.GatewayCall("media.summarization", "fake", {}, True, None)
+    remove = gateway.add_policy_hooks(post_call=lambda _call, data: (s.upper() for s in data))
+    gateway.run_policy_pre_hooks(call)
+    remove()
+    gateway.add_policy_hooks(post_call=lambda _call, data: iter(["replacement"]))
+    assert list(gateway.run_policy_post_hooks(call, iter(["original"]))) == ["ORIGINAL"]
+
+
 def test_no_hook_is_registered_by_default_and_calls_are_unchanged(fake_provider):
     from tldw_Server_API.app.core.Moderation.gateway_hooks import _unregister
 

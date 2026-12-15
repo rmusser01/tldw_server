@@ -32,7 +32,6 @@ import { QuickChatHelperButton } from '@/components/Common/QuickChatHelper';
 import { NotesDockHost } from '@/components/Common/NotesDock';
 import { BuddyShellHost, BuddyShellRenderContextProvider } from '@/components/Common/PersonaBuddy';
 import { openModelSettings as openPlaygroundModelSettings } from '@/components/Option/Playground/playground-cockpit-actions';
-import { usePromptPaletteCommands } from '@/components/Option/Prompt/usePromptPaletteCommands';
 import { Sidebar } from '@/components/Option/Sidebar';
 import { Header } from '@/components/Layouts/Header';
 import { getChatWorkspaceRouteKey, isChatWorkspaceRoute, isMainChatRoute } from '@/components/Layouts/header-action-policy';
@@ -42,6 +41,7 @@ import { useStorageMigrations } from '@/hooks/useStorageMigrations';
 import { useLayoutEffectsOwner } from '@/hooks/useLayoutEffectsOwner';
 import { useChatSidebar } from '@/hooks/useFeatureFlags';
 import { useMobile } from '@/hooks/useMediaQuery';
+import { useSidebarDrawerKind } from '@/components/Layouts/useSidebarDrawerKind';
 import { useSetting } from '@/hooks/useSetting';
 import { useServerOnline } from '@/hooks/useServerOnline';
 import { ChatSidebar } from '@/components/Common/ChatSidebar';
@@ -164,7 +164,7 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
   const shellCommandsEnabled = location.pathname !== '/__debug__/sidepanel-chat';
   const historyId = useStoreMessageOption((state) => state.historyId);
   const serverChatId = useStoreMessageOption((state) => state.serverChatId);
-  const mobileSidebarPathRef = React.useRef(location.pathname);
+  const drawerKind = useSidebarDrawerKind(location.pathname, showChatSidebar, isMobileViewport, setSidebarOpen);
   const sidebarRouteKey = JSON.stringify([
     location.key,
     location.pathname,
@@ -382,17 +382,6 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
   }, [isMobileViewport, showChatSidebar, sidebarOpen]);
 
   React.useEffect(() => {
-    if (!isMobileViewport || !showChatSidebar) {
-      mobileSidebarPathRef.current = location.pathname;
-      return;
-    }
-    if (location.pathname !== mobileSidebarPathRef.current && sidebarOpen) {
-      setSidebarOpen(false);
-    }
-    mobileSidebarPathRef.current = location.pathname;
-  }, [isMobileViewport, showChatSidebar, sidebarOpen, location.pathname]);
-
-  React.useEffect(() => {
     if (typeof window === 'undefined') return;
     if (pendingSidebarOpenRef.current !== sidebarRouteKey) pendingSidebarOpenRef.current = null;
     const open = () => {
@@ -440,7 +429,6 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
 
   // ⌘K finds saved chats and notes (XP-06).
   const commandPaletteContentProviders = useCommandPaletteContentProviders();
-  const promptPaletteCommands = usePromptPaletteCommands();
   const commandPaletteProps = {
     contentProviders: commandPaletteContentProviders,
     onNewChat: clearChat,
@@ -460,7 +448,6 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
           setOpenModelSettings(true);
         },
     onToggleSidebar: shellSidebarEnabled ? toggleSidebar : undefined,
-    additionalCommands: promptPaletteCommands,
   };
 
   // Quick Chat Helper toggle
@@ -628,8 +615,7 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
               {shortcutLoading && renderShortcutOverlay()}
             </div>
           </div>
-          {/* Mobile Drawer for ChatSidebar when the persistent sidebar is enabled */}
-          {shellSidebarEnabled && showChatSidebar && isMobileViewport && (
+          {shellSidebarEnabled && drawerKind === 'navigation' && (
             <Drawer
               title={
                 // Named after what ChatSidebar shows on this route (XP-11).
@@ -653,8 +639,7 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
               />
             </Drawer>
           )}
-          {/* Legacy Drawer sidebar - only shown when new ChatSidebar feature is disabled */}
-          {shellSidebarEnabled && !showChatSidebar && (
+          {shellSidebarEnabled && drawerKind === 'legacy-chat' && (
             <Drawer
               title={
                 <div className="flex items-center justify-between">
@@ -749,7 +734,7 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
           )}
 
           {/* Quick Chat Helper floating button (legacy layout only) */}
-          {shellSidebarEnabled && !showChatSidebar && <QuickChatHelperButton />}
+          {shellSidebarEnabled && drawerKind === 'legacy-chat' && <QuickChatHelperButton />}
 
           {/* Timeline Modal - lazy-loaded */}
           {!hideHeader && (
