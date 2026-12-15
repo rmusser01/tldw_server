@@ -161,3 +161,22 @@ async def test_cancelled_disconnect_finishes_cleanup_before_reconnect(tmp_path):
         assert len(backend._read_pool) == 1
     finally:
         await backend.disconnect()
+
+
+async def test_cancelled_woken_reader_forwards_wakeup_to_next_queued_reader(tmp_path):
+    backend = make_backend(tmp_path, 1)
+    await backend.connect()
+    try:
+        async with backend._get_read_connection():
+            first = asyncio.create_task(backend.fetchval("SELECT 1"))
+            second = asyncio.create_task(backend.fetchval("SELECT 2"))
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            assert not first.done() and not second.done()
+        # Holder just released and notified `first`; cancel `first` before it resumes.
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        assert await asyncio.wait_for(second, 2) == 2
+    finally:
+        await backend.disconnect()

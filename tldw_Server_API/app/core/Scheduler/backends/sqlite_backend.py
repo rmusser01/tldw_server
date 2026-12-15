@@ -79,9 +79,14 @@ class SQLiteBackend(QueueBackend):
     async def _get_read_connection(self):
         """Limit active readers without holding the pool lock during SQL."""
         async with self._pool_changed:
-            await self._pool_changed.wait_for(
-                lambda: not self._accepting_reads or self._active_reads < max(1, self._read_pool_size)
-            )
+            try:
+                await self._pool_changed.wait_for(
+                    lambda: not self._accepting_reads or self._active_reads < max(1, self._read_pool_size)
+                )
+            except BaseException:
+                if self._accepting_reads and self._active_reads < max(1, self._read_pool_size):
+                    self._pool_changed.notify()
+                raise
             if not self._accepting_reads:
                 raise ConnectionError("SQLite read pool is closed")
             # A disabled pool retains the single, serialized main-connection fallback.
