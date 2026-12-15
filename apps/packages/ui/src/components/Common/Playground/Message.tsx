@@ -2,6 +2,7 @@ import { SavedChatFiles } from "./SavedChatFiles"
 import type { ChatMessageView } from "@/services/settings/ui-settings"
 import { getMessageDeleteFeedback } from "@/utils/message-delete-feedback"
 import { replaceUserDisplayNamePlaceholders } from "@/utils/chat-display-name"
+import { describeChatReplySaveError, formatChatInterruptionReason } from "@/utils/server-error-message"
 import { ChatAttachmentImage } from "./ChatAttachmentImage"
 import { canSaveAnswerAsNote, saveAnswerAsNote } from "./chat-answer-note"
 import { savedAnswerNoteToast } from "./saved-answer-note-toast"
@@ -730,7 +731,7 @@ const PlaygroundMessageImpl = (props: Props) => {
           )
         : null
     }
-    return raw.trim()
+    return formatChatInterruptionReason(raw.trim(), t)
   }, [props.generationInfo, missingFinalAnswer, t])
 
   const streamTransportInterrupted = Boolean(
@@ -1456,6 +1457,13 @@ const PlaygroundMessageImpl = (props: Props) => {
     makeFlashcard: boolean,
     reviewedCard?: NonNullable<typeof flashcardDraft>
   ) => {
+    const reportSaveFailure = (error: unknown) => {
+      messageApi.error(describeChatReplySaveError(
+        error,
+        (key, { defaultValue }) => t(key, defaultValue),
+        makeFlashcard ? "flashcards" : "notes"
+      ))
+    }
     const snippet = knowledgeSnippet
     if (!snippet) {
       messageApi.error(t("saveToNotesEmpty", "Nothing to save yet."))
@@ -1465,7 +1473,7 @@ const PlaygroundMessageImpl = (props: Props) => {
       setSavingKnowledge("note")
       await saveAnswerAsNote({ answer: snippet, question: props.feedbackQuery, temporaryChat: Boolean(props.temporaryChat), modelName: props.modelName, t })
         .then((created) => messageApi.success(savedAnswerNoteToast(t, created)))
-        .catch((err: unknown) => messageApi.error(err instanceof Error ? err.message : t("somethingWentWrong")))
+        .catch(reportSaveFailure)
         .finally(() => setSavingKnowledge(null))
       return
     }
@@ -1511,10 +1519,8 @@ const PlaygroundMessageImpl = (props: Props) => {
         messageApi.success(t("savedToFlashcards", "Saved to Flashcards"))
       }
       setFlashcardDraft((draft) => draft === reviewedCard ? null : draft)
-    } catch (err: unknown) {
-      const errorMessage =
-        err instanceof Error ? err.message : t("somethingWentWrong")
-      messageApi.error(errorMessage)
+    } catch (error) {
+      reportSaveFailure(error)
     } finally {
       setSavingKnowledge(null)
     }

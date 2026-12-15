@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import {
+  ChatTranscriptDownloadError,
+  downloadTranscript,
   formatTranscriptJson,
   formatTranscriptMarkdown,
   formatTranscriptMessagesMarkdown,
@@ -19,6 +21,15 @@ const transcript = {
 }
 
 describe("chat transcript formatting (CS-09)", () => {
+  it("reports when the browser cannot start a transcript download", () => {
+    const createUrl = vi.spyOn(URL, "createObjectURL").mockImplementation(() => { throw new TypeError("Browser download unavailable") })
+    try {
+      expect(() => downloadTranscript(transcript, "json")).toThrow(ChatTranscriptDownloadError)
+    } finally {
+      createUrl.mockRestore()
+    }
+  })
+
   it("writes a Markdown transcript with a title, date, model and one section per message", () => {
     const markdown = formatTranscriptMarkdown(transcript)
     expect(markdown.startsWith("# Trip plan\n")).toBe(true)
