@@ -295,8 +295,9 @@ class WorkspaceActivityIndexService:
             resource_type = str(group.get("resource_type") or "")
             if not resource_type:
                 continue
-            cursor: str | None = None
-            while True:
+            warnings.extend(_warnings_from_resource_items(group.get("items") or []))
+            cursor = group.get("next_cursor")
+            while cursor:
                 page = self.memberships.list_workspace_memberships(
                     workspace_id,
                     resource_type=resource_type,
@@ -312,8 +313,6 @@ class WorkspaceActivityIndexService:
                 )
                 warnings.extend(_warnings_from_resource_items(page.get("items") or []))
                 cursor = page.get("next_cursor")
-                if not cursor:
-                    break
         return warnings
 
 

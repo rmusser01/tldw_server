@@ -2046,6 +2046,18 @@ class WorkflowsDatabase:
         self._conn.commit()
         return int(cur.lastrowid)
 
+    def get_workspace_membership_rows(self, ids: list[int]) -> dict[str, dict[str, Any]]:
+        """Read workflow headers with the tenant and owner required by the adapter."""
+        if not ids:
+            return {}
+        query = (
+            "SELECT id, tenant_id, owner_id, name, version, tags, created_at, updated_at, is_active "
+            "FROM workflows WHERE id IN ("
+        )
+        query += ",".join("?" for _ in ids) + ")"
+        rows = self._conn.cursor().execute(query, tuple(ids)).fetchall()
+        return {str(row["id"]): dict(row) for row in rows}
+
     def get_definition(self, workflow_id: int) -> WorkflowDefinition | None:
         if self._using_backend():
             with self.backend.transaction() as conn:  # type: ignore[union-attr]

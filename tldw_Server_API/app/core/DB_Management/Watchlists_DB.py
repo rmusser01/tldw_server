@@ -1961,6 +1961,18 @@ class WatchlistsDatabase:
             raise RuntimeError("failed_to_create_watchlist")
         return self.get_watchlist(new_id)
 
+    def get_workspace_membership_rows(self, ids: list[int]) -> dict[str, dict[str, Any]]:
+        """Return this user's watchlist headers including archived and deleted rows."""
+        if not ids:
+            return {}
+        query = (
+            "SELECT id, name, domain, status, priority, tags_json, archived_at, deleted_at, created_at, updated_at "
+            "FROM watchlists WHERE user_id = ? AND id IN ("
+        )
+        query += ",".join("?" for _ in ids) + ")"
+        rows = self.backend.execute(query, (self.user_id, *ids)).rows
+        return {str(row["id"]): dict(row) for row in rows}
+
     def get_watchlist(
         self, watchlist_id: int, include_deleted: bool = False, *, connection: Any | None = None,
     ) -> WatchlistRow:

@@ -186,6 +186,18 @@ class MediaLookupRepository:
             page_filter = " AND m.id < ?"
             page_params = (*params, rows[-1]["media_id"])
 
+    def workspace_membership_rows(self, ids: list[int]) -> dict[str, dict[str, Any]]:
+        """Return visible media headers, including deleted and trashed items."""
+        if not ids:
+            return {}
+        query = (
+            "SELECT id, title, type, url, last_modified, deleted, is_trash "
+            "FROM Media WHERE system_operation_id IS NULL AND id IN ("
+        )
+        query += ",".join("?" for _ in ids) + ")"
+        rows = self.session.execute_query(query, tuple(ids)).fetchall()
+        return {str(row["id"]): dict(row) for row in rows}
+
     def by_id(
         self,
         media_id: int,
