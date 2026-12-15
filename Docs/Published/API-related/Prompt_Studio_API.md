@@ -125,6 +125,7 @@ The `job` field contains the newest matching job. The `timeline` contains up to 
 
 ### Projects
 - Create: `POST /api/v1/prompt-studio/projects/`
+- The shorter `POST /api/v1/prompt-studio/projects` returns the object directly. Both paths share the same `Idempotency-Key` lookup and project creation rate limit.
 - List: `GET /api/v1/prompt-studio/projects/`
   - Query params: `page`, `per_page`, `status`, `include_deleted`, `search`
   - Example response:
@@ -146,6 +147,7 @@ The `job` field contains the newest matching job. The `timeline` contains up to 
 
 ### Prompts (Versioned)
 - Create: `POST /api/v1/prompt-studio/prompts/create`
+- The shorter `POST /api/v1/prompt-studio/prompts` returns the object directly. Both paths share the same `Idempotency-Key` lookup after project write access is checked.
 - List: `GET /api/v1/prompt-studio/prompts/list/{project_id}`
   - Query params: `page`, `per_page`, `include_deleted`
   - Example response:
