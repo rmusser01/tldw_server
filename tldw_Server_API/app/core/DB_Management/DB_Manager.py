@@ -392,13 +392,9 @@ def create_chat_workflows_database(
     db_path: Union[str, Path, None] = None,
     backend: Optional[DatabaseBackend] = None,
 ) -> ChatWorkflowsDatabase:
-    """Factory for Chat Workflows database instances."""
-
+    """Open local SQLite storage, retaining explicit backend metadata for compatibility."""
     target_path = Path(db_path) if db_path else Path(single_user_chat_workflows_path)
-    backend_to_use = backend or _ensure_content_backend_loaded()
-
-    if backend_to_use and backend_to_use.backend_type != BackendType.POSTGRESQL:
-        backend_to_use = None
+    backend_to_use = backend if backend and backend.backend_type == BackendType.POSTGRESQL else None
 
     return ChatWorkflowsDatabase(
         db_path=str(target_path),
