@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Protocol
 
@@ -502,10 +502,9 @@ class VNPlayService:
         payload["scene_state_snapshot"] = snapshot
         return payload
 
-    def _turn_context(
-        self, session: VNPlaySession, input_payload: dict[str, Any], turn_request_id: int
-    ) -> VNPlayTurnContext:
-        """Refresh read-only sources after admission on both first attempts and retries."""
+    async def _generate_turn(self, context: VNPlayTurnContext) -> TurnResult:
+        """Read fresh sources inside the failure handler on both first attempts and retries."""
+        session = context.session
         sources = self.repo.read_turn_sources(
             owner_user_id=self.owner_user_id,
             primary_character_id=session.primary_character_id,
@@ -514,14 +513,7 @@ class VNPlayService:
                 session.linked_chat_id if session.linked_chat_mode == LINKED_CHAT_MODE_READ_ONLY_CONTEXT else None
             ),
         )
-        return VNPlayTurnContext(
-            session=session,
-            input_payload=input_payload,
-            scene_state=self._advance_scene_state(session.id),
-            recent_events=self.repo.list_recent_events(session.id, owner_user_id=self.owner_user_id, limit=12),
-            turn_request_id=turn_request_id,
-            sources=sources,
-        )
+        return coerce_turn_result(await self.adapter.generate_turn(replace(context, sources=sources)))
 
     async def submit_turn(
         self,
@@ -681,9 +673,17 @@ class VNPlayService:
                 input_payload=input_payload,
                 client_scene_version=client_scene_version,
             )
+        scene_state = derive_scene_state(self.repo.list_events(session_id))
+        context = VNPlayTurnContext(
+            session=session,
+            input_payload=input_payload,
+            scene_state=scene_state,
+            recent_events=self.repo.list_events(session_id, limit=50),
+            turn_request_id=int(turn_request["id"]),
+        )
+
         try:
-            context = self._turn_context(session, input_payload, int(turn_request["id"]))
-            result = coerce_turn_result(await self.adapter.generate_turn(context))
+            result = await self._generate_turn(context)
         except VNPlayParseError as exc:
             self._mark_turn_failed(
                 session_id=session_id,
@@ -787,9 +787,17 @@ class VNPlayService:
             client_scene_version=client_scene_version,
             retry_source=retry_source,
         )
+        scene_state = derive_scene_state(self.repo.list_events(session_id))
+        context = VNPlayTurnContext(
+            session=session,
+            input_payload=input_payload,
+            scene_state=scene_state,
+            recent_events=self.repo.list_events(session_id, limit=50),
+            turn_request_id=int(turn_request["id"]),
+        )
+
         try:
-            context = self._turn_context(session, input_payload, int(turn_request["id"]))
-            result = coerce_turn_result(await self.adapter.generate_turn(context))
+            result = await self._generate_turn(context)
         except VNPlayParseError as exc:
             self._mark_turn_failed(
                 session_id=session_id,
