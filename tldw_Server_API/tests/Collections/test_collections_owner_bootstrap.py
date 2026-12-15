@@ -340,3 +340,23 @@ def test_in_place_legacy_sqlite_restore_retains_public_audiobook_lookup(tmp_path
         assert reopened.update_audiobook_project_status(book.id, status="ready", settings_json="{}").status == "ready"  # nosec B101
     finally:
         backend.get_pool().close_all()
+
+
+@pytest.mark.integration
+def test_shared_media_page_matches_owner_detail_reads(shared_store):
+    """Both backends must return just the requested owner's ordered children."""
+    db = CollectionsDatabase.from_backend("101", shared_store)
+    other = CollectionsDatabase.from_backend("202", shared_store)
+    private = other.create_media_collection(name="Private", kind="conference")
+    other.add_media_collection_item(collection_id=private.id, source_url="https://example.org/private")
+    ids = [db.create_media_collection(name=name, kind="conference").id for name in ("A", "B")]
+    for collection_id in ids:
+        for ordinal in (2, 1):
+            db.add_media_collection_item(
+                collection_id=collection_id, ordinal=ordinal, source_url=f"https://example.org/{ordinal}"
+            )
+    page, total = db.list_media_collections()
+    assert total == 2
+    assert page == [db.get_media_collection(key) for key in reversed(ids)]
+    with pytest.raises(KeyError, match="media_collection_not_found"):
+        db.delete_media_collection(private.id)
