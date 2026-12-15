@@ -90,3 +90,42 @@ async def test_special_validation_paths_and_order(monkeypatch, tmp_path):
     assert [row[1:3] for row in calls] == [("email", set()), ("archive", None)] * 2
     assert all(row[-1] != threading.get_ident() for row in calls)
     assert all(f.file.closed for f in files)
+
+
+async def test_cancel_scope_closes_disk_spooled_uploads(monkeypatch, tmp_path):
+    import tempfile
+
+    import anyio
+
+    entered = threading.Event()
+    release = threading.Event()
+
+    def slow_validate(*_args, **_kwargs):
+        entered.set()
+        release.wait(5)
+        return ValidationResult(True, [])
+
+    monkeypatch.setattr(file_validator_instance, "validate_file", slow_validate)
+    spooled_files = []
+    for name in ("disk_a.txt", "disk_b.txt"):
+        spool = tempfile.SpooledTemporaryFile(max_size=1)
+        spool.write(b"disk-backed-payload")
+        spool.seek(0)
+        spooled_files.append(UploadFile(spool, filename=name))
+
+    with anyio.CancelScope() as scope:
+        async def _cancel_once_validating():
+            await anyio.to_thread.run_sync(entered.wait, 5)
+            scope.cancel()
+            release.set()
+
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(_cancel_once_validating)
+            await uploads.save_uploaded_files(
+                spooled_files,
+                tmp_path,
+                file_validator_instance,
+                allowed_extensions=[".txt"],
+            )
+
+    assert all(f.file.closed for f in spooled_files)

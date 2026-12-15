@@ -152,7 +152,8 @@ async def _close_upload(file: Any) -> None:
     """Release either an async upload or a synchronous file wrapper."""
     close = getattr(file, "close", None)
     if asyncio.iscoroutinefunction(close):
-        await close()
+        with anyio.CancelScope(shield=True):
+            await close()
     elif callable(close):
         close()
 
