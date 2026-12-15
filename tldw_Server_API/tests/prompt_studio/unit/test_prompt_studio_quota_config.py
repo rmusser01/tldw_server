@@ -173,3 +173,50 @@ async def test_removal_keeps_an_operator_update_during_profile_override(
     profile.clear()
     await apply_prompt_studio_quota_policy("33")
     assert os.environ[key] == "15"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("newer", ["removed", "changed", "failed", "cancelled"])
+async def test_late_profile_read_respects_a_newer_successful_refresh(
+    monkeypatch: pytest.MonkeyPatch, newer: str
+) -> None:
+    """A delayed result cannot reinstate a removed limit or undo a newer override."""
+    import asyncio
+
+    key = "JOBS_QUOTA_MAX_INFLIGHT_PROMPT_STUDIO_USER_37"
+    field = "limits.prompt_studio_max_concurrent_jobs"
+    monkeypatch.setenv("TEST_MODE", "false")
+    monkeypatch.setenv(key, "7")
+    monkeypatch.setattr(quota_config, "_APPLIED_USER_QUOTAS", {})
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def load(_user_id: int) -> dict[str, int]:
+        if not started.is_set():
+            started.set()
+            await release.wait()
+            return {field: 9}
+        if newer == "failed":
+            raise RuntimeError("profile unavailable")
+        if newer == "cancelled":
+            raise asyncio.CancelledError
+        return {field: 2} if newer == "changed" else {}
+
+    monkeypatch.setattr(quota_config, "_load_effective_config", load)
+    older = asyncio.create_task(apply_prompt_studio_quota_policy("037"))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=5)
+        if newer == "cancelled":
+            with pytest.raises(asyncio.CancelledError):
+                await apply_prompt_studio_quota_policy("37")
+        else:
+            await apply_prompt_studio_quota_policy("37")
+    finally:
+        release.set()
+        result = await older
+    if newer in {"removed", "changed"}:
+        assert os.environ[key] == ("7" if newer == "removed" else "2")
+        assert result == {}
+    else:
+        assert os.environ[key] == "9"
+        assert result == {key: 9}

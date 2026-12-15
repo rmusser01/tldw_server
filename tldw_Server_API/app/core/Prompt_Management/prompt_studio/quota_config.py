@@ -28,6 +28,8 @@ _USER_PROFILE_QUOTA_KEYS = {
 # Each domain/user key maps to its previous setting and the last value we wrote.
 _APPLIED_USER_QUOTAS: dict[str, tuple[str | None, str]] = {}
 _QUOTA_LOCK = Lock()
+# Only overlapping reads need ordering. Remove a user's list when the last read finishes.
+_PENDING_REFRESHES: dict[int, list[object]] = {}
 
 
 def _parse_quota(value: str) -> int | None:
@@ -100,10 +102,26 @@ async def apply_prompt_studio_quota_policy(user_id: str) -> dict[str, int]:
     except (TypeError, ValueError):
         return {}
 
+    ticket = object()
+    with _QUOTA_LOCK:
+        pending = _PENDING_REFRESHES.setdefault(user_id_int, [])
+        pending.append(ticket)
+    try:
+        return await _refresh_user_quotas(user_id_int, ticket)
+    finally:
+        with _QUOTA_LOCK:
+            if ticket in pending:
+                pending.remove(ticket)
+            if not pending and _PENDING_REFRESHES.get(user_id_int) is pending:
+                del _PENDING_REFRESHES[user_id_int]
+
+
+async def _refresh_user_quotas(user_id_int: int, ticket: object) -> dict[str, int]:
+    """Apply a read unless a later request already refreshed this user successfully."""
     try:
         effective = await _load_effective_config(user_id_int)
     except Exception as exc:
-        logger.debug("Prompt Studio quota policy lookup failed for user {}: {}", user_id, exc)
+        logger.debug("Prompt Studio quota policy lookup failed for user {}: {}", user_id_int, exc)
         return {}
 
     applied: dict[str, int] = {}
@@ -117,9 +135,12 @@ async def apply_prompt_studio_quota_policy(user_id: str) -> dict[str, int]:
             continue
         applied[env_fmt.format(user_id=user_id_int)] = parsed
 
-    # API and worker loops may refresh the same user from different threads.
-    # Keep the lookup and logging outside the short read-modify-write section.
+    # Keep I/O outside the lock. A failed or cancelled lookup never invalidates
+    # an earlier successful read, and a removal also supersedes pending reads.
     with _QUOTA_LOCK:
+        pending = _PENDING_REFRESHES.get(user_id_int, [])
+        if ticket not in pending:
+            return {}
         for env_fmt in _USER_PROFILE_QUOTA_KEYS.values():
             key = env_fmt.format(user_id=user_id_int)
             current = os.getenv(key)
@@ -141,4 +162,5 @@ async def apply_prompt_studio_quota_policy(user_id: str) -> dict[str, int]:
                     os.environ.pop(key, None)
                 else:
                     os.environ[key] = previous[0]
+        del pending[: pending.index(ticket) + 1]
     return applied
