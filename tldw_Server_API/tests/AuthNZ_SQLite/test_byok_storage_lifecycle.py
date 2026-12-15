@@ -185,3 +185,23 @@ async def test_authnz_migration_invalidates_repository_readiness(tmp_path, monke
     sql = observe_sql(monkeypatch)
     await admin.get_user_byok_repo()
     assert sum("sqlite_master" in s and "user_provider_secrets" in s for s in sql) == 1
+
+
+async def test_in_memory_sqlite_pool_caches_and_coalesces_readiness(monkeypatch):
+    import asyncio
+
+    from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
+    from tldw_Server_API.app.core.AuthNZ.settings import Settings
+
+    settings = Settings(DATABASE_URL="sqlite:///:memory:")
+    pool = DatabasePool(settings)
+    await pool.initialize()
+    try:
+        monkeypatch.setattr(admin, "get_db_pool", AsyncMock(return_value=pool))
+        sql = observe_sql(monkeypatch)
+        await asyncio.gather(*(admin.get_user_byok_repo() for _ in range(8)))
+        assert sum("sqlite_master" in s and "user_provider_secrets" in s for s in sql) == 1
+        await admin.get_user_byok_repo()
+        assert sum("sqlite_master" in s and "user_provider_secrets" in s for s in sql) == 1
+    finally:
+        await pool.close()

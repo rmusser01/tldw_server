@@ -24,10 +24,11 @@ def _generation(pool: Any) -> tuple[Any, ...]:
     if driver is not None:
         return (driver,)
     path = getattr(pool, "db_path", None)
+    fs_path = getattr(pool, "_sqlite_fs_path", None) if getattr(pool, "_sqlite_uri", False) else path
     file_id = None
-    if isinstance(path, str) and path != ":memory:":
+    if isinstance(fs_path, str) and fs_path and fs_path != ":memory:":
         try:
-            info = os.stat(getattr(pool, "_sqlite_fs_path", None) or path)
+            info = os.stat(fs_path)
         except OSError:
             # A missing file must be checked again and never reuse the old marker.
             return path, object()
