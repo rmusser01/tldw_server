@@ -40,7 +40,7 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal, ge
 from ....core.Chatbooks.chatbook_models import ContentType, ExportJob, ExportStatus, ImportJob
 from ....core.Chatbooks.chatbook_service import ChatbookService
 from ....core.Chatbooks.chatbook_validators import ChatbookValidator
-from ....core.Chatbooks.exceptions import ExportError, JobError, QuotaExceededError
+from ....core.Chatbooks.exceptions import DispatchUnconfirmed, ExportError, JobError, QuotaExceededError
 from ....core.Chatbooks.quota_manager import QuotaManager
 from ....core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from ....core.DB_Management.db_path_utils import DatabasePaths
@@ -743,6 +743,8 @@ async def continue_chatbook_export(
 
     except HTTPException:
         raise
+    except QuotaExceededError as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from None
     except ExportError:
         get_ps_logger(
             request_id=ensure_request_id(request),
@@ -804,7 +806,7 @@ async def import_chatbook(
         ImportChatbookResponse with job ID (async) or import results (sync)
     """
     temp_file: Optional[Path] = None  # Initialize for proper cleanup in finally
-    queue_owns_upload = False
+    preserve_upload = False
     try:
         source_format_value = source_format or import_request.source_format
         import_request.source_format = source_format_value
@@ -942,7 +944,7 @@ async def import_chatbook(
             selected_openwebui_user_id=import_request.selected_openwebui_user_id,
         )
 
-        queue_owns_upload = bool(success and import_request.async_mode and result)
+        preserve_upload = bool(success and import_request.async_mode and result)
         if success:
             if import_request.async_mode:
                 # Async mode - return job ID
@@ -1026,6 +1028,15 @@ async def import_chatbook(
 
     except HTTPException:
         raise
+    except DispatchUnconfirmed as exc:
+        # Jobs may already have committed the import despite a lost acknowledgment.
+        preserve_upload = True
+        return ImportChatbookResponse(
+            success=False,
+            message=str(exc),
+            source_format=import_request.source_format,
+            job_id=exc.job_id,
+        )
     except QuotaExceededError as exc:
         raise HTTPException(status_code=429, detail=str(exc)) from None
     except _CHATBOOKS_NONCRITICAL_EXCEPTIONS:
@@ -1037,9 +1048,9 @@ async def import_chatbook(
         ).exception(f"Error importing chatbook for user {user.id}")
         raise HTTPException(status_code=500, detail="An error occurred while importing the chatbook") from None
     finally:
-        # The endpoint owns every temporary upload until a durable Job accepts it.
+        # Only remove uploads when the queue cannot need them.
         # lgtm[py/path-injection]: temp_file is resolved by _resolve_chatbook_temp_file.
-        if temp_file is not None and not queue_owns_upload and temp_file.exists():
+        if temp_file is not None and not preserve_upload and temp_file.exists():
             try:
                 # lgtm[py/path-injection] temp_file is resolved by _resolve_chatbook_temp_file.
                 temp_file.unlink()
