@@ -22,7 +22,7 @@ LEGACY_INDEX_SQL = (
 )
 
 
-def _digest(identity: str) -> str:
+def chatbook_job_digest(identity: str) -> str:
     """Keep the derived index fixed-width even when the payload is encrypted."""
     return hashlib.sha256(identity.encode()).hexdigest()
 
@@ -44,7 +44,7 @@ def stored_chatbook_key(domain: str, job_type: str, payload: Any, fallback: str)
                 # Leave opaque history eligible for repair when the read key is restored.
                 return None
     business_id = payload.get("chatbooks_job_id") if isinstance(payload, dict) else None
-    return _digest(str(business_id or fallback))
+    return chatbook_job_digest(str(business_id or fallback))
 
 
 def _repair_legacy(manager: JobManager, conn: Any, owner: str, job_type: str) -> None:
@@ -88,7 +88,7 @@ def chatbook_jobs(
         return []
     pg = manager.backend == "postgres"
     mark = "%s" if pg else "?"
-    identifiers = {_digest(value): value for value in business_ids}
+    identifiers = {chatbook_job_digest(value): value for value in business_ids}
     keys = list(identifiers)
     matches = []
     with closing(manager._connect()) as conn:

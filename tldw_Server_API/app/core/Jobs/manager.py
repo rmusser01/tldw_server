@@ -5449,6 +5449,8 @@ class JobManager:
         if not isinstance(payload, dict):
             raise ValueError("Job payload must be an object")  # noqa: TRY003
 
+        from tldw_Server_API.app.core.DB_Management.jobs_chatbook_lookup import stored_chatbook_key
+
         conn = self._connect()
         try:
             if self.backend == "postgres":
@@ -5496,10 +5498,11 @@ class JobManager:
                         from .study_anchors import stored_anchor_key
 
                         key = stored_anchor_key(row["domain"], row["job_type"], serialized)
+                        business_key = stored_chatbook_key(row["domain"], row["job_type"], serialized, row["uuid"] or row["id"])
                         cur.execute(
-                            "UPDATE jobs SET payload = %s::jsonb, study_anchor_key = %s, chatbook_job_key = NULL, "
+                            "UPDATE jobs SET payload = %s::jsonb, study_anchor_key = %s, chatbook_job_key = %s, "
                             f"updated_at = NOW() WHERE {where_sql}",  # nosec B608
-                            (serialized, key, *guards),
+                            (serialized, key, business_key, *guards),
                         )
                         return cur.rowcount == 1
 
@@ -5545,10 +5548,11 @@ class JobManager:
                 from .study_anchors import stored_anchor_key
 
                 key = stored_anchor_key(row["domain"], row["job_type"], serialized)
+                business_key = stored_chatbook_key(row["domain"], row["job_type"], serialized, row["uuid"] or row["id"])
                 cursor = conn.execute(
-                    "UPDATE jobs SET payload = ?, study_anchor_key = ?, chatbook_job_key = NULL, updated_at = DATETIME('now') "
+                    "UPDATE jobs SET payload = ?, study_anchor_key = ?, chatbook_job_key = ?, updated_at = DATETIME('now') "
                     f"WHERE {where_sql}",  # nosec B608
-                    (serialized, key, *guards),
+                    (serialized, key, business_key, *guards),
                 )
                 return cursor.rowcount == 1
         finally:
@@ -9468,6 +9472,8 @@ class JobManager:
         expected_uuid: str | None = None,
         expected_domain: str | None = None,
         expected_job_type: str | None = None,
+        expected_chatbook_id: str | None = None,
+        expected_owner_user_id: str | None = None,
         cascade_dependents: bool = True,
         queued_only: bool = False,
         on_queued_cancel: Callable[[], None] | None = None,
@@ -9507,6 +9513,14 @@ class JobManager:
             if expected_job_type is not None:
                 clauses.append(f"job_type = {placeholder}")
                 values.append(str(expected_job_type))
+            if expected_owner_user_id is not None:
+                clauses.append(f"owner_user_id = {placeholder}")
+                values.append(str(expected_owner_user_id))
+            if expected_chatbook_id is not None:
+                from tldw_Server_API.app.core.DB_Management.jobs_chatbook_lookup import chatbook_job_digest
+
+                clauses.append(f"chatbook_job_key = {placeholder}")
+                values.append(chatbook_job_digest(expected_chatbook_id))
             if queued_only:
                 clauses.append("status = 'queued'")
             return " AND ".join(clauses), values

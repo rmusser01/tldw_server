@@ -159,3 +159,35 @@ def test_status_survives_queue_database_error(manager, monkeypatch):
     job = SimpleNamespace(job_id="waiting", status=ExportStatus.PENDING)
     adapter.apply_export_status(job)
     assert job.status == ExportStatus.PENDING
+
+
+@pytest.mark.parametrize("action", ["export", "import"])
+@pytest.mark.parametrize("business_id", ["original", "replacement"])
+def test_cancellation_checks_business_id_after_lookup(manager, action, business_id, monkeypatch):
+    """A payload replacement can retain the same queue UUID and change the business ID."""
+    target = _create(manager, action, "original")
+    service = ChatbookService.__new__(ChatbookService)
+    service.user_id = "7"
+    service._core_jobs = manager
+    lookup = manager.chatbook_jobs
+
+    def replace_after_lookup(**kwargs):
+        matches = lookup(**kwargs)
+        assert [row["id"] for row in matches] == [target["id"]]
+        assert manager.replace_job_payload(
+            target["id"],
+            expected_uuid=target["uuid"],
+            expected_domain="chatbooks",
+            payload={"chatbooks_job_id": business_id, "updated": True},
+        )
+        return matches
+
+    with monkeypatch.context() as patch:
+        patch.setattr(manager, "chatbook_jobs", replace_after_lookup)
+        service._cancel_core_jobs("original", action)
+    if business_id == "original":
+        assert manager.get_job(target["id"])["status"] == "cancelled"
+        return
+    assert manager.get_job(target["id"])["status"] == "queued"
+    service._cancel_core_jobs("replacement", action)
+    assert manager.get_job(target["id"])["status"] == "cancelled"

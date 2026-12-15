@@ -9380,7 +9380,8 @@ class ChatbookService:
         for row in matches:
             try:
                 manager.cancel_job(
-                    row["id"], expected_uuid=row["uuid"], expected_domain="chatbooks", expected_job_type=job_type
+                    row["id"], expected_uuid=row["uuid"], expected_domain="chatbooks", expected_job_type=job_type,
+                    expected_owner_user_id=self.user_id, expected_chatbook_id=job_id,
                 )
             except (*_CHATBOOK_NONCRITICAL_EXCEPTIONS, *JOB_DATABASE_ERRORS):
                 logger.warning("Could not cancel a mapped Chatbook {} job", job_type)
