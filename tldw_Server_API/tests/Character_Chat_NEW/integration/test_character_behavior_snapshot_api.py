@@ -205,17 +205,21 @@ def test_workspace_chat_creation_conflicts_after_workspace_preflight(
             "id": "research-assistant", "user_id": "1", "name": "Research assistant",
         })
         request["assistant_id"] = "research-assistant"
-    resolve = assistant_defaults.resolve_new_conversation_assistant
+    preflight = assistant_defaults.require_workspace_for_chat_creation
+    deleted = []
 
-    def delete_after_preflight(db, **kwargs):
-        resolved = resolve(db, **kwargs)
-        assert db.workspace_store.delete_workspace("deleting-workspace", 1)
-        return resolved
+    def delete_after_preflight(db, workspace_id, **kwargs):
+        workspace = preflight(db, workspace_id, **kwargs)
+        if kwargs.get("conn") is None:
+            assert db.workspace_store.delete_workspace(workspace_id, 1)
+            deleted.append(workspace_id)
+        return workspace
 
-    monkeypatch.setattr(assistant_defaults, "resolve_new_conversation_assistant", delete_after_preflight)
+    monkeypatch.setattr(assistant_defaults, "require_workspace_for_chat_creation", delete_after_preflight)
     response = test_client.post(
         "/api/v1/chats/?seed_first_message=true", headers=auth_headers, json=request,
     )
+    assert deleted == ["deleting-workspace"]
     assert response.status_code == 409, response.text
     assert character_db.execute_query("SELECT COUNT(*) FROM conversations").fetchone()[0] == 0
     assert character_db.execute_query("SELECT COUNT(*) FROM messages").fetchone()[0] == 0
