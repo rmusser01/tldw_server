@@ -75,6 +75,16 @@ The legacy one-server API remains a compatibility wrapper around the reserved `d
 
 Those endpoints target only the default profile. Multi-profile operators should use `/api/v1/llamacpp/profiles` for desired service definitions and `/api/v1/llamacpp/instances` for observed runtime state across all profiles.
 
+When `log_output_file` is configured, the default profile keeps that file. Each
+named profile appends to a sibling named `<log_output_file>.profile-<digest>`,
+where the digest is the SHA-256 hex digest of its UTF-8 profile ID. Use the
+instance log tail for that profile, including after restarts. Existing shared
+logs stay in place and may contain older output from multiple profiles.
+
+Both launchers validate file arguments against the configured allowed paths,
+including draft models and scaled LoRA adapters. Set host and port through the
+named profile fields. The legacy launcher still accepts them in `server_args`.
+
 Each asset inventory, legacy model inventory, or folder preview examines at most
 `max(1000, 20 × limit)` directory entries across its configured roots, plus one
 entry to detect truncation. A response sets `scan_limited` when another distinct
