@@ -51,6 +51,9 @@ const buildCombinedBlob = (segments: TtsClipSegment[]) =>
     type: segments[0]?.mimeType || "audio/mpeg"
   })
 
+const clipMetadataTagClassName =
+  "max-w-full break-words !whitespace-normal !text-caption"
+
 type TtsClipsDrawerProps = {
   open: boolean
   onClose: () => void
@@ -212,7 +215,10 @@ export const TtsClipsDrawer: React.FC<TtsClipsDrawerProps> = ({ open, onClose })
   const handleClearAll = React.useCallback(() => {
     Modal.confirm({
       title: t("common:confirmTitle", "Please confirm"),
-      content: t("playground:ttsClips.clearConfirm", "Clear all saved TTS clips?"),
+      content: t(
+        "playground:ttsClips.clearConfirm",
+        "Clear all saved chat audio clips?"
+      ),
       okText: t("common:delete", "Delete"),
       cancelText: t("common:cancel", "Cancel"),
       okButtonProps: { danger: true },
@@ -231,7 +237,7 @@ export const TtsClipsDrawer: React.FC<TtsClipsDrawerProps> = ({ open, onClose })
         stopPlayback()
         onClose()
       }}
-      title={t("playground:ttsClips.title", "TTS clips")}
+      title={t("playground:ttsClips.title", "Audio clips")}
       styles={{ wrapper: { width: 360 } }}
       className="tldw-tts-clips-drawer"
       extra={
@@ -244,10 +250,14 @@ export const TtsClipsDrawer: React.FC<TtsClipsDrawerProps> = ({ open, onClose })
     >
       {!list.length ? (
         <Empty
-          description={t(
-            "playground:ttsClips.empty",
-            "Generate chat audio to save it here."
-          )}
+          description={
+            <span className="text-body">
+              {t(
+                "playground:ttsClips.empty",
+                "Generate chat audio to save it here."
+              )}
+            </span>
+          }
         />
       ) : (
         <div className="flex flex-col gap-3">
@@ -263,20 +273,20 @@ export const TtsClipsDrawer: React.FC<TtsClipsDrawerProps> = ({ open, onClose })
                 className="flex flex-col gap-2 rounded-xl border border-border bg-surface2/70 p-3"
               >
                 <Tooltip title={clip.utterance || clip.textPreview}>
-                  <div className="text-sm text-text truncate">
+                  <div className="truncate text-body text-text">
                     {clip.textPreview || clip.utterance}
                   </div>
                 </Tooltip>
-                <div className="flex flex-wrap items-center gap-2 text-[11px] text-text-muted">
+                <div className="flex flex-wrap items-center gap-2 text-caption text-text-muted">
                   <span>{formatTimestamp(clip.createdAt)}</span>
                   <span>{t("playground:ttsClips.segmentsLabel", { count: clip.segments.length, defaultValue: "{{count}} segments" })}</span>
                   {clip.provider && (
-                    <Tag color="blue" className="!text-[10px]">
+                    <Tag color="blue" className={clipMetadataTagClassName}>
                       {clip.provider}
                     </Tag>
                   )}
                   {clip.requestedBackend && (
-                    <Tag className="!text-[10px]">
+                    <Tag className={clipMetadataTagClassName}>
                       {t("playground:ttsClips.requestedBackend", {
                         backend: clip.requestedBackend,
                         defaultValue: "Requested {{backend}}"
@@ -284,7 +294,7 @@ export const TtsClipsDrawer: React.FC<TtsClipsDrawerProps> = ({ open, onClose })
                     </Tag>
                   )}
                   {clip.actualBackends?.length ? (
-                    <Tag color="cyan" className="!text-[10px]">
+                    <Tag color="cyan" className={clipMetadataTagClassName}>
                       {t("playground:ttsClips.actualBackend", {
                         backend: clip.actualBackends.join(", "),
                         defaultValue: "Actual {{backend}}"
@@ -292,7 +302,7 @@ export const TtsClipsDrawer: React.FC<TtsClipsDrawerProps> = ({ open, onClose })
                     </Tag>
                   ) : null}
                   {clip.fallbackUsed ? (
-                    <Tag color="orange" className="!text-[10px]">
+                    <Tag color="orange" className={clipMetadataTagClassName}>
                       {t(
                         "playground:ttsClips.fallbackUsed",
                         "Fallback used"
@@ -300,7 +310,7 @@ export const TtsClipsDrawer: React.FC<TtsClipsDrawerProps> = ({ open, onClose })
                     </Tag>
                   ) : null}
                   {clip.voice && (
-                    <Tag color="purple" className="!text-[10px]">
+                    <Tag color="purple" className={clipMetadataTagClassName}>
                       {clip.voice}
                     </Tag>
                   )}

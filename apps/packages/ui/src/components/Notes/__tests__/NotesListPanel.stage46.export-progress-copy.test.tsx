@@ -102,7 +102,9 @@ describe("NotesListPanel stage 46 export progress copy", () => {
       onCancelExport
     })
 
-    fireEvent.click(screen.getByTestId("notes-export-cancel"))
+    const cancel = screen.getByTestId("notes-export-cancel")
+    expect(cancel).toHaveClass("text-caption")
+    fireEvent.click(cancel)
 
     expect(onCancelExport).toHaveBeenCalledTimes(1)
   })
