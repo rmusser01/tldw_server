@@ -65,6 +65,31 @@ Agent_Client_Protocol is the server-side integration layer for ACP-compatible co
 - Permission decisions flow through `permission_decision_service.py` into the `permission_decisions` table, so tool gates can reuse user-scoped allow/deny decisions across requests.
 - Event payloads may carry file paths, terminal fragments, tool arguments, and generated content. New consumers must preserve redaction and audit expectations before fanning events to clients.
 
+### Standalone adapter factory
+
+The exported `AdapterFactory` is an opt-in registry for Python integrations.
+Register `StdioAdapter` under `stdio` before calling `create("stdio")`. The
+server API uses its local and sandbox runner managers directly. Use those
+managers for server-owned sessions, governance, permissions and replay.
+
+For a standalone session, start a dedicated `ACPStdioClient`, call
+`initialize` and `session/new`, then connect with the returned session ID
+and `protocol_config={"client": client}`. The adapter owns that client's
+notification handler and closes the client on disconnect. It leaves request
+handling and permission ownership unchanged.
+
+- `send_prompt` accepts native content blocks or role/content messages. It
+  awaits the `session/prompt` reply. Matching `session/update` notifications
+  stream through the event callback in order, independently of reply delivery.
+  Assistant text chunks carry `is_partial=True`. RPC errors reach the caller.
+- `cancel` sends one `session/cancel` notification for the active attempt.
+  A timeout or cancelled caller also requests Stop. Admission stays occupied
+  until the actual reply or transport closure. Configure `timeout_sec` through
+  `PromptOptions` or use the client's default deadline. Zero disables the deadline.
+- `max_tokens`, extra prompt options and `send_tool_result` raise
+  `NotImplementedError`. ACP tool requests receive their replies through the
+  existing JSON-RPC request handler.
+
 ### Python transport lifetimes
 
 `ACP_RPC_TIMEOUT_SECONDS` bounds an ordinary RPC from write through reply. A

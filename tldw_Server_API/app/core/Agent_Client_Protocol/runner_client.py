@@ -27,6 +27,7 @@ from tldw_Server_API.app.core.Agent_Client_Protocol.hardening import (
 )
 from tldw_Server_API.app.core.Agent_Client_Protocol.permission_tiers import determine_permission_tier
 from tldw_Server_API.app.core.Agent_Client_Protocol.prompt_utils import normalize_prompt_content
+from tldw_Server_API.app.core.Agent_Client_Protocol.rpc_client import ACPProtocolClient
 from tldw_Server_API.app.core.Agent_Client_Protocol.stdio_client import (
     ACPMessage,
     ACPResponseError,
@@ -262,6 +263,36 @@ class ActivePrompt:
     native_overflow: bool = False
     capture_closed: bool = False
     started_at: float = field(default_factory=time.time)
+
+    def _wire_identity(self, session_id: str) -> dict[str, Any]:
+        """Bind both prompt and Stop to this particular operation."""
+        return {"sessionId": session_id, "attemptId": self.attempt_id, "generation": self.generation}
+
+    async def call_prompt(
+        self, client: ACPProtocolClient, session_id: str, prompt: list[dict[str, Any]],
+    ) -> ACPMessage:
+        """Await the actual ACP reply independently of the caller's lifetime."""
+        if self.cancelled:
+            raise ACPResponseError("Prompt cancelled before dispatch")
+        response = await client.call(
+            "session/prompt", {**self._wire_identity(session_id), "prompt": prompt}, timeout_sec=0,
+            on_response_received=self.close_native_capture,
+        )
+        if self.cancelled and not (
+            isinstance(response.result, dict) and response.result.get("stopReason") == "cancelled"
+        ):
+            raise ACPResponseError("ACP prompt cancelled before its reply settled")
+        return response
+
+    async def notify_cancel(self, client: ACPProtocolClient, session_id: str) -> None:
+        """Send a one-way Stop without occupying a pending reply slot."""
+        await client.notify("session/cancel", self._wire_identity(session_id))
+
+    @staticmethod
+    def observe_reply(task: asyncio.Task[ACPMessage]) -> None:
+        """Observe the real RPC result even after a caller timeout or cancellation."""
+        if not task.cancelled():
+            task.exception()
 
     def close_native_capture(self) -> None:
         """Stop capture synchronously when the actual prompt reply is read."""
@@ -545,7 +576,7 @@ class ACPRuntimePolicySupportMixin:
                     expires_at=expires_at,
                 )
         except Exception:
-            pass
+            logger.warning("Could not persist pending ACP decision")
 
     async def _resolve_persisted_decision(self, request_id: str, *, status: str) -> None:
         try:
@@ -554,7 +585,7 @@ class ACPRuntimePolicySupportMixin:
             if db is not None and hasattr(db, "resolve_pending_decision"):
                 db.resolve_pending_decision(request_id, status=status)
         except Exception:
-            pass
+            logger.warning("Could not resolve persisted ACP decision")
 
     async def _evaluate_tool_hooks(
         self,
@@ -1210,7 +1241,7 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
             if operation.cancelled:
                 raise ACPResponseError("Prompt cancelled before dispatch")
             operation.task = asyncio.create_task(self._run_prompt_rpc(session_id, operation, wire_prompt))
-            operation.task.add_done_callback(self._observe_prompt_rpc)
+            operation.task.add_done_callback(operation.observe_reply)
             try:
                 rpc_timeout = self._client.rpc_timeout_sec
                 if rpc_timeout is not None and rpc_timeout > 0:
@@ -1236,22 +1267,7 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
         self, session_id: str, operation: ActivePrompt, prompt: list[dict[str, Any]],
     ) -> ACPMessage:
         try:
-            if operation.cancelled:
-                raise ACPResponseError("Prompt cancelled before dispatch")
-            rpc_params: dict[str, Any] = {
-                "sessionId": session_id,
-                "prompt": prompt,
-                "attemptId": operation.attempt_id,
-                "generation": operation.generation,
-            }
-            response = await self._client.call(
-                "session/prompt", rpc_params, timeout_sec=0,
-                on_response_received=operation.close_native_capture,
-            )
-            if operation.cancelled and not (
-                isinstance(response.result, dict) and response.result.get("stopReason") == "cancelled"
-            ):
-                raise ACPResponseError("ACP prompt cancelled before its reply settled")
+            response = await operation.call_prompt(self._client, session_id, prompt)
             if self._active_prompts.get(session_id) is operation:
                 operation.publish_native_text(response.result)
             return response
@@ -1278,13 +1294,6 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
             await self._broadcast_to_session(session_id, {
                 "type": "prompt_settled", "session_id": session_id,
             })
-
-    @staticmethod
-    def _observe_prompt_rpc(task: asyncio.Task[ACPMessage]) -> None:
-        # An interrupted caller no longer awaits this task, but its actual RPC
-        # response/error remains owned and must be observed through settlement.
-        if not task.cancelled():
-            task.exception()
 
     async def _stop_interrupted_prompt(self, session_id: str, operation: ActivePrompt) -> None:
         if self._active_prompts.get(session_id) is not operation:
@@ -1346,14 +1355,7 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
 
     async def _send_operation_stop(self, session_id: str, operation: ActivePrompt) -> None:
         await self._retire_prompt_permissions(session_id, operation)
-        await self._client.notify(
-            "session/cancel",
-            {
-                "sessionId": session_id,
-                "attemptId": operation.attempt_id,
-                "generation": operation.generation,
-            },
-        )
+        await operation.notify_cancel(self._client, session_id)
 
     async def close_session(self, session_id: str) -> None:
         operation = self._active_prompts.get(session_id)
@@ -1549,7 +1551,7 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
                     await _publish_acp_bus_event(session_id, "plan_update", plan_snap)
                     await self._broadcast_to_session(session_id, plan_snap)
             except Exception:
-                pass
+                logger.warning("Could not publish ACP interactive plan snapshot")
 
         # Queue update for polling clients
         self._updates[str(session_id)].append(bounded_session_update_payload(params))

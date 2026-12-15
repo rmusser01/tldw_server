@@ -1,171 +1,154 @@
-"""StdioAdapter -- wraps ACPStdioClient as a ProtocolAdapter."""
+"""Single-session adapter for a dedicated, already initialized ACP transport."""
+
 from __future__ import annotations
 
+import asyncio
+from dataclasses import replace
 from typing import Any
 
 from loguru import logger
 
-from .base import AdapterConfig, PromptOptions, ProtocolAdapter
 from ..events import AgentEvent, AgentEventKind
 from ..permission_tiers import determine_permission_tier
-from ..stdio_client import ACPMessage, ACPStdioClient
+from ..prompt_utils import normalize_prompt_content
+from ..runner_client import ActivePrompt
+from ..stdio_client import ACPMessage, ACPResponseError, ACPStdioClient
+from .base import AdapterConfig, PromptOptions, ProtocolAdapter
 
 
 class StdioAdapter(ProtocolAdapter):
-    """Protocol adapter that communicates with an agent over stdio JSON-RPC.
-
-    Expects ``config.protocol_config["client"]`` to be an :class:`ACPStdioClient`
-    instance (already started or ready to use).
-    """
+    """Stream one existing ACP session without taking over its request handler."""
 
     protocol_name = "stdio"
 
     def __init__(self) -> None:
         self._client: ACPStdioClient | None = None
         self._config: AdapterConfig | None = None
-        self._connected: bool = False
-
-    # -- ProtocolAdapter interface ------------------------------------------
+        self._active: ActivePrompt | None = None
+        self._generation = 0
 
     async def connect(self, config: AdapterConfig) -> None:
+        if self._client is not None:
+            raise RuntimeError("Already connected")
+        if not isinstance(config.session_id, str) or not config.session_id.strip():
+            raise ValueError("An existing ACP session ID is required")
         client: ACPStdioClient = config.protocol_config["client"]
-        if not getattr(client, "is_running", False):
-            raise RuntimeError(
-                "ACPStdioClient process is not running — call client.start() "
-                "before passing it to StdioAdapter.connect()"
-            )
-        self._client = client
-        self._config = config
-        self._connected = True
-
-        # Wire up notification translation
+        if not client.is_running:
+            raise RuntimeError("ACPStdioClient process is not running — call client.start() first")
         client.set_notification_handler(self._handle_notification)
+        self._client = client
+        # Keep Stop and updates bound to the session selected at connect time.
+        self._config = replace(config)
 
     async def disconnect(self) -> None:
-        if self._client is not None:
-            await self._client.close()
-        self._connected = False
-        self._client = None
+        client = self._client
+        if client is not None:
+            client.set_notification_handler(None)
+            try:
+                await client.close()
+            finally:
+                self._client = None
+                self._config = None
 
-    async def send_prompt(
-        self,
-        messages: list[dict],
-        options: PromptOptions | None = None,
-    ) -> None:
-        if self._client is None:
+    async def send_prompt(self, messages: list[dict], options: PromptOptions | None = None) -> None:
+        client, config = self._client, self._config
+        if client is None or config is None:
             raise RuntimeError("Not connected")
-        await self._client.call("prompt", {"messages": messages})
+        if options and (options.max_tokens is not None or options.extra):
+            raise NotImplementedError("StdioAdapter only supports timeout_sec")
+        if self._active is not None:
+            raise ACPResponseError("A prompt is already active for this session")
+        blocks = normalize_prompt_content(messages)
+        timeout = options.timeout_sec if options and options.timeout_sec is not None else client.rpc_timeout_sec
+        self._generation += 1
+        operation = ActivePrompt(generation=self._generation)
+        self._active = operation
 
-    async def send_tool_result(
-        self,
-        tool_id: str,
-        output: str,
-        is_error: bool = False,
-    ) -> None:
-        if self._client is None:
-            raise RuntimeError("Not connected")
-        await self._client.call(
-            "tool_result",
-            {"tool_id": tool_id, "output": output, "is_error": is_error},
-        )
+        async def run() -> ACPMessage:
+            try:
+                return await operation.call_prompt(client, config.session_id, blocks)
+            finally:
+                if operation.stop_task is not None:
+                    await asyncio.gather(operation.stop_task, return_exceptions=True)
+                self._active = None
+
+        operation.task = asyncio.create_task(run())
+        # A timed-out caller can leave an actual reply or error to be drained.
+        operation.task.add_done_callback(operation.observe_reply)
+        try:
+            async with asyncio.timeout(timeout if timeout > 0 else None):
+                await asyncio.shield(operation.task)
+        except (TimeoutError, asyncio.CancelledError):
+            if self._active is operation:
+                try:
+                    await self.cancel()
+                except ACPResponseError:
+                    logger.warning("Could not stop interrupted ACP adapter prompt")
+            raise
+
+    async def send_tool_result(self, tool_id: str, output: str, is_error: bool = False) -> None:
+        raise NotImplementedError("ACP tools return results through their original JSON-RPC request handler")
 
     async def cancel(self) -> None:
-        if self._client is None:
+        if self._client is None or self._config is None:
             raise RuntimeError("Not connected")
-        await self._client.notify("cancel", {})
+        operation = self._active
+        if operation is None:
+            return
+        operation.cancelled = True
+        if operation.stop_task is None:
+            operation.stop_task = asyncio.create_task(operation.notify_cancel(self._client, self._config.session_id))
+        await asyncio.shield(operation.stop_task)
 
     @property
     def is_connected(self) -> bool:
-        if not self._connected or self._client is None:
-            return False
-        return getattr(self._client, "is_running", False)
+        return self._client is not None and self._client.is_running
 
     @property
     def supports_streaming(self) -> bool:
         return True
 
-    # -- Internal -----------------------------------------------------------
-
     async def _handle_notification(self, msg: ACPMessage) -> None:
-        """Translate a JSON-RPC notification from the agent into an AgentEvent."""
-        if self._config is None:
+        """Deliver only session-scoped notifications through the transport's ordered callbacks."""
+        config = self._config
+        params = msg.params
+        if config is None or msg.method != "session/update" or not isinstance(params, dict):
             return
-        params: dict[str, Any] = msg.params if isinstance(msg.params, dict) else {}
-        method = msg.method or ""
-        msg_type = params.get("type", "")
-
-        kind: AgentEventKind | None = None
-        payload: dict[str, Any] = {}
-
-        if method == "result":
-            if msg_type == "text":
-                kind = AgentEventKind.COMPLETION
-                payload = {
-                    "text": params.get("text", ""),
-                    "stop_reason": params.get("stop_reason"),
-                }
-            elif msg_type == "tool_result":
-                kind = AgentEventKind.TOOL_RESULT
-                payload = {
-                    "tool_id": params.get("tool_id", ""),
-                    "tool_name": params.get("tool_name", ""),
-                    "output": params.get("output", ""),
-                    "is_error": params.get("is_error", False),
-                    "duration_ms": params.get("duration_ms", 0),
-                }
-        elif method == "update":
-            if msg_type == "tool_use":
-                tool_name = params.get("tool_name", "")
+        if params.get("sessionId") != config.session_id:
+            return
+        update = params.get("update")
+        if not isinstance(update, dict):
+            update = params
+        name = update.get("sessionUpdate") or params.get("type") or params.get("event")
+        if not isinstance(name, str) or not name:
+            return
+        content = update.get("content")
+        payload: dict[str, Any] = dict(update)
+        if name in ("agent_message_chunk", "message", "agent_thought_chunk", "thinking"):
+            text = content.get("text") if isinstance(content, dict) else content
+            if not isinstance(text, str):
+                return
+            payload["text"] = text
+            payload["is_partial"] = name in ("agent_message_chunk", "agent_thought_chunk")
+            kind = AgentEventKind.THINKING if name in ("agent_thought_chunk", "thinking") else AgentEventKind.COMPLETION
+        elif name in ("tool_call", "tool_call_update", "tool_result"):
+            payload["tool_id"] = update.get("toolCallId", "")
+            if name == "tool_call":
                 kind = AgentEventKind.TOOL_CALL
-                payload = {
-                    "tool_id": params.get("tool_id", ""),
-                    "tool_name": tool_name,
-                    "arguments": params.get("arguments", {}),
-                    "permission_tier": determine_permission_tier(tool_name),
-                }
-            elif msg_type == "tool_result":
+                title = update.get("title")
+                tool_name = title if isinstance(title, str) else ""
+                payload.update(
+                    tool_name=tool_name,
+                    arguments=update.get("rawInput", {}),
+                    permission_tier=determine_permission_tier(tool_name),
+                )
+            else:
                 kind = AgentEventKind.TOOL_RESULT
-                payload = {
-                    "tool_id": params.get("tool_id", ""),
-                    "tool_name": params.get("tool_name", ""),
-                    "output": params.get("output", ""),
-                    "is_error": params.get("is_error", False),
-                    "duration_ms": params.get("duration_ms", 0),
-                }
-            elif msg_type == "thinking":
-                kind = AgentEventKind.THINKING
-                payload = {
-                    "text": params.get("text", ""),
-                    "is_partial": params.get("is_partial", False),
-                }
-            elif msg_type == "permission_request":
-                kind = AgentEventKind.PERMISSION_REQUEST
-                payload = {
-                    "request_id": params.get("request_id", ""),
-                    "tool_name": params.get("tool_name", ""),
-                    "arguments": params.get("arguments", {}),
-                    "tier": params.get("tier", "batch"),
-                    "timeout_sec": params.get("timeout_sec", 300),
-                }
-        elif method == "error":
+                payload.update(output=update.get("rawOutput", content), is_error=update.get("status") == "failed")
+        elif name in ("usage_update", "token_usage"):
+            kind = AgentEventKind.TOKEN_USAGE
+        elif name == "error":
             kind = AgentEventKind.ERROR
-            payload = {
-                "code": params.get("code", "agent_error"),
-                "message": params.get("message", "Unknown error"),
-                "recoverable": params.get("recoverable", False),
-            }
-
-        if kind is None:
-            logger.warning(
-                "StdioAdapter: unhandled notification method={} type={}",
-                method,
-                msg_type,
-            )
-            return
-
-        event = AgentEvent(
-            session_id=self._config.session_id,
-            kind=kind,
-            payload=payload,
-        )
-        await self._config.event_callback(event)
+        else:
+            kind = AgentEventKind.LIFECYCLE
+        await config.event_callback(AgentEvent(session_id=config.session_id, kind=kind, payload=payload))
