@@ -158,6 +158,19 @@ source that supports the matrix.
 |`/api/v1/acp/triggers/{trigger_id}`|GET/PUT/DELETE|Read, update, or delete an ACP trigger|
 |`/api/v1/acp/triggers/webhook/{trigger_id}`|POST|Inbound webhook trigger receiver|
 
+### Dynamic agent registrations
+
+Workers that share the same ACP sessions database also share dynamic agent
+registrations. An API registration overrides an entry of the same type in
+`agents.yaml`. Deleting the registration restores the YAML entry. Updates
+and deletes only apply to dynamic registrations.
+
+The writing worker publishes changes after SQLite commits. Other workers
+check for database changes on the first catalog read after a one-second
+interval, independently of YAML reloads. Updates and deletes check for
+changes immediately. If a refresh fails, readers keep the last successful
+catalog and retry after the interval.
+
 ### Orchestration Run History Drill-Through
 
 `GET /api/v1/agent-orchestration/tasks/{task_id}` returns task detail with
