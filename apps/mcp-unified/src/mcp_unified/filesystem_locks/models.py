@@ -62,7 +62,11 @@ class FilesystemLockManager(Protocol):
         workspace_id: str | None = None,
         session_id: str | None = None,
     ) -> tuple[FilesystemLockLease, bool]:
-        """Acquire or renew a lease for one workspace path."""
+        """Acquire or renew a lease for one workspace path.
+
+        Count the TTL from admission after any backend wait. Compare the
+        prior deadline at the same instant, treating equality as expired.
+        """
         ...
 
     def release(self, *, workspace_key: str, path: str, lease_id: str) -> FilesystemLockLease | None:

@@ -47,10 +47,10 @@ class InMemoryFilesystemLockManager:
         """Acquire a new lease or renew the current lease when the token matches."""
 
         key = (workspace_key, path)
-        now = time.time()
         ttl = max(1, ttl_seconds)
-        expires_at = now + ttl
         with self._lock:
+            now = time.time()
+            expires_at = now + ttl
             self._maybe_sweep_expired_locked(now=now)
             active = self._active_lease_locked(key, now=now)
             if active is not None:
