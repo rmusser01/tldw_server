@@ -4867,7 +4867,11 @@ export const useWorkspaceStore = createWithEqualityFn<WorkspaceState>()(
           current.activeWorkspaceOrigin.kind === "server-owned" ||
           current.ownedWorkspaceAttempt
         ) return current
-        const restored = persisted as PersistedWorkspaceState | undefined
+        // The last legacy cache can be retired without writing an empty index.
+        // Apply the same receipts to the in-memory fallback as to a disk read.
+        const restored =
+          (persisted as PersistedWorkspaceState | undefined) ??
+          omitDeletedLegacyWorkspaceCaches(current)
         return {
           ...current,
           ...restored,
