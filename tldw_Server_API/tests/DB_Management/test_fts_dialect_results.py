@@ -81,6 +81,20 @@ def test_search_dialect_parity(corpus: DatabaseBackend) -> None:
 
 
 @pytest.mark.integration
+def test_negation_round_trip(corpus: DatabaseBackend) -> None:
+    """An implicit conjunction binds before NOT. Minus excludes only the next term."""
+    for query, indices in (
+        ("alpha NOT beta gamma", {0, 1, 4, 7}),
+        ("alpha NOT beta + gamma", {0, 1, 2, 4, 7}),
+        ("alpha -beta gamma", {4}),
+    ):
+        translated = FTSQueryTranslator.sqlite_to_postgres(query)
+        expected = {DOCUMENTS[i] for i in indices}
+        assert _matches(corpus, query) == expected, query
+        assert _matches(corpus, translated) == expected, translated
+
+
+@pytest.mark.integration
 def test_sqlite_unrepresentable_tsqueries_match_nothing(tmp_path: Path) -> None:
     """An unsupported complement or distance must never broaden the result or break the next search."""
     backend = SQLiteBackend(DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=str(tmp_path / "fts.db")))

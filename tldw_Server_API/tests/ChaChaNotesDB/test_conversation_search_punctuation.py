@@ -181,8 +181,8 @@ def test_literal_retry_failure_is_propagated_without_further_retries(db: Charact
 
     monkeypatch.setattr(db, "execute_query", fail_after_parse_error)
     with pytest.raises(CharactersRAGDBError, match="literal read failed"):
-        _ids(db, "cedar -maple", paged=paged)  # FTS5 rejects the NOT operator here
-    assert len(attempts) == 2
+        _ids(db, "cedar OR", paged=paged)  # Missing right operand triggers the literal fallback.
+    assert [params[0] for params in attempts] == ["cedar OR", '"cedar OR"']
 
 
 @pytest.mark.postgres
@@ -218,6 +218,7 @@ def test_tsquery_through_each_sqlite_title_lookup(db: CharactersRAGDB) -> None:
     for query, expected in (
         ("cedar <-> sidepanel", {"near"}),
         ("ced:* & !maple", {"near", "reverse"}),
+        ("cedar -maple", {"near", "reverse"}),
         ("!maple", set()),
         ("cedar <2> sidepanel", set()),
     ):

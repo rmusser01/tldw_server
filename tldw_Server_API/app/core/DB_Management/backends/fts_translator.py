@@ -158,7 +158,10 @@ class FTSQueryTranslator:
         parts: list[str] = []
         after_operand = False
         tokens = _expression_tokens(query)
+        close_negation_at = -1
         for index, lexeme in enumerate(tokens):
+            if index == close_negation_at:
+                parts.append(")")
             if lexeme == "NEAR" and index + 1 < len(tokens) and tokens[index + 1] == "(":
                 # Unordered FTS5 distance groups have no single tsquery equivalent.
                 return ""
@@ -168,6 +171,18 @@ class FTSQueryTranslator:
                 continue
             if lexeme in _POSTGRES_OPERATORS:
                 parts.append(_POSTGRES_OPERATORS[lexeme])
+                if lexeme == "NOT":
+                    # In FTS5 a phrase or implicit conjunction binds more tightly
+                    # than binary NOT. PostgreSQL's unary ! binds first instead.
+                    end = index + 1
+                    while end < len(tokens):
+                        word = tokens[end]
+                        if word in {"AND", "OR", "NOT", "(", ")"} or word.startswith("-"):
+                            break
+                        end += 1
+                    if end > index + 2:
+                        parts.append("(")
+                        close_negation_at = end
                 after_operand = False
                 continue
 
@@ -197,6 +212,8 @@ class FTSQueryTranslator:
                 operand = lexeme + (":*" if prefix else "")
             parts.append(("!" if negative else "") + operand)
             after_operand = True
+        if close_negation_at == len(tokens):
+            parts.append(")")
         return " ".join(parts)
 
     @staticmethod
@@ -270,12 +287,19 @@ class FTSQueryTranslator:
             return query
         parts = _tokenize_sqlite_fts_query(query)
         normalized_parts: list[str] = []
+        after_exclusion = False
         for part in parts:
             if part in SQLITE_FTS_OPERATOR_TOKENS or part in {"(", ")", "+"}:
                 normalized_parts.append(part)
+                after_exclusion = False
                 continue
 
-            if part.startswith("-") and len(part) > 1 and normalized_parts:
+            negative = part.startswith("-") and len(part) > 1 and bool(normalized_parts)
+            if after_exclusion and not negative:
+                # FTS5 implicit AND binds before NOT. A minus excludes only the next term.
+                normalized_parts.append("AND")
+            after_exclusion = negative
+            if negative:
                 # FTS5 NOT is binary. "AND NOT" and "OR NOT" both fail
                 # to parse, and the latter has no positive left operand.
                 if normalized_parts[-1] == "AND":
@@ -540,6 +564,8 @@ def sqlite_match_expression(term: str) -> str:
     query = FTSQueryTranslator._sanitize_query(term)
     if _has_tsquery_syntax(query):
         return FTSQueryTranslator.postgres_to_sqlite(query)
+    if any(part.startswith("-") and len(part) > 1 for part in _tokenize_sqlite_fts_query(query)[1:]):
+        return FTSQueryTranslator._normalize_sqlite_query(query)
     return query
 
 
