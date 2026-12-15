@@ -411,10 +411,12 @@ def test_prompt_studio_route_logs_never_include_prompt_authored_content(
     assert marker not in "\n".join(captured)
 
 
+@pytest.mark.parametrize("route", ["", "/create"])
 @pytest.mark.parametrize("structured", [False, True], ids=["legacy", "structured"])
 def test_create_logs_traceable_identifiers_without_prompt_data(
     route_client: tuple[TestClient, PromptStudioDatabase, int],
     structured: bool,
+    route: str,
 ) -> None:
     client, db, project_id = route_client
     fields = _create_payload(project_id, "private-definition") if structured else {
@@ -430,11 +432,12 @@ def test_create_logs_traceable_identifiers_without_prompt_data(
     captured: list[str] = []
     sink = logger.add(captured.append, format="{message}")
     try:
-        response = client.post("/api/v1/prompt-studio/prompts/create", json=fields)
+        response = client.post(f"/api/v1/prompt-studio/prompts{route}", json=fields)
     finally:
         logger.remove(sink)
     assert response.status_code == 201
-    prompt_id = response.json()["data"]["id"]
+    body = response.json()
+    prompt_id = (body["data"] if route else body)["id"]
     saved = db.get_prompt(prompt_id)
     assert saved["version_number"] == 1
     assert "private-example" in str(saved["few_shot_examples"])
