@@ -1,0 +1,380 @@
+# Prompt Studio saved-version ablation implementation plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Show what a saved rewrite and one common set of approved examples each contributed on the same held-out cases.
+
+**Architecture:** Add one opt-in protocol to the existing Studio bootstrap repository and Jobs worker. Two saved versions supply the controls, two saved children add the same demonstrations, and a fenced four-cell checkpoint supplies the report. Chatbook previews, launches, reopens and inspects it through the existing server adapters.
+
+**Tech Stack:** Python 3.12+, FastAPI, Pydantic, existing SQLite/PostgreSQL repositories, Jobs, pytest, Hypothesis, Textual Pilot and the shared OpenAPI generator.
+
+**Spec:** [Which change improved my prompt?](../../Design/2026-12-14-prompt-studio-saved-version-ablation.md) · [TASK-16162](<../../../backlog/tasks/task-16162 - Measure-the-contribution-of-rewrites-and-few-shot-examples-in-Studio.md>) · [Proposed ADR-332](../../ADR/332-prompt-studio-four-variant-scoring.md)
+
+## Global Constraints
+
+- Both repositories require Python 3.12+. Use each repository's environment. Add no dependencies. Mock only provider/transport and external job dispatch where practical.
+- Preserve `bootstrap_holdout_v1`. Add `studio_ablation_v1` using one Jobs identity and the same backend-neutral repository. Never infer a protocol from row count.
+- Two distinct saved, example-free versions from the same project and family. One provider/model, one `aggregate_score` contract, one automatic preview, one ordered list of 1–20 training demonstrations (default limit 3).
+- Require N ≥ 3 eligible groups and H = max(2, ceil(N / 5)). The evaluation count is 4H. Use four finite grades per comparable row. Publish a unique strictly better winner only at successful authorized completion.
+- Keep frozen inputs and individual evidence private. Review before launch, inspect before choice, never auto-apply. Preserve existing limits, policy actions, terminal sizes 60×20 and 170×48 and keyboard access.
+- **ADR assessment.** ADR required: yes. ADR-332 is proposed because the durable checkpoint, preview and recommendation contract changes. Follow ADR-003, ADR-055 and ADR-069. Preserve the separate proposed ADR-153 and ADR-154 contracts.
+
+---
+
+## Working map and verification setup
+
+Use the **server** checkout for stages 1–3, **Chatbook** for stage 4 and both for stage 5. The table defines path prefixes used below. Tests and paths in shell commands are relative to the named repository root. The stages are a single feature with a server-first release boundary.
+
+| Prefix | Repository path | Responsibility |
+| --- | --- | --- |
+| PS | `tldw_Server_API/app/core/Prompt_Management/prompt_studio/` | Snapshot, scoring, execution and Jobs |
+| DB | `tldw_Server_API/app/core/DB_Management/prompt_studio_db/repositories/` | Transactional admission, child identities, checkpoint and status |
+| API | `tldw_Server_API/app/api/v1/` | Strict schemas and authorized endpoints |
+| ST | `tldw_Server_API/tests/prompt_studio/` | Server unit and database-backed tests |
+| CB | `tldw_chatbook/` | API client, policy adapters and Textual dialogs |
+| UI | `tldw_chatbook/Widgets/Library/` | Comparison, launch and report views |
+
+Run in the server checkout with its project environment. In an isolated worktree set `SERVER_VENV` to the parent checkout's environment when needed. Check the interpreter before installing or running anything. The original investigation on `ca13393d725` recorded 35 passes. The planning recheck on Python 3.12.13 passed the same 35 tests with 2,542 warnings. Re-establish this baseline on the implementation branch.
+
+```bash
+source "${SERVER_VENV:-.venv}/bin/activate"
+python -V
+export ST=tldw_Server_API/tests/prompt_studio
+export PS=tldw_Server_API/app/core/Prompt_Management/prompt_studio
+export DB=tldw_Server_API/app/core/DB_Management/prompt_studio_db/repositories
+export API=tldw_Server_API/app/api/v1
+python -m pytest -q "$ST/unit/test_bootstrap_holdout.py" \
+  "$ST/integration/test_bootstrap_holdout_admission.py" \
+  "$ST/integration/test_reviewed_bootstrap_worker.py"
+```
+
+Use the repository's `prompt_studio_dual_backend_db` fixture for persistence. Record both backend results and any fixture-reported skips. Keep TASK-16162 current through backlog-py. Each commit below includes only its reviewed files and related tracking updates. Before each commit inspect the staged diff, run applicable format, lint and Bandit checks on the changed scope, and run `git diff --cached --check`. Each listed test invocation runs first against the new tests to observe the named failure and again after implementation. Confirm existing tests still pass.
+
+## Stage 1. Freeze a fair experiment and define its decision
+
+**Status:** Not Started
+**Goal:** Establish the experiment's pure domain contracts before creating a job.
+**Success criteria:** Identical inputs yield identical partitions and demonstrations. Hand-computed outcomes agree with the report, including incomplete runs.
+**Tests:** Tasks 1 and 2.
+
+### Task 1. Build the snapshot and preview
+
+**Files.** Create PS `ablation.py` and ST `unit/test_ablation_preview.py`. Reuse PS `bootstrap_holdout.py`, `prompt_executor.py` and `../structured_prompts/assembler.py`. Extract small shared helpers there only where existing behavior is covered.
+
+**Interfaces.** Consume live authorized prompt dictionaries, their signatures, case rows and normalized config. Produce `freeze_ablation(*, original: dict, rewrite: dict, signatures: dict[int, dict], cases: list[dict], actor: str, config: dict, program_enabled: bool) -> dict`. Snapshot keys include `protocol`, `renderer_version`, `actor`, `config`, `sources`, `signatures`, `cases`, `graders`, `messages`, `demonstrations` and `preview`. Serialize ID keys as strings. Keep role keys stable.
+
+- [ ] Write a test with six distinct approved cases and an unused field. Build the two source dicts with IDs 18/35, project 8, one family UUID, no signature or examples, and user templates `Assign {{q}}` and `Name the owner for {{q}}`. Each case has `inputs={"q": str(i), "internal": "hidden"}`, grading mode `exact_response` and expected response `Sam`. Set the same `family_uuid` on the six captures and both prompts. Assert the following using the same arguments in reversed case order.
+
+```python
+first = freeze_ablation(**args)
+second = freeze_ablation(**{**args, "cases": list(reversed(args["cases"]))})
+p = first["preview"]
+assert p == second["preview"]
+assert p["ready"] and p["evaluation_count"] == 8
+assert len(p["held_out_ids"]) == 2
+assert p["example_ids"] == p["training_ids"][:3]
+assert set(p["training_ids"]).isdisjoint(p["held_out_ids"])
+assert all(set(d["inputs"]) == {"q"} for d in first["demonstrations"])
+```
+
+- [ ] Add permutations and generated duplicate IDs with Hypothesis. Exercise equal requests with conflicting answers, a chain of pairs (A,B), (A,C), (D,C), a known demo under the rewrite only, disabled Python grading, unused fields, NaN and overlong questions. Assert no overlap by rendered key, no cherry-picked replacement when training has no approved examples, and stable membership but changed digest when roles swap.
+- [ ] Run `python -m pytest -q "$ST/unit/test_ablation_preview.py"`. Expect the missing ablation module or unimplemented preview to fail.
+- [ ] Validate source compatibility and empty explicit demo collections. Reuse the grading contract and finite canonical encoding. Render both controls before truncation. Build connected components with a request-key-to-first-case map and union on a repeated key. Apply the spec's exclusion order before choosing the smallest ID per identical pair.
+- [ ] Rank with the order-independent key below. Preserve ordered source roles separately in the snapshot. Select approved exact answers only from same-family training captures. Verify the IDs and frozen grading metadata using DB `test_cases.py` without reading private reviewer notes into the preview. Reuse `render_example_messages` and check each augmented assembly against its full control plus the common insert. Stop preview on clipping. Return both model-visible and display data without exposing hidden fields.
+
+```python
+protocol = "studio_ablation_v1"
+rank = fingerprint([protocol, project_id, sorted((original_key, rewrite_key))])
+held_count = max(2, (len(ranked) + 4) // 5) if len(ranked) >= 3 else 0
+held_ids = ranked[:held_count]
+training_ids = ranked[held_count:] if held_count else []
+# Compute before attaching preview to the snapshot or adding its own digest.
+preview["digest"] = fingerprint([snapshot, preview])
+```
+
+- [ ] Re-run the preview tests plus `"$ST/unit/test_bootstrap_holdout.py"`. Check legacy/structured parity and digest sensitivity to either signature, answers, settings, renderer and example IDs. Commit `Freeze both saved versions and one demonstration set (TASK-16162)`.
+
+### Task 2. Compute four-way evidence and recommendations
+
+**Files.** Create PS `ablation_scores.py`, ST `unit/test_ablation_scores.py`. Reuse `side_outcome` in PS `comparison_scores.py`. The existing pair computation stays intact.
+
+**Interfaces.** Export `VARIANTS: tuple[str, ...]`, `choose_variant(totals: dict[str, float], *, complete: bool) -> tuple[str, str]` and `ablation_report(snapshot: dict, sides: dict, variant_ids: dict, *, reason: str | None) -> dict`. The last function returns the spec's detail block. An explicit reason overrides selection for non-final states.
+
+- [ ] Write a table test for four strict winners, every tied lead, a tie below the winner and one missing grade. Include a real zero, invalid numbers, provider timeout and an unattempted side. Assert contrasts by hand for the five-case example in the spec.
+
+```python
+totals = dict(zip(VARIANTS, (2, 3, 3, 5)))
+assert choose_variant(totals, complete=True) == ("rewrite_examples", "variant_improved")
+assert choose_variant(totals, complete=False) == ("original", "incomplete_evidence")
+assert choose_variant({**totals, "rewrite": 5}, complete=True) == ("original", "tie")
+```
+
+- [ ] Run `python -m pytest -q "$ST/unit/test_ablation_scores.py"`. Confirm the expected missing decision function.
+- [ ] Implement the comparison using stable sums over the same complete rows, preserving raw counts for every row. Reject malformed cells and reconstruct all missing cells explicitly from the frozen held-out IDs. Use this selection rule after checking reasons and evidence.
+
+```python
+VARIANTS = ("original", "rewrite", "original_examples", "rewrite_examples")
+
+def choose_variant(totals: dict[str, float], *, complete: bool) -> tuple[str, str]:
+    """Choose only from complete validated totals in canonical role order."""
+    if not complete:
+        return "original", "incomplete_evidence"
+    best = max(totals.values())
+    leaders = [role for role in VARIANTS if totals[role] == best]
+    if len(leaders) != 1:
+        return "original", "tie"
+    role = leaders[0]
+    return role, "original_best" if role == "original" else "variant_improved"
+```
+
+- [ ] Emit the same comparable denominator for all four means and six contrasts from the spec. Suppress means at zero coverage. Check `graded + failed + not_run == H`, `gained + regressed + unchanged == complete_count` and invariance under row ordering. Run both stage 1 files. Commit `Report effects and require a unique fully measured winner (TASK-16162)`.
+
+## Stage 2. Admit one recoverable experiment
+
+**Status:** Not Started
+**Goal:** Provide two strict routes and durable, scoped replay.
+**Success criteria:** No side effects on preview, no duplicate work on retry, and no launch against changed data.
+**Tests:** Task 3 against both database backends.
+
+### Task 3. Add protocol-aware admission behind a disabled rollout switch
+
+**Files.** Modify API `schemas/prompt_studio_optimization.py`, `endpoints/prompt_studio/prompt_studio_optimization.py` near `_bootstrap_submission`, DB `bootstrap.py` and `optimizations.py`. Create ST `integration/test_ablation_admission.py`. Use PS `jobs_adapter.py` for dispatch and the existing optimization model normalizer in `tldw_Server_API/app/core/Prompt_Management/optimization_model_config.py`.
+
+**Interfaces.** Add `AblationPreviewRequest`, `AblationCreateRequest`, `AblationPreviewResponse`, `preview_ablation` and `create_ablation`. Use the existing `StandardResponse` envelope. Extend `BootstrapRepository.selection(project_id, prompt_id, case_ids, *, rewrite_prompt_id: int | None = None)` and route `admit` by frozen protocol. The existing paired call signature still works.
+
+- [ ] Seed both prompts and six exact-response rows with the database fixture, using the reviewed capture pattern in ST `integration/test_reviewed_bootstrap_worker.py`. Exercise the real handlers with the same dependency overrides used in ST `integration/test_bootstrap_holdout_admission.py`. Test disabled admission, invalid IDs, same ID twice, mismatched project/family/signature, user without write access, conflicting idempotency key, two simultaneous identical submits and a lost response after enqueue. Capture Jobs UUIDs and count stored optimizations. Validate the input schema independently.
+
+```python
+request = dict(project_id=8, initial_prompt_id=18, rewrite_prompt_id=35,
+               test_case_ids=[10, 11, 12], target_metric="aggregate_score",
+               model_config={"provider": "local", "model": "fixture"})
+assert AblationPreviewRequest(**request).max_examples == 3
+with pytest.raises(ValidationError):
+    AblationCreateRequest(**request)
+with pytest.raises(ValidationError):
+    AblationPreviewRequest(**{**request, "test_case_ids": [10, 10, 12]})
+```
+
+- [ ] Run `python -m pytest -q "$ST/integration/test_ablation_admission.py"`. Expect missing models/routes. Keep new admissions disabled by default with a server-side `TLDW_PS_ABLATION_ENABLED` boolean read through project configuration. A disabled preview or fresh launch returns 503 `ablation_disabled`. Tests opt in explicitly. Existing detail, cancellation and replay of an accepted receipt must survive disabling new work.
+- [ ] Define strict positive IDs, 1–1,000 unique cases and a finite normalized nonsecret model mapping. Use the same field aliases in both clients. Exclude `preview_digest` from the preview body. Require it and the existing idempotency header on creation. Register both static routes on the Studio optimization router with existing auth and rate limits.
+
+```python
+class AblationCreateRequest(AblationPreviewRequest):
+    """Bind one launch to its reviewed selection."""
+    preview_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+# Use canonical, normalized settings and sorted unique case IDs.
+identity = fingerprint(["studio_ablation_v1", project_id, initial_prompt_id,
+                        rewrite_prompt_id, sorted(case_ids), config, preview_digest])
+```
+
+- [ ] Authorize and lock both prompts and signatures in numeric order under the existing project transaction. Resolve receipts under the actor, project and key before freezing a new preview. On fresh admission require readiness and exact digest match. Test that editing a signature, case or source after preview gives 409 and no job, while an authorized identical replay after acceptance recovers the original receipt.
+- [ ] In DB `bootstrap.py` branch on the **server-created** snapshot. Persist a versioned checkpoint with attempt, lease, `variant_ids` (O and R populated, OE and RE null), ordered demonstrations and `sides[str(case_id)][role]` initialized to not-run for all four roles. Replace the two-side assumption only in the new branch. Use the stage 1 report with reason `pending`. Keep the existing transaction, private columns and post-commit dispatch/recovery path. Enqueue references and normalized settings only.
+- [ ] Implement the new report summary allowlist now, including list and sync paths. Verify serialized Jobs/list/sync payloads lack a sentinel input, answer, raw signature, snapshot, example list, case rows, run IDs and secrets. Validate authorized detail and cross-project denial. Re-run admission tests and the existing admission suite. Run the OpenAPI generation step from Task 8 as soon as the routes are stable. Include the contract artifacts in this server change. Commit `Bind a four-way preview to one recoverable Studio job (TASK-16162)`.
+
+## Stage 3. Execute, resume and publish safely
+
+**Status:** Not Started
+**Goal:** Persist truthful outputs and recover after failures without fabricating a winner.
+**Success criteria:** Four executions per intact row, one child per enhanced role and no uncommitted promotion.
+**Tests:** Tasks 4 and 5 with provider fakes and real Studio storage.
+
+### Task 4. Save both children and checkpoint each cell
+
+**Files.** Modify DB `bootstrap.py`, `tldw_Server_API/app/core/DB_Management/PromptStudioDatabase.py`, PS `held_out_worker.py` and `optimization_engine.py`. Create PS `ablation_worker.py` and ST `integration/test_ablation_worker.py`. Reuse DB `prompt_versions.py` and PS `test_runner.py` for real child creation and run persistence.
+
+**Interfaces.** Add `BootstrapRepository.ensure_ablation_children(optimization_id: int, *, attempt: int, lease: str, create: Callable[[str], dict], validate_lease: Callable[[], bool]) -> dict[str, int]` and a matching facade method. Add `run_ablation` with the keyword arguments and return envelope of `run_held_out`. Route by snapshot protocol at the existing measured bootstrap branch. Unknown protocols fail closed.
+
+- [ ] Extend the real processor scenario in ST `integration/test_reviewed_bootstrap_worker.py` as a new independent suite. Use the existing structured prompt payload factory and a legacy template. Stub the provider boundary and collect the actual messages, input case, prompt ID and normalized model settings. Inject an exception on the second child creation and a worker loss after the first durable cell.
+- [ ] Run `python -m pytest -q "$ST/integration/test_ablation_worker.py"`. Confirm the existing worker cannot build two children or produce the required four role IDs.
+- [ ] Claim the lease, reread the durable state, check current authorization and validate renderer version. Create both children under the same owning transaction. For each use `create_prompt_version` with the corresponding historical parent, frozen fields and signature, common demonstrations and an experimental label. Roll back the entire operation on either failure. Verify nested writes and sync records participate in rollback on both backends.
+- [ ] Support per-source frozen signatures in the execution adapter. Compare each augmented request to the previewed rendering before dispatch. Reuse `TestRunner.run_single_test`, live provider credentials, strict errors, existing budget scope and `side_outcome`. Validate lease and permissions before and after calls. Never regenerate examples. Extract the existing local `check_authority() -> None` and `execute(version: int, case_id: int) -> dict` coroutines from the paired worker for shared use. Iterate as follows on the normal path after populating the four-role matrix.
+
+```python
+for index, case_id in enumerate(snapshot["preview"]["held_out_ids"]):
+    offset = index % len(VARIANTS)
+    for role in VARIANTS[offset:] + VARIANTS[:offset]:
+        cell = sides[str(case_id)][role]
+        if cell["outcome"] in {"graded", "failed"}:
+            continue
+        await check_authority()
+        raw = await execute(variant_ids[role], case_id)
+        await check_authority()
+        outcome = side_outcome(raw, metric="aggregate_score")
+        if not db.checkpoint_bootstrap_side(
+            optimization_id, attempt=attempt, lease=lease, case_id=case_id,
+            side=role, outcome=outcome, validate_lease=validate_lease,
+        ):
+            raise RuntimeError("Ablation checkpoint lost its lease")
+        sides[str(case_id)][role] = outcome
+```
+
+- [ ] Persist failed provider/length cases with bounded reasons. Stop on authority loss, budget exhaustion or a stale lease. Guard role/ID membership and valid state transitions in `checkpoint_bootstrap_side`. Reject writes for foreign cases and stale attempts. Recompute the running report in DB `_save` with reason `running`. Never project four-way state through the old candidate-only key list.
+- [ ] Verify no duplicated durable children or completed cells after redelivery. In a clean six-case fixture assert eight evaluation calls, no training calls, exactly two saved child IDs and identical demonstration inserts. Simulate changed live answers after launch and inspect the frozen grades. Run the new worker suite and existing reviewed bootstrap worker suite. Commit `Execute four saved variants with fenced cell checkpoints (TASK-16162)`.
+
+### Task 5. Fence the decision, recover the result and preserve compatibility
+
+**Files.** Modify PS `comparison_scores.py`, `optimization_engine.py`, `job_processor.py`, `services/jobs_worker.py`, DB `optimizations.py`, `bootstrap.py` and API `endpoints/prompt_studio/prompt_studio_optimization.py`. Add ST `integration/test_ablation_publication.py`. Extend ST `unit/test_jobs_worker_completion_callbacks.py`.
+
+**Interfaces.** Dispatch `matches_checkpointed_report(state, report) -> bool` and `summary_metrics(metrics) -> dict` by protocol. Provide `final_metrics.held_out` and per-version availability on authorized detail. Retain the accepted optimization ID for report reopening.
+
+- [ ] Write competing-cancellation and revoked-access tests at the last grade and immediately before commit. Copy the real lease/worker entry pattern from `test_final_checkpoint_cannot_publish_a_stopped_candidate`. On the stored record assert the following for a cancelled run with a high-scoring RE.
+
+```python
+held = record["final_metrics"]["held_out"]
+assert held["recommended_prompt_id"] == original_id
+assert held["decision_reason"] == "cancelled"
+assert record["optimized_prompt_id"] in (None, original_id)
+assert held["complete_count"] == held["held_out_count"]
+```
+
+- [ ] Run the publication suite. Confirm it detects any candidate-only checkpoint access, early promotion or missing lease validation. Add a completed retry with no new provider marker, a tampered run ID, a missing cell and a changed signature.
+- [ ] Update the Jobs worker's explicit paired-protocol test, no-provider recovery proof and completion callback. Preserve the existing pair branch. Under the current lease derive the four-way report from durable state and compare the entire report. Refuse unknown roles, missing cells or tampered identities. Use the same decision function for finalization, stopped jobs and replay. First verify the complete frozen case and variant key sets and all persisted run-to-case and run-to-version links. Verify each successful grade has a durable run ID. A failed side may lack a run ID. A checkpoint with no provider success ever recorded cannot satisfy the provider check just by containing failures.
+
+```python
+if snapshot["protocol"] == "studio_ablation_v1":
+    expected = ablation_report(snapshot, state["sides"], state["variant_ids"], reason=None)
+    verified = report == expected and any(
+        cell["outcome"] == "graded" and cell["run_id"] is not None
+        for row in expected["rows"] for cell in row["cells"].values()
+    ) and all(
+        row["cells"][role]["outcome"] in {"graded", "failed"}
+        for row in expected["rows"] for role in VARIANTS
+    )
+```
+
+- [ ] Recheck source and child digests, liveness, actor and Jobs lease within the publication path. Preserve O for stale sources. Guard `optimized_prompt_id`, scores and terminal metrics in one transaction. Branch DB `OptimizationsRepository.update` on snapshot protocol when rebuilding cancelled/failed evidence. Return null relative improvement for a zero original. On authorized reads compute current availability separately from the frozen decision.
+- [ ] Run `python -m pytest -q "$ST/integration/test_ablation_publication.py" "$ST/unit/test_jobs_worker_completion_callbacks.py" "$ST/integration/test_reviewed_bootstrap_worker.py" "$ST/unit/test_optimization_atomic_transitions.py"`. Expect both complete recovery without fresh inference and refusal of forged evidence. Commit `Publish four-way evidence only under an authorized Jobs lease (TASK-16162)`.
+
+## Stage 4. Make the experiment usable in Chatbook
+
+**Status:** Not Started
+**Goal:** Let a reviewer preview, launch, inspect and choose from the Library.
+**Success criteria:** Losing a launch response never creates a different request on retry. Reopening a report preserves case and version identity.
+**Tests:** Tasks 6 and 7. Start in the Chatbook repository.
+
+```bash
+source "${CHATBOOK_VENV:-.venv}/bin/activate"
+python -V
+export PYTHONPATH="$PWD:$PWD/packages/tldw_profile_core/src"
+export UI=tldw_chatbook/Widgets/Library
+```
+
+### Task 6. Deliver a typed, policy-checked client
+
+**Files.** Modify CB `tldw_api/prompt_studio_schemas.py`, `tldw_api/__init__.py`, `tldw_api/client.py`, `Prompt_Studio_Interop/server_prompt_studio_service.py` and `Prompt_Studio_Interop/prompt_studio_scope_service.py`. Extend `Tests/tldw_api/test_prompt_studio_client.py`, `Tests/Prompt_Studio/test_server_prompt_studio_service.py` and `Tests/Prompt_Studio/test_prompt_studio_scope_service.py`.
+
+**Interfaces.** Mirror the strict request and add `PromptStudioAblationPreview`, `PromptStudioAblationReport`, named cells, variant counts and availability. Add `preview_prompt_studio_ablation` and `create_prompt_studio_ablation` to the API client and its protocol. Both services expose `preview_ablation(request_data)` and `create_ablation(request_data, *, idempotency_key: str)` with their established optional mode argument on the scope service. Preserve normalized envelopes and `model_config` wire spelling.
+
+- [ ] Test the two new paths with the stage 2 request and a mock HTTP transport. Inspect captured requests. Include policy refusal before transport, a 404 on preview, 409 stale digest, malformed report, and a paired report. Assert that old servers receive no fallback launch.
+
+```python
+assert preview_request.url.path == "/api/v1/prompt-studio/optimizations/ablation/preview"
+assert launch_request.url.path == "/api/v1/prompt-studio/optimizations/ablation/create"
+assert launch_request.headers["Idempotency-Key"] == "retry-1"
+assert json.loads(launch_request.content)["preview_digest"] == "a" * 64
+```
+
+- [ ] Run `python -m pytest -q Tests/tldw_api/test_prompt_studio_client.py Tests/Prompt_Studio/test_server_prompt_studio_service.py Tests/Prompt_Studio/test_prompt_studio_scope_service.py`. Confirm the new client methods are absent.
+- [ ] Serialize with aliases and enforce the existing preview/create policy actions at both adapter layers. Keep protocol-specific reports distinct. Explain unsupported or incomplete payloads and preserve missing scores as null.
+
+```python
+body = request_data.model_dump(exclude_none=True, by_alias=True, mode="json")
+response = await self._request(
+    "POST", "/api/v1/prompt-studio/optimizations/ablation/create",
+    json_data=body, headers={"Idempotency-Key": idempotency_key},
+)
+return PromptStudioStandardResponse.model_validate(response)
+```
+
+- [ ] Run all three suites plus `Tests/RuntimePolicy/test_runtime_policy_core.py`. Verify `prompt_studio.optimizations.preview.server` and `prompt_studio.optimizations.create.server` remain enforced without expanding local/offline permissions. Commit `Carry reviewed four-way requests through Studio adapters (TASK-16162)`.
+
+### Task 7. Add preview, report inspection and explicit version choice
+
+**Files.** Modify UI `studio_compare_modal.py`, `studio_scoring_modal.py` and CB `css/features/_library_prompt_studio.tcss`. Create UI `studio_ablation.py` for four-way formatting and selection logic and `Tests/UI/test_studio_ablation.py`. Reuse the existing `StudioScoringDialog` with an optional rewrite ID, the `StudioDialog` account guard, and `run_text` from UI `studio_case_views.py`. Retain the shared dialog CSS tier and existing modal inventory.
+
+**Interfaces.** `StudioScoringDialog(service, account, project_id, prompt_id, *, provider, model, rewrite_prompt_id: int | None = None)` uses the existing prompt ID as O and the optional ID as R. `ablation_report_text(record: dict) -> tuple[str, list[tuple[str, int]]]` returns safe summary text and selectable case IDs. Dismiss with the explicitly chosen saved prompt ID or None. Reload authorized lineage and select by ID after returning to Compare.
+
+- [ ] Use the mounted `StudioApp`, `studio_service` and `choose_versions` helpers in `Tests/UI/test_studio_version_compare.py`. Seed six reviewed rows, a deterministic preview and four known run IDs per case. Exercise using Pilot at both specified sizes. Confirm the original and rewrite IDs in the sent payload, the call estimate, and that preview has no launch side effect.
+
+```python
+await choose_versions(app, pilot)
+app.screen.query_one("#compare-examples", Button).press()
+assert await until(lambda: bool(app.screen.query("#preview")), seconds=5)
+assert app.screen.prompt_id == 18
+assert app.screen.rewrite_prompt_id == 35
+service.create_ablation.assert_not_called()
+```
+
+- [ ] Run `python -m pytest -q Tests/UI/test_studio_ablation.py`. Confirm the action is missing. Add tests for lost responses, array/string error bodies, late detail responses, rapid case changes, account switch, dismissal, and unavailable outputs. A changed setting clears the digest. An unchanged retry must preserve the entire payload and key.
+- [ ] Add the action only when two saved versions are selected. Preserve `#score` as the independent paired path. On preview, launch and reopening check the expected protocol explicitly. A valid digest must belong to the current generation and normalized request. Build requests with O/R roles fixed by the parent dialog.
+
+```python
+if self.rewrite_prompt_id is not None:
+    return dict(project_id=self.project_id, initial_prompt_id=self.prompt_id,
+                rewrite_prompt_id=self.rewrite_prompt_id, test_case_ids=sorted(ids),
+                max_examples=limit, target_metric="aggregate_score",
+                model_config={"provider": provider, "model": model})
+```
+
+- [ ] Route reports by protocol on reopen, regardless of which launch mode was used. Use `cancel_optimization` to request a stop, disable duplicate requests while pending, then refresh from the authoritative status. Keep the existing API adapters for `get_optimization`, `get_test_run` and `cancel_optimization`. Use one selected case ID and four labelled outcomes with output access by run ID. Clear answers immediately on selection changes. Check account, generation, optimization ID, case, role and run ID again after each await. Treat nil run IDs and denied/deleted runs as unavailable. Use non-markup widgets for untrusted strings. Keep the selected version ID separate from the recommendation.
+- [ ] Test all four choices, a stale source, a removed child, keyboard traversal at 60×20, readable columns at 170×48 and a return to paired scoring. If styles changed, run `python -m tldw_chatbook.css.build_css` and include the generated Library sheet. Ensure answers remain inspectable with long literal markup and multiline text. Run these checks before committing `Inspect four Studio variants and choose a saved version (TASK-16162)`.
+
+```bash
+python -m pytest -q Tests/UI/test_studio_ablation.py Tests/UI/test_studio_version_compare.py \
+  Tests/UI/test_modal_wide_tier.py Tests/Performance/test_boot_css_byte_budget.py \
+  Tests/UI/test_library_entry_compose_once.py::test_automatic_entry_worker_composes_screen_once_and_routes_in_place
+python -m tldw_chatbook.css.check_bundle_sync
+```
+
+## Stage 5. Verify the cross-repository contract and release
+
+**Status:** Not Started
+**Goal:** Supply reproducible release evidence and a safe rollout sequence.
+**Success criteria:** The same saved experiment survives transport loss, cancellation tests and a client restart. Old paired jobs and clients stay usable.
+**Tests:** Task 8 plus regression suites above.
+
+### Task 8. Replay a complete reviewer journey
+
+**Files.** Add ST `integration/test_ablation_contract.py` and Chatbook `Tests/Prompt_Studio/test_ablation_contract.py`. Update server `Docs/API-related/Prompt_Studio_API.md`, `apps/packages/api-types/openapi.fingerprint.json`, `apps/packages/api-types/paths.d.ts` and Chatbook `Docs/User_Guide/library.md`. Record evidence in TASK-16162 and this plan.
+
+- [ ] Write an HTTP contract test through the authenticated Studio routes using the two database fixtures and real job processor with a deterministic provider. Save a test-only response fixture in Chatbook `Tests/Prompt_Studio/fixtures/ablation_v1.json` from synthetic data. Validate it with the Chatbook client schema and mounted view. Compare it to server responses after normalizing only generated IDs and timestamps. Assert the literal case-to-role mapping before and after reopening. Use distinct deterministic text for each returned version and case so that reading the wrong run fails even if its score is the same.
+
+```python
+assert report["complete_count"] == report["held_out_count"] == 2
+assert len({row["case_id"] for row in report["rows"]}) == 2
+runs = {cell["run_id"] for row in report["rows"] for cell in row["cells"].values()}
+assert None not in runs and len(runs) == 8
+assert reopened["rows"] == report["rows"]
+```
+
+- [ ] Run `python -m pytest -q "$ST/integration/test_ablation_contract.py"` on the server and `python -m pytest -q Tests/Prompt_Studio/test_ablation_contract.py` in Chatbook. Include negative fixtures with swapped run identities and a missing cell. Require each to fail the role-to-run check. Run the actual server-backed Chatbook adapter against the test server with a deterministic local fake model. Capture the visible preview, eight requests, scores, authorized answer IDs and explicit choice. Repeat with an unavailable side, a stale preview and a cancelled job.
+- [ ] Verify schema generation on the **server PR before client rollout**. Stage only the committed fingerprint and path union. Confirm the diff adds exactly the two intended routes relative to a fresh base export and leaves paired request requirements intact.
+
+```bash
+PYTHON="$(command -v python)" node apps/packages/api-types/scripts/generate-api-types.mjs
+grep -F '/prompt-studio/optimizations/ablation/' apps/packages/api-types/paths.d.ts
+python -m pytest -q "$ST/unit/test_ablation_preview.py" "$ST/unit/test_ablation_scores.py" \
+  "$ST/integration/test_ablation_admission.py" "$ST/integration/test_ablation_worker.py" \
+  "$ST/integration/test_ablation_publication.py" "$ST/integration/test_ablation_contract.py" \
+  "$ST/test_backend_behaviour_parity.py" tldw_Server_API/tests/DB/integration/test_prompt_studio_fresh_rls.py \
+  tldw_Server_API/tests/AuthNZ/integration/test_prompt_studio_run_history.py
+```
+
+- [ ] In each checkout, review changed Python files with Ruff and Bandit and compare against the base. Run the repository formatter on touched lines, inspect the review diff, and resolve new findings. Use the same merge base as the PR. These commands assume the earlier tasks are committed.
+
+```bash
+git diff --name-only --diff-filter=ACM -z origin/dev...HEAD -- '*.py' | xargs -0 python -m ruff check
+git diff --name-only --diff-filter=ACM -z origin/dev...HEAD -- '*.py' | xargs -0 python -m bandit -q
+git diff --check origin/dev...HEAD
+```
+
+- [ ] Document examples, limits, privacy, recommendation rules, approximate cost and rollback in both guides. Verify the server switch defaults off. Deploy compatible workers before enabling submissions. During rollback refuse new work, reconcile outstanding receipts and drain or cancel work using compatible workers. Verify historical paired and four-way reports reopen. Commit the tested API contract and documentation in their respective repositories.
+- [ ] Map evidence to each acceptance criterion in TASK-16162 via backlog-py. Record exact heads, test counts, backend skips and remaining risks. Leave acceptance boxes open until verified. Obtain the human-authored change summary required for any AI-authored PR. Keep the server and Chatbook changes linked when publishing.
+
+## Review checkpoints
+
+1. After stage 1, use a hand-scored example and a transitive alias to review the decision and leakage rules.
+2. After stage 3, review admission, lease, cancellation and privacy evidence on both backends before allowing any client launch.
+3. After stage 4, inspect both terminal sizes and verify a manual choice cannot overwrite the historical recommendation.
+4. After stage 5, record verification against spec §5 and close only satisfied acceptance criteria. This document describes planned implementation. Its unchecked tasks are not evidence of execution.

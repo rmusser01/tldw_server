@@ -205,6 +205,7 @@ The proposed persona robustness recipe contract covers admission, trace identity
 | [ADR-316](316-managed-library-originals.md) | Proposed | Native Library original exchange. |
 | [ADR-317](317-native-prompt-library-exchange.md) | Accepted | Personal Prompt Library sync, recipe compatibility and native transaction ownership. |
 | [ADR-318](318-reading-list-content-sync.md) | Accepted | Native Reading List content, scoped relationships and verified kept copies. |
+| [ADR-332](332-prompt-studio-four-variant-scoring.md) | Proposed | Compare two saved versions with identical training examples in one Studio job and recommend only from complete four-way evidence. |
 
 The original backfill inventory is [the 2026-06-03 decision inventory](inventory/2026-06-03-decision-inventory.md). See the [2026-09-25 reconciliation](inventory/2026-09-25-decision-inventory-reconciliation.md) for current dispositions of its unresolved rows.
 

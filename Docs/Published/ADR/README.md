@@ -185,6 +185,7 @@ The proposed persona robustness recipe contract covers admission, trace identity
 | [ADR-305](305-recurring-cron-admission.md) | Proposed | Record each recurring UTC occurrence atomically with its core Scheduler task and recover interrupted dispatch from the stored cursor. |
 | [ADR-306](306-ingestion-source-schedule-occurrences.md) | Proposed | Reserve recurring ingestion source slots in the catalog and bound Jobs dispatch and receipt recovery across replicas. |
 | [ADR-311](311-canonical-backend-search-engine-registry.md) | Proposed | Use `Utils/search_registry.py` (re-exported via `Web_Scraping/search/registry.py`) as the canonical stdlib-only owner of backend search-engine capabilities/allowlists and separate `WebSearchValidationError` from server credential errors. |
+| [ADR-332](332-prompt-studio-four-variant-scoring.md) | Proposed | Compare two saved versions with identical training examples in one Studio job and recommend only from complete four-way evidence. |
 
 The original backfill inventory is [the 2026-06-03 decision inventory](inventory/2026-06-03-decision-inventory.md). See the [2026-09-25 reconciliation](inventory/2026-09-25-decision-inventory-reconciliation.md) for current dispositions of its unresolved rows.
 
