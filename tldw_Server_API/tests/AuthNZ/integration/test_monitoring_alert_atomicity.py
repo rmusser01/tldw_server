@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import secrets
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -249,7 +250,13 @@ class TestSQLite(_AlertContract):
 
 
 class TestPostgres(_AlertContract):
-    @pytest.fixture
-    def pool(self, test_db_pool):
-        assert test_db_pool.pool
-        return test_db_pool
+    @pytest_asyncio.fixture
+    async def pool(self, isolated_test_environment):
+        """Give each worker its own database and a pool on this test's event loop."""
+        pool = DatabasePool(Settings(DATABASE_URL=os.environ["TEST_DATABASE_URL"]))
+        await pool.initialize()
+        try:
+            assert pool.pool
+            yield pool
+        finally:
+            await pool.close()
