@@ -367,7 +367,7 @@ python -m tldw_chatbook.css.check_bundle_sync
 
 ## Stage 5. Verify the cross-repository contract and release
 
-**Status:** In Progress
+**Status:** Complete
 **Goal:** Supply reproducible release evidence and a safe rollout sequence.
 **Success criteria:** The same saved experiment survives transport loss, cancellation tests and a client restart. Old paired jobs and clients stay usable.
 **Tests:** Task 8 plus regression suites above.
@@ -376,7 +376,7 @@ python -m tldw_chatbook.css.check_bundle_sync
 
 **Files.** Add ST `integration/test_ablation_contract.py` and Chatbook `Tests/Prompt_Studio/test_ablation_contract.py`. Update server `Docs/API-related/Prompt_Studio_API.md`, `apps/packages/api-types/openapi.fingerprint.json`, `apps/packages/api-types/paths.d.ts` and Chatbook `Docs/User_Guide/library.md`. Record evidence in TASK-16162 and this plan.
 
-- [ ] Write an HTTP contract test through the authenticated Studio routes using the two database fixtures and real job processor with a deterministic provider. Save a test-only response fixture in Chatbook `Tests/Prompt_Studio/fixtures/ablation_v1.json` from synthetic data. Validate it with the Chatbook client schema and mounted view. Compare it to server responses after normalizing only generated IDs and timestamps. Assert the literal case-to-role mapping before and after reopening. Use distinct deterministic text for each returned version and case so that reading the wrong run fails even if its score is the same.
+- [x] Write an HTTP contract test through the authenticated Studio routes using the two database fixtures and real job processor with a deterministic provider. Save a test-only response fixture in Chatbook `Tests/Prompt_Studio/fixtures/ablation_v1.json` from synthetic data. Validate it with the Chatbook client schema and mounted view. Compare it to server responses after normalizing only generated IDs and timestamps. Assert the literal case-to-role mapping before and after reopening. Use distinct deterministic text for each returned version and case so that reading the wrong run fails even if its score is the same.
 
 ```python
 assert report["complete_count"] == report["held_out_count"] == 2
@@ -386,8 +386,8 @@ assert None not in runs and len(runs) == 8
 assert reopened["rows"] == report["rows"]
 ```
 
-- [ ] Run `python -m pytest -q "$ST/integration/test_ablation_contract.py"` on the server and `python -m pytest -q Tests/Prompt_Studio/test_ablation_contract.py` in Chatbook. Include negative fixtures with swapped run identities and a missing cell. Require each to fail the role-to-run check. Run the actual server-backed Chatbook adapter against the test server with a deterministic local fake model. Capture the visible preview, eight requests, scores, authorized answer IDs and explicit choice. Repeat with an unavailable side, a stale preview and a cancelled job.
-- [ ] Verify schema generation on the **server PR before client rollout**. Stage only the committed fingerprint and path union. Confirm the diff adds exactly the two intended routes relative to a fresh base export and leaves paired request requirements intact.
+- [x] Run `python -m pytest -q "$ST/integration/test_ablation_contract.py"` on the server and `python -m pytest -q Tests/Prompt_Studio/test_ablation_contract.py` in Chatbook. Include negative fixtures with swapped run identities and a missing cell. Require each to fail the role-to-run check. Run the actual server-backed Chatbook adapter against the test server with a deterministic local fake model. Capture the visible preview, eight requests, scores, authorized answer IDs and explicit choice. Repeat with an unavailable side, a stale preview and a cancelled job.
+- [x] Verify schema generation on the server branch before client rollout. Stage only the committed fingerprint and path union. Confirm the diff adds exactly the two intended routes relative to a fresh base export and leaves paired request requirements intact.
 
 ```bash
 PYTHON="$(command -v python)" node apps/packages/api-types/scripts/generate-api-types.mjs
@@ -399,7 +399,7 @@ python -m pytest -q "$ST/unit/test_ablation_preview.py" "$ST/unit/test_ablation_
   tldw_Server_API/tests/AuthNZ/integration/test_prompt_studio_run_history.py
 ```
 
-- [ ] In each checkout, review changed Python files with Ruff and Bandit and compare against the base. Run the repository formatter on touched lines, inspect the review diff, and resolve new findings. Use the same merge base as the PR. These commands assume the earlier tasks are committed.
+- [x] In each checkout, review changed Python files with Ruff and Bandit and compare against the base. Run the repository formatter on touched lines, inspect the review diff, and resolve new findings. Use the same merge base as the PR. These commands assume the earlier tasks are committed.
 
 ```bash
 git diff --name-only --diff-filter=ACM -z origin/dev...HEAD -- '*.py' | xargs -0 python -m ruff check
@@ -408,13 +408,13 @@ git diff --check origin/dev...HEAD
 ```
 
 - [x] Add ST `integration/test_ablation_limits.py` and run `python -m pytest -q "$ST/integration/test_ablation_limits.py" -s`. Exercise 1,000 distinct cases, 800 terminal cells, multibyte near-limit snapshots and a rejected oversize launch on both backends. Measure peak memory, bytes read and written, lock duration and elapsed time against paired scoring. Check concurrent normal edits and cancellation progress. Block rollout if each cell rereads the frozen blob, writes the full report, exceeds the bounds or starves competing writes. Reassess storage before enabling.
-- [ ] Repeat the client journey after a lost launch response and restart with the original key. Swap a real run from an independent experiment using the same case and version. Assert rejection at checkpoint, recovery, publication and inspection. Confirm all three guidance features work at both terminal sizes.
-- [ ] Document examples, limits, privacy, recommendation rules, approximate cost and rollback in both guides. Verify the server switch defaults off. Deploy compatible workers before enabling submissions. During rollback refuse new work, reconcile outstanding receipts and drain or cancel work using compatible workers. Verify historical paired and four-way reports reopen. Commit the tested API contract and documentation in their respective repositories.
-- [ ] Map evidence to each acceptance criterion in TASK-16162 via backlog-py. Record exact heads, test counts, backend skips and remaining risks. Leave acceptance boxes open until verified. Obtain the human-authored change summary required for any AI-authored PR. Keep the server and Chatbook changes linked when publishing.
+- [x] Repeat the client journey after a lost launch response and restart with the original key. Swap a real run from an independent experiment using the same case and version. Assert rejection at checkpoint, recovery, publication and inspection. Confirm all three guidance features work at both terminal sizes.
+- [x] Document examples, limits, privacy, recommendation rules, approximate cost and rollback in both guides. Verify the server switch defaults off. Require compatible workers before enabling submissions. During rollback refuse new work, reconcile outstanding receipts and drain or cancel work using compatible workers. Verify historical paired and four-way reports reopen. Commit the tested API contract and documentation in their respective repositories.
+- [x] Map evidence to each acceptance criterion in TASK-16162 via backlog-py. Record exact heads, test counts, backend skips and remaining risks. Leave acceptance boxes open until verified. Record the publication requirements separately below.
 
 ## Implementation checkpoint
 
-Stages 1 through 4 are complete locally on `codex/studio-ablation-16162` in the two repositories. New submissions remain disabled by default. Stage 5 still gates rollout on cross-client verification and the large-selection tests.
+Stages 1 through 5 are complete locally on `codex/studio-ablation-16162` in the two repositories. New submissions remain disabled by default. The operator rollout and publication requirements remain separate.
 
 - Stage 2 commit `7d4a6d016af` adds preview and creation. The receipt survives lost responses and disabling new admissions. The schema comparison added just the two ablation paths. The admission and contract run passed 72 tests.
 - Stage 3 keeps execution and publication together in one commit so that a worker cannot execute this protocol before the completion checks are present. The worker uses the existing historical-version API and database facade. Both children are committed together. A six-case experiment made eight calls, including after a simulated interruption following the first durable cell. A real Jobs lease test verified completed replay without new inference, redaction and rejection of altered grades.
@@ -424,7 +424,7 @@ Stages 1 through 4 are complete locally on `codex/studio-ablation-16162` in the 
 
 - Stage 4 uses Chatbook commits `c2aef32579`, `1fd2eafa5b` and `7e23421d65`. The existing Studio mixin owns the two new requests. Review found gaps in receipt binding, validation of missing cases and inconsistent winners, stale form approval, concurrent receipt changes and report selection after list failure. Regression tests now cover each. The pending request uses a profile-scoped private file and a nonblocking writer lock. Reopening never submits automatically.
 - The final focused run passed 373 tests covering API, policy, architecture, approval, retry and inspection. The overlapping UI, layout, entry, CSS budget and token run passed 241 tests with two invalid-escape warnings during modal inventory. CSS bundle sync and diff checks passed. No new Ruff or Bandit findings. The API client retains six baseline B904 diagnostics. Bandit excluded test assertions. No full client suite or Windows run.
-- A synthetic SQLite server experiment at `9a4050b112a` passed through both adapters. The final renderer verified all eight answer bindings for two complete cases. Stage 5 still requires the authenticated end-to-end replay and large-selection measurements on both database backends.
+- A synthetic SQLite server experiment at `9a4050b112a` passed through both adapters. The final renderer verified all eight answer bindings for two complete cases. Stage 5 extends this preliminary result below.
 
 ## Stage 5 verification record
 
@@ -444,6 +444,22 @@ Run `TLDW_PS_SQLITE_WAL=1 python -m pytest -q "$ST/integration/test_ablation_lim
 Use these as local measurements under concurrent load. The provider and queue dispatch are deterministic doubles. Timing covers the worker after admission. Memory is traced Python allocation. Bytes count checkpoint JSON at the SQL boundary, excluding run evidence and driver overhead. The paired control ended after ten pairs to bound repeated snapshot reads. Compare per-cell costs with care. No throughput target follows from these timings.
 
 Each four-way worker made six full state reads and no checkpoint-time report rewrites. The paired sample made 25 full reads and 22 report updates. On SQLite an initial checkpoint changed 8,187,904 bytes of WAL pages despite excluding the frozen column in SQL. With separate snapshot storage the same checkpoint sample changed 163,840 bytes, below the 1 MiB regression threshold. During scoring a competing thread completed a project edit and cancelled the paused paired job in 0.011 and 0.249 seconds on SQLite, and 0.047 and 0.098 seconds on PostgreSQL. Separate worker tests cover stopping the active four-way job.
+
+### Contract and review evidence
+
+- Chatbook `b8fb00a424` uses a synthetic response captured from the SQLite HTTP replay. Run `TLDW_PS_CHATBOOK_ABLATION_FIXTURE=/path/to/tldw_chatbook/Tests/Prompt_Studio/fixtures/ablation_v1.json python -m pytest -q "$ST/integration/test_ablation_contract.py"` to compare a fresh response. This check passed with all numeric IDs, roles, settings, case inputs, outputs, grades and recommendation intact. The comparison normalizes UUIDs, revision-dependent digest identities, timestamps and clock-derived durations. PostgreSQL runs the same behavioral assertions.
+- A six-case preview showed four training groups and two held-out cases, with three approved demonstrations. The provider recorded eight distinct answers. Each case had scores 0, 0, 0 and 1 for O, R, OE and RE. The SQLite fixture binds case 6 to runs 1, 2, 3 and 4 in that order and case 3 to 8, 5, 6 and 7. The recommendation was version 4. The reviewer explicitly chose version 3 with version 1 as baseline.
+- Server test `test_ablation_requires_authentication_and_preserves_answer_ownership` uses real JWTs and checks denial for a second user. A separate in-process integration run connected both Chatbook adapters to the authenticated FastAPI test client through HTTPX. It lost the first accepted response, replayed the key, verified eight outputs, removed a child, cancelled a second job and received HTTP 409 after changing a reviewed answer. Only the synthetic fixture and self-contained regression tests are checked in. No external model or deployed server participated.
+- The mounted replay uses fresh Chatbook adapters after losing a receipt and a temporary private profile. At 60×20 and 170×48 it checks approval, sample guidance, usage, interaction, all eight answers and explicit selection. Local review added a display-only tolerance for roundoff in equal effects. Neither ranking nor raw grades changed. The existing clear-selection test now waits for actual picker readiness.
+- Regeneration reproduced both committed API artifacts. Compared with a fresh export of merge base `ca13393d725`, the two ablation POST routes were the only path additions. No paths disappeared. Existing optimization routes and paired request requirements were unchanged. The local generator needed a temporary Python wrapper to retain the repository profile package on its import path.
+- Ruff and Bandit comparisons against both merge bases found no new diagnostics. Tests exclude Bandit B101 assertions. The server retains 54 Ruff warnings and seven B311 diagnostics in sampling code. Chatbook retains six B904 warnings. Both branch diffs passed whitespace checks.
+
+The focused server regression run passed 208 tests. The overlapping storage, migration and export run passed 52, the authenticated run passed 24, the dual-backend scale run passed two and the final cross-repository fixture check passed four. The final Chatbook selection passed 377 tests. These targeted runs had no skips. They used deterministic provider responses on macOS. Production deployment, real provider costs and Windows behavior were outside this verification.
+
+### Rollout boundary
+
+New admissions remain disabled by default. This is local release evidence. Before publishing, link the two changes and obtain the required human-authored change summary. Before enabling, deploy compatible server and workers first, verify receipt recovery and storage initialization, then deploy Chatbook. Disable new submissions first on rollback. Keep capable workers and the snapshot table until accepted jobs are resolved. The operator instructions are in [Prompt Studio API](../../API-related/Prompt_Studio_API.md).
+
 
 ## Review coverage and rollout gates
 

@@ -24,9 +24,9 @@ Follow up after the first three features ship. Show whether instructions, exampl
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Compare the original, rewrite, original with selected examples, and rewrite with the same selected examples using identical held-out inputs, metric and model settings.
-- [ ] #2 Examples come only from the recorded training partition. The report identifies the selected examples and shows scores, case counts, gains, regressions and failures for each variant.
-- [ ] #3 A tie or a loss preserves the original recommendation. The user can inspect each variant and its actual outputs before choosing one.
+- [x] #1 Compare the original, rewrite, original with selected examples, and rewrite with the same selected examples using identical held-out inputs, metric and model settings.
+- [x] #2 Examples come only from the recorded training partition. The report identifies the selected examples and shows scores, case counts, gains, regressions and failures for each variant.
+- [x] #3 A tie or a loss preserves the original recommendation. The user can inspect each variant and its actual outputs before choosing one.
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -46,6 +46,7 @@ Stage 4 in progress in isolated tldw_chatbook codex/studio-ablation-16162 from 4
 Stage 4 complete locally. Chatbook c2aef32579, 1fd2eafa5b and 7e23421d65 on codex/studio-ablation-16162 implement policy-checked adapters, approved four-way launches, private restart recovery, report inspection and explicit version choice. Local review fixes cover stale approval, concurrent writes, coverage gaps, invalid receipts and stale report selection. Final focused run 373 passed. Overlapping UI and layout run 241 passed with two modal inventory warnings. CSS sync and diff checks clean, no new Ruff or Bandit findings (six existing B904 diagnostics, test assertions excluded). All eight synthetic SQLite outputs from server 9a4050b112a matched case and role. No Windows or full client run. Stage 5 authenticated contract and scaling gates remain open. New submissions remain off by default.
 Stage 5 started in both existing worktrees. Verify the authenticated API and client, limits, concurrency, generated schema and release guides. ADR-332 remains proposed. New submissions stay disabled.
 ADR required. Updated proposed Docs/ADR/332-prompt-studio-four-variant-scoring.md under ADR-055 after a SQLite checkpoint rewrote 8,187,904 bytes of WAL pages. Separate private SQLite snapshots reduced this to 163,840 bytes. PostgreSQL keeps existing RLS. Both 1,000-case benchmarks passed with 800 graded cells, concurrent edit and paired cancellation, bounded checkpoint and report, and 413 before oversize dispatch. Measured 20 paired checkpoints per backend for comparison. Full numbers, scope and limitations are in the plan. No flag was enabled outside tests.
+AC 1 verified by the dual-backend HTTP replay and provider spy. Six eligible groups gave two held-out cases and eight calls at the same model settings. Removing each identical demonstration block restored its own control. AC 2 verified with disjoint training evidence, alias and exclusion tests, reopening, gains, regressions, failures and eight bound outputs. AC 3 verified with winner and tie matrices, incomplete and cancelled publication, two-account denial, and explicit choice of version 3 despite a recommendation of version 4. A lost receipt replayed the original key. SQLite fixture parity and the separate JWT adapter journey both passed. New admissions remain disabled pending coordinated operator rollout. No external deployment, PR or real provider use.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

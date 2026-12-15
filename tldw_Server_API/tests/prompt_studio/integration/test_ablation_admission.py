@@ -16,8 +16,8 @@ ACTOR = {"user_id": "7", "is_admin": True}
 MODEL = {"provider": "ollama", "model": "test"}
 
 
-def selection(db, *, structured=False):
-    project = db.create_project(name="Experiment", user_id="7")["id"]
+def selection(db, *, structured=False, owner="7"):
+    project = db.create_project(name="Experiment", user_id=owner)["id"]
     if structured:
         from tldw_Server_API.tests.prompt_studio.test_structured_prompt_versions import _make_prompt_definition_payload
 
@@ -52,7 +52,7 @@ def selection(db, *, structured=False):
                 "provider": "local",
                 "model": "test",
             },
-            creator="7",
+            creator=owner,
             limit=10,
         )
         cases.append(row["id"])

@@ -417,6 +417,36 @@ A running checkpoint can contain all the scores. Studio recommends a candidate o
 
 Read `final_metrics.held_out` on the authorized optimization detail. Each pair identifies its representative case and each side's outcome, score, reason and run ID. Only fully graded pairs count toward coverage. A zero is a valid grade. A tie, missing pair or lack of usable training examples retains the source version. Use the graded-pair count and both means to interpret the result on this particular held-out set.
 
+### Compare a saved rewrite with and without examples
+
+The opt-in `studio_ablation_v1` protocol measures the original, a saved rewrite, and one copy of each with the same ordered training examples. The paired `bootstrap_holdout_v1` routes remain independent. Both ablation requests require project write access.
+
+Send a JSON body like this to `POST /api/v1/prompt-studio/optimizations/ablation/preview`. Replace the IDs with live records from one project. Both versions must belong to the same family, accept compatible inputs and have no explicit examples.
+
+```json
+{
+  "project_id": 8,
+  "initial_prompt_id": 18,
+  "rewrite_prompt_id": 35,
+  "test_case_ids": [1, 2, 3, 4, 5, 6],
+  "max_examples": 3,
+  "target_metric": "aggregate_score",
+  "model_config": {"provider": "ollama", "model": "your-model"}
+}
+```
+
+- Preview performs no inference and creates no experiment. Review `data.exclusions`, `aliases`, `training_ids`, `held_out_ids`, `skipped_training` and every pair in `examples`. Only eligible reviewed training cases supply examples. Recorded history cannot identify all manually copied text.
+- Select up to 1,000 cases and 1–20 examples (default 3). At least three distinct eligible groups and one demonstration are required. The held-out count is the larger of two and one fifth of eligible groups rounded up. Six eligible groups yield two held-out cases and eight evaluations before retries. Added examples can increase input cost.
+- When `ready` is true and the user has explicitly approved the displayed pairs, send the original request plus `preview_digest` from `data.digest` and `approved_examples_digest` from `data.examples_digest` to `POST /api/v1/prompt-studio/optimizations/ablation/create`. Generate one `Idempotency-Key` for that approval. Persist it with the request before sending. Avoid storing prompts, answers or credentials in recovery records.
+- A successful receipt contains `data.optimization.id` and `data.job_id`. For a lost response or `503 dispatch_pending`, repeat the exact request and key. A `409 preview_changed` requires another preview and approval. Resolve an idempotency conflict before attempting a new launch. For `413 experiment_too_large`, reduce the selection or shorten the text. Frozen inputs are limited to 8 MiB. Checkpoint and report each have a 1 MiB limit.
+- Read `GET /api/v1/prompt-studio/optimizations/get/{id}` and inspect `data.final_metrics.held_out`. List and receipt summaries omit examples and individual scores. Use each cell's `run_id` at `GET /api/v1/prompt-studio/test-cases/runs/{run_id}`. Verify the optimization UUID, protocol, role, case, prompt, digest, project and score before displaying the answer. A truncated prefix carries a grade computed on the full answer. Missing output or usage remains unavailable.
+- Only cases graded on all four variants enter means and contrasts. Recorded input tokens, latency and cost include observation counts and never affect ranking. The interaction is the example gain on the rewrite minus the example gain on the original. A unique higher score can win only after complete, authorized publication. Ties at the top, incomplete coverage, cancellation or stale sources retain the original. Choosing a saved version is explicit.
+- Request cancellation with `POST /api/v1/prompt-studio/optimizations/cancel/{id}`, then refresh. The two saved versions can remain visible to authorized project members after cancellation. Their names identify the experiment and role. They leave the ordinary edit history unchanged.
+
+#### Deployment and rollback
+
+Keep `TLDW_PS_ABLATION_ENABLED` off (default) while deploying the server and every worker that can claim Studio jobs. Confirm schema initialization, worker compatibility and recovery on each active database before enabling new submissions. Deploy Chatbook after the compatible server. During rollback disable new submissions first. Preview and fresh creation then return `503 ablation_disabled`. Keep compatible servers and workers available for authorized receipt recovery, report reads and draining or cancelling pending jobs. Preserve private snapshot storage with the database. Older builds cannot resume new SQLite experiments using the separate snapshot table.
+
 ### Create Optimization Job
 ```bash
 curl -X POST "http://localhost:8000/api/v1/prompt-studio/optimizations/create" \
