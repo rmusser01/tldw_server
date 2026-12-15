@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Iterable, Mapping, Optional
+
+from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
 
 
 @dataclass(frozen=True)
@@ -22,7 +24,8 @@ class RoutingCandidate:
 
 
 def _normalize_provider(provider: Any) -> str:
-    return str(provider or "").strip().lower()
+    canonical: str = canonical_provider_name(str(provider or ""))
+    return canonical
 
 
 def _normalize_model(model: Any) -> str:
@@ -93,7 +96,8 @@ def _candidate_from_mapping(record: Mapping[str, Any]) -> RoutingCandidate:
 
 def normalize_candidate(record: RoutingCandidate | Mapping[str, Any]) -> RoutingCandidate:
     if isinstance(record, RoutingCandidate):
-        return record
+        canonical = _normalize_provider(record.provider)
+        return record if canonical == record.provider else replace(record, provider=canonical)
     return _candidate_from_mapping(record)
 
 
@@ -180,10 +184,10 @@ def choose_ranked_candidate(
         "lowest_latency": "latency_rank",
     }.get(objective, "quality_rank")
 
-    provider_order = provider_order or {}
+    priorities = {_normalize_provider(key): models for key, models in (provider_order or {}).items()}
 
     def _admin_index(candidate: RoutingCandidate) -> int:
-        provider_models = provider_order.get(candidate.provider) or []
+        provider_models = priorities.get(candidate.provider) or []
         try:
             return provider_models.index(candidate.model)
         except ValueError:
