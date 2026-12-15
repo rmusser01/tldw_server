@@ -129,6 +129,45 @@ async def run_tts_blocking_next(iterator: Iterator[Any], sentinel: Any) -> Any:
 
 
 @contextlib.asynccontextmanager
+async def open_tts_stream(
+    lock: asyncio.Lock, factory: Callable[[], Any],
+) -> AsyncIterator[AsyncIterator[Any]]:
+    """Open and pull one model stream on demand, retaining the lock through native cleanup."""
+    source = None
+
+    def start() -> Any:
+        nonlocal source
+        stream = factory()
+        source = stream if hasattr(stream, "__aiter__") else iter(stream)
+        return source
+
+    def close() -> None:
+        # A cancelled start or next can still be using the iterator on its worker.
+        if source is not None and not hasattr(source, "__aiter__"):
+            closer = getattr(source, "close", None)
+            if callable(closer):
+                closer()
+
+    async with hold_tts_engine(lock, close=close) as run:
+        stream = await run(start)
+        if hasattr(stream, "__aiter__"):
+            try:
+                yield stream
+            finally:
+                aclose = getattr(stream, "aclose", None)
+                if callable(aclose):
+                    await aclose()
+            return
+
+        async def pull() -> AsyncIterator[Any]:
+            sentinel = object()
+            while (item := await run(next, stream, sentinel)) is not sentinel:
+                yield item
+
+        yield pull()
+
+
+@contextlib.asynccontextmanager
 async def hold_tts_engine(
     lock: asyncio.Lock, *, close: Callable[[], None] | None = None
 ) -> AsyncIterator[Callable[..., Awaitable[Any]]]:

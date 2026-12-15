@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 from collections import OrderedDict
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Optional
@@ -31,7 +32,7 @@ from ..tts_exceptions import (
 )
 from ..tts_resource_manager import get_resource_manager
 from ..tts_validation import TTSInputValidator, validate_tts_request
-from ..utils import hold_tts_engine, parse_bool, tts_model_load_lock
+from ..utils import hold_tts_engine, open_tts_stream, parse_bool, tts_model_load_lock
 from ..waveform_streamer import stream_audio_chunks
 
 #
@@ -151,6 +152,7 @@ class EchoTTSAdapter(TTSAdapter):
         self._pca_state = None
         self._echo_modules_loaded = False
         self._cache_lock = asyncio.Lock()
+        self._inference_lock = asyncio.Lock()
         self._speaker_cache: OrderedDict[str, tuple[float, Any, Any]] = OrderedDict()
 
         self._echo_inference = None
@@ -292,8 +294,8 @@ class EchoTTSAdapter(TTSAdapter):
             )
 
         try:
-            speaker_latent = speaker_latent.to(self._model.device)
-            speaker_mask = speaker_mask.to(self._model.device)
+            speaker_latent = await self._run_inference(speaker_latent.to, self._model.device)
+            speaker_mask = await self._run_inference(speaker_mask.to, self._model.device)
 
             if len(text_chunks) > 1:
                 if request.stream:
@@ -335,7 +337,8 @@ class EchoTTSAdapter(TTSAdapter):
                     model=request.model or self.model_repo,
                 )
 
-            text_input_ids, text_mask, normalized_text_value = self._prepare_text_inputs(
+            text_input_ids, text_mask, normalized_text_value = await self._run_inference(
+                self._prepare_text_inputs,
                 request,
                 extras,
                 inference,
@@ -361,7 +364,8 @@ class EchoTTSAdapter(TTSAdapter):
                     model=request.model or self.model_repo,
                 )
 
-            latent_out = self._run_full_generation(
+            latent_out = await self._run_inference(
+                self._run_full_generation,
                 inference=inference,
                 text_input_ids=text_input_ids,
                 text_mask=text_mask,
@@ -587,7 +591,16 @@ class EchoTTSAdapter(TTSAdapter):
         while len(self._speaker_cache) > self.cache_size:
             self._speaker_cache.popitem(last=False)
 
+    async def _run_inference(self, operation: Any, /, *args: Any, **kwargs: Any) -> Any:
+        """Serialize synchronous calls even when the requesting task disconnects."""
+        async with hold_tts_engine(self._inference_lock) as run:
+            return await run(operation, *args, **kwargs)
+
     async def _compute_speaker_latent(self, voice_bytes: bytes):
+        return await self._run_inference(self._encode_speaker, voice_bytes)
+
+    def _encode_speaker(self, voice_bytes: bytes):
+        """Keep the reference file and encoder on the same worker through cancellation."""
         inference = self._echo_inference
         if inference is None:
             raise TTSModelLoadError(
@@ -596,8 +609,7 @@ class EchoTTSAdapter(TTSAdapter):
             )
         voice_path = self._write_temp_audio(voice_bytes)
         try:
-            speaker_audio = await asyncio.to_thread(
-                inference.load_audio,
+            speaker_audio = inference.load_audio(
                 voice_path,
                 self.max_reference_seconds,
             )
@@ -693,10 +705,13 @@ class EchoTTSAdapter(TTSAdapter):
         )
 
     async def _latent_to_audio_np(self, *, inference: Any, latent_out: Any) -> np.ndarray:
-        audio_out = inference.ae_decode(self._fish_ae, self._pca_state, latent_out)
-        audio_out = inference.crop_audio_to_flattening_point(audio_out, latent_out[0])
-        audio_np = np.asarray(audio_out[0].detach().cpu().numpy(), dtype=np.float32).reshape(-1)
-        return audio_np
+        def decode() -> np.ndarray:
+            audio_out = inference.ae_decode(self._fish_ae, self._pca_state, latent_out)
+            audio_out = inference.crop_audio_to_flattening_point(audio_out, latent_out[0])
+            audio_np = np.asarray(audio_out[0].detach().cpu().numpy(), dtype=np.float32).reshape(-1)
+            return audio_np
+
+        return await self._run_inference(decode)
 
     def _stream_audio(
         self,
@@ -718,12 +733,6 @@ class EchoTTSAdapter(TTSAdapter):
 
         torch = self._import_torch()
         audio_normalizer = AudioNormalizer()
-        writer = StreamingAudioWriter(
-            format=request.format.value,
-            sample_rate=self.sample_rate,
-            channels=1,
-        )
-
         seq_len = extras["sequence_length"]
         block_size = self.DEFAULT_BLOCK_SIZE
         if block_size <= 0:
@@ -748,7 +757,8 @@ class EchoTTSAdapter(TTSAdapter):
         speaker_kv_max_layers = self._coerce_optional_int(extras.get("speaker_kv_max_layers"))
         num_steps = extras["num_steps"]
 
-        async def encode():
+        def blocks():
+            """Sample and normalize one block per worker pull."""
             init_scale = 0.999
             device = self._model.device
             dtype = self._model.dtype
@@ -853,20 +863,19 @@ class EchoTTSAdapter(TTSAdapter):
                 audio_chunk = inference.ae_decode(self._fish_ae, self._pca_state, x_t)
                 audio_np = audio_chunk[0].detach().cpu().numpy().astype(np.float32)
                 audio_i16 = audio_normalizer.normalize(audio_np, target_dtype=np.int16)
-                async for data in stream_audio_chunks(writer, audio_i16):
-                    yield data
-
+                yield audio_i16
                 start_pos += current_block_size
 
-            async for final_bytes in stream_audio_chunks(writer, finalize=True):
-                yield final_bytes
-
         async def stream():
-            try:
-                async for chunk in encode():
-                    yield chunk
-            finally:
-                writer.close()
+            with closing(StreamingAudioWriter(
+                format=request.format.value, sample_rate=self.sample_rate, channels=1
+            )) as writer:
+                async with open_tts_stream(self._inference_lock, blocks) as chunks:
+                    async for pcm in chunks:
+                        async for data in stream_audio_chunks(writer, pcm):
+                            yield data
+                async for final_bytes in stream_audio_chunks(writer, finalize=True):
+                    yield final_bytes
 
         return stream()
 
@@ -887,12 +896,14 @@ class EchoTTSAdapter(TTSAdapter):
         audio_segments: list[np.ndarray] = []
         for idx, chunk_text in enumerate(text_chunks):
             chunk_request = replace(request, text=chunk_text)
-            text_input_ids, text_mask, _ = self._prepare_text_inputs(
+            text_input_ids, text_mask, _ = await self._run_inference(
+                self._prepare_text_inputs,
                 chunk_request,
                 extras,
                 inference,
             )
-            latent_out = self._run_full_generation(
+            latent_out = await self._run_inference(
+                self._run_full_generation,
                 inference=inference,
                 text_input_ids=text_input_ids,
                 text_mask=text_mask,
@@ -947,12 +958,14 @@ class EchoTTSAdapter(TTSAdapter):
             try:
                 for idx, chunk_text in enumerate(text_chunks):
                     chunk_request = replace(request, text=chunk_text)
-                    text_input_ids, text_mask, _ = self._prepare_text_inputs(
+                    text_input_ids, text_mask, _ = await self._run_inference(
+                        self._prepare_text_inputs,
                         chunk_request,
                         extras,
                         inference,
                     )
-                    latent_out = self._run_full_generation(
+                    latent_out = await self._run_inference(
+                        self._run_full_generation,
                         inference=inference,
                         text_input_ids=text_input_ids,
                         text_mask=text_mask,
