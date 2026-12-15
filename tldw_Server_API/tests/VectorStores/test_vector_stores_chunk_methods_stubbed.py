@@ -20,6 +20,9 @@ def testing_env(monkeypatch, tmp_path):
     os.environ['TESTING']='true'
     from tldw_Server_API.app.core import config as cfg
     monkeypatch.setitem(cfg.settings, 'USER_DB_BASE_DIR', tmp_path)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Embeddings.vector_store_meta_db._db_path", lambda uid: tmp_path / f"{uid}.db"
+    )
     yield
     os.environ.pop('TESTING', None)
     app.dependency_overrides.clear()
@@ -123,6 +126,9 @@ async def test_create_from_media_sanitizes_embedding_failure(monkeypatch):
 
         async def initialize(self):
             self._initialized = True
+
+        async def get_collection_stats(self, name):
+            return {"count": 0, "metadata": {}}
 
         async def upsert_vectors(self, *args, **kwargs):
             raise AssertionError("upsert_vectors should not be reached after embedding failure")
@@ -253,6 +259,9 @@ async def _create_from_media_refused(monkeypatch, embedding_config, update_batch
 
         async def initialize(self):
             self._initialized = True
+
+        async def get_collection_stats(self, name):
+            return {"count": 0, "metadata": {}}
 
         async def upsert_vectors(self, *args, **kwargs):
             raise AssertionError("upsert_vectors must not be reached after a refusal")

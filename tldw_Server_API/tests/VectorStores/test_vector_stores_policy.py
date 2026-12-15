@@ -18,8 +18,13 @@ def _client():
 
 
 @pytest.fixture(autouse=True)
-def override_user_dep():
-    """Override authentication to provide a test user without requiring X-API-KEY."""
+def override_user_dep(monkeypatch):
+    # The allowlist authorizes the selected provider. Set the actual default independently.
+    monkeypatch.setitem(settings, "EMBEDDING_CONFIG", {
+        **settings.get("EMBEDDING_CONFIG", {}),
+        "embedding_provider": "openai",
+        "default_model_id": "text-embedding-3-small",
+    })
     async def _override_user():
         return User(id=1, username="tester", email="t@e.com", is_active=True, is_admin=True)
     app.dependency_overrides[get_request_user] = _override_user
@@ -27,13 +32,13 @@ def override_user_dep():
     app.dependency_overrides.clear()
 
 
-def test_upsert_content_token_limit_and_allowlist():
+def test_upsert_content_token_limit_and_allowlist(monkeypatch):
     os.environ["TESTING"] = "true"
     try:
         # Configure allowlist and token limits
-        settings["ALLOWED_EMBEDDING_PROVIDERS"] = ["openai"]
-        settings["ALLOWED_EMBEDDING_MODELS"] = ["text-embedding-3-small"]
-        settings["EMBEDDING_MODEL_MAX_TOKENS"] = {"openai:text-embedding-3-small": 2}
+        monkeypatch.setitem(settings, "ALLOWED_EMBEDDING_PROVIDERS", ["openai"])
+        monkeypatch.setitem(settings, "ALLOWED_EMBEDDING_MODELS", ["text-embedding-3-small"])
+        monkeypatch.setitem(settings, "EMBEDDING_MODEL_MAX_TOKENS", {"openai:text-embedding-3-small": 2})
 
         with _client() as client:
             # Create a vector store
@@ -61,12 +66,12 @@ def test_upsert_content_token_limit_and_allowlist():
         os.environ.pop("TESTING", None)
 
 
-def test_query_token_limit_and_allowlist():
+def test_query_token_limit_and_allowlist(monkeypatch):
     os.environ["TESTING"] = "true"
     try:
-        settings["ALLOWED_EMBEDDING_PROVIDERS"] = ["openai"]
-        settings["ALLOWED_EMBEDDING_MODELS"] = ["text-embedding-3-small"]
-        settings["EMBEDDING_MODEL_MAX_TOKENS"] = {"openai:text-embedding-3-small": 1}
+        monkeypatch.setitem(settings, "ALLOWED_EMBEDDING_PROVIDERS", ["openai"])
+        monkeypatch.setitem(settings, "ALLOWED_EMBEDDING_MODELS", ["text-embedding-3-small"])
+        monkeypatch.setitem(settings, "EMBEDDING_MODEL_MAX_TOKENS", {"openai:text-embedding-3-small": 1})
 
         with _client() as client:
             store_name = f"PolStore2_{uuid.uuid4().hex[:8]}"
@@ -79,7 +84,7 @@ def test_query_token_limit_and_allowlist():
             assert "input_too_long" in r.text
 
             # Disallow provider to trigger allowlist failure
-            settings["ALLOWED_EMBEDDING_PROVIDERS"] = ["huggingface"]
+            monkeypatch.setitem(settings, "ALLOWED_EMBEDDING_PROVIDERS", ["huggingface"])
             r2 = client.post(f"/api/v1/vector_stores/{store_id}/query", json={"query": "hi", "top_k": 3})
             assert r2.status_code == 403
             assert "not allowed" in r2.text.lower()

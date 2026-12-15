@@ -323,6 +323,8 @@ def test_progress_remains_readable_while_a_media_delete_waits_for_the_copy(libra
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
 
+    from tldw_Server_API.app.core.Embeddings import provider_runtime
+
     client, manager, mid, dest = library
     store_worker_chunks(mid, 5)
     expected = rows(manager, SOURCE)
@@ -340,22 +342,16 @@ def test_progress_remains_readable_while_a_media_delete_waits_for_the_copy(libra
         deleting.set()
         return config()
 
-    publish_off_loop = media_embeddings._media_embeddings._publish_off_loop
-
-    async def publishing(operation, **kwargs):
+    async def embed(texts, **kwargs):
         deleting.set()
-        await publish_off_loop(operation, **kwargs)
-
-    async def fake_vectors(*, texts, **kwargs):
-        return [[0.5, 0.25] for _ in texts]
+        return [[4.0, 5.0] for _ in texts]
 
     monkeypatch.setattr(Collection, "get", pause_second_page)
     if operation == "delete":
         monkeypatch.setattr(media_embeddings._media_embeddings, "_user_embedding_config", deletion_config)
     else:
-        # Reprocessing preserves the old rows until the real generation writer publishes.
-        monkeypatch.setattr(media_embeddings._media_embeddings, "_publish_off_loop", publishing)
-        monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.provider_runtime.create_embeddings_batch_async", fake_vectors)
+        # Regeneration publishes a replacement under the storage lock after inference.
+        monkeypatch.setattr(provider_runtime, "create_embeddings_batch_async", embed)
     with ThreadPoolExecutor(max_workers=3) as pool:
         copying = pool.submit(import_existing, client, dest, media_ids=[mid])
         try:
@@ -387,9 +383,24 @@ def test_progress_remains_readable_while_a_media_delete_waits_for_the_copy(libra
     if operation == "delete":
         assert manager.get_collection(SOURCE).count() == 0  # nosec B101
     else:
-        replacement = rows(manager, SOURCE)
-        assert list(replacement) == [f"media_{mid}_chunk_0"]  # nosec B101
-        assert replacement != expected  # nosec B101
+        published = rows(manager, SOURCE)
+        assert list(published) == [f"media_{mid}_chunk_0"]  # nosec B101
+        (replacement,) = published.values()
+        assert replacement[2] == [4.0, 5.0]  # nosec B101
+
+
+def test_copied_vectors_without_a_model_require_explicit_queries(library, monkeypatch):
+    client, manager, mid, dest = library
+    store_worker_chunks(mid, 2)
+    assert import_existing(client, dest, media_ids=[mid]).status_code == 200
+
+    async def unexpected_embedding(*args, **kwargs):
+        pytest.fail("A raw copy cannot infer its model from the current default")
+
+    monkeypatch.setattr(routes, "create_embeddings_batch_async", unexpected_embedding)
+    assert client.post(f"{PREFIX}/{dest}/query", json={"query": "question"}).status_code == 409
+    assert client.post(f"{PREFIX}/{dest}/query", json={"vector": [1.0, 0.25]}).status_code == 200
+    assert rows(manager, dest) == rows(manager, SOURCE)
 
 
 def test_new_destination_and_nullable_historical_documents(library):
