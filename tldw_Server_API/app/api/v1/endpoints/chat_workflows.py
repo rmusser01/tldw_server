@@ -262,7 +262,10 @@ async def _project_transcript_messages(
 ) -> list[dict[str, Any]]:
     """Project the canonical workflow transcript from answers and dialogue rounds."""
     run_id = str(run["run_id"])
-    answers_by_step = {int(answer["step_index"]): answer for answer in await _db_call_async(db, "list_answers", run_id)}
+    answers_by_step = {
+        int(answer["step_index"]): answer
+        for answer in await _db_call_async(db, "list_answers", run_id)
+    }
     current_step = await service.get_current_step(run_id) if run.get("status") == "active" else None
     current_step_index = int(run.get("current_step_index", 0))
     messages: list[dict[str, Any]] = []
@@ -272,7 +275,8 @@ async def _project_transcript_messages(
         step_type = str(step.get("step_type") or "question_step")
         if step_type == "dialogue_round_step":
             rounds = [
-                _serialize_round(round_row) for round_row in await _db_call_async(db, "list_rounds", run_id, step_index)
+                _serialize_round(round_row)
+                for round_row in await _db_call_async(db, "list_rounds", run_id, step_index)
             ]
             for round_row in rounds:
                 if round_row.get("user_message"):
@@ -304,7 +308,11 @@ async def _project_transcript_messages(
                             "step_index": step_index,
                         }
                     )
-            last_prompt = rounds[-1].get("next_user_prompt") if rounds else None
+            last_prompt = (
+                rounds[-1].get("next_user_prompt")
+                if rounds
+                else None
+            )
             if (
                 current_step is not None
                 and step_index == current_step_index
@@ -338,7 +346,11 @@ async def _project_transcript_messages(
             )
             continue
 
-        if current_step is not None and step_index == current_step_index and current_step.get("displayed_question"):
+        if (
+            current_step is not None
+            and step_index == current_step_index
+            and current_step.get("displayed_question")
+        ):
             messages.append(
                 {
                     "role": "assistant",
@@ -357,7 +369,10 @@ async def _build_run_response(
     run: dict[str, Any],
 ) -> dict[str, Any]:
     """Build the canonical run response, including current question state."""
-    answers = [_serialize_answer(answer) for answer in await _db_call_async(db, "list_answers", run["run_id"])]
+    answers = [
+        _serialize_answer(answer)
+        for answer in await _db_call_async(db, "list_answers", run["run_id"])
+    ]
     current_question: str | None = None
     current_step_kind: str | None = None
     current_prompt: str | None = None
@@ -371,7 +386,10 @@ async def _build_run_response(
             current_prompt = current_step.get("current_prompt") or current_question
             if current_step_kind == "dialogue_round_step":
                 current_round_index = int(run.get("active_round_index", 0))
-                rounds = [_serialize_round(round_row) for round_row in current_step.get("rounds", [])]
+                rounds = [
+                    _serialize_round(round_row)
+                    for round_row in current_step.get("rounds", [])
+                ]
 
     return {
         "run_id": run["run_id"],
@@ -442,7 +460,11 @@ async def list_templates(
     serialized: list[dict[str, Any]] = []
     for template in templates:
         full_template = await _db_call_async(db, "get_template", int(template["id"]))
-        serialized.append(_serialize_template(_require_template_access(full_template, user_context=user_context)))
+        serialized.append(
+            _serialize_template(
+                _require_template_access(full_template, user_context=user_context)
+            )
+        )
     return serialized
 
 
@@ -480,7 +502,10 @@ async def update_template(
         await _db_call_async(db, "get_template", template_id),
         user_context=user_context,
     )
-    content_changed = any(value is not None for value in (payload.title, payload.description, payload.steps))
+    content_changed = any(
+        value is not None
+        for value in (payload.title, payload.description, payload.steps)
+    )
     version = int(existing.get("version", 1)) + 1 if content_changed else None
     await _db_call_async(
         db,
