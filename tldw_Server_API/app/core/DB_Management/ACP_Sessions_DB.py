@@ -218,7 +218,8 @@ _ALLOWED_MIGRATION_COLUMNS = {
         "policy_provenance_summary": "policy_provenance_summary TEXT",
         "policy_refresh_error": "policy_refresh_error TEXT",
         "model": "model TEXT",
-        "token_budget": "token_budget INTEGER DEFAULT NULL",
+        # token_budget defines a nullable integer column for usage accounting.
+        "token_budget": "token_budget INTEGER DEFAULT NULL",  # nosec B105
         "auto_terminate_at_budget": "auto_terminate_at_budget INTEGER NOT NULL DEFAULT 0",
         "budget_exhausted": "budget_exhausted INTEGER NOT NULL DEFAULT 0",
         "ancestry_chain_json": "ancestry_chain_json TEXT",
@@ -1132,12 +1133,14 @@ class ACPSessionsDB:
         where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
 
         count_row = conn.execute(
-            f"SELECT COUNT(*) FROM sessions{where}", params,
+            # The WHERE clause joins fixed session predicates. All filter values are bound.
+            f"SELECT COUNT(*) FROM sessions{where}", params,  # nosec B608
         ).fetchone()
         total = count_row[0] if count_row else 0
 
         rows = conn.execute(
-            f"SELECT * FROM sessions{where} ORDER BY created_at DESC LIMIT ? OFFSET ?",
+            # Reuse the fixed predicates and bind pagination alongside the filter values.
+            f"SELECT * FROM sessions{where} ORDER BY created_at DESC LIMIT ? OFFSET ?",  # nosec B608
             params + [limit, offset],
         ).fetchall()
 
@@ -1173,7 +1176,8 @@ class ACPSessionsDB:
         where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
 
         row = conn.execute(
-            f"SELECT "
+            # Aggregate only over fixed predicates with bound user and date filters.
+            f"SELECT "  # nosec B608
             f"  COUNT(*) AS total_sessions, "
             f"  COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens, "
             f"  COALESCE(SUM(completion_tokens), 0) AS completion_tokens, "
@@ -1191,7 +1195,8 @@ class ACPSessionsDB:
 
         # Also return per-session cost data so the service layer can compute costs
         cost_rows = conn.execute(
-            f"SELECT model, prompt_tokens, completion_tokens FROM sessions{where}",
+            # Apply the same fixed filters and bound values to the cost rows.
+            f"SELECT model, prompt_tokens, completion_tokens FROM sessions{where}",  # nosec B608
             params,
         ).fetchall()
         result["_cost_rows"] = [dict(r) for r in cost_rows]
@@ -2099,7 +2104,8 @@ class ACPSessionsDB:
         values = list(updates.values()) + [policy_id]
         conn = self._get_conn()
         cursor = conn.execute(
-            f"UPDATE permission_policies SET {set_clause} WHERE id = ?",
+            # Only allowed policy columns and updated_at enter the SET clause. Values are bound.
+            f"UPDATE permission_policies SET {set_clause} WHERE id = ?",  # nosec B608
             values,
         )
         conn.commit()
@@ -2314,7 +2320,8 @@ class ACPSessionsDB:
         set_clauses = ", ".join(f"{k} = ?" for k in updates)
         values = list(updates.values()) + [trigger_id]
         cursor = conn.execute(
-            f"UPDATE webhook_triggers SET {set_clauses} WHERE id = ?",
+            # Trigger keys are checked against the allowed columns above. Values are bound.
+            f"UPDATE webhook_triggers SET {set_clauses} WHERE id = ?",  # nosec B608
             values,
         )
         conn.commit()
@@ -2398,7 +2405,8 @@ class ACPSessionsDB:
             params.append(name)
         where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
         rows = conn.execute(
-            f"SELECT * FROM config_templates{where} ORDER BY id",
+            # Template filters use fixed predicates and bound values.
+            f"SELECT * FROM config_templates{where} ORDER BY id",  # nosec B608
             params,
         ).fetchall()
         return [dict(r) for r in rows]
