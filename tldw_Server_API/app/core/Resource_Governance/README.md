@@ -136,6 +136,9 @@ route_map:
 Notes
 - When `RG_POLICY_STORE=db` is active, the loader merges the file’s `route_map` into the snapshot containing DB policies. File `route_map` takes precedence on conflicts.
 - IMPORTANT: When `RG_POLICY_STORE=db` is active, YAML `policies:` are not used at runtime. Every `policy_id` referenced by `route_map` must exist in the DB store (`rg_policies`) or ingress enforcement will fail closed for that route (because missing request limits default to deny).
+- In DB mode each poll returns a 32-byte digest of ordered policy IDs, versions and update times. The database still scans that metadata. Use the policy admin API for edits, or advance the row version or update time when writing directly. Payload-only changes with both fields unchanged require a forced reload.
+- File route overrides are tracked separately. Removing the file exposes the DB routes again. Failed background reads retain the last published snapshot and retry on the next tick. A successfully read empty table clears the DB policies. On first boot before the table exists, file routes remain active until seeding.
+
 - In-memory request and token buckets switch rates when the loader publishes a policy snapshot. Elapsed time before publication earns credit at the previous rate. A higher capacity grants the difference immediately, a lower capacity caps the available balance, and unchanged limits preserve accrued credit. This also applies to idle tenants.
 - With `RG_ENABLED=false`, diagnostics can still read the current policy. Each request releases its temporary governor when it finishes.
 - Durable daily caps can be specified with `daily_cap` under any category and are enforced via `ResourceDailyLedger` (e.g., `tokens.daily_cap`, `workflows_runs.daily_cap`).
