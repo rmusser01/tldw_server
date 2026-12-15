@@ -24,6 +24,21 @@ def client() -> TestClient:
     return TestClient(app)
 
 
+@pytest.mark.parametrize(
+    ("configured", "expected"),
+    [(None, 120), ("1", 1), ("150", 150), ("bad", 120), ("0", 120), ("300", 120)],
+)
+def test_vn_capabilities_report_effective_model_deadline(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, configured: str | None, expected: int
+) -> None:
+    if configured is None:
+        monkeypatch.delenv("VN_RUNTIME_MODEL_TIMEOUT_SECONDS", raising=False)
+    else:
+        monkeypatch.setenv("VN_RUNTIME_MODEL_TIMEOUT_SECONDS", configured)
+    response = client.get("/api/v1/vn/vn-capabilities")
+    assert response.json()["limits"]["runtime_model_timeout_seconds"] == expected
+
+
 def test_vn_capabilities_returns_canonical_paths(client: TestClient) -> None:
     response = client.get("/api/v1/vn/vn-capabilities")
 
