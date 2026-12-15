@@ -215,7 +215,7 @@ export const MessageSource: React.FC<Props> = ({
           {verificationBadgeLabel && (
             <span
               data-testid={`source-verification-badge-${verificationStatus}`}
-              className="rounded border border-border bg-surface px-1 py-0.5 text-[10px] text-text-muted">
+              className="rounded border border-border bg-surface px-1 py-0.5 text-caption text-text-muted">
               {verificationBadgeLabel}
               {verificationStatus === "drifted" && source?.current_revision
                 ? ` (${source.current_revision})`
@@ -234,7 +234,7 @@ export const MessageSource: React.FC<Props> = ({
         {verificationBadgeLabel && (
           <span
             data-testid={`source-verification-badge-${verificationStatus}`}
-            className="rounded border border-border bg-surface px-1 py-0.5 text-[10px] text-text-muted">
+            className="rounded border border-border bg-surface px-1 py-0.5 text-caption text-text-muted">
             {verificationBadgeLabel}
             {verificationStatus === "drifted" && source?.current_revision
               ? ` (${source.current_revision})`
@@ -248,7 +248,7 @@ export const MessageSource: React.FC<Props> = ({
   return (
     <details
       ref={detailsRef}
-      className="w-full rounded-md border border-border bg-surface2 px-2 py-1"
+      className="w-full min-w-0 grow basis-40 rounded-md border border-border bg-surface2 px-2 py-1"
       onToggle={(event) => {
         const detailsElement = event.currentTarget as HTMLDetailsElement
         if (detailsElement.open) {
@@ -271,7 +271,7 @@ export const MessageSource: React.FC<Props> = ({
         {verificationBadgeLabel && (
           <span
             data-testid={`source-verification-badge-${verificationStatus}`}
-            className="rounded border border-border bg-surface px-1.5 py-0.5 text-[10px] font-medium text-text-muted"
+            className="rounded border border-border bg-surface px-1.5 py-0.5 text-caption font-medium text-text-muted"
           >
             {verificationBadgeLabel}
             {verificationStatus === "drifted" && source?.current_revision
@@ -280,10 +280,10 @@ export const MessageSource: React.FC<Props> = ({
           </span>
         )}
       </summary>
-      <div className="mt-2 rounded-md border border-border bg-surface px-2 py-2 text-xs text-text-muted">
+      <div className="mt-2 rounded-md border border-border bg-surface px-2 py-2 text-caption text-text-muted">
         {(source?.verification_reason ||
           (verificationStatus === "drifted" && source?.current_revision)) && (
-          <p className="mb-1.5 rounded border border-border bg-surface2 px-2 py-1 text-[11px] text-text-muted">
+          <p className="mb-1.5 rounded border border-border bg-surface2 px-2 py-1 text-caption text-text-muted">
             {source?.verification_reason}
             {verificationStatus === "drifted" && source?.current_revision ? (
               <span data-testid="source-current-revision">
@@ -293,13 +293,13 @@ export const MessageSource: React.FC<Props> = ({
             ) : null}
           </p>
         )}
-        <p className="whitespace-pre-wrap text-xs text-text-muted">{content}</p>
+        <p className="whitespace-pre-wrap">{content}</p>
         {transparencyDetails.length > 0 && (
           <div className="mt-2 rounded-md border border-border bg-surface2 px-2 py-1.5">
-            <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-text-subtle">
+            <p className="mb-1 text-label font-semibold uppercase text-text-subtle">
               {t("sourceWhyTitle", "Why this source")}
             </p>
-            <div className="flex flex-wrap gap-1.5 text-[11px] text-text-muted">
+            <div className="flex flex-wrap gap-1.5">
               {transparencyDetails.map((detail) => (
                 <span
                   key={`${detail.key}:${detail.value}`}
@@ -313,7 +313,7 @@ export const MessageSource: React.FC<Props> = ({
           </div>
         )}
         {(page != null || lineFrom != null || url) && (
-          <div className="mt-2 flex flex-wrap gap-2 text-xs text-text-subtle">
+          <div className="mt-2 flex flex-wrap gap-2 text-text-subtle">
             {page != null && (
               <span className="rounded-md border border-border bg-surface2 px-2 py-0.5">
                 {`Page ${page}`}
@@ -344,7 +344,7 @@ export const MessageSource: React.FC<Props> = ({
             <button
               type="button"
               onClick={onOpenKnowledgePanel}
-              className="rounded-md border border-border bg-surface2 px-2 py-0.5 text-xs text-text-subtle hover:text-text"
+              className="rounded-md border border-border bg-surface2 px-2 py-0.5 text-text-subtle hover:text-text"
             >
               {t("sourceOpenKnowledgePanel", "Open Search & Context")}
             </button>

@@ -5,6 +5,7 @@
 import asyncio
 import contextlib
 import copy
+import inspect
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -1111,7 +1112,7 @@ class StorageQuotaService:
 
     async def discard_vn_import_file(
         self, *, user_id: int, source_ref: str, storage_path: str,
-        require_owned_file: Callable[[dict[str, Any]], None],
+        require_owned_file: Callable[[dict[str, Any]], Awaitable[None] | None],
         remove_bytes: Callable[[], None],
         require_delivery: Callable[[], None] | None = None,
     ) -> int | None:
@@ -1132,7 +1133,9 @@ class StorageQuotaService:
                     record = locked[0]
                     if record["storage_path"] != storage_path:
                         raise StorageError("VN import file registration changed")
-                    require_owned_file(record)
+                    verified = require_owned_file(record)
+                    if inspect.isawaitable(verified):
+                        await verified
                     if not await bound._unregister_generated_file_record(repo, record, hard_delete=True):
                         raise StorageError("VN import file registration could not be removed")
                 else:

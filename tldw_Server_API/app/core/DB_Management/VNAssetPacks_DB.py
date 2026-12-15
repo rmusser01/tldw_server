@@ -11,7 +11,9 @@ from contextlib import AbstractContextManager, closing, contextmanager
 from contextvars import copy_context
 from functools import partial
 from threading import Lock
-from typing import Any
+from typing import Any, ParamSpec, TypeVar
+
+from anyio.to_thread import current_default_thread_limiter
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
@@ -26,6 +28,9 @@ from tldw_Server_API.app.core.exceptions import (
     VNAssetApprovalConflict,
     VNAssetGenerationError,
 )
+
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
 
 LegacyActivityReader = Callable[
     [int, int, int, Mapping[int, str], set[tuple[int, int, str]], tuple[int, str] | None], tuple[bool, bool]
@@ -345,6 +350,25 @@ def ensure_vn_asset_tables(db: CharactersRAGDB) -> None:
         _ensure_batch_fanout_columns(conn)
         _ensure_recipe_outcome_columns(conn)
         _ensure_slot_failure_column(conn)
+
+
+@contextmanager
+def pack_worker_connection(db: CharactersRAGDB) -> Iterator[None]:
+    """Close just the file-backed SQLite connection opened by this worker call.
+
+    A FastAPI dependency and its sync handler can run on different pool
+    threads. Each releases only its own handle, including on exceptions.
+    """
+    owns_connection = (
+        db.backend_type == BackendType.SQLITE
+        and not db.is_memory_db
+        and getattr(db._local, "conn", None) is None
+    )
+    try:
+        yield
+    finally:
+        if owns_connection:
+            db.close_connection()
 
 
 class VNAssetPacksRepository:
@@ -3452,35 +3476,51 @@ class VNAssetPacksRepository:
         work before returning. Only dict/None crosses the boundary. Close only the
         fresh thread's repository handle, including after an exception. Cancellation
         waits for commit/rollback/close and wins over a concurrent operation error.
-        Without cancellation native operation errors propagate. Private-memory databases
-        and active caller transactions retain the owner-thread fallback; schema
-        setup stays caller-owned. This is not universally asynchronous DB access.
+        Without cancellation native operation errors propagate. Any required schema
+        setup runs on the same thread as the operation. File-backed calls wait for
+        a shared worker permit before dispatch. Private-memory databases and active
+        caller transactions retain the synchronous owner-thread fallback.
         """
-        self._ensure_schema_initialized()
-        if self.db.is_memory_db or self.db.get_connection().in_transaction:
-            return operation()
+        return await self.run_pack_operation(operation)
 
-        def run_owned() -> dict[str, Any] | None:
+    async def run_pack_operation(
+        self, operation: Callable[_P, _R], /, *args: _P.args, **kwargs: _P.kwargs,
+    ) -> _R:
+        """Finish a synchronous pack phase and close its SQLite handle before returning.
+
+        The callback must return materialized data and finish its transactions.
+        Private in-memory data and an existing transaction stay on the caller.
+        Inspect the SQLite thread-local directly to avoid opening or probing a
+        database connection on the event loop just to decide where to run.
+        """
+        connection = getattr(self.db._local, "conn", None)
+        if self.db.is_memory_db or (connection is not None and connection.in_transaction):
+            self._ensure_schema_initialized()
+            return operation(*args, **kwargs)
+
+        def run_owned() -> _R:
             """Dispose only the new thread's connection after the full operation."""
-            try:
-                return operation()
-            finally:
-                self.db.close_connection()
+            with pack_worker_connection(self.db):
+                self._ensure_schema_initialized()
+                return operation(*args, **kwargs)
 
-        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="vn-replay") as executor:
-            pending = asyncio.get_running_loop().run_in_executor(executor, copy_context().run, run_owned)
-            completion = asyncio.create_task(asyncio.wait({pending}))
-            cancellation: asyncio.CancelledError | None = None
-            while not completion.done():
-                try:
-                    await asyncio.shield(completion)
-                except asyncio.CancelledError as exc:
-                    cancellation = exc
-            if cancellation is not None:
-                if not pending.cancelled():
-                    pending.exception()
-                raise cancellation
-            return pending.result()
+        # Queue before creating a thread. Cancellation while waiting must not
+        # dispatch a mutation. Once started, keep the permit through close.
+        async with current_default_thread_limiter():
+            with ThreadPoolExecutor(max_workers=1, thread_name_prefix="vn-replay") as executor:
+                pending = asyncio.get_running_loop().run_in_executor(executor, copy_context().run, run_owned)
+                completion = asyncio.create_task(asyncio.wait({pending}))
+                cancellation: asyncio.CancelledError | None = None
+                while not completion.done():
+                    try:
+                        await asyncio.shield(completion)
+                    except asyncio.CancelledError as exc:
+                        cancellation = exc
+                if cancellation is not None:
+                    if not pending.cancelled():
+                        pending.exception()
+                    raise cancellation
+                return pending.result()
 
     def claim_variant(
         self,
