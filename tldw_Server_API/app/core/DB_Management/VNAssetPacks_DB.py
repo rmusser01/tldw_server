@@ -1780,14 +1780,81 @@ class VNAssetPacksRepository:
         row = cursor.fetchone()
         return dict(row) if row is not None else None
 
-    def list_slots(self, pack_id: int, *, include_import_staging: bool = False) -> list[dict[str, Any]]:
+    def list_slots(
+        self,
+        pack_id: int,
+        *,
+        include_import_staging: bool = False,
+        slot_ids: set[int] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Return pack slots in stable order, optionally scoped to an explicit selection."""
         self._ensure_schema_initialized()
-        cursor = self.db.execute_query(
-            "SELECT * FROM vn_asset_slots WHERE pack_id = ? ORDER BY id ASC",
-            (pack_id,),
-        )
+        if slot_ids is None:
+            cursor = self.db.execute_query(
+                "SELECT * FROM vn_asset_slots WHERE pack_id = ? ORDER BY id ASC",
+                (pack_id,),
+            )
+        else:
+            cursor = self.db.execute_query(
+                """SELECT * FROM vn_asset_slots
+                   WHERE pack_id = ? AND id IN (SELECT value FROM json_each(?))
+                   ORDER BY id ASC""",
+                (pack_id, json.dumps(sorted(slot_ids))),
+            )
         staged = set() if include_import_staging else self.import_staging_ids(pack_id=pack_id)["slots"]
         return [dict(row) for row in cursor.fetchall() if row["id"] not in staged]
+
+    def pending_depth_slot_ids(self, pack_id: int, *, background_slot_id: int, parent_item_id: int) -> list[int]:
+        """Find visible depth slots that still need work for this particular approved background.
+
+        A missing or null slot selection covers the pack. An explicit array covers
+        only the listed IDs, including numeric strings used by older batches.
+        """
+        self._ensure_schema_initialized()
+        staged = self.import_staging_ids(pack_id=pack_id)
+        rows = self.db.execute_query(
+            """
+            WITH active AS (
+                SELECT COALESCE(NULLIF(options_json, ''), '{}') AS options
+                FROM vn_asset_batches
+                WHERE pack_id = ? AND status IN ('queued', 'enqueued', 'processing')
+            )
+            SELECT slot.id FROM vn_asset_slots AS slot
+            WHERE slot.pack_id = ? AND slot.depends_on_slot_id = ? AND slot.asset_type = 'depth_companion'
+              AND slot.id NOT IN (SELECT value FROM json_each(?))
+              AND NOT EXISTS (
+                  SELECT 1 FROM active WHERE COALESCE(json_type(options, '$.slot_ids'), 'null') = 'null'
+              )
+              AND slot.id NOT IN (
+                  SELECT CAST(target.value AS INTEGER) FROM active, json_each(active.options, '$.slot_ids') AS target
+                  WHERE json_type(active.options, '$.slot_ids') = 'array' AND target.value IS NOT NULL
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM vn_asset_items AS item
+                  WHERE item.pack_id = slot.pack_id AND item.slot_id = slot.id
+                    AND item.parent_item_id = ? AND item.review_status = 'approved'
+                    AND item.id NOT IN (SELECT value FROM json_each(?))
+                    AND NOT EXISTS (
+                        SELECT 1 FROM vn_asset_generation_recipes
+                        WHERE item_id = item.id AND outcome_status != 'completed'
+                    )
+                    AND NOT EXISTS (
+                        SELECT 1 FROM vn_asset_legacy_variant_outcomes
+                        WHERE item_id = item.id AND outcome_status != 'completed'
+                    )
+              )
+            ORDER BY slot.id ASC
+            """,
+            (
+                pack_id,
+                pack_id,
+                background_slot_id,
+                json.dumps(sorted(staged["slots"])),
+                parent_item_id,
+                json.dumps(sorted(staged["items"])),
+            ),
+        ).fetchall()
+        return [int(row["id"]) for row in rows]
 
     def existing_slot_keys(self, pack_id: int, slot_keys: list[str]) -> set[str]:
         self._ensure_schema_initialized()
@@ -4436,6 +4503,10 @@ def _ensure_batch_fanout_columns(conn: Any) -> None:
     Return None; database errors propagate to the caller's migration transaction.
     """
     columns = {row[1] for row in conn.execute("PRAGMA table_info(vn_asset_batches)").fetchall()}
+    # Minimal legacy batch tables can predate the status column.
+    if "status" in columns:
+        conn.execute("""CREATE INDEX IF NOT EXISTS idx_vn_asset_batches_active_pack
+               ON vn_asset_batches(pack_id) WHERE status IN ('queued', 'enqueued', 'processing')""")
     additions = {
         "planned_count": "ALTER TABLE vn_asset_batches ADD COLUMN planned_count INTEGER NOT NULL DEFAULT 0",
         "enqueued_count": "ALTER TABLE vn_asset_batches ADD COLUMN enqueued_count INTEGER NOT NULL DEFAULT 0",
