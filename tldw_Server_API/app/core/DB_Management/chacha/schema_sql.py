@@ -2,6 +2,29 @@
 
 from __future__ import annotations
 
+
+def workspace_artifact_receipt_schema(*, postgres: bool) -> tuple[str, ...]:
+    """Keep export history for an artifact and its snapshot until either is deleted."""
+    key_type = "BIGSERIAL" if postgres else "INTEGER"
+    return (
+        f"""CREATE TABLE IF NOT EXISTS workspace_artifact_export_receipts (
+            receipt_id {key_type} PRIMARY KEY,
+            workspace_id TEXT NOT NULL,
+            artifact_id TEXT NOT NULL,
+            artifact_version_id TEXT NOT NULL,
+            export_ref_json TEXT NOT NULL,
+            FOREIGN KEY (workspace_id, artifact_id)
+                REFERENCES workspace_artifacts(workspace_id, id) ON DELETE CASCADE,
+            FOREIGN KEY (workspace_id, artifact_version_id)
+                REFERENCES workspace_artifact_versions(workspace_id, artifact_version_id) ON DELETE CASCADE
+        )""",
+        "CREATE INDEX IF NOT EXISTS idx_ws_export_receipts_artifact "
+        "ON workspace_artifact_export_receipts(workspace_id, artifact_id, receipt_id)",
+        "CREATE INDEX IF NOT EXISTS idx_ws_export_receipts_version "
+        "ON workspace_artifact_export_receipts(workspace_id, artifact_version_id, receipt_id)",
+    )
+
+
 DOCUMENT_CHAT_LINK_SCHEMA = (
     """CREATE TABLE document_chat_links (
         conversation_id TEXT PRIMARY KEY NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,

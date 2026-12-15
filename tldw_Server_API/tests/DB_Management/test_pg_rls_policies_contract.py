@@ -115,6 +115,7 @@ def test_chacha_rls_isolates_clone_visible_workspace_graph_by_parent_owner():
         "workspace_notes",
         "workspace_artifacts",
         "workspace_artifact_versions",
+        "workspace_artifact_export_receipts",
     ):
         assert f"ALTER TABLE IF EXISTS {table} ENABLE ROW LEVEL SECURITY" in sql
         assert f"ALTER TABLE IF EXISTS {table} FORCE ROW LEVEL SECURITY" in sql
