@@ -160,9 +160,15 @@ class ResourceGovernor:
         raise NotImplementedError
 
     async def refund(self, handle_id: str, deltas: dict[str, int] | None = None, op_id: str | None = None) -> None:  # pragma: no cover - interface
+        """Return outstanding window units for the listed categories, or all if deltas is None.
+
+        A repeated op_id on this handle is a no-op. Commit actuals apply to the
+        remaining window debit. Daily charges are reconciled separately at commit.
+        """
         raise NotImplementedError
 
-    async def renew(self, handle_id: str, ttl_s: int) -> None:  # pragma: no cover - interface
+    async def renew(self, handle_id: str, ttl_s: int) -> bool:  # pragma: no cover - interface
+        """Extend only a live reservation. Return False when ownership was lost."""
         raise NotImplementedError
 
     async def release(self, handle_id: str) -> None:  # pragma: no cover - interface
@@ -264,10 +270,12 @@ class _ReservationHandle:
     handle_id: str
     entity: str
     policy_id: str
-    categories: dict[str, int]  # reserved units by category
+    categories: dict[str, int]  # outstanding units, excluding prior window refunds
     created_at: float
     expires_at: float
     daily_caps: dict[str, _DailyCapReservation] = field(default_factory=dict)
+    leases: list[tuple[dict[str, _Lease], str]] = field(default_factory=list)
+    refund_ops: set[str] = field(default_factory=set)
     state: str = "reserved"  # reserved|finalized
 
 
@@ -789,6 +797,7 @@ class MemoryResourceGovernor(ResourceGovernor):
                     for i in range(units):
                         lid = f"{handle_id}:{sc}:{ev}:{i}"
                         m[lid] = _Lease(lease_id=lid, expires_at=now + ttl_sec)
+                        h.leases.append((m, lid))
                     # Gauge update (best-effort)
                     if get_metrics_registry:
                         get_metrics_registry().set_gauge(
@@ -842,7 +851,7 @@ class MemoryResourceGovernor(ResourceGovernor):
                         refill_per_sec = per_min / 60.0
                         capacity = per_min * max(1.0, burst)
                     # Refund exactly the buckets reserve() charged.
-                    for sc, ev in scope_pairs(pol, entity_scope, entity_value):
+                    for sc, ev in dict.fromkeys(scope_pairs(pol, entity_scope, entity_value)):
                         b = self._get_bucket(h.policy_id, category, sc, ev, capacity=capacity, refill_per_sec=refill_per_sec)
                         b.refill(now)
                         b.tokens = min(b.capacity, b.tokens + refund_units)
@@ -902,22 +911,15 @@ class MemoryResourceGovernor(ResourceGovernor):
         now_purge = self._time()
         self._purge_expired_handles(now_purge)
         self._purge_expired_ops(now_purge)
-        # Idempotent per op_id
-        refund_key = self._op_key("refund", op_id) if op_id else None
-        rec = self._live_op(refund_key, now_purge)
-        if rec is not None and rec.get("type") == "refund" and rec.get("handle_id") == handle_id:
-            return
         h = self._handles.get(handle_id)
-        if not h:
+        if not h or (op_id and op_id in h.refund_ops):
             return
         now = self._time()
         entity_scope, entity_value = self._parse_entity(h.entity)
         pol = self._get_policy(h.policy_id)
-        deltas = deltas or {}
-
         for category, reserved in list(h.categories.items()):
-            refund_units = int(deltas.get(category, reserved))
-            refund_units = max(0, min(refund_units, reserved))
+            delta = reserved if deltas is None else int(deltas.get(category, 0))
+            refund_units = max(0, min(delta, reserved))
             if refund_units <= 0:
                 continue
             if category in ("requests", "tokens"):
@@ -933,10 +935,11 @@ class MemoryResourceGovernor(ResourceGovernor):
                     refill_per_sec = per_min / 60.0
                     capacity = per_min * max(1.0, burst)
                 # Refund exactly the buckets reserve() charged.
-                for sc, ev in scope_pairs(pol, entity_scope, entity_value):
+                for sc, ev in dict.fromkeys(scope_pairs(pol, entity_scope, entity_value)):
                     b = self._get_bucket(h.policy_id, category, sc, ev, capacity=capacity, refill_per_sec=refill_per_sec)
                     b.refill(now)
                     b.tokens = min(b.capacity, b.tokens + refund_units)
+                h.categories[category] -= refund_units
                 if get_metrics_registry:
                     get_metrics_registry().increment(
                         "rg_refunds_total",
@@ -954,25 +957,21 @@ class MemoryResourceGovernor(ResourceGovernor):
                     except (AttributeError, RuntimeError, TypeError, ValueError):
                         pass
 
-        if refund_key:
-            self._ops[refund_key] = {"type": "refund", "handle_id": handle_id, "created_at": now}
+        if op_id:
+            h.refund_ops.add(op_id)
 
-    async def renew(self, handle_id: str, ttl_s: int) -> None:
+    async def renew(self, handle_id: str, ttl_s: int) -> bool:
+        """Check the handle and every original lease before changing any deadline."""
         h = self._handles.get(handle_id)
-        if not h:
-            return
         now = self._time()
+        if h is None or h.expires_at <= now:
+            return False
+        if any(lid not in bucket or bucket[lid].expires_at <= now for bucket, lid in h.leases):
+            return False
         h.expires_at = now + max(1, int(ttl_s))
-        entity_scope, entity_value = self._parse_entity(h.entity)
-        pol = self._get_policy(h.policy_id)
-        for category in list(h.categories.keys()):
-            if category in ("streams", "jobs"):
-                for sc, ev in scope_pairs(pol, entity_scope, entity_value):
-                    m = self._get_lease_map(h.policy_id, category, sc, ev)
-                    # Renew leases for this handle
-                    for lid, lease in list(m.items()):
-                        if lid.startswith(f"{handle_id}:"):
-                            lease.expires_at = now + max(1, int(ttl_s))
+        for bucket, lid in h.leases:
+            bucket[lid].expires_at = h.expires_at
+        return True
 
     async def release(self, handle_id: str) -> None:
         """Release all reserved categories explicitly, including daily charges."""
