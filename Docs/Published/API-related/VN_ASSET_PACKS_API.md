@@ -459,6 +459,11 @@ curl -X POST "http://127.0.0.1:8000/api/v1/vn/vn-assets/packs/1/items/upload" \
 
 The upload endpoint stores the bytes through generated-file storage and returns a draft item. Use `GET /packs/{pack_id}/items/{item_id}/content` or `GET /packs/{pack_id}/items/{item_id}/preview` to stream image bytes.
 
+If you lose the upload response, retry with the same file, form fields and
+idempotency key. An admitted upload can finish after the client disconnects.
+The server returns the original draft on replay, or `409 idempotency_key_in_progress`
+while the upload is still running.
+
 Both streaming endpoints validate before serving bytes:
 
 - the pack and item belong to the authenticated user;
@@ -588,6 +593,13 @@ the same page after active work settles. Findings describe storage at the time
 of the scan. The report never removes files or metadata.
 
 ## Worker And Backend Configuration
+
+The API runs file-backed SQLite pack reads and writes on worker threads.
+Synchronous routes and the database phases of asynchronous routes share
+the same worker limit. Each phase finishes its transactions and closes the
+connection it opened before returning. Uploads and runtime checks still await generated-file
+storage on the API event loop. When calling the repository directly, private
+in-memory databases and active transactions stay on the caller's thread.
 
 Enable workers with environment flags:
 
