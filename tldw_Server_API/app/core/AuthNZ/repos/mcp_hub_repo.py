@@ -227,6 +227,18 @@ def _normalize_credential_slot_privilege_class(privilege_class: str | None) -> s
     return value
 
 
+def select_external_server_default_slot(
+    slots: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """Select the implicit legacy slot from one already loaded server inventory."""
+    if len(slots) != 1:
+        return None
+    slot = dict(slots[0])
+    if str(slot.get("slot_name") or "") not in {"bearer_token", "api_key"}:
+        return None
+    return slot
+
+
 def parse_managed_secret_ref_id(credential_ref: Any) -> int | None:
     value = str(credential_ref or "").strip().lower()
     if not value.startswith(_MANAGED_SECRET_REF_PREFIX):
@@ -4338,12 +4350,7 @@ class McpHubRepo:
         server_id: str,
     ) -> dict[str, Any] | None:
         slots = await self.list_external_server_credential_slots(server_id=server_id)
-        if len(slots) != 1:
-            return None
-        slot = dict(slots[0])
-        if str(slot.get("slot_name") or "") not in {"bearer_token", "api_key"}:
-            return None
-        return slot
+        return select_external_server_default_slot(slots)
 
     async def upsert_external_server_slot_secret(
         self,
