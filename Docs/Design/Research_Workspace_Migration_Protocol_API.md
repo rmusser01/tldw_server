@@ -9,7 +9,7 @@ Research Workspace needs a durable backend protocol for migrating local WebUI/br
 - Provide first-class migration sessions under `/api/v1/workspaces/migrations`.
 - Persist migration manifests and per-chunk receipts in the user's ChaChaNotes DB.
 - Make migration creation and chunk receipt uploads idempotent.
-- Bound chunk payload sizes and recovery diagnostics.
+- Bound declared chunk sizes and recovery diagnostics.
 - Return a durable recovery manifest that tells the WebUI what was accepted, what is pending, and whether local deletion is safe.
 - Keep client/browser-storage deletion disabled in this slice.
 
@@ -26,16 +26,24 @@ Research Workspace needs a durable backend protocol for migrating local WebUI/br
   Creates or returns an idempotent migration session for a target Research Workspace.
 
 - `GET /api/v1/workspaces/migrations/{migration_id}`
-  Returns the current durable session, accepted chunk receipts, recovery manifest, and delete eligibility.
+  Returns the current session, accepted chunk receipts and recovery manifest. The migration list uses the same receipt and deletion rules.
 
 - `PUT /api/v1/workspaces/migrations/{migration_id}/chunks/{chunk_id}`
   Records an accepted chunk receipt. Repeating the same hash and byte count is idempotent. Reusing a chunk id with different content is a conflict.
 
 - `POST /api/v1/workspaces/migrations/{migration_id}/finalize`
-  Finalizes only when all declared chunks are accepted. It performs server read-back verification against the persisted declarations and accepted receipts. It returns a recovery manifest and sets `client_delete_eligible=true` only when every declared chunk has a matching accepted receipt and at least one chunk was declared.
+  Finalizes after all declared chunks have receipts. The server compares the stored declarations with those receipts. Matching receipts yield `verification_status=content_not_migrated`. Clients must keep the original data even after a successful finalize or retry.
 
 - `POST /api/v1/workspaces/migrations/{migration_id}/client-delete-ack`
-  Records explicit client acknowledgement only after the migration is finalized, server read-back verification succeeded, `client_delete_eligible=true`, and the acknowledged manifest hash matches the finalized session.
+  Returns `409` for receipt-only migrations, including previously finalized sessions with a matching manifest hash. No acknowledgement is recorded.
+
+## Recovery boundary
+
+The server stores hashes and metadata. It has no migration operation that saves or restores the original workspace content. Even a summary containing matching bytes, a matching hash or a client assertion of materialization cannot establish that the server imported a workspace.
+
+For every supported session, `client_delete_eligible` is false. The recovery manifest also returns `client_delete_eligible`, `can_delete_legacy_storage` and `server_readback_verified` as false. Current session identity and receipt counts take precedence over stale diagnostics. Earlier success flags, missing recovery records and damaged recovery JSON grant no permission.
+
+Deletion would require a separate server-side recovery path that can retrieve the durable content for the same owner, workspace and manifest. It would have to verify all declared chunks against the actual bytes, lengths and SHA-256 digests. This protocol supplies no such proof.
 
 ## Persistence
 
@@ -51,14 +59,14 @@ Sessions store bounded manifest metadata, diagnostic metadata, target workspace 
 - Manifest JSON: 256 KiB.
 - Diagnostics JSON: 64 KiB.
 - Chunk metadata JSON: 64 KiB.
-- Individual chunk byte count: 2 MiB.
+- Declared byte count per chunk: 2 MiB.
 - Declared chunks per migration: 512.
 
 These limits are intentionally conservative for the browser-storage migration handshake. Actual document/media ingestion should use Media and Jobs APIs rather than sending large source bodies through this protocol.
 
 ## Jobs Ownership
 
-This API owns migration session and receipt state only. User-visible ingestion, extraction, chunking, and indexing should be represented by Jobs when source content is later imported into Media DB and RAG indexes. The migration recovery manifest exposes source counts and accepted chunk state so a follow-up can enqueue Jobs without hiding progress from the user.
+This API owns migration session and receipt state only. User-visible ingestion, extraction, chunking, and indexing should be represented by Jobs when source content is later imported into Media DB and RAG indexes. The recovery manifest exposes accepted and declared chunk counts. It does not track source ingestion.
 
 ## Error Handling
 
@@ -67,7 +75,7 @@ This API owns migration session and receipt state only. User-visible ingestion, 
 - Oversized manifest/chunk/diagnostics or invalid hash: `422`.
 - Premature finalize: `409` with missing chunk ids.
 - Client delete acknowledgement before eligibility, before finalize, or with a mismatched manifest hash: `409`.
-- Finalized zero-chunk or failed read-back verification sessions remain recoverable with `client_delete_eligible=false`.
+- Zero declared chunks yield `no_declared_chunks`. Inconsistent receipts yield `verification_failed`. Both keep `client_delete_eligible=false`.
 
 ## Route Ordering
 
