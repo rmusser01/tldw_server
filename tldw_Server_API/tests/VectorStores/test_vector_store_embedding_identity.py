@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.endpoints import vector_stores_openai as routes
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
+from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
 from tldw_Server_API.app.core.Embeddings import vector_store_meta_db
 
 ROOT = "/vector_stores"
@@ -24,7 +25,6 @@ def api(monkeypatch, tmp_path):
     app.include_router(routes.router)
     user = User(id=42, username="reader", email=None, is_active=True)
     app.dependency_overrides[routes.get_request_user] = lambda: user
-    app.dependency_overrides[routes.get_media_db_for_user] = object
     monkeypatch.setattr(vector_store_meta_db, "_db_path", lambda uid: tmp_path / f"owner-{uid}.db")
     monkeypatch.setattr(routes._vector_store_batches_db, "init_db", lambda *a, **kw: None)
     monkeypatch.setattr(routes._vector_store_batches_db, "create_batch", lambda *a, **kw: None)
@@ -32,8 +32,6 @@ def api(monkeypatch, tmp_path):
     monkeypatch.setattr(routes, "_STORE_DIMENSIONS", {})
     monkeypatch.setattr(routes, "_CREATED_NAMES_BY_USER", {})
     monkeypatch.setattr(routes, "_count_tokens", lambda text, model: 1)
-    monkeypatch.setattr(routes, "get_media_by_id", lambda _, mid: {"id": mid, "content": "paper", "title": "P"})
-    monkeypatch.setattr(routes._chunker.Chunker, "chunk_text", lambda self, text, **kw: [text])
     cfg = {"embedding_provider": "cohere", "default_model_id": "embed-B"}
     monkeypatch.setitem(routes.settings, "EMBEDDING_CONFIG", cfg)
     monkeypatch.setitem(routes.settings, "ALLOWED_EMBEDDING_MODELS", [])
@@ -53,8 +51,14 @@ def api(monkeypatch, tmp_path):
         return [[1.0, 0.0] if model == "embed-B" else [0.0, 1.0] for _ in texts]
 
     monkeypatch.setattr(routes, "create_embeddings_batch_async", embed)
-    with TestClient(app) as client:
-        yield client, cfg, stats, calls, adapter
+    with managed_media_database(client_id="model-binding", db_path=tmp_path / "media.db") as db:
+        mid, _, _ = db.add_media_with_keywords(
+            title="P", media_type="text", content="paper", keywords=[], owner_user_id=42
+        )
+        monkeypatch.setitem(MEDIA, "media_ids", [mid])
+        app.dependency_overrides[routes.get_media_db_for_user] = lambda: db
+        with TestClient(app) as client:
+            yield client, cfg, stats, calls, adapter
 
 
 def test_media_query_upsert_and_reimport_keep_the_same_space(api, monkeypatch):
