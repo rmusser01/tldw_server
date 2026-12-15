@@ -518,7 +518,13 @@ async def test_model_text_cannot_dispatch_an_explicit_skill_command(monkeypatch)
         SimpleNamespace(role="tool", content="/skill greet Sam"),
     ]
     state = SimpleNamespace(
-        request_data=SimpleNamespace(messages=messages, conversation_id=None, character_id=None, tools=[]),
+        request_data=SimpleNamespace(
+            messages=messages,
+            conversation_id=None,
+            character_id=None,
+            tools=[],
+            tldw_turn=None,
+        ),
         current_user=SimpleNamespace(id=1, permissions=["chat.commands.skill"]),
         chat_db=None,
         user_base_dir=None,
