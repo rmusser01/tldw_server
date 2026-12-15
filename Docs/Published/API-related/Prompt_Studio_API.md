@@ -200,6 +200,19 @@ The `job` field contains the newest matching job. The `timeline` contains up to 
 - Compare: `POST /api/v1/prompt-studio/optimizations/compare`
 - Status/Health: `GET /api/v1/prompt-studio/status?warn_seconds=30` - queue depth, processing count, and lease health (active, expiring soon, stale processing)
 
+Set the same `Idempotency-Key` on retries of `/create`, the compatibility POST at
+`/api/v1/prompt-studio/optimizations`, or `/compare` (also `/compare-strategies`).
+Keys are scoped to the actor and project. Repeating the same submission returns
+the existing optimization and job identities. For comparisons, keep the full
+strategy list in its original order. The server resumes interrupted dispatches
+and reuses the members already accepted. A bootstrap comparison with too few
+distinct groups can finish without a job.
+
+After `503 dispatch_pending`, retry the original body and key, even if a queue
+write may have completed. A different submission under the same key returns
+`409 idempotency_conflict`. Use a fresh key for a new launch. Omitting the key
+starts independent work on every request.
+
 ### Real-time API
 - WebSocket base: `WS /api/v1/prompt-studio/ws`
 - WebSocket per project: `WS /api/v1/prompt-studio/ws/{project_id}`

@@ -255,6 +255,53 @@ class BootstrapRepository:
             raise AdmissionConflict("idempotency_conflict")
         return self.db.get_optimization(row[0]), row[2]
 
+    def admit_optimization(
+        self,
+        *,
+        actor: str,
+        key: str,
+        digest: str,
+        fields: dict[str, Any],
+        case_ids: list[int],
+        create: Callable[[], dict],
+        check_legacy: bool,
+    ) -> tuple[dict, str | None, bool, bool]:
+        """Reserve a launch and return its row, dispatch ID, replay and legacy flags."""
+        project_id = fields["project_id"]
+        with self.selection(project_id, fields["initial_prompt_id"], case_ids):
+            existing = self.receipt(project_id, actor, key, digest)
+            if existing and existing[1]:
+                return *existing, True, False
+
+            # Previous versions wrote an actor-scoped mapping before enqueue,
+            # without a dispatch receipt. Do not create a second optimization
+            # or lose the original job if adoption itself is interrupted.
+            legacy = None
+            if check_legacy:
+                row = self.db._execute(
+                    "SELECT entity_id FROM prompt_studio_idempotency "
+                    "WHERE entity_type = 'optimization' AND idempotency_key = ? AND user_id = ?",
+                    (key, actor),
+                ).fetchone()
+                if row:
+                    legacy = self.db.get_optimization(row[0])
+                    if legacy and legacy["project_id"] != project_id:
+                        legacy = None
+            if existing:
+                return *existing, True, bool(legacy and legacy["id"] == existing[0]["id"])
+            if legacy and (
+                any(legacy.get(field) != value for field, value in fields.items())
+                or legacy.get("test_case_ids") != case_ids
+            ):
+                raise AdmissionConflict("idempotency_conflict")
+            record = legacy or create()
+            self.db._execute(
+                "UPDATE prompt_studio_optimizations SET launch_actor = ?, launch_key = ?, launch_digest = ? "
+                "WHERE id = ?",
+                (actor, key, digest, record["id"]),
+            )
+            return record, None, bool(legacy), bool(legacy)
+
     def admit(
         self, *, snapshot: dict, actor: str, key: str | None, digest: str, create_fields: dict, case_ids: list[int]
     ) -> dict:
