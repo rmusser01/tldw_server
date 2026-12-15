@@ -1366,7 +1366,11 @@ class RedisResourceGovernor(ResourceGovernor):
 
     @staticmethod
     async def _cached_reservation(client: Any, key: str, fingerprint: str) -> tuple[RGDecision, str | None] | None:
-        cached = await client.get(key)
+        read_receipt = getattr(client, "get", None)
+        if read_receipt is None:
+            # A degraded client still needs the configured per-category fallback.
+            return None
+        cached = await read_receipt(key)
         if cached:
             record = json.loads(cached)
             check_replay(record["fingerprint"], fingerprint)
