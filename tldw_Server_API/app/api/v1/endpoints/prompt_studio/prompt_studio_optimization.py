@@ -73,7 +73,11 @@ from tldw_Server_API.app.core.Prompt_Management.optimization_model_config import
     normalize_durable_optimization_config,
     normalize_optimization_strategy,
 )
-from tldw_Server_API.app.core.Prompt_Management.prompt_studio.bootstrap_holdout import fingerprint, freeze_bootstrap
+from tldw_Server_API.app.core.Prompt_Management.prompt_studio.bootstrap_holdout import (
+    IncompleteTrainingProvenance,
+    fingerprint,
+    freeze_bootstrap,
+)
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.job_types import JobType
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.program_evaluator import ProgramEvaluator
 from tldw_Server_API.app.core.testing import is_truthy
@@ -607,9 +611,17 @@ async def _bootstrap_submission(
         if existing:
             record, job_id = existing
         else:
-            snapshot = freeze_bootstrap(prompt=prompt, signature=signature, cases=db.get_test_cases_by_ids(case_ids),
-                                        actor=actor, config=config,
-                                        program_enabled=ProgramEvaluator.is_enabled_for_project(db, project_id))
+            try:
+                snapshot = freeze_bootstrap(
+                    prompt=prompt,
+                    signature=signature,
+                    cases=db.get_test_cases_by_ids(case_ids),
+                    actor=actor,
+                    config=config,
+                    program_enabled=ProgramEvaluator.is_enabled_for_project(db, project_id),
+                )
+            except IncompleteTrainingProvenance as exc:
+                raise HTTPException(422, {"code": "incomplete_training_provenance"}) from exc
             preview = snapshot["preview"]
             if preview_only:
                 return preview
