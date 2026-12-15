@@ -175,3 +175,16 @@ def test_depth_limit_follows_each_group_on_shared_stream(admission, redis_client
     assert error.value.headers == {"Retry-After": "5"}
     run(client.xack("shared", "CONTENT", ids[0]))
     assert run(check())["X-RateLimit-Remaining"] == "0"
+
+
+@pytest.mark.parametrize("identifier", [b"42-9", "42-9", None])
+@pytest.mark.asyncio
+async def test_legacy_stream_id_decoding(identifier):
+    client = AsyncMock()
+    client.xrevrange.return_value = [(identifier, {})]
+    client.xrange.return_value = [(identifier, {})]
+    if identifier is None:
+        with pytest.raises(ValueError):
+            await bp.ingest_pressure._legacy_suffix(client, "work", "0-0", 1)
+    else:
+        assert await bp.ingest_pressure._legacy_suffix(client, "work", "0-0", 1) == (1, "42-9")

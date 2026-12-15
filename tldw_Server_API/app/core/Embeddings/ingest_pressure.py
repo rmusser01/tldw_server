@@ -27,12 +27,19 @@ class _Probe:
     first: int | None = None
 
 
+def _stream_id(value: str | bytes | None) -> str:
+    """Read the identifier in either redis-py response mode."""
+    if value is None:
+        raise ValueError("Missing Redis stream entry ID")
+    return value.decode("ascii") if isinstance(value, bytes) else value
+
+
 async def _legacy_suffix(client: Redis, stream: str, after: str, remaining: int) -> tuple[int, str | None]:
     """Redis 6 and trimmed streams can lack lag. Never chase a moving tail."""
     tail = await client.xrevrange(stream, count=1)
     if not tail:
         return 0, None
-    upper = tail[0][0]
+    upper = _stream_id(tail[0][0])
     total = 0
     first = None
     while after != upper and total < remaining:
@@ -40,9 +47,9 @@ async def _legacy_suffix(client: Redis, stream: str, after: str, remaining: int)
         page = await client.xrange(stream, min=next_stream_id(after), max=upper, count=size)
         if not page:
             break
-        first = first or page[0][0]
+        first = first or _stream_id(page[0][0])
         total += len(page)
-        after = page[-1][0]
+        after = _stream_id(page[-1][0])
         if len(page) < size:
             break
     return total, first
@@ -61,7 +68,7 @@ async def _measure(client: Redis, probe: _Probe, replies: list[Any], stop_at: in
             unread = int(result)
         else:
             pending = min(pending, int(result["pending"]))
-            oldest = result["min"]
+            oldest = _stream_id(result["min"]) if result["min"] is not None else None
     if unread is None and probe.after is not None and pending < stop_at:
         unread, first = await _legacy_suffix(client, probe.stream, probe.after, stop_at - pending)
         oldest = oldest or first
@@ -70,7 +77,7 @@ async def _measure(client: Redis, probe: _Probe, replies: list[Any], stop_at: in
         if isinstance(rows, RedisError):
             raise rows
         if rows:
-            oldest = rows[0][0]
+            oldest = _stream_id(rows[0][0])
     return pending + (unread or 0), oldest
 
 
@@ -94,7 +101,7 @@ async def orchestrator_depth_and_age(client: Redis, *, stop_at: int) -> tuple[in
             if isinstance(states, RedisError):
                 # XINFO GROUPS returns an error for an absent stream.
                 continue
-            state = next((row for row in states if row["name"] == group), None)
+            state = next((row for row in states if _stream_id(row["name"]) == group), None)
             probe = _Probe(stream)
             probes.append(probe)
             if state is None:
@@ -104,7 +111,7 @@ async def orchestrator_depth_and_age(client: Redis, *, stop_at: int) -> tuple[in
                 probe.first = len(pipe)
                 pipe.xrange(stream, count=1)
                 continue
-            probe.after = state["last-delivered-id"]
+            probe.after = _stream_id(state["last-delivered-id"])
             probe.lag = state.get("lag")
             probe.pending = int(state["pending"])
             if probe.pending:
