@@ -27,6 +27,12 @@ Use dictionary metadata fields in create/edit:
 
 Dictionary creation and JSON import accept up to 20 distinct tags of 40 characters each. Tags are trimmed and deduplicated without regard to case. Older oversized tags appear within these limits when you read the dictionary. Reading preserves the stored values.
 
+## Entry cooldowns during live processing
+
+A positive cooldown applies to one entry across all chats in your dictionary catalog. For example, after an entry with a 60-second cooldown replaces text, processing that entry in another chat must wait for the same 60 seconds. The entry can run again at the exact expiry time. Set the cooldown to zero to allow immediate reuse.
+
+Only an accepted replacement starts the cooldown. A missed match or a proposed change rejected for exceeding the token budget leaves the timer unchanged. The optional chat ID identifies the activity record.
+
 ## Keyboard Shortcuts
 
 - `Ctrl/Cmd + N`: open **New Dictionary**

@@ -1063,8 +1063,9 @@ async def process_text_with_dictionaries(
             )
 
         if dictionary_ids is not None:
+            batch = service.prepare_processing(list(dictionary_ids), request.group)
             for dictionary_id in dictionary_ids:
-                if service.get_dictionary(dictionary_id=dictionary_id) is None:
+                if dictionary_id not in batch.catalog:
                     raise HTTPException(
                         status_code=status.HTTP_404_NOT_FOUND,
                         detail=f"Dictionary {dictionary_id} not found.",
@@ -1090,6 +1091,7 @@ async def process_text_with_dictionaries(
                         max_iterations=request.max_iterations,
                         token_budget=request.token_budget,
                         reject_over_budget=True,
+                        batch=batch,
                         return_stats=True,
                         chat_id=request.chat_id,
                     )
