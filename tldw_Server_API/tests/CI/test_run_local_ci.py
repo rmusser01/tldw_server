@@ -61,6 +61,9 @@ def test_pytest_args_preserve_quoted_expressions(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(run_local_ci, "phase_compileall", _phase("compileall"))
     monkeypatch.setattr(run_local_ci, "phase_ruff", _phase("ruff"))
     monkeypatch.setattr(run_local_ci, "phase_guards", _phase("guards"))
+    monkeypatch.setattr(run_local_ci, "phase_mypy", _phase("mypy"))
+    monkeypatch.setattr(run_local_ci, "phase_bandit", _phase("bandit"))
+    monkeypatch.setattr(run_local_ci, "phase_static_lint_suite", _phase("static lint suite"))
     monkeypatch.setattr(run_local_ci, "phase_pytest", fake_phase_pytest)
 
     rc = run_local_ci.main(["--pytest-args", "-k 'alpha and beta'"])
