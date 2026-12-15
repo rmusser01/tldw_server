@@ -1911,14 +1911,61 @@ class ACPSessionsDB:
         details: str = "{}",
     ) -> None:
         """Record a health check result."""
+        self.record_health_checks([(agent_type, health, consecutive_failures, details, _utcnow_iso())])
+
+    @contextmanager
+    def health_check_batch(self) -> Iterator[None]:
+        """Serialize latest-reading comparisons with the ensuing batch write."""
         conn = self._get_conn()
-        conn.execute(
-            """INSERT INTO agent_health_history
-               (agent_type, health, consecutive_failures, details, checked_at)
-               VALUES (?, ?, ?, ?, ?)""",
-            (agent_type, health, consecutive_failures, details, _utcnow_iso()),
-        )
-        conn.commit()
+        if conn.in_transaction:
+            with self._transaction():
+                yield
+            return
+        conn.execute("BEGIN IMMEDIATE")
+        with conn:
+            yield
+
+    def record_health_checks(self, rows: list[tuple[str, str, int, str, str]]) -> None:
+        """Append a pass atomically, including inside a health_check_batch."""
+        if not rows:
+            return
+        with self._transaction() as conn:
+            conn.executemany(
+                """INSERT INTO agent_health_history
+                   (agent_type, health, consecutive_failures, details, checked_at)
+                   VALUES (?, ?, ?, ?, ?)""",
+                rows,
+            )
+
+    def purge_health_history(self, *, now: datetime | None = None) -> int:
+        """Keep up to 1,440 readings per agent from the past seven days."""
+        cutoff = ((now or datetime.now(timezone.utc)) - timedelta(days=7)).isoformat()
+        conn = self._get_conn()
+        agents = conn.execute("SELECT DISTINCT agent_type FROM agent_health_history").fetchall()
+        removed = 0
+        for agent in agents:
+            # The (agent_type, checked_at) index serves both the cutoff and
+            # overflow lookups. Bound each write lock even for legacy stores.
+            while True:
+                with self._transaction():
+                    deleted = conn.execute(
+                        """DELETE FROM agent_health_history WHERE id IN (
+                               SELECT id FROM agent_health_history
+                               WHERE agent_type = ? AND checked_at < ? LIMIT 1000
+                           )""",
+                        (agent[0], cutoff),
+                    ).rowcount
+                    overflow = conn.execute(
+                        """DELETE FROM agent_health_history WHERE id IN (
+                               SELECT id FROM agent_health_history WHERE agent_type = ?
+                               ORDER BY checked_at DESC, id DESC LIMIT 1000 OFFSET 1440
+                           )""",
+                        (agent[0],),
+                    ).rowcount
+                removed += deleted + overflow
+                if deleted < 1000 and overflow < 1000:
+                    break
+        return removed
 
     def get_health_history(
         self,
@@ -1929,7 +1976,7 @@ class ACPSessionsDB:
         conn = self._get_conn()
         rows = conn.execute(
             """SELECT * FROM agent_health_history
-               WHERE agent_type = ? ORDER BY checked_at DESC LIMIT ?""",
+               WHERE agent_type = ? ORDER BY checked_at DESC, id DESC LIMIT ?""",
             (agent_type, limit),
         ).fetchall()
         return [dict(r) for r in rows]

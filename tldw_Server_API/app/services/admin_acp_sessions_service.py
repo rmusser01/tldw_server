@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import asyncio
 import copy
-import fnmatch
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -19,7 +18,6 @@ from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB import ACPSessionsDB
 from tldw_Server_API.app.core.Usage.pricing_catalog import compute_token_cost, find_model_token_rates
-
 
 # ---------------------------------------------------------------------------
 # Data structures
@@ -443,10 +441,12 @@ class ACPSessionStore:
             audit_db = get_acp_audit_db(retention_days=self._audit_retention_days)
         audit_db.flush()
         audit_events_purged = audit_db.purge_old_events()
+        health_checks_purged = await asyncio.to_thread(self._db.purge_health_history)
         return {
             "sessions_evicted": int(sessions_evicted),
             "sessions_purged": int(sessions_purged),
             "audit_events_purged": int(audit_events_purged),
+            "health_checks_purged": health_checks_purged,
         }
 
     async def check_session_quota(self, user_id: int) -> dict[str, Any] | None:
