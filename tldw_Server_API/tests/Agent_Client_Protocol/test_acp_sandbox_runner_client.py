@@ -457,6 +457,7 @@ async def test_standard_runner_update_queue_is_bounded() -> None:
 
     runner = ACPRunnerClient(_standard_runner_config())
     session_id = "bounded-session"
+    runner._start_notifications(session_id, 7)
 
     for index in range(ACP_SESSION_UPDATE_QUEUE_MAXLEN + 3):
         await runner._handle_notification(
@@ -470,6 +471,8 @@ async def test_standard_runner_update_queue_is_bounded() -> None:
     updates = runner.pop_updates(session_id, limit=ACP_SESSION_UPDATE_QUEUE_MAXLEN + 10)
     assert len(updates) == ACP_SESSION_UPDATE_QUEUE_MAXLEN
     assert updates[0]["index"] == 3
+    assert updates[0]["dropped_updates"] == 3
+    runner._stop_notifications(session_id)
 
 
 @pytest.mark.unit
