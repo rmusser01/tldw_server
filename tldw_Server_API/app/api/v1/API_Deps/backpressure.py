@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 import os
 import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
 import redis.asyncio as aioredis
-from fastapi import Depends, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from loguru import logger
 from redis.exceptions import RedisError
 
@@ -12,6 +15,7 @@ from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPri
 from tldw_Server_API.app.core.AuthNZ.settings import is_single_user_profile_mode
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.config import settings
+from tldw_Server_API.app.core.Embeddings import ingest_pressure
 from tldw_Server_API.app.core.Infrastructure.redis_factory import (
     create_async_redis_client,
     ensure_async_client_closed,
@@ -73,28 +77,27 @@ def _bp_limits() -> tuple[int, float]:
     return max_depth, max_age
 
 
-async def _orchestrator_depth_and_age(client: aioredis.Redis) -> tuple[int, float]:
-    queues = ["embeddings:chunking", "embeddings:embedding", "embeddings:storage", "embeddings:content"]
-    depths = []
-    ages = []
-    now = time.time()
-    for q in queues:
-        try:
-            d = await client.xlen(q)
-        except _BACKPRESSURE_NONCRITICAL_EXCEPTIONS:
-            d = 0
-        depths.append(int(d or 0))
-        try:
-            items = await client.xrange(q, "-", "+", count=1)
-            if items:
-                first_id = items[0][0]
-                ts_ms = float(first_id.split("-", 1)[0])
-                ages.append(max(0.0, now - (ts_ms / 1000.0)))
-            else:
-                ages.append(0.0)
-        except _BACKPRESSURE_NONCRITICAL_EXCEPTIONS:
-            ages.append(0.0)
-    return (max(depths) if depths else 0, max(ages) if ages else 0.0)
+@asynccontextmanager
+async def ingest_redis_lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """Own one lazy Redis pool per running app. A failed connect can be retried."""
+    client = None
+    lock = asyncio.Lock()
+
+    async def acquire() -> aioredis.Redis:
+        nonlocal client
+        if client is None:
+            async with lock:
+                if client is None:
+                    client = await _get_redis_client()
+        return client
+
+    app.state.ingest_redis_client = acquire
+    try:
+        yield
+    finally:
+        del app.state.ingest_redis_client
+        if client is not None:
+            await ensure_async_client_closed(client)
 
 
 def _principal_has_admin_claims(principal: AuthPrincipal) -> bool:
@@ -159,65 +162,52 @@ async def guard_backpressure_and_quota(
     response: Response,
     current_user: User = Depends(get_request_user),
 ):
-    # Backpressure by orchestrator depth/age
-    client: aioredis.Redis | None = None
-    try:
-        try:
-            client = await _get_redis_client()
-        except _BACKPRESSURE_NONCRITICAL_EXCEPTIONS:
-            client = None
-        if client is not None:
-            max_depth, max_age = _bp_limits()
-            depth, age = await _orchestrator_depth_and_age(client)
-            if depth >= max_depth or age >= max_age:
-                retry_after = 5
-                if age >= max_age:
-                    retry_after = min(60, int(max(5, age / 2)))
-                raise HTTPException(status_code=429, detail="Backpressure: queue overload", headers={"Retry-After": str(retry_after)})
-    finally:
-        try:
-            if client is not None:
-                await ensure_async_client_closed(client)
-        except _BACKPRESSURE_NONCRITICAL_EXCEPTIONS:
-            pass
-
-    # Tenant quota (allow override key for ingestion; fallback to embeddings quota)
+    """Check queue pressure before charging the tenant's fixed-window quota."""
     rps = _cfg_int("INGEST_TENANT_RPS", 0) or _cfg_int("EMBEDDINGS_TENANT_RPS", 0)
-    if rps > 0 and _should_enforce_ingest_tenant_rps(request, current_user):
-        client2: aioredis.Redis | None = None
+    enforce = rps > 0 and _should_enforce_ingest_tenant_rps(request, current_user)
+    state = getattr(getattr(request, "app", None), "state", None)
+    acquire = getattr(state, "ingest_redis_client", None)
+    client = None
+    try:
+        client = await (acquire or _get_redis_client)()
+        max_depth, max_age = _bp_limits()
         try:
-            client2 = await _get_redis_client()
-            ts = int(time.time())
-            key = f"ingest:tenant:rps:{getattr(current_user, 'id', 'anon')}:{ts}"
-            current = await client2.incr(key)
-            await client2.expire(key, 2)
-            remaining = max(0, rps - int(current or 0))
-            if current > rps:
-                raise HTTPException(status_code=429, detail="Tenant quota exceeded", headers={"Retry-After": "1", "X-RateLimit-Limit": str(rps), "X-RateLimit-Remaining": str(0)})
-            else:
-                try:
-                    response.headers["X-RateLimit-Limit"] = str(rps)
-                    response.headers["X-RateLimit-Remaining"] = str(remaining)
-                except _BACKPRESSURE_NONCRITICAL_EXCEPTIONS:
-                    pass
+            depth, age = await ingest_pressure.orchestrator_depth_and_age(client, stop_at=max_depth)
         except _BACKPRESSURE_NONCRITICAL_EXCEPTIONS as exc:
-            tenant_id = getattr(current_user, "id", "anon")
-            logger.bind(
-                tenant_id=str(tenant_id),
-                exception_type=type(exc).__name__,
-                event="ingest_tenant_quota_redis_unavailable",
-            ).opt(exception=exc).warning("Ingest tenant quota Redis unavailable; failing closed")
-            raise HTTPException(
-                status_code=503,
-                detail="Tenant quota temporarily unavailable",
-                headers={"Retry-After": "1"},
-            ) from exc
-        finally:
-            try:
-                if client2 is not None:
-                    await ensure_async_client_closed(client2)
-            except _BACKPRESSURE_NONCRITICAL_EXCEPTIONS:
-                pass
+            logger.debug("Ingest queue pressure unavailable ({})", type(exc).__name__)
+        else:
+            if depth >= max_depth or age >= max_age:
+                retry_after = min(60, int(max(5, age / 2))) if age >= max_age else 5
+                raise HTTPException(
+                    status_code=429, detail="Backpressure: queue overload",
+                    headers={"Retry-After": str(retry_after)},
+                )
+        if not enforce:
+            return
 
-    # No return value; dependency completes
-    return None
+        key = f"ingest:tenant:rps:{getattr(current_user, 'id', 'anon')}:{int(time.time())}"
+        async with client.pipeline(transaction=True) as pipe:
+            pipe.incr(key)
+            pipe.expire(key, 2)
+            current, expires = await pipe.execute()
+        if not expires:
+            raise RedisError("Quota counter has no expiry")
+        headers = {"X-RateLimit-Limit": str(rps), "X-RateLimit-Remaining": str(max(0, rps - int(current)))}
+        if current > rps:
+            raise HTTPException(status_code=429, detail="Tenant quota exceeded", headers={"Retry-After": "1", **headers})
+        response.headers.update(headers)
+    except _BACKPRESSURE_NONCRITICAL_EXCEPTIONS as exc:
+        if not enforce:
+            return
+        logger.bind(
+            tenant_id=str(getattr(current_user, "id", "anon")),
+            exception_type=type(exc).__name__,
+            event="ingest_tenant_quota_redis_unavailable",
+        ).opt(exception=exc).warning("Ingest tenant quota Redis unavailable; failing closed")
+        raise HTTPException(
+            status_code=503, detail="Tenant quota temporarily unavailable", headers={"Retry-After": "1"},
+        ) from exc
+    finally:
+        # Direct callers and embedded apps without our lifespan own one request client.
+        if acquire is None and client is not None:
+            await ensure_async_client_closed(client)
