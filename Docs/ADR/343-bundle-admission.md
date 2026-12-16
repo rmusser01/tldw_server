@@ -1,4 +1,4 @@
-# ADR-320: Coordinate admin bundle operations through the backup root
+# ADR-343: Coordinate admin bundle operations through the backup root
 
 **Status:** Proposed
 **Date:** 2026-12-12
