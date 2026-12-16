@@ -13,6 +13,7 @@ import pytest
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.repos.prototype_workspaces_repo import PrototypeWorkspacesRepo
+from tldw_Server_API.app.core.exceptions import PrototypeTerminalRuntimeError
 from tldw_Server_API.app.core.Prototype_Workspaces.jobs import PrototypeWorkspaceJobs
 from tldw_Server_API.app.core.Prototype_Workspaces.jobs_worker import handle_prototype_job
 from tldw_Server_API.app.core.Prototype_Workspaces.service import PrototypeWorkspaceService
@@ -617,3 +618,84 @@ async def test_blank_validation_target_cannot_advance_the_workspace(repo, protot
         )
     assert (await repo.get_workspace(workspace["id"]))["canonical_snapshot_id"] == base["snapshot_id"]
     assert (await repo.get_promotion_request(request["id"]))["status"] == "pending"
+
+
+@pytest.mark.asyncio
+async def test_delayed_canonical_preview_boot_cannot_replace_promoted_preview(
+    repo, prototype_db, passing_promotion_service
+):
+    workspace, base, _, candidate, request = await _seed_promotion_request(repo, prototype_db)
+    jobs = PrototypeWorkspaceJobs(repo=repo, jobs_manager=SimpleNamespace(create_job=lambda **job: job))
+    queued = await jobs.enqueue_preview_boot(
+        prototype_workspace_id=workspace["id"],
+        snapshot_id=base["snapshot_id"],
+        runtime_target_url="runtime://previous",
+    )
+    winner = await passing_promotion_service.review_promotion_request(
+        promotion_request_id=request["id"], reviewer_user_id=1, decision="approve"
+    )
+
+    with pytest.raises(PrototypeTerminalRuntimeError, match="stale") as error:
+        await handle_prototype_job(queued, service=passing_promotion_service)
+    assert error.value.retryable is False
+    assert (await repo.get_workspace(workspace["id"]))["canonical_snapshot_id"] == candidate["snapshot_id"]
+    assert (await repo.get_promotion_request(request["id"]))["status"] == "promoted"
+    renewed = await passing_promotion_service.renew_preview_grant(preview_handle=winner["preview_handle"])
+    assert renewed["snapshot_id"] == candidate["snapshot_id"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["status", "signing"])
+async def test_canonical_preview_boot_rolls_back_on_failure(
+    repo, prototype_db, passing_promotion_service, monkeypatch, failure
+):
+    workspace, _, _, candidate, request = await _seed_promotion_request(repo, prototype_db)
+    winner = await passing_promotion_service.review_promotion_request(
+        promotion_request_id=request["id"], reviewer_user_id=1, decision="approve"
+    )
+    if failure == "status":
+        await repo.update_workspace_state(workspace["id"], canonical_preview_status="starting")
+        prototype_db.execute(
+            """CREATE TRIGGER fail_preview_status BEFORE UPDATE OF canonical_preview_status ON prototype_workspaces
+               BEGIN SELECT RAISE(ABORT, 'preview status write failed'); END"""
+        )
+    else:
+
+        def fail_signing(**kwargs):
+            raise RuntimeError("preview signing failed")
+
+        monkeypatch.setattr(passing_promotion_service._preview_broker, "_mint_grant_token", fail_signing)
+
+    with pytest.raises((sqlite3.IntegrityError, RuntimeError), match="preview .* failed"):
+        await passing_promotion_service.boot_preview(
+            prototype_workspace_id=workspace["id"],
+            snapshot_id=candidate["snapshot_id"],
+            runtime_target_url="runtime://replacement",
+        )
+    restarted = PrototypeWorkspaceService(repo=repo)
+    renewed = await restarted.renew_preview_grant(preview_handle=winner["preview_handle"])
+    assert prototype_db.execute("SELECT id FROM prototype_preview_handles").fetchall() == [(winner["preview_handle"],)]
+    assert renewed["snapshot_id"] == candidate["snapshot_id"]
+
+
+@pytest.mark.asyncio
+async def test_canonical_preview_retry_reuses_handle_without_rewriting_workspace(
+    repo, prototype_db, passing_promotion_service
+):
+    workspace, base, _, _ = await _seed_promotable_workspace(repo, prototype_db)
+    jobs = PrototypeWorkspaceJobs(repo=repo, jobs_manager=SimpleNamespace(create_job=lambda **job: job))
+    queued = await jobs.enqueue_preview_boot(
+        prototype_workspace_id=workspace["id"],
+        snapshot_id=base["snapshot_id"],
+        runtime_target_url="runtime://canonical",
+        runtime_profile_version="v2",
+    )
+    await repo.update_workspace_state(workspace["id"], canonical_preview_status="starting")
+    first = await handle_prototype_job(queued, service=passing_promotion_service)
+    before = await repo.get_workspace(workspace["id"])
+    assert before["canonical_preview_status"] == "ready"
+    replay = await handle_prototype_job(queued, service=passing_promotion_service)
+    assert replay["preview_handle"] == first["preview_handle"]
+    assert await repo.get_workspace(workspace["id"]) == before
+    preview = await repo.get_preview_handle_record(replay["preview_handle"])
+    assert preview["metadata"]["runtime_profile_version"] == "v2"

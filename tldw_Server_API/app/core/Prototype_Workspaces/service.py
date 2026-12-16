@@ -357,10 +357,12 @@ class PrototypeWorkspaceService:
                     details={"reason": reason},
                 ).to_dict()
 
-            record, preview_grant = await self._preview_broker.stage_promotion(
+            record, preview_grant = await self._preview_broker.stage_canonical_preview(
                 writer,
                 workspace_id=prototype_workspace_id,
                 snapshot_id=candidate_snapshot_id,
+                profile="canonical_preview",
+                metadata={"candidate_snapshot_id": candidate_snapshot_id, "validation_mode": "publish"},
                 target=str(
                     validation.get("runtime_target_url")
                     or f"runtime://canonical/{prototype_workspace_id}/{candidate_snapshot_id}"
@@ -377,7 +379,7 @@ class PrototypeWorkspaceService:
                 raise RuntimeError("failed to persist canonical workspace update")
             await self._record_decision(writer, promotion_request_id, "promoted", reviewer_id, review_notes)
 
-        self._preview_broker.cache_committed_promotion(record)
+        self._preview_broker.cache_committed_preview(record)
         return PrototypePromotionResult(
             status="promoted",
             prototype_workspace_id=prototype_workspace_id,
