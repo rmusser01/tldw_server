@@ -444,9 +444,16 @@ async def _staged_store(payload: VectorStoreCreate, current_user: User) -> Async
                 collection = manager.get_or_create_collection(sid)
                 if hasattr(collection, "set_metadata"):
                     collection.set_metadata(metadata.copy())
-            yield VectorStoreObject(
-                id=sid, name=name, created_at=created, metadata=metadata, dimensions=payload.dimensions,
+            store = VectorStoreObject(
+                id=sid,
+                name=name,
+                created_at=created,
+                metadata=metadata,
+                dimensions=payload.dimensions,
             )
+            yield store
+            # An empty Chroma destination can adopt the first media vectors' width.
+            metadata["embedding_dimension"] = store.dimensions
     except BaseException:
         if claimed:
             try:
@@ -455,7 +462,7 @@ async def _staged_store(payload: VectorStoreCreate, current_user: User) -> Async
             except Exception:  # noqa: BLE001 - preserve the original failure, keep the orphan hidden
                 logger.error("Failed to remove unpublished vector store {}", sid)
         raise
-    _STORE_DIMENSIONS[sid] = payload.dimensions
+    _STORE_DIMENSIONS[sid] = store.dimensions
 
 
 @router.post("/vector_stores", response_model=VectorStoreObject)
@@ -1636,6 +1643,7 @@ class _MediaImportBatch:
         self.store_id = store_id
         self.id = f"vsb_{uuid.uuid4().hex[:20]}"
         self.upserted = 0
+        self.dimension: int | None = None
         self.refresh = refresh
         self.meta = {"source": "create_from_media", "items": items, "destination": "existing" if refresh else "new"}
         self.cancelled = threading.Event()
@@ -1687,6 +1695,7 @@ async def _import_existing_media_embeddings(
                         return
                     count = await _copy_media_embedding_page(source, stored_id, offset, adapter, batch.store_id)
                     if count:
+                        batch.dimension = adapter.config.embedding_dim
                         batch.acknowledge(count)
                     if count < _EXISTING_EMBEDDINGS_PAGE_SIZE:
                         break
@@ -1812,6 +1821,7 @@ async def _write_media_selection(
     batch = None
     try:
         async with contextlib.AsyncExitStack() as destination:
+            vs = None
             if not store_id:
                 create_payload = VectorStoreCreate(
                     name=payload.store_name,
@@ -1830,6 +1840,8 @@ async def _write_media_selection(
                 await _copy_media_embeddings(db, current_user, batch, selected_ids, dimension)
             else:
                 await _embed_media_chunks(current_user, batch, db, selection, payload, provider, model_id)
+            if vs is not None and batch.dimension is not None:
+                vs.dimensions = batch.dimension
             await anyio.to_thread.run_sync(partial(
                 _vector_store_batches_db.update_batch, batch.id, user_id=uid, status="completed",
                 upserted=batch.upserted, meta={**batch.meta, "applied": batch.upserted},
@@ -1908,6 +1920,7 @@ async def _embed_media_chunks(
                 batch.store_id, ids=[row[0] for row in page], vectors=vectors,
                 documents=documents, metadatas=[row[2] for row in page],
             )
+            batch.dimension = len(vectors[0])
             await anyio.to_thread.run_sync(batch.acknowledge, len(vectors))
             del page, vectors, documents
         if not batch.upserted:
