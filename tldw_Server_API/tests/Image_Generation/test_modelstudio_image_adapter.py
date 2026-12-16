@@ -1,3 +1,4 @@
+import asyncio
 import base64
 
 import httpx
@@ -234,8 +235,9 @@ def test_modelstudio_generate_async_terminal_failure(monkeypatch):
     monkeypatch.setattr(modelstudio_module.time, "sleep", lambda *_args, **_kwargs: None)
 
     adapter = modelstudio_module.ModelStudioImageAdapter()
-    with pytest.raises(ImageGenerationError, match="Model Studio task failed"):
+    with pytest.raises(ImageGenerationError, match="Model Studio task failed") as error:
         adapter.generate(_make_request())
+    assert getattr(error.value, "retryable", True) is False  # nosec B101 - pytest regression assertion
 
 
 _SYNC_REJECTION = "Current user api does not support synchronous calls."
@@ -255,7 +257,7 @@ def test_auto_falls_back_once_after_confirmed_mode_rejection(monkeypatch, auto_a
     def send(**kwargs):
         calls.append(kwargs)
         if len(calls) == 1:
-            return httpx.Response(403, json={"code": code, "message": _SYNC_REJECTION})
+            return httpx.Response(403, json={"code": code, "message": _SYNC_REJECTION, "request_id": "trace"})
         if len(calls) == 2:
             return httpx.Response(200, json={"output": {"task_id": "task-789"}})
         return httpx.Response(200, json={"output": {"task_status": "SUCCEEDED", "b64_json": PNG_B64}})
@@ -282,6 +284,9 @@ def test_auto_falls_back_once_after_confirmed_mode_rejection(monkeypatch, auto_a
         (403, {"code": "InvalidApiKey", "message": _SYNC_REJECTION}),
         (500, {"code": "AccessDenied", "message": _SYNC_REJECTION}),
         (403, {"code": "AccessDenied", "message": _SYNC_REJECTION, "output": {"task_id": "accepted"}}),
+        (403, {"code": "AccessDenied", "message": _SYNC_REJECTION, "data": {"taskId": "accepted"}}),
+        (403, {"code": "AccessDenied", "message": _SYNC_REJECTION, "result": {"b64_json": PNG_B64}}),
+        (403, {"code": "AccessDenied", "message": _SYNC_REJECTION, "usage": {"image_count": 1}}),
         (200, {"output": {"task_id": "accepted"}}),
         (200, {"output": {"b64_json": "!invalid!"}}),
         (200, {"output": {"url": "https://dashscope-result-us.oss-us.aliyuncs.com/out.png"}}),
@@ -305,6 +310,7 @@ def test_auto_does_not_resubmit_after_ambiguous_outcome(monkeypatch, auto_adapte
     monkeypatch.setattr(modelstudio_module, "fetch_image_bytes", download)
     with pytest.raises(ImageGenerationError) as error:
         auto_adapter.generate(_make_request())
+    assert getattr(error.value, "retryable", True) is False  # nosec B101 - pytest regression assertion
     if status == 200 and "url" in body["output"]:
         assert str(error.value) == "download failed"
     assert len(calls) == 1
@@ -388,3 +394,45 @@ def test_modelstudio_rejects_non_dashscope_image_url(monkeypatch):
     adapter = modelstudio_module.ModelStudioImageAdapter()
     with pytest.raises(ImageGenerationError, match="unsupported image URL host"):
         adapter._extract_from_link_value("https://example.com/malicious.png")
+
+
+@pytest.mark.asyncio
+async def test_modelstudio_job_is_terminal_after_lost_generation_response(monkeypatch, tmp_path):
+    from unittest.mock import Mock
+
+    from tldw_Server_API.app.core.Image_Generation.adapter_registry import ImageAdapterRegistry
+    from tldw_Server_API.app.core.Jobs.manager import JobManager
+    from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerSDK
+    from tldw_Server_API.app.core.Persona.visual_jobs import create_generate_candidate_job
+    from tldw_Server_API.app.core.Persona.visual_jobs_worker import PersonaVisualGenerationWorker
+
+    calls = []
+
+    def lose_response(*, method, url, **kwargs):
+        calls.append((method, url.rsplit("/", 1)[-1]))
+        raise httpx.ReadTimeout("response lost after submission")
+
+    monkeypatch.setattr(http_client, "_validate_egress_or_raise", lambda *args, **kwargs: None)
+    monkeypatch.setattr(http_client, "_httpx_request_io", lose_response)
+    cfg = _make_config(modelstudio_image_mode="auto")
+    monkeypatch.setattr(modelstudio_module, "get_image_generation_config", lambda: cfg)
+    jobs = JobManager(tmp_path / "jobs.db", backend="sqlite")
+    job = create_generate_candidate_job(
+        jobs, user_id="1", persona_id="person", pack_id="pack", prompt="A cat", backend="modelstudio",
+    )
+    registry = ImageAdapterRegistry({"enabled_backends": ["modelstudio"]})
+    db = Mock(spec=["get_persona_visual_pack"])
+    db.get_persona_visual_pack.return_value = {"id": "pack"}
+    worker = PersonaVisualGenerationWorker(db=db, image_registry=registry)
+    sdk = WorkerSDK(jobs, WorkerConfig(domain=job["domain"], queue=job["queue"], worker_id="visual"))
+
+    async def consume(claim):
+        try:
+            return await worker.handle_job_async(claim)
+        finally:
+            sdk.stop()
+
+    await asyncio.wait_for(sdk.run(handler=consume), timeout=10)
+    saved = jobs.get_job(job["id"])
+    assert calls == [("POST", "generation")]  # nosec B101 - pytest regression assertion
+    assert saved is not None and saved["status"] == "failed"  # nosec B101 - pytest regression assertion
