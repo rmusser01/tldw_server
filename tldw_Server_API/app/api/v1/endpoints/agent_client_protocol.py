@@ -28,6 +28,7 @@ from fastapi.responses import StreamingResponse
 from loguru import logger
 from pydantic import ValidationError
 
+from tldw_Server_API.app.api.v1.API_Deps.acp_run_controls import validate_run_controls
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import TokenScopeGuard, User, get_request_user
 from tldw_Server_API.app.api.v1.utils.in_memory_limits import SlidingWindowLimiter
 from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
@@ -4260,9 +4261,13 @@ async def acp_prompt_async(
     any worker.
     """
     _acp_enforce_control_rate_limit(user_id=int(user.id), action="prompt_async")
+    sandbox = validate_run_controls(
+        {"model": body.model, "token_budget": body.token_budget, "sandbox_enabled": body.sandbox_enabled}
+    )
 
     payload: dict[str, Any] = {
         "user_id": int(user.id),
+        "sandbox_enabled": sandbox,
         "prompt": body.prompt,
         "cwd": body.cwd,
     }

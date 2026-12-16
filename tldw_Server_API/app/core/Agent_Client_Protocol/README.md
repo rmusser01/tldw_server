@@ -50,6 +50,23 @@ Agent_Client_Protocol is the server-side integration layer for ACP-compatible co
 - Workspaces and orchestration code consume ACP capabilities when binding agents to workspace tasks.
 - Metrics, checkpoints, replay helpers, and audit consumers observe the event bus rather than duplicating runner logic.
 
+## Background run controls
+
+Async prompts, cron schedules and webhook triggers share the `acp_run` worker.
+Set `sandbox_enabled` to `true` to require the deployment's sandbox runner.
+The request receives HTTP 422 when sandbox mode is unavailable. An omitted or
+false value keeps deployment policy in effect. The queue retains the effective
+requirement, and a worker checks the selected runner before creating a session.
+
+Neither runner supports a per-run model override or an enforceable token budget.
+Non-null `model` and `token_budget` values receive HTTP 422 with
+`unsupported_model` or `unsupported_token_budget`. This includes trigger
+`agent_config` values. A stored schedule with incompatible controls records
+`rejected_<reason>` in `last_status` and skips submission. Disable it or
+clear unsupported fields by setting them to null in a schedule update.
+Replace the trigger's `agent_config` to repair a stored trigger. Already
+queued incompatible tasks fail permanently before creating a session.
+
 ## Architecture Notes
 
 ### Core Flow
