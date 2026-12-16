@@ -61,7 +61,7 @@ from tldw_Server_API.app.core.AuthNZ.repos.generated_files_repo import (
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Utils.path_utils import safe_join
 from tldw_Server_API.app.core.Utils.Utils import sanitize_filename
-from tldw_Server_API.app.services.storage_quota_service import get_storage_service
+from tldw_Server_API.app.services.storage_quota_service import StorageQuotaService, get_storage_service
 
 MAX_GENERATED_FILE_SIZE_BYTES = 10 * 1024 * 1024 * 1024  # 10 GB
 
@@ -186,8 +186,8 @@ async def _preflight_generated_file_write(
     org_id: int | None,
     team_id: int | None,
     check_quota: bool,
-    service: Any = None,
-) -> Any:
+    service: StorageQuotaService | None = None,
+) -> StorageQuotaService:
     """Resolve the storage service and check size/quota before writing bytes."""
     _validate_generated_file_size(file_size_bytes)
     if service is None:
