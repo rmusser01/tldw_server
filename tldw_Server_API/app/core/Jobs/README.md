@@ -68,6 +68,7 @@ quotas, metrics, events, audit hooks, and worker SDK utilities.
 ### Security And Operations
 
 - Postgres paths preserve RLS and domain allowlist behavior through endpoint context and manager calls. Do not fabricate owner or principal context to make an admin route easier.
+- PostgreSQL Jobs cursors bind `JOBS_PG_RLS_ROLE` (when configured) and request settings for the current transaction. A setup error stops the operation before its Jobs query. Use an explicit transaction with autocommit connections.
 - Destructive admin operations such as prune, batch cancel, and quarantine requeue require scoped filters and confirmation behavior outside test mode.
 - Leases are the concurrency boundary. Workers must complete, fail, or renew with the expected worker and lease identifiers rather than updating rows directly.
 
