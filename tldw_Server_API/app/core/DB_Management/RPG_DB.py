@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from typing import Any, cast
@@ -835,6 +836,19 @@ class RPGRepository:
         with self.db.transaction() as conn:
             return self._snapshot_by_version_with_conn(conn, owner_user_id, session_id, snapshot_version)
 
+    @contextmanager
+    def party_write(self, owner_user_id: int, session_id: int) -> Iterator[None]:
+        """Hold a campaign row write lock across the membership check and admitted event."""
+        with self.db.transaction() as conn:
+            conn.execute(
+                """UPDATE rpg_campaigns SET version = version
+                   WHERE owner_user_id = ? AND id = (
+                       SELECT campaign_id FROM rpg_sessions WHERE id = ? AND owner_user_id = ?
+                   )""",
+                (owner_user_id, session_id, owner_user_id),
+            )
+            yield
+
     def update_campaign(
         self,
         owner_user_id: int,
@@ -849,6 +863,7 @@ class RPGRepository:
         source_type: str,
         change_rules: bool = False,
         custom_rules: dict[str, Any] | None = None,
+        party_change: tuple[int, dict[str, Any]] | None = None,
     ) -> CampaignUpdateResult:
         self._validate_source_type(source_type)
         operation_scope = f"campaign:{campaign_id}:update"
@@ -867,6 +882,16 @@ class RPGRepository:
             if campaign.version != expected_version:
                 raise RPGConflictError("stale_version")
             settings = choose_rules(campaign.settings, custom_rules) if change_rules else campaign.settings
+            if party_change:
+                sid, member = party_change
+                members = settings.setdefault("party", {}).setdefault(str(sid), {})
+                uid = str(member["user_id"])
+                if member["role"] == "revoke":
+                    members.pop(uid, None)
+                else:
+                    if len(members) >= 100 and uid not in members:
+                        raise RPGValidationError("party_full")
+                    members[uid] = member
             cursor = conn.execute(
                 """
                 UPDATE rpg_campaigns

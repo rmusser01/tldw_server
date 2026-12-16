@@ -87,6 +87,7 @@ def test_supported_event_registry_exposes_v1_core_event_types():
             "rule.reference.added",
             "ruling.added",
             "scene.updated",
+            "table.message",
         }
     ) == SUPPORTED_EVENT_TYPES
 

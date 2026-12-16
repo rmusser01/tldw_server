@@ -1,3 +1,4 @@
+import { SharedCampaign } from "./SharedCampaign"
 import { CustomRules } from "./CustomRules"
 import React, { useState, useSyncExternalStore } from "react"
 import {
@@ -86,6 +87,7 @@ function Campaigns() {
           )}
         </div>
       </header>
+      <SharedCampaign />
       <ReadStatus query={campaigns} label="campaigns" />
       {showCreate ? (
         <CampaignForm

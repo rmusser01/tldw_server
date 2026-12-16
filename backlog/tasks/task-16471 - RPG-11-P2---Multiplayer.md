@@ -1,12 +1,15 @@
 ---
 id: TASK-16471
 title: RPG 11 P2 - Multiplayer
-status: To Do
+status: Done
 labels:
 - rpg
 - P2
 dependencies:
 - TASK-16470
+references:
+- Docs/superpowers/plans/2026-12-15-rpg-gameplay.md
+- Docs/Design/RPG-gameplay.md
 ---
 
 ## Description
@@ -17,28 +20,31 @@ Share campaigns with distinct player and GM permissions while keeping GM informa
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Invite and revoke users with explicit role and character rights.
-- [ ] #2 Enforce visibility on state, context, event history, rules, proposals, summaries and tools.
-- [ ] #3 Exercise concurrent turns, private GM information and access revocation with multiple users.
+- [x] #1 Invite and revoke users with explicit role and character rights.
+- [x] #2 Enforce visibility on state, context, event history, rules, proposals, summaries and tools.
+- [x] #3 Exercise concurrent turns, private GM information and access revocation with multiple users.
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 RPG gameplay roadmap step 11 of 12. Dependencies track the requested delivery order.
+ADR assessment: New ADR required. Docs/ADR/335-rpg-explicit-party-projection.md will document GM-owned storage, session grants, explicit shared state and player permissions. Plan: Docs/superpowers/plans/2026-12-15-rpg-gameplay.md. Design: Docs/Design/RPG-gameplay.md.
+ADR required and proposed in Docs/ADR/335-rpg-explicit-party-projection.md. Verification: Three domain tests including a two-connection race, a three-principal authenticated route test with isolated stores and mocked account lookup, and 89 UI tests passed. Strict diagnostics clean across 23 files. Bandit, Ruff and lint clean. No real invitations sent.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Session owners grant accounts character rights or spectator access. Guests see an allowlisted table view. Revocations and player actions are serialized in the owner store.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->

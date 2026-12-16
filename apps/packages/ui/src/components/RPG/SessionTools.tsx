@@ -1,4 +1,5 @@
 import { CustomParty } from "./CustomRules"
+import { PartyManager } from "./SharedCampaign"
 import { CampaignRecap } from "./CampaignRecap"
 import { EncounterTracker } from "./EncounterTracker"
 import { CharacterSheets } from "./CharacterSheets"
@@ -128,6 +129,11 @@ function State({
             session={session}
             actors={data.actors}
             encounter={data.encounter}
+            readOnly={readOnly}
+          />
+          <PartyManager
+            session={session}
+            actors={data.actors}
             readOnly={readOnly}
           />
           <CampaignRecap

@@ -131,6 +131,7 @@ class RPGSnapshotState:
     notes: list[dict[str, Any]] = field(default_factory=list)
     recap: str = ""
     memory: list[dict[str, Any]] = field(default_factory=list)
+    table_messages: list[dict[str, Any]] = field(default_factory=list)
     custom_rules: dict[str, Any] | None = None
     quests: dict[str, dict[str, Any]] = field(default_factory=dict)
     npcs: dict[str, dict[str, Any]] = field(default_factory=dict)

@@ -9,6 +9,28 @@ export type CustomDefinition = {
   attributes: string[]
   comparison: "at_least" | "at_most"
 }
+export type PartyMember = {
+  user_id: number
+  role: "spectator" | "player"
+  actor_ids: string[]
+}
+export type PartyRoster = {
+  owner_id: number
+  session_id: number
+  version: number
+  members: PartyMember[]
+}
+export type PartyView = {
+  owner_id: number
+  session_id: number
+  role: "spectator" | "player"
+  actor_ids: string[]
+  actors: Record<string, { name: string }>
+  messages: { actor_id: string; text: string; message_id: string }[]
+  last_event_sequence: number
+  round: number | null
+  current: string | null
+}
 export type RpgCampaign = {
   custom_rules?: CustomDefinition | null
   id: number
@@ -91,6 +113,33 @@ function write<T>(
 }
 
 export const rpg = {
+  party: (id: number, signal: AbortSignal) =>
+    read<PartyRoster>(`/api/v1/rpg/sessions/${id}/party`, signal),
+  grant: (
+    key: string,
+    roster: PartyRoster,
+    userId: number,
+    role: PartyMember["role"] | "revoke",
+    actorIds: string[]
+  ) =>
+    write<PartyRoster>(`/api/v1/rpg/sessions/${roster.session_id}/party`, key, {
+      expected_version: roster.version,
+      user_id: userId,
+      role,
+      actor_ids: actorIds
+    }),
+  shared: (owner: number, id: number, signal: AbortSignal) =>
+    read<PartyView>(`/api/v1/rpg/shared/${owner}/sessions/${id}`, signal),
+  action: (key: string, view: PartyView, actorId: string, text: string) =>
+    write(
+      `/api/v1/rpg/shared/${view.owner_id}/sessions/${view.session_id}/actions`,
+      key,
+      {
+        actor_id: actorId,
+        text,
+        expected_last_event_sequence: view.last_event_sequence
+      }
+    ),
   adapters: (signal: AbortSignal) =>
     read<{ adapters: { adapter_key: string; display_name: string }[] }>(
       "/api/v1/rpg/rules/adapters",

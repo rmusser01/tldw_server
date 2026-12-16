@@ -309,13 +309,14 @@ class RPGService:
         idempotency_key: str,
         *,
         chat_reply: tuple[str, str] | None = None,
+        participant_id: int | None = None,
     ) -> RecordEventsResult:
         self._require_idempotency_key(idempotency_key)
         if not events:
             raise RPGConflictError("events_required")
 
         session = self.repo.get_session(owner_user_id=self.owner_user_id, session_id=session_id)
-        source_actor_id = self._source_actor_id(source_type)
+        source_actor_id = f"user:{participant_id}" if participant_id else self._source_actor_id(source_type)
         if chat_reply is not None:
             source_actor_id = f"reply:{chat_reply[1]}"
         normalized = [
@@ -329,6 +330,15 @@ class RPGService:
             for event in events
         ]
         for event in normalized:
+            if event["event_type"] == "table.message":
+                data = event["event_payload"]
+                if (
+                    source_type != "user" or set(data) != {"message_id", "actor_id", "text"}
+                    or not isinstance(data["text"], str) or not 1 <= len(data["text"].strip()) <= 1000
+                    or len(data["text"]) > 1000 or len(data["message_id"]) > 120
+                    or (participant_id is None and data["actor_id"] != "GM")
+                ):
+                    raise RPGValidationError("invalid_table_message")
             if event["event_type"] == "recap.accepted":
                 validate_recap(event["event_payload"], session_id, expected_last_event_sequence, source_type)
             if event["event_type"] == "actor.upserted" and "sheet" in event["event_payload"]:

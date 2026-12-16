@@ -28,6 +28,7 @@ _REQUIRED_EVENT_IDS = {
     "rule.reference.added": "reference_id",
     "ruling.added": "ruling_id",
     "scene.updated": "scene_id",
+    "table.message": "message_id",
 }
 
 SUPPORTED_EVENT_TYPES = frozenset(_REQUIRED_EVENT_IDS)

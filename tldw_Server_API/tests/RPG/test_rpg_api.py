@@ -1168,3 +1168,50 @@ def test_custom_rules_pin_on_creation_and_do_not_retrofit_earlier_sessions():
                          json={"check_label": "Fly", "dc": 8, "expected_last_event_sequence": 0})
     assert rolled.status_code == 200, rolled.text
     assert rolled.json()["result"]["roll"]["expression"] == "2d8"
+
+
+def test_authenticated_party_invite_action_and_revoke(monkeypatch, tmp_path):
+    """Switch test principals while retaining separate owner and player stores."""
+    caller = SimpleNamespace(id_int=51, id=51)
+    stores = {uid: CharactersRAGDB(str(tmp_path / f"owner-{uid}.db"), str(uid)) for uid in (51, 52, 53)}
+
+    async def account(uid):
+        assert uid in stores
+
+    async def owner(uid):
+        return stores[uid]
+
+    monkeypatch.setattr(rpg_endpoint, "_party_account", account)
+    monkeypatch.setattr(rpg_endpoint, "get_chacha_db_for_owner", owner)
+    monkeypatch.setitem(app.dependency_overrides, rpg_endpoint.get_request_user, lambda: caller)
+    monkeypatch.setitem(app.dependency_overrides, rpg_endpoint.get_chacha_db_for_user, lambda: stores[caller.id_int])
+    client = TestClient(app)
+    _, sid = _create_campaign_and_session(client, "private")
+    session = f"/api/v1/rpg/sessions/{sid}"
+    shared = f"/api/v1/rpg/shared/51/sessions/{sid}"
+    event = {"event_type": "actor.upserted", "event_payload": {"actor_id": "p", "name": "Pip", "notes": "SECRET"}}
+    seeded = client.post(session + "/events", headers=_headers(**{"Idempotency-Key": "party-actor"}),
+                         json={"events": [event], "expected_last_event_sequence": 0})
+    assert seeded.status_code == 200, seeded.text
+    roster = client.get(session + "/party", headers=_headers()).json()
+    change = {"user_id": 52, "actor_ids": ["p"], "role": "player", "expected_version": roster["version"]}
+    invited = client.post(session + "/party", json=change, headers=_headers(**{"Idempotency-Key": "invite"}))
+    assert invited.status_code == 200, invited.text
+    caller.id = caller.id_int = 52
+    view = client.get(shared, headers=_headers())
+    assert view.status_code == 200 and "SECRET" not in view.text
+    assert view.json()["actors"] == {"p": {"name": "Pip"}}
+    for suffix in ("/snapshot", "/events", "/party", "/proposals", "/rules-packs", "/recap?start=1&end=1"):
+        assert client.get(session + suffix, headers=_headers()).status_code == 404, suffix
+    assert client.post(session + "/context", json={}, headers=_headers()).status_code == 404
+    message = {"actor_id": "p", "text": "Go north", "expected_last_event_sequence": 1}
+    key = _headers(**{"Idempotency-Key": "move"})
+    assert client.post(shared + "/actions", headers=key, json=message).status_code == 200
+    caller.id = caller.id_int = 53
+    assert client.get(shared, headers=_headers()).status_code == 404
+    caller.id = caller.id_int = 51
+    revoke = dict(change, role="revoke", actor_ids=[], expected_version=invited.json()["version"])
+    assert client.post(session + "/party", headers=_headers(**{"Idempotency-Key": "revoke"}), json=revoke).status_code == 200
+    caller.id = caller.id_int = 52
+    assert client.get(shared, headers=_headers()).status_code == 404
+    assert client.post(shared + "/actions", headers=key, json=message).status_code == 404

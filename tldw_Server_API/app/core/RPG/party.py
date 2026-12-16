@@ -1,0 +1,90 @@
+"""Shared sessions expose an allowlisted view, never an owner's private history."""
+
+from typing import Any
+from uuid import NAMESPACE_URL, uuid5
+
+from tldw_Server_API.app.core.RPG.errors import RPGNotFoundError, RPGValidationError
+from tldw_Server_API.app.core.RPG.events import canonical_request_hash
+from tldw_Server_API.app.core.RPG.service import RPGService
+
+
+class PartyService:
+    """All methods operate on a GM-owned repository. Only view and action accept guests."""
+
+    def __init__(self, gm: RPGService):
+        self.gm = gm
+        self.owner = gm.owner_user_id
+
+    def roster(self, sid: int) -> dict[str, Any]:
+        """Return grants for one session, without exposing the other campaign settings."""
+        session = self.gm.repo.get_session(self.owner, sid)
+        campaign = self.gm.repo.get_campaign(self.owner, session.campaign_id)
+        members = campaign.settings.get("party", {}).get(str(sid), {})
+        return {"owner_id": self.owner, "session_id": sid, "version": campaign.version,
+                "members": list(members.values())}
+
+    def grant(
+        self, sid: int, uid: int, role: str, actor_ids: list[str], version: int, key: str,
+    ) -> dict[str, Any]:
+        """Assign or revoke session membership with a versioned owner write."""
+        session = self.gm.repo.get_session(self.owner, sid)
+        if (
+            uid == self.owner or uid <= 0 or role not in {"player", "spectator", "revoke"}
+            or (role == "player") != bool(actor_ids) or len(set(actor_ids)) != len(actor_ids)
+            or len(actor_ids) > 20 or not key.strip()
+        ):
+            raise RPGValidationError("invalid_party_member")
+        actors = self.gm.get_snapshot(sid).snapshot.actors
+        if any(a not in actors or a == "GM" or len(a) > 120 for a in actor_ids):
+            raise RPGValidationError("invalid_party_actor")
+        grant = {"user_id": uid, "role": role, "actor_ids": actor_ids}
+        self.gm.repo.update_campaign(
+            self.owner, session.campaign_id, party_change=(sid, grant), expected_version=version,
+            idempotency_key=key, request_payload_hash=canonical_request_hash({
+                "party": grant, "session_id": sid, "version": version,
+            }), source_type="user",
+        )
+        return self.roster(sid)
+
+    def _member(self, sid: int, uid: int) -> dict[str, Any]:
+        session = self.gm.repo.get_session(self.owner, sid)
+        campaign = self.gm.repo.get_campaign(self.owner, session.campaign_id)
+        member = campaign.settings.get("party", {}).get(str(sid), {}).get(str(uid))
+        if not member or campaign.status != "active" or session.status != "active":
+            raise RPGNotFoundError("shared_session_unavailable")
+        return member
+
+    def view(self, sid: int, uid: int) -> dict[str, Any]:
+        """Project just the assigned characters, public table messages and visible turn."""
+        with self.gm.repo.db.transaction():
+            member = self._member(sid, uid)
+            current = self.gm.get_snapshot(sid)
+            state = current.snapshot
+            actors = {}
+            for key in member["actor_ids"]:
+                name = state.actors.get(key, {}).get("name")
+                actors[key] = {"name": name if isinstance(name, str) else key}
+            encounter = state.encounter if state.encounter.get("active") else {}
+            turn = encounter.get("current")
+            return {
+                "owner_id": self.owner, "session_id": sid, "role": member["role"],
+                "actor_ids": member["actor_ids"], "actors": actors,
+                "messages": state.table_messages, "last_event_sequence": current.last_event_sequence,
+                "round": encounter.get("round"), "current": turn if turn in actors else None,
+            }
+
+    def action(self, sid: int, uid: int, actor_id: str, text: str, sequence: int, key: str) -> dict[str, Any]:
+        """Serialize revocation with admission, and namespace player retries by identity."""
+        with self.gm.repo.party_write(self.owner, sid):
+            member = self._member(sid, uid)
+            if member["role"] != "player" or actor_id not in member["actor_ids"]:
+                raise RPGNotFoundError("shared_session_unavailable")
+            if not key.strip():
+                raise RPGValidationError("idempotency_key_required")
+            operation = f"player:{uid}:{key}"
+            message_id = str(uuid5(NAMESPACE_URL, f"{self.owner}/{sid}/{operation}"))
+            event = {"event_type": "table.message", "event_payload": {
+                "message_id": message_id, "actor_id": actor_id, "text": text,
+            }}
+            result = self.gm.record_events(sid, [event], "user", sequence, operation, participant_id=uid)
+            return {"sequence_number": result.committed_events[0].sequence_number}

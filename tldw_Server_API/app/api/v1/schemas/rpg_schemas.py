@@ -414,3 +414,22 @@ class RPGRecapDraft(BaseModel):
     end: int
     text: str
     base_event_sequence: int
+
+
+class RPGPartyGrant(BaseModel):
+    """Owner request to change one account's session rights."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    user_id: int = Field(gt=0, le=2**63-1)
+    expected_version: int = Field(gt=0)
+    role: Literal["player", "spectator", "revoke"]
+    actor_ids: list[str] = Field(max_length=20)
+
+
+class RPGPlayerAction(BaseModel):
+    """A public action for an assigned character."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    actor_id: str = Field(min_length=1, max_length=120)
+    text: str = Field(min_length=1, max_length=1000)
+    expected_last_event_sequence: int = Field(ge=0)

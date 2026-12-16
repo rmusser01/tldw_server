@@ -41,3 +41,7 @@ An authenticated user may draft a deterministic summary of up to 100 committed e
 ## Custom systems
 
 Campaign settings retain up to 100 named immutable definitions. A new session copies the selected rule into version zero. Continuing copies the original version even when the campaign now selects another system. Declarative data controls one dice pool, named bonuses and comparison direction. No code loading is involved. Existing ADR-333 governs immutable starting state and ADR-069 governs the API contract.
+
+## Shared campaigns
+
+The GM invites an existing account into one session at a time and assigns its character IDs. Spectators can only read. A player posts a public action as an assigned character. The GM can privately record information and separately address the table. Concurrent requests carry the current event sequence. A replay retains the same player identity and operation key. A revoked player loses both read and write access. Use a dedicated projection of shared play for guests. ADR required and proposed in [ADR-335](../ADR/335-rpg-explicit-party-projection.md).

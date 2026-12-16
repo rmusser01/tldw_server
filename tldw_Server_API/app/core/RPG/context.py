@@ -90,6 +90,9 @@ class SessionContextBuilder:
             if rank < 0:
                 append_line(line, section)
 
+        for message in snapshot.table_messages[-3:]:
+            append_line(f"Table [{message['actor_id']}]: {message['text']}", "table_messages")
+
         for item in reversed(snapshot.memory):
             label = f"Recap (session {item['source_session_id']}, events {item['start']}–{item['end']})"
             append_line(f"{label}: {item['text']}", "memory")

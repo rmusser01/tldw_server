@@ -1,0 +1,306 @@
+import "@testing-library/jest-dom/vitest"
+import React from "react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { beforeEach, describe, expect, it, vi } from "vitest"
+import { PartyManager, SharedCampaign } from "../SharedCampaign"
+
+const request = vi.hoisted(() => vi.fn())
+vi.mock("@/services/background-proxy", () => ({ bgRequest: request }))
+vi.mock("@/services/tldw/TldwApiClient", () => ({ tldwClient: {} }))
+
+const session = {
+  id: 2,
+  campaign_id: 9,
+  title: "Southbound",
+  adapter_key: "dnd5e_srd",
+  status: "active",
+  version: 4,
+  last_event_sequence: 17,
+  current_snapshot_version: 3,
+  linked_chat_id: null,
+  pending_proposal_count: 0
+}
+const actors = { a: { name: "Alba" }, b: { name: "Bao" }, c: { name: "Cy" } }
+const roster = {
+  owner_id: 10,
+  session_id: 2,
+  version: 4,
+  members: [{ user_id: 42, role: "player", actor_ids: ["b"] }]
+}
+const shared = {
+  owner_id: 10,
+  session_id: 2,
+  role: "player",
+  actor_ids: ["a", "c"],
+  actors,
+  last_event_sequence: 17,
+  current: "b",
+  round: 2,
+  messages: [
+    { actor_id: "GM", message_id: "first", text: "You reach the bridge." }
+  ]
+}
+const path = "/api/v1/rpg/shared/10/sessions/2"
+const party = "/api/v1/rpg/sessions/2/party"
+
+function mount(child: React.ReactNode) {
+  const client = new QueryClient()
+  render(<QueryClientProvider client={client}>{child}</QueryClientProvider>)
+  return client
+}
+const button = (name: string) => screen.getByRole("button", { name })
+const change = (label: string, value: string) =>
+  fireEvent.change(screen.getByLabelText(label), { target: { value } })
+const posts = () =>
+  request.mock.calls
+    .map(([input]) => input)
+    .filter((input) => input.method === "POST")
+async function manage() {
+  request.mockResolvedValue(roster)
+  mount(<PartyManager session={session} actors={actors} readOnly={false} />)
+  expect(request).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByText("Manage party"))
+  await screen.findByText("10/2")
+}
+
+async function join() {
+  const client = mount(
+    <SharedCampaign
+      renderBoard={(view, refresh) => (
+        <button onClick={refresh}>Board {view.last_event_sequence}</button>
+      )}
+    />
+  )
+  fireEvent.click(screen.getByText("Join shared session"))
+  await screen.findByLabelText("Join code")
+  change("Join code", "10/2")
+  fireEvent.click(button("Join"))
+  await screen.findByText("You reach the bridge.")
+  return client
+}
+
+beforeEach(() => {
+  request.mockReset().mockResolvedValue(shared)
+})
+
+describe("GM party access", () => {
+  it("assigns only selected characters to a valid player with roster version checks", async () => {
+    await manage()
+    change("Role", "player")
+    change("User ID", "7")
+    expect(button("Save access")).toBeDisabled()
+    fireEvent.click(screen.getByLabelText(/Alba/))
+    for (const id of ["10", "-1", "0", "1.5", "1e2", "9007199254740992"]) {
+      change("User ID", id)
+      expect(button("Save access")).toBeDisabled()
+    }
+    change("User ID", "7")
+    fireEvent.click(button("Save access"))
+    await waitFor(() =>
+      expect(posts()[0]).toMatchObject({
+        path: party,
+        body: {
+          expected_version: 4,
+          user_id: 7,
+          role: "player",
+          actor_ids: ["a"]
+        }
+      })
+    )
+    await waitFor(() =>
+      expect(screen.getByLabelText("User ID")).toHaveValue("")
+    )
+  })
+
+  it("sends no character rights when changing to spectator or revoking access", async () => {
+    await manage()
+    change("User ID", "7")
+    change("Role", "player")
+    fireEvent.click(screen.getByLabelText(/Cy/))
+    change("Role", "spectator")
+    fireEvent.click(button("Save access"))
+    await waitFor(() =>
+      expect(button("Revoke access for user 42")).toBeEnabled()
+    )
+    fireEvent.click(button("Revoke access for user 42"))
+    await waitFor(() =>
+      expect(posts().map((input) => input.body)).toEqual([
+        { expected_version: 4, user_id: 7, role: "spectator", actor_ids: [] },
+        { expected_version: 4, user_id: 42, role: "revoke", actor_ids: [] }
+      ])
+    )
+  })
+
+  it("records a public message only when explicitly sent by the GM", async () => {
+    await manage()
+    expect(button("Send message")).toBeDisabled()
+    request.mockRejectedValueOnce({ status: 503 })
+    change("Public message", " Hello everyone. ")
+    fireEvent.click(button("Send message"))
+    await waitFor(() =>
+      expect(posts()[0]).toMatchObject({
+        path: "/api/v1/rpg/sessions/2/events",
+        body: {
+          expected_last_event_sequence: 17,
+          events: [
+            {
+              event_type: "table.message",
+              event_payload: {
+                message_id: expect.any(String),
+                actor_id: "GM",
+                text: "Hello everyone."
+              }
+            }
+          ]
+        }
+      })
+    )
+    const first = posts()[0]
+    expect(first.body.events[0].event_payload.message_id).not.toBe(
+      first.headers["Idempotency-Key"]
+    )
+    fireEvent.click(await screen.findByText("Retry save"))
+    await waitFor(() => expect(posts()[1]).toEqual(first))
+  })
+
+  it("offers no party edits for a read-only session", () => {
+    mount(<PartyManager session={session} actors={actors} readOnly />)
+    expect(screen.queryByText("Manage party")).toBeNull()
+    expect(request).not.toHaveBeenCalled()
+  })
+})
+
+describe("Shared session", () => {
+  it("rejects malformed codes and unsafe IDs before requesting a session", async () => {
+    mount(<SharedCampaign />)
+    fireEvent.click(screen.getByText("Join shared session"))
+    await screen.findByLabelText("Join code")
+    for (const code of [
+      "10/0",
+      "3.4/1",
+      "-3/4",
+      "10/2/3",
+      "9007199254740992/3"
+    ]) {
+      change("Join code", code)
+      expect(button("Join")).toBeDisabled()
+    }
+    expect(request).not.toHaveBeenCalled()
+  })
+
+  it("lets spectators see the board, turn and public messages without action controls", async () => {
+    request.mockResolvedValue({ ...shared, role: "spectator" })
+    await join()
+    expect(screen.getByText(/Round 2.*Bao/)).toBeVisible()
+    expect(screen.queryByLabelText("Public action")).toBeNull()
+    expect(request).toHaveBeenCalledWith({
+      method: "GET",
+      path,
+      abortSignal: expect.any(AbortSignal)
+    })
+    fireEvent.click(button("Board 17"))
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(2))
+  })
+
+  it("polls during play and stops on leaving the session", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] })
+    try {
+      await join()
+      change("Public action", "Draft")
+      request.mockResolvedValue({ ...shared, last_event_sequence: 18 })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5000)
+      })
+      await screen.findByText("Board 18")
+      fireEvent.click(button("Leave"))
+      expect(screen.queryByDisplayValue("Draft")).toBeNull()
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5000)
+      })
+      expect(request).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("limits selection to assigned characters and retries the original uncertain action after a poll", async () => {
+    await join()
+    expect(screen.queryByRole("option", { name: "Bao" })).toBeNull()
+    change("Act as", "c")
+    for (const text of [" ", "a".repeat(1001)]) {
+      change("Public action", text)
+      expect(button("Send action")).toBeDisabled()
+    }
+    change("Public action", " Cross the bridge. ")
+    request.mockRejectedValueOnce(new Error("Timeout"))
+    fireEvent.click(button("Send action"))
+    await screen.findByText("Retry save")
+    request.mockResolvedValue({ ...shared, last_event_sequence: 18 })
+    fireEvent.click(button("Board 17"))
+    await screen.findByText("Board 18")
+    fireEvent.click(button("Retry save"))
+    await waitFor(() =>
+      expect(screen.getByLabelText("Public action")).toHaveValue("")
+    )
+    expect(posts()[0]).toMatchObject({
+      path: path + "/actions",
+      headers: { "Idempotency-Key": expect.any(String) },
+      body: {
+        expected_last_event_sequence: 17,
+        actor_id: "c",
+        text: "Cross the bridge."
+      }
+    })
+    expect(posts()[1]).toEqual(posts()[0])
+  })
+
+  it("refreshes after a stale action and preserves the draft for review until rights change", async () => {
+    await join()
+    change("Public action", "Wait.")
+    request
+      .mockRejectedValueOnce({ status: 409 })
+      .mockResolvedValue({ ...shared, last_event_sequence: 18 })
+    fireEvent.click(button("Send action"))
+    await screen.findByText("Board 18")
+    expect(screen.getByDisplayValue("Wait.")).toBeVisible()
+    expect(posts()).toHaveLength(1)
+    request.mockResolvedValue({ ...shared, actor_ids: ["c"] })
+    fireEvent.click(button("Board 18"))
+    await waitFor(() =>
+      expect(screen.getByLabelText("Act as")).toHaveValue("c")
+    )
+    expect(screen.getByLabelText("Public action")).toHaveValue("")
+  })
+
+  it.each([403, 404])(
+    "hides previous session content when refresh returns %i",
+    async (status) => {
+      const client = await join()
+      change("Public action", "Draft")
+      request.mockRejectedValueOnce({ status })
+      await act(async () => {
+        await client.invalidateQueries()
+      })
+      await screen.findByRole("alert")
+      expect(screen.queryByText("You reach the bridge.")).toBeNull()
+      expect(screen.queryByText("Board 17")).toBeNull()
+      expect(screen.queryByDisplayValue("Draft")).toBeNull()
+      request.mockRejectedValueOnce({ status: 503 })
+      await act(async () => {
+        await client.invalidateQueries()
+      })
+      expect(screen.queryByText("You reach the bridge.")).toBeNull()
+    }
+  )
+
+  it("clears shared content immediately when action access is revoked", async () => {
+    await join()
+    change("Public action", "Wait.")
+    request.mockRejectedValueOnce({ status: 403 })
+    fireEvent.click(button("Send action"))
+    await screen.findByRole("alert")
+    expect(screen.queryByText("You reach the bridge.")).toBeNull()
+    expect(screen.queryByLabelText("Public action")).toBeNull()
+  })
+})
