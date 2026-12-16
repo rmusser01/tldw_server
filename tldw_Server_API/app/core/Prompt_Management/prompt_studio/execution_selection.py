@@ -14,12 +14,14 @@ if TYPE_CHECKING:
 _CASE_IDS = TypeAdapter(list[PositiveInt])
 
 
-def stored_case_ids(value: Any) -> list[int] | None:
-    """Keep legacy numeric IDs, without treating a scalar or a boolean as a case."""
+def stored_case_ids(value: Any, *, require_unique: bool = False) -> list[int] | None:
+    """Normalize legacy IDs, checking uniqueness after conversion for persisted execution."""
     if not isinstance(value, list) or any(isinstance(case_id, bool) for case_id in value):
         return None
     try:
         identifiers: list[int] = _CASE_IDS.validate_python(value)
+        if require_unique and len(identifiers) != len(set(identifiers)):
+            return None
         return identifiers
     except ValidationError:
         return None
@@ -42,7 +44,10 @@ def project_cases(
     project_id: int,
 ) -> list[dict[str, Any]]:
     """Return every requested live case in input order, deduplicated as in the API."""
-    identifiers = list(dict.fromkeys(int(item) for item in test_case_ids))
+    requested = stored_case_ids(list(test_case_ids))
+    if requested is None:
+        raise ProjectSelectionError("Invalid test case IDs")
+    identifiers = list(dict.fromkeys(requested))
     if not identifiers:
         return []
 

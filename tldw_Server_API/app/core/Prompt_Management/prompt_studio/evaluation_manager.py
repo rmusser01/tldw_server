@@ -138,7 +138,7 @@ class EvaluationManager:
 
         if evaluation_record.get("prompt_id") != prompt_id:
             raise ValueError("Prompt does not match the persisted evaluation")
-        saved_ids = stored_case_ids(evaluation_record.get("test_case_ids"))
+        saved_ids = stored_case_ids(evaluation_record.get("test_case_ids"), require_unique=True)
         if saved_ids is None or saved_ids != stored_case_ids(test_case_ids):
             raise ValueError("Requested test cases do not match the persisted evaluation")
         prompt, test_cases = execution_selection(

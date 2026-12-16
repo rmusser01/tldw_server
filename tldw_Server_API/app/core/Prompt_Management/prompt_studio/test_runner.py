@@ -807,6 +807,8 @@ class TestRunner:
         Returns:
             List of test run results
         """
+        # Keep intentional repetitions and error positions stable while provider calls yield.
+        test_case_ids = list(test_case_ids)
         execution_selection(self.db, prompt_id, test_case_ids)
         if parallel:
             # Run tests concurrently

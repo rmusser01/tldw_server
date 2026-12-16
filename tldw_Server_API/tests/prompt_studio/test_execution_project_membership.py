@@ -231,7 +231,8 @@ async def test_worker_rejects_queued_project_before_dispatch(studio, monkeypatch
     runner.assert_not_called()
 
 
-async def test_engine_rejects_stale_case_set_before_running(studio, monkeypatch):
+@pytest.mark.parametrize("invalid", ["foreign", "duplicate", "fractional"])
+async def test_engine_rejects_stale_case_set_before_running(studio, monkeypatch, invalid):
     from tldw_Server_API.app.core.Prompt_Management.prompt_studio.optimization_engine import OptimizationEngine
 
     db = studio.db
@@ -243,11 +244,17 @@ async def test_engine_rejects_stale_case_set_before_running(studio, monkeypatch)
         optimization_config={"optimizer_type": "mipro"},
         status="pending",
     )
-    db.update_optimization(job["id"], {"test_case_ids": [studio.valid[0], studio.foreign]})
+    first, second = studio.valid
+    ids = {
+        "foreign": [first, studio.foreign],
+        "duplicate": [first, str(first)],
+        "fractional": [first, second + 0.5],
+    }[invalid]
+    db.update_optimization(job["id"], {"test_case_ids": ids})
     engine = OptimizationEngine(db)
     runner = AsyncMock(side_effect=AssertionError("unexpected dispatch"))
     monkeypatch.setattr(engine.mipro, "optimize", runner)
-    with pytest.raises(ValueError, match="project"):
+    with pytest.raises(ValueError, match="project" if invalid == "foreign" else "test case"):
         await engine.optimize(job["id"])
     runner.assert_not_called()
     assert db.get_optimization(job["id"])["status"] == "pending"
@@ -268,3 +275,43 @@ async def test_case_removed_during_provider_work_never_persists_deferred_grading
         )
     studio.provider.assert_called_once()
     assert db.list_test_runs(studio.project)["test_runs"] == []
+
+
+async def test_resume_rejects_duplicate_saved_cases_without_shortening_results(studio):
+    first, second = studio.valid
+    ids = [second, first, second]
+    record = studio.db.create_evaluation(project_id=studio.project, prompt_id=studio.prompt, test_case_ids=ids)
+    with pytest.raises(ValueError, match="test case"):
+        await EvaluationManager(studio.db).run_evaluation_with_existing_record(
+            evaluation_id=record["id"], prompt_id=studio.prompt, test_case_ids=ids, provider="ollama", model="test"
+        )
+    studio.provider.assert_not_called()
+    assert studio.db.get_evaluation(record["id"]) == record
+
+
+@pytest.mark.parametrize("parallel", [False, True])
+async def test_batch_keeps_validated_repetitions_when_caller_changes_ids(studio, monkeypatch, parallel):
+    first, second = studio.valid
+    ids = [first, second, first]
+    runner = StudioRunner(studio.db)
+
+    async def run_case(*, test_case_id, **kwargs):
+        ids.clear()
+        if test_case_id == second:
+            raise ValueError("unavailable")
+        return {"test_case_id": test_case_id}
+
+    monkeypatch.setattr(runner, "run_test_case", run_case)
+    results = await runner.run_multiple_tests(studio.prompt, ids, parallel=parallel)
+    assert [result["test_case_id"] for result in results] == [first, second, first]
+    assert results[1]["error"] == "unavailable"
+
+
+async def test_fractional_case_id_cannot_select_a_different_case(studio):
+    ids = [studio.valid[0], studio.valid[1] + 0.5]
+    with pytest.raises(ValueError, match="test case"):
+        await EvaluationManager(studio.db).run_evaluation_async(studio.prompt, ids, provider="ollama", model="test")
+    with pytest.raises(ValueError, match="test case"):
+        await StudioRunner(studio.db).run_multiple_tests(studio.prompt, ids, provider="ollama", model="test")
+    studio.provider.assert_not_called()
+    assert studio.db.list_evaluations(project_id=studio.project)["evaluations"] == []
