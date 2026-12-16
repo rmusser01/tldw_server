@@ -41,7 +41,7 @@ from tldw_Server_API.app.core.AuthNZ.membership_writer import (
     TrustedMembershipReason,
     TrustedMembershipWriteContext,
 )
-from tldw_Server_API.app.core.AuthNZ.password_service import PasswordService, get_password_service
+from tldw_Server_API.app.core.AuthNZ.password_service import PasswordService, get_password_service, run_password_work
 from tldw_Server_API.app.core.AuthNZ.profile_version import (
     VersionedUserWriteGateway,
     normalize_profile_version,
@@ -420,6 +420,8 @@ class RegistrationService:
         code_info: Optional[dict[str, Any]] = None
 
         try:
+            # Hash before taking a writer. Uniqueness and code checks still run inside the transaction.
+            password_hash = await run_password_work(self.password_service.hash_password, password)
             async with self.db_pool.transaction(
                 acquire_timeout_seconds=(
                     get_authnz_transaction_policy().db_pool_acquire_timeout_seconds
@@ -480,11 +482,6 @@ class RegistrationService:
                     role = code_info.get('role_to_grant', role)
                 elif self.require_code and not privileged_creation:
                     raise InvalidRegistrationCodeError("Registration code required")
-
-                # Hash the password
-                password_hash = await asyncio.to_thread(
-                    self.password_service.hash_password, password
-                )
 
                 # Generate UUID
                 user_uuid = str(UUID(reserved_user_uuid)) if reserved_user_uuid else str(uuid4())

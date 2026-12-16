@@ -36,7 +36,7 @@ from tldw_Server_API.app.core.AuthNZ.device_label import device_label
 from tldw_Server_API.app.core.AuthNZ.email_service import _mask_email, get_email_service
 from tldw_Server_API.app.core.AuthNZ.exceptions import RollbackSignal, UserRegistrationException
 from tldw_Server_API.app.core.AuthNZ.jwt_service import get_jwt_service
-from tldw_Server_API.app.core.AuthNZ.password_service import PasswordService
+from tldw_Server_API.app.core.AuthNZ.password_service import PasswordService, run_password_work
 from tldw_Server_API.app.core.AuthNZ.repos.api_keys_repo import AuthnzApiKeysRepo
 from tldw_Server_API.app.core.AuthNZ.repos.federated_identity_repo import FederatedIdentityRepo
 from tldw_Server_API.app.core.AuthNZ.repos.mfa_repo import AuthnzMfaRepo
@@ -262,7 +262,7 @@ async def _take_address_back(users: AuthnzUsersRepo, user_id: int, address: str,
     """
     passwords = PasswordService()
     # A password nobody knows; the column is NOT NULL on SQLite, so it is replaced rather than cleared.
-    password_hash = passwords.hash_password(passwords.generate_secure_password(64))
+    password_hash = await run_password_work(passwords.hash_password, passwords.generate_secure_password(64))
     links = FederatedIdentityRepo(users.db_pool)
     await links.ensure_tables()
     try:
