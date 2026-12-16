@@ -109,7 +109,8 @@ the source in `source_ids`. Later deliveries count as duplicates. A recovered
 acceptance may refer to work that has already finished.
 
 If admission fails or an unrelated active job occupies the source, the callback
-returns HTTP 503. Redeliver the notification to resume pending work. If Jobs
+still attempts the other sources in the OneDrive batch before returning HTTP 503.
+Redeliver the batch to resume pending work. If Jobs
 cancels an admission because another job won the source reservation, the
 pending batch gets a new key for its next attempt. A partial OneDrive batch
 can be redelivered in any order. Submitted receipts and older

@@ -1004,17 +1004,22 @@ async def _submit_webhooks(
     """Acknowledge only verified submissions, so providers can retry a partial batch."""
     queued_source_ids: list[int] = []
     queued_jobs = duplicate_notifications = 0
+    admission_error: ConnectorServiceError | None = None
     for (user_id, source_id), receipts in groups.items():
         try:
             accepted, duplicates = await _connectors_service.submit_webhook_receipts(
                 db, provider=provider, user_id=user_id, source_id=source_id, receipts=receipts
             )
         except ConnectorServiceError as exc:
-            raise HTTPException(status_code=503, detail="Connector sync admission unavailable") from exc
+            # A busy source must not block independent subscriptions in the same batch.
+            admission_error = exc
+            continue
         queued_jobs += accepted
         duplicate_notifications += duplicates
         if accepted:
             queued_source_ids.append(source_id)
+    if admission_error is not None:
+        raise HTTPException(status_code=503, detail="Connector sync admission unavailable") from admission_error
     status = "queued" if queued_jobs else ("duplicate" if duplicate_notifications else "ignored")
     return _webhook_response(
         provider=provider,
