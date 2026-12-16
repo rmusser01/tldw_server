@@ -334,12 +334,12 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
               item.tone === "warning"
                 ? "bg-warn/10 text-text"
                 : "bg-surface2 text-text";
-            const className = `inline-flex min-h-9 items-center gap-1.5 rounded-md px-2 py-1 text-xs ${toneClass}`;
+            const contextControl = `${COMPOSER_TOOLBAR_TOKENS.textControl} min-w-0 max-w-full flex-wrap gap-y-0 py-1 text-start`;
             const content = (
               <>
-                <span className="font-medium">{item.label}</span>
+                <span className="min-w-0 [overflow-wrap:anywhere]">{item.label}</span>
                 {item.value && (
-                  <span className="max-w-[16rem] truncate">{item.value}</span>
+                  <span className="min-w-0 max-w-full font-normal [overflow-wrap:anywhere]">{item.value}</span>
                 )}
               </>
             );
@@ -363,21 +363,21 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
                 <div
                   key={item.id}
                   data-testid={testId}
-                  className={`inline-flex min-h-9 items-center rounded-md text-xs ${toneClass}`}
+                  className={`inline-flex min-w-0 max-w-full items-center ${COMPOSER_TOOLBAR_TOKENS.radius} ${toneClass}`}
                 >
                   {resolvedClick ? (
                     <button
                       type="button"
                       onClick={resolvedClick}
                       title={titleText}
-                      className="inline-flex min-h-9 items-center gap-1.5 rounded-l-md px-2 py-1 transition-colors hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                      className={`${contextControl} transition-colors hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus`}
                     >
                       {content}
                     </button>
                   ) : (
                     <span
                       title={titleText}
-                      className="inline-flex min-h-9 items-center gap-1.5 px-2 py-1"
+                      className={contextControl}
                     >
                       {content}
                     </span>
@@ -387,7 +387,7 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
                     onClick={item.onDismiss}
                     aria-label={dismissLabel}
                     title={dismissLabel}
-                    className="inline-flex min-h-9 min-w-8 items-center justify-center rounded-r-md px-1.5 text-text-muted transition-colors hover:bg-surface hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                    className={`${COMPOSER_TOOLBAR_TOKENS.iconButton} text-text-muted transition-colors hover:bg-surface hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus`}
                   >
                     <X className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
@@ -402,7 +402,7 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
                 onClick={resolvedClick}
                 data-testid={testId}
                 title={titleText}
-                className={`${className} transition-colors hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus`}
+                className={`${contextControl} ${toneClass} transition-colors hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus`}
               >
                 {content}
               </button>
@@ -411,7 +411,7 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
                 key={item.id}
                 data-testid={testId}
                 title={titleText}
-                className={className}
+                className={`${contextControl} ${toneClass}`}
               >
                 {content}
               </span>

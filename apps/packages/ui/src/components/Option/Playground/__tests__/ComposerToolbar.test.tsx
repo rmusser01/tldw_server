@@ -516,6 +516,36 @@ const ChipToRowHarness = () => {
 };
 
 describe("composer context review actions", () => {
+  it("keeps context review and removal separate at the shared control sizes", async () => {
+    const user = userEvent.setup();
+    const onClick = vi.fn();
+    const onDismiss = vi.fn();
+    const value = "Document".repeat(16);
+    render(
+      <ToolbarHarness
+        contextItems={[
+          { id: "web", label: "Web", value: "On", tone: "active", onClick },
+          { id: "document", label: "File", value, tone: "active", onClick, onDismiss, dismissLabel: "Remove file" },
+        ]}
+      />,
+    );
+    const review = screen.getByTitle("File: " + value);
+    const remove = screen.getByRole("button", { name: "Remove file" });
+    for (const control of [review, screen.getByTitle("Web: On")]) {
+      expect(control).toHaveClass(...COMPOSER_TOOLBAR_TOKENS.textControl.split(" "));
+    }
+    expect(remove).toHaveClass(...COMPOSER_TOOLBAR_TOKENS.iconButton.split(" "));
+    expect(screen.getByText(value)).toHaveClass("[overflow-wrap:anywhere]");
+    review.focus();
+    await user.keyboard("{Enter}{Tab}");
+    expect(remove).toHaveFocus();
+    expect(onClick).toHaveBeenCalledOnce();
+    expect(onDismiss).not.toHaveBeenCalled();
+    await user.keyboard(" ");
+    expect(onDismiss).toHaveBeenCalledOnce();
+    expect(onClick).toHaveBeenCalledOnce();
+  });
+
   it("opens Tools and focuses the row when a chip is clicked", async () => {
     render(<ChipToRowHarness />);
     expect(screen.queryByRole("region", { name: "Composer tools" })).toBeNull();
