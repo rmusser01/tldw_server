@@ -365,7 +365,7 @@ Use Monte Carlo Tree Search inspired exploration to refine prompt sequences. The
 
 Within one search, simulations with identical system and user text under the same parent reuse a prompt version. Each simulation still has its own history entry. The WebSocket and stored iteration records follow the same throttle, including the last simulation when early stopping triggers. The trace hash and preview always describe the selected version, including a winning baseline or feedback refinement.
 
-Feedback uses the completed case results to suggest a change. A changed prompt is measured against the requested metric once. The persistent score cache holds no feedback examples, so a low cached score alone can require a fresh measurement to supply them.
+Feedback selects up to five completed cases below the configured `feedback_threshold` (0–10), using the same grades as the rollout. Cases awaiting human review are excluded. A changed prompt is measured against the requested metric once. The persistent score cache holds no feedback examples, so a low cached score alone can require a fresh measurement to supply them.
 
 ```python
 config = {

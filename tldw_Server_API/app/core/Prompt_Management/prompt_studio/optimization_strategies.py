@@ -356,24 +356,27 @@ class IterativeRefinementOptimizer:
                 "iteration_history": iteration_history
             }
 
+    @staticmethod
+    def _error_example(run: dict[str, Any], score: float) -> dict[str, Any]:
+        """Pair an already graded case with its inputs and expected output for refinement."""
+        return {
+            "test_case": run.get("test_case_name"),
+            "input": run.get("inputs"),
+            "expected": run.get("expected", run.get("expected_outputs")),
+            "actual": run.get("actual", run.get("actual_output")),
+            "score": score,
+            "error": run.get("error"),
+        }
+
     def _analyze_errors(self, test_runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Analyze test runs to identify error patterns."""
         errors = []
-
         for run in test_runs:
             if reviewed_grading_mode(run) == "human_review":
                 continue
-            if not run.get("success") or run.get("scores", {}).get("aggregate_score", 0) < 0.8:
-                error_info = {
-                    "test_case": run.get("test_case_name"),
-                    "input": run.get("inputs"),
-                    "expected": run.get("expected", run.get("expected_outputs")),
-                    "actual": run.get("actual", run.get("actual_output")),
-                    "score": run.get("scores", {}).get("aggregate_score", 0),
-                    "error": run.get("error")
-                }
-                errors.append(error_info)
-
+            score = run.get("scores", {}).get("aggregate_score", 0)
+            if not run.get("success") or score < 0.8:
+                errors.append(self._error_example(run, score))
         return errors
 
     async def _generate_refinement(

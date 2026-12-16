@@ -216,7 +216,6 @@ class MCTSOptimizer:
         best_prompt_id = initial_prompt_id
         best_path = _trace_identity(base_prompt)
         rollouts = _Rollouts()
-
         class BaselineOptions(TypedDict, total=False):
             provider_credentials: ProviderCallCredentials
             on_provider_success: Callable[[], Awaitable[None]] | None
@@ -945,8 +944,8 @@ class MCTSOptimizer:
                 ):
                     return float(cached), prompt_id, state.errors.get(eval_cache_key, [])
 
-            runs: list[dict[str, Any]] = []
-            case_kwargs = {"case_results": runs} if refiner else {}
+            runs: list[tuple[dict[str, Any], float]] = []
+            case_kwargs: dict[str, Any] = {"case_results": runs} if refiner else {}
             with collect_evaluation_failures() as failures:
                 score = await self._evaluate_prompt(
                     prompt_id,
@@ -956,7 +955,13 @@ class MCTSOptimizer:
                     **runner_kwargs,
                     **case_kwargs,
                 )
-            errors = refiner._analyze_errors(runs)[:5] if refiner and score * 10 < feedback_threshold else []
+            errors = []
+            if refiner and score * 10 < feedback_threshold:
+                for run, grade in runs:
+                    if grade * 10 < feedback_threshold:
+                        errors.append(refiner._error_example(run, grade))
+                        if len(errors) == 5:
+                            break
             if cache_allowed and not failures:
                 self._eval_cache[eval_cache_key] = score
                 if refiner:
@@ -1037,7 +1042,7 @@ class MCTSOptimizer:
         *,
         provider_credentials: ProviderCallCredentials | None = None,
         on_provider_success: Callable[[], Awaitable[None]] | None = None,
-        case_results: list[dict[str, Any]] | None = None,
+        case_results: list[tuple[dict[str, Any], float]] | None = None,
         strict_provider_errors: bool = False,
     ) -> float:
         scores = CaseScores(prompt_id)
@@ -1062,8 +1067,6 @@ class MCTSOptimizer:
                 if provider_credentials is not None:
                     runner_kwargs["provider_credentials"] = provider_credentials
                 result = await self.test_runner.run_single_test(**runner_kwargs)
-                if case_results is not None:
-                    case_results.append(result)
             except _MCTS_NONCRITICAL_EXCEPTIONS as e:
                 if strict_provider_errors:
                     raise
@@ -1073,7 +1076,9 @@ class MCTSOptimizer:
                     self._counters["evaluator_timeouts"] = self._counters.get("evaluator_timeouts", 0) + 1
                 scores.fail(tc_id, "evaluation_timeout" if timed_out else "evaluation_error")
                 continue
-            scores.add(tc_id, result, metric_key, fallback=True)
+            grade = scores.add(tc_id, result, metric_key, fallback=True)
+            if case_results is not None and grade is not None:
+                case_results.append((result, grade))
         if not scores.validated and strict_provider_errors:
             raise ValueError("Optimization requires one validated baseline result")
         return scores.mean

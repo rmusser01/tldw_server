@@ -76,11 +76,11 @@ class CaseScores:
 
     def add(
         self, case_id: int, result: dict[str, Any], metric: str = "aggregate_score", *, fallback: bool = False
-    ) -> None:
-        """Apply the case's grading contract before the strategy's ordinary metric selection."""
+    ) -> float | None:
+        """Return the grade used for comparison, or None for an excluded manual review."""
         grading_mode = reviewed_grading_mode(result)
         if grading_mode == "human_review":
-            return
+            return None
         if grading_mode == "exact_response" and metric == "accuracy":
             metric = "aggregate_score"
         scores = result.get("scores")
@@ -90,7 +90,7 @@ class CaseScores:
             # Only public, normalized provider codes may be included in durable results.
             reason = code if isinstance(code, str) and code in PROVIDER_STREAM_ERROR_MESSAGES else "case_failed"
             self.fail(case_id, reason)
-            return
+            return 0.0
         value = scores.get(metric) if isinstance(scores, Mapping) else None
         if value is None and fallback and isinstance(scores, Mapping):
             value = scores.get("aggregate_score")
@@ -104,13 +104,14 @@ class CaseScores:
             score = float(value)
         except (TypeError, ValueError, OverflowError):
             self.fail(case_id, "invalid_score")
-            return
+            return 0.0
         if not isfinite(score):
             self.fail(case_id, "invalid_score")
-            return
+            return 0.0
         self.total += score
         self.attempted += 1
         self.validated += 1
+        return score
 
     @property
     def mean(self) -> float:
