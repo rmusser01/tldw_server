@@ -517,11 +517,11 @@ export const PlaygroundUserMessageBubble: React.FC<Props> = (props) => {
                 }
                 onClick={props.onSwipePrev}
                 aria-label={t("playground:branch.previousVariant", "Previous branch") as string}
-                className="inline-flex h-7 w-7 items-center justify-center rounded hover:bg-surface2 hover:text-text disabled:cursor-not-allowed disabled:opacity-40 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-lg [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 hover:bg-surface2 hover:text-text disabled:cursor-not-allowed disabled:opacity-40 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
               >
                 <ChevronLeft className="size-3.5" aria-hidden="true" />
               </button>
-              <span className="px-1 text-[11px] font-medium">
+              <span className="px-1 text-caption font-medium">
                 {(props.activeVariantIndex ?? props.variants!.length - 1) + 1} /{" "}
                 {props.variants!.length}
               </span>
@@ -535,7 +535,7 @@ export const PlaygroundUserMessageBubble: React.FC<Props> = (props) => {
                 }
                 onClick={props.onSwipeNext}
                 aria-label={t("playground:branch.nextVariant", "Next branch") as string}
-                className="inline-flex h-7 w-7 items-center justify-center rounded hover:bg-surface2 hover:text-text disabled:cursor-not-allowed disabled:opacity-40 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-lg [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 hover:bg-surface2 hover:text-text disabled:cursor-not-allowed disabled:opacity-40 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
               >
                 <ChevronRight className="size-3.5" aria-hidden="true" />
               </button>

@@ -53,7 +53,7 @@ const ErrorBubble: React.FC<{
           type="button"
           onClick={() => setShowDetails((prev) => !prev)}
           title={showDetails ? toggleLabels.hide : toggleLabels.show}
-          className="mt-2 min-h-11 text-xs font-medium text-text underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus xl:min-h-8">
+          className="mt-2 min-h-11 rounded-lg text-control font-medium text-text underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus xl:min-h-8">
           {showDetails ? toggleLabels.hide : toggleLabels.show}
         </button>
       )}
@@ -73,7 +73,7 @@ const ErrorBubble: React.FC<{
               key={action.id}
               type="button"
               onClick={action.onClick}
-              className="min-h-11 rounded border border-danger/40 bg-surface px-2 py-1 text-[11px] font-medium text-text transition hover:bg-danger/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus xl:min-h-8"
+              className="min-h-11 rounded-lg border border-danger/40 bg-surface px-2 py-1 text-control font-medium text-text transition hover:bg-danger/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus xl:min-h-8"
             >
               {action.label}
             </button>

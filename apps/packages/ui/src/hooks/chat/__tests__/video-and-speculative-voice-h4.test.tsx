@@ -133,7 +133,7 @@ describe("H4.7 M04-M05 Video Cards/Tombstones & M10 Rollout-Gated Speculative Vo
         onSaveCopy={onSave}
       />
     )
-    expect(screen.getByText("Ephemeral preview")).toBeTruthy()
+    expect(screen.getByText("Ephemeral preview")).toHaveClass("text-caption")
     fireEvent.click(screen.getByRole("button", { name: "Save copy" }))
     expect(onSave).toHaveBeenCalledWith("vid-1")
 
@@ -153,7 +153,10 @@ describe("H4.7 M04-M05 Video Cards/Tombstones & M10 Rollout-Gated Speculative Vo
       />
     )
     expect(screen.getByText("Live frames are never saved")).toBeTruthy()
-    fireEvent.click(screen.getByRole("button", { name: "Pause" }))
+    const pause = screen.getByRole("button", { name: "Pause" })
+    expect(pause.parentElement).toHaveClass("flex-wrap")
+    expect(pause).toHaveClass("min-h-8", "rounded-lg", "text-control")
+    fireEvent.click(pause)
     expect(onControl).toHaveBeenCalledWith("pause")
 
     render(

@@ -690,7 +690,10 @@ describe("PlaygroundMessage error recovery integration", () => {
             ]}
           />
         )
-        await user.click(screen.getByRole("button", { name: "Retry same model" }))
+        const retryButton = screen.getByRole("button", { name: "Retry same model" })
+        expect(retryButton).toHaveClass("rounded-lg", "text-control", "min-h-11")
+        retryButton.focus()
+        await user.keyboard("{Enter}")
         await user.click(screen.getByRole("button", { name: "Switch model" }))
         const fallbackButton = screen.getByRole("button", { name: "Try provider fallback" })
         expect(fallbackButton).toBeDisabled()
@@ -1133,7 +1136,12 @@ describe("PlaygroundMessage error recovery integration", () => {
       variantIndex: 0
     })
 
-    await user.click(screen.getByTestId("playground-image-variant-compare-0"))
+    const compare = screen.getByTestId("playground-image-variant-compare-0")
+    expect(compare).toHaveClass("text-control", "min-h-7")
+    expect(compare).toHaveAttribute("aria-expanded", "false")
+    await user.click(compare)
+    expect(compare).toHaveAttribute("aria-expanded", "true")
+    expect(screen.getByText("Active")).toHaveClass("text-label", "uppercase")
     expect(
       screen.getByTestId("playground-image-variant-compare-preview")
     ).toBeInTheDocument()

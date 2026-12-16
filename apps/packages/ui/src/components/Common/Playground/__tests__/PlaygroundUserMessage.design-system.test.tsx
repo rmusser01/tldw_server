@@ -87,6 +87,20 @@ const renderUserMessage = (
   )
 
 describe("Playground user message design-system badges", () => {
+  it("keeps a readable counter and touch-sized branch controls", () => {
+    const previous = vi.fn()
+    renderUserMessage({
+      variants: [{ id: "a" }, { id: "b" }],
+      activeVariantIndex: 1,
+      onSwipePrev: previous
+    })
+    expect(screen.getByText("2 / 2")).toHaveClass("text-caption")
+    const back = screen.getByRole("button", { name: "Previous branch" })
+    expect(back).toHaveClass("[@media(pointer:coarse)]:min-h-11")
+    fireEvent.click(back)
+    expect(previous).toHaveBeenCalledOnce()
+  })
+
   it("renders system and message-type chips through the shared Badge", () => {
     renderUserMessage({
       role: "system",

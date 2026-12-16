@@ -124,6 +124,12 @@ import {
   CHAT_MESSAGE_OPACITY_ALPHA
 } from "@/services/settings/chat-opacity-css-vars"
 
+const variantActionClass =
+  "min-h-7 max-w-full rounded-lg border [@media(pointer:coarse)]:min-h-11 text-control"
+
+const warningActionClass =
+  "min-h-11 rounded-lg border border-warn/40 bg-surface px-2 py-1 text-control font-medium text-warn transition hover:bg-warn/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus xl:min-h-8"
+
 const Markdown = React.lazy(() => import("../../Common/Markdown"))
 const MarkdownHeadingScope = React.lazy(() =>
   import("../../Common/Markdown").then(module => ({
@@ -221,7 +227,7 @@ const ErrorBubble: React.FC<{
           type="button"
           onClick={() => setShowDetails((prev) => !prev)}
           title={showDetails ? toggleLabels.hide : toggleLabels.show}
-          className="mt-2 min-h-11 text-xs font-medium text-text underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus xl:min-h-8">
+          className="mt-2 min-h-11 rounded-lg text-control font-medium text-text underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus xl:min-h-8">
           {showDetails ? toggleLabels.hide : toggleLabels.show}
         </button>
       )}
@@ -236,7 +242,7 @@ const ErrorBubble: React.FC<{
             <RecoveryActionButton
               key={action.id}
               action={action}
-              className="min-h-11 rounded border border-danger/40 bg-surface px-2 py-1 text-[11px] font-medium text-text transition hover:bg-danger/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus xl:min-h-8"
+              className="min-h-11 rounded-lg border border-danger/40 bg-surface px-2 py-1 text-control font-medium text-text transition hover:bg-danger/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus xl:min-h-8"
             />
           ))}
         </div>
@@ -263,7 +269,7 @@ const EmptyAssistantResponseNotice: React.FC<{
           <RecoveryActionButton
             key={action.id}
             action={action}
-            className="rounded border border-warn/40 bg-surface px-2 py-1 text-[11px] font-medium text-warn transition hover:bg-warn/10"
+            className={warningActionClass}
           />
         ))}
       </div>
@@ -2604,7 +2610,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                 {props.isBot && !isSystemMessage && resolvedResponseModel && (
                   <span
                     data-testid="message-model-badge"
-                    className="inline-flex items-center rounded-full border border-border bg-surface2 px-1.5 py-0.5 text-[10px] font-medium text-text-muted"
+                    className="inline-flex items-center rounded-full border border-border bg-surface2 px-1.5 py-0.5 text-caption font-medium text-text-muted"
                     title={
                       savedGeneration?.provider && savedGeneration?.model
                         ? `${savedGeneration.provider} · ${resolvedResponseModel}`
@@ -2668,14 +2674,14 @@ const PlaygroundMessageImpl = (props: Props) => {
                     {props.compareError && (
                       <div
                         aria-label={compareErrorLabel}
-                        className="flex items-center gap-2 rounded-md border border-danger/30 bg-danger/5 px-3 py-2">
+                        className="flex flex-wrap items-center gap-2 rounded-lg border border-danger/30 bg-danger/5 [overflow-wrap:anywhere] px-3 py-2">
                         <AlertTriangle className="h-4 w-4 flex-shrink-0 text-danger" aria-hidden="true" />
                         <div className="min-w-0 flex-1">
                           <p className="text-xs font-medium text-danger">
                             {t("playground:compareErrorTitle", "Response failed")}
                           </p>
                           {props.compareErrorModelLabel && (
-                            <p className="text-[10px] text-text-muted">
+                            <p className="text-caption text-text-muted">
                               {props.compareErrorModelLabel}
                             </p>
                           )}
@@ -2684,7 +2690,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                           <button
                             type="button"
                             onClick={props.onCompareRetry}
-                            className="rounded border border-danger/30 px-2 py-0.5 text-[10px] text-danger hover:bg-danger/10"
+                            className={`${variantActionClass} border-danger/30 px-2 py-0.5 text-danger hover:bg-danger/10`}
                           >
                             {t("playground:compareRetry", "Retry")}
                           </button>
@@ -2765,7 +2771,7 @@ const PlaygroundMessageImpl = (props: Props) => {
             >
               <div
                 data-testid="message-fallback-audit"
-                className="text-[11px] text-text-muted"
+                className="text-caption text-text-muted"
               >
                 {fallbackAudit.resolvedTarget && (
                   <span>
@@ -2794,7 +2800,7 @@ const PlaygroundMessageImpl = (props: Props) => {
           {isImageGenerationAssistantEvent && imageGenerationEventSummary && (
             <div
               data-testid="playground-image-event-card"
-              className="rounded-md border border-primary/25 bg-primary/5 px-3 py-2 text-xs text-text"
+              className="min-w-0 rounded-lg border border-primary/25 bg-primary/5 px-3 py-2 text-caption text-text [overflow-wrap:anywhere]"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-semibold text-primaryStrong">
@@ -2805,13 +2811,13 @@ const PlaygroundMessageImpl = (props: Props) => {
                 </span>
                 <div className="flex flex-wrap items-center gap-1.5">
                   {imageGenerationEventSummary.sourceLabel && (
-                    <span className="rounded-full border border-primary/30 bg-surface px-2 py-0.5 text-[11px] text-primaryStrong">
+                    <span className="rounded-full border border-primary/30 bg-surface px-2 py-0.5 text-caption text-primaryStrong">
                       {imageGenerationEventSummary.sourceLabel}
                     </span>
                   )}
                   {imageGenerationEventSummary.syncLabel && (
                     <span
-                      className={`rounded-full border px-2 py-0.5 text-[11px] ${
+                      className={`rounded-full border px-2 py-0.5 text-caption ${
                         imageGenerationEventSummary.syncStatus === "failed"
                           ? "border-danger/40 bg-danger/10 text-danger"
                           : imageGenerationEventSummary.syncStatus === "synced"
@@ -2834,14 +2840,14 @@ const PlaygroundMessageImpl = (props: Props) => {
                 {imageGenerationEventSummary.chips.map((chip, index) => (
                   <span
                     key={`img-event-chip-${index}-${chip}`}
-                    className="rounded-full border border-border/70 bg-surface px-2 py-0.5 text-[11px] text-text-muted"
+                    className="rounded-full border border-border/70 bg-surface px-2 py-0.5 text-caption text-text-muted"
                   >
                     {chip}
                   </span>
                 ))}
               </div>
               {imageGenerationEventSummary.refineLabel && (
-                <div className="mt-2 text-[11px] text-text-muted">
+                <div className="mt-2 text-caption text-text-muted">
                   {imageGenerationEventSummary.refineLabel}
                 </div>
               )}
@@ -2850,7 +2856,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                   data-testid="playground-image-variant-strip"
                   className="mt-3 rounded-md border border-border/70 bg-surface/50 p-2"
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-caption">
                     <span className="font-medium text-text-muted">
                       {String(
                         t(
@@ -2868,7 +2874,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                         <button
                           type="button"
                           data-testid="playground-image-variant-keep-active"
-                          className="rounded border border-success/35 bg-success/10 px-2 py-0.5 text-[11px] font-medium text-success hover:bg-success/15"
+                          className={`${variantActionClass} border-success/35 bg-success/10 px-2 py-0.5 font-medium text-success hover:bg-success/15`}
                           onClick={() =>
                             props.onKeepImageVariant?.({
                               messageId: props.messageId,
@@ -2886,7 +2892,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                         <button
                           type="button"
                           data-testid="playground-image-variant-delete-all"
-                          className="rounded border border-danger/35 bg-danger/10 px-2 py-0.5 text-[11px] font-medium text-danger hover:bg-danger/15"
+                          className={`${variantActionClass} border-danger/35 bg-danger/10 px-2 py-0.5 font-medium text-danger hover:bg-danger/15`}
                           onClick={() =>
                             props.onDeleteAllImageVariants?.({
                               messageId: props.messageId
@@ -2906,7 +2912,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                       return (
                         <div
                           key={`image-variant-${entry.index}`}
-                          className={`rounded border p-1 ${
+                          className={`max-w-full rounded-lg border p-1 ${
                             isActive
                               ? "border-primary/60 bg-primary/10"
                               : "border-border/70 bg-surface"
@@ -2915,6 +2921,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                           <button
                             type="button"
                             data-testid={`playground-image-variant-select-${entry.index}`}
+                            aria-pressed={isActive}
                             className="flex flex-col items-center gap-1"
                             onClick={() =>
                               props.onSelectImageVariant?.({
@@ -2933,7 +2940,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                               className="h-12 w-12 rounded object-cover"
                               loading="lazy"
                             />
-                            <span className="text-[10px] text-text-muted">
+                            <span className="text-caption text-text-muted">
                               {String(
                                 t("playground:imageGeneration.variantLabel", "V{{index}}", {
                                   index: entry.index + 1
@@ -2946,7 +2953,8 @@ const PlaygroundMessageImpl = (props: Props) => {
                               <button
                                 type="button"
                                 data-testid={`playground-image-variant-compare-${entry.index}`}
-                                className="rounded border border-border px-1.5 py-0.5 text-[10px] text-text-muted hover:bg-surface2"
+                                aria-expanded={isCompared}
+                                className={`${variantActionClass} border-border px-1.5 py-0.5 text-text-muted hover:bg-surface2`}
                                 onClick={() =>
                                   setCompareVariantIndex((prev) =>
                                     prev === entry.index ? null : entry.index
@@ -2968,7 +2976,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                               <button
                                 type="button"
                                 data-testid={`playground-image-variant-delete-${entry.index}`}
-                                className="rounded border border-danger/35 px-1.5 py-0.5 text-[10px] text-danger hover:bg-danger/10"
+                                className={`${variantActionClass} border-danger/35 px-1.5 py-0.5 text-danger hover:bg-danger/10`}
                                 onClick={() =>
                                   props.onDeleteImageVariant?.({
                                     messageId: props.messageId,
@@ -2991,7 +2999,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                       className="mt-2 grid gap-2 sm:grid-cols-2"
                     >
                       <div className="rounded border border-border/70 bg-surface p-2">
-                        <p className="mb-1 text-[10px] font-medium uppercase tracking-wide text-text-muted">
+                        <p className="mb-1 text-label font-medium uppercase tracking-wide text-text-muted">
                           {t("playground:imageGeneration.activeVariant", "Active")}
                         </p>
                         <img
@@ -3005,7 +3013,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                         />
                       </div>
                       <div className="rounded border border-border/70 bg-surface p-2">
-                        <p className="mb-1 text-[10px] font-medium uppercase tracking-wide text-text-muted">
+                        <p className="mb-1 text-label font-medium uppercase tracking-wide text-text-muted">
                           {t("playground:imageGeneration.compareVariant", "Compare")}
                         </p>
                         <img
@@ -3303,7 +3311,7 @@ const PlaygroundMessageImpl = (props: Props) => {
               role="status"
               aria-live="polite"
               title={streamTransportInterruptionReason || undefined}
-              className="inline-flex items-center rounded-md border border-border/60 bg-surface px-2 py-1 text-[11px] font-medium text-text-muted">
+              className="inline-flex items-center rounded-md border border-border/60 bg-surface px-2 py-1 text-caption font-medium text-text-muted">
               {t(
                 "playground:errorRecovery.partialSavedMarker",
                 "Connection dropped. Partial response saved."
@@ -3318,7 +3326,7 @@ const PlaygroundMessageImpl = (props: Props) => {
               <p className="font-medium">
                 <span
                   data-interruption-label
-                  className="mr-1.5 inline-flex items-center rounded border border-warn/40 px-1.5 py-0.5 text-[11px] font-semibold">
+                  className="mr-1.5 inline-flex items-center rounded border border-warn/40 px-1.5 py-0.5 text-caption font-semibold">
                   {stoppedGeneration
                     ? t("playground:errorRecovery.stoppedLabel", "Stopped")
                     : t("playground:errorRecovery.interruptedLabel", "Interrupted")}
@@ -3345,7 +3353,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                     <RecoveryActionButton
                       key={action.id}
                       action={action}
-                      className="rounded border border-warn/40 bg-surface px-2 py-1 text-[11px] font-medium text-warn transition hover:bg-warn/10"
+                      className={warningActionClass}
                     />
                   ))}
                 </div>
