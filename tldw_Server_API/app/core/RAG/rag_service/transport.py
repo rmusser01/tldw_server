@@ -422,11 +422,13 @@ async def log_rag_queries_for_org_context(
     request_like: Any = None,
     current_user: Optional[Any] = None,
     units: int = 1,
+    admitted_org_id: int | None = None,
 ) -> None:
-    """Best-effort RAG query usage logger for an HTTP/MCP request context."""
+    """Record one operation, retrying each scope with the original ledger identity and UTC day."""
     if units <= 0:
         return
     try:
+        from tldw_Server_API.app.core.Billing.enforcement import get_billing_enforcer
         from tldw_Server_API.app.core.DB_Management.Resource_Daily_Ledger import (
             LedgerEntry,
             ResourceDailyLedger,
@@ -435,30 +437,27 @@ async def log_rag_queries_for_org_context(
         ledger = ResourceDailyLedger()
         await ledger.initialize()
         now = datetime.now(timezone.utc)
+        op_id = f"rag:{uuid4()}"
+
+        async def record(scope: str, entity: Any) -> None:
+            entry = LedgerEntry(scope, str(entity), "rag_queries", int(units), op_id, now)
+            try:
+                await ledger.add(entry)
+            except Exception:  # noqa: BLE001 - the first write may already have committed
+                try:
+                    await ledger.add(entry)
+                except Exception:  # noqa: BLE001 - still attempt the other counter
+                    logger.warning("RAG query ledger write failed for scope={}", scope)
+
         user_id = getattr(current_user, "id", None)
         if user_id is not None:
-            await ledger.add(
-                LedgerEntry(  # type: ignore[call-arg]
-                    entity_scope="user",
-                    entity_value=str(user_id),
-                    category="rag_queries",
-                    units=int(units),
-                    op_id=f"rag:user:{user_id}:{uuid4()}",
-                    occurred_at=now,
-                )
-            )
-        org_id = await resolve_org_id_for_rag_context(request_like=request_like, current_user=current_user)
+            await record("user", user_id)
+        org_id = admitted_org_id
+        if org_id is None:
+            org_id = await resolve_org_id_for_rag_context(request_like=request_like, current_user=current_user)
         if org_id is not None:
-            await ledger.add(
-                LedgerEntry(  # type: ignore[call-arg]
-                    entity_scope="org",
-                    entity_value=str(org_id),
-                    category="rag_queries",
-                    units=int(units),
-                    op_id=f"rag:{org_id}:{uuid4()}",
-                    occurred_at=now,
-                )
-            )
+            await record("org", org_id)
+            get_billing_enforcer().invalidate_cache(org_id)
     except Exception:  # noqa: BLE001 - ledger failures must not impact callers.
         logger.debug("RAG query logging failed; continuing without usage record", exc_info=True)
 
