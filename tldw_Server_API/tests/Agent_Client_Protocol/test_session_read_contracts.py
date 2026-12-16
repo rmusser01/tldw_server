@@ -175,7 +175,7 @@ async def test_health_stream_matches_legacy_and_has_bounded_reads(store, monkeyp
     assert len(reads) == 1
     assert "count(" not in reads[0]
     assert "content" not in reads[0]
-    assert "user" in reads[0]
+    assert "m.role = 'assistant'" in reads[0]
 
 
 def test_structured_artifact_projection_does_not_repeat_a_display_copy():
@@ -187,3 +187,21 @@ def test_structured_artifact_projection_does_not_repeat_a_display_copy():
     message = {"role": "assistant", "content": content, "raw_result": {"content": content, "artifact": other}}
     assert _message_artifacts(message) == [item, other]
     assert _message_artifacts({"content": {"artifact": item}}) == [item]
+
+
+@pytest.mark.asyncio
+async def test_streaming_health_ignores_system_prompt_metadata(store: ACPSessionStore) -> None:
+    """Only result envelopes provide failure evidence in the persisted session view."""
+    db = store.get_db()
+    since = datetime(2025, 1, 1, tzinfo=timezone.utc)
+    prompt = {"role": "system", "content": "Instructions", "metadata": {"status": "policy_denied"}}
+    db.record_prompt("s1", [prompt], {"content": "ok"})
+    db.register_session("failed", 1)
+    db.record_prompt("failed", [prompt], {"content": [{"status": "runner_failed"}, {"code": "runner_failed"}]})
+
+    records = await store.list_sessions_with_messages_since(since=since)
+    expected = health.summarize_execution_health(sessions=records, agents=[])
+    assert expected["sessions"]["total"] == 2  # nosec B101 - pytest regression check
+    assert expected["failure_buckets"]["governance_denials"] == 0  # nosec B101 - pytest regression check
+    assert expected["failure_buckets"]["runner_session_failures"] == 1  # nosec B101 - pytest regression check
+    assert await store.summarize_execution_health(since=since, agents=[]) == expected  # nosec B101 - pytest regression check

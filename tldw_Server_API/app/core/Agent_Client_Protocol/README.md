@@ -18,7 +18,7 @@ Agent_Client_Protocol is the server-side integration layer for ACP-compatible co
 
 - Register, list, inspect, and health-check configured agent profiles.
 - Persisted events use an owner-scoped count and page from the same snapshot. Event indices are global to the session. The artifact endpoint reads structured prompt and result blocks before falling back to legacy display content. Repeated IDs within one message appear once.
-- Execution health streams session evidence and non-user results without retaining the entire transcript. The admin export path still supports complete records.
+- Execution health streams session evidence and assistant results without retaining the entire transcript. Status fields in user or system prompt metadata do not count as execution failures. The admin export path still supports complete records.
 - Create, prompt, cancel, close, fork, reconcile, and diagnose ACP sessions.
 - Stream agent events, including thinking, tool calls, tool results, file changes, terminal output, permission requests, status changes, token usage, and lifecycle events.
 - Launch local runner processes from `[ACP]` config or environment overrides.
