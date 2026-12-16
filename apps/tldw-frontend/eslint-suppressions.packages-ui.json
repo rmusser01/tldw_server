@@ -472,16 +472,6 @@
       "count": 1
     }
   },
-  "packages/ui/src/components/Folders/FolderPicker.tsx": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 1
-    }
-  },
-  "packages/ui/src/components/Folders/FolderToolbar.tsx": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 1
-    }
-  },
   "packages/ui/src/components/Icons/AliBaBaCloud.tsx": {
     "react/no-unknown-property": {
       "count": 2
