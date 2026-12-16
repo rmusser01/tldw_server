@@ -16,6 +16,7 @@
  * or five minutes pass (W7-9b, hooks/chat/notes-read-access.ts).
  */
 import React from "react"
+import { handleSuggestionKey } from "@/hooks/useComposerCombobox"
 import { recordNotesReadFailure, useNotesReadable } from "@/hooks/chat/notes-read-access"
 import { watchChatAccountChanges } from "@/services/chat-account-boundary"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
@@ -75,7 +76,7 @@ export const useNoteMentions = ({
       }),
     []
   )
-  React.useEffect(() => () => pickRef.current?.abort(), [])
+  const cancelPick = React.useCallback(() => pickRef.current?.abort(), [])
 
   const syncCaret = React.useCallback(() => {
     const textarea = textareaRef.current
@@ -94,6 +95,8 @@ export const useNoteMentions = ({
   const query = trigger?.query ?? ""
   const key = JSON.stringify([accountEpoch, query])
   const current = open && readable && search?.key === key ? search : null
+  // A pick can finish after the user edits the draft or dismisses the list.
+  React.useLayoutEffect(() => cancelPick, [cancelPick, value, key, open, readable])
   const results = current?.rows ?? []
   const status: NoteMentionStatus = readable ? (current?.status ?? "loading") : "denied"
 
@@ -131,7 +134,6 @@ export const useNoteMentions = ({
       pickRef.current?.abort()
       const controller = new AbortController()
       pickRef.current = controller
-      const pickedFrom = { value, key }
       let note: NoteRow
       try {
         note = await fetchNote(row.id, controller.signal)
@@ -141,13 +143,13 @@ export const useNoteMentions = ({
         return
       }
       // A newer query, draft or account makes this pick stale.
-      if (controller.signal.aborted || pickRef.current !== controller || pickedFrom.key !== key) return
+      if (controller.signal.aborted || pickRef.current !== controller) return
       pickRef.current = null
       const pinned = noteToPinnedResult(note)
       const { ragPinnedResults, setRagPinnedResults } = useStoreMessageOption.getState()
       const pins = ragPinnedResults ?? []
       if (!pins.some((result) => result.id === pinned.id)) setRagPinnedResults([...pins, pinned])
-      const next = removeNoteTrigger(pickedFrom.value, trigger)
+      const next = removeNoteTrigger(value, trigger)
       onSetMessage(next.text)
       requestAnimationFrame(() => {
         const textarea = textareaRef.current
@@ -161,36 +163,18 @@ export const useNoteMentions = ({
 
   /** True when the key belonged to the picker. */
   const handleKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (!open) return false
-    // An IME commit, or Ctrl/Cmd+Enter (send), belongs to the composer.
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return false
-    if (event.ctrlKey || event.metaKey || event.altKey) return false
-    const count = results.length
-    if ((event.key === "ArrowDown" || event.key === "ArrowUp") && count > 0) {
+    if (!open || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return false
+    if (handleSuggestionKey(event, {
+      items: results,
+      activeIndex,
+      setActiveIndex,
+      select,
+      dismiss: () => setDismissedAt(value)
+    })) return true
+    // "/note" with nothing to pick yet is not a message to send.
+    if (trigger?.kind === "command" && event.key === "Enter") {
       event.preventDefault()
-      setActiveIndex((index) =>
-        event.key === "ArrowDown" ? (index + 1) % count : (index - 1 + count) % count
-      )
       return true
-    }
-    if (event.key === "Escape") {
-      event.preventDefault()
-      setDismissedAt(value)
-      return true
-    }
-    if (event.shiftKey) return false
-    if (event.key === "Enter" || event.key === "Tab") {
-      const row = status === "ready" ? results[activeIndex] : undefined
-      if (row) {
-        event.preventDefault()
-        void select(row)
-        return true
-      }
-      // "/note" with nothing to pick yet is not a message to send.
-      if (trigger?.kind === "command" && event.key === "Enter") {
-        event.preventDefault()
-        return true
-      }
     }
     return false
   }
@@ -205,6 +189,7 @@ export const useNoteMentions = ({
     setActiveIndex,
     select,
     handleKeyDown,
+    cancelPick,
     syncCaret,
     clearCaret
   }

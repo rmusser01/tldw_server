@@ -132,6 +132,43 @@ describe("ComposerTextarea note mentions", () => {
     expect(textarea.getAttribute("aria-activedescendant")).toBeTruthy()
   })
 
+  it("leaves selection and composition keys with the editor until composition ends", async () => {
+    renderComposer({ value: "@", displayValue: "@" })
+    const textarea = typedAtEnd()
+    const first = await screen.findByRole("option", { name: /Rebase notes/ })
+    expect(fireEvent.keyDown(textarea, { key: "ArrowDown", shiftKey: true })).toBe(true)
+    fireEvent.compositionStart(textarea)
+    for (const key of ["ArrowDown", "Tab", "Enter", "Escape"]) {
+      expect(fireEvent.keyDown(textarea, { key })).toBe(true)
+    }
+    expect(textarea).toHaveAttribute("aria-activedescendant", first.id)
+    expect(io.getNote).not.toHaveBeenCalled()
+    fireEvent.compositionEnd(textarea)
+    fireEvent.keyDown(textarea, { key: "ArrowDown" })
+    await act(async () => { fireEvent.keyDown(textarea, { key: "Tab" }) })
+    expect(io.getNote).toHaveBeenCalledWith(8, expect.anything())
+  })
+
+  it.each(["draft edit", "Escape", "composition", "blur"])("ignores a late note after %s", async reason => {
+    let finish!: () => void
+    io.getNote.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ id: 7, title: "Old note", content: "Old text" })
+    }))
+    const { props, rerender } = renderComposer({ value: "@", displayValue: "@" })
+    const textarea = typedAtEnd()
+    await screen.findByRole("option", { name: /Rebase notes/ })
+    fireEvent.keyDown(textarea, { key: "Enter" })
+    expect(io.getNote).toHaveBeenCalledOnce()
+    if (reason === "draft edit") {
+      rerender(<MemoryRouter><ComposerTextarea {...props} value="new draft" displayValue="new draft" /></MemoryRouter>)
+    } else if (reason === "composition") fireEvent.compositionStart(textarea)
+    else if (reason === "blur") fireEvent.blur(textarea)
+    else fireEvent.keyDown(textarea, { key: "Escape" })
+    await act(async () => finish())
+    expect(props.onSetMessage).not.toHaveBeenCalled()
+    expect(useStoreMessageOption.getState().ragPinnedResults).toEqual([])
+  })
+
   it("attaches the picked note as pinned context and removes the @ text", async () => {
     const { props } = renderComposer({ value: "Compare @reb", displayValue: "Compare @reb" })
     const textarea = typedAtEnd()

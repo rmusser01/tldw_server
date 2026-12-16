@@ -296,6 +296,24 @@ describe("ComposerTextarea browser-tab suggestions", () => {
     expect(screen.getByRole("textbox", { name: "Message input" })).toHaveFocus()
   })
 
+  it("ignores unmarked tab suggestion keys during composition", () => {
+    const props = tabProps()
+    render(<ComposerTextarea {...props} />)
+    const textarea = screen.getByRole("textbox", { name: "Message input" })
+    const first = textarea.getAttribute("aria-activedescendant")
+    fireEvent.compositionStart(textarea)
+    for (const key of ["ArrowDown", "Enter", "Escape"]) {
+      expect(fireEvent.keyDown(textarea, { key })).toBe(true)
+    }
+    expect(textarea).toHaveAttribute("aria-activedescendant", first)
+    expect(props.onMentionSelect).not.toHaveBeenCalled()
+    expect(props.onMentionsClose).not.toHaveBeenCalled()
+    expect(props.onKeyDown).not.toHaveBeenCalled()
+    fireEvent.compositionEnd(textarea)
+    fireEvent.keyDown(textarea, { key: "Enter" })
+    expect(props.onMentionSelect).toHaveBeenCalledExactlyOnceWith(tabs[0])
+  })
+
   it("omits the empty listbox and only consumes plain Enter", () => {
     const props = { ...tabProps(), filteredTabs: [] }
     render(<ComposerTextarea {...props} />)

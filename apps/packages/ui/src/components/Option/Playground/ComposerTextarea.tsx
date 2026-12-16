@@ -5,7 +5,7 @@ import {
   type SlashCommandItem
 } from "@/components/Sidepanel/Chat/SlashCommandMenu"
 import { MentionsDropdown, type TabMentionGroup } from "./MentionsDropdown"
-import { useComposerCombobox } from "@/hooks/useComposerCombobox"
+import { isComposerComposing, useComposerCombobox } from "@/hooks/useComposerCombobox"
 import { useServerCapabilities } from "@/hooks/useServerCapabilities"
 import type { MentionPosition, TabInfo } from "@/hooks/useTabMentions"
 import { useNoteMentions } from "./hooks/useNoteMentions"
@@ -110,6 +110,7 @@ export const ComposerTextarea = React.memo(function ComposerTextarea({
   onSetMessage
 }: ComposerTextareaProps) {
   const { t } = useTranslation(["sidepanel"])
+  const composing = React.useRef(false)
   // The slash menu is the textarea's listbox (AX-12).
   const slashCombobox = useComposerCombobox({
     open: showSlashMenu,
@@ -154,8 +155,6 @@ export const ComposerTextarea = React.memo(function ComposerTextarea({
   const handleTabMentionKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (
       !tabMentionsOpen ||
-      event.nativeEvent.isComposing ||
-      event.keyCode === 229 ||
       event.shiftKey ||
       event.altKey ||
       event.ctrlKey ||
@@ -224,12 +223,22 @@ export const ComposerTextarea = React.memo(function ComposerTextarea({
       <textarea
         id="textarea-message"
         data-testid="chat-input"
-        onCompositionStart={onCompositionStart}
-        onCompositionEnd={onCompositionEnd}
+        onCompositionStart={() => {
+          composing.current = true
+          noteMentions.cancelPick()
+          onCompositionStart()
+        }}
+        onCompositionEnd={() => {
+          composing.current = false
+          onCompositionEnd()
+        }}
         onMouseDown={onMouseDown}
         onMouseUp={onMouseUp}
         onKeyDown={(e) => {
           try {
+            // The picker runs before the form, and some IME keys lack a native flag.
+            if (composing.current || e.defaultPrevented) return
+            if (isComposerComposing(e)) return onKeyDown(e)
             if (noteMentions.handleKeyDown(e)) return
             if (handleTabMentionKeyDown(e)) return
             onKeyDown(e)
@@ -266,6 +275,7 @@ export const ComposerTextarea = React.memo(function ComposerTextarea({
           noteMentions.syncCaret()
         }}
         onBlur={(event) => {
+          composing.current = false
           formInputProps.onBlur?.(event)
           noteMentions.clearCaret()
         }}
