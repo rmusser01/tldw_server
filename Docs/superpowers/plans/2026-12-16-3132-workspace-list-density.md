@@ -56,6 +56,7 @@ TASK-16582 · #3132 S6. ADR required: no. The trial uses each list’s existing 
 In a disposable WebUI profile, run `localStorage.setItem("ff_workspaceFilterChips", "true")` and reload. Remove the setting with `localStorage.removeItem("ff_workspaceFilterChips")` and reload after the trial.
 
 - In Notes, search and pick two tags. Collapse Filters. Ask the participant to drop one tag while keeping the search and the other tag. Check focus after removing the first and last chip. Try a saved filter and verify its required tags stay in place.
+- For TASK-16583, open a saved filter that requires Work. Pick Work, Red and Blue, then choose **Any of these tags**. Ask which notes match before and after removing the Work chip. The saved filter still requires Work. The results should now also require Red or Blue. Check that **Select all matching** clears after the change.
 - In saved Chat history, search and select Archived. Ask the participant to return to All Chats without clearing the search. Check whether the remove button and the type selector convey their different actions.
 - Repeat with a keyboard and screen reader, long tag names, light and dark themes, and a narrow touch screen. Check that labels wrap, the results remain reachable, and focus returns to the selector or search field.
 

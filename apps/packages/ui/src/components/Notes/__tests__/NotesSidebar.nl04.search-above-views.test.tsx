@@ -70,6 +70,47 @@ describe('NotesSidebar search placement', () => {
     expect(screen.queryByRole('button', { name: /^Remove filter / })).toBeNull()
   })
 
+  it('exposes the picked part of an overlapping Any filter and leaves its saved requirement intact', () => {
+    trial.enabled = true
+    const saved = { id: 3, name: 'Projects', keywords: ['work'] }
+    const props = buildNotesSidebarProps({
+      selectedNotebook: saved,
+      tagMatch: 'any',
+      tagMatchApplies: true,
+      handleKeywordFilterChange: vi.fn()
+    })
+    const panel = (keywordTokens: string[]) => <NotesSidebar {...props} keywordTokens={keywordTokens} />
+    const { rerender } = render(panel(['Red', 'Work', 'Blue']))
+    const work = screen.getByRole('button', { name: 'Remove filter Work' })
+    expect(work.closest('[role="group"]')).toHaveAccessibleDescription(/Any of these tags.*already required/)
+    work.focus()
+    fireEvent.click(work)
+    expect(props.handleKeywordFilterChange).toHaveBeenCalledWith(['Red', 'Blue'])
+    expect(saved.keywords).toEqual(['work'])
+    rerender(panel(['Red', 'Blue']))
+    const blue = screen.getByRole('button', { name: 'Remove filter Blue' })
+    expect(blue).toHaveFocus()
+    expect(blue.closest('[role="group"]')).toHaveAccessibleDescription('Any of these tags')
+    rerender(<NotesSidebar {...props} keywordTokens={['Red', 'Blue']} tagMatch="all" />)
+    expect(blue.closest('[role="group"]')).toHaveAccessibleDescription('All these tags')
+  })
+
+  it('keeps capped and unpicked tags out of Any, including case variants', () => {
+    trial.enabled = true
+    const keywords = Array.from({ length: 19 }, (_, i) => 'tag-' + i)
+    const props = buildNotesSidebarProps({
+      selectedNotebook: { id: 3, name: 'Work', keywords },
+      keywordTokens: ['tag-0', 'TAG-0', 'Alpha', 'omitted'],
+      tagMatch: 'any',
+      handleKeywordFilterChange: vi.fn()
+    })
+    render(<NotesSidebar {...props} />)
+    expect(screen.getAllByRole('button', { name: /^Remove filter / })).toHaveLength(2)
+    expect(screen.queryByRole('button', { name: 'Remove filter omitted' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /^Remove filter tag-0$/i }))
+    expect(props.handleKeywordFilterChange).toHaveBeenCalledWith(['Alpha', 'omitted'])
+  })
+
   it('puts the search and sort row above Views, after New note', () => {
     render(<NotesSidebar {...buildNotesSidebarProps()} />)
 

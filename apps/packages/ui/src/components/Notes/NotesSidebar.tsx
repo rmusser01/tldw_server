@@ -425,9 +425,22 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
     ],
     picked: keywordTokens
   })
-  // Only picked tags beyond the saved filter and Inbox can be removed here.
-  const removableTags = tagLimit.tokens.slice(tagLimit.tokens.length - tagLimit.pickedApplied)
-    .map(token => keywordTokens.find(tag => tag.trim().toLowerCase() === token) ?? token)
+  // A picked tag also required by Inbox or a saved filter can satisfy Any on its own.
+  const requiredCount = tagLimit.tokens.length - tagLimit.pickedApplied
+  const applied = new Set(tagLimit.tokens.slice(tagMatch === 'any' ? 0 : requiredCount))
+  const required = new Set(tagLimit.tokens.slice(0, requiredCount))
+  const picked = new Map(keywordTokens.map(tag => [tag.trim().toLowerCase(), tag]))
+  const removableTags = [...picked].filter(([token]) => applied.has(token)).map(([, label]) => label)
+  const overlappingTags = removableTags.filter(tag => required.has(tag.trim().toLowerCase()))
+  const tagMatchLabel = tagMatch === 'any'
+    ? t('option:notesSearch.tagMatchAny', { defaultValue: 'Any of these tags' })
+    : t('option:notesSearch.tagMatchAll', { defaultValue: 'All these tags' })
+  const chipDescription = [
+    removableTags.length > 1 && tagMatchLabel,
+    overlappingTags.length > 0 && t('option:notesSearch.tagAlreadyRequired', {
+      defaultValue: '{{tags}} (already required by this view)', tags: overlappingTags.join(', ')
+    })
+  ].filter(Boolean).join(' ')
   // With no rows yet, "0 total" would be wrong while the first page loads (NL-16).
   // A refetch of a loaded empty list keeps its count.
   const isLoadingFirstRows = isFetching && filteredCount === 0 && (isPlaceholderData || !listLoaded)
@@ -668,6 +681,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                   {removableTags.length > 0 && listViewMode !== 'moodboard' && listViewMode !== 'tasks' && (
                     <WorkspaceFilterChips
                       labels={removableTags}
+                      description={chipDescription}
                       onRemove={label => handleKeywordFilterChange(keywordTokens.filter(
                         tag => tag.trim().toLowerCase() !== label.trim().toLowerCase()
                       ))}

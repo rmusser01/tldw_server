@@ -327,6 +327,23 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
   }, [])
 
   // ---- fetch notes helpers ----
+  const appendTagParams = React.useCallback((params: URLSearchParams, toks: string[]) => {
+    // Picked tags come from the reader's own picks, so a tag that is also
+    // required (Inbox, a saved filter) still counts as picked (NL-12 review).
+    const searchTokens = toks.map((tok) => tok.trim().toLowerCase())
+    const pickedInList = keywordTokens
+      .map((tok) => String(tok || '').trim().toLowerCase())
+      .filter((tok) => searchTokens.includes(tok))
+    buildNotesTagSearchParams(params, {
+      picked: [
+        ...pickedInList,
+        ...searchTokens.filter((tok) => !requiredKeywordTokens.includes(tok) && !pickedInList.includes(tok))
+      ],
+      required: searchTokens.filter((tok) => requiredKeywordTokens.includes(tok)),
+      match: tagMatch
+    })
+  }, [keywordTokens, requiredKeywordTokens, tagMatch])
+
   const fetchFilteredNotesRaw = React.useCallback(async (
     q: string,
     toks: string[],
@@ -353,20 +370,7 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
     params.set('include_keywords', 'true')
     params.set('sort_by', NOTE_SORT_API_PARAMS[fetchSort].sortBy)
     params.set('sort_order', NOTE_SORT_API_PARAMS[fetchSort].sortOrder)
-    // Picked tags come from the reader's own picks, so a tag that is also
-    // required (Inbox, a saved filter) still counts as picked (NL-12 review).
-    const searchTokens = toks.map((tok) => tok.trim().toLowerCase())
-    const pickedInList = keywordTokens
-      .map((tok) => String(tok || '').trim().toLowerCase())
-      .filter((tok) => searchTokens.includes(tok))
-    buildNotesTagSearchParams(params, {
-      picked: [
-        ...pickedInList,
-        ...searchTokens.filter((tok) => !requiredKeywordTokens.includes(tok) && !pickedInList.includes(tok))
-      ],
-      required: searchTokens.filter((tok) => requiredKeywordTokens.includes(tok)),
-      match: tagMatch
-    })
+    appendTagParams(params, toks)
     // `items` is all the list reads; skip the duplicate arrays (NS-04).
     params.set('legacy_aliases', 'false')
     // Gathering ids (select all, export) needs no match excerpts.
@@ -406,7 +410,7 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
     }
 
     return { items: sortNoteRows(items, fetchSort), total: totalVal }
-  }, [authorityOwner, isCurrentAuthority, keywordTokens, requiredKeywordTokens, searchSortOption, sortOption, tagMatch])
+  }, [appendTagParams, authorityOwner, isCurrentAuthority, searchSortOption, sortOption])
 
   /**
    * One page of the current list: Trash, a search or tag filter, or the whole
@@ -526,7 +530,12 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
     return result.items.map(mapNoteListItem)
   }, [authorityOwner, fetchListPage, isCurrentAuthority, listMode, listViewMode, page, pageSize, selectedMoodboardId, setTotal, sortOption])
 
-  const keywordQueryKey = effectiveKeywordTokens.join('|')
+  // A picked tag can satisfy Any through a saved filter even when the tag union is unchanged.
+  const keywordQueryKey = React.useMemo(() => {
+    const params = new URLSearchParams()
+    appendTagParams(params, effectiveKeywordTokens)
+    return params.toString()
+  }, [appendTagParams, effectiveKeywordTokens])
   const activeTrashQuery = listMode === 'trash' ? trashQuery : ''
   const listQueryKey = React.useMemo(() => [
     'notes',
@@ -609,7 +618,7 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
   // ---- "Select all N matching" (NL-05) ----
   const matchingFilterKey = JSON.stringify([
     authorityOwner.scope ?? null, authorityOwner.generation, listMode, listViewMode,
-    query, effectiveKeywordTokens, tagMatch, selectedNotebookId ?? null, effectiveSortOption, trashQuery
+    query, keywordQueryKey, tagMatch, selectedNotebookId ?? null, effectiveSortOption, trashQuery
   ])
   const fetchMatchingPage = React.useCallback(
     async (fetchPage: number, fetchPageSize: number, signal: AbortSignal) => {

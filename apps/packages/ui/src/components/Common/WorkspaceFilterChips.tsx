@@ -5,20 +5,28 @@ import { FEATURE_FLAGS, useFeatureFlag } from "@/hooks/useFeatureFlags"
 
 type Props = {
   labels: readonly string[]
+  description?: string
   onRemove: (label: string) => void
   focusFilter: () => void
 }
 
-export function WorkspaceFilterChips({ labels, onRemove, focusFilter }: Props) {
+export function WorkspaceFilterChips({ labels, description, onRemove, focusFilter }: Props) {
   const [enabled] = useFeatureFlag(FEATURE_FLAGS.WORKSPACE_FILTER_CHIPS)
   const { t } = useTranslation("common")
+  const descriptionId = React.useId()
   if (!enabled || !labels.length) return null
 
   return (
     <div
       role="group"
+      aria-describedby={description ? descriptionId : undefined}
       aria-label={t("common:activeWorkspaceFilters", "Active filters")}
       className="mt-1 flex max-h-32 min-w-0 flex-wrap gap-1 overflow-y-auto p-1">
+      {description && (
+        <span id={descriptionId} className="w-full text-caption text-text-muted [overflow-wrap:anywhere]">
+          {description}
+        </span>
+      )}
       {labels.map(label => (
         <button
           key={label}

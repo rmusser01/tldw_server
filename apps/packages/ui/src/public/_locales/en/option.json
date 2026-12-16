@@ -7409,6 +7409,9 @@
   "notesSearch_tagMatchAll": {
     "message": "All these tags"
   },
+  "notesSearch_tagAlreadyRequired": {
+    "message": "{{tags}} (already required by this view)"
+  },
   "notesSearch_tagMatchAny": {
     "message": "Any of these tags"
   },
