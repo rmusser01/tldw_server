@@ -2529,7 +2529,8 @@ const PlaygroundMessageImpl = (props: Props) => {
       data-search-match={props.searchMatch || undefined}
       aria-label={articleAriaLabel}
       aria-busy={responseStreaming && props.isBot && isLastMessage ? true : undefined}
-      tabIndex={hasMessageKeyboardShortcuts ? 0 : undefined}
+      data-transcript-message={useTranscriptHeadings ? "" : undefined}
+      tabIndex={hasMessageKeyboardShortcuts ? 0 : useTranscriptHeadings ? -1 : undefined}
       onKeyDown={hasMessageKeyboardShortcuts ? handleMessageShortcut : undefined}
       className={`group relative flex w-full max-w-5xl flex-col items-end justify-center text-text ${
         props.messageView === "transcript"

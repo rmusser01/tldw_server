@@ -9,8 +9,22 @@ export type ChatTimelineNavigation = {
 const blockSelector = (index: number) =>
   `:scope > [data-timeline-block="${index}"]`
 
-const focusTurn = (turn: HTMLElement) => {
-  // Macro cards can sit beside a single reply. Compare turns have several articles.
+// Compare nests replies inside model cards that are themselves articles.
+const nextMessage = (turn: HTMLElement, direction: number, origin = turn) => {
+  const messages = Array.from(turn.querySelectorAll<HTMLElement>("[data-transcript-message]"))
+    .filter(message => message.closest('[role="log"]') === turn.parentElement)
+  if (origin === turn) return messages.at(direction === 1 ? 0 : -1)
+  const current = messages.indexOf(origin)
+  return current >= 0 ? messages[current + direction] : undefined
+}
+
+const focusTurn = (turn: HTMLElement, direction: number) => {
+  const edge = nextMessage(turn, direction)
+  if (edge) {
+    edge.focus()
+    return
+  }
+  // Unmarked custom turns may contain a single article alongside a macro card.
   const messages = turn.querySelectorAll<HTMLElement>(
     ':scope > :is(article, [role="article"])'
   )
@@ -179,7 +193,8 @@ export function VirtualChatTimeline<T>({
 
     const transcript = event.currentTarget
     const origin = event.target
-    if (!(origin instanceof HTMLElement) || isEditableTarget(origin)) return
+    if (!(origin instanceof HTMLElement) || isEditableTarget(origin) ||
+        origin.closest('[role="log"]') !== transcript) return
     const turn = origin.closest<HTMLElement>("[data-timeline-block]")
     if (origin !== transcript && (
       turn?.parentElement !== transcript ||
@@ -189,6 +204,16 @@ export function VirtualChatTimeline<T>({
     event.preventDefault()
     event.stopPropagation()
     const direction = event.key === "ArrowUp" ? -1 : 1
+    if (turn) {
+      // A lazy Compare block may finish loading after its group received focus.
+      const next = nextMessage(turn, direction, origin)
+      if (next) {
+        cancelPendingReveal()
+        log?.onNavigate?.()
+        next.focus()
+        return
+      }
+    }
     const position = turn
       ? turnPositions.get(Number(turn.dataset.timelineBlock))
       : direction === 1 ? -1 : turnIndices.length
@@ -200,7 +225,7 @@ export function VirtualChatTimeline<T>({
     const target = transcript.querySelector<HTMLElement>(blockSelector(index))
     if (target) {
       cancelPendingReveal()
-      focusTurn(target)
+      focusTurn(target, direction)
       return
     }
 
@@ -212,7 +237,7 @@ export function VirtualChatTimeline<T>({
       // the reader moved focus somewhere else.
       if (activeElement !== origin && (origin.isConnected || activeElement !== body)) return
       const destination = transcript.querySelector<HTMLElement>(blockSelector(index))
-      if (destination?.dataset.timelineKey === key) focusTurn(destination)
+      if (destination?.dataset.timelineKey === key) focusTurn(destination, direction)
     })
   }
 

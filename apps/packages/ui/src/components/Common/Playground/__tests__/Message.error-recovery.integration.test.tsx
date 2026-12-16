@@ -343,6 +343,10 @@ describe("PlaygroundMessage transcript outline (N23)", () => {
     render(<PlaygroundMessage {...baseProps} dynamicUISurface="web-chat" isBot={false} role="user" />)
 
     expect(screen.getByRole("heading", { name: "You", level: 2 })).toBeInTheDocument()
+    const question = screen.getByRole("article", { name: "User message 1 of 1" })
+    expect(question).toHaveAttribute("tabindex", "-1")
+    question.focus()
+    expect(question).toHaveFocus()
   })
 
   it("nests headings in user bubbles when rendering user Markdown", async () => {
@@ -2570,10 +2574,12 @@ it("moves transcript focus between the named user bubble and assistant article",
     const question = within(transcript).getByRole("article", { name: "User message 1 of 2" })
     expect(question).toHaveFocus()
     expect(question).toHaveAttribute("tabindex", "-1")
+    expect(question).toHaveAttribute("data-transcript-message")
 
     fireEvent.keyDown(question, { key: "ArrowDown", altKey: true })
     const answer = within(transcript).getByRole("article", { name: /^Assistant message 2 of 2/ })
     expect(answer).toHaveFocus()
+    expect(answer).toHaveAttribute("data-transcript-message")
 
     fireEvent.keyDown(answer, { key: "ArrowUp", altKey: true })
     expect(question).toHaveFocus()

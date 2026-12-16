@@ -245,6 +245,45 @@ describe("Chat turn keyboard navigation", () => {
     expect(second).toHaveFocus()
   })
 
+  it("visits visible Compare messages in both directions without entering the card controls or a nested log", () => {
+    render(
+      <VirtualChatTimeline
+        blocks={["before", "compare", "after"]}
+        getKey={String}
+        messageBlocks={new Map()}
+        log={{ label: "Transcript", busy: false, formatTurnLabel: String }}
+        renderBlock={block => block === "compare" ? (
+          <div>
+            <div role="article" data-transcript-message="" tabIndex={-1}>Question</div>
+            <div role="article" aria-label="Model card">
+              <button>Choose this answer</button>
+              <article data-transcript-message="" tabIndex={0}>Atlas</article>
+            </div>
+            <div role="log">
+              <article data-transcript-message="" tabIndex={-1}>Embedded</article>
+            </div>
+            <div><article data-transcript-message="" tabIndex={0}>Iris</article></div>
+          </div>
+        ) : <article tabIndex={-1}>{block}</article>}
+      />
+    )
+    const log = screen.getByRole("log", { name: "Transcript" })
+    const order = ["before", "Question", "Atlas", "Iris", "after"]
+    for (const key of ["ArrowDown", "ArrowUp"]) {
+      log.focus()
+      for (const text of key === "ArrowDown" ? order : [...order].reverse()) {
+        fireEvent.keyDown(document.activeElement!, { altKey: true, key })
+        expect(screen.getByText(text)).toHaveFocus()
+      }
+    }
+    for (const text of ["Choose this answer", "Embedded"]) {
+      const control = screen.getByText(text)
+      control.focus()
+      expect(fireEvent.keyDown(control, { altKey: true, key: "ArrowDown" })).toBe(true)
+      expect(control).toHaveFocus()
+    }
+  })
+
   it("leaves inline controls and other keyboard chords alone", () => {
     renderTimeline(3)
     const editor = screen.getByRole("textbox", { name: "Edit message" })

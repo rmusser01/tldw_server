@@ -343,6 +343,7 @@ export const PlaygroundUserMessageBubble: React.FC<Props> = (props) => {
     <div
       role="article"
       aria-label={props.ariaLabel}
+      data-transcript-message={props.transcriptHeading !== undefined ? "" : undefined}
       tabIndex={-1}
       data-testid="chat-message"
       data-message-view={props.messageView}
