@@ -201,46 +201,6 @@ def test_workspace_runtime_binding_api_rejects_client_redaction_report(
     assert response.status_code == 422
 
 
-def test_workspace_runtime_binding_api_rejects_archived_status_on_upsert(
-    workspace_client: TestClient,
-    db: CharactersRAGDB,
-) -> None:
-    db.workspace_store.upsert_workspace("ws-runtime", "Runtime Workspace")
-
-    response = workspace_client.post(
-        "/api/v1/workspaces/ws-runtime/runtime-bindings",
-        json=_descriptor_payload(status="archived"),
-    )
-
-    assert response.status_code == 422
-
-
-def test_workspace_runtime_binding_api_returns_404_for_missing_workspace(
-    workspace_client: TestClient,
-) -> None:
-    response = workspace_client.post(
-        "/api/v1/workspaces/missing/runtime-bindings",
-        json=_descriptor_payload(),
-    )
-
-    assert response.status_code == 404
-
-
-def test_workspace_runtime_binding_api_rejects_writes_to_archived_workspace(
-    workspace_client: TestClient,
-    db: CharactersRAGDB,
-) -> None:
-    workspace = db.workspace_store.upsert_workspace("ws-archived", "Archived Workspace")
-    db.workspace_store.update_workspace("ws-archived", {"archived": True}, expected_version=workspace["version"])
-
-    response = workspace_client.post(
-        "/api/v1/workspaces/ws-archived/runtime-bindings",
-        json=_descriptor_payload(),
-    )
-
-    assert response.status_code == 409
-
-
 @pytest.mark.parametrize("db", _BACKENDS, indirect=True)
 def test_unchanged_post_normalizes_once_and_reads_one_prior_row(
     workspace_client: TestClient, db: CharactersRAGDB
@@ -364,3 +324,43 @@ def test_mutating_request_fields_cannot_replace_validated_redactions(db: Charact
     assert saved["redaction_report"]["redacted_fields"] == ["metadata.absolute_root", "path_hint"]
     with pytest.raises(InputError):
         store.upsert_validated_workspace_runtime_binding("ws-runtime", exposed)
+
+
+def test_workspace_runtime_binding_api_rejects_archived_status_on_upsert(
+    workspace_client: TestClient,
+    db: CharactersRAGDB,
+) -> None:
+    db.workspace_store.upsert_workspace("ws-runtime", "Runtime Workspace")
+
+    response = workspace_client.post(
+        "/api/v1/workspaces/ws-runtime/runtime-bindings",
+        json=_descriptor_payload(status="archived"),
+    )
+
+    assert response.status_code == 422
+
+
+def test_workspace_runtime_binding_api_returns_404_for_missing_workspace(
+    workspace_client: TestClient,
+) -> None:
+    response = workspace_client.post(
+        "/api/v1/workspaces/missing/runtime-bindings",
+        json=_descriptor_payload(),
+    )
+
+    assert response.status_code == 404
+
+
+def test_workspace_runtime_binding_api_rejects_writes_to_archived_workspace(
+    workspace_client: TestClient,
+    db: CharactersRAGDB,
+) -> None:
+    workspace = db.workspace_store.upsert_workspace("ws-archived", "Archived Workspace")
+    db.workspace_store.update_workspace("ws-archived", {"archived": True}, expected_version=workspace["version"])
+
+    response = workspace_client.post(
+        "/api/v1/workspaces/ws-archived/runtime-bindings",
+        json=_descriptor_payload(),
+    )
+
+    assert response.status_code == 409

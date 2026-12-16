@@ -5,14 +5,19 @@ from typing import Any
 from fastapi import HTTPException
 from loguru import logger
 
-from tldw_Server_API.app.services.personalization_consolidation import get_consolidation_service
+from tldw_Server_API.app.services.personalization_consolidation import (
+    ConsolidationLifespan,
+    get_consolidation_service,
+)
 
 
-async def trigger_consolidation(user_id: str | None) -> dict[str, Any]:
+async def trigger_consolidation(
+    user_id: str | None, *, lifespan: ConsolidationLifespan | None = None,
+) -> dict[str, Any]:
     """Trigger personalization consolidation for a given user."""
     try:
         svc = get_consolidation_service()
-        ok = await svc.trigger_consolidation(user_id=user_id)
+        ok = await svc.trigger_consolidation(user_id=user_id, lifespan=lifespan)
         return {"status": "ok" if ok else "error", "user_id": user_id}
     except Exception as exc:
         logger.warning(f"Admin consolidate trigger failed: {exc}")
