@@ -390,13 +390,14 @@ async def test_gc_skips_replaced_reference_at_same_uri(storage, request, monkeyp
 
 @pytest.mark.parametrize("storage", ["sqlite", "postgres"])
 @pytest.mark.parametrize("alias", [False, True])
-def test_gc_preserves_file_referenced_by_newer_artifact(storage, alias, request, monkeypatch, tmp_path):
+@pytest.mark.parametrize("other_step", [False, True])
+def test_gc_preserves_file_referenced_by_newer_artifact(storage, alias, other_step, request, monkeypatch, tmp_path):
     """Expiry of one row must not remove a newer artifact at the same path."""
     from tldw_Server_API.app.core.DB_Management import Workflows_DB
 
     backend = request.getfixturevalue("pg_restricted_backend") if storage == "postgres" else None
     monkeypatch.setenv("WORKFLOWS_ARTIFACTS_DIR", str(tmp_path))
-    output = tmp_path / "original" / "output.txt"
+    output = tmp_path / "original" / "output_100%!.txt"
     output.parent.mkdir()
     output.write_text("keep", encoding="utf-8")
     db = Workflows_DB.WorkflowsDatabase(db_path=str(tmp_path / "gc.db"), backend=backend)
@@ -406,6 +407,11 @@ def test_gc_preserves_file_referenced_by_newer_artifact(storage, alias, request,
             step_run_id="original", run_id="run", tenant_id="default",
             step_id="output", name="output", step_type="media_ingest",
         )
+        if other_step:
+            db.create_step_run(
+                step_run_id="copy", run_id="run", tenant_id="default",
+                step_id="copy", name="copy", step_type="media_ingest",
+            )
         for artifact_id, created in (("expired", "2000-01-01"), ("current", "2025-01-01")):
             monkeypatch.setattr(Workflows_DB, "_utcnow_iso", lambda value=created: value)
             path = str(output)
@@ -413,7 +419,8 @@ def test_gc_preserves_file_referenced_by_newer_artifact(storage, alias, request,
                 path = f"{output.parent}/./{output.name}"
             db.add_artifact(
                 artifact_id=artifact_id, tenant_id="default", run_id="run",
-                step_run_id="original", type="text", uri=f"file://{path}",
+                step_run_id="copy" if other_step and artifact_id == "current" else "original",
+                type="text", uri=f"file://{path}",
             )
         scanned, = db.list_artifacts_older_than("2020-01-01")
         service._retire_artifact(db, scanned, "2020-01-01")
@@ -422,6 +429,7 @@ def test_gc_preserves_file_referenced_by_newer_artifact(storage, alias, request,
         assert output.is_file()
         assert output.read_text(encoding="utf-8") == "keep"
         service._retire_artifact(db, current, "2030-01-01")
-        assert not output.exists()
+        # A second step may reference the original file but cannot unlink it.
+        assert output.exists() is other_step
     finally:
         db.close()

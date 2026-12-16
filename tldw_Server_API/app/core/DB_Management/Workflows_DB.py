@@ -3996,17 +3996,18 @@ class WorkflowsDatabase:
             else:
                 raise
 
-    def _artifact_file_still_referenced(self, conn: Any, uri: str, step_run_id: str | None) -> bool:
+    def _artifact_file_still_referenced(self, conn: Any, uri: str) -> bool:
         """Check remaining registrations in the transaction retiring the expired row."""
-        # Match the literal URI across all steps. The same writer can also have
-        # legacy paths with extra separators or dot components in its directory.
-        query = "SELECT uri FROM workflow_artifacts WHERE uri = ? OR step_run_id = ?"
-        params = (uri, step_run_id)
+        # Any step can reference this file. Narrow by literal filename, then compare
+        # paths so redundant separators and dot components cannot hide a live copy.
+        path = Path(uri.removeprefix("file://"))
+        name = path.name.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+        query = "SELECT uri FROM workflow_artifacts WHERE uri = ? OR LOWER(uri) LIKE LOWER(?) ESCAPE '!'"
+        params = (uri, f"file://%{name}%")
         if self._using_backend():
             rows = self._rows_from_result(self._execute_backend(query, params, connection=conn))
         else:
             rows = self._sqlite_retry_execute(query, params).fetchall()
-        path = Path(uri.removeprefix("file://"))
         return any(
             other == uri or (other.startswith("file://") and Path(other[7:]) == path)
             for row in rows if (other := row["uri"])
@@ -4055,8 +4056,7 @@ class WorkflowsDatabase:
                 removed = self._sqlite_retry_execute(sql, params).rowcount
             if not removed or unlink is None:
                 return bool(removed), False
-            step = observed.get("step_run_id") if observed else None
-            if self._artifact_file_still_referenced(conn, uri, step):
+            if self._artifact_file_still_referenced(conn, uri):
                 return True, False
             try:
                 deleted = unlink()

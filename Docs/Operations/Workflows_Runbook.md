@@ -36,6 +36,7 @@ Operational guidance for running, migrating, backing up, and troubleshooting the
   - Enable: `WORKFLOWS_ARTIFACT_GC_ENABLED=true`.
   - Configure: `WORKFLOWS_ARTIFACT_RETENTION_DAYS` (default 30), `WORKFLOWS_ARTIFACT_GC_INTERVAL_SEC`.
   - The collector removes expired regular files only under the matching tenant, run and step's output directory (`WORKFLOWS_ARTIFACTS_DIR` or `WORKFLOWS_ARTIFACT_DIR`). Media downloads also qualify in that step's recorded ingest directory under `WORKFLOWS_TMP/workflows`. A failed unlink keeps the row for retry.
+  - If another step still references the same path, the collector retires the expired record and keeps the file. Only the owning step can remove the file, so a shared file may remain after the last reference expires.
   - Expiration retires remote references, external paths, links and legacy references without matching ownership. Their files remain untouched. Review old storage separately after changing roots.
   - The parent run's `artifact_gc` event records `file_outcome` as `deleted`, `missing`, `unverified` or `reference_only`, without recording the path or URI. Only a successful unlink sets `file_deleted` to true.
 
