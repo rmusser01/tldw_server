@@ -16,7 +16,7 @@ from tldw_Server_API.app.core.RAG.rag_service.types import Document, Verificatio
 from tldw_Server_API.app.core.Sync_Contracts.citation_support_types import MAX_CLAIM_VERIFICATION_BYTES
 
 from .analyze_types import ClaimsAnalyzeCallable
-from .citation_protocol import ASSIGNED_ACTION, NAMED_BODY, ORDERED_COUNTS, needs_confirmation
+from .citation_protocol import ASSIGNED_ACTION, NAMED_BODY, NAMED_FUND, ORDERED_COUNTS, needs_confirmation
 from .citation_syntax import CITATION_RUN, extract_citation_ids
 from .claims_engine import (
     CITATION_CHECKS,
@@ -430,6 +430,11 @@ def _reversed_counts(pair: re.Match[str], documents: list[Document]) -> bool:
 
 def _qualification_failures(claim: str, documents: list[Document]) -> list[str]:
     """Catch narrow event and modality changes even when the judge approves a paraphrase."""
+    for name in NAMED_FUND.findall(claim):
+        passages = _measure_passages(documents)
+        if (any(re.search(r"\b(?:the|these|those) funds\b", p, re.I) for p in passages)
+                and not any(re.search(r"\b" + re.escape(name) + r"s?\b", p, re.I) for p in passages)):
+            return [f"Cite the passage identifying the funds as {name}"]
     if any(_reversed_counts(pair, documents) for pair in ORDERED_COUNTS.finditer(claim)):
         return ["The counts are reversed. Keep each figure with its cited organization"]
     if conflict := _role_conflict(claim, documents):

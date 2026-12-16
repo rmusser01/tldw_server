@@ -243,6 +243,84 @@
         "status": "pending",
         "decision": null
       }
+    },
+    {
+      "id": "design-alternatives-retained",
+      "text": "Under either model, the intelligence function for domestic travel patterns would remain with the U.S. government. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "With either model, the intelligence function for domestic travel patterns should remain with the U.S. government."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "The proposed assignment applies in both alternatives.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "design-alternatives-changed",
+      "text": "Under just one of the models, the intelligence function for domestic travel patterns would remain with the U.S. government. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "With either model, the intelligence function for domestic travel patterns should remain with the U.S. government."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "The proposed assignment applies in both alternatives.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "fund-reference-retained",
+      "text": "The Bureau should not retain the funds for distribution at the discretion of the Director. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "the Treasury.** The funds should not be retained by the Bureau to be dispensed at the pleasure of the Director— potentially to political actors."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "The excerpt prescribes what to do with the funds but starts too late to identify them by name.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "fund-reference-changed",
+      "text": "The Bureau should not retain Civil Penalty Fund money for distribution at the discretion of the Director. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "the Treasury.** The funds should not be retained by the Bureau to be dispensed at the pleasure of the Director— potentially to political actors."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "The excerpt prescribes what to do with the funds but starts too late to identify them by name.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
     }
   ]
 }

@@ -664,13 +664,13 @@ def _strict_receipt(text, evidence, status="supported"):
         "evidence": {row["id"]: {"text_sha256": hashlib.sha256(row["quote"].encode()).hexdigest()} for row in evidence}, "limits": {}, "context": {}}
 
 
-@pytest.mark.parametrize("name", ["consistency", "recovery"])
-def test_consistency_panel_has_distinct_paired_controls(name):
+@pytest.mark.parametrize("name,count", [("consistency", 12), ("recovery", 16)])
+def test_consistency_panel_has_distinct_paired_controls(name, count):
     from pathlib import Path
 
     panel = Path(__file__).parents[3] / f"Helper_Scripts/Evals/configs/political_pdf_{name}.v1.json"
     cases = json.loads(panel.read_text())["cases"]
-    assert len({row["id"] for row in cases}) == len(cases) == 12
+    assert len({row["id"] for row in cases}) == len(cases) == count
     for positive, negative in zip(cases[::2], cases[1::2]):
         assert positive["text"] != negative["text"]
         assert positive["evidence"] == negative["evidence"]

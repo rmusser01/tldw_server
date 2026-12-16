@@ -1657,3 +1657,23 @@ def test_strict_anchors_preserve_initialisms_and_each_permission():
     assert '"The regulator should not expand beyond U.S. Treasuries."' in prompt
     assert '"It might require parental consent."' in prompt
     assert '"Written parental consent remains optional."' in prompt
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first,expected", [
+    ("to the state. The funds should be returned.", "unsupported"),
+    ("The Local Arts Fund should be returned.", "supported"),
+])
+async def test_unresolved_funds_cannot_establish_a_fund_name(first, expected):
+    result = await verify_cited_text("Return Local Arts Fund money. [P1]", {
+        "P1": {"text": first}, "P2": {"text": "Return the Local Arts Fund money."},
+    }, provider="openai", model="test", analyze_fn=lambda *args, **kwargs: response())
+    assert result["findings"][0]["status"] == expected
+
+
+def test_conditional_model_outcomes_preserve_modal_scope():
+    from tldw_Server_API.app.core.Claims_Extraction.claims_engine import HybridClaimVerifier
+
+    prompt = HybridClaimVerifier(None, strict_citation_support=True)._judge_prompt(
+        "Under either model, the board would remain independent.", "With either model it should remain independent.")
+    assert "part of the proposed design" in prompt

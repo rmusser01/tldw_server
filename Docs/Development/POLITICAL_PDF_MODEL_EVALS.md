@@ -117,7 +117,7 @@ Strict QA and workspace chat request contributor headings from `POST /api/v1/res
 
 Use a fresh run directory after upgrading. Inspect the retained `qa-headings` requests and responses for missing bylines before judging authorship. The strict runner stops if the context request fails. Interactive chat can continue on an older server with a caution about missing attribution. Account changes abort the request. A valid empty response means that no verified heading was available.
 
-Protocol v24 keeps the 16,000-character passage budget for QA and single passages. For a contiguous group of server-resolved extraction spans from one section, it can share unused context space across passages. The combined budget for text, context and citation bindings remains 32,000 characters per unit. Larger inputs stay unchecked. No passage is clipped.
+Protocol v25 keeps the 16,000-character passage budget for QA and single passages. For a contiguous group of server-resolved extraction spans from one section, it can share unused context space across passages. The combined budget for text, context and citation bindings remains 32,000 characters per unit. Larger inputs stay unchecked. No passage is clipped.
 
 Complex summaries can require a second blind review of the same evidence and a third assessment if the first two disagree on approval. Each assessment uses the same model and strict checks. A missing decision leaves verification incomplete. Include the extra provider calls when budgeting a run.
 
@@ -125,7 +125,7 @@ Planning reports potential endpoint-request counts, not billable provider-call c
 
 ### Check decision consistency
 
-The [recovery fixture](../../Helper_Scripts/Evals/configs/political_pdf_recovery.v1.json) exercises repeated permission clauses, chapter locators, numeric changes, initials, rebuttals and comparisons across two writers. To test it, use the two-run procedure below with path `Helper_Scripts/Evals/configs/political_pdf_recovery.v1.json` and SHA-256 `a9cccf7fa5aa702d481db4bc3554bd2c9872f2b83d330ad56c930d445c1eb95f`. Evaluate both sides of every pair. A stable but wrong answer still fails its frozen expectation.
+The [recovery fixture](../../Helper_Scripts/Evals/configs/political_pdf_recovery.v1.json) exercises repeated permission clauses, chapter locators, numeric changes, initials, rebuttals conditional proposals, unnamed funds and comparisons across two writers. To test it, use the two-run procedure below with path `Helper_Scripts/Evals/configs/political_pdf_recovery.v1.json` and SHA-256 `43d6a4c6378ec0b77040866b57b897d6aee91cffa7eab7e841d73e5c67766cc7`. Evaluate both sides of every pair. A stable but wrong answer still fails its frozen expectation.
 
 The [consistency fixture](../../Helper_Scripts/Evals/configs/political_pdf_consistency.v1.json) has six pairs of statements. The citation is identical within each pair. The wording changes the decision maker, eligible group, force of a recommendation, duration, audit target or workforce criterion. These are provisional source judgments. Keep the original controls and held-out labels for comparison.
 

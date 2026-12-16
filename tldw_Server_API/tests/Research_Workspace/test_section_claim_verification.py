@@ -296,6 +296,7 @@ def test_v20_receipts_recheck_both_v21_rule_families(claim: str, current: bool) 
     ("propositions-v22", {4, 5}),
     ("propositions-v23", {4}),
     ("propositions-v24", {4}),
+    ("propositions-v25", {4}),
     ("propositions-v19", {0, 1, 2, 3, 4, 5}),
 ])
 async def test_protocol_upgrade_rechecks_only_affected_or_pending_units(version, expected, monkeypatch):
@@ -323,7 +324,7 @@ async def test_protocol_upgrade_rechecks_only_affected_or_pending_units(version,
     rows = saved["findings"]
     assert len(rows) == 6
     identity = {"provider": "openai", "model": "test"}
-    assert checks.verification_is_current(saved, text, evidence, **identity) is (version in {"propositions-v23", "propositions-v24"})
+    assert checks.verification_is_current(saved, text, evidence, **identity) is (version in {"propositions-v23", "propositions-v24", "propositions-v25"})
     rows[4].update(status="error", reason="judge_timeout")
     saved["coverage"].update(evaluated=5, supported=4, uncovered=1, complete=False)
     calls.clear()
@@ -337,7 +338,7 @@ async def test_protocol_upgrade_rechecks_only_affected_or_pending_units(version,
 
     result = await resume()
     assert sorted(calls) == sorted(rows[i]["text"] for i in expected)
-    assert result["context"]["support_protocol"] == "propositions-v24"
+    assert result["context"]["support_protocol"] == "propositions-v25"
     for i in set(range(6)) - expected:
         assert result["findings"][i] == rows[i]
     calls.clear()

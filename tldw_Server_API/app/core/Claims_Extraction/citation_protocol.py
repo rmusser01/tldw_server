@@ -4,7 +4,9 @@ import re
 
 from .citation_syntax import CITATION_RUN
 
-SUPPORT_PROTOCOL = "propositions-v24"
+SUPPORT_PROTOCOL = "propositions-v25"
+NAMED_FUND = re.compile(r"\b(?:(?:The|Return|Transfer|Use) )?((?:[A-Z][\w-]+ ){2,5}Fund)\b")
+DESIGN_CONDITION = re.compile(r"\bunder (?:either|both|each|the proposed) (?:models?|plans?|options?)\b", re.I)
 _COUNT = r"(?:\d{1,3}(?:,\d{3})+|\d+)"
 ORDERED_COUNTS = re.compile(
     r"\b([A-Z]{2,12})\s+and\s+(?:the\s+)?([A-Z]{2,12})\s+"
@@ -46,6 +48,10 @@ def revised_scope(text: str) -> bool:
 def compatible_finding(protocol: str | None, text: str) -> bool:
     """Admit only known protocols and only outside all subsequent change sets."""
     if protocol == SUPPORT_PROTOCOL:
+        return True
+    if DESIGN_CONDITION.search(text) or NAMED_FUND.search(text):
+        return False
+    if protocol == "propositions-v24":
         return True
     if (needs_confirmation(text) or revised_scope(text)
             or re.search(r"\b(?:chapter\s+\d+|consent|permission)\b|(?:[A-Z]\.){2,}", text, re.I)):
