@@ -524,7 +524,8 @@ def test_bare_read_scan_sees_a_seeded_read() -> None:
 
 def test_every_rcfg_read_names_a_config_field() -> None:
     fields = _config_fields()
-    assert len(fields) == 17 and sum(len(v) for v in fields.values()) == 249
+    assert "evaluation_query_embedder" in fields["runtime"]
+    assert len(fields) == 17 and sum(len(v) for v in fields.values()) == 250
     bad: list[str] = []
     files = [PIPELINE_FILE, *sorted(p for p in PIPELINE_PKG.rglob("*.py") if p != CONFIG_FILE)]
     for path in files:
