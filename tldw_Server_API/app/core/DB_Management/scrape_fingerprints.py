@@ -28,7 +28,7 @@ class ScrapeFingerprintStore:
         self._ready = False
 
     @contextmanager
-    def _transaction(self) -> Iterator[sqlite3.Connection]:
+    def _transaction(self, owner: str) -> Iterator[sqlite3.Connection]:
         """Lock before checking for a claim, including during first use."""
         if not self._ready:
             self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -37,6 +37,14 @@ class ScrapeFingerprintStore:
                 conn.execute("BEGIN IMMEDIATE")
                 if not self._ready:
                     self._initialize(conn)
+                # A restarted worker may have a smaller limit. Expire old claims
+                # before a lookup or refresh can mistake them for live matches.
+                conn.execute(
+                    """DELETE FROM fingerprints
+                       WHERE owner = ? AND sequence <=
+                           (SELECT MAX(sequence) FROM fingerprints WHERE owner = ?) - ?""",
+                    (owner, owner, self._max_entries),
+                )
                 yield conn
             self._ready = True
 
@@ -62,7 +70,11 @@ class ScrapeFingerprintStore:
         # Legacy JSON preserves insertion order. Later opt-in imports must not
         # displace newer observations recorded while pickle loading was disabled.
         slots = self._max_entries - conn.execute("SELECT COUNT(*) FROM fingerprints WHERE owner = ''").fetchone()[0]
-        sequence = 0
+        # Earlier evictions can leave the first live sequence well above 1.
+        # Keep legacy entries adjacent so one insertion evicts just one entry.
+        sequence = conn.execute("SELECT COALESCE(MIN(sequence) - 1, 0) FROM fingerprints WHERE owner = ''").fetchone()[
+            0
+        ]
         for digest in reversed(legacy):
             if slots <= 0:
                 break
@@ -104,7 +116,7 @@ class ScrapeFingerprintStore:
 
     def check_and_record(self, owner: str, digest: str, url: str, title: str) -> bool:
         """Return whether another URL already claimed this owner's digest."""
-        with self._transaction() as conn:
+        with self._transaction(owner) as conn:
             row = conn.execute(
                 "SELECT url FROM fingerprints WHERE owner = ? AND digest = ?",
                 (owner, digest),
@@ -123,7 +135,7 @@ class ScrapeFingerprintStore:
 
     def lookup(self, owner: str, digest: str) -> dict[str, str] | None:
         """Read a single record, preserving the historical field names."""
-        with self._transaction() as conn:
+        with self._transaction(owner) as conn:
             conn.row_factory = sqlite3.Row
             row = conn.execute(
                 "SELECT url, title, first_seen, last_seen FROM fingerprints WHERE owner = ? AND digest = ?",
@@ -133,7 +145,7 @@ class ScrapeFingerprintStore:
 
     def update_seen(self, owner: str, digest: str) -> None:
         """Touch a known fingerprint without changing its original URL."""
-        with self._transaction() as conn:
+        with self._transaction(owner) as conn:
             conn.execute(
                 "UPDATE fingerprints SET last_seen = ? WHERE owner = ? AND digest = ?",
                 (datetime.now(timezone.utc).isoformat(), owner, digest),

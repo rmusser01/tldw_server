@@ -205,7 +205,9 @@ Each owner retains the newest 1,000 distinct digests in insertion order by
 default, matching the default page-attempt and completed job counts. Repeat
 visits do not consume slots or reorder history. Embedded callers may set a
 positive `max_entries` on `ContentDeduplicator`. Workers sharing a cache should
-use the same setting. Evicted content can be accepted again. This cache is
+use the same setting. A lower limit takes effect on each owner's next cache
+access, before duplicate checks. Raising the limit cannot recover evicted
+entries. Evicted content can be accepted again. This cache is
 independent of durable Media DB duplicate checks. Watchlist sitemap discovery
 requests only URLs and has no article owner, so each run checks duplicates in
 a separate temporary cache that is removed after its workers drain.
