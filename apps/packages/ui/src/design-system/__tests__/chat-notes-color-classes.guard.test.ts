@@ -36,7 +36,7 @@ const filesUnder = (root: string) =>
     .map(file => root + "/" + file)
 
 const commonPrefixes = [
-  "Chat", "CharacterSelect", "AssistantSelect", "ModelSelect", "McpToolSelector", "Markdown",
+  "IconButton", "Chat", "CharacterSelect", "AssistantSelect", "ModelSelect", "McpToolSelector", "Markdown",
   "CodeBlock", "TableBlock", "PromptSelect", "PromptSearch", "PageHelpModal", "HighlightedCode",
   "ManagedMarkdownImage", "MyChatIdentityMenu", "CodeCopyButton", "Workspace"
 ]
@@ -336,4 +336,39 @@ it("reserves 11px labels for uppercase text in the same class list", () => {
     "packages/ui/src/fixture.tsx:5 text-label/4",
     "packages/ui/src/fixture.tsx:8 text-label"
   ])
+})
+
+it("checks imported Ant and shared icon controls without matching similarly named components", () => {
+  const source = [
+    'import { Button as Action, Input, Select, type InputNumber } from "antd"',
+    'import * as Ant from "antd"',
+    'import Icon from "@/components/Common/IconButton"',
+    'import { IconButton as Tool } from "../IconButton"',
+    'import { Button } from "./custom"',
+    'const field = { className: "min-h-9" }',
+    'const view = <>',
+    '<Action type="primary" className="rounded-md" />',
+    '<Input {...field} />',
+    '<Select className="sm:!h-[26px]" />',
+    '<Ant.Button className="rounded-full" />',
+    '<Icon className="size-6" />',
+    '<Tool className="rounded-sm" />',
+    '<Input.TextArea className="min-h-9" />',
+    '<Button className="h-9" />',
+    '<InputNumber className="h-6" />',
+    '<Action className="h-8 rounded-lg [&>svg]:size-4" icon={<span className="size-3" />} />',
+    '</>',
+    'const custom = (Action, Ant) => <><Action className="h-9" /><Ant.Button className="size-4" /></>',
+    'function renderCustom() { function Select() {} return <Select className="size-6" /> }',
+    'function render() { const Input = Other; return <Input className="rounded-full" /> }'
+  ].join("\n")
+  const file = "packages/ui/src/components/Common/Playground/Action.tsx"
+  expect(collectCandidates(source, file).scaleViolations.sort()).toEqual([
+    file + ":6 min-h-9",
+    file + ":8 rounded-md",
+    file + ":10 sm:!h-[26px]",
+    file + ":11 rounded-full",
+    file + ":12 size-6",
+    file + ":13 rounded-sm"
+  ].sort())
 })

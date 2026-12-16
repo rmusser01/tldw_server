@@ -814,7 +814,7 @@ export const Sidebar = ({ onClose, isOpen }: Props) => {
                   ✕
                 </button>
               }
-              className="w-full rounded-md border border-border bg-surface"
+              className="w-full rounded-lg border border-border bg-surface"
             />
           </div>
           <Tooltip title={t("common:newChat", { defaultValue: "New Chat" })}>

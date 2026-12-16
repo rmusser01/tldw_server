@@ -46,7 +46,7 @@ import type { QuickMessageAction } from "./quick-message-actions"
 const MENU_ITEMS = "[role='menuitem']:not(:disabled), [role='menuitemcheckbox']:not(:disabled)"
 
 const ACTION_BUTTON_CLASS =
-  "flex items-center justify-center rounded-full border border-border bg-surface2 text-text-muted hover:bg-surface hover:text-text transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-focus min-w-[44px] min-h-[44px]"
+  "flex items-center justify-center border border-border bg-surface2 text-text-muted hover:bg-surface hover:text-text transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-focus min-w-[44px] min-h-[44px]"
 
 const ActionButtonWithLabel: React.FC<{
   icon: React.ReactNode
@@ -275,7 +275,7 @@ export function MessageActionsBar({
   onTogglePinned,
   onQuickMessageAction
 }: MessageActionsBarProps) {
-  const actionButtonClass = `${messageView ? "inline-flex min-h-11 min-w-11 items-center justify-center rounded-md text-text-muted hover:bg-surface2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus transition-colors duration-200" : ACTION_BUTTON_CLASS} ${
+  const actionButtonClass = `${messageView ? "inline-flex min-h-11 min-w-11 items-center justify-center text-text-muted hover:bg-surface2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus transition-colors duration-200" : ACTION_BUTTON_CLASS} ${
     isProMode ? "h-11 px-3" : "h-11 w-11"
   }`
 

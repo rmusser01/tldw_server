@@ -1,3 +1,4 @@
+import { posix } from "node:path"
 import ts from "typescript"
 import postcss from "postcss"
 import colors from "tailwindcss/colors.js"
@@ -41,6 +42,7 @@ const layoutUtility = /^(?:-)?(?:[mp][trblxyse]?|space-[xy]|gap(?:-[xy])?|(?:min
 const pixelFontSize = /^\[(?:length:)?(?:\d*\.)?\d+px\]$/i
 // Default controls are 28/32/40px. Preserve the 44px touch target (AX-16).
 const controlHeights = new Set([28, 32, 40, 44])
+const antControls = new Set(["Button", "Input", "InputNumber", "Select"])
 const inputTypes = new Set(["text", "search", "email", "password", "tel", "url", "number", "submit", "reset", "button"])
 const isControl = (tag, type) =>
   tag === "button" || tag === "select" || (tag === "input" && inputTypes.has(type?.toLowerCase()))
@@ -402,6 +404,7 @@ export function analyzeDriftSource({ path, source, authority, onUtility }) {
         const statements = ts.isSourceFile(scope) || ts.isBlock(scope) ? scope.statements : null
         if (!statements) continue
         for (const statement of statements) {
+          if ((ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement)) && statement.name?.text === name) return null
           if (!ts.isVariableStatement(statement)) continue
           for (const decl of statement.declarationList.declarations) {
             if (boundName(decl.name, name)) return constInitializer(decl)
@@ -671,6 +674,39 @@ export function analyzeDriftSource({ path, source, authority, onUtility }) {
       const resolved = value && resolve(ts.isJsxExpression(value) ? value.expression : value, new Set())
       return resolved && ts.isStringLiteralLike(resolved) ? resolved.text : undefined
     }
+    // Only check the root of known controls. A similarly named component
+    // or a compound child such as Input.TextArea can have different sizing.
+    const controlImports = new Set()
+    const antNamespaces = new Set()
+    for (const statement of ast.statements) {
+      if (!ts.isImportDeclaration(statement)) continue
+      const clause = statement.importClause
+      if (!clause || clause.isTypeOnly) continue
+      const source = statement.moduleSpecifier.text
+      const target = source.startsWith(".") ? posix.join(posix.dirname(path), source) : source
+      const icon = target === "@/components/Common/IconButton" ||
+        target === "apps/packages/ui/src/components/Common/IconButton"
+      if (icon && clause.name) controlImports.add(clause.name.text)
+      const bindings = clause.namedBindings
+      if (!bindings) continue
+      if (ts.isNamespaceImport(bindings)) {
+        if (source === "antd") antNamespaces.add(bindings.name.text)
+        continue
+      }
+      for (const specifier of bindings.elements) {
+        if (specifier.isTypeOnly) continue
+        const name = (specifier.propertyName ?? specifier.name).text
+        if ((source === "antd" && antControls.has(name)) || (icon && name === "IconButton")) {
+          controlImports.add(specifier.name.text)
+        }
+      }
+    }
+    function importedControl(tag) {
+      if (ts.isIdentifier(tag)) return controlImports.has(tag.text) && lookup(tag, false) === false
+      return ts.isPropertyAccessExpression(tag) && ts.isIdentifier(tag.expression) &&
+        antNamespaces.has(tag.expression.text) && antControls.has(tag.name.text) &&
+        lookup(tag.expression, false) === false
+    }
     function jsxAttributes(node) {
       const tag = node.parent.tagName.getText(ast)
       let type = "text"
@@ -704,7 +740,7 @@ export function analyzeDriftSource({ path, source, authority, onUtility }) {
         if (name === "style") styleExpression(value)
         else if (name === "classNames") classExpression(value, new Set(), "slots")
         else {
-          controlContext = (name === "className" || name === "class") && isControl(tag, type)
+          controlContext = (name === "className" || name === "class") && (isControl(tag, type) || importedControl(node.parent.tagName))
           classExpression(value)
           controlContext = false
         }
