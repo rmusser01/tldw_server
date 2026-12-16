@@ -70,11 +70,11 @@ export const ModelParamSliderField = ({
       : String(value)
   return (
     <div className="space-y-1" data-param-field>
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 [overflow-wrap:anywhere]">
         <Tooltip title={tooltip}>
           <label className="text-xs text-text-muted cursor-help">{label}</label>
         </Tooltip>
-        <span className="flex items-center gap-1">
+        <span className="flex min-w-0 items-center gap-1">
           <span
             className={classNames(
               "text-xs tabular-nums",
@@ -107,7 +107,7 @@ export const ModelParamSliderField = ({
                 "Reset {{label}} to default",
                 { label }
               )}
-              className="inline-flex h-6 w-6 items-center justify-center rounded text-text-muted hover:bg-surface2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              className="inline-flex size-7 shrink-0 items-center justify-center rounded-lg text-text-muted hover:bg-surface2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             >
               <RotateCcw className="size-3" aria-hidden="true" />
             </button>

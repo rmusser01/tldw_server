@@ -73,6 +73,15 @@ describe("ArtifactsPanel footer at side-panel widths (XS-18)", () => {
     resetArtifactsStore()
   })
 
+  it("opens the rename field from a compact icon button", () => {
+    useArtifactsStore.getState().openArtifact(codeArtifact)
+    render(<ArtifactsPanel />)
+    const rename = screen.getByTestId("canvas-rename-trigger")
+    expect(rename).toHaveClass("size-7", "shrink-0")
+    fireEvent.click(rename)
+    expect(screen.getByTestId("canvas-rename-input")).toHaveValue("Script")
+  })
+
   it("announces a failed copy when the clipboard is unavailable", async () => {
     useArtifactsStore.getState().openArtifact(codeArtifact)
     vi.stubGlobal("navigator", { clipboard: undefined })

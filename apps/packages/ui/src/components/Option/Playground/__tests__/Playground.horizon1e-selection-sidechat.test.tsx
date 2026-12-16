@@ -267,6 +267,10 @@ describe("Horizon 1.5: Transcript Selection Pill & Ephemeral Selection Side-Chat
     expect(useStoreMessageOption.getState().messages).toHaveLength(0)
     expect(useStoreMessageOption.getState().history).toHaveLength(0)
 
+    expect(screen.getByTestId("sidechat-save-note-button")).toHaveClass("size-7")
+    expect(screen.getByRole("button", { name: "Copy" })).toHaveClass("size-7")
+    expect(screen.getByRole("button", { name: "Retry" })).toHaveClass("size-7")
+
     // Save side-chat turn to Note preserves seed provenance
     fireEvent.click(screen.getByTestId("sidechat-save-note-button"))
     expect(onSaveNote).toHaveBeenCalledWith(

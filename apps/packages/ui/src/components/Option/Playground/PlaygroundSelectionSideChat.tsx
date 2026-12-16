@@ -338,7 +338,7 @@ export const PlaygroundSelectionSideChat: React.FC<
                     : "border-border bg-surface text-text"
                 }`}
               >
-                <div className="mb-1 flex items-center justify-between gap-2 font-medium text-text-muted">
+                <div className="mb-1 flex flex-wrap items-center justify-between gap-2 font-medium text-text-muted">
                   <span>
                     {turn.role === "user"
                       ? t("common:you", "You")
@@ -350,7 +350,7 @@ export const PlaygroundSelectionSideChat: React.FC<
                         type="button"
                         aria-label={t("common:copy", "Copy")}
                         onClick={() => void handleCopyTurn(turn)}
-                        className="inline-flex h-6 w-6 items-center justify-center rounded hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                        className="inline-flex size-7 shrink-0 items-center justify-center rounded-lg hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                       >
                         {copiedTurnId === turn.id ? (
                           <Check className="size-3" aria-hidden="true" />
@@ -379,7 +379,7 @@ export const PlaygroundSelectionSideChat: React.FC<
                               surroundingText: seed.excerpt
                             })
                           }
-                          className="inline-flex h-6 w-6 items-center justify-center rounded hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                          className="inline-flex size-7 shrink-0 items-center justify-center rounded-lg hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                         >
                           <StickyNote className="size-3" aria-hidden="true" />
                         </button>
@@ -389,7 +389,7 @@ export const PlaygroundSelectionSideChat: React.FC<
                           type="button"
                           aria-label={t("common:retry", "Retry")}
                           onClick={handleRetryLast}
-                          className="inline-flex h-6 w-6 items-center justify-center rounded hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                          className="inline-flex size-7 shrink-0 items-center justify-center rounded-lg hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                         >
                           <RotateCcw className="size-3" aria-hidden="true" />
                         </button>

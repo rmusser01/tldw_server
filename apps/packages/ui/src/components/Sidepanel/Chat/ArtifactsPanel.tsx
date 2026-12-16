@@ -387,7 +387,7 @@ export const ArtifactsPanel = () => {
                     setDraftTitle(activeDoc.title)
                     setIsRenaming(true)
                   }}
-                  className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                  className="inline-flex size-7 shrink-0 items-center justify-center rounded-lg text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                 >
                   <Edit3 className="h-3 w-3" aria-hidden="true" />
                 </button>

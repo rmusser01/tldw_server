@@ -37,6 +37,23 @@ vi.mock("@/components/Common/Playground/MessageSource", () => ({
 }))
 
 describe("SourceFeedback citation workflow integration", () => {
+  it("keeps compact rating buttons keyboard operable and reports the selected rating", async () => {
+    const user = userEvent.setup()
+    const onRate = vi.fn()
+    const source = { name: "Source A" }
+    render(<SourceFeedback source={source} sourceKey="a" selected="up" onRate={onRate} />)
+    const up = screen.getByRole("button", { name: "Helpful source" })
+    const down = screen.getByRole("button", { name: "Unhelpful source" })
+    for (const button of [up, down]) {
+      expect(button).toHaveClass("size-7", "focus-visible:ring-2")
+    }
+    expect(up).toHaveAttribute("aria-pressed", "true")
+    expect(down).toHaveAttribute("aria-pressed", "false")
+    down.focus()
+    await user.keyboard("{Enter}")
+    expect(onRate).toHaveBeenCalledWith("a", source, "down")
+  })
+
   it("shows pinned usage badge and wires ask/open actions", async () => {
     const user = userEvent.setup()
     const onAskWithSource = vi.fn()

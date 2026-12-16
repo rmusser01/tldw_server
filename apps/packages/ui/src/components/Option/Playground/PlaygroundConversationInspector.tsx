@@ -408,7 +408,7 @@ export const PlaygroundConversationInspector: React.FC<
           "playground:inspector.viewSwitcherAria",
           "Conversation inspector views"
         )}
-        className="flex shrink-0 items-center gap-1 border-b border-border bg-surface2/50 px-3 py-2"
+        className="flex shrink-0 items-stretch gap-1 border-b border-border bg-surface2/50 px-3 py-2"
       >
         {views.map((view) => {
           const isActive = activeView === view.id
@@ -419,14 +419,14 @@ export const PlaygroundConversationInspector: React.FC<
               data-testid={`inspector-view-tab-${view.id}`}
               aria-pressed={isActive}
               onClick={() => setActiveView(view.id)}
-              className={`inline-flex min-h-9 flex-1 items-center justify-center gap-1.5 rounded-md px-2 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus ${
+              className={`inline-flex min-h-10 min-w-0 flex-1 flex-wrap content-center items-center justify-center gap-x-1.5 gap-y-1 rounded-lg px-2 py-1 text-caption font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus ${
                 isActive
                   ? "bg-surface text-text shadow-sm border border-border"
                   : "border border-transparent text-text-muted hover:bg-surface/60 hover:text-text"
               }`}
             >
               {view.icon}
-              <span className="truncate">{view.label}</span>
+              <span className="min-w-0 [overflow-wrap:anywhere]">{view.label}</span>
             </button>
           )
         })}
@@ -725,7 +725,7 @@ export const PlaygroundConversationInspector: React.FC<
                                   String(msg.message || "")
                                 )
                               }
-                              className="inline-flex h-6 w-6 items-center justify-center rounded text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                              className="inline-flex size-7 shrink-0 items-center justify-center rounded-lg text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                             >
                               {copiedId === messageId ? (
                                 <Check className="h-3 w-3" aria-hidden="true" />
@@ -904,7 +904,7 @@ export const PlaygroundConversationInspector: React.FC<
                                   JSON.stringify(snapshot.body, null, 2)
                                 )
                               }
-                              className="inline-flex h-6 w-6 items-center justify-center rounded text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                              className="inline-flex size-7 shrink-0 items-center justify-center rounded-lg text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                             >
                               {copiedId === key ? (
                                 <Check className="h-3 w-3" aria-hidden="true" />

@@ -80,6 +80,9 @@ describe("Horizon 1.2: 3-View Conversation Inspector (Context | Usage & Cost | E
     expect(screen.getByTestId("context-slot")).toBeInTheDocument()
     expect(screen.getByText(/32k fallback/i)).toBeInTheDocument()
 
+    for (const tab of within(screen.getByRole("group", { name: "Conversation inspector views" })).getAllByRole("button")) {
+      expect(tab).toHaveClass("min-w-0", "min-h-10", "flex-wrap")
+    }
     // Switch to Usage & Cost
     fireEvent.click(screen.getByRole("button", { name: /Usage & Cost/i }))
     expect(inspector).toHaveAttribute("data-inspector-view", "usage")
@@ -100,6 +103,7 @@ describe("Horizon 1.2: 3-View Conversation Inspector (Context | Usage & Cost | E
     expect(items).toHaveLength(2)
     expect(items[0]).toHaveAttribute("data-message-id", "msg-a-1")
     expect(items[1]).toHaveAttribute("data-message-id", "msg-u-1")
+    expect(within(items[0]).getByRole("button", { name: "Copy turn content" })).toHaveClass("size-7")
     // Tool call + reasoning indicators visible and expandable
     expect(within(items[0]).getByText(/1 tool call/i)).toBeInTheDocument()
     expect(within(items[0]).getByText(/Thinking/i)).toBeInTheDocument()
