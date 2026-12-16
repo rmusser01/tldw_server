@@ -336,3 +336,57 @@ async def test_batch_stage_does_not_start_after_scope_cancellation() -> None:
         scope.cancel()
         await endpoint._run_batch_stage(started.set)
     assert not started.is_set()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("provider", ["parakeet", "canary"])
+@pytest.mark.parametrize("failure", [lib.TranscriptionCancelled, lib.CancelCheckError])
+@pytest.mark.parametrize("use_file", [False, True])
+def test_nemo_cancellation_is_terminal(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, provider: str, failure: type[RuntimeError], use_file: bool
+) -> None:
+    """Cancellation cannot trigger a WAV retry or become a provider error sentinel."""
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import Audio_Transcription_Nemo as nemo
+
+    clip = tmp_path / "speech.wav"
+    clip.write_bytes(_wav())
+    attempts = []
+
+    def transcribe(audio: Any, **kwargs: Any) -> None:
+        attempts.append(audio)
+        raise failure("stop")
+
+    model = SimpleNamespace(transcribe=transcribe)
+    monkeypatch.setattr(nemo, f"load_{provider}_model", lambda *args: model)
+    infer = getattr(nemo, f"transcribe_with_{provider}")
+    with pytest.raises(failure, match="stop"):
+        infer(str(clip) if use_file else np.zeros(1600, dtype=np.float32))
+    assert len(attempts) == 1
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("route", "model"), [("translations", "whisper-1"), ("transcriptions", "qwen2audio")])
+async def test_scope_cancellation_survives_conversion_error(
+    monkeypatch: pytest.MonkeyPatch, batch_client: AsyncClient, jobs: JobActivity, route: str, model: str
+) -> None:
+    """A worker failure after cancellation must not turn cancellation into an HTTP response."""
+    from anyio import CancelScope
+
+    loop = asyncio.get_running_loop()
+    paths = []
+
+    def convert(path: str, **kwargs: Any) -> None:
+        paths.append(Path(path))
+        loop.call_soon_threadsafe(scope.cancel)
+        raise lib.ConversionError("conversion failed after cancellation")
+
+    monkeypatch.setattr(lib, "convert_to_wav", convert)
+    with CancelScope() as scope:
+        response = await _request(batch_client, route, model)
+        pytest.fail(f"Cancelled request returned HTTP {response.status_code}")
+    assert scope.cancelled_caught
+    assert len(paths) == 1 and not paths[0].exists()
+    assert jobs.started == jobs.finished == [1]
+    next_slot = await concurrency_quota.acquire_slot(1, endpoint.TRANSCRIPTIONS_KEY, "jobs")
+    await next_slot.release()

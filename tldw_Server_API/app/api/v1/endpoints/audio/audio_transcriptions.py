@@ -142,10 +142,12 @@ async def _run_batch_stage(operation: Callable[..., Any], *args: Any, **kwargs: 
     can still interrupt its await, so drain the worker before propagating it.
     """
     await checkpoint_if_cancelled()
-    with CancelScope(shield=True):
-        result = await await_cancellation_safe_cleanup(run_in_threadpool(operation, *args, **kwargs))
-    await checkpoint_if_cancelled()
-    return result
+    try:
+        with CancelScope(shield=True):
+            return await await_cancellation_safe_cleanup(run_in_threadpool(operation, *args, **kwargs))
+    finally:
+        # Observe an outer scope cancellation even if the worker failed while draining.
+        await checkpoint_if_cancelled()
 
 
 def _sniff_audio_upload_suffix(sample: bytes) -> str:
