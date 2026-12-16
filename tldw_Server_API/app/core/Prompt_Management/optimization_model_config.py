@@ -11,6 +11,19 @@ from tldw_Server_API.app.core.LLM_Calls.provider_identity import (
     canonical_provider_name,
 )
 
+OPTIMIZATION_RUN_CONTROLS = frozenset(
+    {
+        "budget_limit",
+        "token_budget",
+        "target_value",
+        "early_stopping",
+        "early_stopping_patience",
+        "early_stop_no_improve",
+        "patience",
+        "strategy_params",
+    }
+)
+
 _TOP_LEVEL_PARAMETER_KEYS = (
     "temperature",
     "max_tokens",
@@ -236,8 +249,7 @@ def normalize_optimization_model_config(
     if not isinstance(cleaned, dict):
         cleaned = {}
 
-    misplaced = {"budget_limit", "target_value", "early_stopping", "early_stopping_patience", "patience"}
-    if misplaced.intersection(cleaned):
+    if OPTIMIZATION_RUN_CONTROLS.intersection(cleaned):
         raise ValueError("Optimization controls cannot be set in model configuration")
 
     provider_values: list[str] = []
@@ -360,6 +372,8 @@ def normalize_durable_optimization_config(
     for alias in MODEL_CONFIG_ALIASES[1:]:
         cleaned.pop(alias, None)
 
+    if reject_sensitive and "token_budget" in cleaned:
+        raise ValueError("Use strategy_params.token_budget for the MCTS token budget")
     if reject_sensitive and "early_stop_no_improve" in cleaned:
         raise ValueError("Use strategy_params.early_stop_no_improve for MCTS patience")
     if reject_sensitive and "patience" in cleaned:
@@ -402,6 +416,7 @@ __all__ = [
     "MAX_OPTIMIZATION_ITERATIONS",
     "MODEL_CONFIG_ALIASES",
     "NATIVE_DURABLE_OPTIMIZATION_STRATEGIES",
+    "OPTIMIZATION_RUN_CONTROLS",
     "OPTIMIZATION_STRATEGY_ALIASES",
     "normalize_durable_optimization_config",
     "normalize_optimization_model_config",

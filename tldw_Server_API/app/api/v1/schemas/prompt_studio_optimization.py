@@ -1,6 +1,7 @@
 # prompt_studio_optimization.py
 # Optimization and job queue schemas for Prompt Studio
 
+from collections.abc import Mapping
 from datetime import datetime
 from typing import Annotated, Any, Literal, Optional, Self
 
@@ -15,6 +16,7 @@ from pydantic import (
 
 from tldw_Server_API.app.core.Prompt_Management.optimization_model_config import (
     ACCEPTED_OPTIMIZATION_STRATEGIES,
+    OPTIMIZATION_RUN_CONTROLS,
     normalize_durable_optimization_config,
     normalize_optimization_strategy,
 )
@@ -62,9 +64,11 @@ class OptimizationConfig(BaseModel):
     optimizer_type: str = Field(..., description="Type of optimizer to use")
     max_iterations: int = Field(default=50, ge=1, le=500, description="Maximum iterations")
     target_metric: str = Field(..., description="Metric to optimize")
-    target_value: Optional[float] = Field(None, description="Target metric value to achieve")
-    early_stopping: bool = Field(default=True, description="Enable early stopping")
-    early_stopping_patience: int = Field(default=5, ge=1, description="Iterations without improvement before stopping")
+    target_value: Optional[float] = Field(None, strict=True, description="Target metric value to achieve")
+    early_stopping: bool = Field(default=True, strict=True, description="Enable early stopping")
+    early_stopping_patience: int = Field(
+        default=5, ge=1, strict=True, description="Iterations without improvement before stopping"
+    )
     temperature_range: list[float] = Field(default=[0.0, 1.0], description="Temperature range to explore")
     techniques_to_try: list[str] = Field(default=["cot", "few_shot"], description="Prompt techniques to try")
     models_to_test: Optional[list[str]] = Field(None, description="Models to test during optimization")
@@ -125,6 +129,16 @@ class OptimizationCreate(BaseModel):
     )
     name: Optional[str] = Field(None, max_length=255, description="Optimization run name")
     description: Optional[str] = Field(None, max_length=1000, description="Optimization run description")
+
+    @model_validator(mode="before")
+    @classmethod
+    def validate_control_placement(cls, value: Any) -> Any:
+        """Catch misplaced controls before Pydantic discards unknown fields."""
+        if isinstance(value, Mapping):
+            for section in (value, value.get("bootstrap_config")):
+                if isinstance(section, Mapping) and OPTIMIZATION_RUN_CONTROLS.intersection(section):
+                    raise ValueError("Set optimization controls in optimization_config")
+        return value
 
     @field_validator("test_case_ids")
     @classmethod

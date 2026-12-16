@@ -428,6 +428,8 @@ For `POST /api/v1/prompt-studio/optimizations/create`, put controls in `optimiza
 
 No strategy supports a per-run USD cap. Sending `budget_limit`, including zero, returns a 4xx response before dispatch. MCTS's separate `strategy_params.token_budget` limits tokens. Account quotas continue to apply independently.
 
+Set the MCTS token budget only in `strategy_params.token_budget` (1 to 1,000,000 tokens). A budget or stopping control on the outer request, in `bootstrap_config`, or in the model settings returns a 4xx response. Use a JSON boolean for `early_stopping`, a positive integer for patience, and a number for `target_value`. MIPRO and MCTS validate `target_metric` before creating a job. Supported metrics are `accuracy`, `f1_score`, `precision`, `recall`, `exact_match`, and `similarity`.
+
 ### Compare a saved rewrite with and without examples
 
 The opt-in `studio_ablation_v1` protocol measures the original, a saved rewrite, and one copy of each with the same ordered training examples. The paired `bootstrap_holdout_v1` routes remain independent. Both ablation requests require project write access.
