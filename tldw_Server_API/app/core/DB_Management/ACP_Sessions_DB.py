@@ -1009,7 +1009,7 @@ class ACPSessionsDB:
                     int(auto_terminate_at_budget),
                 ),
             )
-            return self.get_session(session_id)  # type: ignore[return-value]
+            return self.get_session(session_id)  # type: ignore[return-value]  # The insert and read share one transaction.
 
     def update_policy_snapshot_state(
         self,
