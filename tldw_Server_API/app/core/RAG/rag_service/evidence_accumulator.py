@@ -207,7 +207,7 @@ class EvidenceAccumulator:
             if not budget.expired():
                 raise
 
-        stop_reason = limit_reached()
+        stop_reason = limit_reached() or ("time_budget" if budget.expired() else None)
         if stop_reason:
             is_sufficient = False
             reason = (

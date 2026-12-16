@@ -105,3 +105,41 @@ async def test_normal_round_preserves_order_and_reports_unique_additions() -> No
     assert result.total_rounds == 2 and result.is_sufficient
     assert result.metadata["docs_added"] == 1
     assert result.rounds[-1].gap_queries == ["next"]
+
+
+async def test_expired_budget_sets_time_budget_stop_reason_even_if_clock_lags_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When asyncio.timeout_at expires within loop clock resolution, stop_reason is still time_budget."""
+    acc = EvidenceAccumulator(min_docs_per_round=1)
+
+    class _EarlyExpiredBudget:
+        def __init__(self, _when: float | None) -> None:
+            self._expired = False
+
+        def expired(self) -> bool:
+            return self._expired
+
+        async def __aenter__(self) -> "_EarlyExpiredBudget":
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb) -> bool:
+            return False
+
+    budget_holder: list[_EarlyExpiredBudget] = []
+
+    def fake_timeout_at(when: float | None) -> _EarlyExpiredBudget:
+        b = _EarlyExpiredBudget(when)
+        budget_holder.append(b)
+        return b
+
+    async def expire_early(*_args: object) -> tuple[bool, str, list[str]]:
+        budget_holder[0]._expired = True
+        raise TimeoutError
+
+    monkeypatch.setattr(asyncio, "timeout_at", fake_timeout_at)
+    acc._assess_evidence = expire_early
+    result = await acc.accumulate("q", [_doc("a")], AsyncMock(), time_budget_sec=60.0)
+    assert result.metadata["stop_reason"] == "time_budget"
+    assert result.sufficiency_reason == "Time budget exhausted"
+    assert not result.is_sufficient
