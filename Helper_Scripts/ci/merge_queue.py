@@ -59,9 +59,10 @@ MAX_PAGES = 10
 # The line is read through GraphQL, which works out `mergeStateStatus` for every PR on the page
 # while the request waits. At 100 a page that took 7 s on 2026-11-30 (171 open PRs into dev),
 # close to GitHub's GraphQL time limit, and every queue run that night died on `HTTP 502` before
-# deciding anything. 25 a page took 2 s. The cap stays at 1000 open PRs.
+# deciding anything. 25 a page took 2 s. Drafts count too: on 2026-12-16,
+# 1,024 open PRs into dev exhausted 40 pages. Keep small requests and allow up to 2,000 PRs.
 LINE_PAGE_SIZE = 25
-LINE_MAX_PAGES = 40
+LINE_MAX_PAGES = 80
 # A transient error (an outage, a 5xx, throttling; see `_transient`) on one page of the line is
 # retried this many times in all, waiting LINE_RETRY_S[i] seconds before retry i + 1.
 LINE_READ_ATTEMPTS = 3
