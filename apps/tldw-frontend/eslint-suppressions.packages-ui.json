@@ -1995,7 +1995,7 @@
   },
   "packages/ui/src/components/Option/Playground/PlaygroundCompareCluster.tsx": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 22
+      "count": 21
     }
   },
   "packages/ui/src/components/Option/Playground/PlaygroundComposerNotices.tsx": {

@@ -7,6 +7,7 @@ import { Clock, DollarSign, Hash } from "lucide-react"
 import { PlaygroundMessage } from "@/components/Common/Playground/Message"
 import { ProviderIcons } from "@/components/Common/ProviderIcon"
 import { useAntdNotification } from "@/hooks/useAntdNotification"
+import { removeReasoning } from "@/libs/reasoning"
 import { toChatTurnPreview } from "@/utils/plain-text-preview"
 import { decodeChatErrorPayload } from "@/utils/chat-error-message"
 import { humanizeMilliseconds } from "@/utils/humanize-milliseconds"
@@ -20,6 +21,8 @@ import {
 } from "./compare-normalized-preview"
 import { computeResponseDiffPreview } from "./compare-response-diff"
 import type { DynamicUISurface } from "@/types/dynamic-ui"
+
+const Markdown = React.lazy(() => import("@/components/Common/Markdown"))
 
 const compareControlClass =
   "min-h-7 max-w-full rounded-lg text-control [overflow-wrap:anywhere] [@media(pointer:coarse)]:min-h-11"
@@ -1348,8 +1351,9 @@ export const PlaygroundCompareCluster = ({
           if (!canonicalId) {
             return null
           }
-          const canonical = (messages as any[]).find((m) => m.id && m.id === canonicalId)
-          if (!canonical) {
+          const canonical = messages.find((m) => m.id === canonicalId)
+          const answer = typeof canonical?.message === "string" ? removeReasoning(canonical.message) : ""
+          if (!answer) {
             return null
           }
           return (
@@ -1362,7 +1366,16 @@ export const PlaygroundCompareCluster = ({
                   {canonical.modelName || canonical.name}
                 </span>
               </div>
-              <div className="whitespace-pre-wrap">{canonical.message}</div>
+              <React.Suspense fallback={t("common:loading.content", "Loading content…")}>
+                <Markdown
+                  variant="compact"
+                  message={answer}
+                  nestHeadings
+                  className="prose max-w-none break-words text-control text-text dark:prose-invert"
+                  enableCodeArtifactActions={false}
+                  enableTableArtifactActions={false}
+                />
+              </React.Suspense>
             </div>
           )
         })()}

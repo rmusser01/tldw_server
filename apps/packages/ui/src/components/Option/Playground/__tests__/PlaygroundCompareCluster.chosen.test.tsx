@@ -1,0 +1,101 @@
+// @vitest-environment jsdom
+import React from "react"
+import { render, screen } from "@testing-library/react"
+import { expect, it, vi } from "vitest"
+import { PlaygroundCompareCluster } from "../PlaygroundCompareCluster"
+
+vi.mock("@/hooks/chat/useHistorySelection", () => ({ useHistorySelectionContext: () => null }))
+vi.mock("@/hooks/useAntdNotification", () => ({ useAntdNotification: () => ({}) }))
+vi.mock("@/components/Common/Playground/Message", () => ({ PlaygroundMessage: () => null }))
+vi.mock("@/components/Common/ProviderIcon", () => ({ ProviderIcons: () => null }))
+vi.mock("@/services/tldw", () => ({ tldwModels: { getProviderDisplayName: () => "Local" } }))
+vi.mock("@plasmohq/storage/hook", () => ({
+  useStorage: (_key: string, fallback: unknown) => [fallback]
+}))
+vi.mock("react-i18next", () => ({
+  useTranslation: () => ({ t: (key: string, fallback?: string) => fallback ?? key })
+}))
+
+it("keeps the chosen response complete and nests its Markdown below the turn", async () => {
+  const answer = "<think>private draft</think># Result\n\nUse `total`.\n\n" +
+    "More details. ".repeat(35) + "\n\n**Final line**"
+  const messages = [
+    { message: "**Question**", messageType: "compare:user", clusterId: "c" },
+    { id: "a", message: answer, modelName: "Local", clusterId: "c", isBot: true }
+  ]
+  const unexpectedAction = (): never => { throw new Error("Rendering a choice should not trigger an action") }
+  const props: React.ComponentProps<typeof PlaygroundCompareCluster> = {
+    openReasoning: false,
+    isProcessing: false,
+    isSearchingInternet: false,
+    ttsEnabled: false,
+    streaming: false,
+    temporaryChat: false,
+    serverChatId: null,
+    actionInfo: null,
+    isEmbedding: false,
+    selectedCharacter: null,
+    characterIdentityEnabled: false,
+    messageSteeringEnabled: false,
+    normalizedSearchQuery: "",
+    historyId: null,
+    stableHistoryId: null,
+    conversationInstanceId: "chat",
+    messageSteeringMode: null,
+    messageSteeringForceNarrate: false,
+    compareFeatureEnabled: true,
+    compareModeActive: true,
+    regenerateLastMessage: unexpectedAction,
+    handleRegenerateGeneratedImage: unexpectedAction,
+    handleDeleteGeneratedImage: unexpectedAction,
+    handleSelectGeneratedImageVariant: unexpectedAction,
+    handleKeepGeneratedImageVariant: unexpectedAction,
+    handleDeleteGeneratedImageVariant: unexpectedAction,
+    handleDeleteAllGeneratedImageVariants: unexpectedAction,
+    editMessage: unexpectedAction,
+    deleteMessage: unexpectedAction,
+    toggleMessagePinned: unexpectedAction,
+    createChatBranch: unexpectedAction,
+    stopStreamingRequest: unexpectedAction,
+    runSteeredContinue: unexpectedAction,
+    handleVariantSwipe: unexpectedAction,
+    setMessageSteeringMode: unexpectedAction,
+    setMessageSteeringForceNarrate: unexpectedAction,
+    clearMessageSteering: unexpectedAction,
+    setCompareSelectionForCluster: unexpectedAction,
+    setCompareActiveModelsForCluster: unexpectedAction,
+    setCompareSelectedModels: unexpectedAction,
+    setSelectedModel: unexpectedAction,
+    setCompareMode: unexpectedAction,
+    sendPerModelReply: unexpectedAction,
+    setCompareCanonicalForCluster: unexpectedAction,
+    setCompareContinuationModeForCluster: unexpectedAction,
+    setCompareParentForHistory: unexpectedAction,
+    setCompareSplitChat: unexpectedAction,
+    createCompareBranch: unexpectedAction,
+    block: { kind: "compare", userIndex: 0, assistantIndices: [1], clusterId: "c" },
+    blockIndex: 0,
+    messages,
+    compareSelectionByCluster: {},
+    compareActiveModelsByCluster: {},
+    compareCanonicalByCluster: { c: "a" },
+    compareContinuationModeByCluster: {},
+    compareSplitChats: {},
+    modelMetaById: new Map(),
+    getTokenCount: () => null,
+    getPreviousUserMessage: () => null,
+    resolveMessageType: () => undefined,
+    resolveSearchMatch: () => null,
+    buildMessageResearchActions: () => null
+  }
+  const { container, rerender } = render(<PlaygroundCompareCluster {...props} />)
+  expect(screen.getByText("Question")).toBeVisible()
+  expect(container).not.toHaveTextContent("private draft")
+  expect(await screen.findByRole("heading", { name: "Result", level: 3 }, { timeout: 5000 })).toBeVisible()
+  expect(screen.getByText("total", { selector: "code" })).toBeVisible()
+  expect(screen.getByText("Final line", { selector: "strong" })).toBeVisible()
+  expect(container).not.toHaveTextContent("private draft")
+  expect(messages[1].message).toBe(answer)
+  rerender(<PlaygroundCompareCluster {...props} compareCanonicalByCluster={{}} />)
+  expect(screen.queryByRole("heading", { name: "Result" })).toBeNull()
+})
