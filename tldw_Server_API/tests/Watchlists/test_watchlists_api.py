@@ -1251,6 +1251,10 @@ def test_watchlists_outputs_variants_and_ingest(client_with_user, monkeypatch):
     tts_outputs = [o for o in outputs if o.get("type") == "tts_audio"]
     assert mece_outputs
     assert tts_outputs
+    assert {o["version"] for o in [base_output, *mece_outputs, *tts_outputs]} == {1}
+    next_request = c.post("/api/v1/watchlists/outputs", json={"run_id": run_id, "title": "Next independent output"})
+    assert next_request.status_code == 200, next_request.text
+    assert next_request.json()["version"] == 2
     assert all(o.get("media_item_id") for o in mece_outputs)
     assert all(o.get("media_item_id") for o in tts_outputs)
 
