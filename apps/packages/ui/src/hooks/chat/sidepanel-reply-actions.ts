@@ -10,9 +10,9 @@
  * These live here so the frozen `useMessage.tsx` doesn't grow.
  */
 import React from "react"
-import { chatSubmitFailed, type ChatSubmitResult } from "@/hooks/chat/chat-action-utils"
+import { chatSubmitSkipped, type ChatSubmitResult } from "@/hooks/chat/chat-action-utils"
 import { captureChatDraftSource } from "@/hooks/chat/chat-draft-transition"
-import { createContinueSavedReply, savedReplyActionFeedback } from "@/hooks/chat/native-history-continue"
+import { createContinueSavedReply, reportContinueRequestFailure } from "@/hooks/chat/native-history-continue"
 import type { HistorySelectionController } from "@/hooks/chat/useHistorySelection"
 import { submitSavedQuestionRetry } from "@/hooks/chat/saved-question-retry"
 import type { HistoryTurnRecoveryEntry } from "@/services/history-turn-keep"
@@ -90,20 +90,20 @@ export const useSidepanelReplyActions = ({
    * so knowledge search and vision don't apply to it.
    */
   const continueLastMessage = async () => {
+    const viewIsCurrent = historySelection?.fence()
+    const source = captureChatDraftSource(() => actionsMountedRef.current && (viewIsCurrent?.() ?? true))
     try {
       // `null` means "not a saved server chat"; a saved chat's own result, even
       // an empty one, never falls through to a local continuation.
       const saved = await continueSavedReply()
       if (saved !== null) return saved
+      if (!source.isCurrent()) return chatSubmitSkipped("Conversation changed")
       return await onSubmit({ message: "", image: "", isContinue: true, requestOverrides: { chatMode: "normal" } })
     } catch (error) {
-      // A refusal before dispatch would otherwise be silent: say it in Continue wording.
-      const reason = error instanceof Error ? error.message : String(error)
-      notification.error({
-        message: t("error", "Error"),
-        description: savedReplyActionFeedback(error, t, undefined, true) ?? reason
-      })
-      return chatSubmitFailed(reason)
+      if (!source.isCurrent()) return chatSubmitSkipped("Conversation changed")
+      if ((error instanceof Error || error instanceof DOMException) && error.name === "AbortError")
+        return chatSubmitSkipped("Request cancelled")
+      return reportContinueRequestFailure(error, t, notification)
     }
   }
 

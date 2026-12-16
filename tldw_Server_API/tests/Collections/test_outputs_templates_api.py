@@ -107,3 +107,16 @@ def test_templates_crud_and_preview(client_with_user):
     # Get after delete -> 404
     r = client.get(f"/api/v1/outputs/templates/{tid}")
     assert r.status_code == 404
+
+
+def test_inline_preview_rejects_unrenderable_template(client_with_user):
+    created = client_with_user.post("/api/v1/outputs/templates", json={
+        "name": "preview-error", "type": "newsletter_markdown", "format": "md", "body": "{{ items() }}",
+    })
+    assert created.status_code == 200, created.text
+    template_id = created.json()["id"]
+    response = client_with_user.post(
+        f"/api/v1/outputs/templates/{template_id}/preview", json={"template_id": template_id, "data": {"items": []}},
+    )
+    assert response.status_code == 422
+    assert response.json()["detail"] == "render_failed"

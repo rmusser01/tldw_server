@@ -250,3 +250,18 @@ describe('VN play scene components', () => {
     expect(screen.getByText('No choices are available yet.')).toBeInTheDocument();
   });
 });
+
+it('uses only paired uploaded or estimated maps for motion and drops stale depth', () => {
+  const scene = {
+    scene_version: 1,
+    background: { item_id: 10, content_url: '/day.png' },
+    depth: { item_id: 11, parent_item_id: 10, depth_kind: 'uploaded', content_url: '/depth.png' },
+  };
+  const { container, rerender } = render(<SceneStage events={[]} sceneState={scene} />);
+  expect(container.querySelector('canvas')).toBeInTheDocument();
+  rerender(<SceneStage events={[]} sceneState={{ ...scene, depth: { ...scene.depth, depth_kind: 'prompted' } }} />);
+  expect(container.querySelector('canvas')).toBeNull();
+  rerender(<SceneStage events={[]} sceneState={{ ...scene, background: { item_id: 12, content_url: '/dusk.png' } }} />);
+  expect(screen.queryByAltText('Scene depth layer')).toBeNull();
+  expect(container.querySelector('canvas')).toBeNull();
+});
