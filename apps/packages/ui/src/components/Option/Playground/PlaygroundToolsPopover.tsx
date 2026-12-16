@@ -1,3 +1,4 @@
+import { usePopoverDialog } from "@/hooks/usePopoverDialog"
 import { COMPOSER_TOOLBAR_TOKENS } from "@/components/Chat/composer/composer-toolbar-tokens"
 import { Popover, Switch, Tooltip } from "antd"
 import {
@@ -101,23 +102,17 @@ export const PlaygroundToolsPopover: React.FC<PlaygroundToolsPopoverProps> =
       t
     } = props
 
-    const triggerRef = React.useRef<HTMLButtonElement>(null)
-    const handleEscape = (event: React.KeyboardEvent<HTMLElement>) => {
-      if (
-        event.key !== "Escape" ||
-        event.defaultPrevented ||
-        event.nativeEvent.isComposing
-      )
-        return
-      event.preventDefault()
-      event.stopPropagation()
-      onToolsPopoverChange(false)
-      triggerRef.current?.focus()
-    }
+    const { triggerRef, triggerProps, dialogProps } = usePopoverDialog(toolsPopoverOpen, onToolsPopoverChange)
+    const toolsLabel = t("playground:composer.moreTools", "More tools")
 
+    const useOCRLabel = t("playground:tools.useOCR", "Use OCR")
+    const allowExternalImagesLabel = t("playground:tools.allowExternalImages", "Load external images in chat")
+    const showMoodBadgeLabel = t("playground:tools.showMoodBadge", "Show mood badge in chat")
+    const showMoodConfidenceLabel = t("playground:tools.showMoodConfidence", "Show mood confidence (%)")
     const content = (
       <div
-        onKeyDown={handleEscape}
+        {...dialogProps}
+        aria-label={toolsLabel}
         className="flex w-72 max-w-[calc(100vw-32px)] flex-col gap-2 break-words p-1 text-body">
         {/* IMAGES Section. Search & Context has its own homes (CC-08). */}
         <div className="flex flex-col gap-2">
@@ -138,12 +133,13 @@ export const PlaygroundToolsPopover: React.FC<PlaygroundToolsPopoverProps> =
           </button>
           <div className="flex items-center justify-between gap-2 px-2">
             <span className="flex min-w-0 flex-wrap items-center gap-1.5 text-text">
-              <span>{t("playground:tools.useOCR", "Use OCR")}</span>
+              <span>{useOCRLabel}</span>
               <span className="rounded bg-surface2 px-1.5 py-0.5 text-caption font-medium text-text-muted">
                 {t("playground:tools.scopeThisChat", "This chat")}
               </span>
             </span>
             <Switch
+              aria-label={useOCRLabel}
               className="shrink-0"
               size="small"
               checked={useOCR}
@@ -206,12 +202,10 @@ export const PlaygroundToolsPopover: React.FC<PlaygroundToolsPopoverProps> =
             <div className="flex flex-col gap-1.5 px-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="min-w-0 text-text">
-                  {t(
-                    "playground:tools.allowExternalImages",
-                    "Load external images in chat"
-                  )}
+                  {allowExternalImagesLabel}
                 </span>
                 <Switch
+                  aria-label={allowExternalImagesLabel}
                   className="shrink-0"
                   size="small"
                   checked={allowExternalImages}
@@ -231,12 +225,10 @@ export const PlaygroundToolsPopover: React.FC<PlaygroundToolsPopoverProps> =
             <div className="flex flex-col gap-1.5 px-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="min-w-0 text-text">
-                  {t(
-                    "playground:tools.showMoodBadge",
-                    "Show mood badge in chat"
-                  )}
+                  {showMoodBadgeLabel}
                 </span>
                 <Switch
+                  aria-label={showMoodBadgeLabel}
                   className="shrink-0"
                   size="small"
                   checked={showMoodBadge}
@@ -252,12 +244,10 @@ export const PlaygroundToolsPopover: React.FC<PlaygroundToolsPopoverProps> =
 
               <div className="flex items-center justify-between gap-2">
                 <span className="min-w-0 text-text">
-                  {t(
-                    "playground:tools.showMoodConfidence",
-                    "Show mood confidence (%)"
-                  )}
+                  {showMoodConfidenceLabel}
                 </span>
                 <Switch
+                  aria-label={showMoodConfidenceLabel}
                   className="shrink-0"
                   size="small"
                   checked={showMoodConfidence}
@@ -380,17 +370,16 @@ export const PlaygroundToolsPopover: React.FC<PlaygroundToolsPopoverProps> =
         {/* Toolbar size tokens: 32px desktop, 44px touch (decision [3]). */}
         <button
           ref={triggerRef}
+          {...triggerProps}
           type="button"
-          onKeyDown={toolsPopoverOpen ? handleEscape : undefined}
-          aria-haspopup="dialog"
           aria-expanded={toolsPopoverOpen}
-          aria-label={t("playground:composer.moreTools", "More tools") as string}
-          title={t("playground:composer.moreTools", "More tools") as string}
+          aria-label={toolsLabel}
+          title={toolsLabel}
           data-testid="tools-button"
           className={`${COMPOSER_TOOLBAR_TOKENS.iconButton} border border-border bg-transparent text-text transition-colors hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus`}>
           <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
           <span className="sr-only">
-            {t("playground:composer.moreTools", "More tools")}
+            {toolsLabel}
           </span>
         </button>
       </Popover>

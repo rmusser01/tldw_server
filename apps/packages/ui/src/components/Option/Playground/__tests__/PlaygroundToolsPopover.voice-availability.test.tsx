@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from "react"
-import { render, screen } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 
 import { PlaygroundToolsPopover } from "../PlaygroundToolsPopover"
@@ -118,6 +118,27 @@ const baseProps = (): React.ComponentProps<typeof PlaygroundToolsPopover> => ({
   historyLength: 0,
   onClearContext: vi.fn(),
   t: (key: string, fallback?: string) => fallback || key
+})
+
+it("lets an expanded picker handle Escape before closing More tools", async () => {
+  const props = baseProps()
+  render(
+    <PlaygroundToolsPopover
+      {...props}
+      advancedToolsExpanded
+      imageProviderControl={<input role="combobox" aria-expanded="true" aria-label="Provider" />}
+    />
+  )
+  const trigger = screen.getByTestId("tools-button")
+  const dialog = screen.getByRole("dialog", { name: "More tools" })
+  expect(trigger).toHaveAttribute("aria-controls", dialog.id)
+  await waitFor(() => expect(dialog).toHaveFocus())
+  fireEvent.keyDown(screen.getByRole("combobox"), { key: "Escape" })
+  fireEvent.keyDown(dialog, { key: "Escape", isComposing: true })
+  expect(props.onToolsPopoverChange).not.toHaveBeenCalled()
+  fireEvent.keyDown(dialog, { key: "Escape" })
+  expect(props.onToolsPopoverChange).toHaveBeenCalledWith(false)
+  expect(trigger).toHaveFocus()
 })
 
 describe("PlaygroundToolsPopover web search", () => {
