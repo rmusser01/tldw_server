@@ -1545,7 +1545,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
         }
       }
       if (expectedVersion == null) {
-        message.error('Missing version; reload and try again')
+        message.error(t('option:notesSearch.requestErrors.missingNoteVersion', { defaultValue: 'Could not check whether the note changed. Refresh Notes and try again.' }))
         return
       }
       await bgRequest<any>({
@@ -1581,7 +1581,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
       if (typeof match?.version === 'number') expectedVersion = match.version
     }
     if (expectedVersion == null) {
-      message.error('Missing version; reload trash and try again')
+      message.error(t('option:notesSearch.requestErrors.missingTrashVersion', { defaultValue: 'Could not check whether the note changed. Refresh Trash and try again.' }))
       return
     }
     const operation = beginNoteMutation()
@@ -1603,9 +1603,9 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
     } catch (error) {
       if (!operation.isCurrent()) return
       if (ed.isVersionConflictError(error)) {
-        message.error('Restore conflict. Refresh trash and retry.')
+        message.error(t('option:notesSearch.requestErrors.restoreNoteConflict', { defaultValue: 'The note changed. Refresh Trash before restoring it.' }))
       } else {
-        reportNotesRequestError(error, 'option:notesSearch.requestErrors.restoreNote', 'Could not restore the note.')
+        message.error(describeNotesTrashError(error, 'restoreNote', t))
       }
     } finally { operation.release() }
   }
@@ -1620,7 +1620,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
       if (typeof match?.version === 'number') expectedVersion = match.version
     }
     if (expectedVersion == null) {
-      message.error('Missing version; reload trash and try again')
+      message.error(t('option:notesSearch.requestErrors.missingTrashVersion', { defaultValue: 'Could not check whether the note changed. Refresh Trash and try again.' }))
       return
     }
     const ok = await confirmDanger({

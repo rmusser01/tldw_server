@@ -1256,6 +1256,18 @@
   "notesSearch_requestErrors_restoreNote": {
     "message": "Could not restore the note."
   },
+  "notesSearch_requestErrors_missingNoteVersion": {
+    "message": "Could not check whether the note changed. Refresh Notes and try again."
+  },
+  "notesSearch_requestErrors_missingTrashVersion": {
+    "message": "Could not check whether the note changed. Refresh Trash and try again."
+  },
+  "notesSearch_requestErrors_restoreNoteConflict": {
+    "message": "The note changed. Refresh Trash before restoring it."
+  },
+  "notesSearch_requestErrors_restoreNoteUnconfirmed": {
+    "message": "Could not confirm whether the note was restored."
+  },
   "notesSearch_requestErrors_restoreNotes": {
     "message": "Could not finish restoring the notes."
   },

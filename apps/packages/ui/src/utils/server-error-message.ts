@@ -545,9 +545,20 @@ export const describeNoteTaskWriteError = (
 
 export const describeNotesTrashError = (
   error: unknown,
-  action: "purgeNote" | "emptyTrash",
+  action: "restoreNote" | "purgeNote" | "emptyTrash",
   translate: RequestErrorTranslator
 ): string => {
+  if (action === "restoreNote") {
+    const { status } = classifyBackendUnreachableError(error)
+    if (reportsScopeChange(error) || (status && status >= 400 && status < 500 && status !== 408)) {
+      return formatServerRequestErrorToast(error, translate("option:notesSearch.requestErrors.restoreNote", {
+        defaultValue: "Could not restore the note."
+      }), translate)
+    }
+    return formatServerRequestErrorToast(error, translate("option:notesSearch.requestErrors.restoreNoteUnconfirmed", {
+      defaultValue: "Could not confirm whether the note was restored."
+    }), translate, "reviewNotesTrash", { connectionRecovery: "reviewNotesTrash" })
+  }
   const summary = action === "purgeNote"
     ? translate("option:notesSearch.requestErrors.purgeNote", { defaultValue: "Could not confirm permanent deletion of the note." })
     : translate("option:notesSearch.requestErrors.emptyTrash", { defaultValue: "Could not confirm whether Trash was emptied." })

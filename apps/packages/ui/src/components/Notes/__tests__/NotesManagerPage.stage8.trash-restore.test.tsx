@@ -177,7 +177,13 @@ describe("NotesManagerPage stage 8 trash/restore", () => {
 
   // NL-05: a restore stays in Trash so several notes can be restored in a row;
   // the toast's "Open note" opens it (NotesManagerPage.nl05.bulk.test.tsx).
-  it.each(["success", "rate limited"])("reports the %s restore outcome and stays in Trash", async (outcome) => {
+  const failures: Record<string, [number, string]> = {
+    "rate limited": [429, "Could not restore the note. Wait a moment and try again."],
+    "version conflict": [409, "The note changed. Refresh Trash before restoring it."],
+    "lost response": [0, "Could not confirm whether the note was restored. Refresh Trash and check which notes remain before trying again."]
+  }
+  it.each(["success", ...Object.keys(failures)])("reports the %s restore outcome and stays in Trash", async (outcome) => {
+    const failure = failures[outcome]
     let activeNotes = [{ id: "note-active", title: "Active note", content: "active", version: 1, deleted: false }]
     let trashNotes = [{ id: "note-trash", title: "Trash note", content: "trashed", version: 7, deleted: true }]
 
@@ -200,8 +206,8 @@ describe("NotesManagerPage stage 8 trash/restore", () => {
       }
 
       if (path === "/api/v1/notes/note-trash/restore?expected_version=7" && method === "POST") {
-        if (outcome === "rate limited") {
-          throw Object.assign(new Error("rate_limited (POST /api/v1/notes/note-trash/restore)"), { status: 429 })
+        if (failure) {
+          throw Object.assign(new Error("internal (POST /api/v1/notes/note-trash/restore)"), { status: failure[0] })
         }
         trashNotes = []
         activeNotes = [
@@ -244,12 +250,8 @@ describe("NotesManagerPage stage 8 trash/restore", () => {
     expect(await screen.findByText("Trash note")).toBeInTheDocument()
     fireEvent.click(screen.getByTestId("notes-restore-note-trash"))
 
-    if (outcome === "rate limited") {
-      await waitFor(() => {
-        expect(mockMessageError).toHaveBeenCalledWith(
-          "Could not restore the note. Wait a moment and try again."
-        )
-      })
+    if (failure) {
+      await waitFor(() => expect(mockMessageError).toHaveBeenCalledWith(failure[1]))
       expect(screen.getByText("Trash note")).toBeInTheDocument()
       expect(screen.getByTestId("notes-mode-trash")).toBeChecked()
       expect(mockMessageSuccess).not.toHaveBeenCalled()
@@ -282,6 +284,41 @@ describe("NotesManagerPage stage 8 trash/restore", () => {
       )
     })
     expect(detailCalled).toBe(false)
+  })
+
+  it("does not move a note to Trash when the detail also lacks a version", async () => {
+    const note = { id: "old", title: "Old note", content: "Draft", deleted: false }
+    mockBgRequest.mockImplementation(async ({ path }) => {
+      if (path === "/api/v1/notes/old") return note
+      if (path.startsWith("/api/v1/notes/?")) return { items: [note], pagination: { total_items: 1, total_pages: 1 } }
+      return {}
+    })
+    renderPage()
+    fireEvent.click(await screen.findByTestId("notes-open-button-old"))
+    await screen.findByDisplayValue("Old note")
+    fireEvent.click(await screen.findByTestId("notes-overflow-menu-button"))
+    fireEvent.click(await screen.findByText("Delete"))
+    await waitFor(() => expect(mockMessageError).toHaveBeenCalledWith(
+      "Could not check whether the note changed. Refresh Notes and try again."
+    ))
+    expect(mockBgRequest.mock.calls.some(([req]) => req.method === "DELETE")).toBe(false)
+  })
+
+  it("keeps an unversioned note in Trash without sending a restore or purge", async () => {
+    mockBgRequest.mockImplementation(async ({ path }) =>
+      path.startsWith("/api/v1/notes/trash?")
+        ? { items: [{ id: "old", title: "Old note", deleted: true }], total: 1 }
+        : { items: [], total: 0 }
+    )
+    renderPage()
+    fireEvent.click(screen.getByTestId("notes-mode-trash"))
+    for (const action of ["restore", "trash-purge"]) {
+      fireEvent.click(await screen.findByTestId("notes-" + action + "-old"))
+      expect(mockMessageError).toHaveBeenLastCalledWith("Could not check whether the note changed. Refresh Trash and try again.")
+      mockMessageError.mockClear()
+    }
+    expect(mockConfirmDanger).not.toHaveBeenCalled()
+    expect(mockBgRequest.mock.calls.some(([req]) => /\/old\/(restore|purge)/.test(req.path))).toBe(false)
   })
 
   it("shows trash empty state", async () => {
