@@ -1,6 +1,7 @@
 import React from "react"
 import { render, screen, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import { toChatTurnPreview, toPlainPreview } from "@/utils/plain-text-preview"
 import Markdown, { type MarkdownVariant } from "../Markdown"
 import { MarkdownPreview } from "../MarkdownPreview"
 
@@ -84,6 +85,17 @@ describe("shared Markdown surfaces", () => {
     `)
     expect(readMixedMarkdownStructure("document")).toEqual(message)
     expect(readMixedMarkdownStructure("compact")).toEqual(message)
+  })
+
+  it("uses the rendered cell text in compact table previews", () => {
+    const source = "**Result** | Status\n:- | -:\nCount | [Ready](https://example.test)"
+    render(<Markdown message={source} variant="compact" />)
+    const rows = within(screen.getByRole("table")).getAllByRole("row").map(row =>
+      Array.from(row.querySelectorAll("th, td"), cell => cell.textContent).join(" · ")
+    )
+    expect(rows).toEqual(["Result · Status", "Count · Ready"])
+    expect(toPlainPreview(source)).toBe(rows[0])
+    expect(toChatTurnPreview(source, "assistant")).toBe(rows.join(" "))
   })
 
   it("keeps document preview controls and checklist markup with Chat compatibility enabled", async () => {

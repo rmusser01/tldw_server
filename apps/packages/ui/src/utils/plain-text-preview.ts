@@ -24,7 +24,10 @@ const FENCE_LINE = /^(`{3,}|~{3,})/
 const EXCERPT_FENCE = /`{3,}|~{3,}/g
 const RULE_LINE = /^([-*_])(\s*\1){2,}\s*$/
 const SETEXT_UNDERLINE = /^=+\s*$/
-const TABLE_SEPARATOR_LINE = /^\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/
+const TABLE_SEPARATOR_LINE = /^\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/
+const isTableSeparator = (line: string): boolean =>
+  line.includes('|') && TABLE_SEPARATOR_LINE.test(line)
+
 const FRONT_MATTER_FENCE = /^---\s*$/
 const FRONT_MATTER_END = /^(---|\.\.\.)\s*$/
 const FRONT_MATTER_KEY = /^[\w-]+\s*:/
@@ -61,8 +64,8 @@ const replaceWikilink = (_match: string, inner: string): string => {
 }
 
 /** `| a | b |` reads as "a · b". */
-const tableRowToText = (line: string): string =>
-  line.startsWith('|')
+const tableRowToText = (line: string, inTable: boolean): string =>
+  inTable || line.startsWith('|')
     ? line
         .replace(/^\|/, '')
         .replace(/\|\s*$/, '')
@@ -73,7 +76,7 @@ const tableRowToText = (line: string): string =>
     : line
 
 /** Strips one line's Markdown markup: headings, quotes, callouts, lists, tables, HTML, emphasis, code, links. */
-export const markdownLineToPlainText = (line: string, preserveSearchText = false): string => {
+export const markdownLineToPlainText = (line: string, preserveSearchText = false, inTable = false): string => {
   const linkLabel = (_match: string, label: string, target: string): string =>
     preserveSearchText && target ? `${label} (${holdLiteral(target)})` : label
   const source = line.slice(0, MAX_LINE_SCAN).trim()
@@ -87,7 +90,8 @@ export const markdownLineToPlainText = (line: string, preserveSearchText = false
     .replace(CALLOUT_MARKER, '')
     .replace(/^([-*+]|\d+[.)])\s+/, '')
     .replace(/^\[[ xX]\]\s+/, '')
-  return tableRowToText(blocks)
+    .replace(/\[\[([^\]]+)\]\]/g, replaceWikilink)
+  return tableRowToText(blocks, inTable)
     .replace(AUTOLINK, (_match, target: string) => preserveSearchText ? holdLiteral(target) : target)
     .replace(HTML_TAG, (tag, offset: number, text: string) => {
       // A type argument in List<String> is part of the text, unlike a line break in word<br/>.
@@ -95,7 +99,6 @@ export const markdownLineToPlainText = (line: string, preserveSearchText = false
         /^<[A-Z]\w*(?:,\s*[A-Z]\w*)*>$/.test(tag) && !/^<(?:a|b|br|div|em|i|p|s|span|strong|u)>$/i.test(tag)
       return preserveSearchText || typeArgument ? holdLiteral(tag) : ' '
     })
-    .replace(/\[\[([^\]]+)\]\]/g, replaceWikilink)
     .replace(IMAGE, linkLabel)
     .replace(LINK, linkLabel)
     .replace(/(\*\*|__)(?=\S)(.+?)(?<=\S)\1/g, '$2')
@@ -110,7 +113,7 @@ export const markdownLineToPlainText = (line: string, preserveSearchText = false
 const isMarkupOnlyLine = (line: string): boolean =>
   RULE_LINE.test(line) ||
   SETEXT_UNDERLINE.test(line) ||
-  TABLE_SEPARATOR_LINE.test(line)
+  isTableSeparator(line)
 
 const comparable = (value: string): string => markdownLineToPlainText(value).toLowerCase()
 
@@ -156,6 +159,7 @@ export const toPlainPreview = (markdown: string, options: PlainPreviewOptions = 
   const lines = sourceText.split(/\r?\n/)
   const parts: string[] = []
   let openFence: string | undefined
+  let inTable = false
   for (let index = bodyStart(lines); index < lines.length; index += 1) {
     const source = lines[index]
     const line = source.trim()
@@ -168,6 +172,7 @@ export const toPlainPreview = (markdown: string, options: PlainPreviewOptions = 
       }
       literal = line
     } else if (fence) {
+      inTable = false
       // Backtick info strings cannot contain backticks. A tilde fence can.
       if (fence[0] !== '`' || !line.includes('`', fence.length)) {
         openFence = fence
@@ -177,10 +182,13 @@ export const toPlainPreview = (markdown: string, options: PlainPreviewOptions = 
       if (!line.endsWith(fence)) continue
       literal = line.slice(fence.length, -fence.length).trim()
     }
+    // A divider distinguishes borderless tables from pipes in ordinary prose.
+    inTable = literal === undefined && line.includes('|') &&
+      (inTable || isTableSeparator(lines[index + 1]?.slice(0, scanLimit).trim() ?? ''))
     if (literal === undefined && (!line || isMarkupOnlyLine(line))) continue
     const text = literal !== undefined
       ? literal.slice(0, scanLimit).trimEnd()
-      : markdownLineToPlainText(line.slice(0, scanLimit), options.preserveSearchText)
+      : markdownLineToPlainText(line.slice(0, scanLimit), options.preserveSearchText, inTable)
     if (!text) continue
     if (skip && (literal !== undefined ? comparable(text) : text.toLowerCase()) === skip) continue
     if (!options.multiline) return clip(text, maxLength, (literal ?? line).length > scanLimit)

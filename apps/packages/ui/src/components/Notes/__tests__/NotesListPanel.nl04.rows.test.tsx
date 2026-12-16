@@ -72,6 +72,11 @@ const renderList = (
   )
 
 describe("NotesListPanel NL-04 rows", () => {
+  it("shows compact Markdown table headings as plain cells after the note title", () => {
+    renderList([baseNote({ content: "# Daily log\n\n**Result** | Status\n:- | -:\nCount | Ready" })])
+    expect(screen.getByText("Result · Status")).toBeInTheDocument()
+  })
+
   it("previews one line of plain text instead of raw Markdown", () => {
     renderList([
       baseNote({ content: "# Daily log\n\n**Mood:** calm, see [[Project Alpha]]" })

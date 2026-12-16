@@ -121,6 +121,19 @@ describe("toPlainPreview", () => {
     expect(toPlainPreview("| a | b |\n|---|---|\n| 1 | 2 |")).toBe("a · b")
   })
 
+  it("reads compact tables without outer pipes and stops at the next paragraph", () => {
+    const table = "**Result** | Status\n:- | -:\nCount | [Ready](https://example.test)\n\ncat | sort"
+    expect(toPlainPreview(table)).toBe("Result · Status")
+    expect(toPlainPreview(table, { skipLine: "Result · Status" })).toBe("Count · Ready")
+    expect(toSearchResultPreview(table, 140)).toBe("Result · Status Count · Ready (https://example.test) cat | sort")
+  })
+
+  it("keeps aliases, code and literal pipes within their cells", () => {
+    expect(toPlainPreview("| [[Project|Plan]] | a\\|b | `x|y` |")).toBe("Plan · a|b · x|y")
+    expect(toPlainPreview("cat | sort\nnot a table")).toBe("cat | sort")
+    expect(toPlainPreview("~~~\ncat | sort\n-|-\n~~~")).toBe("cat | sort")
+  })
+
   it("stays fast on a huge line with unclosed emphasis", () => {
     const started = performance.now()
     toPlainPreview("**a ".repeat(80000))
