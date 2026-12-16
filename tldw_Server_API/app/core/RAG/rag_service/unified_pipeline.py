@@ -2813,7 +2813,8 @@ async def unified_batch_pipeline(
             # admitting more work so cancellation never opens another slot.
             done = {task for task in tasks if task.done()}
             if not done:
-                while remaining and len(tasks) < max_concurrent:
+                # A cancelling child may still be awaiting provider cleanup.
+                while remaining and len(tasks) < max_concurrent and not any(t.cancelling() for t in tasks):
                     query = remaining.popleft()
                     tasks[asyncio.create_task(_process_query(query))] = query
                 done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
@@ -2827,14 +2828,14 @@ async def unified_batch_pipeline(
                 for index in positions[query]:
                     if on_query_done is not None:
                         original = query_indices[index] if query_indices is not None else index
-                        result = final_results[index] if error is None else None
+                        result = copy.deepcopy(final_results[index]) if error is None else None
                         await _notify("on_query_done", on_query_done, original, query, result, error)
                     progress_count += 1
                     if on_progress is not None:
                         await _notify("on_progress", on_progress, progress_count, len(queries))
     except BaseException:
         for child_task in tasks:
-            if not child_task.done():
+            if not child_task.done() and not child_task.cancelling():
                 child_task.cancel()
         await await_owned_worker(asyncio.gather(*tasks, return_exceptions=True))
         raise

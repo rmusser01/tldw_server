@@ -334,3 +334,76 @@ async def test_child_cancelled_during_checkpoint_stops_admission(monkeypatch: py
         )
     assert started == ["finished", "interrupted"]
     assert recorded == [8, 34]
+
+
+async def test_checkpoint_observer_cannot_mutate_returned_answers(dispatch: list[str]) -> None:
+    saved = []
+
+    def record(index: int, query: str, result: Any, error: BaseException | None) -> None:
+        saved.append((index, query, list(result.documents[0]["evidence"])))
+        result.documents[0]["evidence"].clear()
+        if index == 3:
+            raise RuntimeError("save failed")
+
+    results = await up.unified_batch_pipeline(
+        ["C++", "C++"], query_indices=[3, 9], on_query_done=record
+    )
+    assert dispatch == ["C++"]
+    assert saved == [(3, "C++", ["C++"]), (9, "C++", ["C++"])]
+    assert results == [_answer("C++"), _answer("C++")]
+
+
+@pytest.mark.parametrize("checkpoint", [False, True])
+@pytest.mark.parametrize("cancel_parent", [False, True])
+async def test_cancelling_child_drains_without_new_work_or_second_cancel(
+    monkeypatch: pytest.MonkeyPatch, checkpoint: bool, cancel_parent: bool
+) -> None:
+    monkeypatch.setenv("RAG_BATCH_DISABLE_CLUSTERING", "1")
+    cleaning = asyncio.Event()
+    reported = asyncio.Event()
+    release = asyncio.Event()
+    cleaned = asyncio.Event()
+    started = []
+    saved = []
+
+    async def run(config: up.RagRunConfig) -> UnifiedRAGResponse:
+        query = config.request.query
+        started.append(query)
+        if query == "interrupted":
+            task = asyncio.current_task()
+            assert task is not None
+            task.cancel()
+            try:
+                await asyncio.sleep(0)
+            finally:
+                cleaning.set()
+                await release.wait()
+                cleaned.set()
+        await cleaning.wait()
+        return _answer(query)
+
+    monkeypatch.setattr(up, "run_rag_pipeline", run)
+    batch = asyncio.create_task(
+        up.unified_batch_pipeline(
+            ["interrupted", "finished", "queued"],
+            max_concurrent=2,
+            query_indices=[2, 7, 9],
+            on_query_done=(lambda index, *_: saved.append(index)) if checkpoint else None,
+            on_progress=lambda *_: reported.set(),
+        )
+    )
+    try:
+        await asyncio.wait_for(reported.wait(), timeout=2)
+        if cancel_parent:
+            batch.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(batch, timeout=2)
+    finally:
+        release.set()
+        if not batch.done():
+            batch.cancel()
+            await asyncio.gather(batch, return_exceptions=True)
+    assert cleaned.is_set()
+    assert started == ["interrupted", "finished"]
+    assert saved == ([7] if checkpoint else [])
