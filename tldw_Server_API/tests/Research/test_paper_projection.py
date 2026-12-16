@@ -181,7 +181,7 @@ async def test_single_provider_snapshot(monkeypatch, paper_search_app, writer, p
             if outcome == "file":
                 parent["relationships"] = {"primary_file": {"links": {"related": {"href": "https://example.org/file"}}}}
             return {"data": parent}
-        files = [{"key": "no-link.pdf"}]
+        files: list[dict[str, object]] = [{"key": "no-link.pdf"}]
         if outcome == "file":
             files.append({"key": "work.pdf", "links": {"self": f"{PDF}?version={version}"}})
         return {"id": "123", "metadata": metadata, "files": files}
@@ -282,3 +282,80 @@ async def test_real_hierarchy_retains_child_path_and_offsets(monkeypatch, paper_
         assert start is not None and end is not None
         assert body[start:end] == text
     assert json.loads(rows[-1][3])["ancestry_titles"] == ["Intro", "Child"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("primary,expected", [(None, 404), ({"id": "original"}, 502)])
+async def test_osf_never_pairs_metadata_with_an_unrelated_file(
+    monkeypatch, paper_search_app, writer, parsed_pdf, primary, expected
+):
+    other = {"type": "files", "id": "replacement", "links": {"download": PDF}}
+    parent = {
+        "data": {
+            "id": "123",
+            "relationships": {"primary_file": {"data": primary, "links": {"related": "https://example.org/file"}}},
+        },
+        "included": [other],
+    }
+    lookup = Mock(side_effect=[parent, {"data": other}])
+    monkeypatch.setattr(api.OSF, "fetch_json_checked", lookup)
+    response = await post(paper_search_app, "osf/ingest", {"osf_id": "123"})
+    assert response.status_code == expected, response.text
+    assert lookup.call_count == (1 if primary is None else 2)
+    api._download_pdf_bytes.assert_not_awaited()
+    writer.add_media_with_keywords.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "unusable",
+    [
+        {"key": "old.pdf", "links": {"self": "  "}},
+        {"key": "old.pdf", "links": {"self": {"href": "unusable"}}},
+        {"key": "old.pdf", "links": ["unexpected"]},
+    ],
+)
+async def test_zenodo_skips_unusable_pdf_links(monkeypatch, paper_search_app, writer, parsed_pdf, unusable):
+    files = [unusable, {"key": "article.pdf", "links": {"download": PDF}}]
+    lookup = Mock(return_value={"id": "123", "metadata": {"title": "Article"}, "files": files})
+    monkeypatch.setattr(api.Zenodo, "fetch_json_checked", lookup)
+    response = await post(paper_search_app, "zenodo/ingest", {"record_id": "123"})
+    assert response.status_code == 200, response.text
+    lookup.assert_called_once()
+    api._download_pdf_bytes.assert_awaited_once_with(PDF)
+    assert writer.add_media_with_keywords.call_args.kwargs["title"] == "Article"
+
+
+def test_zenodo_falls_back_to_download_on_the_first_pdf():
+    files = [
+        {"key": "article.pdf", "links": {"self": " ", "download": PDF}},
+        {"key": "other.pdf", "links": {"self": "https://example.org/other.pdf"}},
+    ]
+    assert api.Zenodo.extract_pdf_from_raw({"files": files}) == PDF
+
+
+def test_osf_related_file_matches_parent_linkage(monkeypatch):
+    relation = {"data": {"id": "original"}, "links": {"related": "https://example.org/file"}}
+    parent = {"data": {"id": "123", "relationships": {"primary_file": relation}}}
+    file = {"data": {"id": "original", "links": {"download": PDF}}}
+    lookup = Mock(side_effect=[parent, file])
+    monkeypatch.setattr(api.OSF, "fetch_json_checked", lookup)
+    item, error = api.OSF.get_preprint_for_ingest("123")
+    assert error is None and item["pdf_url"] == PDF
+    assert lookup.call_count == 2
+
+
+@pytest.mark.parametrize("related", [True, False])
+def test_osf_ambiguous_included_files_need_relationship(monkeypatch, related):
+    relation = {"links": {"related": "https://example.org/file"}} if related else {}
+    primary = {"id": "primary", "type": "files", "links": {"download": PDF}}
+    other = {"id": "other", "type": "files", "links": {"download": "https://example.org/other.pdf"}}
+    parent = {
+        "data": {"id": "123", "relationships": {"primary_file": relation}},
+        "included": [other, primary],
+    }
+    lookup = Mock(side_effect=[parent, {"data": primary}])
+    monkeypatch.setattr(api.OSF, "fetch_json_checked", lookup)
+    item, error = api.OSF.get_preprint_for_ingest("123")
+    assert error is None and item["pdf_url"] == (PDF if related else None)
+    assert lookup.call_count == (2 if related else 1)
