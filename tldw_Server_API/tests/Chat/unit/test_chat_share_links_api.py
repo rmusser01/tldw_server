@@ -539,6 +539,7 @@ def _png_bytes(color):
 def test_shared_images_are_ordered_once_with_text_and_citations(share_store, prefix):
     import base64
     from datetime import datetime
+    from unittest.mock import patch
 
     db = share_store
     cid = _seed_conversation_with_messages(db)
@@ -571,7 +572,9 @@ def test_shared_images_are_ordered_once_with_text_and_citations(share_store, pre
         [link] = listed.json()["links"]
         assert link["id"] == created.json()["share_id"]
         public = f"{prefix}/shared/conversations/{link['token']}"
-        response = client.get(public)
+        with patch.object(db, "get_message_metadata", wraps=db.get_message_metadata) as image_details:
+            response = client.get(public)
+            image_details.assert_not_called()
         assert response.status_code == 200, response.text
         messages = response.json()["messages"]
         assert [msg["id"] for msg in messages] == [row["id"] for row in stored]
