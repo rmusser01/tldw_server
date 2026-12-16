@@ -28,6 +28,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.schema.migration_bodies.pos
 from tldw_Server_API.app.core.DB_Management.media_db.schema.migrations import (
     run_postgres_migrations,
 )
+from tldw_Server_API.app.core.DB_Management.media_db.schema.template_names import ensure_postgres_template_names
 
 try:
     from loguru import logger
@@ -139,6 +140,7 @@ def ensure_postgres_post_core_structures(
 
     ensure_postgres_sync_log_contract(db, conn)
     ensure_postgres_media_owner_identity(db, conn)
+    ensure_postgres_template_names(db, conn)
     db._ensure_postgres_collections_tables(conn)
     db._ensure_postgres_tts_history(conn)
     db._ensure_postgres_audio_presets(conn)
