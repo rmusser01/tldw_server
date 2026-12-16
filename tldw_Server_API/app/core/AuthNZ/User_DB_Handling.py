@@ -35,8 +35,6 @@ from tldw_Server_API.app.core.AuthNZ.jwt_service import get_jwt_service
 from tldw_Server_API.app.core.AuthNZ.org_rbac import apply_scoped_permissions
 from tldw_Server_API.app.core.AuthNZ.orgs_teams import (
     list_active_scope_memberships_for_user,
-    list_memberships_for_user,
-    list_org_memberships_for_user,
 )
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.repos.rbac_repo import AuthnzRbacRepo
@@ -79,6 +77,10 @@ _USER_DB_NONCRITICAL_EXCEPTIONS = (
     InvalidTokenError,
     TokenExpiredError,
     ValidationError,
+)
+_USER_DB_MEMBERSHIP_EXCEPTIONS: tuple[type[BaseException], ...] = (
+    *_USER_DB_NONCRITICAL_EXCEPTIONS,
+    MembershipReadError,
 )
 
 #######################################################################################################################
@@ -805,7 +807,7 @@ async def verify_jwt_and_fetch_user(request: Request, token: str = Depends(oauth
         active_org_id = _normalize_active_id(token_active_org_id, org_ids)
     except HTTPException:
         raise
-    except (*_USER_DB_NONCRITICAL_EXCEPTIONS, MembershipReadError) as membership_exc:
+    except _USER_DB_MEMBERSHIP_EXCEPTIONS as membership_exc:
         if pii_redact_logs:
             logger.warning("JWT membership validation failed (details redacted)")
         else:
@@ -1221,8 +1223,8 @@ async def authenticate_api_key_user(request: Request, api_key: str) -> User:
         active_org_id: Optional[int] = None
         memberships: list[dict[str, Any]] = []
         try:
-            memberships = await list_memberships_for_user(int(user_id))
-        except _USER_DB_NONCRITICAL_EXCEPTIONS as memberships_exc:
+            memberships = await list_active_scope_memberships_for_user(int(user_id))
+        except _USER_DB_MEMBERSHIP_EXCEPTIONS as memberships_exc:
             logger.debug(f"Membership lookup failed for user {user_id}: {memberships_exc}")
 
         member_team_ids = [
@@ -1260,20 +1262,10 @@ async def authenticate_api_key_user(request: Request, api_key: str) -> User:
             org_ids = [org_for_team]
         elif key_org_id is not None:
             if key_org_id not in [int(o) for o in member_org_ids if o is not None]:
-                try:
-                    org_memberships = await list_org_memberships_for_user(int(user_id))
-                    org_membership_ids = {
-                        int(m.get("org_id"))
-                        for m in org_memberships
-                        if m.get("org_id") is not None
-                    }
-                except _USER_DB_NONCRITICAL_EXCEPTIONS:
-                    org_membership_ids = set()
-                if key_org_id not in org_membership_ids:
-                    raise HTTPException(
-                        status_code=status.HTTP_403_FORBIDDEN,
-                        detail="API key org scope is not permitted",
-                    )
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="API key org scope is not permitted",
+                )
             org_ids = [key_org_id]
             team_ids = [
                 int(tid)
