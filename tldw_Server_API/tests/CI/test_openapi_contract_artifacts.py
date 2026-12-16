@@ -16,6 +16,16 @@ from pathlib import Path
 import pytest
 
 
+def test_media_duration_preserves_the_committed_union_order() -> None:
+    """Keep duration stable even when another module loads a string-first union."""
+    from tldw_Server_API.app.api.v1.schemas.media_response_models import MediaSourceDetail
+
+    duration = MediaSourceDetail.model_json_schema()["properties"]["duration"]
+    assert [item["type"] for item in duration["anyOf"]] == ["number", "string", "null"]
+    for value in (3600.5, "01:00:00", None):
+        assert MediaSourceDetail(title="Example", type="video", duration=value).duration == value
+
+
 @pytest.fixture
 def exporter(monkeypatch):
     source = Path(__file__).resolve().parents[3] / "Helper_Scripts/export_openapi_schema.py"

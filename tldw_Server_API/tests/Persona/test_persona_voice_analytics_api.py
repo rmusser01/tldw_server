@@ -15,15 +15,19 @@ from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import (
     User,
     get_request_user,
 )
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+from tldw_Server_API.app.core.DB_Management.chacha import persona_state_store
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.api.v1.schemas.persona import PersonaVoiceAnalyticsResponse
+from tldw_Server_API.app.core.VoiceAssistant import db_helpers as voice_db
 from tldw_Server_API.app.core.VoiceAssistant import (
     IntentParser,
     VoiceCommandRegistry,
     VoiceCommandRouter,
     VoiceSessionManager,
 )
-from tldw_Server_API.app.core.VoiceAssistant.schemas import ActionResult, ActionType
+from tldw_Server_API.app.core.VoiceAssistant.schemas import ActionResult, ActionType, VoiceSessionContext
 
 
 pytestmark = pytest.mark.unit
@@ -47,13 +51,22 @@ def _client_for_user(user_id: int, db: CharactersRAGDB):
 
 
 @pytest.fixture()
-def persona_db(tmp_path):
+def persona_db(tmp_path, request):
+    backend = None
+    if getattr(request, "param", "sqlite") == "postgres":
+        backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
     db = CharactersRAGDB(
         str(tmp_path / "persona_voice_analytics_api.db"),
         client_id="persona-voice-analytics-api-tests",
+        backend=backend,
     )
-    yield db
-    db.close_connection()
+    try:
+        yield db
+    finally:
+        fastapi_app.dependency_overrides.clear()
+        db.close_all_connections()
+        if backend is not None:
+            backend.get_pool().close_all()
 
 
 def _create_persona(client: TestClient, *, name: str) -> str:
@@ -413,6 +426,106 @@ def test_persona_voice_analytics_includes_empty_recent_live_sessions_list(
         assert payload["recent_live_sessions"] == []
 
     fastapi_app.dependency_overrides.clear()
+
+
+@pytest.mark.parametrize("persona_db", ["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize("populated", [False, True], ids=["empty", "populated"])
+def test_recent_voice_sessions_use_utc_instants_and_legacy_creation_time(
+    persona_db: CharactersRAGDB, populated: bool, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FixedClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 1, 4, 12, tzinfo=timezone.utc)
+
+    monkeypatch.setattr(persona_state_store, "datetime", FixedClock)
+    monkeypatch.setattr(voice_db, "datetime", FixedClock)
+    with _client_for_user(1, persona_db) as client:
+        persona_id = _create_persona(client, name="Voice session time window")
+        if populated:
+            persona_db._ensure_persona_live_voice_session_summaries_table()
+            for session_id, started_at, created_at in [
+                ("recent", "2026-01-03T08:10:00-05:00", "2026-01-03 12:00:00"),
+                ("legacy", None, "2026-01-03 12:01:00"),
+                ("naive", "2026-01-03 12:00:01", "2026-01-02 00:00:00"),
+                ("boundary", "2026-01-03T12:00:00.000Z", "2026-01-01 00:00:00"),
+                ("old", "2026-01-03T18:59:59.999+07:00", "2026-01-03 14:00:00"),
+            ]:
+                persona_db.execute_query(
+                    """INSERT INTO persona_live_voice_session_summaries
+                       (user_id, persona_id, session_id, started_at, created_at)
+                       VALUES (?, ?, ?, ?, ?)""",
+                    (1, persona_id, session_id, started_at, created_at),
+                    commit=True,
+                )
+            for stamp in ("2026-01-03T21:15:00-03:00", "2026-01-03T18:59:59.999999+07:00"):
+                persona_db.execute_query(
+                    """INSERT INTO voice_command_events
+                       (command_id, user_id, persona_id, action_type, created_at)
+                       VALUES ('say', 1, ?, 'speak', ?)""",
+                    (persona_id, stamp), commit=True,
+                )
+                persona_db.execute_query(
+                    """INSERT INTO persona_live_voice_events
+                       (user_id, persona_id, session_id, event_type, commit_source, created_at)
+                       VALUES (1, ?, 'recent', 'commit', 'manual', ?)""",
+                    (persona_id, stamp), commit=True,
+                )
+        response = client.get(f"/api/v1/persona/profiles/{persona_id}/voice-analytics", params={"days": 1})
+        assert response.status_code == 200, response.text
+        analytics = response.json()
+        count = int(populated)
+        assert analytics["summary"]["total_events"] == count
+        assert analytics["live_voice"]["total_committed_turns"] == count
+        usage = voice_db.get_voice_command_usage_stats(persona_db, command_id="say", user_id=1, days=1)
+        assert (usage["total_invocations"] if usage else 0) == count
+        daily = voice_db.get_voice_usage_by_day(persona_db, user_id=1, days=1)
+        assert [(day["date"], day["total_commands"]) for day in daily] == ([("2026-01-04", 1)] if populated else [])
+        recent = analytics["recent_live_sessions"]
+        expected = [
+            ("recent", "2026-01-03T08:10:00-05:00"),
+            ("legacy", None),
+            ("naive", "2026-01-03 12:00:01"),
+            ("boundary", "2026-01-03T12:00:00.000Z"),
+        ] if populated else []
+        assert [(item["session_id"], item["started_at"]) for item in recent] == expected
+
+
+@pytest.mark.parametrize("persona_db", ["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize("hour", [0, 12], ids=["midnight", "same-day"])
+def test_active_session_lists_counts_and_retention_share_the_utc_cutoff(
+    persona_db: CharactersRAGDB, hour: int, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cutoff = datetime(2026, 1, 4, hour, tzinfo=timezone.utc)
+    now = cutoff + timedelta(hours=1)
+
+    class FixedClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now
+
+    monkeypatch.setattr(voice_db, "datetime", FixedClock)
+    for index, instant in enumerate((cutoff - timedelta(microseconds=1), cutoff, cutoff + timedelta(seconds=1))):
+        # SQLite also has historical rows written by CURRENT_TIMESTAMP.
+        stored = instant.isoformat(sep=" ")
+        if persona_db.backend_type == BackendType.SQLITE:
+            stored = instant.replace(tzinfo=None).isoformat(sep=" ")
+        persona_db.execute_query(
+            """INSERT INTO voice_sessions (session_id, user_id, last_activity, context, conversation_history)
+               VALUES (?, ?, ?, '{}', '[]')""",
+            (f"space-{index}", 17, stored), commit=True,
+        )
+        voice_db.save_voice_session(persona_db, VoiceSessionContext(
+            session_id=f"iso-{index}", user_id=17, last_activity=instant.replace(tzinfo=None),
+        ))
+    expected = {"space-1", "iso-1", "space-2", "iso-2"}
+    listed = voice_db.get_user_voice_sessions(persona_db, 17, active_after=cutoff)
+    assert {session.session_id for session in listed} == expected
+    assert [session.session_id[-1] for session in listed] == ["2", "2", "1", "1"]
+    assert voice_db.count_user_voice_sessions(persona_db, 17, active_after=cutoff) == 4
+    assert voice_db.get_active_voice_session_count(persona_db, user_id=17, activity_window_seconds=3600) == 4
+    assert voice_db.cleanup_old_sessions(persona_db, max_age_hours=1) == 2
+    assert {session.session_id for session in voice_db.get_user_voice_sessions(persona_db, 17)} == expected
 
 
 def test_persona_live_voice_session_update_accepts_recovery_counts(

@@ -25,7 +25,7 @@ const ConnectionStatusIndicatorBase: React.FC<
   const dotSolidClass = isConnecting ? "bg-warn" : "bg-danger"
 
   return (
-    <div className={`flex items-center gap-2 px-2 py-2 text-xs ${textColorClass}`}>
+    <div className={`flex items-center gap-2 px-2 py-2 text-caption ${textColorClass}`}>
       {/* Pulsing dot indicator */}
       <span className="relative flex h-2 w-2">
         <span
@@ -48,7 +48,7 @@ const ConnectionStatusIndicatorBase: React.FC<
         <button
           type="button"
           onClick={onOpenSettings}
-          className="ml-auto text-[11px] font-medium text-danger underline hover:text-danger"
+          className="ml-auto font-medium text-danger underline hover:text-danger"
           title={t("sidepanel:composer.openSettings", "Open Settings")}
         >
           {t("sidepanel:composer.openSettings", "Open Settings")}
