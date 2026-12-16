@@ -217,6 +217,15 @@ class TestRunHistoryResponse(TestRunResponse):
                 or (key == "temperature" and type(item) in (int, float))
                 or (key == "max_tokens" and type(item) is int)}
 
+
+class AblationRunDetail(TestRunHistoryResponse):
+    """Expose the verified experiment identity and the stored answer boundary only on detail."""
+
+    ablation: dict[str, str | int]
+    output_state: Literal["complete", "truncated", "unavailable"]
+    output_limit: int = Field(gt=0)
+
+
 class BatchTestRequest(BaseModel):
     """Batch test execution request"""
     project_id: int

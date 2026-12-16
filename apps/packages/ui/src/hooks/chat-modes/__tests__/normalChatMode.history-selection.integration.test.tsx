@@ -3944,7 +3944,15 @@ describe("real full and compact Scene consumers across persistence and steering"
           expect(recovery).toMatchObject({ persistence: "server" })
           expect(recovery?.settled_message_id).toBeUndefined()
           // An uncertain server outcome must remain visible in guarded recovery.
-          if (stopped) expect(recovery?.stopped_before_reply).toBeUndefined()
+          if (stopped) {
+            expect(recovery?.stopped_before_reply).toBeUndefined()
+            // The saved input and the unconfirmed reply are separate decisions.
+            const stoppedResult = normalizeChatSubmitResult(result!)
+            if (boundary === "Stop after admission")
+              expect(stoppedResult).toMatchObject({ status: "skipped", questionKept: true })
+            else
+              expect(stoppedResult).not.toHaveProperty("questionKept")
+          }
           expect(getServerChatSaveStatus(newServerId)).toBe("unconfirmed")
         }
       } finally { consumer.unmount(); useConnectionStore.setState({ state: initialConnection }) }
