@@ -1,7 +1,7 @@
 ---
 id: TASK-16494
 title: RPG - Handle AI GM completions that outlast the standard browser request deadline
-status: To Do
+status: Done
 labels:
 - rpg
 - webui
@@ -18,27 +18,30 @@ TASK-16492 used the existing llama.cpp model on port 9931. A real GM completion 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Test an inference lasting beyond the normal browser deadline. Distinguish pending, saved and failed outcomes with no duplicate generation, input or event.
-- [ ] #2 Verify recovery with a real linked chat and two accounts while preserving default request and pool settings.
+- [x] #1 Test an inference lasting beyond the normal browser deadline. Distinguish pending, saved and failed outcomes with no duplicate generation, input or event.
+- [x] #2 Verify recovery with a real linked chat and two accounts while preserving default request and pool settings.
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 After server completion the existing Retry turn returned a saved receipt with Idempotency-Replayed true in 272 ms. Two GM turns advanced history from 1 to 5 with two total application calls to port 9931. No second model call on retry.
+After the cold-install regression passed, investigate recovery with the saved roleplay fence, owner-scoped reads and the original receipt. Plan in Docs/superpowers/evidence/TASK-16495/README.md. No new ADR. Preserve explicit context and GM publication under proposed ADR-337 and ADR-338.
+All 25 composer tests and the 134-test frontend selection passed. ESLint clean. Bandit applies to Python only. Chrome timed out at 10.010 s and observed progress. After the exact saved tail appeared the original identifiers recovered the receipt automatically in 177 ms, 42.464 s total. The server generated once in 39.315 s. Two total inputs, two generations and history version 5. Rejoining showed the approved line exactly once. No browser or pool overrides. Evidence and plan results in Docs/superpowers/evidence/TASK-16495/README.md.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The GM waits for the original saved reply using scoped chat reads after timeout. Only a matching successor can trigger receipt replay. Divergence stops recovery and a bounded wait offers Check for reply without generating a second turn.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->

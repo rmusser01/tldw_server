@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { RpgTurnComposer } from "../RpgTurnComposer"
 
@@ -160,6 +160,148 @@ describe("linked RPG actions", () => {
     await waitFor(() => expect(screen.getByRole("alert")).toBeTruthy())
     expect(api.appendRoleplayResumeInput).not.toHaveBeenCalled()
   })
+  function slowGM() {
+    const initial = api.getChat.getMockImplementation()!
+    let state: "waiting" | "saved" | "changed" = "waiting"
+    api.completeCharacterChatTurn.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) =>
+          setTimeout(
+            () =>
+              reject(
+                Object.assign(new Error("Request timed out."), {
+                  code: "REQUEST_TIMEOUT",
+                  status: 0
+                })
+              ),
+            10_000
+          )
+        )
+    )
+    api.getChat.mockImplementation(async () => {
+      const summary = await initial()
+      const request =
+        api.completeCharacterChatTurn.mock.calls[0]?.[1]
+          ?.tldw_roleplay_resume_v1
+      if (!request) return summary
+      const fence = request.expected
+      return {
+        ...summary,
+        history_version: fence.history_version + Number(state !== "waiting"),
+        tail:
+          state === "waiting"
+            ? fence.tail
+            : {
+                message_id:
+                  state === "saved"
+                    ? request.assistant_message_id
+                    : "another-turn",
+                message_version: 1
+              }
+      }
+    })
+    return (next: typeof state) => {
+      state = next
+    }
+  }
+
+  const tick = (ms: number) =>
+    act(async () => {
+      await vi.advanceTimersByTimeAsync(ms)
+    })
+
+  it("waits past ten seconds and replays only a confirmed saved GM turn", async () => {
+    vi.useFakeTimers()
+    try {
+      const advance = slowGM()
+      replies = [JSON.stringify(final)]
+      send(true)
+      await tick(15_000)
+      expect(screen.getByRole("status")).toHaveTextContent(
+        /checking.*saved reply/i
+      )
+      expect(screen.queryByRole("button", { name: "Retry turn" })).toBeNull()
+      expect(api.completeCharacterChatTurn).toHaveBeenCalledTimes(1)
+      expect(api.getChat.mock.calls.length).toBeGreaterThan(1)
+      advance("saved")
+      await tick(5000)
+      const calls = api.completeCharacterChatTurn.mock.calls
+      expect(calls).toHaveLength(2)
+      expect(calls[1][1]).toEqual(calls[0][1])
+      expect(calls[1][2].requestScope).toBe(calls[0][2].requestScope)
+      expect(api.appendRoleplayResumeInput).toHaveBeenCalledTimes(1)
+      expect(screen.getAllByText(final.narration)).toHaveLength(1)
+      expect(
+        screen.getByRole("button", { name: "Queue for review" })
+      ).toBeEnabled()
+      expect(api.propose).not.toHaveBeenCalled()
+      expect(api.roll).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("never resends a timed out completion when another message advances history", async () => {
+    vi.useFakeTimers()
+    try {
+      const advance = slowGM()
+      send(true)
+      await tick(11_000)
+      advance("changed")
+      await tick(5000)
+      expect(screen.getByRole("alert")).toHaveTextContent(/changed/i)
+      expect(api.completeCharacterChatTurn).toHaveBeenCalledTimes(1)
+      expect(api.propose).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("bounds polling and checks again without generating when no receipt appears", async () => {
+    vi.useFakeTimers()
+    try {
+      slowGM()
+      send(true)
+      await tick(330_000)
+      expect(screen.getByRole("alert")).toHaveTextContent(/no saved reply/i)
+      fireEvent.click(screen.getByRole("button", { name: "Check for reply" }))
+      await tick(5000)
+      expect(api.completeCharacterChatTurn).toHaveBeenCalledTimes(1)
+      expect(api.appendRoleplayResumeInput).toHaveBeenCalledTimes(1)
+      expect(api.getChat.mock.calls.length).toBeLessThan(100)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("stops watching when the composer leaves its account or linked chat", async () => {
+    vi.useFakeTimers()
+    try {
+      const advance = slowGM()
+      const view = send(true)
+      await tick(15_000)
+      const reads = api.getChat.mock.calls.length
+      expect(reads).toBeGreaterThan(1)
+      view.unmount()
+      advance("saved")
+      await tick(10_000)
+      expect(api.getChat).toHaveBeenCalledTimes(reads)
+      expect(api.completeCharacterChatTurn).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("reports an explicit provider failure without polling", async () => {
+    api.completeCharacterChatTurn.mockRejectedValueOnce({ status: 502 })
+    send(true)
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /GM request failed/i
+    )
+    expect(api.getChat).toHaveBeenCalledTimes(1)
+    expect(api.completeCharacterChatTurn).toHaveBeenCalledTimes(1)
+  })
+
   const click = async (name: string) =>
     fireEvent.click(await screen.findByRole("button", { name }))
 

@@ -13,7 +13,9 @@ import {
   parseRoleplayResumeCompletionReceipt,
   parseRoleplayResumeIntent,
   requireRoleplayResumeDetail,
+  sameRoleplayFence,
   type RoleplayResumeCompletionReceipt,
+  type RoleplayResumeCompletionRequest,
   type RoleplayResumeFence,
   type RoleplayResumeRecovery
 } from "@/services/tldw/roleplay-resume"
@@ -36,7 +38,11 @@ type Turn = {
 }
 type Props = { sessionId: number; chatId: string; onRefresh: () => void }
 type GmContext = { session: RpgSession; evidence: GmEvidence }
-type Pending = RoleplayResumeRecovery & { owner: string; gm?: GmContext }
+type Pending = RoleplayResumeRecovery & {
+  owner: string
+  gm?: GmContext
+  watchOnly?: boolean
+}
 type Write = { key: string; attempted?: boolean }
 type Step = GmContext & { owner: string } & (
     | (Write & { kind: "check"; check: GmCheck; fence: RoleplayResumeFence })
@@ -49,6 +55,54 @@ type Step = GmContext & { owner: string } & (
   )
 
 class SessionChanged extends Error {}
+class ReplyUnconfirmed extends Error {}
+
+/** Check the linked chat without dispatching a second generation. */
+async function readChatFence(chatId: string, scope: ServicePromptSnapshot) {
+  const { scopeSignal: signal, requestScope } = scope
+  const chat = await tldwClient.getChat(chatId, {
+    signal,
+    requestScope,
+    scope: { type: "global" },
+    requireRoleplayResume: true
+  })
+  signal.throwIfAborted()
+  return requireRoleplayResumeDetail(chatId, chat)
+}
+
+async function waitForSavedReply(
+  chatId: string,
+  request: RoleplayResumeCompletionRequest,
+  scope: ServicePromptSnapshot
+) {
+  const { scopeSignal: signal } = scope
+  const { expected, assistant_message_id } = request.tldw_roleplay_resume_v1
+  const saved = {
+    ...expected,
+    history_version: expected.history_version + 1,
+    tail: { message_id: assistant_message_id, message_version: 1 }
+  }
+  const deadline = Date.now() + 120_000
+  while (Date.now() < deadline) {
+    signal.throwIfAborted()
+    const actual = await readChatFence(chatId, scope)
+    if (sameRoleplayFence(actual, saved)) return
+    if (!sameRoleplayFence(actual, expected)) throw new SessionChanged()
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        signal.removeEventListener("abort", stop)
+        resolve()
+      }, 2000)
+      function stop() {
+        clearTimeout(timer)
+        reject(signal.reason)
+      }
+      if (signal.aborted) return stop()
+      signal.addEventListener("abort", stop, { once: true })
+    })
+  }
+  throw new ReplyUnconfirmed()
+}
 
 function submitLabel(step: Step | undefined, retry: boolean) {
   if (step?.kind === "proposal")
@@ -63,6 +117,7 @@ export function RpgTurnComposer({ sessionId, chatId, onRefresh }: Props) {
   const [draft, setDraft] = useState("")
   const [turns, setTurns] = useState<Turn[]>([])
   const [busy, setBusy] = useState(false)
+  const [watching, setWatching] = useState(false)
   const [error, setError] = useState("")
   const [gmMode, setGmMode] = useState(false)
   const [step, setStep] = useState<Step>()
@@ -95,7 +150,7 @@ export function RpgTurnComposer({ sessionId, chatId, onRefresh }: Props) {
     current: Step | undefined,
     scope: ServicePromptSnapshot
   ): Promise<Pending> {
-    const { scopeKey: owner, scopeSignal: signal, requestScope } = scope
+    const { scopeKey: owner, scopeSignal: signal } = scope
     const continuation = current?.kind === "narrate" ? current : undefined
     const session = await readSession(
       signal,
@@ -109,17 +164,7 @@ export function RpgTurnComposer({ sessionId, chatId, onRefresh }: Props) {
       : undefined
     signal.throwIfAborted()
     // The second input must immediately follow the saved check request.
-    const expected =
-      continuation?.fence ??
-      requireRoleplayResumeDetail(
-        chatId,
-        await tldwClient.getChat(chatId, {
-          signal,
-          requestScope,
-          scope: { type: "global" },
-          requireRoleplayResume: true
-        })
-      )
+    const expected = continuation?.fence ?? (await readChatFence(chatId, scope))
     signal.throwIfAborted()
     return {
       owner,
@@ -313,11 +358,28 @@ export function RpgTurnComposer({ sessionId, chatId, onRefresh }: Props) {
         signal.throwIfAborted()
         const request = buildRoleplayResumeCompletion(turn.intent, turn.append)
         request.tldw_roleplay_resume_v1.rpg_session_id = sessionId
-        const raw = await tldwClient.completeCharacterChatTurn(
-          chatId,
-          request,
-          options
-        )
+        const complete = () =>
+          tldwClient.completeCharacterChatTurn(chatId, request, options)
+        const recover = async () => {
+          setWatching(true)
+          await waitForSavedReply(chatId, request, scope)
+          await readSession(signal, turn.gm?.session.last_event_sequence)
+          // Only the exact assistant tail permits replay. The original input
+          // fence is now stale, so the server must return its receipt or refuse.
+          return complete()
+        }
+        const raw = turn.watchOnly
+          ? await recover()
+          : await complete().catch((cause: unknown) => {
+              signal.throwIfAborted()
+              if (
+                !turn.gm ||
+                (cause as { code?: string })?.code !== "REQUEST_TIMEOUT"
+              )
+                throw cause
+              turn.watchOnly = true
+              return recover()
+            })
         signal.throwIfAborted()
         const result = parseRoleplayResumeCompletionReceipt(
           chatId,
@@ -333,9 +395,21 @@ export function RpgTurnComposer({ sessionId, chatId, onRefresh }: Props) {
       if (controller.signal.aborted) return
       const status = Number((cause as { status?: number })?.status)
       if (cause instanceof SessionChanged || (current && status === 409)) {
-        if (current) resetAction()
+        if (current || pending.current?.watchOnly) resetAction()
         setError("The session or linked chat changed. Refresh before sending.")
         onRefresh()
+      } else if (pending.current?.watchOnly) {
+        setError(
+          cause instanceof ReplyUnconfirmed
+            ? "No saved reply yet. Check again or inspect the linked chat before starting over."
+            : "Could not confirm the saved reply. Check the linked chat or check again."
+        )
+      } else if (
+        pending.current?.gm &&
+        pending.current.append &&
+        [502, 503].includes(status)
+      ) {
+        setError("The GM request failed. Retry with the same saved action.")
       } else if (current?.kind === "proposal" || current?.kind === "check") {
         if ([400, 403, 404, 422].includes(status)) {
           resetAction()
@@ -360,7 +434,10 @@ export function RpgTurnComposer({ sessionId, chatId, onRefresh }: Props) {
       }
     } finally {
       transport.current = null
-      if (!controller.signal.aborted) setBusy(false)
+      if (!controller.signal.aborted) {
+        setBusy(false)
+        setWatching(false)
+      }
     }
   }
 
@@ -462,6 +539,11 @@ export function RpgTurnComposer({ sessionId, chatId, onRefresh }: Props) {
           </p>
         </>
       )}
+      {watching && (
+        <p role="status" className="text-sm">
+          Action saved. Checking for the GM’s saved reply…
+        </p>
+      )}
       {error && (
         <p role="alert" className="text-sm text-destructive">
           {error}
@@ -484,7 +566,13 @@ export function RpgTurnComposer({ sessionId, chatId, onRefresh }: Props) {
           className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50"
         >
           <Send size={15} aria-hidden="true" />
-          {busy ? "Sending…" : submitLabel(step, !!pending.current)}
+          {busy
+            ? watching
+              ? "Checking…"
+              : "Sending…"
+            : pending.current?.watchOnly
+              ? "Check for reply"
+              : submitLabel(step, !!pending.current)}
         </button>
       </div>
     </form>
