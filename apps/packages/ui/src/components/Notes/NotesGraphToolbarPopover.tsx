@@ -1,3 +1,4 @@
+import { toolbar } from "@/styles/tokens/toolbar"
 import React from "react"
 
 type NotesGraphToolbarPopoverProps = {
@@ -56,7 +57,7 @@ const NotesGraphToolbarPopover: React.FC<NotesGraphToolbarPopoverProps> = ({
       <button
         ref={buttonRef}
         type="button"
-        className="inline-flex min-h-[44px] items-center gap-2 border border-border bg-surface px-3 text-sm text-text hover:bg-surface2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+        className={`${toolbar.textControl} border border-border bg-surface text-text hover:bg-surface2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus`}
         aria-label={ariaLabel}
         aria-expanded={open}
         aria-controls={panelId}

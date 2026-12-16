@@ -1,3 +1,4 @@
+import { toolbar } from "@/styles/tokens/toolbar"
 import React from "react"
 import { useTranslation } from "react-i18next"
 
@@ -62,7 +63,7 @@ const NotesGraphFilters: React.FC<NotesGraphFiltersProps> = ({
         {tagLabel}
         <select
           aria-label={tagLabel}
-          className="h-8 max-w-[180px] border border-border bg-bg px-2 text-sm text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+          className={`${toolbar.field} max-w-[180px] border border-border bg-bg pl-2 text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus`}
           value={(pendingTag === undefined ? tag : pendingTag) ?? ""}
           onChange={(event) => setPendingTag(event.target.value || null)}>
           <option value="">
@@ -77,7 +78,7 @@ const NotesGraphFilters: React.FC<NotesGraphFiltersProps> = ({
           ))}
         </select>
       </label>
-      <label className="flex h-9 items-center gap-2 whitespace-nowrap text-sm text-text">
+      <label className={toolbar.toggle}>
         <input
           type="checkbox"
           checked={linkedOnly}
@@ -92,7 +93,7 @@ const NotesGraphFilters: React.FC<NotesGraphFiltersProps> = ({
         })}
       </label>
       {onOrphansOnlyChange && (
-        <label className="flex h-9 items-center gap-2 whitespace-nowrap text-sm text-text">
+        <label className={toolbar.toggle}>
           <input
             type="checkbox"
             checked={orphansOnly}

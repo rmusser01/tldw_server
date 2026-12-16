@@ -1,3 +1,4 @@
+import { toolbar } from "@/styles/tokens/toolbar"
 import { Settings2 } from "lucide-react"
 import React from "react"
 import { useTranslation } from "react-i18next"
@@ -16,7 +17,7 @@ const LAYOUT_OPTIONS: Array<{ value: NotesGraphLayout; defaultLabel: string }> =
 
 const fieldClassName = "flex flex-col gap-1 text-xs text-text-muted"
 const controlClassName =
-  "h-9 w-full border border-border bg-bg px-2 text-sm text-text focus:ring-2 focus:ring-focus"
+  `${toolbar.field} w-full border border-border bg-bg pl-2 text-text focus:ring-2 focus:ring-focus`
 
 type NotesGraphSettingsPopoverProps = {
   radius: 1 | 2
@@ -56,7 +57,7 @@ const NotesGraphSettingsPopover: React.FC<NotesGraphSettingsPopoverProps> = ({
       title={title}
       icon={<Settings2 size={16} aria-hidden="true" />}
       panelId={SETTINGS_PANEL_ID}
-      panelClassName="absolute left-0 top-12 z-20 flex w-[240px] flex-col gap-3 border border-border bg-elevated p-3 shadow-lg">
+      panelClassName="absolute left-0 top-full z-20 mt-1 flex w-[240px] flex-col gap-3 border border-border bg-elevated p-3 shadow-lg">
           {libraryScope ? (
             <p
               className="text-xs text-text-muted"

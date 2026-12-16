@@ -1028,6 +1028,11 @@ describe("NotesGraphToolbar controls", () => {
     expect(
       screen.getByRole("combobox", { name: "Search loaded nodes" })
     ).toHaveClass("min-h-11", "sm:min-h-8", "text-control")
+    for (const name of ["Canvas", "Relationships", "Graph controls", "Focused", "All notes", "Graph settings"]) {
+      expect(screen.getByRole("button", { name })).toHaveClass(
+        "text-control", "min-h-11", "sm:min-h-8", "[@media(pointer:coarse)]:min-h-11"
+      )
+    }
     const iconLabels = [
       "Focus current note",
       "Expand graph",
@@ -1038,8 +1043,8 @@ describe("NotesGraphToolbar controls", () => {
     ]
     iconLabels.forEach((label) => {
       expect(screen.getByRole("button", { name: label })).toHaveClass(
-        "min-h-[44px]",
-        "min-w-[44px]"
+        "h-11", "w-11", "sm:h-8", "sm:w-8", "rounded-lg",
+        "[@media(pointer:coarse)]:h-11", "[@media(pointer:coarse)]:w-11"
       )
       expect(screen.getByRole("button", { name: label })).toHaveAttribute(
         "title",
@@ -1125,6 +1130,9 @@ describe("NotesGraphToolbar controls", () => {
     expect(settings).toHaveAttribute("aria-controls", panel.id)
     expect(within(panel).getByText("Distance from focus")).toBeInTheDocument()
     expect(within(panel).getByText("Most items shown")).toBeInTheDocument()
+    for (const field of panel.querySelectorAll("select, input")) {
+      expect(field).toHaveClass("rounded-lg", "text-control", "min-h-11", "sm:min-h-8", "[@media(pointer:coarse)]:min-h-11")
+    }
     const distanceOptions = within(
       within(panel).getByRole("combobox", { name: "Distance from focus note" })
     ).getAllByRole("option")

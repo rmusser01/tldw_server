@@ -1,3 +1,4 @@
+import { toolbar } from "@/styles/tokens/toolbar"
 import { comboboxOptionId, useComposerCombobox } from "@/hooks/useComposerCombobox"
 import IconButton from "@/components/Common/IconButton"
 import type { NotesGraphEdgeType } from "@/services/note-graph-suggestions"
@@ -317,7 +318,7 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
         {onBackToEditor ? (
           <button
             type="button"
-            className="inline-flex h-11 flex-none items-center gap-1.5 rounded-md border border-border bg-surface px-3 text-sm text-text hover:bg-surface2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+            className={`${toolbar.textControl} min-w-11 flex-none justify-center border border-border bg-surface text-text hover:bg-surface2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus`}
             onClick={onBackToEditor}
             data-testid="notes-graph-back-to-editor">
             <ArrowLeft size={16} aria-hidden="true" />
@@ -329,14 +330,14 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
           </button>
         ) : null}
         <div
-          className="inline-flex h-11 flex-none border border-border"
+          className="inline-flex flex-none"
           role="group"
           aria-label={t("option:notesSearch.graphViewMode", {
             defaultValue: "Graph view"
           })}>
           <button
             type="button"
-            className={`inline-flex xl:min-w-[112px] items-center justify-center gap-2 px-2 xl:px-3 text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus ${viewMode === "canvas" ? "bg-primary text-primary-foreground" : "bg-surface text-text"}`}
+            className={`${toolbar.segment} ${viewMode === "canvas" ? "bg-primary text-primary-foreground" : "bg-surface text-text"}`}
             aria-pressed={viewMode === "canvas"}
             onClick={() => onViewModeChange("canvas")}>
             <Network size={16} aria-hidden="true" />
@@ -346,7 +347,7 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
           </button>
           <button
             type="button"
-            className={`inline-flex xl:min-w-[132px] items-center justify-center gap-2 border-l border-border px-2 xl:px-3 text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus ${viewMode === "relationships" ? "bg-primary text-primary-foreground" : "bg-surface text-text"}`}
+            className={`${toolbar.segment} ${viewMode === "relationships" ? "bg-primary text-primary-foreground" : "bg-surface text-text"}`}
             aria-pressed={viewMode === "relationships"}
             onClick={() => onViewModeChange("relationships")}>
             <ListTree size={16} aria-hidden="true" />
@@ -371,7 +372,7 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
             role="combobox"
             aria-expanded={expanded}
             {...inputProps}
-            className="min-h-11 w-full rounded-lg border border-border bg-bg px-3 py-1 text-control leading-5 sm:min-h-8 [@media(pointer:coarse)]:min-h-11 text-text outline-none placeholder:text-text-muted focus:ring-2 focus:ring-focus"
+            className={`${toolbar.field} w-full border border-border bg-bg px-3 text-text outline-none placeholder:text-text-muted focus:ring-2 focus:ring-focus`}
             aria-label={t("option:notesSearch.graphSearchLoaded", {
               defaultValue: "Search loaded nodes"
             })}
@@ -402,7 +403,7 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
                       id={comboboxOptionId(listboxId, index)}
                       role="option"
                       aria-selected={index === activeIndex}
-                      className="flex min-h-11 cursor-pointer items-center px-3 py-1 text-control text-text [overflow-wrap:anywhere] hover:bg-surface2 aria-selected:bg-surface2 aria-selected:ring-2 aria-selected:ring-inset aria-selected:ring-focus sm:min-h-8 [@media(pointer:coarse)]:min-h-11"
+                      className={`flex ${toolbar.targetHeight} cursor-pointer items-center px-3 py-1 text-control text-text [overflow-wrap:anywhere] hover:bg-surface2 aria-selected:bg-surface2 aria-selected:ring-2 aria-selected:ring-inset aria-selected:ring-focus`}
                       onClick={() => selectResult(node.id)}>
                       {node.label}
                     </li>
@@ -429,7 +430,7 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
           aria-expanded={controlsOpen}
           aria-label={controlsLabel}
           title={controlsLabel}
-          className="inline-flex h-11 min-w-11 items-center justify-center gap-1 rounded-md border border-border bg-surface px-2 text-text hover:bg-surface2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus xl:hidden"
+          className={`${toolbar.textControl} min-w-11 justify-center border border-border bg-surface text-text hover:bg-surface2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus xl:hidden`}
           onClick={() => setControlsOpen((open) => !open)}>
           <MoreHorizontal size={20} aria-hidden="true" />
           {activeFilterCount > 0 && (
@@ -451,14 +452,14 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
           />
 
           <div
-            className="inline-flex h-9 rounded-md border border-border"
+            className="inline-flex"
             role="group"
             aria-label={t("option:notesSearch.graphScope", {
               defaultValue: "Graph scope"
             })}>
             <button
               type="button"
-              className={`px-3 text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus ${scope === "focused" ? "bg-primary text-primary-foreground" : "bg-surface text-text"}`}
+              className={`${toolbar.segment} ${scope === "focused" ? "bg-primary text-primary-foreground" : "bg-surface text-text"}`}
               aria-pressed={scope === "focused"}
               onClick={onShowFocused}>
               {t("option:notesSearch.graphScopeFocused", {
@@ -467,7 +468,7 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
             </button>
             <button
               type="button"
-              className={`border-l border-border px-3 text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus disabled:opacity-50 ${scope === "all" ? "bg-primary text-primary-foreground" : "bg-surface text-text"}`}
+              className={`${toolbar.segment} disabled:opacity-50 ${scope === "all" ? "bg-primary text-primary-foreground" : "bg-surface text-text"}`}
               aria-pressed={scope === "all"}
               disabled={!allNotes.eligible}
               onClick={onShowAllNotes}>
@@ -497,7 +498,7 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
                 ) : null
               }
               panelId="notes-graph-filters-panel"
-              panelClassName="absolute left-0 top-12 z-20 w-max max-w-[min(360px,80vw)] border border-border bg-elevated p-2 shadow-lg">
+              panelClassName="absolute left-0 top-full z-20 mt-1 w-max max-w-[min(360px,80vw)] border border-border bg-elevated p-2 shadow-lg">
               {filterControls}
             </NotesGraphToolbarPopover>
           ) : null}
@@ -511,7 +512,7 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
                   aria-describedby={
                     recencyUnsupported ? RECENCY_UNSUPPORTED_ID : undefined
                   }
-                  className="h-8 max-w-[160px] border border-border bg-bg px-2 text-sm text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus disabled:cursor-not-allowed disabled:opacity-50"
+                  className={`${toolbar.field} max-w-[160px] border border-border bg-bg pl-2 text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus disabled:cursor-not-allowed disabled:opacity-50`}
                   disabled={recencyUnsupported}
                   value={
                     recencyUnsupported
@@ -556,7 +557,7 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
                   defaultValue: "Similar content"
                 })}
               </legend>
-              <label className="flex h-9 items-center gap-2 whitespace-nowrap text-sm text-text">
+              <label className={toolbar.toggle}>
                 <input
                   type="checkbox"
                   checked={semanticEnabled}
@@ -574,7 +575,7 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
                     })}
                     <input
                       type="number"
-                      className="h-8 w-[72px] border border-border bg-bg px-2 text-sm text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+                      className={`${toolbar.field} w-[72px] border border-border bg-bg px-2 text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus`}
                       aria-label={t("option:notesSearch.graphSemanticNeighbors", {
                         defaultValue: "Neighbors"
                       })}
@@ -597,7 +598,7 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
                     </span>
                     <input
                       type="range"
-                      className="h-8 w-full min-w-[144px] accent-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+                      className={`${toolbar.targetHeight} w-full min-w-[144px] accent-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus`}
                       aria-label={t("option:notesSearch.graphSemanticThreshold", {
                         defaultValue: "Minimum passage similarity"
                       })}
@@ -611,6 +612,7 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
                     />
                   </label>
                   <IconButton
+                    size="toolbar"
                     ariaLabel={t("option:notesSearch.graphSemanticReset", {
                       defaultValue: "Reset Similar content controls"
                     })}
@@ -634,6 +636,7 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
           ) : null}
 
           <IconButton
+            size="toolbar"
             ariaLabel={t("option:notesSearch.graphFocusCurrent", {
               defaultValue: "Focus current note"
             })}
@@ -642,6 +645,7 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
             <Focus size={iconSize} aria-hidden="true" />
           </IconButton>
           <IconButton
+            size="toolbar"
             ariaLabel={t("option:notesSearch.graphExpand", {
               defaultValue: "Expand graph"
             })}
@@ -651,6 +655,7 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
             <Plus size={iconSize} aria-hidden="true" />
           </IconButton>
           <IconButton
+            size="toolbar"
             ariaLabel={t("option:notesSearch.graphRefresh", {
               defaultValue: "Refresh graph"
             })}
@@ -660,6 +665,7 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
             <RefreshCw size={iconSize} aria-hidden="true" />
           </IconButton>
           <IconButton
+            size="toolbar"
             ariaLabel={t("option:notesSearch.graphZoomIn", {
               defaultValue: "Zoom in"
             })}
@@ -669,6 +675,7 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
             <ZoomIn size={iconSize} aria-hidden="true" />
           </IconButton>
           <IconButton
+            size="toolbar"
             ariaLabel={t("option:notesSearch.graphZoomOut", {
               defaultValue: "Zoom out"
             })}
@@ -678,6 +685,7 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
             <ZoomOut size={iconSize} aria-hidden="true" />
           </IconButton>
           <IconButton
+            size="toolbar"
             ariaLabel={t("option:notesSearch.graphFit", {
               defaultValue: "Fit graph to view"
             })}
@@ -689,6 +697,7 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
 
           <div ref={edgeMenuRef} className="relative">
             <IconButton
+              size="toolbar"
               ariaLabel={t("option:notesSearch.graphEdgeVisibility", {
                 defaultValue: "Edge visibility"
               })}
@@ -705,11 +714,11 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
                 aria-label={t("option:notesSearch.graphEdgeVisibilityFilters", {
                   defaultValue: "Edge visibility filters"
                 })}
-                className="absolute right-0 top-12 z-20 min-w-[190px] border border-border bg-elevated p-3 shadow-lg">
+                className="absolute right-0 top-full z-20 mt-1 min-w-[190px] border border-border bg-elevated p-3 shadow-lg">
                 {EDGE_OPTIONS.map(({ type, labelKey, defaultLabel }) => (
                   <label
                     key={type}
-                    className="flex min-h-8 items-center gap-2 text-sm text-text">
+                    className={toolbar.toggle}>
                     <input
                       type="checkbox"
                       checked={visibleEdgeTypes.has(type)}
@@ -719,7 +728,7 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
                   </label>
                 ))}
                 {suggestionsAuthorized ? (
-                  <label className="flex min-h-8 items-center gap-2 border-t border-border pt-2 text-sm text-text">
+                  <label className={`${toolbar.toggle} border-t border-border pt-2`}>
                     <input
                       type="checkbox"
                       checked={showProvisional}

@@ -24,6 +24,8 @@ export {
   type SpacingSize,
 } from "./spacing"
 
+export { toolbar } from "./toolbar"
+
 // Typography
 export {
   fontFamily,
