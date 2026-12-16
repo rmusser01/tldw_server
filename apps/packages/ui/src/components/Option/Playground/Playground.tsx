@@ -624,7 +624,7 @@ const PlaygroundContent = () => {
     serverChatAssistantKind,
     serverChatTitle,
     serverChatLoadState,
-    serverChatLoadError,
+    serverChatLoadRecovery,
     serverChatState,
     serverChatTopic,
     serverChatSource,
@@ -724,7 +724,8 @@ const PlaygroundContent = () => {
     chatLevelKeys,
     setChatLevelKeys,
   } = useStoreChatModelSettings();
-  React.useEffect(() => {
+  // Claim ownership before any shared prompt persistence effect can hydrate.
+  React.useLayoutEffect(() => {
     // In /chat, Instructions and Style belong to the chat; the side panel keeps them per model.
     setChatLevelKeys(CHAT_LEVEL_SETTING_KEYS);
     return () => setChatLevelKeys([]);
@@ -1540,14 +1541,28 @@ const PlaygroundContent = () => {
 
   const handlePrepareResearchFollowUp = React.useCallback(
     async (target: ResearchFollowUpTarget) => {
+      const { owner, view } = historySelection.getCurrent();
+      const threadKey = `${serverChatId ?? ""}::${historyId ?? ""}`;
       const attempt = {};
       followUpAttemptRef.current = attempt;
       let attachmentRevision = researchAttachmentIntentRef.current;
-      const source = captureChatDraftSource(() => followUpMountedRef.current &&
-        followUpAttemptRef.current === attempt &&
-        researchAttachmentIntentRef.current === attachmentRevision && renderedResearchFence() &&
-        useStoreMessageOption.getState().chatDraftRevision === researchDraftRevision &&
-        routeLocationKeyRef.current === routeLocationKey);
+      const source = captureChatDraftSource(() => {
+        const live = historySelection.getCurrent();
+        return followUpMountedRef.current &&
+          followUpAttemptRef.current === attempt &&
+          researchAttachmentIntentRef.current === attachmentRevision &&
+          renderedResearchFence() &&
+          useStoreMessageOption.getState().chatDraftRevision === researchDraftRevision &&
+          routeLocationKeyRef.current === routeLocationKey &&
+          previousThreadRef.current === threadKey &&
+          view === historySelection.view &&
+          owner === historySelection.owner &&
+          live.view === view &&
+          live.owner === owner &&
+          owner?.kind !== "unavailable" &&
+          owner?.validate_lease?.() !== false &&
+          historySelection.settingsMode(serverChatId) !== "pending";
+      });
       if (!source.isQuickPromptCurrent()) return;
       attachmentRevision = ++researchAttachmentIntentRef.current;
       if (attachedResearchContext?.run_id !== target.run_id) {
@@ -1575,6 +1590,9 @@ const PlaygroundContent = () => {
       researchDraftRevision,
       routeLocationKey,
       setSelectedQuickPrompt,
+      historySelection,
+      serverChatId,
+      historyId,
     ],
   );
 
@@ -3037,7 +3055,7 @@ const PlaygroundContent = () => {
     historyId,
     serverChatTitle,
     serverChatLoadState,
-    serverChatLoadError,
+    serverChatLoadRecovery,
     serverChatState,
     serverChatTopic,
     serverChatSource,

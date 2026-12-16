@@ -5,6 +5,7 @@ from io import StringIO
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 
+import httpx
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
@@ -96,7 +97,8 @@ def test_search_only_needs_identity(
     ],
 )
 @pytest.mark.parametrize("outcome", ["success", "timeout", "upstream", "unexpected", "http_exception"])
-def test_paper_search_diagnostics_exclude_private_values(
+@pytest.mark.asyncio
+async def test_paper_search_diagnostics_exclude_private_values(
     search_app: FastAPI,
     monkeypatch: pytest.MonkeyPatch,
     route: str,
@@ -120,11 +122,14 @@ def test_paper_search_diagnostics_exclude_private_values(
     params = {query_name: QUERY, "page": "2", "results_per_page": "3"}
     if adapter.startswith("Arxiv"):
         params["author"] = AUTHOR
+    # Drive ASGI directly so the test client's own request URL is never logged.
+    request = httpx.Request("GET", f"http://testserver/api/v1/{route}", params=params)
     sink = StringIO()
-    with TestClient(search_app) as client:
+    async with httpx.ASGITransport(app=search_app) as transport:
         handle = logger.add(sink, level="INFO", format="{level} {message} {extra}")
         try:
-            response = client.get(f"/api/v1/{route}", params=params)
+            response = await transport.handle_async_request(request)
+            await response.aread()
         finally:
             logger.remove(handle)
     log = sink.getvalue()
