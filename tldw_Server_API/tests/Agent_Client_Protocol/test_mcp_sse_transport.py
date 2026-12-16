@@ -807,3 +807,27 @@ async def test_sse_cancel_reader_during_request_disconnects(mcp_http_egress):
     finally:
         await t.close()
         await asyncio.gather(listing, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_sse_startup_failure_completes_yielding_aclose_before_connect_raises(mcp_http_egress):
+    t = _make_transport(post_url=None, timeout_sec=1)
+    client = _mock_client(lambda request: _sse_response(request, b""))
+    aclose_finished = False
+    original_aclose = client.aclose
+
+    async def yielding_aclose() -> None:
+        nonlocal aclose_finished
+        await asyncio.sleep(0)
+        await original_aclose()
+        aclose_finished = True
+
+    client.aclose = yielding_aclose  # type: ignore[method-assign]
+    with patch.object(t, "_create_http_client", return_value=client):
+        with pytest.raises(RuntimeError):
+            await t.connect()
+
+    assert aclose_finished is True
+    assert client.is_closed is True
+    assert t._reader_task is None
+    assert not t.is_connected
