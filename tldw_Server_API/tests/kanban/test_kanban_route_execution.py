@@ -86,11 +86,12 @@ async def test_blocked_kanban_work_allows_concurrent_http_request(
         path = f"/boards/{board}/export"
     elif action == "vector":
 
-        def delayed_search(**kwargs):
+        def delayed_embedding(query: str) -> list[float]:
+            assert query == "sample"
             gate()
-            return []
+            return [1.0]
 
-        vector = SimpleNamespace(available=True, search=delayed_search)
+        vector = SimpleNamespace(available=True, embed_query=delayed_embedding)
         monkeypatch.setattr(kanban_db, "get_vector_search", lambda: vector)
         path = "/search?search_mode=vector&q=sample"
     else:
