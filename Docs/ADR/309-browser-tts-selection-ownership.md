@@ -5,7 +5,7 @@
 **Backfilled from:** not backfilled
 **Decision owner:** Requester approved the V2 isolation correction
 **Related tasks:** TASK-13140.1, TASK-13140.4
-**Related spec/plan:** [TTS gateway V2 design](../superpowers/specs/2026-09-10-tts-gateway-metadata-preferences-design.md), [implementation plan](../superpowers/plans/2026-12-04-tts-gateway-v2-implementation-plan.md)
+**Related spec/plan:** [TTS gateway V2 design](https://github.com/rmusser01/tldw_server/blob/dev/Docs/superpowers/specs/2026-09-10-tts-gateway-metadata-preferences-design.md), [implementation plan](https://github.com/rmusser01/tldw_server/blob/dev/Docs/superpowers/plans/2026-12-04-tts-gateway-v2-implementation-plan.md)
 
 ## Decision
 

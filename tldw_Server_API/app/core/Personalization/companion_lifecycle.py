@@ -13,6 +13,7 @@ from tldw_Server_API.app.core.Personalization.companion_user_ids import (
     resolve_existing_companion_storage_user_id,
 )
 
+
 COMPANION_LIFECYCLE_SCOPES = frozenset(
     {
         "knowledge",

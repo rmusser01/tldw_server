@@ -63,6 +63,8 @@ from tldw_Server_API.app.core.DB_Management.tag_identity import (
     match_tag_ids,
     tags_containing,
 )
+from tldw_Server_API.app.core.DB_Management.watchlist_enrichment_index import INDEX_NAME as _ENRICHMENT_INDEX
+from tldw_Server_API.app.core.DB_Management.watchlist_enrichment_index import ensure_pending_index
 from tldw_Server_API.app.core.exceptions import (
     InvalidStorageUserIdError,
     StoragePathValidationError,
@@ -88,6 +90,11 @@ from .backends.pg_rls_policies import (
 )
 from .backends.query_utils import prepare_backend_statement
 from .db_path_utils import DatabasePaths, normalize_output_storage_filename
+from .watchlist_output_versions import (
+    allocate_output_version,
+    ensure_output_versions,
+    output_versions_ready,
+)
 
 
 class FileExportChanged(DatabaseError):
@@ -1013,6 +1020,7 @@ _POSTGRES_COLLECTIONS_SCHEMA = {
     "reading_bookmark_receipts": (
         "user_id dataset_id device_id mutation_id request_hash accepted_head", "user_id dataset_id device_id mutation_id"
     ),
+    "watchlist_output_versions": ("user_id run_id last_version", "user_id run_id"),
     "file_export_handoffs": ("generation user_id request_key request_digest file_id settings_json published retired", "generation"),
     "reading_import_receipts": ("user_id job_uuid result_json", "user_id job_uuid"),
     "output_templates": (
@@ -1750,7 +1758,10 @@ class CollectionsDatabase:
                 "collections",
                 getattr(getattr(self._backend, "config", None), "sqlite_path", None),
                 self._ensure_schema_and_tag_identity,
-                verify=lambda: self._collections_schema_present() and render_removals_ready(self._backend),
+                verify=lambda: (
+                    self._collections_schema_present() and render_removals_ready(self._backend)
+                    and output_versions_ready(self._backend)
+                ),
             )
             self._initialize_owner_data()
 
@@ -1836,8 +1847,8 @@ class CollectionsDatabase:
         return self._backend
 
     def _bootstrap_current_postgres_catalog(self, backend: DatabaseBackend) -> None:
-        """An in-place restore can predate deletion receipts while retaining its cached target identity."""
-        if not render_removals_ready(backend):
+        """An in-place restore can predate output tracking while retaining its cached target identity."""
+        if not render_removals_ready(backend) or not output_versions_ready(backend):
             type(self)._bootstrapped_backend_targets.discard(self._backend_target_key(backend))
         self._ensure_bootstrap_for_backend(backend)
 
@@ -1865,6 +1876,14 @@ class CollectionsDatabase:
         _validate_postgres_plan_policies(backend)
         if not render_removals_ready(backend):
             raise DatabaseError("Collections presentation render removal tracking requires owner migration")
+        if not output_versions_ready(backend):
+            raise DatabaseError("Collections Watchlist output versions require owner migration")
+        access = backend.execute(
+            "SELECT has_table_privilege(current_user, 'public.watchlist_output_versions', 'INSERT') AND "
+            "has_table_privilege(current_user, 'public.watchlist_output_versions', 'UPDATE') AS ready"
+        ).first
+        if not access or not access["ready"]:
+            raise DatabaseError("Collections Watchlist output version grants require owner migration")
         _validate_file_export_access(backend)
         columns = backend.execute(
             "SELECT table_name,column_name, "
@@ -1949,7 +1968,7 @@ class CollectionsDatabase:
         logs them and rebuilds. The pending-audiobook index also distinguishes a
         restored pre-upgrade snapshot that already had every required table.
         """
-        expected_indexes = (*_COLLECTIONS_MIGRATED_INDEXES, "idx_outputs_pending_purge")
+        expected_indexes = (*_COLLECTIONS_MIGRATED_INDEXES, "idx_outputs_pending_purge", _ENRICHMENT_INDEX)
         table_placeholders = ", ".join("?" for _ in _COLLECTIONS_REQUIRED_TABLES)
         index_placeholders = ", ".join("?" for _ in expected_indexes)
         rows = self._backend.execute(
@@ -2084,31 +2103,10 @@ class CollectionsDatabase:
             self._backend_refresh_suspended = previous_suspend
 
     def _resolve_backend(self) -> tuple[DatabaseBackend, bool]:
-        backend_mode_env = (os.getenv("TLDW_CONTENT_DB_BACKEND") or "").strip().lower()
-        if backend_mode_env in {"postgres", "postgresql"}:
-            parser = load_comprehensive_config()
-            resolved = get_content_backend(parser)
-            if resolved is None:
-                raise DatabaseError("PostgreSQL content backend requested but not initialized")
+        resolved = get_content_backend(load_comprehensive_config())
+        if resolved is not None:
             self._owns_backend = False
             return resolved, True
-
-        try:
-            parser = load_comprehensive_config()
-        except _COLLECTIONS_NONCRITICAL_EXCEPTIONS:
-            parser = None
-
-        if parser is not None:
-            try:
-                content_settings = load_content_db_settings(parser)
-                if content_settings.backend_type == BackendType.POSTGRESQL:
-                    resolved = get_content_backend(parser)
-                    if resolved is None:
-                        raise DatabaseError("PostgreSQL content backend requested but not initialized")
-                    self._owns_backend = False
-                    return resolved, True
-            except _COLLECTIONS_NONCRITICAL_EXCEPTIONS:
-                pass
 
         db_path = str(DatabasePaths.get_media_db_path(int(self.user_id)))
         cfg = DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=db_path)
@@ -3312,8 +3310,10 @@ class CollectionsDatabase:
                     logger.debug("collections backfill: outputs.idempotency_key already exists or skipped")
                 else:
                     raise
+        ensure_output_versions(self.backend)
         self._ensure_output_idempotency_index()
         ensure_render_removals(self.backend)
+        ensure_pending_index(self.backend)
         try:
             self.backend.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_outputs_user_title_format ON outputs(user_id, title, format) WHERE deleted = 0", ())
         except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
@@ -6236,6 +6236,10 @@ class CollectionsDatabase:
         chatbook_path: str | None
         idempotency_key: str | None = None
 
+    def allocate_watchlist_output_version(self, run_id: int) -> int:
+        """Reserve a version shared by all outputs generated in one Watchlist request."""
+        return allocate_output_version(self.backend, self.user_id, run_id)
+
     def create_output_artifact(
         self,
         *,
@@ -6367,6 +6371,23 @@ class CollectionsDatabase:
         if res.rowcount <= 0:
             raise KeyError("output_not_found")
         return self.get_output_artifact(output_id, connection=connection)
+
+    def patch_output_artifact_metadata(
+        self, output_id: int, *, updates: dict[str, Any], remove: tuple[str, ...] = (),
+        chatbook_path: str | None = None, required_status: str | None = None,
+    ) -> CollectionsDatabase.OutputArtifactRow:
+        """Merge side effects under the output lock; preserve concurrent deliveries and enrichment."""
+        with self.transaction() as conn:
+            row = self.get_output_artifact(output_id, connection=conn, for_update=True)
+            metadata = json.loads(row.metadata_json or "{}")
+            if required_status is not None and metadata.get("enrichment_status") != required_status:
+                return row
+            for key in remove:
+                metadata.pop(key, None)
+            metadata.update(updates)
+            return self.update_output_artifact_metadata(
+                output_id, metadata_json=json.dumps(metadata), chatbook_path=chatbook_path, connection=conn,
+            )
 
     def get_output_artifact(
         self, output_id: int, include_deleted: bool = False, *, connection: Any = None, for_update: bool = False
