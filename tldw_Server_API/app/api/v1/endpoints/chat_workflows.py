@@ -272,8 +272,8 @@ async def _project_transcript_messages(
     current_step_index = int(run.get("current_step_index", 0))
     messages: list[dict[str, Any]] = []
 
-    for step in _get_run_steps(run):
-        step_index = int(step.get("step_index", 0))
+    # Existing runs store answers and rounds by array position, including older noncanonical snapshots.
+    for step_index, step in enumerate(_get_run_steps(run)):
         step_type = str(step.get("step_type") or "question_step")
         if step_type == "dialogue_round_step":
             rounds = [

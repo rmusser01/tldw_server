@@ -729,10 +729,10 @@ async def _get_or_create_audit_service_for_key(user_id: _CacheKey) -> UnifiedAud
         with _STATE_LOCK:
             _check_admission(key)
             state = _state_for_loop()
-            service = state.cache.get(key)
-            if service is not None:
-                _mark_service_used(service)
-                return service
+            cached_service: UnifiedAuditService | None = state.cache.get(key)
+            if cached_service is not None:
+                _mark_service_used(cached_service)
+                return cached_service
             if deadline is None:
                 deadline = loop.time() + _settings_float(
                     "AUDIT_INIT_TIMEOUT_SECONDS", 30.0, min_value=0.1, max_value=300.0
@@ -768,9 +768,9 @@ async def _get_or_create_audit_service_for_key(user_id: _CacheKey) -> UnifiedAud
             _check_admission(key)
             if not done or loop.time() >= deadline:
                 pending.timed_out = True
-                event = state.initializing_events.pop(key, None)
-                if event is not None:
-                    _signal_initializing_event(state, event)
+                timeout_event = state.initializing_events.pop(key, None)
+                if timeout_event is not None:
+                    _signal_initializing_event(state, timeout_event)
                 raise ServiceInitializationTimeoutError(timeout_message)
             service = pending.task.result()
             state.cache[key] = service

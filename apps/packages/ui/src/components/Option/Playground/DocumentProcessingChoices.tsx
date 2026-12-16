@@ -38,7 +38,7 @@ const unavailableReason = (
   mode: DocumentProcessingMode,
   t: Translate
 ): string | null => {
-  if (files.some((file) => !file.processingCapabilities)) {
+  if (files.some((file) => !file.processingCapabilities && file.processingStatus !== "blocked")) {
     return String(
       t(
         "playground:documentProcessing.checkingAvailability",
@@ -193,16 +193,22 @@ export const DocumentProcessingChoices: React.FC<Props> = ({
     files.every((file) => file.processingMode === files[0]?.processingMode)
       ? files[0]?.processingMode
       : null
+  const uncheckedFiles = files.filter((file) => !file.processingCapabilities)
+  const checkFailures = new Set(uncheckedFiles.flatMap((file) =>
+    file.processingStatus === "blocked" && file.processingBlockedReason
+      ? [file.processingBlockedReason]
+      : []
+  ))
 
   return (
-    <div className="border-b border-border/70 px-3 py-2">
+    <div className="border-b border-border/70 px-3 py-2 text-caption">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
-          <div className="text-[10px] font-semibold uppercase tracking-[0.15em] text-text-subtle">
+          <div className="text-label font-semibold uppercase text-text-subtle">
             {t("playground:documentProcessing.title", "Document handling")}
           </div>
           <div
-            className="text-[11px] text-text-muted"
+            className="text-text-muted"
             data-testid="document-processing-summary"
           >
             <span>{statusSummary(files, t)}</span>
@@ -212,17 +218,17 @@ export const DocumentProcessingChoices: React.FC<Props> = ({
           type="button"
           onClick={() => setShowPerFile((value) => !value)}
           aria-expanded={showPerFile}
-          className="inline-flex min-h-7 items-center gap-1.5 rounded border border-border bg-surface px-2 text-[11px] text-text hover:bg-surface2"
+          className="inline-flex min-h-7 items-center gap-1.5 rounded border border-border bg-surface px-2 text-text hover:bg-surface2"
         >
           <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
           {t("playground:documentProcessing.adjustPerFile", "Adjust per file")}
         </button>
       </div>
 
-      <div className="mt-2 grid gap-2 md:grid-cols-3">
+      <div className="mt-2 grid gap-2 md:grid-cols-[repeat(auto-fit,minmax(min(100%,10rem),1fr))]">
         {modeOptions.map((option) => {
           const reason = unavailableReason(files, option.mode, t)
-          const disabled = Boolean(reason)
+          const disabled = uncheckedFiles.length > 0 || Boolean(reason)
           const Icon = option.icon
           const selected = activeMode === option.mode
           return (
@@ -237,7 +243,7 @@ export const DocumentProcessingChoices: React.FC<Props> = ({
                   )
                 }
                 className={[
-                  "flex min-h-11 w-full items-center gap-2 rounded border px-2 py-1.5 text-left text-xs",
+                  "flex min-h-11 w-full items-center gap-2 rounded border px-2 py-1.5 text-left",
                   selected
                     ? "border-accent bg-accent/10 text-text"
                     : "border-border bg-surface text-text hover:bg-surface2",
@@ -247,25 +253,29 @@ export const DocumentProcessingChoices: React.FC<Props> = ({
                 <Icon className="h-4 w-4 shrink-0 text-text-subtle" />
                 <span className="min-w-0">
                   <span className="block font-medium">{option.label}</span>
-                  <span className="block text-[10px] text-text-muted">
+                  <span className="block text-text-muted">
                     {option.description}
                   </span>
                 </span>
               </button>
               {reason ? (
-                <div className="mt-1 text-[10px] text-warn">{reason}</div>
+                <div className="mt-1 text-warn">{reason}</div>
               ) : null}
             </div>
           )
         })}
       </div>
 
+      {!showPerFile && Array.from(checkFailures, (reason) => (
+        <p key={reason} className="mt-2 text-caption text-warn">{reason}</p>
+      ))}
+
       {showPerFile ? (
         <div className="mt-2 space-y-2 border-t border-border/60 pt-2">
           {files.map((file) => (
             <div
               key={file.id}
-              className="flex flex-wrap items-center justify-between gap-2 text-xs"
+              className="flex flex-wrap items-center justify-between gap-2"
             >
               <div className="min-w-0 font-medium text-text line-clamp-1">
                 {file.filename}
@@ -291,7 +301,7 @@ export const DocumentProcessingChoices: React.FC<Props> = ({
                         )
                       }
                       className={[
-                        "min-h-7 rounded border px-2 text-[11px]",
+                        "min-h-7 rounded border px-2",
                         selected
                           ? "border-accent bg-accent/10 text-text"
                           : "border-border bg-surface text-text-muted hover:bg-surface2",
@@ -306,7 +316,7 @@ export const DocumentProcessingChoices: React.FC<Props> = ({
                 })}
               </div>
               {file.processingBlockedReason ? (
-                <div className="basis-full text-[10px] text-warn">
+                <div className="basis-full text-warn">
                   {file.processingBlockedReason}
                 </div>
               ) : null}
