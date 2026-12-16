@@ -8,6 +8,7 @@ import tempfile
 import weakref
 import zipfile
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -91,6 +92,36 @@ async def test_digest_page_only_decodes_and_builds_its_window(db, monkeypatch):
             # Older PostgreSQL sessions also prepare the local JSON parser once per request.
             setup = sum("CREATE OR REPLACE FUNCTION pg_temp." in call.args[0] for call in calls.call_args_list)
             assert setup <= 1 and calls.call_count - setup <= 2  # nosec B101
+
+
+@pytest.mark.parametrize("schedule_id", [None, "weekly"])
+async def test_digest_page_shares_snapshot_with_total_during_deletion(db, monkeypatch, schedule_id):
+    digest = db.create_output_artifact(
+        type_="reading_digest",
+        title="Weekly",
+        format_="md",
+        storage_path="weekly.md",
+        metadata_json='{"schedule_id":"weekly"}',
+    )
+    execute = db.backend.execute
+    deleted = False
+
+    def delete_after_count(query, *args, **kwargs):
+        nonlocal deleted
+        result = execute(query, *args, **kwargs)
+        if not deleted and "COUNT(*)" in query.upper() and "FROM outputs" in query:
+            # Commit from a separate connection while the page reader is still active.
+            with ThreadPoolExecutor(max_workers=1) as writer:
+                writer.submit(execute, "UPDATE outputs SET deleted = 1 WHERE id = ?", (digest.id,)).result()
+            deleted = True
+        return result
+
+    monkeypatch.setattr(db.backend, "execute", delete_after_count)
+    page = await reading.list_reading_digest_outputs(schedule_id, 1, 0, _OWNER, db)
+    assert deleted  # nosec B101  # pytest assertion
+    assert (page.total, [item.output_id for item in page.items]) == (1, [digest.id])  # nosec B101  # pytest assertion
+    after = await reading.list_reading_digest_outputs(schedule_id, 1, 0, _OWNER, db)
+    assert (after.total, after.items) == (0, [])  # nosec B101  # pytest assertion
 
 
 def _seed_items(db, count: int) -> None:

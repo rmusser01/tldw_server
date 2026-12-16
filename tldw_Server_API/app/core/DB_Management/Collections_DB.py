@@ -2168,7 +2168,7 @@ class CollectionsDatabase:
                 self._local.backend_pin = previous_backend
 
     @contextlib.contextmanager
-    def _read_snapshot(self) -> Generator[Any, None, None]:
+    def _read_snapshot(self, *, needs_legacy_json_parser: bool = False) -> Generator[Any, None, None]:
         """Yield one non-blocking, cross-statement read snapshot."""
         backend = self.backend
         pool = backend.get_pool()
@@ -2187,9 +2187,12 @@ class CollectionsDatabase:
                 previous_autocommit = bool(connection.autocommit)
                 connection.autocommit = True
                 with connection.cursor() as cursor:
-                    cursor.execute(
-                        "BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
-                    )
+                    # PostgreSQL 13–15 needs a temporary function for safe JSON parsing.
+                    # Roll back its creation with the rest of the snapshot.
+                    if needs_legacy_json_parser and connection.info.server_version < 160000:
+                        cursor.execute("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ WRITE")
+                    else:
+                        cursor.execute("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             else:
                 owns_snapshot = not bool(
                     getattr(connection, "in_transaction", False)
@@ -6605,13 +6608,13 @@ class CollectionsDatabase:
         if workspace_tag:
             where.append("workspace_tag = ?")
             params.append(workspace_tag)
-        # Keep the server capability check, count and page on one checkout.
+        # A concurrent deletion must not split the digest total from its page.
         scope = (
-            self.transaction()
-            if schedule_id and self.backend_type == BackendType.POSTGRESQL and connection is None
+            self._read_snapshot(needs_legacy_json_parser=bool(schedule_id))
+            if connection is None and (type_ == "reading_digest" or schedule_id)
             else contextlib.nullcontext(connection)
         )
-        with scope as conn:
+        with self._operation_backend_pin(), scope as conn:
             return self._output_artifact_page(
                 where,
                 params,
