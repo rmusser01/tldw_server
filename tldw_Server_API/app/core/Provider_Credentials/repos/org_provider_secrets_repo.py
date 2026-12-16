@@ -24,6 +24,7 @@ from tldw_Server_API.app.core.AuthNZ.repos.provider_scope_result import (
     ProviderScopeStatus,
     _validate_positive_id,
 )
+from tldw_Server_API.app.core.AuthNZ.repository_readiness import ensure_postgres_repository, ensure_repository_ready
 from tldw_Server_API.app.core.AuthNZ.transaction_policy import (
     get_authnz_transaction_policy,
 )
@@ -69,6 +70,10 @@ class AuthnzOrgProviderSecretsRepo:
     db_pool: DatabasePool
 
     async def ensure_tables(self) -> None:
+        """Verify storage once per pool generation."""
+        await ensure_repository_ready(self.db_pool, "org_provider_secrets", self._check_schema)
+
+    async def _check_schema(self) -> None:
         """Ensure org_provider_secrets schema exists."""
         try:
             if getattr(self.db_pool, "pool", None) is not None:
@@ -76,9 +81,15 @@ class AuthnzOrgProviderSecretsRepo:
                     ensure_org_provider_secrets_pg,
                 )
 
-                ok = await ensure_org_provider_secrets_pg(self.db_pool)
-                if not ok:
-                    raise RuntimeError("PostgreSQL org_provider_secrets schema ensure failed")
+                await ensure_postgres_repository(
+                    self.db_pool,
+                    ensure_org_provider_secrets_pg,
+                    (
+                        """SELECT id, scope_type, scope_id, provider, encrypted_blob, key_hint, metadata,
+                           created_at, updated_at, last_used_at, created_by, updated_by, revoked_by, revoked_at
+                    FROM public.org_provider_secrets LIMIT 0""",
+                    ),
+                )
                 return
 
             row = await self.db_pool.fetchone(
@@ -1203,35 +1214,41 @@ class AuthnzOrgProviderSecretsRepo:
             )
             raise
 
-    async def touch_last_used(self, scope_type: str, scope_id: int, provider: str, used_at: datetime) -> None:
+    async def touch_last_used(
+        self, scope_type: str, scope_id: int, provider: str, used_at: datetime,
+        expected_blob: str | None = None,
+    ) -> None:
+        """Stamp usage only while the selected stored provider and envelope are active."""
         scope_norm = _normalize_scope_type(scope_type)
         try:
-            row = await self.fetch_secret(scope_norm, scope_id, provider)
-            if row is None:
-                return
-            stored_provider = str(row.get("provider") or "")
+            if expected_blob is None:
+                # Older callers supply a canonical name without a selected row.
+                row = await self.fetch_secret(scope_norm, scope_id, provider)
+                if row is None:
+                    return
+                provider = str(row["provider"])
+                expected_blob = row["encrypted_blob"]
             if getattr(self.db_pool, "pool", None) is not None:
-                ts = self._normalize_datetime_for_postgres(used_at)
                 await self.db_pool.execute(
                     """
                     UPDATE public.org_provider_secrets
-                    SET last_used_at = $1, updated_at = $1
-                    WHERE scope_type = $2 AND scope_id = $3 AND provider = $4 AND revoked_at IS NULL
+                    SET last_used_at = $1
+                    WHERE scope_type = $2 AND scope_id = $3 AND provider = $4 AND encrypted_blob = $5
+                      AND revoked_at IS NULL
                     """,
-                    ts,
-                    scope_norm,
-                    int(scope_id),
-                    stored_provider,
+                    used_at,
+                    scope_norm, int(scope_id), provider, expected_blob,
                 )
                 return
 
             await self.db_pool.execute(
                 """
                 UPDATE org_provider_secrets
-                SET last_used_at = ?, updated_at = ?
-                WHERE scope_type = ? AND scope_id = ? AND provider = ? AND revoked_at IS NULL
+                SET last_used_at = ?
+                WHERE scope_type = ? AND scope_id = ? AND provider = ? AND encrypted_blob = ?
+                  AND revoked_at IS NULL
                 """,
-                (used_at.isoformat(), used_at.isoformat(), scope_norm, int(scope_id), stored_provider),
+                (used_at.isoformat(), scope_norm, int(scope_id), provider, expected_blob),
             )
         except Exception as exc:
             logger.bind(error_type=type(exc).__name__).error(

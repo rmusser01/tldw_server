@@ -39,7 +39,6 @@ from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
     configure_sqlite_connection,
 )
 from tldw_Server_API.app.core.exceptions import BadRequestError
-from tldw_Server_API.app.core.Jobs.poller_claims import current_poller_claims
 from tldw_Server_API.app.core.Security.crypto import (
     decrypt_json_blob,
     decrypt_json_blob_with_key,
@@ -171,6 +170,7 @@ from .pg_migrations import (
     slides_archive_indexes_ready_pg,
     slides_archive_projection_ready_pg,
 )
+from .poller_claims import current_poller_claims
 from .resource_contracts import RESOURCE_METADATA_FIELDS, ResourceAdmission, ResourceAdmissionRequest, ResourceAttempt
 from .resource_policy import reject_resource_required, validate_resource_command
 from .tracing import job_span
