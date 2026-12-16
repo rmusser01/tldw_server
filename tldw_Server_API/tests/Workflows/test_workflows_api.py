@@ -1371,9 +1371,11 @@ async def test_resume_workflows_waiting_on_research_checkpoint_resumes_only_matc
     _seed_waiting_run("wf-other", "research-session-22", "checkpoint-22")
 
     scheduled = []
-    async def capture(self, kind, config, context, last, workflow_run_id, **kwargs):
-        scheduled.append((workflow_run_id, last))
+
+    async def capture(self, kind, config, context, last, run, **kwargs):
+        scheduled.append((run.run_id, last))
         return {"ok": True}
+
     monkeypatch.setattr(research_wait_bridge.WorkflowEngine, "_run_step_adapter", capture)
     resumed = await research_wait_bridge.resume_workflows_waiting_on_research_checkpoint(
         research_run_id="research-session-21", checkpoint_id="checkpoint-21", owner_user_id="1", db=db,

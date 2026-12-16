@@ -103,6 +103,8 @@ export interface NotesSidebarProps {
   selectedMoodboardId: number | null
   selectedMoodboard: MoodboardSummary | null
   isMoodboardsFetching: boolean
+  moodboardListError: string | null
+  retryMoodboards: () => void
   moodboardTotalPages: number
   moodboardCanGoPrev: boolean
   moodboardCanGoNext: boolean
@@ -271,6 +273,8 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
   selectedMoodboardId,
   selectedMoodboard,
   isMoodboardsFetching,
+  moodboardListError,
+  retryMoodboards,
   moodboardTotalPages,
   moodboardCanGoPrev,
   moodboardCanGoNext,
@@ -465,11 +469,13 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
       data-testid="notes-list-error-state"
       role="alert"
     >
-      <div className="font-medium">
-        {t('option:notesSearch.listErrorTitle', {
-          defaultValue: 'Could not load notes'
-        })}
-      </div>
+      {(listMode !== 'active' || listViewMode !== 'moodboard') && (
+        <div className="font-medium">
+          {t('option:notesSearch.listErrorTitle', {
+            defaultValue: 'Could not load notes'
+          })}
+        </div>
+      )}
       <div className="mt-1 text-text-muted">
         <NotesListErrorMessage
           message={listErrorMessage}
@@ -1196,6 +1202,8 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                   selectedMoodboardId={selectedMoodboardId}
                   selectedMoodboard={selectedMoodboard}
                   isMoodboardsFetching={isMoodboardsFetching}
+                  moodboardListError={moodboardListError}
+                  retryMoodboards={retryMoodboards}
                   openNoteId={selectedId}
                   openNoteInCollection={
                     selectedId != null &&
@@ -1213,7 +1221,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                 />
                 {listErrorState ? (
                   listErrorState
-                ) : selectedMoodboard == null ? (
+                ) : selectedMoodboard == null && (isMoodboardsFetching || moodboardListError) ? null : selectedMoodboard == null ? (
                   <div
                     className="space-y-3 rounded-md border border-dashed border-border bg-surface2 px-3 py-4 text-sm text-text-muted"
                     data-testid="notes-moodboard-empty-selection"
