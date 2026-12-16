@@ -329,3 +329,68 @@ async def test_unset_stream_hooks_are_omitted_for_legacy_transports() -> None:
         "max_response_bytes": None,
         "consume_response": consume,
     }
+
+
+async def test_aiohttp_mid_stream_timeout_is_retried_and_classified(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("aiohttp")
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setattr(http_client, "_decorrelated_jitter_sleep", lambda *_args: 0.0)
+    attempts = 0
+
+    async def timeout_chunks(size: int) -> AsyncIterator[bytes]:
+        yield b"part"
+        raise TimeoutError("aiohttp total timeout")
+
+    @asynccontextmanager
+    async def request(method, url, **kwargs):
+        nonlocal attempts
+        attempts += 1
+        yield SimpleNamespace(
+            url=url,
+            status=200,
+            headers={"content-type": "text/plain"},
+            content=SimpleNamespace(iter_chunked=timeout_chunks),
+            release=lambda: None,
+        )
+
+    client = SimpleNamespace(request=request)
+    monkeypatch.setattr(http_client, "_is_aiohttp_client", lambda candidate: candidate is client)
+    with pytest.raises(http_client.NetworkError) as failure:
+        await downloads.download_url_async(client, _URL, tmp_path, {".txt"})
+    assert failure.value.classification == "timeout"
+    assert attempts == http_client.RetryPolicy().attempts
+    assert not list(tmp_path.iterdir())
+
+
+async def test_aiohttp_redirect_with_allow_redirects_false_does_not_read_released_response(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("aiohttp")
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    iter_called = False
+
+    async def should_not_iterate(size: int) -> AsyncIterator[bytes]:
+        nonlocal iter_called
+        iter_called = True
+        yield b"redirect body"
+
+    @asynccontextmanager
+    async def request(method, url, **kwargs):
+        yield SimpleNamespace(
+            url=url,
+            status=302,
+            headers={"Location": "https://example.com/other"},
+            content=SimpleNamespace(iter_chunked=should_not_iterate),
+            release=lambda: None,
+        )
+
+    client = SimpleNamespace(request=request)
+    monkeypatch.setattr(http_client, "_is_aiohttp_client", lambda candidate: candidate is client)
+    with pytest.raises(downloads.DownloadError, match="302"):
+        await downloads.download_url_async(client, _URL, tmp_path, allow_redirects=False)
+    assert not iter_called
+    assert not list(tmp_path.iterdir())

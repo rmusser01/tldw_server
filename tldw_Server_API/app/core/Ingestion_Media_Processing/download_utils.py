@@ -496,6 +496,9 @@ async def download_url_async(
             )
             resp.raise_for_status()
             if target_path is None:
+                status_code = int(getattr(resp, "status_code", 200))
+                if not 200 <= status_code < 300:
+                    raise DownloadError(f"Unexpected HTTP status {status_code} for {safe_url}")
                 # Compatibility with injected fetchers returning an unread response.
                 await consume_response(resp)
         if target_path is None:

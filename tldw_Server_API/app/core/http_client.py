@@ -809,6 +809,7 @@ class _AiohttpResponse:
     def __init__(self, response: Any, body: bytes, *, streaming: bool = False) -> None:
         self._response = response
         self._streaming = streaming
+        self._closed = False
         self.status_code = int(getattr(response, "status", 0))
         self.headers = getattr(response, "headers", {}) or {}
         self.url = str(getattr(response, "url", ""))
@@ -846,6 +847,7 @@ class _AiohttpResponse:
         raise NetworkError(f"HTTP {self.status_code}")  # noqa: TRY003
 
     async def aclose(self) -> None:
+        self._closed = True
         try:
             if self._response is not None:
                 self._response.release()
@@ -854,6 +856,8 @@ class _AiohttpResponse:
 
     async def aiter_bytes(self, chunk_size: int = 65536) -> AsyncGenerator[bytes, None]:
         if self._streaming:
+            if self._closed:
+                raise NetworkError("Response stream is closed")
             async for chunk in self._response.content.iter_chunked(chunk_size):
                 yield chunk
             return
@@ -908,8 +912,8 @@ async def _consume_successful_response(response: AsyncResponseLike, consumer: Re
         return
     try:
         await consumer(response)
-    except _AIOHTTP_REQUEST_EXCEPTIONS:
-        # Some aiohttp transport errors are also OSErrors and must remain retryable.
+    except (*_AIOHTTP_REQUEST_EXCEPTIONS, TimeoutError, ConnectionError):
+        # Transport errors (including aiohttp total-timeout TimeoutError) must remain retryable.
         raise
     except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS as exc:
         raise _ResponseConsumerFailure(exc) from exc
@@ -3574,7 +3578,10 @@ async def _aiohttp_request_io(
                 wrapped.url = original_url
                 wrapped.request.url = original_url
             if consume_response is not None:
-                await _consume_successful_response(wrapped, consume_response)
+                try:
+                    await _consume_successful_response(wrapped, consume_response)
+                finally:
+                    wrapped._closed = True
             return wrapped
 
     return await _afirst_connected(targets, send)
