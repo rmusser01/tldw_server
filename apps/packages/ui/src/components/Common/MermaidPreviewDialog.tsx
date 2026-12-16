@@ -1,7 +1,6 @@
+import { useMermaidSourceCopy } from "./useMermaidSourceCopy"
 import { Modal, Tooltip } from "antd"
 import {
-  CopyCheckIcon,
-  CopyIcon,
   DownloadIcon,
   MoveIcon,
   RotateCcwIcon,
@@ -59,8 +58,7 @@ export const MermaidPreviewDialog: React.FC<MermaidPreviewDialogProps> = ({
 }) => {
   const [zoom, setZoom] = useState(1)
   const [pan, setPan] = useState<PanState>({ x: 0, y: 0 })
-  const [copied, setCopied] = useState(false)
-  const copyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const { copyButton, copyFeedback } = useMermaidSourceCopy(source, open)
   const dragRef = useRef<DragState | null>(null)
   const hasGeneratedSvg = Boolean(generatedSvg)
 
@@ -71,38 +69,8 @@ export const MermaidPreviewDialog: React.FC<MermaidPreviewDialogProps> = ({
     dragRef.current = null
   }, [generatedSvg, open, source])
 
-  useEffect(() => {
-    return () => {
-      if (copyTimeoutRef.current) {
-        clearTimeout(copyTimeoutRef.current)
-      }
-    }
-  }, [])
-
   const zoomLabel = useMemo(() => `${Math.round(zoom * 100)}%`, [zoom])
   const canvasTransform = `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`
-
-  const handleCopySource = useCallback(async () => {
-    const writeText = navigator.clipboard?.writeText
-    if (!writeText) {
-      setCopied(false)
-      return
-    }
-
-    try {
-      await writeText.call(navigator.clipboard, source)
-      setCopied(true)
-      if (copyTimeoutRef.current) {
-        clearTimeout(copyTimeoutRef.current)
-      }
-      copyTimeoutRef.current = setTimeout(() => {
-        setCopied(false)
-        copyTimeoutRef.current = null
-      }, 2000)
-    } catch {
-      setCopied(false)
-    }
-  }, [source])
 
   const handleDownloadSvg = useCallback(() => {
     if (!generatedSvg) return
@@ -238,20 +206,7 @@ export const MermaidPreviewDialog: React.FC<MermaidPreviewDialogProps> = ({
                 <RotateCcwIcon className="size-4" />
               </button>
             </Tooltip>
-            <Tooltip title="Copy Mermaid source">
-              <button
-                type="button"
-                aria-label="Copy Mermaid source"
-                onClick={handleCopySource}
-                className="inline-flex size-8 items-center justify-center rounded-lg text-text-muted hover:bg-surface2 hover:text-text"
-              >
-                {copied ? (
-                  <CopyCheckIcon className="size-4 text-success" />
-                ) : (
-                  <CopyIcon className="size-4" />
-                )}
-              </button>
-            </Tooltip>
+            {copyButton}
             {hasGeneratedSvg && (
               <Tooltip title="Download Mermaid SVG">
                 <button
@@ -277,6 +232,7 @@ export const MermaidPreviewDialog: React.FC<MermaidPreviewDialogProps> = ({
           </div>
         </div>
 
+        {copyFeedback}
         {generatedSvg ? (
           <div
             aria-label="Mermaid diagram viewport"

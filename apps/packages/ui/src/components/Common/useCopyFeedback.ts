@@ -17,8 +17,13 @@ export type CopyFeedbackStatus = "idle" | "copied" | "failed"
  * Both resolve to whether the write succeeded. `attempt` changes on every
  * copy, so CopyStatus can announce a repeated result again. Pass a stable
  * source when the same button can be reused for different content.
+ * Set persistFailure for a manual fallback that must stay mounted during selection.
  */
-export const useCopyFeedback = (resetAfterMs: number = COPY_FEEDBACK_MS, source?: unknown) => {
+export const useCopyFeedback = (
+  resetAfterMs: number = COPY_FEEDBACK_MS,
+  source?: unknown,
+  { persistFailure = false } = {}
+) => {
   const [result, setResult] = useState<{ status: CopyFeedbackStatus; attempt: number; source: unknown }>({
     source,
     status: "idle",
@@ -59,14 +64,16 @@ export const useCopyFeedback = (resetAfterMs: number = COPY_FEEDBACK_MS, source?
       }))
       if (resetTimerRef.current) {
         clearTimeout(resetTimerRef.current)
+        resetTimerRef.current = null
       }
+      if (!copied && persistFailure) return false
       resetTimerRef.current = setTimeout(() => {
         clearResult()
         resetTimerRef.current = null
       }, copied ? resetAfterMs : COPY_FAILURE_MS)
       return copied
     },
-    [clearResult, resetAfterMs, source]
+    [clearResult, persistFailure, resetAfterMs, source]
   )
 
   const copy = useCallback(

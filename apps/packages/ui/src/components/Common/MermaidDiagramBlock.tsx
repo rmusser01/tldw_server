@@ -1,7 +1,6 @@
+import { useMermaidSourceCopy } from "./useMermaidSourceCopy"
 import { Tooltip } from "antd"
 import {
-  CopyCheckIcon,
-  CopyIcon,
   DownloadIcon,
   ExpandIcon,
   EyeIcon,
@@ -11,10 +10,8 @@ import React, {
   Suspense,
   lazy,
   useCallback,
-  useEffect,
   useId,
   useMemo,
-  useRef,
   useState
 } from "react"
 import Mermaid, { type MermaidRenderState } from "./Mermaid"
@@ -64,11 +61,10 @@ export const MermaidDiagramBlock: React.FC<MermaidDiagramBlockProps> = ({
   const [renderStatus, setRenderStatus] =
     useState<MermaidRenderState["status"]>("idle")
   const [generatedSvg, setGeneratedSvg] = useState<string | undefined>()
-  const [copied, setCopied] = useState(false)
+  const { copyButton, copyFeedback } = useMermaidSourceCopy(source)
   const [previewOpen, setPreviewOpen] = useState(false)
   const [hasMountedPreview, setHasMountedPreview] = useState(false)
   const [previousSource, setPreviousSource] = useState(source)
-  const copyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const componentId = useId()
   const { openArtifact } = useArtifactsStore()
   const hasGeneratedSvg = Boolean(generatedSvg)
@@ -80,14 +76,6 @@ export const MermaidDiagramBlock: React.FC<MermaidDiagramBlockProps> = ({
     setGeneratedSvg(undefined)
     setPreviewOpen(false)
   }
-
-  useEffect(() => {
-    return () => {
-      if (copyTimeoutRef.current) {
-        clearTimeout(copyTimeoutRef.current)
-      }
-    }
-  }, [])
 
   const handleRenderStateChange = useCallback(
     (state: MermaidRenderState) => {
@@ -103,28 +91,6 @@ export const MermaidDiagramBlock: React.FC<MermaidDiagramBlockProps> = ({
     },
     [onRenderErrorChange]
   )
-
-  const handleCopySource = useCallback(async () => {
-    const writeText = navigator.clipboard?.writeText
-    if (!writeText) {
-      setCopied(false)
-      return
-    }
-
-    try {
-      await writeText.call(navigator.clipboard, source)
-      setCopied(true)
-      if (copyTimeoutRef.current) {
-        clearTimeout(copyTimeoutRef.current)
-      }
-      copyTimeoutRef.current = setTimeout(() => {
-        setCopied(false)
-        copyTimeoutRef.current = null
-      }, 2000)
-    } catch {
-      setCopied(false)
-    }
-  }, [source])
 
   const handleDownloadSvg = useCallback(() => {
     if (!generatedSvg) return
@@ -229,24 +195,12 @@ export const MermaidDiagramBlock: React.FC<MermaidDiagramBlockProps> = ({
                   </button>
                 </Tooltip>
               )}
-              <Tooltip title="Copy Mermaid source">
-                <button
-                  type="button"
-                  aria-label="Copy Mermaid source"
-                  onClick={handleCopySource}
-                  className="inline-flex size-8 items-center justify-center rounded-lg text-text-muted hover:bg-surface hover:text-text"
-                >
-                  {copied ? (
-                    <CopyCheckIcon className="size-4 text-success" />
-                  ) : (
-                    <CopyIcon className="size-4" />
-                  )}
-                </button>
-              </Tooltip>
+              {copyButton}
             </div>
           </div>
 
           <div className="p-4">
+            {copyFeedback}
             <div
               aria-hidden={isRenderError}
               className={isRenderError ? "hidden" : ""}

@@ -2981,6 +2981,12 @@
   "copyFailed": {
     "message": "Couldn't copy"
   },
+  "copyMermaidSource": {
+    "message": "Copy Mermaid source"
+  },
+  "mermaidSource": {
+    "message": "Mermaid source"
+  },
   "copyFailedHint": {
     "message": "Select the text and copy it with Ctrl+C (⌘C on a Mac)."
   },
