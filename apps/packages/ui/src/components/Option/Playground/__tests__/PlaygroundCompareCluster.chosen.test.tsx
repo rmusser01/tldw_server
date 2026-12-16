@@ -15,7 +15,8 @@ vi.mock("@plasmohq/storage/hook", () => ({
   ]
 }))
 vi.mock("react-i18next", () => ({
-  useTranslation: () => ({ t: (key: string, fallback?: string) => fallback ?? key })
+  useTranslation: () => ({ t: (key: string, fallback?: string, options?: Record<string, unknown>) =>
+    typeof fallback === "string" ? fallback.replace(/{{(\w+)}}/g, (_, name: string) => String(options?.[name] ?? "")) : key })
 }))
 
 it("keeps the chosen response complete and nests its Markdown below the turn", async () => {
@@ -111,6 +112,22 @@ it("keeps the chosen response complete and nests its Markdown below the turn", a
   expect(screen.getByTestId("compare-normalized-preview-c-Other").querySelector("p")).toHaveClass("text-xl")
   expect(container).not.toHaveTextContent(/private draft|other draft/)
   expect(messages[1].message).toBe(answer)
+  const chosen = screen.getByRole("article", { name: "Chosen answer Local, Chat item 2 of 3" })
+  expect(screen.getByRole("heading", { level: 2, name: "Chosen answer Local" })).toBeVisible()
+  expect(screen.getByRole("button", { name: "Chosen", pressed: true })).toBeVisible()
+  expect(screen.getByRole("button", { name: "Choose as answer", pressed: false })).toBeVisible()
+  expect(chosen).not.toHaveAttribute("data-transcript-message")
+  const filter = screen.getByRole("button", { name: "Local", pressed: true })
+  fireEvent.click(filter)
+  expect(chosen).toHaveAttribute("data-transcript-message")
+  chosen.focus()
+  expect(chosen).toHaveFocus()
+  fireEvent.click(filter)
+  expect(chosen).not.toHaveAttribute("data-transcript-message")
+  rerender(<PlaygroundCompareCluster {...props}
+    messages={[...messages, { ...messages[1], id: "foreign", clusterId: "other" }]}
+    compareCanonicalByCluster={{ c: "foreign" }} />)
+  expect(screen.queryByRole("heading", { name: "Result" })).toBeNull()
   rerender(<PlaygroundCompareCluster {...props} compareCanonicalByCluster={{}} />)
   expect(screen.queryByRole("heading", { name: "Result" })).toBeNull()
 })

@@ -9,6 +9,7 @@ import { PlaygroundMessage } from "@/components/Common/Playground/Message"
 import { ProviderIcons } from "@/components/Common/ProviderIcon"
 import { useAntdNotification } from "@/hooks/useAntdNotification"
 import { removeReasoning } from "@/libs/reasoning"
+import { formatChatMessageAuthorName } from "@/utils/chat-model-label"
 import { toChatTurnPreview } from "@/utils/plain-text-preview"
 import { decodeChatErrorPayload } from "@/utils/chat-error-message"
 import { humanizeMilliseconds } from "@/utils/humanize-milliseconds"
@@ -1220,6 +1221,7 @@ export const PlaygroundCompareCluster = ({
                   {message.id ? (
                     <button
                       type="button"
+                      aria-pressed={compareCanonicalByCluster[block.clusterId] === message.id}
                       onClick={() => {
                         const currentCanonical =
                           compareCanonicalByCluster[block.clusterId] || null
@@ -1353,21 +1355,36 @@ export const PlaygroundCompareCluster = ({
           if (!canonicalId) {
             return null
           }
-          const canonical = messages.find((m) => m.id === canonicalId)
-          const answer = typeof canonical?.message === "string" ? removeReasoning(canonical.message) : ""
+          const item = replyItems.find(({ message }) => message.id === canonicalId)
+          if (!item) return null
+          const canonical = item.message
+          const answer = typeof canonical.message === "string" ? removeReasoning(canonical.message) : ""
           if (!answer) {
             return null
           }
+          const label = tr("playground:composer.compareCanonicalLabel", "Chosen answer")
+          const model = formatChatMessageAuthorName(getModelLabel(item.modelKey)) ||
+            tr("common:message.role.assistant", "Assistant")
+          const position = tr("playground:aria.chatTurnPosition", "Chat item {{current}} of {{total}}", {
+            current: item.index + 1,
+            total: messages.length
+          })
+          // Only substitute this copy in turn navigation when the original card is hidden.
+          const originalHidden = !visibleReplyItems.includes(item)
           return (
-            <div className="mt-3 rounded-lg [overflow-wrap:anywhere] border border-success bg-success/10 px-3 py-2 text-control text-success">
-              <div className="mb-1 flex flex-wrap items-center gap-2 text-caption font-medium">
+            <article
+              aria-label={`${label} ${model}, ${position}`}
+              data-transcript-message={originalHidden ? "" : undefined}
+              tabIndex={originalHidden ? -1 : undefined}
+              className="mt-3 rounded-lg focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus [overflow-wrap:anywhere] border border-success bg-success/10 px-3 py-2 text-control text-success">
+              <h2 className="mb-1 flex flex-wrap items-center gap-2 text-caption font-medium">
                 <span className="text-label uppercase tracking-wide">
-                  {t("playground:composer.compareCanonicalLabel", "Chosen answer")}
-                </span>
+                  {label}
+                </span>{" "}
                 <span className="text-success/80">
-                  {canonical.modelName || canonical.name}
+                  {model}
                 </span>
-              </div>
+              </h2>
               <React.Suspense fallback={t("common:loading.content", "Loading content…")}>
                 <Markdown
                   variant="compact"
@@ -1378,7 +1395,7 @@ export const PlaygroundCompareCluster = ({
                   enableTableArtifactActions={false}
                 />
               </React.Suspense>
-            </div>
+            </article>
           )
         })()}
       </div>
