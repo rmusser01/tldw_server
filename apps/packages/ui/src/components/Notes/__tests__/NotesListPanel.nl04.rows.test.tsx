@@ -154,7 +154,7 @@ describe("NotesListPanel NL-04 rows", () => {
   it("gives the 'From chat' link the row controls' touch target", () => {
     renderList([baseNote({ conversation_id: "conv-7" })], { onOpenLinkedChat: vi.fn() })
     expect(screen.getByTestId("notes-from-chat-n1")).toHaveClass(
-      "min-h-6",
+      "min-h-7",
       "[@media(pointer:coarse)]:min-h-11"
     )
   })

@@ -1339,7 +1339,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                               {removeNoteFromMoodboard && membership !== 'smart' ? (
                                 <button
                                   type="button"
-                                  className="min-h-6 rounded px-1.5 py-0.5 text-caption text-danger hover:bg-danger/10"
+                                  className="min-h-7 min-w-7 max-w-full rounded-lg px-1.5 py-0.5 text-caption text-danger [overflow-wrap:anywhere] hover:bg-danger/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
                                   data-testid={`notes-moodboard-remove-${noteId.replace(/[^a-z0-9_-]/gi, '_')}`}
                                   aria-label={t('option:notesSearch.moodboardRemoveNoteAria', {
                                     defaultValue: 'Remove {{title}} from collection',

@@ -18,6 +18,28 @@ describe('NotesSidebar Collection view (NL-13)', () => {
     localStorage.clear()
   })
   afterEach(cleanup)
+  it('keeps a compact removal target on manually added notes and enlarges it for touch', () => {
+    const removeNoteFromMoodboard = vi.fn(async () => {})
+    render(
+      <NotesSidebar
+        {...buildNotesSidebarProps({
+          listViewMode: 'moodboard',
+          moodboards: [collection],
+          selectedMoodboardId: 7,
+          selectedMoodboard: collection,
+          total: 1,
+          filteredCount: 1,
+          visibleNotes: [{ id: 3, title: 'Sketch', membership_source: 'manual' }],
+          removeNoteFromMoodboard
+        })}
+      />
+    )
+    const remove = screen.getByRole('button', { name: 'Remove Sketch from collection' })
+    expect(remove).toHaveClass('min-h-7', 'min-w-7', '[@media(pointer:coarse)]:min-h-11', '[@media(pointer:coarse)]:min-w-11')
+    fireEvent.click(remove)
+    expect(removeNoteFromMoodboard).toHaveBeenCalledWith(3)
+  })
+
 
   it('shows the collection picker in the Collection view without opening Organize', () => {
     render(

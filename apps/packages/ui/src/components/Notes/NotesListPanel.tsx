@@ -16,9 +16,9 @@ const LazyNotesListPanelEmptyStates = React.lazy(() => import('./NotesListPanelE
 const MAX_TITLE_LENGTH = 80
 const MAX_PREVIEW_LENGTH = 140
 const RECENT_EDIT_WINDOW_MS = 24 * 60 * 60 * 1000
-/** Row checkbox and pin targets: 24x24 px, 44x44 px on touch screens (WCAG 2.5.8, AX-16). */
+/** Row checkbox and pin targets: 28x28 px, 44x44 px on touch screens (WCAG 2.5.8, AX-16). */
 const ROW_CONTROL_TARGET_CLASS =
-  'inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11'
+  'inline-flex min-h-7 min-w-7 shrink-0 items-center justify-center [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11'
 
 const truncateText = (value?: string | null, max?: number) => {
   if (!value) return ''
@@ -677,7 +677,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                   >
                 {!isTrashView && (
                   <div className="flex items-start gap-2">
-                    {/* The label is the 24px (44px on touch) hit area for the 16px checkbox (AX-16). */}
+                    {/* The label is the 28px (44px on touch) hit area for the 16px checkbox (AX-16). */}
                     <label className={`${ROW_CONTROL_TARGET_CLASS} cursor-pointer`}>
                       <input
                         type="checkbox"
@@ -709,7 +709,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                               title: item.title || `Note ${item.id}`
                             })
                       }
-                      className={`${ROW_CONTROL_TARGET_CLASS} rounded text-text-muted hover:bg-surface2 hover:text-text`}
+                      className={`${ROW_CONTROL_TARGET_CLASS} rounded-lg text-text-muted hover:bg-surface2 hover:text-text`}
                       data-testid={`notes-pin-toggle-${itemIdText.replace(/[^a-z0-9_-]/gi, '_')}`}
                       tabIndex={-1}
                       onClick={(event) => {
@@ -880,7 +880,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                         <button
                           type="button"
                           id={`${rowDomId}-chat`}
-                          className={`${ROW_CONTROL_TARGET_CLASS} mt-0.5 max-w-full gap-1 text-left text-xs text-primary hover:underline`}
+                          className={`${ROW_CONTROL_TARGET_CLASS} mt-0.5 max-w-full gap-1 text-left text-caption text-primary hover:underline`}
                           title={t('option:notesSearch.fromChatTooltip', {
                             defaultValue: 'Open the chat this note was saved from'
                           })}

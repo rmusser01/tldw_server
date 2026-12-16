@@ -77,7 +77,7 @@ const renderPanel = (onToggleBulkSelection = vi.fn()) =>
 // AX-16 (#3124): the bulk-select checkbox was a bare 16x16 px input. Its hit
 // area must be at least 24x24 px (44x44 on touch screens) and must not shrink.
 describe("NotesListPanel row target sizes", () => {
-  it("gives the bulk-select checkbox a 24px hit area that selects the note", () => {
+  it("gives the bulk-select checkbox a 28px hit area that selects the note", () => {
     const onToggleBulkSelection = vi.fn()
     renderPanel(onToggleBulkSelection)
 
@@ -87,8 +87,8 @@ describe("NotesListPanel row target sizes", () => {
     const hitArea = checkbox.closest("label")
     expect(hitArea).not.toBeNull()
     expect(hitArea).toHaveClass(
-      "min-h-6",
-      "min-w-6",
+      "min-h-7",
+      "min-w-7",
       "shrink-0",
       "[@media(pointer:coarse)]:min-h-11",
       "[@media(pointer:coarse)]:min-w-11"
@@ -108,13 +108,13 @@ describe("NotesListPanel row target sizes", () => {
     )
   })
 
-  it("keeps the pin button at 24px or more and stops it shrinking", () => {
+  it("keeps the pin button at 28px or more and stops it shrinking", () => {
     renderPanel()
 
     const pin = screen.getByRole("button", { name: "Pin note Alpha note" })
     expect(pin).toHaveClass(
-      "min-h-6",
-      "min-w-6",
+      "min-h-7",
+      "min-w-7",
       "shrink-0",
       "[@media(pointer:coarse)]:min-h-11",
       "[@media(pointer:coarse)]:min-w-11"
