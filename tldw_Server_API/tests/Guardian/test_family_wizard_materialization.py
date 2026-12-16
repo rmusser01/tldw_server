@@ -297,3 +297,30 @@ def test_unlinked_policy_cannot_commit(db: GuardianDB, monkeypatch: pytest.Monke
     assert not db.list_activation_runs(ids["draft_id"])
     plan = db.get_guardrail_plan_draft(ids["plan_id"])
     assert plan and plan["status"] == "queued"
+
+
+def test_lost_failure_claim_does_not_count_another_workers_activation(
+    db: GuardianDB, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A second worker can consume the queue between rollback and failure recording."""
+    ids = _create_pending_plan_for_relationship(db)
+    relationship = ids["relationship_id"]
+    other = GuardianDB(db.db_path)
+    claim = db.queued_guardrail_plan
+    winners: list[dict[str, Any]] = []
+
+    def claim_after_retry(relationship_id: str, plan_id: str) -> Any:
+        winners.append(materialize_pending_plans_for_relationship(other, relationship_id, "child-1"))
+        return claim(relationship_id, plan_id)
+
+    def fail_audit(**kwargs: Any) -> None:
+        monkeypatch.setattr(db, "queued_guardrail_plan", claim_after_retry)
+        raise RuntimeError("audit write failed")
+
+    monkeypatch.setattr(db, "log_action", fail_audit)
+    result = materialize_pending_plans_for_relationship(db, relationship, "child-1")
+
+    (policy,) = db.list_policies_for_relationship(relationship)
+    assert winners == [{"materialized_count": 1, "failed_count": 0, "policy_ids": [policy.id]}]
+    assert result == {"materialized_count": 0, "failed_count": 0, "policy_ids": []}
+    assert [run["status"] for run in db.list_activation_runs(ids["draft_id"])] == ["active"]

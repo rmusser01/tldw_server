@@ -65,11 +65,11 @@ def _activate_plan(db: GuardianDB, relationship_id: str, plan_id: str, actor_use
         return policy.id
 
 
-def _record_failure(db: GuardianDB, relationship_id: str, plan_id: str, actor_user_id: str) -> None:
-    """Record a sanitized failure only if the rolled-back plan is still pending."""
+def _record_failure(db: GuardianDB, relationship_id: str, plan_id: str, actor_user_id: str) -> bool:
+    """Return whether this worker recorded a failure for the rolled-back plan."""
     with db.queued_guardrail_plan(relationship_id, plan_id) as claim:
         if claim is None:
-            return
+            return False
         connection, plan = claim
         if not db.update_guardrail_plan_draft_status(
             connection=connection,
@@ -88,6 +88,7 @@ def _record_failure(db: GuardianDB, relationship_id: str, plan_id: str, actor_us
             detail=MATERIALIZATION_FAILURE_DETAIL,
             metadata={"actor_user_id": actor_user_id},
         )
+    return True
 
 
 def materialize_pending_plans_for_relationship(
@@ -104,17 +105,19 @@ def materialize_pending_plans_for_relationship(
         try:
             policy_id = _activate_plan(db, relationship_id, plan_id, actor_user_id)
         except Exception:
-            failed_count += 1
             logger.error(
                 "Failed to materialize wizard plan {} for relationship {}",
                 plan_id,
                 relationship_id,
             )
             try:
-                _record_failure(db, relationship_id, plan_id, actor_user_id)
+                if not _record_failure(db, relationship_id, plan_id, actor_user_id):
+                    # Another worker already handled the plan after rollback.
+                    continue
             except Exception:
                 # A damaged history store must leave the plan queued for a retry.
                 logger.error("Failed to record wizard plan failure for plan {}", plan_id)
+            failed_count += 1
         else:
             if policy_id is not None:
                 policy_ids.append(policy_id)
