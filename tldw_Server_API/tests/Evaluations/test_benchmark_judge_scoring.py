@@ -1,12 +1,13 @@
 """Benchmark judge contracts at the manager and enhanced CLI boundaries."""
 
 import json
+from functools import partial
 
 import pytest
 from click.testing import CliRunner
 
 from tldw_Server_API.app.core.Evaluations import evaluation_manager
-from tldw_Server_API.app.core.Evaluations.benchmark_loaders import BenchmarkDatasetLoader
+from tldw_Server_API.app.core.Evaluations.benchmark_loaders import load_benchmark_dataset
 from tldw_Server_API.app.core.Evaluations.benchmark_registry import BenchmarkConfig, get_registry
 from tldw_Server_API.app.core.Evaluations.benchmark_scoring import parse_benchmark_reply
 from tldw_Server_API.app.core.Evaluations.benchmark_utils import BaseEvaluation
@@ -85,12 +86,16 @@ def enhanced_run(monkeypatch, tmp_path):
     return invoke
 
 
-def test_enhanced_run_uses_mapped_reference_and_target_response(monkeypatch, enhanced_run):
+def test_enhanced_run_uses_mapped_reference_and_target_response(monkeypatch, tmp_path, enhanced_run):
     rows = [
         {"id": i, "question": "Pick one", "options": list("abcdefghij"), "answer": answer}
         for i, answer in enumerate(["J", "A", "B"])
     ]
-    monkeypatch.setattr(BenchmarkDatasetLoader, "load_mmlu_pro", lambda _source: rows)
+    source = tmp_path / "mmlu_pro.json"
+    source.write_text(json.dumps(rows), encoding="utf-8")
+    monkeypatch.setattr(
+        evals_cli_enhanced, "load_benchmark_dataset", partial(load_benchmark_dataset, source=str(source))
+    )
     requests = []
 
     def answer(**kwargs):
