@@ -1045,11 +1045,13 @@ class VNPlayService:
             return self._completed_session_action_response(action)
         self._raise_for_terminal_session_action(action)
 
-        self._validate_restore_can_start(
+        replayed = self._validate_restore_can_start(
             session_id=session_id,
             action_id=int(action["id"]),
             expected_scene_version=client_scene_version,
         )
+        if replayed is not None:
+            return replayed
 
         try:
             target_event_id = self._branch_restore_target_event_id(
@@ -1200,11 +1202,13 @@ class VNPlayService:
             return self._completed_session_action_response(action)
         self._raise_for_terminal_session_action(action)
 
-        self._validate_restore_can_start(
+        replayed = self._validate_restore_can_start(
             session_id=session_id,
             action_id=int(action["id"]),
             expected_scene_version=client_scene_version,
         )
+        if replayed is not None:
+            return replayed
 
         snapshot = dict(checkpoint["scene_state_snapshot"])
         script_position = _script_position_from_snapshot(snapshot)
@@ -1312,11 +1316,13 @@ class VNPlayService:
         if response_payload is not None:
             raise VNPlayConflictError(ERROR_RESTORE_ACTION_IN_PROGRESS)
 
-        self._validate_restore_can_start(
+        replayed = self._validate_restore_can_start(
             session_id=session_id,
             action_id=int(action["id"]),
             expected_scene_version=session.scene_version,
         )
+        if replayed is not None:
+            return replayed
 
         try:
             events = self.repo.list_events(session_id)
@@ -1461,14 +1467,15 @@ class VNPlayService:
             return self._completed_session_action_response(action)
         self._raise_for_terminal_session_action(action)
 
+        replayed = self._validate_restore_can_start(
+            session_id=session_id,
+            action_id=int(action["id"]),
+            expected_scene_version=client_scene_version,
+        )
+        if replayed is not None:
+            return replayed
+
         try:
-            if session.scene_version != client_scene_version:
-                raise VNPlayConflictError(ERROR_STALE_SCENE_VERSION)
-            self._validate_restore_can_start(
-                session_id=session_id,
-                action_id=int(action["id"]),
-                expected_scene_version=client_scene_version,
-            )
             checkpoint = self.repo.get_checkpoint(checkpoint_id)
             if checkpoint is None or int(checkpoint["session_id"]) != session_id:
                 raise VNPlayNotFoundError("checkpoint_not_found")
@@ -3868,13 +3875,15 @@ class VNPlayService:
         session_id: int,
         action_id: int,
         expected_scene_version: int,
-    ) -> None:
+    ) -> dict[str, Any] | None:
         session = self.get_session(session_id)
         session = self._recover_expired_session_locks(session)
         # Another caller may have retired or completed this key since the initial lookup.
         action = self.repo.get_session_action(action_id, owner_user_id=self.owner_user_id)
         if action is None:
             raise VNPlayNotFoundError("session_action_not_found")
+        if action["status"] == SESSION_ACTION_STATUS_COMPLETED:
+            return self._completed_session_action_response(action)
         self._raise_for_terminal_session_action(action)
         if session.active_session_action_id == action_id:
             raise VNPlayConflictError(ERROR_RESTORE_ACTION_IN_PROGRESS)
@@ -3909,6 +3918,9 @@ class VNPlayService:
             action_id=action_id,
             expected_scene_version=expected_scene_version,
         ):
+            reloaded = self.repo.get_session_action(action_id, owner_user_id=self.owner_user_id)
+            if reloaded is not None and reloaded["status"] == SESSION_ACTION_STATUS_COMPLETED:
+                return self._completed_session_action_response(reloaded)
             current = self.get_session(session_id)
             if current.active_session_action_id == action_id:
                 raise VNPlayConflictError(ERROR_RESTORE_ACTION_IN_PROGRESS)
@@ -3925,6 +3937,7 @@ class VNPlayService:
                 error_code=error_code,
             )
             raise VNPlayConflictError(error_code)
+        return None
 
     def _recover_expired_session_locks(self, session: VNPlaySession) -> VNPlaySession:
         """Recover interrupted saves and restores as well as stalled provider turns."""
