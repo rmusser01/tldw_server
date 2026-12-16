@@ -188,11 +188,20 @@ async def test_interrupted_publication_rolls_back_and_allows_retry(players, monk
     assert [e["event_type"] for e in other.repo.list_events(sid)].count("turn_completed") == 1
 
 
-@pytest.mark.parametrize("restore", [True, False])
-def test_interrupted_action_is_exclusive_then_expires_and_replays(players, monkeypatch, restore):
+@pytest.mark.parametrize("action_kind", ["restore_checkpoint", "create_save_slot", "restore_save_slot"])
+def test_interrupted_action_is_exclusive_then_expires_and_replays(players, monkeypatch, action_kind):
     first, other, sid = players
     checkpoint = first.create_checkpoint(sid, label="origin")
-    method = "commit_session_restore_action" if restore else "commit_save_slot_create_action"
+    save_slot = (
+        first.create_save_slot(sid, slot_key="seed", title="Seed", idempotency_key="seed-slot")
+        if action_kind == "restore_save_slot"
+        else None
+    )
+    method = (
+        "commit_save_slot_create_action"
+        if action_kind == "create_save_slot"
+        else "commit_session_restore_action"
+    )
     original = getattr(first.repo, method)
     captured = {}
 
@@ -201,8 +210,16 @@ def test_interrupted_action_is_exclusive_then_expires_and_replays(players, monke
         raise SystemExit("crash")
 
     def run(player, key):
-        if restore:
+        if action_kind == "restore_checkpoint":
             return player.restore_checkpoint(sid, checkpoint["id"], client_scene_version=0, idempotency_key=key)
+        if action_kind == "restore_save_slot":
+            assert save_slot is not None
+            return player.restore_save_slot(
+                sid,
+                save_slot["id"],
+                client_scene_version=0,
+                idempotency_key=key,
+            )
         return player.create_save_slot(sid, slot_key="1", title="Snapshot", idempotency_key=key)
 
     monkeypatch.setattr(first.repo, method, crash)
@@ -214,6 +231,10 @@ def test_interrupted_action_is_exclusive_then_expires_and_replays(players, monke
     assert action["locked_until"] and action["lease_owner"]
     with pytest.raises(VNPlayConflictError, match="restore_action_in_progress"):
         run(other, "lost")
+    # Verify the rejected same-key retry did NOT abandon the live action or clear the session lock.
+    live_action = other.repo.get_session_action(action_id, owner_user_id=42)
+    assert live_action["status"] == "pending"
+    assert other.get_session(sid).active_session_action_id == action_id
     other.repo.update_session_action(action_id, {"locked_until": "2000-01-01 00:00:00"}, owner_user_id=42)
     with pytest.raises(VNPlayConflictError, match="action_request_abandoned"):
         run(other, "lost")
@@ -226,6 +247,25 @@ def test_interrupted_action_is_exclusive_then_expires_and_replays(players, monke
     assert other.repo.get_session_action(action_id, owner_user_id=42)["status"] == "abandoned"
     assert _snapshot(other, sid) == before
     assert run(other, "fresh") == {**published, "replayed": True}
+
+
+def test_restore_replays_when_action_completes_between_lookup_and_lock(players, monkeypatch):
+    first, other, sid = players
+    checkpoint = first.create_checkpoint(sid, label="race")
+    original_lookup = other._create_or_replay_session_action
+    completed_result = {}
+
+    def lookup_then_peer_completes(**kwargs):
+        action = original_lookup(**kwargs)
+        if not completed_result:
+            completed_result["value"] = first.restore_checkpoint(
+                sid, checkpoint["id"], client_scene_version=0, idempotency_key=kwargs["idempotency_key"]
+            )
+        return action
+
+    monkeypatch.setattr(other, "_create_or_replay_session_action", lookup_then_peer_completes)
+    replayed = other.restore_checkpoint(sid, checkpoint["id"], client_scene_version=0, idempotency_key="race-key")
+    assert replayed == {**completed_result["value"], "replayed": True}
 
 
 @pytest.mark.asyncio
