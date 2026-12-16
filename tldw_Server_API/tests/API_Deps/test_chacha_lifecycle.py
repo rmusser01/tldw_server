@@ -297,25 +297,37 @@ async def test_schedule_default_character_handles_executor_shutdown_and_create_t
             def submit(self, *_args, **_kwargs):
                 raise RuntimeError("cannot schedule new futures after shutdown")
 
-        monkeypatch.setattr(runtime, "executor", lambda: _ShutdownExecutor())
-        provider._schedule_default_character_ensure(db, 11)
-        assert runtime.health_snapshot()["default_char_failures"] == 1
-        assert db.default_character_state._worker is None
+        with monkeypatch.context() as scoped:
+            scoped.setattr(runtime, "executor", lambda: _ShutdownExecutor())
+            provider._schedule_default_character_ensure(db, 11)
+            assert runtime.health_snapshot()["default_char_failures"] == 1
+            assert db.default_character_state._worker is None
     finally:
         db.release.set()
 
-    # 2. Failed asyncio.create_task releases state._worker so a subsequent attempt can proceed.
-    monkeypatch.undo()
+    # 2. Failed asyncio.create_task releases state._worker after the worker settles so a retry can proceed.
     db2 = _SlowDatabase()
     try:
         def fail_create_task(coro):
             coro.close()
             raise RuntimeError("loop closing")
 
-        monkeypatch.setattr(provider.asyncio, "create_task", fail_create_task)
-        with pytest.raises(RuntimeError, match="loop closing"):
-            provider._schedule_default_character_ensure(db2, 11)
+        with monkeypatch.context() as scoped:
+            scoped.setattr(provider, "_ensure_default_character_owned", lambda target: target.open())
+            scoped.setattr(provider.asyncio, "create_task", fail_create_task)
+            with pytest.raises(RuntimeError, match="loop closing"):
+                provider._schedule_default_character_ensure(db2, 11)
+            worker = db2.default_character_state._worker
+            assert worker is not None
+        db2.release.set()
+        await asyncio.to_thread(worker.result, 5)
+        await runtime._drain_futures()
         assert db2.default_character_state._worker is None
+
+        monkeypatch.setattr(provider, "_ensure_default_character_owned", lambda _db: 42)
+        provider._schedule_default_character_ensure(db2, 11)
+        await runtime._drain_tasks()
+        assert runtime.health_snapshot()["default_char_ensures"] == 1
     finally:
         db2.release.set()
         await runtime._drain_futures()
