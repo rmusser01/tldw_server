@@ -393,15 +393,16 @@ class WordChunkingStrategy(BaseChunkingStrategy):
             # lazily, retaining only the overlap when each full window is consumed.
             step = max_size - overlap
             window: list[str] = []
+            has_new_words = False
             for match in re.finditer(r"\S+", text):
                 window.append(match.group())
+                has_new_words = True
                 if len(window) == max_size:
                     yield self._join_words(window)
                     del window[:step]
-            # The native strategy emits every trailing start, even within overlap.
-            while window:
+                    has_new_words = False
+            if has_new_words:
                 yield self._join_words(window)
-                del window[:step]
             return
 
         records, _tokens, _spans = self._prepare_chunk_records(text, max_size, overlap, **options)

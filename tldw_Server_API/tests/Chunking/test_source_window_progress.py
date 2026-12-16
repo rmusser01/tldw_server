@@ -21,6 +21,22 @@ from tldw_Server_API.app.core.Chunking.strategies.words import WordChunkingStrat
 pytestmark = pytest.mark.unit
 
 
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("a", ["a"]),
+        ("a a a", ["a a a"]),
+        ("a b c d", ["a b c", "c d"]),
+        ("a b c d e", ["a b c", "c d e"]),
+    ],
+)
+def test_lazy_word_windows_stop_after_covering_the_source(source: str, expected: list[str]) -> None:
+    """Keep short inputs and partial tails, even when the last word repeats."""
+    strategy = WordChunkingStrategy()
+    assert list(strategy.chunk_generator(source, max_size=3, overlap=1)) == expected
+    assert strategy.chunk(source, max_size=3, overlap=1) == expected
+
+
 @pytest.mark.parametrize("overlap", [0, 1, 3, 4])
 @pytest.mark.parametrize("minimum", [0, 4])
 def test_trimmed_word_chunks_reconstruct_the_source(overlap: int, minimum: int) -> None:
