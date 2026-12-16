@@ -54,6 +54,7 @@ from tldw_Server_API.app.core.Embeddings.vector_store_meta_db import (
     rename_store as meta_rename_store,
 )
 from tldw_Server_API.app.core.exceptions import InvalidMetadataOrderKeyError
+from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.RAG.rag_service.vector_stores.base import (
     VectorStoreAdapter,
     VectorStoreConfig,
@@ -1428,6 +1429,22 @@ async def query_vectors(
 _BATCH_DB_ERRORS = (sqlite3.Error, OSError, RuntimeError, ValueError)
 
 
+async def _finish_vector_batch(
+    batch_id: str, uid: str, *, error: str | None = None, upserted: int | None = None,
+) -> None:
+    """Finish the ledger write even if the caller disconnects after the provider returns."""
+    update = partial(
+        _vector_store_batches_db.update_batch,
+        batch_id,
+        user_id=uid,
+        status="failed" if error is not None else "completed",
+        error=error,
+        upserted=upserted,
+    )
+    with anyio.CancelScope(shield=True):
+        await await_owned_worker(anyio.to_thread.run_sync(update))
+
+
 async def _read_store_batch(batch_id: str, store_id: str, uid: str) -> dict[str, Any] | None:
     """Return the persisted API projection only for this owner and parent store."""
     record: dict[str, Any] | None = await anyio.to_thread.run_sync(
@@ -1450,41 +1467,48 @@ async def upsert_vectors_batch(
         current_user,
         error_status=http_status.HTTP_500_INTERNAL_SERVER_ERROR,
     ))
+
+    async def mark_failed(error: str = "Vector batch upsert cancelled") -> None:
+        try:
+            await _finish_vector_batch(batch_id, uid, error=error)
+        except _BATCH_DB_ERRORS:
+            logger.warning("Could not record failure for vector batch {}", batch_id)
+
+    create = partial(
+        _vector_store_batches_db.create_batch,
+        batch_id=batch_id,
+        store_id=store_id,
+        user_id=uid,
+        meta={"records": len(payload.records)},
+    )
+    await anyio.lowlevel.checkpoint_if_cancelled()
     try:
-        await anyio.to_thread.run_sync(partial(
-            _vector_store_batches_db.create_batch,
-            batch_id=batch_id,
-            store_id=store_id,
-            user_id=uid,
-            meta={"records": len(payload.records)},
-        ))
+        # A cancelled SQLite insert can still commit in the worker. Wait for
+        # that outcome before recording failure so the insert cannot win later.
+        with anyio.CancelScope(shield=True):
+            await await_owned_worker(anyio.to_thread.run_sync(create), on_cancel_success=mark_failed)
     except _BATCH_DB_ERRORS as exc:
         logger.error("Could not create vector batch {}", batch_id)
         raise HTTPException(503, detail="Batch storage unavailable") from exc
 
     try:
+        await anyio.lowlevel.checkpoint_if_cancelled()
         res = await upsert_vectors(store_id=store_id, payload=payload, current_user=current_user)
-    except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as exc:
+    except asyncio.CancelledError:
+        await mark_failed()
+        raise
+    except Exception as exc:  # noqa: BLE001 - record the adapter failure and propagate it unchanged
         if isinstance(exc, HTTPException):
-            error = str(exc.detail)
+            await mark_failed(str(exc.detail))
         else:
             logger.error("Vector batch upsert failed for batch {}", batch_id)
-            error = "Vector batch upsert failed"
-        try:
-            await anyio.to_thread.run_sync(partial(
-                _vector_store_batches_db.update_batch, batch_id, user_id=uid, status="failed", error=error,
-            ))
-        except _BATCH_DB_ERRORS:
-            logger.warning("Could not record failure for vector batch {}", batch_id)
+            await mark_failed("Vector batch upsert failed")
         raise
 
     # The vector write has already succeeded. A status failure must not be
     # reported as a failed vector write or as a confirmed completed batch.
     try:
-        await anyio.to_thread.run_sync(partial(
-            _vector_store_batches_db.update_batch, batch_id, user_id=uid,
-            status="completed", upserted=res.get("upserted", 0),
-        ))
+        await _finish_vector_batch(batch_id, uid, upserted=res.get("upserted", 0))
         record = await _read_store_batch(batch_id, store_id, uid)
     except _BATCH_DB_ERRORS:
         logger.error("Could not confirm completion for vector batch {}", batch_id)

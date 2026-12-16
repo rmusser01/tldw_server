@@ -1,9 +1,12 @@
 """Exercise vector batch polling against real, independent per-user databases."""
 
+import asyncio
 import sqlite3
+import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import anyio
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
@@ -133,3 +136,87 @@ def test_failed_status_write_preserves_original_refusal(upsert, monkeypatch):
         response = client.post(PREFIX, json=BODY)
     assert response.status_code == 422
     assert response.json() == {"detail": "Invalid vector"}
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("acknowledged", [False, True])
+async def test_cancelled_request_preserves_write_outcome(upsert, acknowledged):
+    with anyio.CancelScope() as scope:
+
+        async def cancel_in_provider(**kwargs):
+            scope.cancel()
+            if not acknowledged:
+                await anyio.sleep(0)
+            return {"upserted": 1}
+
+        upsert.side_effect = cancel_in_provider
+        await vs.upsert_vectors_batch("vs_x", vs.UpsertVectorsRequest(**BODY), SimpleNamespace(id=7))
+    assert scope.cancelled_caught
+    (row,) = batches.list_batches("7")
+    assert row["status"] == ("completed" if acknowledged else "failed")
+    assert row["upserted"] == int(acknowledged)
+    assert row["error"] == (None if acknowledged else "Vector batch upsert cancelled")
+
+
+@pytest.mark.integration
+async def test_cancelled_creation_waits_for_late_insert_before_marking_failed(upsert, monkeypatch):
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    finished = asyncio.Event()
+    release = threading.Event()
+    create = batches.create_batch
+
+    def slow_insert(**kwargs):
+        loop.call_soon_threadsafe(entered.set)
+        try:
+            assert release.wait(timeout=5)
+            create(**kwargs)
+        finally:
+            loop.call_soon_threadsafe(finished.set)
+
+    monkeypatch.setattr(batches, "create_batch", slow_insert)
+    task = asyncio.create_task(vs.upsert_vectors_batch("vs_x", vs.UpsertVectorsRequest(**BODY), SimpleNamespace(id=7)))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        task.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await asyncio.wait_for(finished.wait(), timeout=5)
+    finally:
+        release.set()
+    upsert.assert_not_awaited()
+    (row,) = batches.list_batches("7")
+    assert row["status"] == "failed"
+
+
+@pytest.mark.integration
+async def test_unexpected_adapter_error_is_recorded_and_reraised(upsert):
+    upsert.side_effect = sqlite3.OperationalError("provider failed")
+    with pytest.raises(sqlite3.OperationalError, match="provider failed"):
+        await vs.upsert_vectors_batch("vs_x", vs.UpsertVectorsRequest(**BODY), SimpleNamespace(id=7))
+    (row,) = batches.list_batches("7")
+    assert row["status"] == "failed"
+    assert row["error"] == "Vector batch upsert failed"
+
+
+@pytest.mark.integration
+def test_batch_history_releases_handles_without_garbage_collection(upsert, monkeypatch):
+    opened = []
+    connect = batches._connect
+
+    def capture(uid):
+        connection = connect(uid)
+        opened.append(connection)
+        return connection
+
+    monkeypatch.setattr(batches, "_connect", capture)
+    with _worker(7) as client:
+        row = client.post(PREFIX, json=BODY).json()
+        assert client.get(f"{PREFIX}/{row['id']}").json() == row
+    assert batches.list_batches("7") == [row]
+    assert batches.count_batches("7") == 1
+    assert opened
+    for connection in opened:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            connection.cursor()
