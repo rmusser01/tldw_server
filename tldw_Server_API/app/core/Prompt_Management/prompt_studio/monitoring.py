@@ -2,7 +2,9 @@
 # Monitoring and metrics integration for Prompt Studio
 
 import os
+import threading
 import time
+import weakref
 from contextlib import contextmanager
 from datetime import datetime
 from typing import Any
@@ -23,32 +25,55 @@ from tldw_Server_API.app.core.Metrics.traces import start_span
 class PromptStudioMetrics:
     """Metrics collection for Prompt Studio operations."""
 
+    _SENTINEL_METRICS = ("prompt_studio_executions_total", "prompt_studio.executions.total")
+
     def __init__(self, registry: MetricsRegistry | None = None) -> None:
         """Initialize Prompt Studio metrics."""
         self._explicit_registry: MetricsRegistry | None = registry
-        self._registered_registry_id: int | None = None
-        self._register_metrics(self.metrics_manager)
+        self._registry_lock = threading.RLock()
+        self._registered_registry_ref: weakref.ReferenceType[MetricsRegistry] | None = None
+        _ = self.metrics_manager
+
+    def _is_registry_registered(self, registry: MetricsRegistry) -> bool:
+        if self._registered_registry_ref is None or self._registered_registry_ref() is not registry:
+            return False
+        metrics = getattr(registry, "metrics", None)
+        if isinstance(metrics, dict):
+            return any(name in metrics for name in self._SENTINEL_METRICS)
+        return True
+
+    def _mark_registered(self, registry: MetricsRegistry) -> None:
+        try:
+            self._registered_registry_ref = weakref.ref(registry)
+        except TypeError:
+            self._registered_registry_ref = None
 
     @property
     def metrics_manager(self) -> MetricsRegistry:
         """Resolve the active registry, re-registering definitions if the global registry resets."""
         registry = self._explicit_registry if self._explicit_registry is not None else get_metrics_registry()
-        reg_id = id(registry)
-        if self._registered_registry_id != reg_id:
-            self._registered_registry_id = reg_id
-            self._register_metrics(registry)
+        if not self._is_registry_registered(registry):
+            with self._registry_lock:
+                if not self._is_registry_registered(registry):
+                    self._register_metrics(registry)
         return registry
 
     @metrics_manager.setter
     def metrics_manager(self, registry: MetricsRegistry) -> None:
-        self._explicit_registry = registry
-        self._registered_registry_id = id(registry)
-        self._register_metrics(registry)
+        with self._registry_lock:
+            self._explicit_registry = registry
+            self._registered_registry_ref = None
+            self._register_metrics(registry)
 
     def _register_metrics(self, registry: MetricsRegistry | None = None):
         """Register Prompt Studio specific metrics."""
         target = registry if registry is not None else self.metrics_manager
-        self._registered_registry_id = id(target)
+        with self._registry_lock:
+            self._register_metrics_unlocked(target)
+            self._mark_registered(target)
+
+    def _register_metrics_unlocked(self, target: MetricsRegistry) -> None:
+        """Register all Prompt Studio metric definitions on target."""
 
         # Prompt execution metrics
         target.register_metric(
