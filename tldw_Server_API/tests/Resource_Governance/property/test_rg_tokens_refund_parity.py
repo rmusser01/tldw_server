@@ -61,3 +61,63 @@ async def test_tokens_refund_parity_and_steady_no_denials(per_min, first_units, 
             d, h = await rg2.reserve(RGRequest(entity=e, categories={"tokens": {"units": 1}}, tags={"policy_id": "p"}))
             assert d.allowed and h
             ft2.advance(10.0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("limit", "charged"),
+    [(0, 0), (1, 1), (1999, 1999), (2000, 1000), (4096, 1024), (1_000_000, 1000)],
+)
+async def test_oversized_first_grant_bounds_member_count_and_batches_refunds(
+    monkeypatch, limit: int, charged: int
+) -> None:
+    """Even the largest token window should take at most one removal per scope."""
+    from tldw_Server_API.app.core.Infrastructure.redis_factory import InMemoryAsyncRedis
+
+    class Loader:
+        def get_policy(self, _policy_id):
+            return {"tokens": {"per_min": limit}, "scopes": ["global", "user"]}
+
+    monkeypatch.delenv("RG_TEST_FORCE_STUB_RATE", raising=False)
+    gov = RedisResourceGovernor(policy_loader=Loader(), time_source=FakeTime(1000))
+    client = InMemoryAsyncRedis()
+    gov._client = client
+    removals = []
+    original = client.zrem
+
+    async def record(key, *members):
+        removals.append((key, len(members)))
+        return await original(key, *members)
+
+    monkeypatch.setattr(client, "zrem", record)
+    req = RGRequest(entity="user:tenant", categories={"tokens": {"units": 100_000_000}}, tags={"policy_id": "p"})
+    decision, handle = await gov.reserve(req)
+    assert decision.allowed and handle
+    keys = [gov._keys.win("p", "tokens", sc, ev) for sc, ev in (("global", "*"), ("user", "tenant"))]
+    assert [await client.zcard(key) for key in keys] == [charged, charged]
+    await gov.commit(handle, actuals={"tokens": 0})
+    await gov.commit(handle, actuals={"tokens": 0})
+    assert removals == ([(key, charged) for key in keys] if charged else [])
+    assert [await client.zcard(key) for key in keys] == [0, 0]
+
+
+@pytest.mark.asyncio
+async def test_token_cancel_uses_local_scope_lists_after_handle_loss(monkeypatch) -> None:
+    """The local handle can settle both scopes even when the Redis hash has expired."""
+    from tldw_Server_API.app.core.Infrastructure.redis_factory import InMemoryAsyncRedis
+
+    class Loader:
+        def get_policy(self, _policy_id):
+            return {"tokens": {"per_min": 4096}, "scopes": ["global", "user"]}
+
+    monkeypatch.delenv("RG_TEST_FORCE_STUB_RATE", raising=False)
+    gov = RedisResourceGovernor(policy_loader=Loader(), time_source=FakeTime(1000))
+    client = InMemoryAsyncRedis()
+    gov._client = client
+    req = RGRequest(entity="user:tenant", categories={"tokens": {"units": 4096}}, tags={"policy_id": "p"})
+    _, handle = await gov.reserve(req)
+    assert handle
+    await client.delete(gov._keys.handle(handle))
+    await gov.commit(handle, actuals={"tokens": 4})
+    for sc, ev in (("global", "*"), ("user", "tenant")):
+        assert await client.zcard(gov._keys.win("p", "tokens", sc, ev)) == 1
