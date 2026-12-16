@@ -35,3 +35,34 @@ export function ChatTranscriptNavigation({ children, onSkip }: {
     </TranscriptTarget.Provider>
   )
 }
+
+/** Keep editing and keyboard focus attached to their original virtual rows. */
+export function retainTranscriptRows(
+  container: HTMLElement | null,
+  visible: number[],
+  count: number,
+  getKey: (index: number) => string
+) {
+  const indexes = new Set(visible)
+  const movedKeys = new Set<string>()
+  const retain = (element: Element | null) => {
+    const row = element?.closest<HTMLElement>("[data-timeline-key]")
+    if (!row || row.parentElement !== container) return
+    const index = Number(row.dataset.index)
+    const key = row.dataset.timelineKey
+    if (key === undefined) return
+    // Resolve by identity after a reorder, without scanning the entire
+    // transcript on every scroll while focus stays in an unchanged row.
+    if (index < count && getKey(index) === key) indexes.add(index)
+    else movedKeys.add(key)
+  }
+  if (container) {
+    container.querySelectorAll("[data-chat-message-editor]").forEach(retain)
+    // Recycling a focused row drops focus outside the transcript shortcuts.
+    retain(container.ownerDocument.activeElement)
+  }
+  for (let index = 0; movedKeys.size && index < count; index++) {
+    if (movedKeys.delete(getKey(index))) indexes.add(index)
+  }
+  return [...indexes].sort((a, b) => a - b)
+}

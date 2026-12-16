@@ -73,14 +73,24 @@ vi.mock("~/components/Common/Playground/Message", () => ({
   })
 }))
 
-vi.mock("@tanstack/react-virtual", () => ({
-  useVirtualizer: ({ count, getScrollElement }: { count: number; getScrollElement: () => HTMLElement | null }) => ({
+vi.mock("@tanstack/react-virtual", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@tanstack/react-virtual")>(),
+  useVirtualizer: ({ count, getScrollElement, getItemKey, rangeExtractor }: {
+    count: number
+    getScrollElement: () => HTMLElement | null
+    getItemKey: (index: number) => string | number
+    rangeExtractor?: (range: { startIndex: number; endIndex: number; overscan: number; count: number }) => number[]
+  }) => ({
     getTotalSize: () => count * 120,
     getVirtualItems: () => {
       virtualWindow.observeParent(getScrollElement())
-      return (virtualWindow.indexes ?? Array.from({ length: count }, (_, index) => index)).map((index) => ({
+      const visible = virtualWindow.indexes ?? Array.from({ length: count }, (_, index) => index)
+      const indexes = visible.length && rangeExtractor
+        ? rangeExtractor({ startIndex: visible[0], endIndex: visible[visible.length - 1], overscan: 0, count })
+        : visible
+      return indexes.map((index) => ({
         index,
-        key: `row-${index}`,
+        key: getItemKey(index),
         start: index * 120
       }))
     },
@@ -505,6 +515,39 @@ describe("SidePanelBody keyboard reading (N23)", () => {
     expect(fireEvent.keyDown(editor, { key: "ArrowDown", altKey: true })).toBe(true)
     expect(editor).toHaveFocus()
     expect(onTranscriptNavigate).not.toHaveBeenCalled()
+  })
+
+  it("retains a focused message while scrolling and lets the next shortcut return to the reading position", () => {
+    virtualWindow.indexes = [0]
+    const { rerenderTranscript } = renderTranscript()
+    const first = screen.getByRole("article")
+    first.focus()
+    virtualWindow.indexes = [3]
+    rerenderTranscript()
+    expect(first).toHaveFocus()
+    expect(screen.getAllByRole("article")).toHaveLength(2)
+    fireEvent.keyDown(first, { key: "ArrowDown", altKey: true })
+    expect(virtualWindow.scrollToIndex).toHaveBeenCalledWith(1, { align: "center" })
+    virtualWindow.indexes = [1]
+    rerenderTranscript()
+    expect(screen.getByText("message content 1")).toHaveFocus()
+    rerenderTranscript()
+    expect(first).not.toBeInTheDocument()
+  })
+
+  it("releases a focused control when another chat reuses the same row IDs", () => {
+    virtualWindow.indexes = [0]
+    const { rerenderTranscript } = renderTranscript()
+    const action = document.createElement("button")
+    screen.getByRole("article").append(action)
+    action.focus()
+    virtualWindow.indexes = [3]
+    rerenderTranscript()
+    expect(action).toHaveFocus()
+    sidepanelMessageState.value = { ...sidepanelMessageState.value, serverChatId: "chat-2" }
+    rerenderTranscript()
+    expect(action).not.toBeInTheDocument()
+    expect(screen.getAllByRole("article")).toHaveLength(1)
   })
 
   it("scrolls to an offscreen message and focuses it when the virtual window mounts it", () => {

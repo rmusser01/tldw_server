@@ -1,4 +1,4 @@
-import { useTranscriptSkipTarget } from "@/components/Common/ChatTranscriptNavigation"
+import { retainTranscriptRows, useTranscriptSkipTarget } from "@/components/Common/ChatTranscriptNavigation"
 import { useExplicitStopFocus } from "@/hooks/useExplicitStopFocus"
 import { resolveCharacterMessageType } from "@/utils/character-greetings"
 import { useHistorySelectionContext } from "@/hooks/chat/useHistorySelection"
@@ -14,7 +14,7 @@ import { usePageAssist } from "@/context"
 import { EmptySidePanel } from "../Chat/empty"
 import { useWebUI } from "@/store/webui"
 import { useUiModeStore } from "@/store/ui-mode"
-import { useVirtualizer } from "@tanstack/react-virtual"
+import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual"
 import { useStorage } from "@plasmohq/storage/hook"
 import { applyVariantToMessage } from "@/utils/message-variants"
 import { variantBranchCursor } from "@/utils/newest-leaf-path"
@@ -385,10 +385,22 @@ export const SidePanelBody = ({
     return map
   }, [messages])
 
+  // Mounting the log refreshes the virtualizer once its scroll ancestor is attached.
+  const transcriptId = useTranscriptSkipTarget(messages.length > 0)
+  const [transcript, setTranscript] = React.useState<HTMLDivElement | null>(null)
+  const owner = JSON.stringify([conversationInstanceId, historyId, serverChatId])
+  const renderedOwner = React.useRef(owner)
+  const rowKey = (index: number) => messages[index].id || messages[index].serverMessageId || String(index)
   const parentEl = scrollParentRef?.current || null
   const rowVirtualizer = useVirtualizer({
     count: messages.length,
-    getItemKey: index => messages[index].id || index,
+    getItemKey: rowKey,
+    rangeExtractor: range => retainTranscriptRows(
+      renderedOwner.current === owner ? transcript : null,
+      defaultRangeExtractor(range),
+      messages.length,
+      rowKey
+    ),
     getScrollElement: () => parentEl,
     estimateSize: () => 120,
     // Reduced from 6 to 3 for better performance on large conversations
@@ -396,9 +408,6 @@ export const SidePanelBody = ({
     measureElement: (el) => el?.getBoundingClientRect().height || 120
   })
 
-  // Mounting the log refreshes the virtualizer once its scroll ancestor is attached.
-  const transcriptId = useTranscriptSkipTarget(messages.length > 0)
-  const [transcript, setTranscript] = React.useState<HTMLDivElement | null>(null)
   const pendingTranscriptFocus = React.useRef<{
     index: number
     messageKey: ReturnType<typeof transcriptMessageKey>
@@ -407,8 +416,9 @@ export const SidePanelBody = ({
   } | null>(null)
 
   React.useLayoutEffect(() => {
+    renderedOwner.current = owner
     pendingTranscriptFocus.current = null
-  }, [conversationInstanceId, historyId, serverChatId])
+  }, [owner])
 
   React.useLayoutEffect(() => {
     const request = pendingTranscriptFocus.current
@@ -597,7 +607,7 @@ export const SidePanelBody = ({
             const message = messages[index]
             const previousUserMessage = previousUserMessageByIndex.get(index) ?? null
             return (
-              <div key={vr.key} ref={rowVirtualizer.measureElement} data-index={index} tabIndex={-1} style={{ position: 'absolute', top: 0, left: 0, transform: `translateY(${vr.start}px)`, width: '100%' }}>
+              <div key={vr.key} ref={rowVirtualizer.measureElement} data-index={index} data-timeline-key={vr.key} tabIndex={-1} style={{ position: 'absolute', top: 0, left: 0, transform: `translateY(${vr.start}px)`, width: '100%' }}>
                 <PlaygroundMessage
                   isBot={message.isBot}
                   message={message.message}
