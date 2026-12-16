@@ -7,7 +7,7 @@ import {
 } from "@tanstack/react-query";
 import { useLiveQuery } from "dexie-react-hooks";
 import { useLocation, useNavigate } from "react-router-dom";
-import { Button, Image, Modal, Spin } from "antd";
+import { Button, Modal, Spin } from "antd";
 import { MessageSquare, PinIcon } from "lucide-react";
 import { db } from "@/db/dexie/schema";
 import {
@@ -31,7 +31,7 @@ import {
 } from "@/hooks/chat/useHistorySelection";
 import { captureChatDraftLoad } from "@/hooks/chat/chat-draft-transition";
 import { requestSettingsNavigation } from "@/utils/settings-return";
-import { MarkdownPreview } from "@/components/Common/MarkdownPreview";
+import { StoredChatTranscript } from "./StoredChatTranscript";
 import { cn } from "@/libs/utils";
 
 export interface LocalChatListProps {
@@ -614,22 +614,6 @@ export function LocalChatList({
     preview?.isCurrent()
       ? preview
       : null;
-  const alternatives = React.useMemo(() => {
-    const replies = new Map<string, PreviewData["messages"]>();
-    for (const row of visiblePreview?.data?.messages ?? []) {
-      if (
-        row.role !== "assistant" ||
-        !row.parent_message_id ||
-        row.messageType?.includes("compare") ||
-        row.clusterId
-      )
-        continue;
-      const group = replies.get(row.parent_message_id) ?? [];
-      group.push(row);
-      replies.set(row.parent_message_id, group);
-    }
-    return replies;
-  }, [visiblePreview?.data]);
   const previewLifetime = React.useRef({
     scope,
     draftRevision,
@@ -986,88 +970,7 @@ export function LocalChatList({
           </p>
         )}
         {visiblePreview?.status === "ready" && (
-          <div
-            tabIndex={0}
-            aria-label={t("common:chatSidebar.local.storedMessages", {
-              defaultValue: "Stored messages",
-            })}
-            className={cn("max-h-[55vh] overflow-y-auto space-y-4", focusRing)}
-          >
-            {!visiblePreview.data?.messages.length && (
-              <p role="status">
-                {t("common:chatSidebar.local.noMessages", {
-                  defaultValue: "No stored messages in this chat.",
-                })}
-              </p>
-            )}
-            {visiblePreview.data?.messages.map((row) => {
-              const comparison =
-                row.messageType?.includes("compare") || !!row.clusterId;
-              const siblings =
-                !comparison && row.parent_message_id
-                  ? (alternatives.get(row.parent_message_id) ?? [])
-                  : [];
-              const role = t(`common:chatSidebar.local.roles.${row.role}`, {
-                defaultValue: row.role,
-              });
-              const images = [
-                ...new Set([
-                  ...(row.images ?? []),
-                  ...(row.image ? [row.image] : []),
-                ]),
-              ].filter(Boolean);
-              return (
-                <article key={row.id} className="border-b border-border pb-3">
-                  <p className="text-sm font-semibold">
-                    {row.name || role}
-                    {row.name && row.name !== role && (
-                      <span className="ml-2 text-xs font-normal text-text-muted">
-                        {role}
-                      </span>
-                    )}
-                  </p>
-                  {siblings.length > 1 && (
-                    <p className="text-xs text-text-muted">
-                      {t("common:chatSidebar.local.alternative", {
-                        defaultValue:
-                          "Alternative reply {{index}} of {{count}}",
-                        index:
-                          siblings.findIndex((other) => other.id === row.id) +
-                          1,
-                        count: siblings.length,
-                      })}
-                    </p>
-                  )}
-                  {comparison && (
-                    <p className="text-xs text-text-muted">
-                      {row.role === "assistant"
-                        ? t("common:chatSidebar.local.comparison", {
-                            defaultValue: "Comparison result",
-                          })
-                        : t("common:chatSidebar.local.comparisonPrompt", {
-                            defaultValue: "Comparison prompt",
-                          })}
-                    </p>
-                  )}
-                  <MarkdownPreview content={row.content} />
-                  {images.map((src, index) => (
-                    <Image
-                      preview={false}
-                      key={src}
-                      src={src}
-                      loading="lazy"
-                      alt={t("common:chatSidebar.local.image", {
-                        defaultValue: "Image {{index}} from {{speaker}}",
-                        index: index + 1,
-                        speaker: row.name || role,
-                      })}
-                      className="mt-2 max-w-full rounded"
-                    />
-                  ))}
-                </article>
-              );
-            })}
-          </div>
+          <StoredChatTranscript messages={visiblePreview.data?.messages ?? []} />
         )}
       </Modal>
     </div>

@@ -8,6 +8,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
@@ -154,7 +155,9 @@ vi.mock("@/components/Common/confirm-danger", () => ({
   useConfirmDanger: () => vi.fn(),
 }));
 vi.mock("@/components/Common/MarkdownPreview", () => ({
-  MarkdownPreview: ({ content }: { content: string }) => <p>{content}</p>,
+  MarkdownPreview: ({ content, nestHeadings }: { content: string; nestHeadings?: boolean }) => (
+    <p data-nested={nestHeadings}>{content}</p>
+  ),
 }));
 const deferred = <T,>() => {
   let resolve!: (value: T) => void;
@@ -253,6 +256,7 @@ beforeEach(() => {
         role: "assistant",
         name: "Cedar",
         content: "Stored reply",
+        modelName: "tldw:example",
         createdAt: 1,
         images: ["data:image/png;base64,AA=="],
         parent_message_id: "q",
@@ -483,6 +487,26 @@ it("previews stored alternatives in Temporary without changing real Core or H1 o
     "Alternative reply 2 of 2",
   );
   expect(screen.getByRole("dialog").querySelector("img")).not.toBeNull();
+  const transcript = screen.getByRole("region", { name: "Stored messages" });
+  expect(transcript).not.toHaveAttribute("aria-live");
+  expect(transcript).toHaveAttribute("aria-keyshortcuts", "Alt+ArrowUp Alt+ArrowDown");
+  expect(transcript).toHaveAttribute("tabindex", "0");
+  expect(within(transcript).getAllByRole("heading", { level: 2 })).toHaveLength(2);
+  const [first, last] = within(transcript).getAllByRole("article");
+  expect(first).toHaveAccessibleName(/Assistant.*Cedar.*example.*1 of 2/);
+  expect(last).toHaveAccessibleName(/Assistant.*Cedar.*2 of 2/);
+  expect(first).not.toHaveAccessibleName(/tldw:/);
+  expect(within(first).getByText("Stored reply")).toHaveAttribute("data-nested", "true");
+  transcript.focus();
+  fireEvent.keyDown(transcript, { key: "ArrowDown", altKey: true });
+  expect(first).toHaveFocus();
+  fireEvent.keyDown(first, { key: "ArrowDown", altKey: true });
+  expect(last).toHaveFocus();
+  fireEvent.keyDown(last, { key: "ArrowUp", altKey: true });
+  expect(first).toHaveFocus();
+  transcript.focus();
+  fireEvent.keyDown(transcript, { key: "ArrowUp", altKey: true });
+  expect(last).toHaveFocus();
   expect(useStoreMessageOption.getState()).toMatchObject({
     temporaryChat: true,
     chatDraftAddress: source.chatDraftAddress,
@@ -495,6 +519,29 @@ it("previews stored alternatives in Temporary without changing real Core or H1 o
   expect(io.capture).not.toHaveBeenCalled();
   expect(io.bookmark.mock.calls.length).toBe(bookmarkCalls);
   expect(mounted.selected).not.toHaveBeenCalled();
+});
+it("keeps stored preview roles distinct and skips invalid timestamps", async () => {
+  useStoreMessageOption.getState().setTemporaryChat(true);
+  io.preview.mockResolvedValueOnce({
+    historyInfo: owned,
+    messages: [
+      { id: "u", role: "user", content: "Question", createdAt: 1000 },
+      { id: "system", role: "system", content: "Guidance" },
+      { id: "tool", role: "tool", name: "Search", content: "Result", createdAt: NaN },
+      { id: "a", role: "assistant", modelId: "tldw:example", content: "Answer", clusterId: "compare" }
+    ]
+  });
+  mount();
+  fireEvent.click(await screen.findByRole("button", { name: "Preview chat: Owned local chat" }));
+  const transcript = await screen.findByRole("region", { name: "Stored messages" });
+  const [user, system, tool, reply] = within(transcript).getAllByRole("article");
+  const time = new Date(1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  expect(user).toHaveAccessibleName(`You, ${time}, Chat item 1 of 4`);
+  expect(system).toHaveAccessibleName("System, Chat item 2 of 4");
+  expect(tool).toHaveAccessibleName(/Tool.*Search.*3 of 4/);
+  expect(tool).not.toHaveAccessibleName(/Invalid Date/);
+  expect(reply).toHaveAccessibleName(/Assistant.*example.*4 of 4/);
+  expect(reply).toHaveTextContent("Comparison result");
 });
 it("does not publish a held Temporary preview after New", async () => {
   useStoreMessageOption.getState().setTemporaryChat(true);

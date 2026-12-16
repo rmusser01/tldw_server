@@ -7,6 +7,8 @@ type Props = {
   messages: readonly unknown[]
   label: string
   isStreaming: boolean
+  /** Stored history opens at the beginning and must not announce the entire transcript. */
+  stored?: boolean
   className: string
   children: React.ReactNode
 }
@@ -32,23 +34,23 @@ const navigateTurns = (event: React.KeyboardEvent<HTMLDivElement>) => {
   if (target instanceof HTMLElement) target.focus()
 }
 
-export const ChatTranscriptLog = ({ label, messages, isStreaming, className, children }: Props) => {
+export const ChatTranscriptLog = ({ label, messages, isStreaming, stored = false, className, children }: Props) => {
   const transcript = useRef<HTMLDivElement>(null)
   const populated = messages.length > 0
 
   useEffect(() => {
     const log = transcript.current
-    if (!log || !messages.length || log.contains(log.ownerDocument.activeElement)) return
+    if (stored || !log || !messages.length || log.contains(log.ownerDocument.activeElement)) return
     log.scrollTo?.({ top: log.scrollHeight, behavior: smoothScrollBehavior() })
-  }, [messages, isStreaming])
+  }, [messages, isStreaming, stored])
 
   return (
     <div
       ref={transcript}
       className={`${className} focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus`}
-      role="log"
-      aria-live="polite"
-      aria-relevant="additions"
+      role={stored ? "region" : "log"}
+      aria-live={stored ? undefined : "polite"}
+      aria-relevant={stored ? undefined : "additions"}
       aria-busy={isStreaming || undefined}
       aria-label={label}
       aria-keyshortcuts={populated ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
@@ -60,7 +62,10 @@ export const ChatTranscriptLog = ({ label, messages, isStreaming, className, chi
 }
 
 type TurnProps = {
-  message: { role: "user" | "assistant"; model?: string | null; timestamp: number }
+  message: { timestamp: number } & (
+    | { role: "user" | "assistant"; model?: string | null }
+    | { speaker: string }
+  )
   position: number
   total: number
   className: string
@@ -70,17 +75,24 @@ type TurnProps = {
 
 export function ChatTranscriptTurn({ message, position, total, className, children, ...props }: TurnProps) {
   const { t } = useTranslation(["option", "common", "playground"])
-  const isUser = message.role === "user"
-  const author = message.model === null
-    ? t("option:quickChatHelper.mode.docs", "Docs Q&A")
-    : formatChatMessageAuthorName(message.model) || t("common:message.role.assistant", "Assistant")
-  const speaker = isUser
-    ? t("common:you", "You")
-    : t("playground:aria.replyFrom", "Reply from {{speaker}}", { speaker: author })
-  const heading = t("playground:aria.turnWithTime", "{{speaker}}, {{time}}", {
-    speaker,
-    time: new Date(message.timestamp).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
-  })
+  let speaker: string
+  if ("speaker" in message) {
+    speaker = message.speaker
+  } else if (message.role === "user") {
+    speaker = t("common:you", "You")
+  } else {
+    const author = message.model === null
+      ? t("option:quickChatHelper.mode.docs", "Docs Q&A")
+      : formatChatMessageAuthorName(message.model) || t("common:message.role.assistant", "Assistant")
+    speaker = t("playground:aria.replyFrom", "Reply from {{speaker}}", { speaker: author })
+  }
+  const date = new Date(message.timestamp)
+  const heading = Number.isFinite(message.timestamp) && Number.isFinite(date.getTime())
+    ? t("playground:aria.turnWithTime", "{{speaker}}, {{time}}", {
+        speaker,
+        time: date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
+      })
+    : speaker
   const turnPosition = t("playground:aria.chatTurnPosition", "Chat item {{current}} of {{total}}", {
     current: position, total
   })
