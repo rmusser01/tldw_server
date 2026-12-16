@@ -1,16 +1,22 @@
 // @vitest-environment jsdom
 import React from "react"
-import { render, screen } from "@testing-library/react"
+import { fireEvent, render, screen, within } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 
+import { tldwClient } from "@/services/tldw/TldwApiClient"
 import { DocumentGeneratorDrawer } from "../DocumentGeneratorDrawer"
 
-vi.mock("react-i18next", () => ({
-  useTranslation: () => ({
-    t: (_key: string, fallback?: string | { defaultValue?: string }) =>
-      typeof fallback === "string" ? fallback : fallback?.defaultValue ?? _key
-  })
-}))
+vi.mock("react-i18next", () => {
+  const t = (
+    key: string,
+    fallback?: string | { defaultValue?: string },
+    values: Record<string, unknown> = {}
+  ) => {
+    const label = typeof fallback === "string" ? fallback : fallback?.defaultValue ?? key
+    return label.replace(/\{\{(\w+)\}\}/g, (_, name) => String(values[name] ?? ""))
+  }
+  return { useTranslation: () => ({ t }) }
+})
 
 vi.mock("@tanstack/react-query", async (original) => {
   const actual = await original<typeof import("@tanstack/react-query")>()
@@ -28,7 +34,10 @@ vi.mock("@/services/tldw-server", () => ({
 
 vi.mock("@/services/tldw/TldwApiClient", () => ({
   tldwClient: {
-    initialize: vi.fn()
+    initialize: vi.fn(),
+    listChatDocuments: vi.fn(),
+    generateChatDocument: vi.fn(),
+    getChatDocumentJob: vi.fn()
   }
 }))
 
@@ -75,8 +84,9 @@ vi.mock("antd", () => {
     Button: ({
       children,
       loading: _loading,
+      danger: _danger,
       ...props
-    }: React.ButtonHTMLAttributes<HTMLButtonElement> & { loading?: boolean }) => (
+    }: React.ButtonHTMLAttributes<HTMLButtonElement> & { loading?: boolean; danger?: boolean }) => (
       <button type="button" {...props}>
         {children}
       </button>
@@ -118,7 +128,7 @@ vi.mock("../Markdown", () => ({
   default: () => null
 }))
 
-describe("DocumentGeneratorDrawer design-system recovery alerts", () => {
+describe("DocumentGeneratorDrawer design-system roles", () => {
   it("renders availability recovery and drawer actions through shared primitives", () => {
     capabilitiesState.hasChatDocuments = false
 
@@ -165,5 +175,60 @@ describe("DocumentGeneratorDrawer design-system recovery alerts", () => {
     expect(footer).toHaveAttribute("data-ds-component", "ModalFooter")
     expect(screen.getByRole("button", { name: "Generate" })).toBeDisabled()
     expect(screen.getByRole("button", { name: "Refresh" })).toBeDisabled()
+    expect(screen.getByText("Source")).toHaveClass("text-label")
+    expect(screen.getByText("No active conversation yet.").closest(".text-caption")).toBeInTheDocument()
+    expect(screen.getByText("No documents yet.").closest(".text-caption")).toBeInTheDocument()
+  })
+
+  it("uses shared type roles for documents, generation jobs, and the preview", async () => {
+    capabilitiesState.hasChatDocuments = true
+    const title = "Status update from LongUnbrokenDocumentNameForNarrowDrawerLayout"
+    const jobId = "job_01JEMPDVC5Y7M3E9TLDWDOCUMENTGENERATION"
+    vi.mocked(tldwClient.listChatDocuments).mockResolvedValue({
+      documents: [{ id: 1, title, document_type: "summary" }]
+    })
+    vi.mocked(tldwClient.generateChatDocument).mockResolvedValue({
+      job_id: jobId,
+      status: "pending",
+      document_type: "summary"
+    })
+    vi.mocked(tldwClient.getChatDocumentJob).mockResolvedValue({
+      status: "failed",
+      progress_percentage: 42,
+      error_message: "The selected provider could not generate the document."
+    })
+
+    render(
+      <DocumentGeneratorDrawer
+        open
+        onClose={() => undefined}
+        conversationId="123"
+        defaultModel="example-model"
+        seedMessageId="456"
+      />
+    )
+
+    const documentTitle = await screen.findByText(title)
+    fireEvent.change(screen.getByPlaceholderText("Provider name"), {
+      target: { value: "example-provider" }
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Generate" }))
+
+    const jobIdentifier = await screen.findByText(jobId)
+    const jobCard = within(jobIdentifier.closest<HTMLElement>(".rounded-md")!)
+    fireEvent.click(jobCard.getByRole("button", { name: "Refresh" }))
+    const jobError = await jobCard.findByText("The selected provider could not generate the document.")
+
+    fireEvent.click(screen.getByRole("button", { name: "View" }))
+    const previewNotice = screen.getByText("No content available.")
+
+    expect(screen.getByText("Message 456").closest(".text-caption")).toBeInTheDocument()
+    expect(screen.getByText("Generated documents")).toHaveClass("text-label")
+    expect(documentTitle).toHaveClass("text-body")
+    expect(screen.getByText("Generation jobs")).toHaveClass("text-label")
+    expect(jobIdentifier.closest(".text-caption")).toBeInTheDocument()
+    expect(jobCard.getByText("42% complete").closest(".text-caption")).toBeInTheDocument()
+    expect(jobError.closest(".text-caption")).toBeInTheDocument()
+    expect(previewNotice).toHaveClass("text-body")
   })
 })
