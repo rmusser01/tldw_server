@@ -517,7 +517,7 @@ const NotesManagerOverlays: React.FC<NotesManagerOverlaysProps> = ({
             </label>
             <select
               id="notes-import-strategy"
-              className="w-full rounded-md border border-border bg-surface px-2 py-1.5 text-sm text-text"
+              className="w-full rounded-lg border border-border bg-surface px-2 py-1.5 text-sm text-text"
               value={imp.importDuplicateStrategy}
               onChange={(event) =>
                 imp.setImportDuplicateStrategy(

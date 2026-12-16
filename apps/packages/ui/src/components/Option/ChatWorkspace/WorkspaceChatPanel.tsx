@@ -879,7 +879,7 @@ export const WorkspaceChatPanel = ({
                 value={retryModel}
                 onChange={(event) => setRetryModel(event.target.value)}
                 disabled={modelsLoading || recoveryDisabled}
-                className="min-h-11 w-full min-w-0 rounded-md border border-border bg-bg px-2 text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                className="min-h-11 w-full min-w-0 rounded-lg border border-border bg-bg px-2 text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
               >
                 <option value="">Select a model</option>
                 {retryModels.map((model) => (
@@ -896,7 +896,7 @@ export const WorkspaceChatPanel = ({
                 const model = retryModels.find((entry) => getRetryModelKey(entry) === retryModel)
                 if (model) void retryFailedTurn(model)
               }}
-              className="min-h-11 rounded-md border border-border px-3 text-sm disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              className="min-h-11 rounded-lg border border-border px-3 text-sm disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             >
               Retry with selected model
             </button>
@@ -904,7 +904,7 @@ export const WorkspaceChatPanel = ({
               type="button"
               aria-label="Close model selector"
               title="Close model selector"
-              className="flex size-11 items-center justify-center rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              className="flex size-11 items-center justify-center rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
               onClick={() => {
                 setModelPickerOpen(false)
                 composerRef.current?.focus()
@@ -925,7 +925,7 @@ export const WorkspaceChatPanel = ({
                   onClick={action.onClick}
                   disabled={action.disabled}
                   aria-description={action.disabledReason}
-                  className="min-h-11 rounded-md border border-border px-3 text-sm disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                  className="min-h-11 rounded-lg border border-border px-3 text-sm disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                 >{action.label}</button>
                 {action.disabledReason ? <span className="text-xs text-text-muted">{action.disabledReason}</span> : null}
               </span>
@@ -980,7 +980,7 @@ export const WorkspaceChatPanel = ({
             {streaming ? (
               <button
                 type="button"
-                className="inline-flex min-h-11 items-center rounded-md border border-border px-3 py-1.5 text-sm font-medium text-text transition-colors hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus xl:min-h-8"
+                className="inline-flex min-h-11 items-center rounded-lg border border-border px-3 py-1.5 text-sm font-medium text-text transition-colors hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus xl:min-h-8"
                 onClick={() => {
                   stopStreamingRequest()
                   composerRef.current?.focus()

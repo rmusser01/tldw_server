@@ -686,7 +686,7 @@ export const BuddyInteraction = ({
                     ? label("modelRequired", "Model (required)")
                     : label("modelOverride", "Model override (optional)")}
                   <input
-                    className="w-full rounded border border-border bg-surface p-2"
+                    className="w-full rounded-lg border border-border bg-surface p-2"
                     value={model}
                     onChange={(e) => setModel(e.target.value)}
                     placeholder={
@@ -703,7 +703,7 @@ export const BuddyInteraction = ({
                     ? label("providerRequired", "Provider (required)")
                     : label("providerOverride", "Provider override (optional)")}
                   <input
-                    className="w-full rounded border border-border bg-surface p-2"
+                    className="w-full rounded-lg border border-border bg-surface p-2"
                     value={provider}
                     onChange={(e) => setProvider(e.target.value)}
                     placeholder={

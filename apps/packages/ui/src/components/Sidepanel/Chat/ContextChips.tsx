@@ -49,7 +49,7 @@ const ContextChipsBase: React.FC<ContextChipsProps> = ({
             <button
               type="button"
               onClick={item.onRemove}
-              className="rounded p-1 text-text-subtle hover:bg-surface hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              className="rounded-lg p-1 text-text-subtle hover:bg-surface hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
               aria-label={item.removeLabel || item.label}
               title={item.removeLabel || item.label}
             >

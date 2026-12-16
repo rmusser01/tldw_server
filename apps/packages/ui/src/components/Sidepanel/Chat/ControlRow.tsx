@@ -738,7 +738,7 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
         <button
           type="button"
           data-testid="chat-upload-image"
-          className="w-full text-left text-sm px-3 py-2 rounded flex items-center gap-2 hover:bg-surface2"
+          className="w-full text-left text-sm px-3 py-2 rounded-lg flex items-center gap-2 hover:bg-surface2"
           title={t("playground:actions.attachImage", "Attach image")}
         >
           <ImageIcon className="size-4 text-text-subtle" />
@@ -825,7 +825,7 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
           void openQuickIngest()
         }}
         data-testid="chat-quick-ingest"
-        className="w-full text-left text-sm px-3 py-2 rounded flex items-center gap-2 hover:bg-surface2"
+        className="w-full text-left text-sm px-3 py-2 rounded-lg flex items-center gap-2 hover:bg-surface2"
         title={quickIngestLabel}
       >
         <UploadCloud className="size-4 text-text-subtle" />
@@ -844,7 +844,7 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
             aria-busy={fullPage.pending || undefined}
             aria-describedby={fullAppHandoffDescriptionId}
             data-testid="chat-open-full-app"
-            className={`w-full text-left text-sm px-3 py-2 rounded flex items-center gap-2 ${
+            className={`w-full text-left text-sm px-3 py-2 rounded-lg flex items-center gap-2 ${
               fullPage.disabled || fullPage.pending
                 ? "cursor-not-allowed opacity-50"
                 : "hover:bg-surface2"
@@ -869,7 +869,7 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
                 disabled={fullPage.disabled || fullPage.pending}
                 aria-describedby={webUiHandoffDescriptionId}
                 data-testid="chat-open-webui"
-                className={`w-full text-left text-sm px-3 py-2 rounded flex items-center gap-2 ${
+                className={`w-full text-left text-sm px-3 py-2 rounded-lg flex items-center gap-2 ${
                   fullPage.disabled || fullPage.pending ? "cursor-not-allowed opacity-50" : "hover:bg-surface2"
                 }`}
               >
@@ -1008,7 +1008,7 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
             type="button"
             data-testid="control-rag-toggle"
             onClick={onToggleRag}
-            className="flex items-center gap-2 px-2 py-1 [@media(pointer:coarse)]:px-3 [@media(pointer:coarse)]:py-2 rounded text-sm font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-focus transition-colors min-h-8 [@media(pointer:coarse)]:min-h-11 text-text-muted hover:bg-surface2 hover:text-text"
+            className="flex items-center gap-2 px-2 py-1 [@media(pointer:coarse)]:px-3 [@media(pointer:coarse)]:py-2 rounded-lg text-sm font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-focus transition-colors min-h-8 [@media(pointer:coarse)]:min-h-11 text-text-muted hover:bg-surface2 hover:text-text"
             aria-label={t("playground:composer.contextKnowledge", "Search & Context")}
             title={t("playground:composer.contextKnowledge", "Search & Context")}
           >
@@ -1023,7 +1023,7 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
             type="button"
             data-testid="control-web-toggle"
             onClick={() => setWebSearch(!webSearch)}
-            className={`flex items-center gap-2 px-2 py-1 [@media(pointer:coarse)]:px-3 [@media(pointer:coarse)]:py-2 rounded text-sm font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-focus transition-colors min-h-8 [@media(pointer:coarse)]:min-h-11 ${
+            className={`flex items-center gap-2 px-2 py-1 [@media(pointer:coarse)]:px-3 [@media(pointer:coarse)]:py-2 rounded-lg text-sm font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-focus transition-colors min-h-8 [@media(pointer:coarse)]:min-h-11 ${
               webSearch
                 ? "bg-primary/10 text-primary hover:bg-primary/20"
                 : "text-text-muted hover:bg-surface2 hover:text-text"
@@ -1048,7 +1048,7 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
           <button
             type="button"
             data-testid="chat-attach-image"
-            className="flex items-center gap-2 px-2 py-1 [@media(pointer:coarse)]:px-3 [@media(pointer:coarse)]:py-2 rounded text-sm font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-focus transition-colors min-h-8 [@media(pointer:coarse)]:min-h-11 text-text-muted hover:bg-surface2 hover:text-text"
+            className="flex items-center gap-2 px-2 py-1 [@media(pointer:coarse)]:px-3 [@media(pointer:coarse)]:py-2 rounded-lg text-sm font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-focus transition-colors min-h-8 [@media(pointer:coarse)]:min-h-11 text-text-muted hover:bg-surface2 hover:text-text"
             aria-label={t("playground:actions.attachImage", "Attach image")}
             title={t("playground:actions.attachImage", "Attach image")}
           >
@@ -1073,7 +1073,7 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
               {...triggerProps}
               type="button"
               data-testid="control-more-menu"
-              className="p-2 min-h-8 [@media(pointer:coarse)]:min-h-11 rounded hover:bg-surface2 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              className="p-2 min-h-8 [@media(pointer:coarse)]:min-h-11 rounded-lg hover:bg-surface2 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
               aria-label={toolsLabel}
               aria-expanded={moreOpen}
               title={toolsLabel}

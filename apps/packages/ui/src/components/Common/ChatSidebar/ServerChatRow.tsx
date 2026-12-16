@@ -415,7 +415,7 @@ export const ServerChatRow = React.memo((props: ServerChatRowAllProps) => {
         />
       ) : null}
       <button
-        className="flex flex-col overflow-hidden flex-1 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-1 rounded"
+        className="flex flex-col overflow-hidden flex-1 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-1 rounded-lg"
         onClick={handleRowClick}
         aria-label={showReference ? `${chat.title} · ${reference}` : undefined}
         disabled={disabled || (selectionMode && readOnly)}>

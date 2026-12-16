@@ -481,7 +481,7 @@ export const PlaygroundConversationInspector: React.FC<
                     data-testid="inspector-save-temporary-chat"
                     disabled={promotingTemporaryChat}
                     onClick={onPromoteTemporaryChat}
-                    className="inline-flex min-h-8 shrink-0 items-center rounded-md border border-border bg-surface px-2.5 text-xs font-medium text-text hover:bg-surface2 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                    className="inline-flex min-h-8 shrink-0 items-center rounded-lg border border-border bg-surface px-2.5 text-xs font-medium text-text hover:bg-surface2 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                   >
                     {promotingTemporaryChat
                       ? t("playground:temporary.saving", "Saving…")
@@ -501,7 +501,7 @@ export const PlaygroundConversationInspector: React.FC<
                     type="button"
                     data-testid="inspector-open-compaction-preview"
                     onClick={onOpenCompactionPreview}
-                    className="inline-flex min-h-8 shrink-0 items-center rounded-md border border-border bg-surface px-2.5 text-xs font-medium text-text hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                    className="inline-flex min-h-8 shrink-0 items-center rounded-lg border border-border bg-surface px-2.5 text-xs font-medium text-text hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                   >
                     {t("playground:inspector.compactAction", "Compact")}
                   </button>
@@ -829,7 +829,7 @@ export const PlaygroundConversationInspector: React.FC<
                   <button
                     type="button"
                     onClick={() => clearChatRequestDebugHistory()}
-                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-caption font-medium text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                    className="inline-flex items-center gap-1 rounded-lg px-1.5 py-0.5 text-caption font-medium text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                   >
                     <Trash2 className="h-3 w-3" aria-hidden="true" />
                     {t("common:clear", "Clear")}

@@ -1294,7 +1294,7 @@ export function ServerChatList({
                 unarchiveChatAction(attentionOwnerKey, chat.id)
                 message.destroy(noticeKey)
               }}
-              className="rounded px-1.5 py-0.5 text-xs font-semibold text-primaryStrong underline hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              className="rounded-lg px-1.5 py-0.5 text-xs font-semibold text-primaryStrong underline hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             >
               {undo}
             </button>
@@ -1613,14 +1613,14 @@ export function ServerChatList({
       <button
         type="button"
         onClick={retry}
-        className="rounded-md border border-border px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-focus">
+        className="rounded-lg border border-border px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-focus">
         {t("common:retry", { defaultValue: "Retry" })}
       </button>
       {freshResults && canLoadNextPage && (
         <button
           type="button"
           onClick={handleNextPage}
-          className="rounded-md border border-border px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-focus">
+          className="rounded-lg border border-border px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-focus">
           {t("common:next", { defaultValue: "Next" })}
         </button>
       )}
@@ -1628,7 +1628,7 @@ export function ServerChatList({
         <button
           type="button"
           onClick={handlePreviousPage}
-          className="rounded-md border border-border px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-focus">
+          className="rounded-lg border border-border px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-focus">
           {t("common:previous", { defaultValue: "Previous" })}
         </button>
       )}
@@ -1712,7 +1712,7 @@ export function ServerChatList({
           type="button"
           data-testid="server-history-engage-button"
           onClick={() => markPanelEngaged("server-history")}
-          className="rounded-md border border-border px-3 py-2 text-sm">
+          className="rounded-lg border border-border px-3 py-2 text-sm">
           {t("common:chatSidebar.loadServerChats", {
             defaultValue: "Load conversations"
           })}
@@ -1779,7 +1779,7 @@ export function ServerChatList({
           <button
             type="button"
             onClick={onClearSearch}
-            className="mt-2 rounded-md border border-border px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-focus">
+            className="mt-2 rounded-lg border border-border px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-focus">
             {t("common:chatSidebar.clearSearch", { defaultValue: "Clear search" })}
           </button>
         )}
@@ -1920,7 +1920,7 @@ export function ServerChatList({
                       openBulkFolderPicker()
                     }
                   }}
-                  className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs text-text hover:bg-surface2"
+                  className="inline-flex items-center gap-1 rounded-lg border border-border px-2 py-1 text-xs text-text hover:bg-surface2"
                   disabled={
                     readOnly || !freshResults || selectedChatIds.length === 0
                   }>
@@ -1936,7 +1936,7 @@ export function ServerChatList({
                       openBulkTagPicker()
                     }
                   }}
-                  className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs text-text hover:bg-surface2"
+                  className="inline-flex items-center gap-1 rounded-lg border border-border px-2 py-1 text-xs text-text hover:bg-surface2"
                   disabled={
                     readOnly || !freshResults || selectedChatIds.length === 0
                   }>
@@ -1946,7 +1946,7 @@ export function ServerChatList({
                 <button
                   type="button"
                   onClick={moveSelectedToTrash}
-                  className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs text-danger hover:bg-surface2"
+                  className="inline-flex items-center gap-1 rounded-lg border border-border px-2 py-1 text-xs text-danger hover:bg-surface2"
                   disabled={
                     readOnly ||
                     !freshResults ||
@@ -1963,7 +1963,7 @@ export function ServerChatList({
                 <button
                   type="button"
                   onClick={handleBulkRestore}
-                  className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs text-text hover:bg-surface2"
+                  className="inline-flex items-center gap-1 rounded-lg border border-border px-2 py-1 text-xs text-text hover:bg-surface2"
                   disabled={
                     readOnly ||
                     !freshResults ||
@@ -1976,7 +1976,7 @@ export function ServerChatList({
                 <button
                   type="button"
                   onClick={openBulkHardDeleteConfirm}
-                  className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs text-danger hover:bg-surface2"
+                  className="inline-flex items-center gap-1 rounded-lg border border-border px-2 py-1 text-xs text-danger hover:bg-surface2"
                   disabled={
                     readOnly || !freshResults || selectedChatIds.length === 0 || isBulkDeleting
                   }>
@@ -2046,14 +2046,14 @@ export function ServerChatList({
                   type="button"
                   onClick={handlePreviousPage}
                   disabled={currentPageSafe <= 1}
-                  className="rounded-md border border-border px-2 py-1 text-xs text-text hover:bg-surface2 disabled:cursor-not-allowed disabled:opacity-50">
+                  className="rounded-lg border border-border px-2 py-1 text-xs text-text hover:bg-surface2 disabled:cursor-not-allowed disabled:opacity-50">
                   {t("common:previous", { defaultValue: "Previous" })}
                 </button>
                 <button
                   type="button"
                   onClick={handleNextPage}
                   disabled={!canLoadNextPage || isFetching}
-                  className="rounded-md border border-border px-2 py-1 text-xs text-text hover:bg-surface2 disabled:cursor-not-allowed disabled:opacity-50">
+                  className="rounded-lg border border-border px-2 py-1 text-xs text-text hover:bg-surface2 disabled:cursor-not-allowed disabled:opacity-50">
                   {t("common:next", { defaultValue: "Next" })}
                 </button>
                 <span className="text-xs text-text-subtle">
@@ -2076,7 +2076,7 @@ export function ServerChatList({
                 <button
                   type="button"
                   onClick={handleJumpToPage}
-                  className="rounded-md border border-border px-2 py-1 text-xs text-text hover:bg-surface2">
+                  className="rounded-lg border border-border px-2 py-1 text-xs text-text hover:bg-surface2">
                   {t("common:go", { defaultValue: "Go" })}
                 </button>
               </div>

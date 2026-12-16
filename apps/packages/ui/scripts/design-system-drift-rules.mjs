@@ -109,7 +109,7 @@ function maskCssComments(value) {
 }
 
 /** Analyze styling syntax only; analyzed application code is never evaluated.
- * @param {{path:string, source:string, authority:Authority, onUtility?:(base:string, line:number) => void}} input
+ * @param {{path:string, source:string, authority:Authority, onUtility?:(base:string, line:number, control:boolean) => void}} input
  * @returns {Analysis}
  */
 export function analyzeDriftSource({ path, source, authority, onUtility }) {
@@ -268,11 +268,12 @@ export function analyzeDriftSource({ path, source, authority, onUtility }) {
       const offset = offsetAt(part.start)
       const variants = split(raw, /:/)
       const base = variants.at(-1)?.value.replace(/^!|!$/g, "") ?? ""
-      onUtility?.(base, location(offset).line)
-      if (controlContext) {
+      const control = controlContext &&
+        !variants.slice(0, -1).some(part => /^(?:\[|\*|before$|after$|file$)/.test(part.value))
+      onUtility?.(base, location(offset).line, control)
+      if (control) {
         const step = /^(?:h|min-h|size)-(\d+(?:\.\d+)?)$/.exec(base)?.[1]
-        if (step && step !== "0" && Object.hasOwn(defaultTheme.spacing, step) && !controlSteps.has(step) &&
-          !variants.slice(0, -1).some(part => /^(?:\[|\*|before$|after$|file$)/.test(part.value))) {
+        if (step && step !== "0" && Object.hasOwn(defaultTheme.spacing, step) && !controlSteps.has(step)) {
           finding("control-height", raw, offset, owner)
         }
       }

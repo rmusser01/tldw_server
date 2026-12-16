@@ -424,7 +424,7 @@ export function ChatSidebar({
         aria-current={isActive ? "page" : undefined}
         data-testid={`chat-sidebar-shortcut-${item.id}`}
         className={cn(
-          "flex items-center gap-2 w-full px-2 py-2 rounded text-sm",
+          "flex items-center gap-2 w-full px-2 py-2 rounded-lg text-sm",
           focusRingClasses,
           isActive
             ? "border border-border bg-surface text-text"
@@ -707,7 +707,7 @@ export function ChatSidebar({
                 type="button"
                 onClick={() => setSelectionMode((prev) => !prev)}
                 className={cn(
-                  "rounded p-2",
+                  "rounded-lg p-2",
                   focusRingClasses,
                   selectionMode
                     ? "bg-surface text-text"
@@ -735,7 +735,7 @@ export function ChatSidebar({
               data-testid="chat-sidebar-toggle"
               onClick={onToggleCollapse}
               className={cn(
-                "p-2 rounded text-text-muted hover:bg-surface hover:text-text",
+                "p-2 rounded-lg text-text-muted hover:bg-surface hover:text-text",
                 focusRingClasses
               )}
             >
@@ -754,7 +754,7 @@ export function ChatSidebar({
               data-testid="chat-sidebar-new-chat"
               onClick={handleNewChat}
               className={cn(
-                "mb-2 flex w-full items-center justify-center gap-2 rounded-md bg-surface px-3 py-2 text-sm font-medium text-text hover:bg-elevated",
+                "mb-2 flex w-full items-center justify-center gap-2 rounded-lg bg-surface px-3 py-2 text-sm font-medium text-text hover:bg-elevated",
                 focusRingClasses
               )}
             >
@@ -967,7 +967,7 @@ export function ChatSidebar({
           aria-current={settingsShortcutActive ? "page" : undefined}
           data-testid="chat-sidebar-settings"
           className={cn(
-            "flex items-center gap-2 w-full px-2 py-2 rounded text-sm",
+            "flex items-center gap-2 w-full px-2 py-2 rounded-lg text-sm",
             focusRingClasses,
             settingsShortcutActive
               ? "border border-border bg-surface text-text"

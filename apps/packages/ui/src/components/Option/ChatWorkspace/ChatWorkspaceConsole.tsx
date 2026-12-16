@@ -130,7 +130,7 @@ export const ChatWorkspaceConsole = ({
             aria-pressed={activePane === id}
             aria-controls={`${paneId}-${id}`}
             onClick={() => setActivePane(id)}
-            className="flex min-h-11 min-w-0 flex-1 items-center justify-center gap-1 rounded-md px-1 text-xs font-medium text-text hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus aria-pressed:bg-surface aria-pressed:font-semibold"
+            className="flex min-h-11 min-w-0 flex-1 items-center justify-center gap-1 rounded-lg px-1 text-xs font-medium text-text hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus aria-pressed:bg-surface aria-pressed:font-semibold"
           >
             <Icon size={16} className="shrink-0" aria-hidden="true" />
             {label}

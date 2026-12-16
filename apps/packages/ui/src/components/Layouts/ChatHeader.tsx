@@ -424,7 +424,7 @@ export function ChatHeader({
           aria-haspopup="dialog"
           aria-expanded={notificationPopoverOpen}
           aria-controls="chat-header-notification-status"
-          className={`relative inline-flex items-center justify-center min-h-11 min-w-11 rounded-md p-2 text-text-muted hover:bg-surface2 hover:text-text ${focusRingClasses}`}
+          className={`relative inline-flex items-center justify-center min-h-11 min-w-11 rounded-lg p-2 text-text-muted hover:bg-surface2 hover:text-text ${focusRingClasses}`}
           data-testid="chat-header-notifications-bell"
         >
           <NotificationIcon
@@ -471,7 +471,7 @@ export function ChatHeader({
                   <button
                     type="button"
                     onClick={() => void onRetryNotifications()}
-                    className={`rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground ${focusRingClasses}`}
+                    className={`rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground ${focusRingClasses}`}
                   >
                     {toText(t("option:header.notificationsTryAgain", "Try again"))}
                   </button>
@@ -479,7 +479,7 @@ export function ChatHeader({
                 <button
                   type="button"
                   onClick={openNotifications}
-                  className={`rounded-md border border-border px-3 py-1.5 text-xs font-medium text-text hover:bg-surface2 ${focusRingClasses}`}
+                  className={`rounded-lg border border-border px-3 py-1.5 text-xs font-medium text-text hover:bg-surface2 ${focusRingClasses}`}
                 >
                   {toText(
                     t("option:header.notificationsOpen", "Open notifications")
@@ -610,11 +610,11 @@ export function ChatHeader({
       onClick: () => runMenuAction(onOpenShortcutsModal)
     }
   ]
-  const headerActionClass = `inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-2 rounded-md px-2 text-sm text-text-muted hover:bg-surface2 hover:text-text ${focusRingClasses}`
+  const headerActionClass = `inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-2 rounded-lg px-2 text-sm text-text-muted hover:bg-surface2 hover:text-text ${focusRingClasses}`
 
   const navigationActionClass = showChatTitle
     ? headerActionClass
-    : `inline-flex items-center justify-center rounded-md p-1.5 text-text-muted hover:bg-surface2 hover:text-text ${focusRingClasses}`
+    : `inline-flex items-center justify-center rounded-lg p-1.5 text-text-muted hover:bg-surface2 hover:text-text ${focusRingClasses}`
   const navigationControls = (
     <>
       <Tooltip title={companionHomeLabel}>
@@ -642,7 +642,7 @@ export function ChatHeader({
           className={
             showChatTitle
               ? navigationActionClass
-              : `inline-flex items-center justify-center gap-1.5 rounded-md px-2 py-1.5 text-text-muted hover:bg-surface2 hover:text-text ${focusRingClasses}`
+              : `inline-flex items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-text-muted hover:bg-surface2 hover:text-text ${focusRingClasses}`
           }
           title={shortcutsToggleLabel}
           data-testid="chat-toggle-shortcuts"
@@ -919,7 +919,7 @@ export function ChatHeader({
                 aria-label={sidebarLabel}
                 aria-expanded={!sidebarCollapsed}
                 data-testid="chat-header-sidebar-toggle"
-                className={`shrink-0 rounded-md p-2 text-text-muted hover:bg-surface2 hover:text-text ${focusRingClasses}`}
+                className={`shrink-0 rounded-lg p-2 text-text-muted hover:bg-surface2 hover:text-text ${focusRingClasses}`}
               >
                 <Menu className="size-4" aria-hidden="true" />
               </button>
@@ -943,7 +943,7 @@ export function ChatHeader({
             type="button"
             onClick={onOpenCommandPalette}
             aria-label={commandPaletteAccessibleLabel}
-            className={`inline-flex items-center gap-2 rounded-md p-2 text-xs text-text-muted transition hover:bg-surface2 hover:text-text sm:px-2.5 sm:py-1.5 ${focusRingClasses}`}
+            className={`inline-flex items-center gap-2 rounded-lg p-2 text-xs text-text-muted transition hover:bg-surface2 hover:text-text sm:px-2.5 sm:py-1.5 ${focusRingClasses}`}
             title={commandPaletteTitle}
             data-testid="chat-header-command-palette-trigger"
           >
@@ -966,7 +966,7 @@ export function ChatHeader({
                     "New saved chat"
                   ) as string
                 }
-                className={`inline-flex items-center justify-center rounded-md p-2 text-text-muted hover:bg-surface2 hover:text-text ${focusRingClasses}`}
+                className={`inline-flex items-center justify-center rounded-lg p-2 text-text-muted hover:bg-surface2 hover:text-text ${focusRingClasses}`}
                 title={t("playground:header.newSavedChat", "New saved chat")}
                 data-testid="new-chat-button"
               >
@@ -1030,7 +1030,7 @@ export function ChatHeader({
                 onClick={onOpenShareModal}
                 disabled={shareButtonDisabled}
                 aria-label={shareButtonLabel}
-                className={`inline-flex items-center justify-center rounded-md p-2 text-text-muted hover:bg-surface2 hover:text-text disabled:cursor-not-allowed disabled:opacity-60 ${focusRingClasses}`}
+                className={`inline-flex items-center justify-center rounded-lg p-2 text-text-muted hover:bg-surface2 hover:text-text disabled:cursor-not-allowed disabled:opacity-60 ${focusRingClasses}`}
                 title={shareButtonLabel}
                 data-testid="chat-header-share-button"
               >
@@ -1048,7 +1048,7 @@ export function ChatHeader({
                   "Open settings"
                 ) as string
               }
-              className={`inline-flex items-center justify-center rounded-md p-2 text-text-muted hover:bg-surface2 hover:text-text ${focusRingClasses}`}
+              className={`inline-flex items-center justify-center rounded-lg p-2 text-text-muted hover:bg-surface2 hover:text-text ${focusRingClasses}`}
               title={t("sidepanel:header.settingsShortLabel", "Settings")}
             >
               <CogIcon className="size-4" aria-hidden="true" />
@@ -1061,7 +1061,7 @@ export function ChatHeader({
                 type="button"
                 onClick={onToggleTheme}
                 aria-label={themeToggleLabel}
-                className={`inline-flex items-center justify-center rounded-md p-2 text-text-muted hover:bg-surface2 hover:text-text ${focusRingClasses}`}
+                className={`inline-flex items-center justify-center rounded-lg p-2 text-text-muted hover:bg-surface2 hover:text-text ${focusRingClasses}`}
                 title={themeToggleLabel}
                 data-testid="chat-header-theme-toggle"
               >
@@ -1088,7 +1088,7 @@ export function ChatHeader({
                   "Show keyboard shortcuts"
                 ) as string
               }
-              className={`hidden items-center justify-center rounded-md p-1.5 text-text-subtle hover:bg-surface2 hover:text-text sm:inline-flex ${focusRingClasses}`}
+              className={`hidden items-center justify-center rounded-lg p-1.5 text-text-subtle hover:bg-surface2 hover:text-text sm:inline-flex ${focusRingClasses}`}
               title={t("option:header.keyboardShortcuts", "Keyboard shortcuts")}
             >
               <kbd className="rounded border border-border px-1.5 py-0.5 text-xs font-medium text-text-subtle">

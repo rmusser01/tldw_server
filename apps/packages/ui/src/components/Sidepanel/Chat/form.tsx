@@ -4067,7 +4067,7 @@ export const SidepanelForm = ({
                                         type="button"
                                         onClick={openUploadDialog}
                                         data-testid="chat-upload-image-inline"
-                                        className="inline-flex min-h-8 min-w-8 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 items-center justify-center rounded-md border border-border bg-surface text-text-muted transition-colors hover:bg-surface2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                                        className="inline-flex min-h-8 min-w-8 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 items-center justify-center rounded-lg border border-border bg-surface text-text-muted transition-colors hover:bg-surface2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                                         aria-label={t(
                                           "playground:actions.upload",
                                           "Attach image"
@@ -4092,7 +4092,7 @@ export const SidepanelForm = ({
                                           type="button"
                                           onClick={handleVoiceChatToggle}
                                           disabled={!voiceChatAvailable || isSending}
-                                          className={`rounded-md border p-1 transition hover:bg-surface2 disabled:cursor-not-allowed disabled:opacity-50 ${voiceChatToneClass}`}
+                                          className={`rounded-lg border p-1 transition hover:bg-surface2 disabled:cursor-not-allowed disabled:opacity-50 ${voiceChatToneClass}`}
                                           aria-label={voiceChatStatusLabel}
                                         >
                                           <Headphones className="h-4 w-4" />
@@ -4101,7 +4101,7 @@ export const SidepanelForm = ({
                                       <Popover content={voiceChatSettingsContent} trigger="click">
                                         <button
                                           type="button"
-                                          className="rounded-md border border-border p-1 text-text-muted hover:bg-surface2 hover:text-text"
+                                          className="rounded-lg border border-border p-1 text-text-muted hover:bg-surface2 hover:text-text"
                                           aria-label={t(
                                             "playground:voiceChat.settingsButton",
                                             "Voice chat settings"
@@ -4134,7 +4134,7 @@ export const SidepanelForm = ({
                                           type="button"
                                           onClick={handleDictationToggle}
                                           disabled={!speechAvailable || voiceChatEnabled}
-                                          className={`rounded-md border border-border p-1 text-text-muted hover:bg-surface2 hover:text-text disabled:cursor-not-allowed disabled:opacity-50 ${
+                                          className={`rounded-lg border border-border p-1 text-text-muted hover:bg-surface2 hover:text-text disabled:cursor-not-allowed disabled:opacity-50 ${
                                             speechAvailable &&
                                             ((speechUsesServer && isServerDictating) ||
                                               (!speechUsesServer && isListening))
@@ -4186,7 +4186,7 @@ export const SidepanelForm = ({
                                         onClick={() =>
                                           setCharacterControlsOpen(true)
                                         }
-                                        className="inline-flex h-8 w-8 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 items-center justify-center rounded-md border border-border bg-surface text-text-muted transition-colors hover:bg-surface2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                                        className="inline-flex h-8 w-8 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 items-center justify-center rounded-lg border border-border bg-surface text-text-muted transition-colors hover:bg-surface2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                                         aria-label={t(
                                           "playground:characterRail.title",
                                           "Character controls"
@@ -4202,7 +4202,7 @@ export const SidepanelForm = ({
                                       type="button"
                                       onClick={stopStreamingFromUi}
                                       data-testid="chat-stop-streaming"
-                                      className="rounded-md border border-border p-1 text-text-muted hover:bg-surface2 hover:text-text"
+                                      className="rounded-lg border border-border p-1 text-text-muted hover:bg-surface2 hover:text-text"
                                       title={t(
                                         "playground:composer.stopStreaming",
                                         "Stop streaming response"
@@ -4234,7 +4234,7 @@ export const SidepanelForm = ({
                                           }
                                         : undefined
                                     }
-                                    className="inline-flex min-h-8 [@media(pointer:coarse)]:min-h-11 items-center gap-2 rounded-l-md border border-border bg-surface px-3 text-sm text-text transition-colors hover:bg-surface2"
+                                    className="inline-flex min-h-8 [@media(pointer:coarse)]:min-h-11 items-center gap-2 rounded-l-lg border border-border bg-surface px-3 text-sm text-text transition-colors hover:bg-surface2"
                                   >
                                     {!shouldQueuePrimaryAction && sendWhenEnter ? (
                                       <svg
@@ -4308,7 +4308,7 @@ export const SidepanelForm = ({
                                         type="button"
                                         aria-label={deliveryOptionsLabel}
                                         title={deliveryOptionsLabel}
-                                        className="inline-flex min-h-8 [@media(pointer:coarse)]:min-h-11 items-center rounded-r-md border border-l-0 border-border bg-surface px-2 text-text transition-colors hover:bg-surface2"
+                                        className="inline-flex min-h-8 [@media(pointer:coarse)]:min-h-11 items-center rounded-r-lg border border-l-0 border-border bg-surface px-2 text-text transition-colors hover:bg-surface2"
                                       >
                                         <svg
                                           xmlns="http://www.w3.org/2000/svg"
@@ -4336,7 +4336,7 @@ export const SidepanelForm = ({
                                   <button
                                     type="button"
                                     onClick={() => setOpenModelSettings(true)}
-                                    className={`rounded-md p-1 text-text-muted hover:bg-surface2 hover:text-text ${
+                                    className={`rounded-lg p-1 text-text-muted hover:bg-surface2 hover:text-text ${
                                       streaming ? "border border-border" : ""
                                     }`}
                                     title={t(

@@ -655,7 +655,7 @@ const NotesGraphWorkspace: React.FC<NotesGraphWorkspaceProps> = ({
             })}>
             <button
               type="button"
-              className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md border border-border bg-surface text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg border border-border bg-surface text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
               aria-label={t("option:notesSearch.openMobileSidebar", {
                 defaultValue: "Open notes list"
               })}
@@ -666,7 +666,7 @@ const NotesGraphWorkspace: React.FC<NotesGraphWorkspaceProps> = ({
           {onOpenInEditor ? (
             <button
               type="button"
-              className="inline-flex min-h-11 items-center rounded-md border border-border bg-surface px-3 text-sm text-text hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              className="inline-flex min-h-11 items-center rounded-lg border border-border bg-surface px-3 text-sm text-text hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
               onClick={() => onOpenInEditor(selectedNoteKey || "")}
               data-testid="notes-graph-mobile-back-to-editor">
               {t("option:notesSearch.graphBackToEditor", {

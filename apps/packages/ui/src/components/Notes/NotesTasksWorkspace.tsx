@@ -401,7 +401,7 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
                 type="button"
                 aria-pressed={statusFilter === status}
                 onClick={() => setStatusFilter(status)}
-                className={`rounded-md px-2.5 py-1 text-xs font-medium ${
+                className={`rounded-lg px-2.5 py-1 text-xs font-medium ${
                   statusFilter === status
                     ? "bg-primary text-primary-foreground"
                     : "bg-surface2 text-text-muted hover:text-text"
@@ -424,7 +424,7 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
                 type="button"
                 aria-pressed={projectionFilter === proj}
                 onClick={() => setProjectionFilter(proj)}
-                className={`rounded-md px-2 py-1 text-xs font-medium ${
+                className={`rounded-lg px-2 py-1 text-xs font-medium ${
                   projectionFilter === proj
                     ? "bg-surface2 ring-1 ring-primary text-text"
                     : "bg-surface text-text-muted hover:text-text border border-border"

@@ -20,7 +20,7 @@ import {
  */
 const HEADER_FOCUS_RING_CLASS =
   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
-const HEADER_ICON_CONTROL_CLASS = `rounded-md p-1.5 text-text-muted hover:bg-surface2 hover:text-text sm:p-2 ${HEADER_FOCUS_RING_CLASS}`
+const HEADER_ICON_CONTROL_CLASS = `rounded-lg p-1.5 text-text-muted hover:bg-surface2 hover:text-text sm:p-2 ${HEADER_FOCUS_RING_CLASS}`
 
 /** Opens an extension full-page route in a new tab (a plain window on the web). */
 const openOptionsRoute = (route: string) => {
@@ -229,7 +229,7 @@ export const SidepanelHeaderSimple = ({
             aria-label={sidebarToggleLabel}
             aria-expanded={sidebarOpen}
             onClick={handleSidebarToggle}
-            className={`shrink-0 rounded-md p-1.5 text-text-muted hover:bg-surface2 hover:text-text ${HEADER_FOCUS_RING_CLASS}`}
+            className={`shrink-0 rounded-lg p-1.5 text-text-muted hover:bg-surface2 hover:text-text ${HEADER_FOCUS_RING_CLASS}`}
             title={sidebarToggleLabel}
           >
             <Menu className="size-4" />
@@ -279,7 +279,7 @@ export const SidepanelHeaderSimple = ({
                   "sidepanel:header.renameTitle",
                   "Rename conversation"
                 )}
-                className="w-full rounded-md border border-border bg-surface px-2 py-0.5 text-caption text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                className="w-full rounded-lg border border-border bg-surface px-2 py-0.5 text-caption text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
               />
             ) : (
               onRenameTitle ? (

@@ -212,7 +212,7 @@ export const PlaygroundEmpty = () => {
                 aria-controls="playground-empty-mode-deck"
                 aria-expanded={modesExpanded}
                 onClick={() => setModesExpanded((expanded) => !expanded)}
-                className={`inline-flex items-center justify-center rounded-md border border-border bg-surface2 px-3 py-1.5 text-xs font-medium text-text transition hover:bg-surface ${actionButtonFocusClassName}`}
+                className={`inline-flex items-center justify-center rounded-lg border border-border bg-surface2 px-3 py-1.5 text-xs font-medium text-text transition hover:bg-surface ${actionButtonFocusClassName}`}
               >
                 {t("playground:empty.exploreModes", "Explore chat modes")}
               </button>
@@ -231,7 +231,7 @@ export const PlaygroundEmpty = () => {
                       key={starter.key}
                       type="button"
                       onClick={starter.action}
-                      className={`group flex min-h-[118px] flex-col rounded-2xl border border-border/60 bg-bg/20 px-4 py-4 text-left transition hover:border-primary/40 hover:bg-surface2/60 ${actionButtonFocusClassName}`}
+                      className={`group flex min-h-[118px] flex-col rounded-lg border border-border/60 bg-bg/20 px-4 py-4 text-left transition hover:border-primary/40 hover:bg-surface2/60 ${actionButtonFocusClassName}`}
                     >
                       <div className="flex items-start gap-3">
                         <div className="rounded-xl border border-border/50 bg-surface2/70 p-2 text-text-muted transition group-hover:text-text">

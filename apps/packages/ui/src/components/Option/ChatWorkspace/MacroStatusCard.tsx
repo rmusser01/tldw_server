@@ -80,7 +80,7 @@ export const MacroStatusCard = ({
           {canOpenDetail ? (
             <button
               type="button"
-              className="inline-flex min-h-[32px] items-center rounded-md border border-border px-3 py-1.5 text-xs font-medium text-text transition-colors hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              className="inline-flex min-h-[32px] items-center rounded-lg border border-border px-3 py-1.5 text-xs font-medium text-text transition-colors hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
               onClick={() => onOpenDetail?.(metadata.run_id)}
               aria-label="View macro run detail"
             >
@@ -90,7 +90,7 @@ export const MacroStatusCard = ({
           {canCancel ? (
             <button
               type="button"
-              className="inline-flex min-h-[32px] items-center rounded-md border border-danger/50 px-3 py-1.5 text-xs font-medium text-danger transition-colors hover:bg-danger/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              className="inline-flex min-h-[32px] items-center rounded-lg border border-danger/50 px-3 py-1.5 text-xs font-medium text-danger transition-colors hover:bg-danger/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
               onClick={() => onCancel?.(metadata.run_id)}
               aria-label="Cancel macro run"
             >

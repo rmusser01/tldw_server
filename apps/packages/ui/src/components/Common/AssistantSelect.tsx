@@ -876,7 +876,7 @@ export const AssistantSelect: React.FC<Props> = ({
       </p>
       <button
         type="button"
-        className="rounded-md border border-border bg-surface px-2 py-1 text-xs font-medium text-text hover:bg-surface2"
+        className="rounded-lg border border-border bg-surface px-2 py-1 text-xs font-medium text-text hover:bg-surface2"
         onClick={assistantMeta.retryVerification}>
         {t(
           "playground:characterChatSessions.retryVerification",
@@ -896,7 +896,7 @@ export const AssistantSelect: React.FC<Props> = ({
       <p>{activeTabErrorLabel}</p>
       <button
         type="button"
-        className="rounded-md border border-border bg-surface px-2 py-1 text-xs font-medium text-text hover:bg-surface2"
+        className="rounded-lg border border-border bg-surface px-2 py-1 text-xs font-medium text-text hover:bg-surface2"
         onClick={() => {
           void retryActiveTabLoad()
         }}>
@@ -921,7 +921,7 @@ export const AssistantSelect: React.FC<Props> = ({
             {t("option:assistant.trackedPersonaUnavailable", "Tracked persona chat is unavailable here. Use a persona prompt overlay in a regular chat, or choose a character for tracked chat.")}
           </p>
           {(!onSelectionChange || allowPersonaOverlay) && effectiveAssistantState.mode !== "tracked_character" && effectiveAssistantState.mode !== "tracked_persona" && (
-            <button type="button" disabled={selectionPending} className="mt-2 min-h-[44px] rounded-md border border-border px-3 text-text hover:bg-surface2"
+            <button type="button" disabled={selectionPending} className="mt-2 min-h-[44px] rounded-lg border border-border px-3 text-text hover:bg-surface2"
               onClick={() => {
                 invalidateSelectionLifetime()
                 pendingSelectionModeIntentRef.current = "overlay"
@@ -972,7 +972,7 @@ export const AssistantSelect: React.FC<Props> = ({
                 disabled={selectionPending || waitingForTrackedModels || (entry.kind === "persona" && trackedPersonaUnavailable)}
                 aria-describedby={[personaGuidance, noteId].filter(Boolean).join(" ") || undefined}
                 aria-current={markSelected && isActive ? "true" : undefined}
-                className={`flex min-w-0 flex-1 items-center gap-2 rounded-md border px-3 py-2 text-left text-sm transition ${
+                className={`flex min-w-0 flex-1 items-center gap-2 rounded-lg border px-3 py-2 text-left text-sm transition ${
                   isActive
                     ? "border-primary bg-primary/10 text-text"
                     : "border-border bg-bg text-text hover:bg-surface2"
@@ -1051,7 +1051,7 @@ export const AssistantSelect: React.FC<Props> = ({
             aria-describedby={noneOption.note && !noneOption.selected ? `${noteIdBase}-none` : undefined}
             aria-current={markSelected && noneOption.selected ? "true" : undefined}
             disabled={selectionPending || waitingForTrackedModels}
-            className={`flex w-full items-center gap-2 rounded-md border px-3 py-2 text-left text-sm transition ${
+            className={`flex w-full items-center gap-2 rounded-lg border px-3 py-2 text-left text-sm transition ${
               noneOption.selected
                 ? "border-primary bg-primary/10 text-text"
                 : "border-border bg-bg text-text hover:bg-surface2"
@@ -1160,7 +1160,7 @@ export const AssistantSelect: React.FC<Props> = ({
               role="tab"
               aria-selected={isActive}
               aria-controls={`${pickerId}-panel-${tab.key}`}
-              className={`rounded-t-md px-3 py-2 text-sm transition ${
+              className={`rounded-t-lg px-3 py-2 text-sm transition ${
                 isActive
                   ? "bg-surface2 font-medium text-text"
                   : "text-text-subtle hover:text-text"
@@ -1185,7 +1185,7 @@ export const AssistantSelect: React.FC<Props> = ({
         <div className="border-t border-border p-2">
           <button
             type="button"
-            className="w-full rounded-md px-3 py-2 text-left text-sm font-medium text-text transition hover:bg-surface2"
+            className="w-full rounded-lg px-3 py-2 text-left text-sm font-medium text-text transition hover:bg-surface2"
             onClick={openActorSettings}>
             {actorLabel}
           </button>

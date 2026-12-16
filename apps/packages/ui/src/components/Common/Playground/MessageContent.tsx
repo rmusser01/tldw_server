@@ -329,7 +329,7 @@ export const MessageContent = React.memo(function MessageContent(
                       {canRegenerateImage && (
                         <button
                           type="button"
-                          className="pointer-events-auto inline-flex h-7 w-7 items-center justify-center rounded-full text-text-muted transition hover:bg-surface2 hover:text-text"
+                          className="pointer-events-auto inline-flex h-7 w-7 items-center justify-center rounded-lg text-text-muted transition hover:bg-surface2 hover:text-text"
                           aria-label={t(
                             "playground:imageGeneration.regenerateImage",
                             "Regenerate image"
@@ -353,7 +353,7 @@ export const MessageContent = React.memo(function MessageContent(
                       {onDeleteImage && (
                         <button
                           type="button"
-                          className="pointer-events-auto inline-flex h-7 w-7 items-center justify-center rounded-full text-text-muted transition hover:bg-danger/10 hover:text-danger"
+                          className="pointer-events-auto inline-flex h-7 w-7 items-center justify-center rounded-lg text-text-muted transition hover:bg-danger/10 hover:text-danger"
                           aria-label={t(
                             "playground:imageGeneration.deleteImage",
                             "Delete image"

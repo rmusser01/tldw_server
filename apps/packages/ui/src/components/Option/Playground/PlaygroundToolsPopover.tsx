@@ -125,7 +125,7 @@ export const PlaygroundToolsPopover: React.FC<PlaygroundToolsPopoverProps> =
               onToolsPopoverChange(false)
               onOpenImageGenerate()
             }}
-            className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-text transition hover:bg-surface2">
+            className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-text transition hover:bg-surface2">
             <span className="min-w-0">
               {t("playground:imageGeneration.modalTitle", "Generate image")}
             </span>
@@ -163,7 +163,7 @@ export const PlaygroundToolsPopover: React.FC<PlaygroundToolsPopoverProps> =
                   onToolsPopoverChange(false)
                   onNavigateWebSearchSettings()
                 }}
-                className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-text transition hover:bg-surface2">
+                className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-text transition hover:bg-surface2">
                 <span className="min-w-0">
                   {t(
                     "playground:tools.webSearchOpenSettings",
@@ -269,7 +269,7 @@ export const PlaygroundToolsPopover: React.FC<PlaygroundToolsPopoverProps> =
               <button
                 type="button"
                 onClick={onOpenRawRequest}
-                className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-text transition hover:bg-surface2">
+                className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-text transition hover:bg-surface2">
                 <span className="min-w-0">
                   {t("playground:tools.rawChatRequest", "View raw chat JSON")}
                 </span>
@@ -302,7 +302,7 @@ export const PlaygroundToolsPopover: React.FC<PlaygroundToolsPopoverProps> =
                     type="button"
                     onClick={onVoiceChatToggle}
                     disabled={!voiceChatAvailable || isSending}
-                    className={`flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left transition disabled:cursor-not-allowed disabled:opacity-50 ${
+                    className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition disabled:cursor-not-allowed disabled:opacity-50 ${
                       voiceChatState === "error"
                         ? "text-danger"
                         : voiceChatEnabled && voiceChatState !== "idle"
@@ -350,7 +350,7 @@ export const PlaygroundToolsPopover: React.FC<PlaygroundToolsPopoverProps> =
           onClick={onClearContext}
           disabled={historyLength === 0}
           title={t("tooltip.clearContext")}
-          className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-danger transition hover:bg-danger/10 disabled:cursor-not-allowed disabled:opacity-40 disabled:text-text-muted disabled:hover:bg-transparent">
+          className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-danger transition hover:bg-danger/10 disabled:cursor-not-allowed disabled:opacity-40 disabled:text-text-muted disabled:hover:bg-transparent">
           <span className="min-w-0">
             {t("playground:actions.clearConversation", "Clear conversation")}
           </span>

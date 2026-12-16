@@ -53,7 +53,7 @@ export function SidepanelImportedContextBanner({
           type="button"
           onClick={onRemove}
           aria-label={removeLabel}
-          className="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-text-subtle hover:bg-surface hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+          className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg text-text-subtle hover:bg-surface hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
         >
           <X className="h-4 w-4" aria-hidden="true" />
         </button>

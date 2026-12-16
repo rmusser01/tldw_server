@@ -3971,7 +3971,7 @@ const PlaygroundContent = () => {
       promptSelectControl={
         <button
           type="button"
-          className="inline-flex min-h-[30px] items-center rounded-md border border-border bg-surface2 px-2.5 py-1 text-xs font-medium text-text hover:bg-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+          className="inline-flex min-h-[30px] items-center rounded-lg border border-border bg-surface2 px-2.5 py-1 text-xs font-medium text-text hover:bg-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
           data-cockpit-prompt-select-trigger
           aria-label={toText(
             t("playground:cockpit.selectPrompt", "Edit instructions"),
@@ -4252,7 +4252,7 @@ const PlaygroundContent = () => {
           aria-pressed={focusModeActive}
           title={exitFocusLabel}
           onClick={() => handleChatLayoutModeChange("cockpit")}
-          className="fixed right-3 top-3 z-50 inline-flex min-h-[34px] items-center gap-2 rounded-full border border-border bg-surface/95 px-3 py-1.5 text-xs font-semibold text-text shadow-lg backdrop-blur transition hover:bg-surface2 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus sm:right-4 sm:top-4"
+          className="fixed right-3 top-3 z-50 inline-flex min-h-[34px] items-center gap-2 rounded-lg border border-border bg-surface/95 px-3 py-1.5 text-xs font-semibold text-text shadow-lg backdrop-blur transition hover:bg-surface2 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus sm:right-4 sm:top-4"
         >
           <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
           <span>{exitFocusLabel}</span>
@@ -4411,7 +4411,7 @@ const PlaygroundContent = () => {
                     aria-pressed={focusModeActive}
                     onClick={() => handleChatLayoutModeChange(nextChatLayoutMode)}
                     title={chatLayoutToggleLabel}
-                    className="inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-md px-2 text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                    className="inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-lg px-2 text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                   >
                     <Maximize2 className="h-3 w-3" aria-hidden="true" />
                     <span className="hidden sm:inline">
@@ -4429,7 +4429,7 @@ const PlaygroundContent = () => {
                         shortcut: formatShortcut({ key: "f", modifiers: [getPlatformModifier()] }),
                       } as any) as string
                     }
-                    className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md px-2 text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                    className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg px-2 text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                   >
                     <Search className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
@@ -4444,7 +4444,7 @@ const PlaygroundContent = () => {
                         "Open keyboard shortcuts (?)",
                       ) as string
                     }
-                    className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md px-2 text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                    className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg px-2 text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                   >
                     <Keyboard className="h-3.5 w-3.5" aria-hidden="true" />
                     <span className="sr-only">
@@ -4466,7 +4466,7 @@ const PlaygroundContent = () => {
                         shortcut: formatShortcut({ key: "i", modifiers: [getPlatformModifier()] }),
                       } as any) as string
                     }
-                    className={`inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-md px-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus ${
+                    className={`inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-lg px-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus ${
                       normalizedWorkbenchTab === "inspect"
                         ? "bg-surface2 text-text font-medium"
                         : "text-text-muted hover:bg-surface2 hover:text-text"
@@ -4503,7 +4503,7 @@ const PlaygroundContent = () => {
                         )
                       }
                       title={t("playground:workbench.sideChat", "Side-Chat") as string}
-                      className={`inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-md px-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus ${
+                      className={`inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-lg px-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus ${
                         normalizedWorkbenchTab === "side-chat"
                           ? "bg-surface2 text-text font-medium"
                           : "text-text-muted hover:bg-surface2 hover:text-text"

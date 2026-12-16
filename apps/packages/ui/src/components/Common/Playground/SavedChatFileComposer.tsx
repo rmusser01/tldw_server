@@ -133,7 +133,7 @@ export function SavedChatFileComposer({
       />
       <button
         type="button"
-        className="inline-flex items-center gap-1 rounded px-2 py-1 hover:bg-surface"
+        className="inline-flex items-center gap-1 rounded-lg px-2 py-1 hover:bg-surface"
         disabled={busy || progress}
         onClick={() => input.current?.click()}
       >
@@ -145,7 +145,7 @@ export function SavedChatFileComposer({
           <span>{selected.files.map((f) => f.name).join(", ")}</span>
           <button
             type="button"
-            className="rounded border border-border px-2 py-1 text-text"
+            className="rounded-lg border border-border px-2 py-1 text-text"
             disabled={busy || progress || state.capture?.status !== "captured"}
             onClick={() => void save()}
           >

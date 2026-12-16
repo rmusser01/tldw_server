@@ -30,7 +30,7 @@ export function PlaygroundImageProviderMenu({
           type="button"
           title={t("playground:imageBackend.tooltip", "Default image provider for /generate-image.")}
           aria-label={triggerLabel}
-          className="flex w-full items-center justify-between rounded-md px-2 py-1 text-sm text-text transition hover:bg-surface2"
+          className="flex w-full items-center justify-between rounded-lg px-2 py-1 text-sm text-text transition hover:bg-surface2"
         >
           <span className="flex min-w-0 items-center gap-2">
             <ImageIcon className="h-4 w-4 text-text-subtle" aria-hidden="true" />

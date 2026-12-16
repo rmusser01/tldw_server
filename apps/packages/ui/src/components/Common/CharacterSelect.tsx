@@ -1212,7 +1212,7 @@ export const CharacterSelect: React.FC<Props> = ({
             </span>
             <button
               type="button"
-              className="rounded p-0.5 text-text-subtle transition hover:bg-surface2"
+              className="rounded-lg p-0.5 text-text-subtle transition hover:bg-surface2"
               onMouseDown={(event) => {
                 event.preventDefault()
                 event.stopPropagation()

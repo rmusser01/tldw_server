@@ -1573,7 +1573,7 @@ export const NotesDockPanel: React.FC = () => {
                       type="button"
                       onClick={() => handleCloseNoteTab(note.localId)}
                       className={classNames(
-                        "rounded-full text-text-muted hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50",
+                        "rounded-lg text-text-muted hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50",
                         note.localId === activeNoteId && "text-primary hover:text-primary"
                       )}
                       aria-label={t("option:notesDock.closeTab", "Close note")}

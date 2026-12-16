@@ -912,7 +912,7 @@ export const SidepanelChatSidebar = ({
                     e.stopPropagation()
                     togglePinned(tab.id)
                   }}
-                  className="rounded p-1 text-text-subtle hover:bg-surface2 hover:text-text"
+                  className="rounded-lg p-1 text-text-subtle hover:bg-surface2 hover:text-text"
                   aria-label={tab.pinned ? t("common:unpin", "Unpin") : t("common:pin", "Pin")}
                   title={tab.pinned ? t("common:unpin", "Unpin") : t("common:pin", "Pin")}
                 >
@@ -926,7 +926,7 @@ export const SidepanelChatSidebar = ({
                     e.stopPropagation()
                     onCloseTab(tab.id)
                   }}
-                  className="rounded p-1 text-text-subtle hover:bg-surface2 hover:text-text"
+                  className="rounded-lg p-1 text-text-subtle hover:bg-surface2 hover:text-text"
                   aria-label={t("common:close", "Close")}
                   title={t("common:close", "Close")}
                 >
@@ -1342,7 +1342,7 @@ export const SidepanelChatSidebar = ({
               type="button"
               data-testid="sidepanel-sidebar-new-chat"
               onClick={onNewTab}
-              className="rounded-md p-2 text-text-muted hover:bg-surface2 hover:text-text"
+              className="rounded-lg p-2 text-text-muted hover:bg-surface2 hover:text-text"
               aria-label={t("common:chatSidebar.newChat", "New Chat")}
               title={t("common:chatSidebar.newChat", "New Chat")}
             >
@@ -1360,7 +1360,7 @@ export const SidepanelChatSidebar = ({
               type="button"
               onClick={toggleSelectionMode}
               className={classNames(
-                "rounded-md p-2",
+                "rounded-lg p-2",
                 selectionMode
                   ? "bg-surface2 text-text"
                   : "text-text-muted hover:bg-surface2 hover:text-text"
@@ -1381,7 +1381,7 @@ export const SidepanelChatSidebar = ({
                 type="button"
                 aria-label={t("common:chatSidebar.collapse", "Collapse sidebar")}
                 onClick={() => onClose?.()}
-                className="rounded-md p-2 text-text-muted hover:bg-surface2 hover:text-text"
+                className="rounded-lg p-2 text-text-muted hover:bg-surface2 hover:text-text"
                 title={t("common:chatSidebar.collapse", "Collapse sidebar")}
               >
                 <ChevronLeft className="size-4" />
@@ -1439,7 +1439,7 @@ export const SidepanelChatSidebar = ({
             <button
               type="button"
               onClick={openBulkFolderPicker}
-              className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs text-text hover:bg-surface2"
+              className="inline-flex items-center gap-1 rounded-lg border border-border px-2 py-1 text-xs text-text hover:bg-surface2"
               disabled={selectedTabIds.length === 0}
             >
               <FolderPlus className="size-3.5" />
@@ -1448,7 +1448,7 @@ export const SidepanelChatSidebar = ({
             <button
               type="button"
               onClick={openBulkTagPicker}
-              className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs text-text hover:bg-surface2"
+              className="inline-flex items-center gap-1 rounded-lg border border-border px-2 py-1 text-xs text-text hover:bg-surface2"
               disabled={selectedTabIds.length === 0}
             >
               <Tag className="size-3.5" />
@@ -1457,7 +1457,7 @@ export const SidepanelChatSidebar = ({
             <button
               type="button"
               onClick={requestBulkDelete}
-              className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs text-danger hover:bg-surface2"
+              className="inline-flex items-center gap-1 rounded-lg border border-border px-2 py-1 text-xs text-danger hover:bg-surface2"
               disabled={selectedTabIds.length === 0}
               aria-label={t("common:delete", "Delete")}
               title={t("common:delete", "Delete")}

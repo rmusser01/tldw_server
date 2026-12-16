@@ -274,7 +274,7 @@ const NotesStudioView: React.FC<NotesStudioViewProps> = ({
           </label>
           <select
             id="notes-studio-paper-size-select"
-            className={`min-w-[110px] rounded border px-2 py-1 text-sm ${lightPaperSelectClass}`}
+            className={`min-w-[110px] rounded-lg border px-2 py-1 text-sm ${lightPaperSelectClass}`}
             value={paperSize}
             onChange={(event) => onPaperSizeChange(event.target.value as NotesStudioPaperSize)}
             data-testid="notes-studio-paper-size-select"

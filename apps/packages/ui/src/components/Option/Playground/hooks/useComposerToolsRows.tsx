@@ -30,7 +30,7 @@ export type ComposerToolsRowsInput = {
   interactive: { on: boolean; sending: boolean; onToggle: () => void }
 }
 
-const chevron = "inline-flex h-8 w-8 items-center justify-center rounded-md text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+const chevron = "inline-flex h-8 w-8 items-center justify-center rounded-lg text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
 
 /** The Tools rows, grouped by how long their values last. */
 export function useComposerToolsRows(input: ComposerToolsRowsInput): { thisChat: React.ReactNode; nextMessage: React.ReactNode } {

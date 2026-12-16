@@ -16,10 +16,10 @@ export type ContextStagingCardProps = {
 }
 
 const actionButtonClass =
-  "inline-flex min-h-11 min-w-11 items-center justify-center rounded-md border border-border px-2.5 py-1 text-xs font-medium text-text transition-colors hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50 xl:min-h-8"
+  "inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg border border-border px-2.5 py-1 text-xs font-medium text-text transition-colors hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50 xl:min-h-8"
 
 const primaryButtonClass =
-  "inline-flex min-h-11 min-w-11 items-center justify-center rounded-md bg-primaryStrong px-2.5 py-1 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50 xl:min-h-8"
+  "inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg bg-primaryStrong px-2.5 py-1 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50 xl:min-h-8"
 
 export const ContextStagingCard = ({
   sources,

@@ -5871,7 +5871,7 @@ export const PlaygroundForm = ({
         disabled={isSending}
         aria-label={voiceChatStatusLabel}
         data-testid="voice-chat-button"
-        className={`flex items-center gap-1.5 rounded-full px-2 py-1.5 text-sm transition ${
+        className={`flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-sm transition ${
           voiceChat.state === "error"
             ? "bg-danger/10 text-danger"
             : voiceChatEnabled && voiceChat.state !== "idle"
@@ -6264,9 +6264,9 @@ export const PlaygroundForm = ({
                 <div role="status" aria-label={t("mediaHandoff.conflictLabel", "Media handoff conflict")} className="mb-2 rounded-md border border-border bg-surface2 px-3 py-2 text-xs text-text">
                   <p>{t("mediaHandoff.conflict", "Your composer already has a draft. Insert the media source, replace your draft, or cancel the import.")}</p>
                   <div className="flex flex-wrap gap-2">
-                    <button type="button" className="min-h-7 rounded border border-border px-3 py-1" onClick={() => { void acceptMediaHandoff(mediaHandoffConflict.token, mediaHandoffConflict.owner, "insert"); }}>{t("mediaHandoff.insert", "Insert media source")}</button>
-                    <button type="button" className="min-h-7 rounded border border-border px-3 py-1" onClick={() => { void acceptMediaHandoff(mediaHandoffConflict.token, mediaHandoffConflict.owner, "replace"); }}>{t("mediaHandoff.replace", "Replace current draft")}</button>
-                    <button type="button" className="min-h-7 rounded border border-border px-3 py-1" onClick={cancelMediaHandoff}>{t("mediaHandoff.cancel", "Cancel import")}</button>
+                    <button type="button" className="min-h-7 rounded-lg border border-border px-3 py-1" onClick={() => { void acceptMediaHandoff(mediaHandoffConflict.token, mediaHandoffConflict.owner, "insert"); }}>{t("mediaHandoff.insert", "Insert media source")}</button>
+                    <button type="button" className="min-h-7 rounded-lg border border-border px-3 py-1" onClick={() => { void acceptMediaHandoff(mediaHandoffConflict.token, mediaHandoffConflict.owner, "replace"); }}>{t("mediaHandoff.replace", "Replace current draft")}</button>
+                    <button type="button" className="min-h-7 rounded-lg border border-border px-3 py-1" onClick={cancelMediaHandoff}>{t("mediaHandoff.cancel", "Cancel import")}</button>
                   </div>
                 </div>
               ) : null}
@@ -6439,7 +6439,7 @@ export const PlaygroundForm = ({
                         onClick={insertHandoffDraft}
                         disabled={sidepanelImportPending}
                         aria-busy={sidepanelImportPending || undefined}
-                        className="min-h-11 rounded border border-border bg-surface px-3 py-1 text-xs text-text hover:bg-elevated focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                        className="min-h-11 rounded-lg border border-border bg-surface px-3 py-1 text-xs text-text hover:bg-elevated focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                       >
                         {t(
                           sidepanelContextOnlyCopy ? "playground:sidepanelHandoff.addPageReferences" : "playground:sidepanelHandoff.insert",
@@ -6451,7 +6451,7 @@ export const PlaygroundForm = ({
                         onClick={replaceWithHandoffDraft}
                         disabled={sidepanelImportPending}
                         aria-busy={sidepanelImportPending || undefined}
-                        className="min-h-11 rounded border border-border bg-surface px-3 py-1 text-xs text-text hover:bg-elevated focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                        className="min-h-11 rounded-lg border border-border bg-surface px-3 py-1 text-xs text-text hover:bg-elevated focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                       >
                         {t(
                           "playground:sidepanelHandoff.replace",
@@ -6461,13 +6461,13 @@ export const PlaygroundForm = ({
                       </> : null}
                       {sidepanelHandoffConflict.handoff.hasText === false && sidepanelOptionReview.length > 0 ? <button
                         type="button" onClick={applySidepanelOptions} disabled={sidepanelImportPending || !includeSidepanelOptions}
-                        className="min-h-11 rounded border border-border bg-surface px-3 py-1 text-xs text-text focus-visible:ring-2 focus-visible:ring-focus">
+                        className="min-h-11 rounded-lg border border-border bg-surface px-3 py-1 text-xs text-text focus-visible:ring-2 focus-visible:ring-focus">
                         {t("playground:sidepanelHandoff.applySettings", "Apply settings")}
                       </button> : null}
                       <button
                         type="button"
                         onClick={cancelHandoffImport}
-                        className="min-h-11 rounded border border-border bg-surface px-3 py-1 text-xs text-text hover:bg-elevated focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                        className="min-h-11 rounded-lg border border-border bg-surface px-3 py-1 text-xs text-text hover:bg-elevated focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                       >
                         {sidepanelHandoffConflict.handoff.hasText === false ? t("playground:sidepanelHandoff.dismissCopy", "Dismiss copy") : t("playground:sidepanelHandoff.cancel", "Cancel import")}
                       </button>
@@ -6478,7 +6478,7 @@ export const PlaygroundForm = ({
               {sidepanelImportReceipt ? (
                 <div role="status" className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-surface2 px-3 py-2 text-xs text-text">
                   <p className="min-w-0 flex-1">{sidepanelImportReceipt.description}</p>
-                  <button type="button" onClick={dismissSidepanelImportReceipt} className="min-h-7 rounded border border-border px-3 py-1 focus-visible:ring-2 focus-visible:ring-focus">
+                  <button type="button" onClick={dismissSidepanelImportReceipt} className="min-h-7 rounded-lg border border-border px-3 py-1 focus-visible:ring-2 focus-visible:ring-focus">
                     {t("playground:sidepanelHandoff.dismissReceipt", "Dismiss notice")}
                   </button>
                 </div>
@@ -6858,7 +6858,7 @@ export const PlaygroundForm = ({
                                     "Clear reply target",
                                   ) as string
                                 }
-                                className="rounded p-1 text-text-subtle hover:bg-surface hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                                className="rounded-lg p-1 text-text-subtle hover:bg-surface hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                               >
                                 <X className="h-3.5 w-3.5" aria-hidden="true" />
                               </button>

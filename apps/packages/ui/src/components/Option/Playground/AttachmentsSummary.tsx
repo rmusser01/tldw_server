@@ -205,7 +205,7 @@ export const AttachmentsSummary: React.FC<AttachmentsSummaryProps> = ({
             <button
               type="button"
               onClick={handleClearAll}
-              className="ml-2 rounded p-1 text-text-subtle hover:bg-surface2 hover:text-text"
+              className="ml-2 rounded-lg p-1 text-text-subtle hover:bg-surface2 hover:text-text"
               aria-label={t("playground:attachments.clearAll", "Clear all") as string}
               title={t("playground:attachments.clearAll", "Clear all") as string}
             >
@@ -229,7 +229,7 @@ export const AttachmentsSummary: React.FC<AttachmentsSummaryProps> = ({
                 type="button"
                 data-testid="attachments-switch-vision-model"
                 onClick={onSwitchVisionModel}
-                className="rounded border border-warn/40 bg-surface px-2 py-0.5 font-medium text-text hover:bg-surface2"
+                className="rounded-lg border border-warn/40 bg-surface px-2 py-0.5 font-medium text-text hover:bg-surface2"
               >
                 {t("playground:attachments.switchVisionModel", "Switch model")}
               </button>
@@ -239,7 +239,7 @@ export const AttachmentsSummary: React.FC<AttachmentsSummaryProps> = ({
                 type="button"
                 data-testid="attachments-remove-all-images"
                 onClick={handleClearImages}
-                className="rounded border border-warn/40 bg-surface px-2 py-0.5 font-medium text-text hover:bg-surface2"
+                className="rounded-lg border border-warn/40 bg-surface px-2 py-0.5 font-medium text-text hover:bg-surface2"
               >
                 {t("playground:attachments.removeImages", "Remove images")}
               </button>
@@ -296,7 +296,7 @@ export const AttachmentsSummary: React.FC<AttachmentsSummaryProps> = ({
                             onRemoveImage()
                           }
                         }}
-                        className="absolute -top-1 -left-1 z-10 flex items-center justify-center rounded-full border border-border bg-surface p-0.5 text-text hover:bg-surface2"
+                        className="absolute -top-1 -left-1 z-10 flex items-center justify-center rounded-lg border border-border bg-surface p-0.5 text-text hover:bg-surface2"
                         aria-label={
                           `${t("common:remove", "Remove")} ${stagedImg.filename || `image ${index + 1}`}`
                         }
@@ -401,7 +401,7 @@ export const AttachmentsSummary: React.FC<AttachmentsSummaryProps> = ({
                         <button
                           type="button"
                           onClick={() => onRemoveFile(file.id)}
-                          className="absolute -top-1 -right-1 invisible rounded-full border border-border bg-surface p-0.5 text-text shadow-sm group-hover:visible hover:bg-surface2"
+                          className="absolute -top-1 -right-1 invisible rounded-lg border border-border bg-surface p-0.5 text-text shadow-sm group-hover:visible hover:bg-surface2"
                           aria-label={t("common:remove", "Remove") as string}
                           title={t("common:remove", "Remove") as string}
                         >
@@ -437,7 +437,7 @@ export const AttachmentsSummary: React.FC<AttachmentsSummaryProps> = ({
                   <button
                     type="button"
                     onClick={onOpenKnowledgePanel}
-                    className="rounded border border-warn/40 bg-surface px-2 py-0.5 font-medium text-warn hover:bg-warn/10"
+                    className="rounded-lg border border-warn/40 bg-surface px-2 py-0.5 font-medium text-warn hover:bg-warn/10"
                   >
                     {t(
                       "playground:attachments.reviewInKnowledge",
@@ -449,7 +449,7 @@ export const AttachmentsSummary: React.FC<AttachmentsSummaryProps> = ({
                   <button
                     type="button"
                     onClick={onClearFiles}
-                    className="rounded border border-warn/40 bg-surface px-2 py-0.5 font-medium text-warn hover:bg-warn/10"
+                    className="rounded-lg border border-warn/40 bg-surface px-2 py-0.5 font-medium text-warn hover:bg-warn/10"
                   >
                     {t(
                       "playground:attachments.clearLargeFiles",

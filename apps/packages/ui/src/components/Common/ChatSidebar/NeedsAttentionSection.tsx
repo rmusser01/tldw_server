@@ -113,7 +113,7 @@ export const NeedsAttentionSection: React.FC<NeedsAttentionSectionProps> = ({
                 <button
                   type="button"
                   onClick={() => onSelectItem(item)}
-                  className="flex min-w-0 flex-1 items-start gap-2 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-focus rounded"
+                  className="flex min-w-0 flex-1 items-start gap-2 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-focus rounded-lg"
                 >
                   <span className="mt-0.5">{getAttentionIcon(item.kind)}</span>
                   <span className="min-w-0 flex-1">
@@ -134,7 +134,7 @@ export const NeedsAttentionSection: React.FC<NeedsAttentionSectionProps> = ({
                     )}
                     title={t("common:chatSidebar.markRead", "Mark as read")}
                     onClick={() => onDismissItem(item)}
-                    className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded text-text-muted hover:bg-surface hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                    className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-text-muted hover:bg-surface hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                   >
                     <Check className="size-3.5" aria-hidden="true" />
                   </button>

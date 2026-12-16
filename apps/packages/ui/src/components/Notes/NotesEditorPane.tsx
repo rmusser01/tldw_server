@@ -2010,7 +2010,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                       <button
                         key={`toc-${entry.id}-${entry.offset}`}
                         type="button"
-                        className="block w-full rounded px-2 py-1 text-left text-xs text-text hover:bg-elevated"
+                        className="block w-full rounded-lg px-2 py-1 text-left text-xs text-text hover:bg-elevated"
                         style={{ paddingLeft: `${8 + (entry.level - 1) * 12}px` }}
                         onClick={() => handleTocJump(entry)}
                         data-testid={`notes-toc-item-${entry.id}`}

@@ -97,7 +97,7 @@ const OverflowMenuItem: React.FC<{
         aria-disabled={disabled || undefined}
         aria-describedby={reason ? reasonId : undefined}
         title={reason ?? undefined}
-        className={`flex min-h-[44px] min-w-[44px] w-full items-center gap-2 rounded-md px-3 py-2 text-xs transition hover:bg-surface2 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 ${
+        className={`flex min-h-[44px] min-w-[44px] w-full items-center gap-2 rounded-lg px-3 py-2 text-xs transition hover:bg-surface2 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 ${
           danger
             ? "text-danger hover:text-danger"
             : active
@@ -586,7 +586,7 @@ export function MessageActionsBar({
               title={t("playground:actions.previousVariant", "Previous response") as string}
               onClick={() => canSwipePrev && onSwipePrev?.()}
               disabled={!canSwipePrev}
-              className={`flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full transition-colors ${
+              className={`flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg transition-colors ${
                 canSwipePrev ? "text-text-subtle hover:text-text" : "text-text-muted/50"
               }`}
             >
@@ -605,7 +605,7 @@ export function MessageActionsBar({
               title={t("playground:actions.nextVariant", "Next response") as string}
               onClick={() => canSwipeNext && onSwipeNext?.()}
               disabled={!canSwipeNext}
-              className={`flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full transition-colors ${
+              className={`flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg transition-colors ${
                 canSwipeNext ? "text-text-subtle hover:text-text" : "text-text-muted/50"
               }`}
             >

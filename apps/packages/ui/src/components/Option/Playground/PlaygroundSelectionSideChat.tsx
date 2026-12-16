@@ -272,7 +272,7 @@ export const PlaygroundSelectionSideChat: React.FC<
               handleStop()
               onDiscard()
             }}
-            className="inline-flex min-h-7 shrink-0 items-center gap-1 rounded px-2 font-medium text-text-muted hover:bg-surface hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+            className="inline-flex min-h-7 shrink-0 items-center gap-1 rounded-lg px-2 font-medium text-text-muted hover:bg-surface hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
           >
             <Trash2 className="size-3" aria-hidden="true" />
             <span>{t("common:discard", "Discard")}</span>
@@ -307,7 +307,7 @@ export const PlaygroundSelectionSideChat: React.FC<
                   key={suggestion}
                   type="button"
                   onClick={() => void sendQuestion(suggestion, turns)}
-                  className="max-w-full break-words rounded-full border border-border bg-surface px-2.5 py-1 text-text hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                  className="max-w-full break-words rounded-lg border border-border bg-surface px-2.5 py-1 text-text hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                 >
                   {suggestion}
                 </button>
@@ -434,7 +434,7 @@ export const PlaygroundSelectionSideChat: React.FC<
               data-testid="sidechat-stop-button"
               onClick={handleStop}
               aria-label={t("common:stop", "Stop")}
-              className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md border border-border bg-surface2 text-text hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg border border-border bg-surface2 text-text hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             >
               <Square className="size-3.5" aria-hidden="true" />
             </button>
@@ -444,7 +444,7 @@ export const PlaygroundSelectionSideChat: React.FC<
               data-testid="sidechat-send-button"
               disabled={!draft.trim()}
               aria-label={t("common:send", "Send")}
-              className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md bg-primary text-primary-foreground hover:bg-primaryStrong disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg bg-primary text-primary-foreground hover:bg-primaryStrong disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             >
               <Send className="size-3.5" aria-hidden="true" />
             </button>

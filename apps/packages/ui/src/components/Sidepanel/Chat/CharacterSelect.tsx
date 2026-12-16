@@ -1567,7 +1567,7 @@ export const CharacterSelect: React.FC<Props> = ({
                 data-picker-result=""
                 aria-pressed={isActive}
                 type="button"
-                className={`w-full rounded-md border px-3 py-2 text-left text-sm transition ${
+                className={`w-full rounded-lg border px-3 py-2 text-left text-sm transition ${
                   isActive
                     ? "border-primary bg-primary/10 text-text"
                     : "border-border bg-bg text-text hover:bg-surface2"
@@ -1714,7 +1714,7 @@ export const CharacterSelect: React.FC<Props> = ({
                       key={tab}
                       aria-pressed={isActive}
                       type="button"
-                      className={`rounded-t-md px-3 py-2 text-sm transition ${
+                      className={`rounded-t-lg px-3 py-2 text-sm transition ${
                         isActive
                           ? "bg-surface2 font-medium text-text"
                           : "text-text-subtle hover:text-text"

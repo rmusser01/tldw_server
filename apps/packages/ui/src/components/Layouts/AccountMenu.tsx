@@ -85,7 +85,7 @@ export function AccountMenu({
   }
 
   const rowClass =
-    "flex min-h-11 w-full items-center gap-3 rounded-md px-3 py-2 text-sm text-text hover:bg-surface2 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+    "flex min-h-11 w-full items-center gap-3 rounded-lg px-3 py-2 text-sm text-text hover:bg-surface2 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
   const notificationStatus = {
     idle: null,
     active: null,

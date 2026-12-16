@@ -299,7 +299,7 @@ export const QuickBranchButton: React.FC<QuickBranchButtonProps> = ({
       <button
         type="button"
         onClick={() => onBranch(messageIndex)}
-        className={`rounded p-1 text-text-muted opacity-0 transition-opacity group-hover:opacity-100 hover:bg-surface2 hover:text-text ${className || ""}`}>
+        className={`rounded-lg p-1 text-text-muted opacity-0 transition-opacity group-hover:opacity-100 hover:bg-surface2 hover:text-text ${className || ""}`}>
         <GitFork className="h-3.5 w-3.5" />
       </button>
     </Tooltip>
@@ -332,7 +332,7 @@ export const BranchIndicator: React.FC<BranchIndicatorProps> = ({
       <button
         type="button"
         onClick={onClick}
-        className={`flex items-center gap-1 rounded bg-accent/10 px-1.5 py-0.5 text-caption font-medium text-accent hover:bg-accent/20 ${className || ""}`}>
+        className={`flex items-center gap-1 rounded-lg bg-accent/10 px-1.5 py-0.5 text-caption font-medium text-accent hover:bg-accent/20 ${className || ""}`}>
         <GitBranch className="h-3 w-3" />
         {branchCount}
       </button>

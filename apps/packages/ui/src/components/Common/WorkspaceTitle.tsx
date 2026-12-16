@@ -20,7 +20,7 @@ export const WorkspaceTitle = React.forwardRef<HTMLButtonElement, WorkspaceTitle
         type="button"
         title={editLabel}
         onClick={onEdit}
-        className={`w-full rounded text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-focus ${
+        className={`w-full rounded-lg text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-focus ${
           trial
             ? "flex min-h-7 min-w-0 items-center gap-1 px-1 hover:bg-surface2 focus-visible:ring-inset [@media(pointer:coarse)]:min-h-11"
             : "block truncate focus-visible:ring-offset-2 focus-visible:ring-offset-bg"

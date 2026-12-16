@@ -144,7 +144,7 @@ export const PlaygroundWorkspaceBindingBar: React.FC<PlaygroundWorkspaceBindingB
           aria-label="Select workspace"
           value={activeWorkspaceId || ""}
           onChange={(e) => onSelectWorkspace?.(e.target.value || null)}
-          className="min-h-8 min-w-0 max-w-full grow basis-40 rounded-md border border-border bg-surface2 py-1 pl-2 pr-8 text-caption text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+          className="min-h-8 min-w-0 max-w-full grow basis-40 rounded-lg border border-border bg-surface2 py-1 pl-2 pr-8 text-caption text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
         >
           <option value="">No workspace bound (calm chat)</option>
           {workspaces.map((ws) => (
@@ -158,7 +158,7 @@ export const PlaygroundWorkspaceBindingBar: React.FC<PlaygroundWorkspaceBindingB
           <button
             type="button"
             {...scratchAction(onStartScratch)}
-            className="inline-flex min-h-8 items-center gap-1 rounded-md border border-border bg-surface2 px-2 py-1 font-medium text-text hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+            className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-border bg-surface2 px-2 py-1 font-medium text-text hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
           >
             <FolderPlus className="size-3.5 text-primary" aria-hidden="true" />
             Private Scratch
@@ -176,12 +176,12 @@ export const PlaygroundWorkspaceBindingBar: React.FC<PlaygroundWorkspaceBindingB
             onChange={(e) => setPromoteName(e.target.value)}
             placeholder="Name to promote scratch..."
             aria-label="Promoted workspace name"
-            className="min-h-8 min-w-0 grow basis-36 rounded-md border border-border bg-surface px-2 py-1 text-caption text-text placeholder:text-text-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+            className="min-h-8 min-w-0 grow basis-36 rounded-lg border border-border bg-surface px-2 py-1 text-caption text-text placeholder:text-text-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
           />
           <button
             type="button"
             {...scratchAction(() => onPromoteScratch(promoteName.trim() || "Promoted Scratch"))}
-            className="inline-flex min-h-8 items-center gap-1 rounded-md bg-primary px-2.5 py-1 font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+            className="inline-flex min-h-8 items-center gap-1 rounded-lg bg-primary px-2.5 py-1 font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
           >
             <Sparkles className="size-3" aria-hidden="true" />
             Promote
@@ -223,7 +223,7 @@ export const PlaygroundWorkspaceBindingBar: React.FC<PlaygroundWorkspaceBindingB
               onChange={(e) => setSourceQuery(e.target.value)}
               placeholder="Filter workspace sources..."
               aria-label="Filter workspace sources"
-              className="min-h-8 w-full rounded-md border border-border bg-surface2 py-1 pl-7 pr-2 text-caption text-text placeholder:text-text-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              className="min-h-8 w-full rounded-lg border border-border bg-surface2 py-1 pl-7 pr-2 text-caption text-text placeholder:text-text-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             />
           </div>
 
@@ -235,7 +235,7 @@ export const PlaygroundWorkspaceBindingBar: React.FC<PlaygroundWorkspaceBindingB
                   onClick={() => onToggleSourceStage?.(src.id)}
                   aria-pressed={src.staged}
                   className={cn(
-                    "flex min-h-8 w-full items-center justify-between gap-2 rounded-md border px-2 py-1 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus",
+                    "flex min-h-8 w-full items-center justify-between gap-2 rounded-lg border px-2 py-1 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus",
                     src.staged
                       ? "border-primary/50 bg-surface2 text-text"
                       : "border-border bg-surface text-text-muted hover:text-text"

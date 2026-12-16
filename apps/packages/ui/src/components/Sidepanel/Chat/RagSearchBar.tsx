@@ -947,7 +947,7 @@ export const RagSearchBar: React.FC<Props> = ({
               <div className="flex-1">
                 <p className="text-xs text-text">{t("sidepanel:rag.hint.message", "Search your knowledge base and insert results into your message.")}</p>
               </div>
-              <button type="button" onClick={() => search.setRagHintSeen(true)} className="rounded p-1 text-text-subtle hover:bg-surface" aria-label={t("sidepanel:rag.hint.dismiss", "Dismiss")} title={t("sidepanel:rag.hint.dismiss", "Dismiss")}>
+              <button type="button" onClick={() => search.setRagHintSeen(true)} className="rounded-lg p-1 text-text-subtle hover:bg-surface" aria-label={t("sidepanel:rag.hint.dismiss", "Dismiss")} title={t("sidepanel:rag.hint.dismiss", "Dismiss")}>
                 <X className="h-3.5 w-3.5" />
               </button>
             </div>

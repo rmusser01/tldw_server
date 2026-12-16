@@ -76,7 +76,7 @@ export function SavedChatFiles({
           <button
             key={file.position}
             type="button"
-            className="inline-flex items-center gap-1.5 rounded border border-border bg-surface px-2 py-1 text-sm text-text"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2 py-1 text-sm text-text"
             aria-label={t("chat.downloadOriginal", {
               defaultValue: "Download {{name}}",
               name

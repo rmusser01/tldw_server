@@ -397,7 +397,7 @@ export function HeaderShortcuts({
                 type="button"
                 onClick={() => setActiveCategory(ALL_CATEGORY)}
                 className={cn(
-                  "flex items-center justify-between rounded-md px-3 py-1.5 text-left text-sm transition",
+                  "flex items-center justify-between rounded-lg px-3 py-1.5 text-left text-sm transition",
                   activeCategory === ALL_CATEGORY
                     ? "bg-primary/10 font-medium text-primary"
                     : "text-text-muted hover:bg-surface2 hover:text-text"
@@ -421,7 +421,7 @@ export function HeaderShortcuts({
                     type="button"
                     onClick={() => setActiveCategory(group.id)}
                     className={cn(
-                      "flex items-center justify-between rounded-md px-3 py-1.5 text-left text-sm transition",
+                      "flex items-center justify-between rounded-lg px-3 py-1.5 text-left text-sm transition",
                       isActive
                         ? "bg-primary/10 font-medium text-primary"
                         : isDimmed
@@ -643,7 +643,7 @@ export function HeaderShortcuts({
               type="button"
               onClick={handleDisplayModeToggle}
               aria-pressed={displayMode === "legacy"}
-              className="rounded border border-border bg-surface2 px-2 py-1 text-xs text-text hover:bg-elevated"
+              className="rounded-lg border border-border bg-surface2 px-2 py-1 text-xs text-text hover:bg-elevated"
             >
               {displayMode === "current"
                 ? t("option:header.launcherLegacySheetView", "Legacy sheet view")

@@ -344,7 +344,7 @@ export const MessageSource: React.FC<Props> = ({
             <button
               type="button"
               onClick={onOpenKnowledgePanel}
-              className="rounded-md border border-border bg-surface2 px-2 py-0.5 text-text-subtle hover:text-text"
+              className="rounded-lg border border-border bg-surface2 px-2 py-0.5 text-text-subtle hover:text-text"
             >
               {t("sourceOpenKnowledgePanel", "Open Search & Context")}
             </button>

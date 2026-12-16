@@ -131,7 +131,7 @@ const KeywordPickerModal: React.FC<KeywordPickerModalProps> = ({
           onChange={(event) =>
             onSortModeChange(event.target.value as 'frequency_desc' | 'alpha_asc' | 'alpha_desc')
           }
-          className="w-full rounded-md border border-border bg-surface px-2 py-1.5 text-sm text-text"
+          className="w-full rounded-lg border border-border bg-surface px-2 py-1.5 text-sm text-text"
           data-testid="notes-keyword-picker-sort-select"
           aria-label={t('option:notesSearch.keywordPickerSortAriaLabel', {
             defaultValue: 'Sort tags'

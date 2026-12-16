@@ -38,7 +38,7 @@ const filesUnder = (root: string) =>
 const commonPrefixes = [
   "Chat", "CharacterSelect", "AssistantSelect", "ModelSelect", "McpToolSelector", "Markdown",
   "CodeBlock", "TableBlock", "PromptSelect", "PromptSearch", "PageHelpModal", "HighlightedCode",
-  "ManagedMarkdownImage", "MyChatIdentityMenu", "CodeCopyButton", "WorkspaceListDensity", "WorkspaceSaveDetails"
+  "ManagedMarkdownImage", "MyChatIdentityMenu", "CodeCopyButton", "Workspace"
 ]
 
 const knowledgeFiles = filesUnder("packages/ui/src/components/Knowledge")
@@ -88,11 +88,18 @@ const authority = buildTokenAuthority({
 const COLOR_UTILITY =
   /^(?:bg|text|border|ring|outline|fill|stroke|divide|placeholder|from|via|to|accent|caret|decoration|shadow)-[a-zA-Z][\w-]*(?:\/(?:[\d.]+|\[[\d.]+%?\]))?$/
 
+// Joined controls can flatten an edge. Status chips use the explicit pill token.
+const CONTROL_RADIUS = /^rounded-(?:lg|pill|(?:t|b|l|r|s|e|tl|tr|bl|br|ss|se|es|ee)-(?:lg|none))$/
+
 const collectCandidates = (source: string, file = "packages/ui/src/fixture.tsx") => {
   const candidates = new Map<string, Set<number>>()
+  const corners = new Set<string>()
   const { diagnostics, findings } = analyzeDriftSource({
     path: "apps/" + file, source, authority,
-    onUtility(base: string, line: number) {
+    onUtility(base: string, line: number, control: boolean) {
+      if (control && /^rounded(?:-|$)/.test(base) && !CONTROL_RADIUS.test(base)) {
+        corners.add(file + ":" + line + " " + base)
+      }
       if (!COLOR_UTILITY.test(base)) return
       const lines = candidates.get(base) ?? new Set<number>()
       lines.add(line)
@@ -110,7 +117,7 @@ const collectCandidates = (source: string, file = "packages/ui/src/fixture.tsx")
       return step !== undefined && Number(step) < 11
     })
     .map(item => file + ":" + item.line + " " + item.value)
-  return { candidates, scaleViolations }
+  return { candidates, scaleViolations: [...scaleViolations, ...corners] }
 }
 
 const generatedSelectors = async (client: string, classes: string[]) => {
@@ -166,8 +173,10 @@ describe("Chat and Notes typography and colour classes", () => {
       const candidates = [...new Set([...shared.locations.keys(), ...local.locations.keys()])]
       expect(candidates.length).toBeGreaterThan(10)
       const selectors = await generatedSelectors(client, [
-        ...candidates, "bg-missing-cc12", "bg-primary/10", "bg-missing-cc12/[0.06]", "bg-primary/[0.06]"
+        ...candidates, "rounded-lg", "rounded-pill", "bg-missing-cc12", "bg-primary/10", "bg-missing-cc12/[0.06]", "bg-primary/[0.06]"
       ])
+      expect(selectors.has("rounded-lg")).toBe(true)
+      expect(selectors.has("rounded-pill")).toBe(true)
       expect(selectors.has("bg-missing-cc12")).toBe(false)
       expect(selectors.has("bg-primary/10")).toBe(true)
       expect(selectors.has("bg-missing-cc12/[0.06]")).toBe(false)
@@ -234,5 +243,28 @@ it("flags compact native control drift while preserving larger touch and artwork
   expect(collectCandidates("<>" + source + "</>").scaleViolations).toEqual([
     "packages/ui/src/fixture.tsx:1 size-6",
     "packages/ui/src/fixture.tsx:2 sm:!min-h-9"
+  ])
+})
+
+it("checks native control corners without changing status pills or joined edges", () => {
+  const source = [
+    'const action = "rounded-md"',
+    'const view = <>',
+    '<button className={action}><span className="rounded-full">Ready</span></button>',
+    '<input type="search" className="sm:!rounded" />',
+    '<select className="rounded-[5px]" />',
+    '<button className="rounded-lg rounded-r-none [&>svg]:rounded-full" />',
+    '<button className="rounded-full" />',
+    '<button className="rounded-pill">Saved</button>',
+    '<button className="rounded-none" />',
+    '<input type="radio" className="rounded-full" />',
+    '</>'
+  ].join("\n")
+  expect(collectCandidates(source).scaleViolations).toEqual([
+    "packages/ui/src/fixture.tsx:1 rounded-md",
+    "packages/ui/src/fixture.tsx:4 rounded",
+    "packages/ui/src/fixture.tsx:5 rounded-[5px]",
+    "packages/ui/src/fixture.tsx:7 rounded-full",
+    "packages/ui/src/fixture.tsx:9 rounded-none"
   ])
 })

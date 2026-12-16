@@ -231,7 +231,7 @@ export const ToolCallBlock: React.FC<ToolCallBlockProps> = ({
             <button
               type="button"
               onClick={() => toggleExpand(call.id)}
-              className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-caption transition-colors hover:bg-surface2"
+              className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-caption transition-colors hover:bg-surface2"
               aria-expanded={isExpanded}
               title={getToolDisplayName(call.function.name)}
             >

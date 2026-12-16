@@ -331,7 +331,7 @@ export const TtsClipsDrawer: React.FC<TtsClipsDrawerProps> = ({ open, onClose })
                       type="button"
                       aria-label={playButtonLabel}
                       onClick={() => handleTogglePlay(clip)}
-                      className="rounded-md border border-border bg-surface px-2 py-1 text-text-muted hover:bg-surface2 hover:text-text"
+                      className="rounded-lg border border-border bg-surface px-2 py-1 text-text-muted hover:bg-surface2 hover:text-text"
                     >
                       {playingClipId === clip.id ? (
                         <Square className="h-4 w-4 text-danger" />
@@ -353,7 +353,7 @@ export const TtsClipsDrawer: React.FC<TtsClipsDrawerProps> = ({ open, onClose })
                     <button
                       type="button"
                       onClick={() => handleDownload(clip)}
-                      className="rounded-md border border-border bg-surface px-2 py-1 text-text-muted hover:bg-surface2 hover:text-text"
+                      className="rounded-lg border border-border bg-surface px-2 py-1 text-text-muted hover:bg-surface2 hover:text-text"
                     >
                       <Download className="h-4 w-4" />
                     </button>
@@ -362,7 +362,7 @@ export const TtsClipsDrawer: React.FC<TtsClipsDrawerProps> = ({ open, onClose })
                     <button
                       type="button"
                       onClick={() => handleDelete(clip)}
-                      className="rounded-md border border-border bg-surface px-2 py-1 text-text-muted hover:bg-surface2 hover:text-text"
+                      className="rounded-lg border border-border bg-surface px-2 py-1 text-text-muted hover:bg-surface2 hover:text-text"
                     >
                       <Trash2 className="h-4 w-4" />
                     </button>

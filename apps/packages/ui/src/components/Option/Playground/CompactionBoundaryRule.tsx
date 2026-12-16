@@ -36,7 +36,7 @@ export const CompactionBoundaryRule: React.FC<CompactionBoundaryRuleProps> = ({
           data-testid="compaction-boundary-toggle"
           aria-expanded={expanded}
           onClick={() => setExpanded((prev) => !prev)}
-          className="inline-flex min-h-8 min-w-0 max-w-full items-center gap-1.5 rounded px-1 text-left font-medium text-text hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+          className="inline-flex min-h-8 min-w-0 max-w-full items-center gap-1.5 rounded-lg px-1 text-left font-medium text-text hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
         >
           {expanded ? (
             <ChevronDown className="h-3.5 w-3.5 shrink-0 text-text-muted" aria-hidden="true" />
@@ -63,7 +63,7 @@ export const CompactionBoundaryRule: React.FC<CompactionBoundaryRuleProps> = ({
               type="button"
               data-testid="compaction-boundary-clear"
               onClick={onClear}
-              className="inline-flex min-h-7 items-center gap-1 rounded border border-border bg-surface px-2 py-0.5 font-medium text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              className="inline-flex min-h-7 items-center gap-1 rounded-lg border border-border bg-surface px-2 py-0.5 font-medium text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             >
               <X className="h-3 w-3 shrink-0" aria-hidden="true" />
               {t("playground:compaction.clear", "Clear")}

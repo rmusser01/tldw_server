@@ -203,7 +203,7 @@ export const WorkbenchFleetPanel: React.FC<WorkbenchFleetPanelProps> = ({
                         t("playground:fleetPanel.cancel", "Cancellation requested."),
                         t("playground:fleetPanel.cancelFailed", "Could not confirm cancellation.")
                       )}
-                      className="min-h-7 shrink-0 rounded-md border border-danger/40 px-2 py-1 font-medium text-danger hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                      className="min-h-7 shrink-0 rounded-lg border border-danger/40 px-2 py-1 font-medium text-danger hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                     >
                       Cancel
                     </button>
@@ -229,7 +229,7 @@ export const WorkbenchFleetPanel: React.FC<WorkbenchFleetPanelProps> = ({
                       }
                       placeholder="Steer or follow up with subagent..."
                       aria-label={`Steer ${child.label || child.child_id}`}
-                      className="min-h-8 min-w-0 grow basis-36 rounded-md border border-border bg-surface2 px-2 py-1 text-caption text-text placeholder:text-text-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                      className="min-h-8 min-w-0 grow basis-36 rounded-lg border border-border bg-surface2 px-2 py-1 text-caption text-text placeholder:text-text-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                     />
                     {onSteerChild ? (
                       <button
@@ -244,7 +244,7 @@ export const WorkbenchFleetPanel: React.FC<WorkbenchFleetPanelProps> = ({
                             : prev)
                         )}
                         disabled={disconnected || !draft.trim()}
-                        className="inline-flex min-h-8 items-center gap-1 rounded-md bg-primary px-2 py-1 font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50"
+                        className="inline-flex min-h-8 items-center gap-1 rounded-lg bg-primary px-2 py-1 font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50"
                       >
                         <Send className="size-3" aria-hidden="true" />
                         Steer
@@ -305,7 +305,7 @@ export const WorkbenchFleetPanel: React.FC<WorkbenchFleetPanelProps> = ({
                       t("playground:fleetPanel.preview", "Worktree comparison loaded."),
                       t("playground:fleetPanel.previewFailed", "Could not load the worktree comparison.")
                     )}
-                    className="min-h-7 rounded-md border border-border bg-surface2 px-2 py-1 text-text hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                    className="min-h-7 rounded-lg border border-border bg-surface2 px-2 py-1 text-text hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                   >
                     View Diff
                   </button>
@@ -319,7 +319,7 @@ export const WorkbenchFleetPanel: React.FC<WorkbenchFleetPanelProps> = ({
                       t("playground:fleetPanel.discard", "Worktree discarded."),
                       t("playground:fleetPanel.discardFailed", "Could not confirm worktree removal.")
                     )}
-                    className="inline-flex min-h-7 items-center gap-1 rounded-md border border-danger/40 px-2 py-1 text-danger hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                    className="inline-flex min-h-7 items-center gap-1 rounded-lg border border-danger/40 px-2 py-1 text-danger hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                   >
                     <Trash2 className="size-3" aria-hidden="true" />
                     Discard
@@ -336,7 +336,7 @@ export const WorkbenchFleetPanel: React.FC<WorkbenchFleetPanelProps> = ({
                         t("playground:fleetPanel.applyFailed", "Could not confirm the worktree changes."),
                         () => setConfirmApplyWorktreeId(null)
                       )}
-                      className="min-h-7 rounded-md bg-primary px-2.5 py-1 font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                      className="min-h-7 rounded-lg bg-primary px-2.5 py-1 font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                     >
                       Confirm Apply
                     </button>
@@ -345,7 +345,7 @@ export const WorkbenchFleetPanel: React.FC<WorkbenchFleetPanelProps> = ({
                       type="button"
                       disabled={disconnected || !!pending["tree:" + wt.worktree_id]}
                       onClick={() => setConfirmApplyWorktreeId(wt.worktree_id)}
-                      className="min-h-7 rounded-md bg-primary px-2.5 py-1 font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                      className="min-h-7 rounded-lg bg-primary px-2.5 py-1 font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                     >
                       Apply to Workspace
                     </button>

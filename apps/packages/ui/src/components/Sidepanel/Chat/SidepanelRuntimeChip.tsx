@@ -100,7 +100,7 @@ export const SidepanelRuntimeChip: React.FC<SidepanelRuntimeChipProps> = ({
           data-testid="sidepanel-runtime-chip"
           aria-expanded={open}
           title={t("sidepanel:runtimeChip.title", "Model parameters for this chat")}
-          className="inline-flex max-w-full min-h-7 items-center gap-1.5 rounded-full border border-border px-2.5 py-0.5 text-xs text-text-muted hover:bg-surface2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+          className="inline-flex max-w-full min-h-7 items-center gap-1.5 rounded-pill border border-border px-2.5 py-0.5 text-xs text-text-muted hover:bg-surface2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
         >
           <Settings2 className="size-3 shrink-0" aria-hidden="true" />
           <span className="shrink-0 font-medium text-text">{label}</span>

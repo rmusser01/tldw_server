@@ -1058,7 +1058,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                           <button
                             key={recent.id}
                             type="button"
-                            className="block w-full truncate rounded px-2 py-1 text-left text-xs text-text hover:bg-elevated"
+                            className="block w-full truncate rounded-lg px-2 py-1 text-left text-xs text-text hover:bg-elevated"
                             onClick={() => {
                               void handleSelectNote(recent.id)
                             }}
@@ -1159,7 +1159,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                                   void handleSelectNote(note.id)
                                 }}
                                 data-testid={`notes-timeline-item-${noteId.replace(/[^a-z0-9_-]/gi, '_')}`}
-                                className={`w-full rounded-md border px-3 py-2 text-left transition-colors ${
+                                className={`w-full rounded-lg border px-3 py-2 text-left transition-colors ${
                                   isSelected
                                     ? 'border-primary bg-primary/10'
                                     : 'border-border bg-surface hover:bg-surface2'

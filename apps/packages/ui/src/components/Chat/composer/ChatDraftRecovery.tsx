@@ -336,7 +336,7 @@ export function ChatDraftRecovery({
                   type="button"
                   disabled={busy}
                   onClick={() => void recover(draft)}
-                  className="w-full rounded border border-border p-3 text-left text-text hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50">
+                  className="w-full rounded-lg border border-border p-3 text-left text-text hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50">
                   <span className="block text-sm font-medium">
                     {draft.creationAttempt?.state === "settled"
                       ? text("savedChatDraft", "Retained message for a saved chat")

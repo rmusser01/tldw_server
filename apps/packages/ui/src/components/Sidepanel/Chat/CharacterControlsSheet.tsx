@@ -380,7 +380,7 @@ export const CharacterControlsSheet = ({
                     ? t("playground:characterRail.currentSessionReferenceAction", "Current {{title}}, session {{id}}", { title, id: item.id })
                     : t("playground:characterRail.currentSessionAction", "Current {{title}}", { title })
                   : duplicate ? t("playground:characterRail.resumeSessionAction", "Resume {{title}}, session {{id}}", { title, id: item.id }) : title}
-                className="flex items-start justify-between gap-2 rounded-md border border-border bg-surface px-3 py-2 text-left hover:bg-surface2">
+                className="flex items-start justify-between gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-left hover:bg-surface2">
                 <span className="min-w-0">
                   <span className="block truncate text-body text-text">
                     {title}

@@ -1,3 +1,4 @@
+import { borderRadius } from "@/styles/tokens/borders"
 import { getMessageEditFeedback } from "@/utils/message-edit-feedback"
 import { getMessageDeleteFeedback } from "@/utils/message-delete-feedback"
 import React, { useState, useMemo, useCallback, useRef, useEffect } from "react"
@@ -235,7 +236,7 @@ export function CompactMessage({
         <button
           type="button"
           onClick={() => setIsAvatarPreviewOpen(true)}
-          className="rounded-full focus:outline-none focus:ring-2 focus:ring-focus"
+          className={`${borderRadius.full} focus:outline-none focus:ring-2 focus:ring-focus`}
           aria-label={t("playground:previewCharacterAvatar", {
             defaultValue: "Preview character avatar"
           }) as string}
@@ -466,14 +467,14 @@ export function CompactMessage({
                 <button
                   onClick={handleSaveEdit}
                   title={t("common:save", "Save") as string}
-                  className="rounded bg-primary px-3 py-1 text-xs text-surface hover:bg-primaryStrong"
+                  className="rounded-lg bg-primary px-3 py-1 text-xs text-surface hover:bg-primaryStrong"
                 >
                   {t("common:save", "Save")}
                 </button>
                 <button
                   onClick={() => setEditMode(false)}
                   title={t("common:cancel", "Cancel") as string}
-                  className="rounded px-3 py-1 text-xs text-text-muted hover:bg-surface2 hover:text-text"
+                  className="rounded-lg px-3 py-1 text-xs text-text-muted hover:bg-surface2 hover:text-text"
                 >
                   {t("common:cancel", "Cancel")}
                 </button>
@@ -577,7 +578,7 @@ export function CompactMessage({
                         key={idx}
                         onClick={() => onSourceClick?.(source)}
                         title={label}
-                        className="block w-full rounded bg-surface2 p-2 text-left text-xs hover:bg-surface"
+                        className="block w-full rounded-lg bg-surface2 p-2 text-left text-xs hover:bg-surface"
                       >
                         <div className="truncate font-medium text-text">
                           {label}
@@ -629,7 +630,7 @@ export function CompactMessage({
                 <button
                   onClick={handleCopy}
                   aria-label={t("common:copy", "Copy")}
-                  className="rounded p-1 text-text-subtle hover:bg-surface2 hover:text-text"
+                  className="rounded-lg p-1 text-text-subtle hover:bg-surface2 hover:text-text"
                 >
                   {copied ? <Check className="size-3.5 text-success" /> : <Copy className="size-3.5" />}
                 </button>
@@ -646,7 +647,7 @@ export function CompactMessage({
                       setEditMode(true)
                     }}
                     aria-label={t("common:edit", "Edit")}
-                    className="rounded p-1 text-text-subtle hover:bg-surface2 hover:text-text"
+                    className="rounded-lg p-1 text-text-subtle hover:bg-surface2 hover:text-text"
                   >
                     <Edit3 className="size-3.5" />
                   </button>
@@ -659,7 +660,7 @@ export function CompactMessage({
                   <button
                     onClick={onRegenerate}
                     aria-label={t("common:regenerate", "Regenerate")}
-                    className="rounded p-1 text-text-subtle hover:bg-surface2 hover:text-text"
+                    className="rounded-lg p-1 text-text-subtle hover:bg-surface2 hover:text-text"
                   >
                     <RotateCcw className="size-3.5" />
                   </button>
@@ -672,7 +673,7 @@ export function CompactMessage({
                   <button
                     onClick={handleSpeak}
                     aria-label={isSpeaking ? t("common:stop", "Stop") : t("common:speak", "Speak")}
-                    className="rounded p-1 text-text-subtle hover:bg-surface2 hover:text-text"
+                    className="rounded-lg p-1 text-text-subtle hover:bg-surface2 hover:text-text"
                   >
                     {isSpeaking ? <Square className="size-3.5" /> : <Volume2 className="size-3.5" />}
                   </button>
@@ -685,7 +686,7 @@ export function CompactMessage({
                   <button
                     onClick={onNewBranch}
                     aria-label={t("common:branch", "Create branch")}
-                    className="rounded p-1 text-text-subtle hover:bg-surface2 hover:text-text"
+                    className="rounded-lg p-1 text-text-subtle hover:bg-surface2 hover:text-text"
                   >
                     <GitBranch className="size-3.5" />
                   </button>
@@ -698,7 +699,7 @@ export function CompactMessage({
                   <button
                     onClick={onStopStreaming}
                     aria-label={t("common:stop", "Stop")}
-                    className="rounded p-1 text-danger hover:bg-surface2"
+                    className="rounded-lg p-1 text-danger hover:bg-surface2"
                   >
                     <Square className="size-3.5" />
                   </button>
@@ -711,7 +712,7 @@ export function CompactMessage({
                   <button
                     onClick={handleDelete}
                     aria-label={t("common:delete", "Delete")}
-                    className="rounded p-1 text-danger hover:bg-surface2"
+                    className="rounded-lg p-1 text-danger hover:bg-surface2"
                   >
                     <Trash2 className="size-3.5" />
                   </button>

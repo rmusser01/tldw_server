@@ -409,7 +409,7 @@ export const PlaygroundCockpitShell = ({
                   }
                   setMobilePanel("context");
                 }}
-                className={`min-h-[44px] rounded px-3 py-2 text-xs font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-focus ${
+                className={`min-h-[44px] rounded-lg px-3 py-2 text-xs font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-focus ${
                   leftRailVisible && visibleMobilePanel === "context"
                     ? "bg-bg text-text shadow-sm"
                     : "text-text-muted hover:bg-bg"
@@ -434,7 +434,7 @@ export const PlaygroundCockpitShell = ({
                   }
                   setMobilePanel("runtime");
                 }}
-                className={`min-h-[44px] rounded px-3 py-2 text-xs font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-focus ${
+                className={`min-h-[44px] rounded-lg px-3 py-2 text-xs font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-focus ${
                   rightRailVisible && visibleMobilePanel === "runtime"
                     ? "bg-bg text-text shadow-sm"
                     : "text-text-muted hover:bg-bg"
@@ -461,7 +461,7 @@ export const PlaygroundCockpitShell = ({
                     ?.focus();
                   setMobilePanel(null);
                 }}
-                className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md text-text-muted hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg text-text-muted hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
               >
                 <X className="h-4 w-4" aria-hidden="true" />
               </button>

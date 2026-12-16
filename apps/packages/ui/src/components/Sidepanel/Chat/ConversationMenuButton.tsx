@@ -27,7 +27,7 @@ export const ConversationMenuButton = () => {
           {...triggerProps}
           type="button"
           onClick={(event) => event.stopPropagation()}
-          className="rounded p-1 text-text-subtle hover:bg-surface2 hover:text-text"
+          className="rounded-lg p-1 text-text-subtle hover:bg-surface2 hover:text-text"
           aria-label={menu.label}
           title={menu.label}
         >

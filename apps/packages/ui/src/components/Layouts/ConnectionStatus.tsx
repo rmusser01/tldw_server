@@ -101,7 +101,7 @@ export function ConnectionStatus({
       type="button"
       data-testid="connection-status"
       onClick={handleClick}
-      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition hover:opacity-80 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus ${statusBgClass} ${className || ""}`}
+      className={`inline-flex items-center gap-1.5 rounded-pill border px-2.5 py-1 text-xs font-medium transition hover:opacity-80 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus ${statusBgClass} ${className || ""}`}
       title={
         t(
           "settings:healthSummary.coreAria",

@@ -190,7 +190,7 @@ export const WorkbenchChangesPanel: React.FC<WorkbenchChangesPanelProps> = ({
               aria-label="Select turn attempt"
               value={activeDiff.attempt_id}
               onChange={(e) => setSelectedAttemptId(e.target.value)}
-              className="min-h-8 min-w-0 max-w-full rounded-md border border-border bg-surface2 py-1 pl-2 pr-8 text-caption text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              className="min-h-8 min-w-0 max-w-full rounded-lg border border-border bg-surface2 py-1 pl-2 pr-8 text-caption text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             >
               {turnDiffs.map((d) => (
                 <option key={d.attempt_id} value={d.attempt_id}>
@@ -206,7 +206,7 @@ export const WorkbenchChangesPanel: React.FC<WorkbenchChangesPanelProps> = ({
           aria-disabled={pending ? true : undefined}
           aria-busy={pending?.target === turnKey || undefined}
           onClick={() => void handleUndo()}
-          className="inline-flex min-h-8 items-center gap-1 rounded-md border border-border bg-surface2 px-2.5 py-1 font-medium text-text hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:opacity-50"
+          className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-border bg-surface2 px-2.5 py-1 font-medium text-text hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:opacity-50"
         >
           <RotateCcw className="size-3.5" aria-hidden="true" />
           {activeDiff.reverted ? "Reverted" : "Undo turn"}
@@ -238,7 +238,7 @@ export const WorkbenchChangesPanel: React.FC<WorkbenchChangesPanelProps> = ({
               type="button"
               onClick={() => setSelectedFilePath(file.path)}
               className={cn(
-                "min-h-7 min-w-0 max-w-full break-words rounded-md border px-2 py-1 text-start font-mono transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus",
+                "min-h-7 min-w-0 max-w-full break-words rounded-lg border px-2 py-1 text-start font-mono transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus",
                 active
                   ? "border-primary bg-surface2 font-medium text-text"
                   : "border-border bg-surface text-text-muted hover:text-text"
@@ -263,7 +263,7 @@ export const WorkbenchChangesPanel: React.FC<WorkbenchChangesPanelProps> = ({
               aria-disabled={pending ? true : undefined}
               aria-busy={(pending?.target === fileKey && pending.action === "undo") || undefined}
               onClick={() => void handleUndo([activeFile.path])}
-              className="min-h-7 rounded-md border border-border px-2 py-0.5 text-text-muted hover:bg-surface hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50 aria-disabled:opacity-50"
+              className="min-h-7 rounded-lg border border-border px-2 py-0.5 text-text-muted hover:bg-surface hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50 aria-disabled:opacity-50"
             >
               Undo file
             </button>
@@ -280,7 +280,7 @@ export const WorkbenchChangesPanel: React.FC<WorkbenchChangesPanelProps> = ({
                       <button
                         type="button"
                         onClick={() => updateDraft({ hunk: hIdx })}
-                        className="min-h-7 rounded-md px-1 text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                        className="min-h-7 rounded-lg px-1 text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                       >
                         Anchor hunk #{hIdx}
                       </button>
@@ -323,14 +323,14 @@ export const WorkbenchChangesPanel: React.FC<WorkbenchChangesPanelProps> = ({
               onChange={(e) => updateDraft({ comment: e.target.value })}
               placeholder="Leave feedback on this hunk..."
               aria-label="Hunk feedback comment"
-              className="min-h-8 min-w-0 grow basis-36 rounded-md border border-border bg-surface2 px-2 py-1 text-caption text-text placeholder:text-text-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              className="min-h-8 min-w-0 grow basis-36 rounded-lg border border-border bg-surface2 px-2 py-1 text-caption text-text placeholder:text-text-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             />
             <button
               type="submit"
               disabled={disconnected || !draft.comment.trim()}
               aria-disabled={pending ? true : undefined}
               aria-busy={(pending?.target === fileKey && pending.action === "comment") || undefined}
-              className="min-h-8 rounded-md bg-primary px-2.5 py-1 font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50 aria-disabled:opacity-50"
+              className="min-h-8 rounded-lg bg-primary px-2.5 py-1 font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50 aria-disabled:opacity-50"
             >
               Comment
             </button>

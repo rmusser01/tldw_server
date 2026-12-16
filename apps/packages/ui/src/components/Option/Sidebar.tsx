@@ -692,7 +692,7 @@ export const Sidebar = ({ onClose, isOpen }: Props) => {
         }`}
       >
         <button
-          className="flex flex-col overflow-hidden flex-1 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-1 rounded"
+          className="flex flex-col overflow-hidden flex-1 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-1 rounded-lg"
           onClick={() => {
             loadServerChat(chat)
           }}
@@ -746,7 +746,7 @@ export const Sidebar = ({ onClose, isOpen }: Props) => {
               event.stopPropagation()
               toggleServerChatPinned(chat.id)
             }}
-            className="rounded p-1 text-text-subtle hover:bg-surface2 hover:text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+            className="rounded-lg p-1 text-text-subtle hover:bg-surface2 hover:text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
             aria-label={isPinned ? t("common:unpin") : t("common:pin")}
             aria-pressed={isPinned}
           >

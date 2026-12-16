@@ -1,3 +1,4 @@
+import { borderRadius } from "@/styles/tokens/borders"
 import { SavedChatFiles } from "./SavedChatFiles"
 import type { ChatMessageView } from "@/services/settings/ui-settings"
 import { getMessageDeleteFeedback } from "@/utils/message-delete-feedback"
@@ -2438,7 +2439,7 @@ const PlaygroundMessageImpl = (props: Props) => {
     <button
       type="button"
       onClick={() => setIsAvatarPreviewOpen(true)}
-      className="relative hidden h-40 w-28 shrink-0 overflow-hidden rounded-2xl border border-border/60 bg-surface/30 shadow-sm transition hover:brightness-110 focus:outline-none focus:ring-2 focus:ring-focus sm:block md:h-52 md:w-36"
+      className="relative hidden h-40 w-28 shrink-0 overflow-hidden rounded-lg border border-border/60 bg-surface/30 shadow-sm transition hover:brightness-110 focus:outline-none focus:ring-2 focus:ring-focus sm:block md:h-52 md:w-36"
       aria-label={t("playground:previewCharacterAvatar", {
         defaultValue: "Preview character avatar"
       }) as string}
@@ -2470,7 +2471,7 @@ const PlaygroundMessageImpl = (props: Props) => {
           <button
             type="button"
             onClick={() => setIsAvatarPreviewOpen(true)}
-            className="rounded-full focus:outline-none focus:ring-2 focus:ring-focus"
+            className={`${borderRadius.full} focus:outline-none focus:ring-2 focus:ring-focus`}
             aria-label={t("playground:previewCharacterAvatar", {
               defaultValue: "Preview character avatar"
             }) as string}
@@ -2569,7 +2570,7 @@ const PlaygroundMessageImpl = (props: Props) => {
               onClick={props.onStopStreaming}
               data-testid="chat-message-stop-streaming"
               title={t("playground:composer.stopStreaming") as string}
-              className="rounded-md border border-border bg-surface/70 p-1 text-text backdrop-blur hover:bg-surface">
+              className="rounded-lg border border-border bg-surface/70 p-1 text-text backdrop-blur hover:bg-surface">
               <StopCircleIcon className="w-5 h-5" />
               <span className="sr-only">{t("playground:composer.stopStreaming")}</span>
             </button>
@@ -2652,7 +2653,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                             ? compareSelectedLabel
                             : compareLabel
                         }
-                        className={`inline-flex items-center gap-1 rounded-full px-2 py-1 text-xs font-medium border transition ${
+                        className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium border transition ${
                           props.compareSelected
                             ? "bg-primary text-primary-foreground border-primary"
                             : "bg-primary/10 text-primary border-primary/30"
@@ -3238,7 +3239,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                           {canRegenerateImage && (
                             <button
                               type="button"
-                              className="pointer-events-auto inline-flex h-7 w-7 items-center justify-center rounded-full text-text-muted transition hover:bg-surface2 hover:text-text"
+                              className="pointer-events-auto inline-flex h-7 w-7 items-center justify-center rounded-lg text-text-muted transition hover:bg-surface2 hover:text-text"
                               aria-label={t(
                                 "playground:imageGeneration.regenerateImage",
                                 "Regenerate image"
@@ -3262,7 +3263,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                           {props.onDeleteImage && (
                             <button
                               type="button"
-                              className="pointer-events-auto inline-flex h-7 w-7 items-center justify-center rounded-full text-text-muted transition hover:bg-danger/10 hover:text-danger"
+                              className="pointer-events-auto inline-flex h-7 w-7 items-center justify-center rounded-lg text-text-muted transition hover:bg-danger/10 hover:text-danger"
                               aria-label={t(
                                 "playground:imageGeneration.deleteImage",
                                 "Delete image"
@@ -3379,7 +3380,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                 {showUseInChat && (
                   <button
                     type="button"
-                    className="rounded-full border border-border/70 bg-surface px-3 py-1 text-sm font-medium text-text transition hover:border-primary/50 hover:text-primary"
+                    className="rounded-lg border border-border/70 bg-surface px-3 py-1 text-sm font-medium text-text transition hover:border-primary/50 hover:text-primary"
                     onClick={researchActions?.onUseInChat}
                   >
                     Use in Chat
@@ -3388,7 +3389,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                 {showFollowUp && (
                   <button
                     type="button"
-                    className="rounded-full border border-border/70 bg-surface px-3 py-1 text-sm font-medium text-text transition hover:border-primary/50 hover:text-primary"
+                    className="rounded-lg border border-border/70 bg-surface px-3 py-1 text-sm font-medium text-text transition hover:border-primary/50 hover:text-primary"
                     onClick={researchActions?.onFollowUp}
                   >
                     Follow up
@@ -3576,7 +3577,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                             <button
                               type="button"
                               onClick={() => handleAskWithSources(props.sources || [])}
-                              className="rounded border border-border bg-surface px-2 py-0.5 font-medium text-text-subtle hover:bg-surface2 hover:text-text"
+                              className="rounded-lg border border-border bg-surface px-2 py-0.5 font-medium text-text-subtle hover:bg-surface2 hover:text-text"
                             >
                               {t(
                                 "playground:sources.askWithSources",
@@ -3586,7 +3587,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                             <button
                               type="button"
                               onClick={handleOpenKnowledgePanel}
-                              className="rounded border border-border bg-surface px-2 py-0.5 font-medium text-text-subtle hover:bg-surface2 hover:text-text"
+                              className="rounded-lg border border-border bg-surface px-2 py-0.5 font-medium text-text-subtle hover:bg-surface2 hover:text-text"
                             >
                               {t(
                                 "playground:sources.openKnowledgePanel",

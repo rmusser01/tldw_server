@@ -264,7 +264,7 @@ export const ChatModelSelectorDropdown = React.memo(
                     type="button"
                     disabled={footerAction.disabled}
                     aria-describedby={footerAction.reason ? footerReasonId : undefined}
-                    className="flex w-full items-center gap-1.5 rounded px-1 py-1 text-left text-xs text-text hover:bg-surface2 disabled:cursor-not-allowed disabled:opacity-50"
+                    className="flex w-full items-center gap-1.5 rounded-lg px-1 py-1 text-left text-xs text-text hover:bg-surface2 disabled:cursor-not-allowed disabled:opacity-50"
                     onClick={() => {
                       setModelDropdownOpen(false)
                       footerAction.onClick()

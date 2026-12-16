@@ -508,7 +508,7 @@ export function QuickIngestButton({ className }: QuickIngestButtonProps) {
             ) as string
           }
           className={classNames(
-            "relative inline-flex min-w-[180px] items-center justify-center gap-2 rounded-full border border-transparent px-4 py-2 text-sm font-medium transition hover:border-border hover:bg-surface focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus",
+            "relative inline-flex min-w-[180px] items-center justify-center gap-2 rounded-lg border border-transparent px-4 py-2 text-sm font-medium transition hover:border-border hover:bg-surface focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus",
             "text-text-muted"
           )}
           data-has-queued-ingest={hasQueuedQuickIngest ? "true" : "false"}
@@ -533,7 +533,7 @@ export function QuickIngestButton({ className }: QuickIngestButtonProps) {
                 focusTrigger: false,
               })
             }
-            className="inline-flex items-center rounded-full border border-transparent px-2 py-1 text-xs text-primary hover:text-primaryStrong"
+            className="inline-flex items-center rounded-lg border border-transparent px-2 py-1 text-xs text-primary hover:text-primaryStrong"
             title={t(
               "quickIngest:processQueuedItemsShort",
               "Process queued items"

@@ -9,7 +9,7 @@ type Props = {
 }
 
 const linkButton =
-  "font-medium text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus rounded"
+  "font-medium text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus rounded-lg"
 
 /** What happened to an answer's web search and interactive request, under the answer. */
 export const AnswerNotes: React.FC<Props> = ({ sources, metadataExtra, onShowSources, onRetryWithWebSearch }) => {

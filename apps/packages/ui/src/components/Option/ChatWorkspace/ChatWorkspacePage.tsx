@@ -243,7 +243,7 @@ export const ChatWorkspacePage = ({ targetWorkspaceId }: { targetWorkspaceId?: s
         <button
           type="button"
           onClick={() => { void useWorkspaceStore.persist.rehydrate() }}
-          className="inline-flex min-h-11 items-center gap-2 rounded-md border border-border bg-surface px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus">
+          className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus">
           <RotateCw size={16} aria-hidden="true" />
           Retry workspace recovery
         </button>

@@ -1,3 +1,4 @@
+import { borderRadius } from "@/styles/tokens/borders"
 import React from "react"
 
 /**
@@ -49,7 +50,7 @@ export const SendButton: React.FC<SendButtonProps> = ({
   if (shape === "round") {
     const roundSize = compact ? "size-8 text-caption" : "size-10 text-body"
     const roundGlow = stopping ? "" : " [box-shadow:var(--glow-primary)]"
-    const cls = `${base} rounded-full ${roundSize} ${colors}${roundGlow}${
+    const cls = `${base} ${borderRadius.full} ${roundSize} ${colors}${roundGlow}${
       disabled ? " opacity-50 cursor-not-allowed" : ""
     }`
     return (

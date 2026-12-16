@@ -222,7 +222,7 @@ export const BuddyShellDock: React.FC<BuddyShellDockProps> = ({
           disabled={isDormant}
           aria-expanded={isOpen}
           aria-label={`Avatar for ${buddySummary.persona_name}`}
-          className="relative flex h-16 w-16 shrink-0 cursor-grab items-center justify-center rounded-2xl border border-border bg-bg/90 p-2 shadow-lg backdrop-blur focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary active:cursor-grabbing"
+          className="relative flex h-16 w-16 shrink-0 cursor-grab items-center justify-center rounded-lg border border-border bg-bg/90 p-2 shadow-lg backdrop-blur focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary active:cursor-grabbing"
         >
           {canMountVisualRenderer && visualPack ? (
             <AvatarPat

@@ -162,7 +162,7 @@ export const WikilinkSuggestionList = ({
           {canCreateNew && onCreateNote && (
             <button
               type="button"
-              className="mt-0.5 block w-full cursor-pointer rounded border-t border-border/60 px-2 py-1 text-left text-xs text-primary hover:bg-surface2"
+              className="mt-0.5 block w-full cursor-pointer rounded-lg border-t border-border/60 px-2 py-1 text-left text-xs text-primary hover:bg-surface2"
               onMouseDown={(event) => {
                 event.preventDefault()
                 onCreateNote(trimmedQuery)

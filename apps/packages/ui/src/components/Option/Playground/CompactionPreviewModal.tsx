@@ -130,7 +130,7 @@ export const CompactionPreviewModal: React.FC<CompactionPreviewModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label={t("common:close", "Close")}
-            className="inline-flex min-h-8 min-w-8 items-center justify-center rounded-md text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+            className="inline-flex min-h-8 min-w-8 items-center justify-center rounded-lg text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -162,7 +162,7 @@ export const CompactionPreviewModal: React.FC<CompactionPreviewModalProps> = ({
                     )
                   }
                 }}
-                className="min-h-8 rounded-md border border-border bg-surface2 px-2.5 py-1.5 text-caption text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                className="min-h-8 rounded-lg border border-border bg-surface2 px-2.5 py-1.5 text-caption text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
               />
             </label>
 
@@ -174,7 +174,7 @@ export const CompactionPreviewModal: React.FC<CompactionPreviewModalProps> = ({
                 data-testid="compaction-auxiliary-model-select"
                 value={auxiliaryModel}
                 onChange={(event) => setAuxiliaryModel(event.target.value)}
-                className="min-h-8 w-full rounded-md border border-border bg-surface2 py-1.5 pl-2.5 pr-8 text-caption text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                className="min-h-8 w-full rounded-lg border border-border bg-surface2 py-1.5 pl-2.5 pr-8 text-caption text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
               >
                 <option value="">
                   {t("playground:compaction.useActiveModel", "Active chat model")}
@@ -221,7 +221,7 @@ export const CompactionPreviewModal: React.FC<CompactionPreviewModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="inline-flex min-h-8 items-center rounded-md border border-border bg-surface px-3 font-medium text-text hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+            className="inline-flex min-h-8 items-center rounded-lg border border-border bg-surface px-3 font-medium text-text hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
           >
             {t("common:cancel", "Cancel")}
           </button>
@@ -239,7 +239,7 @@ export const CompactionPreviewModal: React.FC<CompactionPreviewModalProps> = ({
                 createdAt: new Date().toISOString()
               })
             }}
-            className="inline-flex min-h-8 items-center rounded-md bg-primary px-3 font-medium text-primary-foreground hover:bg-primaryStrong disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+            className="inline-flex min-h-8 items-center rounded-lg bg-primary px-3 font-medium text-primary-foreground hover:bg-primaryStrong disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
           >
             {t("playground:compaction.apply", "Apply compaction")}
           </button>

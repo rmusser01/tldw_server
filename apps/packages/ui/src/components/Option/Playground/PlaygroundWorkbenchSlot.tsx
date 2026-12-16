@@ -252,7 +252,7 @@ export const PlaygroundWorkbenchSlot: React.FC<PlaygroundWorkbenchSlotProps> = (
               aria-pressed={selected}
               data-testid={`playground-workbench-tab-${tab.id}`}
               onClick={() => onTabChange(tab.id)}
-              className={`inline-flex min-h-11 min-w-0 max-w-full items-center gap-1.5 rounded-md px-2.5 py-1 text-caption font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus lg:min-h-8 ${
+              className={`inline-flex min-h-11 min-w-0 max-w-full items-center gap-1.5 rounded-lg px-2.5 py-1 text-caption font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus lg:min-h-8 ${
                 selected
                   ? "bg-surface2 text-text shadow-sm"
                   : "text-text-muted hover:bg-surface2/60 hover:text-text"
@@ -276,7 +276,7 @@ export const PlaygroundWorkbenchSlot: React.FC<PlaygroundWorkbenchSlotProps> = (
               onClick={() =>
                 onWidthModeChange(widthMode === "wide" ? "standard" : "wide")
               }
-              className="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg text-text-muted transition-colors hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             >
               {widthMode === "wide" ? (
                 <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -297,7 +297,7 @@ export const PlaygroundWorkbenchSlot: React.FC<PlaygroundWorkbenchSlotProps> = (
               ) as string
             }
             onClick={handleClose}
-            className="min-h-11 min-w-0 break-words rounded-md border border-border bg-surface2 px-3 py-1 text-caption font-medium text-text hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+            className="min-h-11 min-w-0 break-words rounded-lg border border-border bg-surface2 px-3 py-1 text-caption font-medium text-text hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
           >
             {t("playground:regions.returnToTimeline", "Back to timeline")}
           </button>
@@ -308,7 +308,7 @@ export const PlaygroundWorkbenchSlot: React.FC<PlaygroundWorkbenchSlotProps> = (
               data-testid="playground-workbench-close"
               aria-label={closeWorkbenchLabel}
               onClick={handleClose}
-              className="inline-flex size-11 shrink-0 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus lg:size-8"
+              className="inline-flex size-11 shrink-0 items-center justify-center rounded-lg text-text-muted transition-colors hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus lg:size-8"
             >
               <X className="h-4 w-4" aria-hidden="true" />
             </button>

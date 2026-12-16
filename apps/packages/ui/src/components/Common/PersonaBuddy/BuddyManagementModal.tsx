@@ -24,7 +24,7 @@ import { SpriteFrameRenderer } from "./SpriteFrameRenderer"
 import { buddyConversationLabels } from "./buddy-conversation-labels"
 
 const fieldClass =
-  "block w-full rounded-md border border-border bg-surface px-3 py-2 text-sm text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
+  "block w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
 const StarterChoice = ({
   starter,
   selected,
@@ -621,7 +621,7 @@ export const BuddyManagementModal = ({
                     setStarter(null)
                     setReviewedArchive(null)
                   }}
-                  className={`min-w-0 rounded-md border p-3 text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary ${selected === p.id && !starter ? "border-primary bg-primary/10" : "border-border bg-surface"}`}
+                  className={`min-w-0 rounded-lg border p-3 text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary ${selected === p.id && !starter ? "border-primary bg-primary/10" : "border-border bg-surface"}`}
                 >
                   <div className="flex h-32 items-center justify-center overflow-hidden">
                     <SpriteFrameRenderer

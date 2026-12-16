@@ -376,7 +376,7 @@ export const IndependentBuddySession = ({
             type="button"
             onClick={() => setOpen(true)}
             aria-label={`${label("open", "Open")} ${profile.name} — ${targetName}`}
-            className="flex min-h-24 w-28 items-center justify-center rounded-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
+            className="flex min-h-24 w-28 items-center justify-center rounded-lg focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
           >
             <AvatarPat
               key={bindingKey}
@@ -429,7 +429,7 @@ export const IndependentBuddySession = ({
               "moveHint",
               "Drag to move, or focus and use arrow keys. Home resets position."
             )}
-            className="mt-1 touch-none cursor-move rounded bg-surface p-1 text-text-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
+            className="mt-1 touch-none cursor-move rounded-lg bg-surface p-1 text-text-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
             onPointerDown={(event) => {
               if (event.button !== 0) return
               event.preventDefault()
@@ -490,7 +490,7 @@ export const IndependentBuddySession = ({
       {attachment.unavailable_reason && !management.open ? (
         <button
           type="button"
-          className="fixed bottom-4 right-4 z-40 rounded-md border border-border bg-surface p-3 text-sm text-text"
+          className="fixed bottom-4 right-4 z-40 rounded-lg border border-border bg-surface p-3 text-sm text-text"
           onClick={() => management.show()}
         >
           {label("repair", "Avatar attachment needs attention")}
@@ -550,7 +550,7 @@ export const IndependentBuddySession = ({
                 </label>
                 <select
                   id={replyTargetId}
-                  className="mt-1 block w-full rounded-md border border-border bg-surface p-2 text-text"
+                  className="mt-1 block w-full rounded-lg border border-border bg-surface p-2 text-text"
                   value={selectedId}
                   onChange={(e) => setSelectedId(e.target.value)}
                 >
@@ -614,7 +614,7 @@ export const IndependentBuddySession = ({
                   onChange={(e) =>
                     void changeMode(e.target.value as "static" | "dynamic")
                   }
-                  className="rounded border border-border bg-surface p-2"
+                  className="rounded-lg border border-border bg-surface p-2"
                 >
                   <option value="dynamic">{label("dynamic", "Dynamic")}</option>
                   <option value="static">{label("static", "Static")}</option>

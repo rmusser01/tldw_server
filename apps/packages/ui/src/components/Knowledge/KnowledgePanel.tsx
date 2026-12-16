@@ -334,7 +334,7 @@ const KnowledgePanelBase: React.FC<KnowledgePanelProps> = ({
           </div>
           <button
             onClick={() => setOpenState(false)}
-            className="p-1 text-text-muted hover:text-text transition-colors rounded"
+            className="p-1 text-text-muted hover:text-text transition-colors rounded-lg"
             aria-label={t("common:close", "Close")}
           >
             <X className="h-4 w-4" />
@@ -470,13 +470,13 @@ const KnowledgePanelBase: React.FC<KnowledgePanelProps> = ({
             <button
               onClick={settings.applySettings}
               disabled={activeTab === "file-search"}
-              className="px-3 py-1.5 text-sm text-text bg-surface2 rounded hover:bg-text/10 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+              className="px-3 py-1.5 text-sm text-text bg-surface2 rounded-lg hover:bg-text/10 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {t("sidepanel:rag.apply", "Apply")}
             </button>
             <button
               onClick={handleApplyAndSearch}
-              className="px-3 py-1.5 text-sm text-white bg-accent rounded hover:bg-accent/90 transition-colors"
+              className="px-3 py-1.5 text-sm text-white bg-accent rounded-lg hover:bg-accent/90 transition-colors"
             >
               {t("sidepanel:rag.applyAndSearch", "Apply & Search")}
             </button>
@@ -510,7 +510,7 @@ const KnowledgePanelBase: React.FC<KnowledgePanelProps> = ({
                       setPreviewItem(null)
                     })()
                   }}
-                  className="px-3 py-1.5 text-sm bg-accent text-white rounded hover:bg-accent/90"
+                  className="px-3 py-1.5 text-sm bg-accent text-white rounded-lg hover:bg-accent/90"
                 >
                   {t("sidepanel:rag.actions.insert", "Insert")}
                 </button>
@@ -519,7 +519,7 @@ const KnowledgePanelBase: React.FC<KnowledgePanelProps> = ({
                     askWithResolvedContext(previewItem)
                     setPreviewItem(null)
                   }}
-                  className="px-3 py-1.5 text-sm bg-surface2 text-text rounded hover:bg-text/10"
+                  className="px-3 py-1.5 text-sm bg-surface2 text-text rounded-lg hover:bg-text/10"
                 >
                   {t("sidepanel:rag.actions.ask", "Ask")}
                 </button>

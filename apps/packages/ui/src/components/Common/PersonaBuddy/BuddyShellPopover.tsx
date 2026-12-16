@@ -154,7 +154,7 @@ export const BuddyShellPopover: React.FC<BuddyShellPopoverProps> = ({
         type="button"
         aria-label="Close avatar controls"
         onClick={onClose}
-        className="absolute right-2 top-2 inline-flex h-7 w-7 items-center justify-center rounded-md text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+        className="absolute right-2 top-2 inline-flex h-7 w-7 items-center justify-center rounded-lg text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
       >
         <X aria-hidden="true" className="h-4 w-4" />
       </button>
@@ -254,7 +254,7 @@ export const BuddyShellPopover: React.FC<BuddyShellPopoverProps> = ({
                     void liveControl.focusSession(sessionId)
                   }
                 }}
-                className="w-full rounded-md border border-border bg-surface px-2 py-1.5 text-xs text-text"
+                className="w-full rounded-lg border border-border bg-surface px-2 py-1.5 text-xs text-text"
               >
                 {sessionOptions.map((session) => (
                   <option key={session.sessionId} value={session.sessionId}>
@@ -291,7 +291,7 @@ export const BuddyShellPopover: React.FC<BuddyShellPopoverProps> = ({
               onClick={() =>
                 void liveControl.startTextSession(normalizedPersonaId || null)
               }
-              className="inline-flex flex-1 items-center justify-center gap-1 rounded-md border border-border bg-surface px-2 py-1.5 text-xs font-medium text-text hover:bg-surface2"
+              className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg border border-border bg-surface px-2 py-1.5 text-xs font-medium text-text hover:bg-surface2"
             >
               <Sparkles aria-hidden="true" className="h-3.5 w-3.5" />
               Start
@@ -302,7 +302,7 @@ export const BuddyShellPopover: React.FC<BuddyShellPopoverProps> = ({
                 void liveControl.stopSession(focusedSession?.sessionId)
               }
               disabled={!focusedSession}
-              className="inline-flex flex-1 items-center justify-center gap-1 rounded-md border border-border bg-surface px-2 py-1.5 text-xs font-medium text-text hover:bg-surface2 disabled:cursor-not-allowed disabled:opacity-50"
+              className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg border border-border bg-surface px-2 py-1.5 text-xs font-medium text-text hover:bg-surface2 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <Square aria-hidden="true" className="h-3.5 w-3.5" />
               Stop
@@ -341,7 +341,7 @@ export const BuddyShellPopover: React.FC<BuddyShellPopoverProps> = ({
             type="button"
             onClick={handleSend}
             disabled={sending || !draft.trim()}
-            className="inline-flex w-full items-center justify-center gap-1.5 rounded-md border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-text hover:bg-surface2 disabled:cursor-not-allowed disabled:opacity-50"
+            className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-text hover:bg-surface2 disabled:cursor-not-allowed disabled:opacity-50"
           >
             <Send aria-hidden="true" className="h-3.5 w-3.5" />
             Send

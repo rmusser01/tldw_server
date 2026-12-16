@@ -815,7 +815,7 @@ export function LocalChatList({
                     void select(row);
                   }}
                   className={cn(
-                    "w-full rounded-md px-2 py-2 text-left text-sm hover:bg-surface [&[aria-current=true]]:bg-surface",
+                    "w-full rounded-lg px-2 py-2 text-left text-sm hover:bg-surface [&[aria-current=true]]:bg-surface",
                     focusRing,
                   )}
                 >

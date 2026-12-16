@@ -98,7 +98,7 @@ export const QuickChatHelperButton: React.FC<QuickChatHelperButtonProps> = ({
     variant === "floating"
       ? classNames(
           "flex items-center justify-center",
-          "size-11 rounded-full",
+          "size-11 rounded-lg",
           "bg-primary hover:bg-primaryStrong",
           "text-primary-foreground hover:text-primary-strong-foreground shadow-lg",
           "transition-all duration-200",

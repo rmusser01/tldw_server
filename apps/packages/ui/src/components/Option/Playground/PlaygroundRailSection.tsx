@@ -26,7 +26,7 @@ export const PlaygroundRailSection = ({
       <h2 className={cockpitRailStyles.heading} aria-label={title}>
         <button
           type="button"
-          className="flex min-h-11 w-full items-center justify-between gap-2 rounded py-1 text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+          className="flex min-h-11 w-full items-center justify-between gap-2 rounded-lg py-1 text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
           aria-label={toggleLabel}
           aria-expanded={open}
           aria-controls={panelId}

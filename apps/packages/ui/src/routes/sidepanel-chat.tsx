@@ -3128,7 +3128,7 @@ const SidepanelChatContent = ({
                     <button
                       type="button"
                       onClick={() => setIngestCard(null)}
-                      className="rounded-md border border-border px-2 py-1 text-xs text-text-muted transition hover:bg-surface2"
+                      className="rounded-lg border border-border px-2 py-1 text-xs text-text-muted transition hover:bg-surface2"
                     >
                       {t("common:dismiss", "Dismiss")}
                     </button>
@@ -3172,7 +3172,7 @@ const SidepanelChatContent = ({
                               key={question}
                               type="button"
                               onClick={() => seedComposerMessage(question)}
-                              className="rounded-full border border-border bg-surface2 px-3 py-1 text-xs text-text transition hover:bg-surface"
+                              className="rounded-lg border border-border bg-surface2 px-3 py-1 text-xs text-text transition hover:bg-surface"
                             >
                               {question}
                             </button>
@@ -3186,7 +3186,7 @@ const SidepanelChatContent = ({
                       <button
                         type="button"
                         onClick={handleOpenAuthSettings}
-                        className="rounded-md border border-border px-3 py-1 text-xs text-text transition hover:bg-surface2"
+                        className="rounded-lg border border-border px-3 py-1 text-xs text-text transition hover:bg-surface2"
                       >
                         {t("sidepanel:ingest.openAuthSettings", "Open auth settings")}
                       </button>
@@ -3195,7 +3195,7 @@ const SidepanelChatContent = ({
                       <button
                         type="button"
                         onClick={handleCancelIngest}
-                        className="rounded-md border border-border px-3 py-1 text-xs text-text transition hover:bg-surface2"
+                        className="rounded-lg border border-border px-3 py-1 text-xs text-text transition hover:bg-surface2"
                       >
                         {t("common:cancel", "Cancel")}
                       </button>
@@ -3204,7 +3204,7 @@ const SidepanelChatContent = ({
                       <button
                         type="button"
                         onClick={handleRetryIngest}
-                        className="rounded-md border border-border px-3 py-1 text-xs text-text transition hover:bg-surface2"
+                        className="rounded-lg border border-border px-3 py-1 text-xs text-text transition hover:bg-surface2"
                       >
                         {t("common:retry", "Retry")}
                       </button>
@@ -3220,12 +3220,12 @@ const SidepanelChatContent = ({
                   : t("sidepanel:chat.restoreFailed", "Could not restore your saved chat. Retry to load it.")}</p>
                 <button
                   type="button"
-                  className="rounded-md border border-border px-3 py-1 text-sm text-text hover:bg-surface2"
+                  className="rounded-lg border border-border px-3 py-1 text-sm text-text hover:bg-surface2"
                   onClick={() => void restoreSidepanelState()}>
                   {t("common:retry", "Retry")}
                 </button>
                 {restoreFailure === "target" && <button type="button"
-                  className="rounded-md border border-border px-3 py-1 text-sm text-text hover:bg-surface2"
+                  className="rounded-lg border border-border px-3 py-1 text-sm text-text hover:bg-surface2"
                   onClick={handleNewTab}>
                   {t("sidepanel:chat.restoreStartNew", "Start a new conversation")}
                 </button>}

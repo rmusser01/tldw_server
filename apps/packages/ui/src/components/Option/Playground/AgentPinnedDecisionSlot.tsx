@@ -179,7 +179,7 @@ const AskUserCard: React.FC<{
           onChange={(e) => setFreeText(e.target.value)}
           placeholder="Or type a custom response..."
           aria-label="Custom response"
-          className="mt-2 min-h-8 w-full rounded-md border border-border bg-surface2 px-2.5 py-1.5 text-caption text-text placeholder:text-text-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+          className="mt-2 min-h-8 w-full rounded-lg border border-border bg-surface2 px-2.5 py-1.5 text-caption text-text placeholder:text-text-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
         />
       ) : null}
 
@@ -204,7 +204,7 @@ const AskUserCard: React.FC<{
               generation: ask.generation,
             })
           }
-          className="min-h-8 rounded-md bg-primary px-3 py-1 font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground disabled:cursor-not-allowed disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+          className="min-h-8 rounded-lg bg-primary px-3 py-1 font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground disabled:cursor-not-allowed disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
         >
           Submit response
         </button>
@@ -332,7 +332,7 @@ export const AgentPinnedDecisionSlot: React.FC<AgentPinnedDecisionSlotProps> = (
                 <button
                   type="button"
                   onClick={onRevokeSessionGrants}
-                  className="inline-flex min-h-8 items-center gap-1 rounded-md border border-border px-2 py-1 text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                  className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-border px-2 py-1 text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                 >
                   <ShieldOff className="size-3 shrink-0" aria-hidden="true" />
                   Revoke session grants
@@ -353,7 +353,7 @@ export const AgentPinnedDecisionSlot: React.FC<AgentPinnedDecisionSlotProps> = (
                       generation: perm.generation,
                     })
                   }
-                  className="min-h-8 rounded-md border border-danger/40 px-2.5 py-1 font-medium text-danger hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50"
+                  className="min-h-8 rounded-lg border border-danger/40 px-2.5 py-1 font-medium text-danger hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   Deny
                 </button>
@@ -369,7 +369,7 @@ export const AgentPinnedDecisionSlot: React.FC<AgentPinnedDecisionSlotProps> = (
                       generation: perm.generation,
                     })
                   }
-                  className="min-h-8 rounded-md border border-border bg-surface2 px-2.5 py-1 font-medium hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50"
+                  className="min-h-8 rounded-lg border border-border bg-surface2 px-2.5 py-1 font-medium hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   Approve exact for session
                 </button>
@@ -385,7 +385,7 @@ export const AgentPinnedDecisionSlot: React.FC<AgentPinnedDecisionSlotProps> = (
                       generation: perm.generation,
                     })
                   }
-                  className="min-h-8 rounded-md bg-primary px-3 py-1 font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50"
+                  className="min-h-8 rounded-lg bg-primary px-3 py-1 font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   Approve once
                 </button>
@@ -434,7 +434,7 @@ export const AgentPinnedDecisionSlot: React.FC<AgentPinnedDecisionSlotProps> = (
               <button
                 type="button"
                 onClick={() => onDismissLesson(lesson.proposal_id)}
-                className="min-h-8 rounded-md border border-border px-2 py-1 text-text-muted hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                className="min-h-8 rounded-lg border border-border px-2 py-1 text-text-muted hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
               >
                 Dismiss
               </button>
@@ -444,14 +444,14 @@ export const AgentPinnedDecisionSlot: React.FC<AgentPinnedDecisionSlotProps> = (
                 <button
                   type="button"
                   onClick={() => onPromoteLesson(lesson, "workspace_instructions", false)}
-                  className="min-h-8 rounded-md border border-border bg-surface2 px-2.5 py-1 font-medium hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                  className="min-h-8 rounded-lg border border-border bg-surface2 px-2.5 py-1 font-medium hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                 >
                   Promote to AGENTS.md
                 </button>
                 <button
                   type="button"
                   onClick={() => onPromoteLesson(lesson, "managed_skill", false)}
-                  className="min-h-8 rounded-md border border-border bg-surface2 px-2.5 py-1 font-medium hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                  className="min-h-8 rounded-lg border border-border bg-surface2 px-2.5 py-1 font-medium hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                 >
                   Promote to Skill (Untrusted)
                 </button>
@@ -461,7 +461,7 @@ export const AgentPinnedDecisionSlot: React.FC<AgentPinnedDecisionSlotProps> = (
               <button
                 type="button"
                 onClick={() => onApplyLesson(lesson)}
-                className="min-h-8 rounded-md bg-primary px-3 py-1 font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                className="min-h-8 rounded-lg bg-primary px-3 py-1 font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
               >
                 Save to Note
               </button>

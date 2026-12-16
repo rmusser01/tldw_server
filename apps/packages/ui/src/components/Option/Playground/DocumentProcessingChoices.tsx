@@ -218,7 +218,7 @@ export const DocumentProcessingChoices: React.FC<Props> = ({
           type="button"
           onClick={() => setShowPerFile((value) => !value)}
           aria-expanded={showPerFile}
-          className="inline-flex min-h-7 items-center gap-1.5 rounded border border-border bg-surface px-2 text-text hover:bg-surface2"
+          className="inline-flex min-h-7 items-center gap-1.5 rounded-lg border border-border bg-surface px-2 text-text hover:bg-surface2"
         >
           <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
           {t("playground:documentProcessing.adjustPerFile", "Adjust per file")}

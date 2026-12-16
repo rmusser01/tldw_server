@@ -97,7 +97,7 @@ export const DiscoSkillAnnotation: React.FC<DiscoSkillAnnotationProps> = ({
               type="button"
               onClick={handleDismiss}
               className="
-                p-0.5 rounded-sm text-text-subtle
+                p-0.5 rounded-lg text-text-subtle
                 hover:text-text hover:bg-surface2
                 transition-colors
               "

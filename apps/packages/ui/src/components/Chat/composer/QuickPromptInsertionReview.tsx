@@ -223,21 +223,21 @@ export const QuickPromptInsertionReview = (props: Props) => {
         <button
           type="button"
           onClick={insertion.overwrite}
-          className="min-h-11 rounded border border-border px-3 py-1 focus-visible:ring-2 focus-visible:ring-focus"
+          className="min-h-11 rounded-lg border border-border px-3 py-1 focus-visible:ring-2 focus-visible:ring-focus"
         >
           {t("option:promptInsert.overwrite", "Overwrite message")}
         </button>
         <button
           type="button"
           onClick={insertion.append}
-          className="min-h-11 rounded border border-border px-3 py-1 focus-visible:ring-2 focus-visible:ring-focus"
+          className="min-h-11 rounded-lg border border-border px-3 py-1 focus-visible:ring-2 focus-visible:ring-focus"
         >
           {t("option:promptInsert.append", "Append")}
         </button>
         <button
           type="button"
           onClick={insertion.cancel}
-          className="min-h-11 rounded border border-border px-3 py-1 focus-visible:ring-2 focus-visible:ring-focus"
+          className="min-h-11 rounded-lg border border-border px-3 py-1 focus-visible:ring-2 focus-visible:ring-focus"
         >
           {t("common:cancel", "Cancel")}
         </button>
