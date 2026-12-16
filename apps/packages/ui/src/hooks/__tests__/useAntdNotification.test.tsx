@@ -35,7 +35,7 @@ describe("useAntdNotification", () => {
     rerender()
     expect(result.current).toBe(first)
     expect(delivered).toEqual([
-      { title: "Saved", description: "Ready", type: "success" },
+      { title: "Saved", description: "Ready", type: "success", role: "status" },
       { title: "Current", type: "warning" }
     ])
     expect(base).not.toHaveProperty("success")
@@ -54,8 +54,22 @@ describe("useAntdNotification", () => {
     result.current.success({ message: "Saved" })
     result.current.open({ title: "Direct", message: "Legacy" })
     result.current.destroy("notice")
-    expect(delivered).toEqual([{ title: "Saved" }, { title: "Direct" }, "notice"])
+    expect(delivered).toEqual([{ title: "Saved", role: "status" }, { title: "Direct" }, "notice"])
     expect(base.success).toBe(originalSuccess)
+  })
+
+  it("uses one native status for routine notices and respects explicit priorities", () => {
+    const open = vi.fn()
+    mocks.notification = { open }
+    const { result } = renderHook(useAntdNotification)
+    result.current.open({ title: "Compare resumed", type: "info" })
+    result.current.success({ title: "Restored", role: "alert" })
+    result.current.open({ title: "Unavailable", type: "error", role: "status" })
+    expect(open.mock.calls).toEqual([
+      [{ title: "Compare resumed", type: "info", role: "status" }],
+      [{ title: "Restored", type: "success", role: "alert" }],
+      [{ title: "Unavailable", type: "error", role: "status" }]
+    ])
   })
 
   it("uses a normalized static fallback when context has no open method", () => {
@@ -74,6 +88,6 @@ describe("useAntdNotification", () => {
     rerender()
     result.current.info({ message: "New provider" })
     expect(firstOpen).not.toHaveBeenCalled()
-    expect(secondOpen).toHaveBeenCalledWith({ title: "New provider", type: "info" })
+    expect(secondOpen).toHaveBeenCalledWith({ title: "New provider", type: "info", role: "status" })
   })
 })
