@@ -218,3 +218,47 @@ async def test_postgres_export_returns_each_worker_checkout(pg_owner):
         manifest = json.loads(archive.read("manifest.json"))
     assert manifest["statistics"]["total_notes"] == 1
     assert pg_owner.outstanding() == []
+
+
+@pytest.mark.parametrize("continuation", [False, True])
+async def test_export_filesystem_metadata_stays_off_loop(make_exporter, monkeypatch, continuation):
+    service, note, client = make_exporter(1)
+    if continuation:
+        monkeypatch.setattr(
+            service, "_evaluations_db", SimpleNamespace(list_runs=lambda **kwargs: ([{"id": "next"}], False))
+        )
+    caller = threading.get_ident()
+    seen = set()
+    inline = []
+    resolve = Path.resolve
+    stat = Path.stat
+
+    def record(operation):
+        seen.add(operation)
+        if threading.get_ident() == caller:
+            inline.append(operation)
+
+    def trace_resolve(path, *args, **kwargs):
+        if path == service.temp_dir or path.parent == service.temp_dir:
+            record("work directory")
+        elif path == service.export_dir or path.parent == service.export_dir:
+            record("export path")
+        return resolve(path, *args, **kwargs)
+
+    def trace_stat(path, *args, **kwargs):
+        result = stat(path, *args, **kwargs)
+        if path.parent == service.export_dir and path.suffix == ".zip":
+            record("archive size")
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "resolve", trace_resolve)
+        patch.setattr(Path, "stat", trace_stat)
+        async with client:
+            response = await export_request(client, note, continuation)
+    assert response.status_code == 200, response.text
+    assert seen == {"work directory", "export path", "archive size"}
+    assert not inline
+    job = service.get_export_job(response.json()["job_id"])
+    assert job.file_size_bytes == Path(job.output_path).stat().st_size
+    assert not list(service.temp_dir.iterdir())

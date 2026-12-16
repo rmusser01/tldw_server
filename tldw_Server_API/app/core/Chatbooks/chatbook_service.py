@@ -767,26 +767,34 @@ class ChatbookService:
 
     async def _new_work_dir(self, prefix: str, timestamp: str) -> Path:
         """Create a temporary work directory inside the user chatbook temp directory."""
-        base = self.temp_dir.resolve(strict=False)
-        await asyncio.to_thread(base.mkdir, parents=True, exist_ok=True, mode=0o700)
-        safe_prefix = self._safe_path_component(prefix, fallback="chatbook")
-        path = Path(await asyncio.to_thread(tempfile.mkdtemp, prefix=f"{safe_prefix}_{timestamp}_", dir=base))
-        resolved = path.resolve(strict=False)
-        try:
-            resolved.relative_to(base)
-        except ValueError as exc:
-            raise SecurityError("Chatbook work directory escaped temp directory") from exc
-        return resolved
+
+        def create() -> Path:
+            base = self.temp_dir.resolve(strict=False)
+            base.mkdir(parents=True, exist_ok=True, mode=0o700)
+            safe_prefix = self._safe_path_component(prefix, fallback="chatbook")
+            path = Path(tempfile.mkdtemp(prefix=f"{safe_prefix}_{timestamp}_", dir=base))
+            resolved = path.resolve(strict=False)
+            try:
+                resolved.relative_to(base)
+            except ValueError as exc:
+                raise SecurityError("Chatbook work directory escaped temp directory") from exc
+            return resolved
+
+        return await asyncio.to_thread(create)
 
     async def _remove_work_dir(self, work_dir: Path) -> None:
         """Remove a chatbook work directory after proving it is under temp_dir."""
-        base = self.temp_dir.resolve(strict=False)
-        resolved = work_dir.resolve(strict=False)
-        try:
-            resolved.relative_to(base)
-        except ValueError as exc:
-            raise SecurityError("Refusing to remove work directory outside chatbook temp directory") from exc
-        await asyncio.to_thread(shutil.rmtree, resolved)
+
+        def remove() -> None:
+            base = self.temp_dir.resolve(strict=False)
+            resolved = work_dir.resolve(strict=False)
+            try:
+                resolved.relative_to(base)
+            except ValueError as exc:
+                raise SecurityError("Refusing to remove work directory outside chatbook temp directory") from exc
+            shutil.rmtree(resolved)
+
+        await asyncio.to_thread(remove)
 
     def __init__(
         self,
@@ -2497,10 +2505,8 @@ class ChatbookService:
             await _write_export_manifest(manifest_path, manifest)
 
             # Create archive
-            output_path = self._resolve_export_path(cont_name, timestamp)
-            await self._create_zip_archive_async(work_dir, output_path)
-
-            manifest.total_size_bytes = output_path.stat().st_size
+            output_path = await await_owned_worker(asyncio.to_thread(self._resolve_export_path, cont_name, timestamp))
+            manifest.total_size_bytes = await self._create_zip_archive_async(work_dir, output_path)
             await _write_export_manifest(manifest_path, manifest)
             await self._create_zip_archive_async(work_dir, output_path)
 
@@ -2752,8 +2758,8 @@ class ChatbookService:
         content: ChatbookContent,
         write_manifest: Callable[[], Any],
     ) -> None:
+        archive_size = await self._create_zip_archive_async(work_dir, output_path)
         for _ in range(10):
-            archive_size = output_path.stat().st_size
             if manifest.total_size_bytes == archive_size:
                 break
             manifest.total_size_bytes = archive_size
@@ -2766,7 +2772,7 @@ class ChatbookService:
                 metadata=manifest.metadata,
             )
             await write_manifest()
-            await self._create_zip_archive_async(work_dir, output_path)
+            archive_size = await self._create_zip_archive_async(work_dir, output_path)
 
     def _stage_selected_content(
         self,
@@ -2944,8 +2950,7 @@ class ChatbookService:
                 await _write_manifest()
 
             # Create archive in secure export directory
-            output_path = self._resolve_export_path(name, timestamp)
-            await self._create_zip_archive_async(work_dir, output_path)
+            output_path = await await_owned_worker(asyncio.to_thread(self._resolve_export_path, name, timestamp))
 
             # Update manifest with final archive size; re-zip if manifest changes size.
             await self._stabilize_archive_size(work_dir, output_path, manifest, content, _write_manifest)
@@ -2963,7 +2968,6 @@ class ChatbookService:
                 metadata=manifest.metadata,
             )
             await _write_manifest()
-            await self._create_zip_archive_async(work_dir, output_path)
             await self._stabilize_archive_size(work_dir, output_path, manifest, content, _write_manifest)
             verified, verification_error = await await_owned_worker(
                 asyncio.to_thread(self._verify_export_archive, output_path)
@@ -10344,36 +10348,14 @@ class ChatbookService:
             f.write("\n## License\n\n")
             f.write(manifest.license or "See individual content files for licensing information.")
 
-    async def _create_zip_archive_async(self, work_dir: Path, output_path: Path):
-        """Create ZIP archive of the chatbook asynchronously with compression limits."""
-        def _create_archive():
-            """Write the ZIP archive, enforcing per-file and total size limits."""
-            per_file_limit, total_limit = self._get_archive_limits()
-            with zipfile.ZipFile(output_path, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
-                total_size = 0
-                for file_path in work_dir.rglob('*'):
-                    if file_path.is_file():
-                        # Check individual file size
-                        file_size = file_path.stat().st_size
-                        if file_size > per_file_limit:
-                            max_mb = per_file_limit / (1024 * 1024)
-                            raise ExportError(
-                                f"Archive file too large ({file_path.name}); limit is {max_mb:.0f}MB"
-                            )
+    async def _create_zip_archive_async(self, work_dir: Path, output_path: Path) -> int:
+        """Measure the closed ZIP in the same worker that writes it."""
 
-                        total_size += file_size
-                        if total_size > total_limit:
-                            max_mb = total_limit / (1024 * 1024)
-                            raise ExportError(f"Archive size exceeds {max_mb:.0f}MB limit")
+        def _create_archive() -> int:
+            self._create_zip_archive(work_dir, output_path)
+            return output_path.stat().st_size
 
-                        arcname = file_path.relative_to(work_dir)
-                        if arcname.as_posix() == "manifest.json":
-                            zf.write(file_path, arcname, compress_type=zipfile.ZIP_STORED)
-                        else:
-                            zf.write(file_path, arcname)
-
-        # Run in thread pool to avoid blocking
-        await await_owned_worker(asyncio.to_thread(_create_archive))
+        return await await_owned_worker(asyncio.to_thread(_create_archive))
 
     def _create_zip_archive(self, work_dir: Path, output_path: Path):
         """Create ZIP archive of the chatbook with compression limits (sync version)."""
