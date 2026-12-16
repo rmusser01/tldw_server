@@ -129,7 +129,7 @@ const markdownView = (text?: string | null): string => text || "\n"
 // Keep the complete draft in the restore bundle, never in a distributable report.
 function unresolvedSectionReport(analysis: Record<string, unknown>, content: unknown): boolean {
   const all = new Set<string>()
-  let body = String(content || "")
+  let body = "\n" + String(content || "") + "\n"
   const invalid = (text: unknown, receipt: unknown, allowed: Set<string>) => {
     const findings = record(receipt) && Array.isArray(receipt.findings) ? receipt.findings : []
     if (findings.some(item => record(item) && ["citation_not_resolved", "citation_source_changed_or_unresolved"].includes(String(item.reason)))) return true
@@ -145,6 +145,19 @@ function unresolvedSectionReport(analysis: Record<string, unknown>, content: unk
       }
     }
     return false
+  }
+  // The Markdown renderer repeats the checked text and then quotes the judge.
+  // An excerpt in its explanation can end mid-ID. Exclude only that exact
+  // explanation from scanning, keeping the statement and its IDs in scope.
+  const excludeRenderedReasons = (text: unknown, receipt: unknown) => {
+    if (typeof text !== "string") return
+    const report = readClaimVerification(receipt, text)
+    for (const finding of report?.findings ?? []) {
+      if (finding.status === "supported" || !invalid(finding.reason, null, all)) continue
+      const citations = finding.evidence_ids.map(id => `[${id}]`).join(" ")
+      const statement = `\n- ${finding.status}: ${finding.text} ${citations}\n`
+      body = body.replace(statement + `  Reason: ${finding.reason}\n`, () => statement)
+    }
   }
   if (!Array.isArray(analysis.sections)) return true
   for (const section of analysis.sections.filter(record)) {
@@ -163,7 +176,16 @@ function unresolvedSectionReport(analysis: Record<string, unknown>, content: unk
     }
     if (invalid(section.content, section.claim_verification, local)) return true
   }
-  return invalid(analysis.synthesis, analysis.synthesis_verification, all) || invalid(body, null, all)
+  if (invalid(analysis.synthesis, analysis.synthesis_verification, all)) return true
+  if (!invalid(body, null, all)) return false
+  excludeRenderedReasons(analysis.synthesis, analysis.synthesis_verification)
+  for (const section of analysis.sections.filter(record)) {
+    excludeRenderedReasons(section.content, section.claim_verification)
+    for (const batch of Array.isArray(section.batches) ? section.batches.filter(record) : []) {
+      excludeRenderedReasons(batch.verification_text, batch.claim_verification)
+    }
+  }
+  return invalid(body, null, all)
 }
 
 export const buildCompleteResearchPack = async ({ bundle, chatbook, notes, sourceWorkspaceId }: {

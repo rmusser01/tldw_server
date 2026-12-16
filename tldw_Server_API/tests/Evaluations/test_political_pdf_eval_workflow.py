@@ -225,6 +225,35 @@ def test_summary_resume_polls_known_job_without_new_paid_submission(runner_modul
     assert result["checks"]["usage_available"] is False
 
 
+@pytest.mark.parametrize("mode", ["complete", "withheld", "unlinked", "empty"])
+def test_pack_requires_linked_offline_chapters_even_when_the_manifest_is_valid(runner_module, tmp_path, mode):
+    artifact = {"data": {"sectionAnalysis": {"sections": [{"status": "completed"}]}}}
+    workspace = {"workspace": {"snapshot": {"generatedArtifacts": [{}, artifact]}}}
+    chapter = "artifact-2-section-1.html"
+    files = {
+        "workspace.json": json.dumps(workspace).encode(), "notes.json": b"[]", "chatbook.zip": b"nested",
+        "offline/sources/media-7.pdf": b"source",
+        "offline/reports/artifact-2.html": (
+            f'<a href="{chapter}">Chapter</a>'.encode() if mode in {"complete", "empty"} else b"Withheld"
+        ),
+    }
+    if mode != "withheld":
+        files[f"offline/reports/{chapter}"] = b"" if mode == "empty" else b"Chapter"
+    manifest = {"format": "tldw.complete-research-pack", "schemaVersion": 1, "files": [
+        {"path": path, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+        for path, data in files.items()
+    ]}
+    pack = tmp_path / "review.zip"
+    with zipfile.ZipFile(pack, "w") as archive:
+        for path, data in files.items():
+            archive.writestr(path, data)
+        archive.writestr("research-pack.json", json.dumps(manifest))
+    checks = runner_module.pack_checks(pack, hashlib.sha256(b"source").hexdigest())
+    assert checks["passed"] is (mode == "complete")
+    assert checks["expected_offline_sections"] == 1
+    assert checks["linked_offline_sections"] == int(mode == "complete")
+
+
 def test_pack_hashes_and_original_source_are_verified(runner_module, tmp_path):
     files = {"workspace.json": b"{}", "notes.json": b"[]", "chatbook.zip": b"nested", "offline/sources/media-7.pdf": b"source"}
     manifest = {"format": "tldw.complete-research-pack", "schemaVersion": 1, "sourceWorkspaceId": "ws", "mediaIds": ["7"], "noteIds": [],

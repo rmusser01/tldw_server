@@ -317,6 +317,36 @@ def completion_checks(body: dict, passages: list[dict]) -> dict:
             "semantic_review": "pending", "passed": bool(valid) and finish == "stop"}
 
 
+def _offline_section_counts(archive: zipfile.ZipFile, paths: set[str]) -> tuple[int, int]:
+    """Count saved sections reachable from their own offline report index."""
+    workspace = json.loads(archive.read("workspace.json"))
+    artifacts = workspace.get("workspace", {}).get("snapshot", {}).get("generatedArtifacts", [])
+    if not isinstance(artifacts, list):
+        raise ValueError("Invalid workspace artifact inventory")
+    expected = linked = 0
+    for index, artifact in enumerate(artifacts, 1):
+        data = artifact.get("data") or {}
+        analysis = data.get("sectionAnalysis")
+        if analysis is None:
+            client = (artifact.get("versionMetadata") or {}).get("workspaceClient") or {}
+            analysis = (client.get("data") or {}).get("sectionAnalysis")
+        if analysis is None:
+            continue
+        if not isinstance(analysis, dict) or not isinstance(analysis.get("sections"), list):
+            raise ValueError("Invalid workspace section inventory")
+        stem = f"artifact-{index}"
+        report = f"offline/reports/{stem}.html"
+        html = archive.read(report) if report in paths else b""
+        links = set(re.findall(rb'<a href="(artifact-\d+-section-\d+\.html)"', html))
+        for number in range(1, len(analysis["sections"]) + 1):
+            expected += 1
+            name = f"{stem}-section-{number}.html"
+            path = f"offline/reports/{name}"
+            if name.encode() in links and path in paths and archive.getinfo(path).file_size:
+                linked += 1
+    return expected, linked
+
+
 def pack_checks(path: Path, source_sha256: str) -> dict:
     """Verify bounded archive inventory/hashes; this is not a browser restore certification."""
     if path.stat().st_size > 512 * 1024 * 1024:
@@ -343,8 +373,10 @@ def pack_checks(path: Path, source_sha256: str) -> dict:
             original |= name.startswith("offline/sources/") and name.endswith(".pdf") and digest(data) == source_sha256
         if paths != set(names) - {"research-pack.json"} or not {"workspace.json", "notes.json", "chatbook.zip"} <= paths:
             raise ValueError("Missing or unlisted research pack entries")
+        expected, linked = _offline_section_counts(archive, paths)
     return {"manifest_hashes_valid": True, "verified_file_count": len(paths), "original_sha256_matches": original,
-            "browser_restore_verified": False, "passed": original}
+            "expected_offline_sections": expected, "linked_offline_sections": linked,
+            "browser_restore_verified": False, "passed": original and expected == linked}
 
 
 def section_spans_valid(sections: list[dict], contents: dict, media_id: int) -> bool:

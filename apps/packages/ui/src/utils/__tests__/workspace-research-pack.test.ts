@@ -50,6 +50,41 @@ describe("complete research pack archive", () => {
     expect(await zip.file("offline/reports/artifact-1.md")!.async("string")).toContain(quote)
   })
 
+  it.each(["exact", "stale", "extra citation", "different reason"])(
+    "distinguishes a truncated citation in a saved verification explanation from authored prose (%s)",
+    async mode => {
+      const bundle = portableFixture()
+      const artifact = bundle.workspace.snapshot.generatedArtifacts[0]
+      const text = "The agency recommends review [E1.1.1]."
+      const reason = "Review “the proposal [E1”. A prerequisite is missing."
+      const report = {
+        version: 1, text_sha256: claimTextHash(mode === "stale" ? "older" : text),
+        verdict: "needs_revision", provider: "test", model: "unit", limits: {}, context: {},
+        coverage: { total: 1, evaluated: 1, supported: 0, uncovered: 0, complete: true },
+        findings: [{ id: "C1", text, start: 0, end: text.length, evidence_ids: ["E1.1.1"],
+          status: "unsupported", reason }],
+        evidence: { "E1.1.1": { text_sha256: "a".repeat(64) } }
+      }
+      artifact.content = `${text}\n- unsupported: ${text} [E1.1.1]\n  Reason: ${reason}` +
+        (mode === "different reason" ? " edited" : "") + (mode === "extra citation" ? "\nAnother [E1.9.8]." : "")
+      artifact.data = { sectionAnalysis: { schemaVersion: 1, sections: [
+        { title: "Agency", status: "completed", content: text, claim_verification: report,
+          batches: [{ evidence: [{ id: "E1.1.1", quote: "Agency proposes review if approved." }] }] }
+      ] } }
+      const blob = await buildCompleteResearchPack({ bundle, chatbook: await chatbook(),
+        notes: [bundle.workspace.snapshot.currentNote], sourceWorkspaceId: "old" })
+      const zip = await JSZip.loadAsync(await readBlobBytes(blob))
+      const markdown = await zip.file("offline/reports/artifact-1.md")!.async("string")
+      if (mode === "exact") {
+        expect(markdown).toContain(reason)
+        expect(await zip.file("offline/reports/artifact-1-section-1.html")!.async("string")).toContain("A prerequisite is missing.")
+      } else {
+        expect(markdown).toContain("Report withheld")
+        expect(zip.file("offline/reports/artifact-1-section-1.html")).toBeNull()
+      }
+    }
+  )
+
   it("keeps unresolved citations in the backup only and explains how to recover", async () => {
     const bundle = portableFixture()
     const artifact = bundle.workspace.snapshot.generatedArtifacts[0]

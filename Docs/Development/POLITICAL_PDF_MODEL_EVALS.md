@@ -240,7 +240,7 @@ CLI exit codes are `0` when requested operations are recorded as completed, `1` 
 
 Add `pack.path` and its whole-file `pack.sha256` to the config before creating the run. Then explicitly select `--stages pack` with `run` or `resume` and `--execute`. This stage inspects a local supplied archive; it does not create, upload or restore one.
 
-Validation checks bounded ZIP inventory, required entries, manifest byte counts and hashes, and an included original PDF matching the frozen source hash. These checks do not certify browser export behavior, the offline reader or a cross-server UI restore.
+Validation checks the ZIP inventory, required entries, byte counts, hashes and original PDF against the frozen source. For section reports, compare `expected_offline_sections` with `linked_offline_sections`. Each saved section needs a link from its own report to a nonempty HTML file. A withheld report fails this check even if the backup is intact. Browser rendering and cross-server restore still need separate tests.
 
 ## Read the evidence
 
