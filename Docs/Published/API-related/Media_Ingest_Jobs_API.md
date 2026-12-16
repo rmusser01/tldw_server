@@ -20,6 +20,25 @@ Google Drive and Microsoft OneDrive source sync runs are queued through the conn
   - `repair_rescan` - scheduled replay/full-rescan recovery when a source is marked `needs_full_rescan`
 - Sync job result payloads include `processed`, `skipped`, `failed`, and, for file-hosting sync, `degraded` counts.
 
+### OneDrive browse pagination
+
+Call `GET /api/v1/connectors/providers/onedrive/sources/browse` with
+`account_id` and optionally `parent_remote_id`. Pass the returned
+`next_cursor` unchanged as `cursor` for the same account and folder.
+The signed position expires after 15 minutes. Treat it as private.
+It remains valid through an access-token refresh.
+
+Restart from the first page after HTTP 400 (`Invalid OneDrive cursor`).
+This includes old raw URLs, an expired position, a changed account or
+folder, and positions issued before a connector secret rotation. Pagination
+requires the same `CONNECTOR_ONEDRIVE_CLIENT_SECRET` on all workers. An
+unavailable signing configuration returns HTTP 503 when a cursor is needed.
+
+Background sync keeps the source's existing Graph delta checkpoint. It
+does not use browse cursors. Both paths check the HTTPS Graph origin and
+resource before following a continuation and do not follow redirects.
+An invalid link in a browse response produces HTTP 502.
+
 ## Resuming a Quick Ingest collection
 
 The WebUI keeps its plan key with the draft and uses a stable source key for each queue row. The authenticated account owns the plan. A fresh draft may import the same URL into a separate collection.
