@@ -32,6 +32,14 @@ Common columns: `id`, `uuid`, timestamps, soft-delete flags, `client_id` for aud
 
 SQLite full-text search indexes active projects, prompts, and test cases. The first open of a legacy database with FTS enabled rebuilds all three indexes from the stored records in one write transaction. Allow time for this on large stores. Setting `SKIP_PROMPT_STUDIO_FTS=true` defers installation or repair until a subsequent open with FTS enabled.
 
+### Project ownership and device attribution
+
+Lease the database through `managed_prompt_studio_db` using the authenticated user and request client label. The cache distinguishes owners even when they share a PostgreSQL path and use the same label. The PostgreSQL session sets `app.current_user_id` from the owner before queries. A failed setup stops the operation, and the pool resets the session before reuse.
+
+The shared PostgreSQL `sync_log.client_id` identifies the tenant for row-level security. Studio entity rows record the writing device in `client_id`. New versions and reverts use the current device unless the caller supplies an explicit audit label.
+
+The simple execution route checks access to the stored prompt’s project before resolving credentials. The executor verifies that the live row still belongs to that project before rendering. A missing, deleted or moved prompt returns HTTP 404 without a provider call.
+
 ### DDL Snippets
 
 Prompts table (versioned):

@@ -255,7 +255,7 @@ class PromptVersionsRepository:
                     modules_config=modules_config if modules_config is not None else current.get("modules_config"),
                     parent_id=prompt_id,
                     change_description=change_description,
-                    client_id=client_id or current.get("client_id") or db.client_id,
+                    client_id=client_id or db.client_id,
                 )
 
         prompt = self._run(_create, "Failed to create prompt version")
@@ -310,7 +310,7 @@ class PromptVersionsRepository:
                     modules_config=target.get("modules_config"),
                     parent_id=prompt_id,
                     change_description=f"Reverted to version {target_version}",
-                    client_id=client_id or current.get("client_id") or db.client_id,
+                    client_id=client_id or db.client_id,
                 )
 
         prompt = self._run(_revert, "Failed to revert prompt")
