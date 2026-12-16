@@ -654,13 +654,6 @@ class ChatWorkflowsDatabase:
             if run_row is None:
                 raise ValueError(f"run not found: {run_id}")
 
-            if run_row["status"] != "active":
-                return {"outcome": "stale", "run": dict(run_row)}
-            if int(run_row["current_step_index"]) != step_index:
-                return {"outcome": "stale", "run": dict(run_row)}
-            if int(run_row["active_round_index"]) != round_index:
-                return {"outcome": "stale", "run": dict(run_row)}
-
             # Check both unique identities under BEGIN IMMEDIATE. A different
             # message or key cannot take over even an expired attempt.
             existing = conn.execute(
@@ -670,6 +663,16 @@ class ChatWorkflowsDatabase:
                 """,
                 (run_id, step_index, round_index, idempotency_key),
             ).fetchone()
+            # A matching request can finish after the caller read the run but
+            # before this transaction. Only a keyed completion may replay here.
+            current = (
+                run_row["status"] == "active"
+                and int(run_row["current_step_index"]) == step_index
+                and int(run_row["active_round_index"]) == round_index
+            )
+            if not current and (idempotency_key is None or existing is None or existing["status"] != "completed"):
+                return {"outcome": "stale", "run": dict(run_row)}
+
             token = str(uuid4())
             if existing is not None:
                 result = {"round": dict(existing), "run": dict(run_row)}

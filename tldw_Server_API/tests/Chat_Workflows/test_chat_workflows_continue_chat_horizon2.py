@@ -253,6 +253,26 @@ def test_handoff_materializes_legacy_id_without_duplicating_event(tmp_path) -> N
     assert len(workflow.list_events(run_id)) == 1
 
 
+def test_handoff_does_not_reuse_another_runs_chat(tmp_path) -> None:
+    workflow = ChatWorkflowsDatabase(tmp_path / "workflow.db", client_id="web")
+    chats = CharactersRAGDB(db_path=tmp_path / "chat.db", client_id="1")
+    original = _create_run(workflow, answer="Study French")
+    restored = _create_run(workflow, answer="Study Italian")
+    url = f"/api/v1/chat-workflows/runs/{restored}/continue-chat"
+    with TestClient(_build_app(workflow, chats)) as client:
+        first = client.post(f"/api/v1/chat-workflows/runs/{original}/continue-chat").json()["conversation_id"]
+        workflow.update_run(restored, free_chat_conversation_id=first)
+        workflow.append_event(restored, "continued_to_free_chat", {"conversation_id": first})
+        second = client.post(url).json()["conversation_id"]
+        assert second != first
+        assert client.post(url).json() == {"conversation_id": second}
+    assert chats.get_messages_for_conversation(first)[-1]["content"] == "Study French"
+    assert chats.get_messages_for_conversation(second)[-1]["content"] == "Study Italian"
+    assert [json.loads(event["payload_json"]) for event in workflow.list_events(restored)] == [
+        {"conversation_id": second}
+    ]
+
+
 def test_partial_transcript_rollback_leaves_no_chat(tmp_path, monkeypatch) -> None:
     workflow = ChatWorkflowsDatabase(tmp_path / "workflow.db", client_id="web")
     chats = CharactersRAGDB(db_path=tmp_path / "chat.db", client_id="1")

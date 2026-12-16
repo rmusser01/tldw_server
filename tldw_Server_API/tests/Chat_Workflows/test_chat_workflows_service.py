@@ -7,6 +7,9 @@ from typing import Any
 import pytest
 
 from tldw_Server_API.app.core.Chat_Workflows import service as workflow_service
+from tldw_Server_API.app.core.Chat_Workflows.dialogue_orchestrator import (
+    ChatWorkflowDialogueOrchestrator,
+)
 from tldw_Server_API.app.core.Chat_Workflows.question_renderer import (
     ChatWorkflowQuestionRenderer,
 )
@@ -427,7 +430,7 @@ class _PausedDialogue:
         return {"debate_llm_message": "Counterargument", "moderator_decision": "finish"}
 
 
-def _start_dialogue(db: ChatWorkflowsDatabase, provider: _PausedDialogue):
+def _start_dialogue(db: ChatWorkflowsDatabase, provider: _PausedDialogue | ChatWorkflowDialogueOrchestrator):
     service = ChatWorkflowService(db=db, question_renderer=None, dialogue_orchestrator=provider)
     run = service.start_run(
         tenant_id="default",
@@ -478,6 +481,34 @@ async def test_live_round_rejects_duplicate_then_replays_completed_result(fake_c
 
 
 @pytest.mark.asyncio
+async def test_matching_retry_replays_if_round_finishes_before_claim(fake_chat_workflows_db, monkeypatch):
+    db = fake_chat_workflows_db
+    provider = _PausedDialogue()
+    service, request = _start_dialogue(db, provider)
+    other_db = ChatWorkflowsDatabase(db.db_path, client_id="second")
+    other = ChatWorkflowService(db=other_db, question_renderer=None, dialogue_orchestrator=provider)
+    worker = asyncio.create_task(service.respond_to_round(**request))
+    await asyncio.wait_for(provider.started.wait(), timeout=5)
+    db_call = other._db_call_async
+
+    async def finish_before_claim(method, *args, **kwargs):
+        if method == "begin_dialogue_round":
+            provider.release.set()
+            await worker
+        return await db_call(method, *args, **kwargs)
+
+    monkeypatch.setattr(other, "_db_call_async", finish_before_claim)
+    try:
+        replay = await other.respond_to_round(**request)
+    finally:
+        provider.release.set()
+        await worker
+        other_db.close()
+    assert replay["status"] == "completed"
+    assert provider.calls == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("key", ["retry", None])
 async def test_expired_claim_can_be_recovered_after_restart(fake_chat_workflows_db, monkeypatch, key):
     db = fake_chat_workflows_db
@@ -516,6 +547,56 @@ async def test_expired_worker_cannot_finish_or_fail_reclaimed_round(fake_chat_wo
     assert replacement["outcome"] == "claimed"
     assert db.get_round(request["run_id"], 0, 0)["status"] == "pending"
     assert db.get_run(request["run_id"])["status"] == "active"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pause_at", ["history", "debate"])
+async def test_reclaimed_worker_stops_before_next_model_call(fake_chat_workflows_db, monkeypatch, pause_at):
+    """A suspended worker must not send new requests after a replacement completed the round."""
+    db = fake_chat_workflows_db
+    now = datetime.now(timezone.utc)
+    monkeypatch.setattr(ChatWorkflows_DB, "_utcnow_iso", lambda: now.isoformat())
+    paused = asyncio.Event()
+    resumed = asyncio.Event()
+    calls = []
+
+    async def suspend():
+        paused.set()
+        await resumed.wait()
+
+    async def model(**kwargs):
+        moderator = "response_format" in kwargs
+        calls.append("moderator" if moderator else "debate")
+        if pause_at == "debate" and len(calls) == 1:
+            await suspend()
+        content = '{"moderator_decision":"finish"}' if moderator else "Counterargument"
+        return {"choices": [{"message": {"content": content}}]}
+
+    provider = ChatWorkflowDialogueOrchestrator(llm_caller=model)
+    service, request = _start_dialogue(db, provider)
+    other_db = ChatWorkflowsDatabase(db.db_path, client_id="replacement")
+    other = ChatWorkflowService(db=other_db, question_renderer=None, dialogue_orchestrator=provider)
+    db_call = service._db_call_async
+
+    async def load_history(method, *args, **kwargs):
+        result = await db_call(method, *args, **kwargs)
+        if pause_at == "history" and method == "list_rounds":
+            await suspend()
+        return result
+
+    monkeypatch.setattr(service, "_db_call_async", load_history)
+    worker = asyncio.create_task(service.respond_to_round(**request))
+    try:
+        await asyncio.wait_for(paused.wait(), timeout=5)
+        now += timedelta(seconds=ChatWorkflows_DB.DIALOGUE_LEASE_SECONDS + 1)
+        assert (await other.respond_to_round(**request))["status"] == "completed"
+    finally:
+        resumed.set()
+        other_db.close()
+    with pytest.raises(ChatWorkflowConflictError):
+        await worker
+    assert calls == (["debate"] if pause_at == "debate" else []) + ["debate", "moderator"]
+    assert [row["status"] for row in db.list_rounds(request["run_id"], 0)] == ["completed"]
 
 
 @pytest.mark.asyncio

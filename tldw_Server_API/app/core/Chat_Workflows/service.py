@@ -486,14 +486,19 @@ class ChatWorkflowService:
         **kwargs: Any,
     ) -> dict[str, Any]:
         """Keep the claim live during slow model calls and stop work if ownership is lost."""
-        provider = asyncio.create_task(run_round(**kwargs))
+
+        async def renew_claim() -> None:
+            if not await self._db_call_async("renew_dialogue_round", **claim):
+                raise ChatWorkflowConflictError("dialogue round claim expired")
+
+        # A suspended worker can resume between heartbeats after a retry took over.
+        provider = asyncio.create_task(run_round(before_model_call=renew_claim, **kwargs))
         try:
             while True:
                 done, _ = await asyncio.wait({provider}, timeout=DIALOGUE_LEASE_SECONDS / 3)
                 if done:
                     return provider.result()
-                if not await self._db_call_async("renew_dialogue_round", **claim):
-                    raise ChatWorkflowConflictError("dialogue round claim expired")
+                await renew_claim()
         finally:
             if not provider.done():
                 provider.cancel()

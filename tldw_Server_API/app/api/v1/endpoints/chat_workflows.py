@@ -788,26 +788,27 @@ def _materialize_workflow_conversation(
     # The native primary key arbitrates competing workers and survives a
     # crash after the chat commits but before the workflow link commits.
     conv_id = str(uuid5(NAMESPACE_URL, f"tldw:workflow:{run['tenant_id']}:{client_id}:{run_id}"))
-    existing_id = str(run.get("free_chat_conversation_id") or "").strip()
-    if existing_id:
-        existing = chacha_db.get_conversation_by_id(existing_id, include_deleted=True)
-        if existing is None:
-            # Early versions published a random ID without creating the chat.
-            conv_id = existing_id
-        elif not existing["deleted"] and str(existing["client_id"]) == client_id and existing["scope_type"] == "global":
-            return existing_id
 
-    def find_committed_chat() -> bool:
-        existing = chacha_db.get_conversation_by_id(conv_id)
+    def belongs_to_run(existing: dict[str, Any] | None) -> bool:
         return bool(
             existing
+            and not existing["deleted"]
             and str(existing["client_id"]) == client_id
             and existing["scope_type"] == "global"
             and existing["source"] == "chat_workflow"
             and existing["external_ref"] == external_ref
         )
 
-    if find_committed_chat():
+    existing_id = str(run.get("free_chat_conversation_id") or "").strip()
+    if existing_id and existing_id != conv_id:
+        existing = chacha_db.get_conversation_by_id(existing_id, include_deleted=True)
+        if existing is None:
+            # Early versions published a random ID without creating the chat.
+            conv_id = existing_id
+        elif belongs_to_run(existing):
+            return existing_id
+
+    if belongs_to_run(chacha_db.get_conversation_by_id(conv_id)):
         return conv_id
 
     character_id = ensure_default_character(chacha_db)
@@ -869,7 +870,7 @@ def _materialize_workflow_conversation(
                     raise HTTPException(status_code=500, detail="Failed to store workflow transcript")
                 parent_message_id = msg_id
     except ConflictError as exc:
-        if not find_committed_chat():
+        if not belongs_to_run(chacha_db.get_conversation_by_id(conv_id)):
             raise HTTPException(status_code=409, detail="Workflow chat unavailable") from exc
     return conv_id
 

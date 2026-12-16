@@ -50,9 +50,9 @@ Chat_Workflows implements template-driven multi-step chat workflows and moderate
 ### Retrying a request
 
 - Only the run owner can continue a completed workflow in Chat. The conversation and its message chain use the authenticated user ID as the Chat owner. The optional browser client ID does not identify the owner.
-- Continue Chat commits the conversation, transcript and message metadata together in ChaChaNotes. The workflow database then publishes the conversation ID and handoff event together. Concurrent requests and retries use the same conversation key. A retry after an interruption between commits can finish publication without copying messages again. Previously issued workflow IDs with no chat row are materialized on first use.
+- Continue Chat commits the conversation, transcript and message metadata together in ChaChaNotes. The workflow database then publishes the conversation ID and handoff event together. Concurrent requests and retries use the same conversation key. Reuse requires an owned global conversation whose workflow reference matches this run. A retry after an interruption between commits can finish publication without copying messages again. Previously issued workflow IDs with no chat row are materialized on first use.
 - A matching dialogue submission returns HTTP 409 while another request holds the round. Retry with the same message and idempotency key. Cancellation or provider failure releases the attempt immediately. After a worker exits without cleanup, a matching retry can reclaim the round 120 seconds after the last heartbeat. The service renews every 40 seconds during model work.
-- Only the current attempt can commit a result. A completed keyed replay does not invoke the provider again. A provider may already have received a request when a worker dies, so recovery can repeat that external work.
+- Each attempt checks its claim before calling the debate model and again before calling the moderator. Only the current attempt can commit a result. A matching keyed retry that overlaps completion replays the committed result without invoking the provider again. A provider may already have received a request when a worker dies, so recovery can repeat that external work.
 
 ### State And Data
 

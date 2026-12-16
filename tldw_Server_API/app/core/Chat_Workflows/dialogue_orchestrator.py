@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Awaitable, Callable
 from functools import partial
-from typing import Any, Awaitable, Callable
+from typing import Any
 
 from tldw_Server_API.app.core.Chat.chat_orchestrator import chat_api_call_async
 from tldw_Server_API.app.core.LLM_Calls.provider_results import raise_if_content_filtered
@@ -35,6 +36,7 @@ class ChatWorkflowDialogueOrchestrator:
         selected_context_refs: list[dict[str, Any]] | list[Any],
         resolved_context_snapshot: list[dict[str, Any]] | list[Any],
         question_renderer_model: str | None = None,
+        before_model_call: Callable[[], Awaitable[None]] | None = None,
     ) -> dict[str, Any]:
         """Generate the debate response, then ask the moderator for structured control output."""
         del step_index, question_renderer_model
@@ -58,6 +60,8 @@ class ChatWorkflowDialogueOrchestrator:
             context_block=context_block,
             prior_rounds_block=prior_rounds_block,
         )
+        if before_model_call is not None:
+            await before_model_call()
         debate_response = await self._call_text_model(
             selection=debate_selection,
             system_prompt=debate_system_prompt,
@@ -75,6 +79,8 @@ class ChatWorkflowDialogueOrchestrator:
             context_block=context_block,
             prior_rounds_block=prior_rounds_block,
         )
+        if before_model_call is not None:
+            await before_model_call()
         moderator_response = await self._call_json_model(
             selection=moderator_selection,
             system_prompt=moderator_system_prompt,
