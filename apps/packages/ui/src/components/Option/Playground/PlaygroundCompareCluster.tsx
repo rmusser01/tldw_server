@@ -8,6 +8,7 @@ import { Clock, DollarSign, Hash } from "lucide-react"
 import { PlaygroundMessage } from "@/components/Common/Playground/Message"
 import { ProviderIcons } from "@/components/Common/ProviderIcon"
 import { useAntdNotification } from "@/hooks/useAntdNotification"
+import { describeChatBranchFailure } from "@/utils/server-error-message"
 import { removeReasoning } from "@/libs/reasoning"
 import { formatChatMessageAuthorName } from "@/utils/chat-model-label"
 import { toChatTurnPreview } from "@/utils/plain-text-preview"
@@ -394,51 +395,48 @@ export const PlaygroundCompareCluster = ({
     if (!compareFeatureEnabled) {
       return
     }
-    const createdIds: string[] = []
-    const failedModels: string[] = []
+    let saved = 0
+    const failures: { state: string; code: unknown }[] = []
     for (const modelKey of clusterSelection) {
+      if (!current()) return
       try {
-        const forkResult = await createCompareBranch({
+        const result = await createCompareBranch({
           clusterId: block.clusterId,
           modelId: modelKey,
           open: false
         })
-        const newHistoryId = forkResult.state === "committed" || forkResult.state === "legacy_completed" ? forkResult.child_id : null
-        if (newHistoryId && historyId && current()) {
-          setCompareParentForHistory(newHistoryId, {
-            parentHistoryId: historyId,
-            clusterId: block.clusterId
-          })
-          setCompareSplitChat(block.clusterId, modelKey, newHistoryId)
-          createdIds.push(newHistoryId)
+        if (!current()) return
+        if (result.state === "committed" || result.state === "legacy_completed") {
+          saved++
+          if (historyId) {
+            setCompareParentForHistory(result.child_id, {
+              parentHistoryId: historyId,
+              clusterId: block.clusterId
+            })
+            setCompareSplitChat(block.clusterId, modelKey, result.child_id)
+          }
         } else {
-          failedModels.push(modelKey)
+          failures.push(result)
         }
       } catch (error) {
-        console.error(`Failed to create branch for ${modelKey}:`, error)
-        failedModels.push(modelKey)
+        failures.push({ state: "unknown", code: error })
       }
     }
-    if (createdIds.length > 0) {
-      void trackCompareMetric({
-        type: "split_bulk",
-        count: createdIds.length
-      })
-      notification.success({
-        message: t(
-          "playground:composer.compareBulkSplitSuccess",
-          "Created {{count}} chats",
-          { count: createdIds.length }
-        )
-      })
+    if (!current()) return
+    if (saved > 0) {
+      void trackCompareMetric({ type: "split_bulk", count: saved })
     }
-    if (failedModels.length > 0) {
+    if (failures.length > 0) {
+      const { description } = describeChatBranchFailure(failures, t)
       notification.warning({
-        message: t(
-          "playground:composer.compareBulkSplitPartialFail",
-          "Failed to create {{count}} chats",
-          { count: failedModels.length }
-        )
+        message: tr("playground:composer.compareBulkSplitConfirmed", "Confirmed {{saved}} of {{total}} new chats", {
+          saved, total: clusterSelection.length
+        }),
+        description
+      })
+    } else {
+      notification.success({
+        message: tr("playground:composer.compareBulkSplitSuccess", "Created {{count}} chats", { count: saved })
       })
     }
   }

@@ -1421,8 +1421,8 @@
   "composer_compareBulkSplitSuccess": {
     "message": "Created {{count}} chats"
   },
-  "composer_compareBulkSplitPartialFail": {
-    "message": "Failed to create {{count}} chats"
+  "composer_compareBulkSplitConfirmed": {
+    "message": "Confirmed {{saved}} of {{total}} new chats"
   },
   "composer_validationCompareSelectModelsInline": {
     "message": "Select at least one model for Compare mode."
@@ -3885,13 +3885,16 @@
     "message": "Operation details"
   },
   "historySelection_copyOpenFailed": {
-    "message": "Copy saved; opening failed"
+    "message": "Copy saved but could not open"
+  },
+  "historySelection_copyOpenFailedDetail": {
+    "message": "Open the saved copy from History."
   },
   "historySelection_copyRecordFailed": {
-    "message": "Copy saved; recovery record update failed"
+    "message": "Copy saved but recovery details could not be updated"
   },
   "historySelection_copyRecordFailedDetail": {
-    "message": "Saved copy: {{childId}}. Its recovery record could not be updated. Reason: {{code}}"
+    "message": "Check History before creating another branch."
   },
   "standaloneHtml_recoveryUnavailable": {
     "message": "Recovery unavailable. Keep this tab open or download your draft."

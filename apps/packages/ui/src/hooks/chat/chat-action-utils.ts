@@ -1,3 +1,5 @@
+import i18n from "i18next";
+import { describeChatBranchFailure } from "@/utils/server-error-message";
 import { useStoreMessageOption } from "@/store/option";
 import { captureChatDraftSource } from "./chat-draft-transition";
 import type { NativeHistoryEditResend, NativeHistoryRegenerate } from "@/types/chat-modes";
@@ -352,6 +354,7 @@ export const createSelectedForkAction =
       | null,
     handler: (
       request: import("@/types/history-selection").ForkRequestV1,
+      options: { deferFailureNotice: true },
     ) => Promise<import("@/types/history-selection").ForkResultV1>,
     historyId: string | null,
     notification?: {
@@ -369,6 +372,9 @@ export const createSelectedForkAction =
   ): Promise<import("@/types/history-selection").ForkResultV1> => {
     const origin = controller?.getCurrent();
     const current = controller?.fence() ?? (() => false);
+    // The selected view or bulk action owns failure notices for these calls.
+    const dispatch = (request: import("@/types/history-selection").ForkRequestV1) =>
+      handler(request, { deferFailureNotice: true });
     const report = (
       result: import("@/types/history-selection").ForkResultV1,
     ) => {
@@ -377,10 +383,9 @@ export const createSelectedForkAction =
         result.state !== "committed" &&
         result.state !== "legacy_completed"
       )
-        notification?.error({
-          message: "Branch unavailable",
-          description: result.code,
-        });
+        notification?.error(describeChatBranchFailure([result], (key, options) =>
+          i18n.t(key, options) || options.defaultValue
+        ));
       return result;
     };
     const binding = {
@@ -494,7 +499,7 @@ export const createSelectedForkAction =
             request_digest: "",
           };
           return report(
-            await handler({
+            await dispatch({
               ...atomicRequest,
               request_digest: forkRequestDigest(atomicRequest),
             }),
@@ -530,7 +535,7 @@ export const createSelectedForkAction =
         request_digest: "",
       };
       return report(
-        await handler({
+        await dispatch({
           ...request,
           request_digest: forkRequestDigest(request),
         }),

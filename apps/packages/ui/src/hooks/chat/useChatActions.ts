@@ -6027,7 +6027,7 @@ export const useChatActions = ({
       historySelection,
       handler,
       historyId,
-      notification
+      open ? notification : undefined
     )(boundaryId, { model_id: modelId, cluster_id: clusterId })
   }
 

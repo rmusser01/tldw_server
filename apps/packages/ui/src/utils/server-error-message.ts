@@ -46,6 +46,8 @@ const requestRecoveryCopy = {
   reviewShareLinks: "Refresh the share links and check what changed before trying again.",
   reviewPersonalContext: "Check Personal Context before trying again.",
   reviewContextSelection: "Check the selected options before trying again.",
+  reviewBranch: "Check History before creating another branch.",
+  unsupportedComparisonBranch: "This server does not support branching from compared answers.",
   reviewChatFolderCreate: "Check the folder list before trying again.",
   checkChatAvailability: "Check whether the chat is still in History.",
   checkDeviceHistory: "Check device history and try again.",
@@ -123,6 +125,23 @@ export const formatServerRequestErrorToast = (
   defaultRecovery: RequestRecovery = "retry",
   options?: { connectionRecovery?: RequestRecovery }
 ): string => `${summary} ${translateRequestRecovery(getRequestRecovery(error, defaultRecovery, options?.connectionRecovery), translate)}`
+
+export const describeChatBranchFailure = (
+  failures: readonly { state: string; code: unknown }[],
+  translate: RequestErrorTranslator
+) => {
+  const uncertain = failures.some(({ state }) => state === "unknown" || state === "partial")
+  const message = uncertain
+    ? translate("common:requestError.branchUnconfirmed", { defaultValue: "Could not confirm the new branch" })
+    : translate("common:requestError.branchFailed", { defaultValue: "Could not create a branch" })
+  let recovery: RequestRecovery = "reopenChatForSave"
+  if (failures.some(({ code }) => reportsScopeChange(code))) recovery = "scopeChanged"
+  else if (uncertain) recovery = "reviewBranch"
+  else if (failures.every(({ code }) => code === "native_comparison_fork_unsupported")) {
+    recovery = "unsupportedComparisonBranch"
+  }
+  return { message, description: translateRequestRecovery(recovery, translate) }
+}
 
 const personalContextSummaries = {
   personalContextLoadFailed: "Could not load all Personal Context details.",

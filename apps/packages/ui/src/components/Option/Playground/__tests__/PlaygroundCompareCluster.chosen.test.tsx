@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 import React from "react"
-import { fireEvent, render, screen } from "@testing-library/react"
-import { expect, it, vi } from "vitest"
+import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { beforeEach, expect, it, vi } from "vitest"
 import { PlaygroundCompareCluster } from "../PlaygroundCompareCluster"
 
-vi.mock("@/hooks/chat/useHistorySelection", () => ({ useHistorySelectionContext: () => null }))
-vi.mock("@/hooks/useAntdNotification", () => ({ useAntdNotification: () => ({}) }))
+const notices = vi.hoisted(() => ({ success: vi.fn(), warning: vi.fn() }))
+const current = vi.hoisted(() => vi.fn(() => true))
+vi.mock("@/hooks/chat/useHistorySelection", () => ({ useHistorySelectionContext: () => ({ fence: () => current }) }))
+vi.mock("@/hooks/useAntdNotification", () => ({ useAntdNotification: () => notices }))
 vi.mock("@/components/Common/Playground/Message", () => ({ PlaygroundMessage: () => null }))
 vi.mock("@/components/Common/ProviderIcon", () => ({ ProviderIcons: () => null }))
 vi.mock("@/services/tldw", () => ({ tldwModels: { getProviderDisplayName: () => "Local" } }))
@@ -15,11 +17,16 @@ vi.mock("@plasmohq/storage/hook", () => ({
   ]
 }))
 vi.mock("react-i18next", () => ({
-  useTranslation: () => ({ t: (key: string, fallback?: string, options?: Record<string, unknown>) =>
-    typeof fallback === "string" ? fallback.replace(/{{(\w+)}}/g, (_, name: string) => String(options?.[name] ?? "")) : key })
+  useTranslation: () => ({ t: (key: string, fallback?: string | { defaultValue: string }, options?: Record<string, unknown>) =>
+    typeof fallback === "string" ? fallback.replace(/{{(\w+)}}/g, (_, name: string) => String(options?.[name] ?? "")) : fallback?.defaultValue ?? key })
 }))
 
-it("keeps the chosen response complete and nests its Markdown below the turn", async () => {
+beforeEach(() => {
+  vi.clearAllMocks()
+  current.mockReturnValue(true)
+})
+
+const fixture = () => {
   const answer = "<think>private draft</think># Result\n\nUse `total`.\n\n" +
     "More details. ".repeat(35) + "\n\n**Final line**"
   const messages = [
@@ -92,6 +99,11 @@ it("keeps the chosen response complete and nests its Markdown below the turn", a
     resolveSearchMatch: () => null,
     buildMessageResearchActions: () => null
   }
+  return { props, messages, answer }
+}
+
+it("keeps the chosen response complete and nests its Markdown below the turn", async () => {
+  const { props, messages, answer } = fixture()
   const { container, rerender } = render(<PlaygroundCompareCluster {...props} />)
   const questions = screen.getAllByText("Question")
   expect(questions).toHaveLength(2)
@@ -130,4 +142,37 @@ it("keeps the chosen response complete and nests its Markdown below the turn", a
   expect(screen.queryByRole("heading", { name: "Result" })).toBeNull()
   rerender(<PlaygroundCompareCluster {...props} compareCanonicalByCluster={{}} />)
   expect(screen.queryByRole("heading", { name: "Result" })).toBeNull()
+})
+
+it("summarizes confirmed copies once and warns before retrying an uncertain branch", async () => {
+  const { props } = fixture()
+  const split = vi.fn().mockResolvedValueOnce({ state: "committed", child_id: "child" })
+    .mockResolvedValueOnce({ state: "unknown", code: "internal_error" })
+  const save = vi.fn()
+  render(<PlaygroundCompareCluster {...props} historyId="parent"
+    compareSelectionByCluster={{ c: ["Local", "Other"] }} createCompareBranch={split}
+    setCompareSplitChat={save} setCompareParentForHistory={vi.fn()} />)
+  fireEvent.click(screen.getByRole("button", { name: "Open each selected answer as its own chat" }))
+  await waitFor(() => expect(notices.warning).toHaveBeenCalledOnce())
+  expect(save).toHaveBeenCalledExactlyOnceWith("c", "Local", "child")
+  expect(notices.success).not.toHaveBeenCalled()
+  expect(notices.warning).toHaveBeenCalledWith({
+    message: "Confirmed 1 of 2 new chats",
+    description: "Check History before creating another branch."
+  })
+})
+
+it("stops a bulk split after leaving the original chat", async () => {
+  const { props } = fixture()
+  const split = vi.fn(async () => {
+    current.mockReturnValue(false)
+    return { state: "unknown" as const, operation_id: "op", owner_key: "owner", code: "response_lost" }
+  })
+  render(<PlaygroundCompareCluster {...props} historyId="parent"
+    compareSelectionByCluster={{ c: ["Local", "Other"] }} createCompareBranch={split} />)
+  fireEvent.click(screen.getByRole("button", { name: "Open each selected answer as its own chat" }))
+  await split.mock.results[0].value
+  expect(split).toHaveBeenCalledOnce()
+  expect(notices.warning).not.toHaveBeenCalled()
+  expect(notices.success).not.toHaveBeenCalled()
 })

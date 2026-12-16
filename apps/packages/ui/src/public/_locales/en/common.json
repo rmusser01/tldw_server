@@ -956,6 +956,18 @@
   "requestError_reviewChatFolderCreate": {
     "message": "Check the folder list before trying again."
   },
+  "requestError_branchFailed": {
+    "message": "Could not create a branch"
+  },
+  "requestError_branchUnconfirmed": {
+    "message": "Could not confirm the new branch"
+  },
+  "requestError_reviewBranch": {
+    "message": "Check History before creating another branch."
+  },
+  "requestError_unsupportedComparisonBranch": {
+    "message": "This server does not support branching from compared answers."
+  },
   "requestError_checkChatAvailability": {
     "message": "Check whether the chat is still in History."
   },
