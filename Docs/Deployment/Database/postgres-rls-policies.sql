@@ -5,11 +5,14 @@
 -- Enable per-table RLS and attach policies that match the session tenant.
 
 -- Notes/Characters (ChaChaNotes)
+-- client_id is the authenticated owner on shared PostgreSQL. For historical
+-- worker or voice labels, follow chacha-legacy-owners.md before deployment.
 ALTER TABLE IF EXISTS notes ENABLE ROW LEVEL SECURITY;
 ALTER TABLE IF EXISTS notes FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS notes_tenant_isolation ON notes;
 CREATE POLICY notes_tenant_isolation ON notes
-  USING (client_id = current_setting('app.current_user_id', true));
+  USING (client_id = current_setting('app.current_user_id', true))
+  WITH CHECK (client_id = current_setting('app.current_user_id', true));
 
 ALTER TABLE IF EXISTS character_cards ENABLE ROW LEVEL SECURITY;
 ALTER TABLE IF EXISTS character_cards FORCE ROW LEVEL SECURITY;

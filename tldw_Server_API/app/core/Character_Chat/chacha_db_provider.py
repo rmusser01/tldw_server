@@ -182,7 +182,7 @@ def create_and_prepare_chacha_db(user_id: int, client_id: str) -> CharactersRAGD
     logger.info("Initializing CharactersRAGDB instance for user {} ({})", user_id, affected_db)
     try:
         db_instance = CharactersRAGDB(
-            db_path=str(db_path), client_id=str(client_id), owner_user_id=str(user_id),
+            db_path=str(db_path), client_id=tenant_client_id(user_id, client_id), owner_user_id=str(user_id),
             sqlite_preflight=partial(_verify_existing_chacha_db_integrity, user_id=user_id),
         )
     except ChaChaDatabaseCorruptionError:
@@ -363,22 +363,10 @@ def ensure_default_character(db_instance: CharactersRAGDB) -> Optional[int]:
 
 
 def tenant_client_id(user_id: int, client_id: str | None) -> str:
-    """Return the client_id to bind this instance to, which is always the user.
+    """Bind the cached facade to its owner, including direct and compatibility opens.
 
-    client_id is not a free-form label. On PostgreSQL it becomes
-    app.current_user_id (ChaChaNotes_DB._set_session_client_id), and every
-    ChaCha row-level security policy compares client_id against that setting,
-    so it is the tenant identity.
-
-    Callers had been passing descriptive strings: "voice_assistant" is a
-    constant shared by every user, which pooled them all into one tenant on
-    PostgreSQL, and "chat-macro-worker-<id>" is per-user but does not match the
-    user's normal tenant, so rows written under it were invisible to them
-    afterwards. The instance cache compounds it: its key is the user directory
-    alone, so whichever caller initialised a user first fixed that user's
-    tenant for the life of the process.
-
-    Attribution belongs in logs, not in the tenant key.
+    PostgreSQL rows use this id for isolation. SQLite Sync supplies its writer
+    per projection. A voice or worker label must never outlive that operation.
     """
     resolved = str(user_id)
     if client_id is not None and str(client_id) != resolved:
