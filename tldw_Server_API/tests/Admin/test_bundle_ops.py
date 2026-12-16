@@ -587,6 +587,27 @@ async def test_list_bundles_after_create(tmp_path, fresh_services):
 
 
 @pytest.mark.asyncio
+async def test_invalid_external_metadata_does_not_break_bundle_pages(tmp_path, fresh_services):
+    """A readable ZIP can still contain fields the response cannot serialize."""
+    _setup_env(tmp_path)
+    await _reset_state()
+    directory = tmp_path / "backups" / "bundles"
+    directory.mkdir(parents=True, exist_ok=True)
+    for name, notes in (("a.zip", {"bad": 1}), ("b.zip", "first"), ("c.zip", "second")):
+        with zipfile.ZipFile(directory / name, "w") as archive:
+            archive.writestr("manifest.json", json.dumps({"created_at": "2025-01-01T00:00:00Z", "notes": notes}))
+
+    with TestClient(app, headers={"X-API-KEY": os.environ["SINGLE_USER_API_KEY"]}) as client:
+        for offset, expected in enumerate(("b.zip", "c.zip")):
+            response = client.get("/api/v1/admin/backups/bundles", params={"limit": 1, "offset": offset})
+            assert response.status_code == 200, response.text
+            data = response.json()
+            assert data["total"] == data["pagination"]["total"] == 2
+            assert data["items"][0]["bundle_id"] == expected
+            assert data["has_more"] is (offset == 0)
+
+
+@pytest.mark.asyncio
 async def test_list_bundles_pagination(tmp_path, fresh_services):
     """Pagination should work with limit/offset."""
     _setup_env(tmp_path)

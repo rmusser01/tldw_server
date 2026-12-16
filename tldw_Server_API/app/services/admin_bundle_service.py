@@ -22,6 +22,8 @@ from types import MappingProxyType
 from typing import Any, Callable
 
 from loguru import logger
+from pydantic import TypeAdapter
+from typing_extensions import TypedDict
 
 from tldw_Server_API.app.core.DB_Management.DB_Backups import (
     PostgresToolTimeout,
@@ -583,18 +585,7 @@ def create_bundle(
                 logger.warning("Bundle retention cleanup failed: {}", exc)
 
         _record_rate_limit(admin_user_id, "export")
-        return BundleMetadata(
-            bundle_id=zip_name,
-            user_id=user_id,
-            created_at=datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc),
-            size_bytes=int(stat.st_size),
-            datasets=tuple(effective_datasets),
-            schema_versions=MappingProxyType(schema_versions),
-            app_version=manifest.get("app_version"),
-            manifest_version=manifest["manifest_version"],
-            notes=notes,
-            recovery_scope=manifest.get("recovery_scope"),
-        )
+        return _bundle_metadata(zip_name, manifest, stat)
 
 
 async def create_bundle_async(
@@ -650,6 +641,22 @@ def _bundle_metadata(bundle_id: str, manifest: dict[str, Any], stat: os.stat_res
     )
 
 
+class _ListManifest(TypedDict, total=False):
+    """Fields that must be renderable before a ZIP can count toward a page."""
+
+    user_id: int | None
+    datasets: list[str]
+    schema_versions: dict[str, int | None]
+    app_version: str | None
+    manifest_version: int
+    created_at: str | None
+    notes: str | None
+    recovery_scope: str | None
+
+
+_LIST_MANIFEST = TypeAdapter(_ListManifest)
+
+
 @dataclass(frozen=True)
 class _InventoryEntry:
     signature: tuple[int, ...]
@@ -696,7 +703,11 @@ def _index_bundle(inventory: BundleInventory, path: str) -> None:
             return
         name = os.path.basename(path)
         try:
-            metadata = _bundle_metadata(name, _read_manifest_from_zip(path), stat)
+            _validate_bundle_id(name)
+            manifest = _read_manifest_from_zip(path)
+            # Validate before projecting containers (e.g. a string into a tuple of characters).
+            _LIST_MANIFEST.validate_python(manifest, strict=True)
+            metadata = _bundle_metadata(name, manifest, stat)
         except OSError:
             raise
         except Exception:

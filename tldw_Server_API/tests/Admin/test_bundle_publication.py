@@ -375,3 +375,51 @@ def test_changed_archive_during_manifest_read_is_not_cached_under_wrong_owner(so
         context.setattr(bundles, "_read_manifest_from_zip", replace_during_read)
         assert bundles.list_bundles(user_id=17) == ([], 0)  # nosec B101
     assert bundles.list_bundles(user_id=18)[1] == 1  # nosec B101
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"notes": ["broken"]},
+        {"app_version": {}},
+        {"manifest_version": "bad"},
+        {"user_id": True},
+        {"schema_versions": {"media": {}}},
+        {"datasets": "media"},
+        {"datasets": [None]},
+    ],
+)
+def test_invalid_list_metadata_is_cached_until_repaired(sources, listing_reads, fields):
+    """Exclude unreadable rows before pagination and retry only changed files."""
+    directory = sources / "backups" / "bundles"
+    directory.mkdir(parents=True)
+    path = directory / "external.zip"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("manifest.json", json.dumps(fields))
+    assert bundles.list_bundles(limit=1) == ([], 0)
+    listing_reads.clear()
+    assert bundles.list_bundles(limit=1) == ([], 0)
+    assert listing_reads == []
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("manifest.json", '{"user_id":17,"datasets":["media"]}')
+    page, total = bundles.list_bundles(user_id=17, limit=1)
+    assert total == 1 and page[0].bundle_id == path.name
+    assert listing_reads == [path.name]
+
+
+def test_create_and_list_use_the_same_manifest_timestamp(sources):
+    created = bundles.create_bundle(datasets=["media"], user_id=17)
+    page, total = bundles.list_bundles(user_id=17, limit=1)
+    assert total == 1
+    assert created == page[0] == bundles.get_bundle_metadata(created.bundle_id)
+
+
+def test_inventory_omits_names_that_cannot_be_retrieved(sources):
+    directory = sources / "backups" / "bundles"
+    directory.mkdir(parents=True)
+    for name in ("-invalid.zip", "valid.zip"):
+        with zipfile.ZipFile(directory / name, "w") as archive:
+            archive.writestr("manifest.json", '{"user_id":17}')
+    page, total = bundles.list_bundles(limit=1)
+    assert total == 1
+    assert page[0] == bundles.get_bundle_metadata("valid.zip")
