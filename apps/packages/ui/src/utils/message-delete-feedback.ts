@@ -1,3 +1,5 @@
+import { isRequestConfigScopeChangedError } from "@/services/tldw/request-scope-change"
+
 const feedback = {
   failed: {
     key: "deleteMessage.failed",
@@ -62,6 +64,7 @@ const record = (value: unknown): Record<string, unknown> =>
 
 /** Keep internal server tokens and arbitrary provider text out of Delete recovery copy. */
 export const getMessageDeleteFeedback = (issue: unknown) => {
+  if (isRequestConfigScopeChangedError(issue)) return feedback.scope
   const error = record(issue),
     details = record(error.details)
   const detail = error.detail ?? details.detail

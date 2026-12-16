@@ -388,20 +388,21 @@ export const createNativeDeleteMessage = (options: {
           useStoreMessageOption.getState().clearReplyTarget()
         return refreshed.isCurrent()
       }
-      const copy = getMessageDeleteFeedback("message_delete_refresh_failed")
-      options.notification.warning({
-        message: i18n.t("common:deleted", "Deleted"),
-        description: i18n.t(`common:${copy.key}`, copy.fallback)
-      })
-      return false
     } catch (error) {
       if (!sourceCurrent() || !viewCurrent()) return false
-      const copy = getMessageDeleteFeedback(
-        acknowledged ? "message_delete_refresh_failed" : error
-      )
-      const description = i18n.t(`common:${copy.key}`, copy.fallback)
-      throw Object.assign(new Error(description), { cause: error })
+      if (!acknowledged) {
+        const copy = getMessageDeleteFeedback(error)
+        const description = i18n.t(`common:${copy.key}`, copy.fallback)
+        throw Object.assign(new Error(description), { cause: error })
+      }
     }
+    // A thrown refresh and an uninstalled snapshot have the same saved outcome.
+    const copy = getMessageDeleteFeedback("message_delete_refresh_failed")
+    options.notification.warning({
+      message: i18n.t("common:deleted", "Deleted"),
+      description: i18n.t(`common:${copy.key}`, copy.fallback)
+    })
+    return false
   }
 }
 

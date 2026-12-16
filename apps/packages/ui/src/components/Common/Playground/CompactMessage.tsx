@@ -1,3 +1,5 @@
+import { getMessageEditFeedback } from "@/utils/message-edit-feedback"
+import { getMessageDeleteFeedback } from "@/utils/message-delete-feedback"
 import React, { useState, useMemo, useCallback, useRef, useEffect } from "react"
 import { Tooltip, Avatar, Modal, Image, message as antdMessage } from "antd"
 import {
@@ -69,7 +71,7 @@ interface CompactMessageProps {
   sendStatus?: "sending" | "sent" | "delivered" | "error"
   /** Timestamp of the message */
   timestamp?: number
-  onDelete?: () => void | Promise<void>
+  onDelete?: () => void | boolean | Promise<void | boolean>
   characterIdentity?: Character | null
   characterIdentityEnabled?: boolean
   showFeedbackControls?: boolean
@@ -316,12 +318,11 @@ export function CompactMessage({
       okButtonProps: { danger: true },
       onOk: async () => {
         try {
-          await onDelete()
-          antdMessage.success(t("common:deleted", "Deleted"))
+          const accepted = await onDelete()
+          if (accepted !== false) antdMessage.success(t("common:deleted", "Deleted"))
         } catch (err) {
-          const fallback = t("common:deleteFailed", "Delete failed")
-          const errorMessage = err instanceof Error ? err.message : ""
-          antdMessage.error(errorMessage || fallback)
+          const copy = getMessageDeleteFeedback(err instanceof Error && err.cause ? err.cause : err)
+          antdMessage.error(t(`common:${copy.key}`, copy.fallback))
         }
       }
     })
@@ -337,14 +338,8 @@ export function CompactMessage({
       setSaveError(null)
       setEditMode(false)
     } catch (error) {
-      // eslint-disable-next-line no-console
-      console.error("Failed to save edited message:", error)
-      const errorMessage =
-        error instanceof Error
-          ? error.message
-          : t("common:saveFailed", "Failed to save message")
-      setSaveError(errorMessage)
-      antdMessage.error(errorMessage)
+      const copy = getMessageEditFeedback(error)
+      setSaveError(t(`common:${copy.key}`, copy.fallback))
     }
   }, [onEditFormSubmit, editedText, t])
 
@@ -453,6 +448,7 @@ export function CompactMessage({
           {editMode ? (
             <div className="mt-1">
               <textarea
+                aria-label={t("common:edit", "Edit")}
                 value={editedText}
                 onChange={(e) => {
                   setEditedText(e.target.value)
@@ -481,7 +477,7 @@ export function CompactMessage({
                 </button>
               </div>
               {saveError && (
-                <div className="mt-1 text-xs text-danger">
+                <div role="alert" className="mt-1 text-xs text-danger">
                   {saveError}
                 </div>
               )}
@@ -643,6 +639,7 @@ export function CompactMessage({
                 <Tooltip title={t("common:edit", "Edit")}>
                   <button
                     onClick={() => {
+                      setSaveError(null)
                       setEditedText(message)
                       setEditMode(true)
                     }}
