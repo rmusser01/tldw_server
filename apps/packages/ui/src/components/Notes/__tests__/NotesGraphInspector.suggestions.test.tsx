@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import type { NotesGraphResponse } from "@/services/note-graph-suggestions"
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import React from "react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -305,7 +306,32 @@ describe("NotesGraphInspector", () => {
     ).toHaveTextContent(new RegExp(state, "i"))
   })
 
-  it("gates offline commands while leaving live announcements to the workspace", () => {
+  it("lets Tab leave suggestion actions from the trigger without resetting", async () => {
+    const user = userEvent.setup()
+    render(
+      <NotesGraphInspector
+        graph={graph}
+        selectedNodeId="note:source"
+        suggestionsAuthorized
+        isOnline
+        controller={controller({}) as never}
+        {...sharedCallbacks()}
+        onSelectNode={vi.fn()}
+      />
+    )
+    await user.click(screen.getByRole("tab", { name: "Suggestions" }))
+    const trigger = screen.getByRole("button", { name: "Suggestion actions" })
+    trigger.focus()
+    await user.keyboard("{Enter}")
+    const item = await screen.findByRole("menuitem", { name: "Reset dismissed suggestions" })
+    await waitFor(() => expect(item).toHaveFocus())
+    expect(fireEvent.keyDown(item, { key: "Tab" })).toBe(true)
+    expect(trigger).toHaveFocus()
+    expect(trigger).toHaveAttribute("aria-expanded", "false")
+    expect(uiMocks.confirmDanger).not.toHaveBeenCalled()
+  })
+
+  it("gates offline commands while leaving live announcements to the workspace", async () => {
     render(
       <NotesGraphInspector
         graph={graph}
@@ -320,6 +346,11 @@ describe("NotesGraphInspector", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Suggestions" }))
     expect(screen.getByRole("button", { name: /generate/i })).toBeDisabled()
     expect(document.querySelectorAll('[aria-live="polite"]')).toHaveLength(0)
+    fireEvent.click(screen.getByRole("button", { name: "Suggestion actions" }))
+    const reset = await screen.findByRole("menuitem", { name: "Reset dismissed suggestions" })
+    expect(reset).toHaveAttribute("aria-disabled", "true")
+    fireEvent.click(reset)
+    expect(uiMocks.confirmDanger).not.toHaveBeenCalled()
   })
 
   it("distinguishes existing and new tag suggestions", () => {
@@ -431,21 +462,18 @@ describe("NotesGraphInspector", () => {
       name: "Suggestion actions"
     })
     fireEvent.click(menuTrigger)
-    const resetMenuItem = screen.getByRole("menuitem", {
+    const resetMenuItem = await screen.findByRole("menuitem", {
       name: "Reset dismissed suggestions"
     })
     await waitFor(() => expect(resetMenuItem).toHaveFocus())
     fireEvent.keyDown(resetMenuItem, { key: "Escape" })
-    expect(
-      screen.queryByRole("menuitem", {
-        name: "Reset dismissed suggestions"
-      })
-    ).not.toBeInTheDocument()
+    expect(menuTrigger).toHaveAttribute("aria-expanded", "false")
+    expect(menuTrigger).not.toHaveAttribute("aria-controls")
     await waitFor(() => expect(menuTrigger).toHaveFocus())
 
     fireEvent.click(menuTrigger)
     fireEvent.click(
-      screen.getByRole("menuitem", { name: "Reset dismissed suggestions" })
+      await screen.findByRole("menuitem", { name: "Reset dismissed suggestions" })
     )
     await waitFor(() => expect(resetRejections).toHaveBeenCalledTimes(1))
     expect(uiMocks.confirmDanger).toHaveBeenCalledTimes(1)

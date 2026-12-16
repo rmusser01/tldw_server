@@ -1,3 +1,4 @@
+import { MenuButton } from "@/components/a11y/MenuButton"
 import IconButton from "@/components/Common/IconButton"
 import { useConfirmDanger } from "@/components/Common/confirm-danger"
 import type {
@@ -218,14 +219,12 @@ const NotesGraphInspector: React.FC<NotesGraphInspectorProps> = ({
   const [tab, setTab] = React.useState<"details" | "semantic" | "suggestions">(
     "details"
   )
-  const [menuOpen, setMenuOpen] = React.useState(false)
   const [semanticActionError, setSemanticActionError] = React.useState<
     string | null
   >(null)
   const [suggestionActionError, setSuggestionActionError] = React.useState<
     string | null
   >(null)
-  const menuContainerRef = React.useRef<HTMLDivElement | null>(null)
   const inspectorRef = React.useRef<HTMLElement | null>(null)
   const detailsTabRef = React.useRef<HTMLButtonElement | null>(null)
   const suggestionsTabRef = React.useRef<HTMLButtonElement | null>(null)
@@ -235,8 +234,6 @@ const NotesGraphInspector: React.FC<NotesGraphInspectorProps> = ({
   const semanticActionWasFocused = React.useRef(false)
   const previousSemanticRunId = React.useRef<string | null>(null)
   const suggestionHeadingRef = React.useRef<HTMLHeadingElement | null>(null)
-  const menuTriggerRef = React.useRef<HTMLButtonElement | null>(null)
-  const menuItemRef = React.useRef<HTMLButtonElement | null>(null)
   const selectedNode =
     graph.nodes.find((node) => node.id === selectedNodeId) ?? null
   const selectedEdge =
@@ -290,21 +287,6 @@ const NotesGraphInspector: React.FC<NotesGraphInspectorProps> = ({
   React.useEffect(() => {
     setSuggestionActionError(null)
   }, [selectedNodeId])
-
-  React.useEffect(() => {
-    if (!menuOpen) return
-    const handlePointerDown = (event: PointerEvent) => {
-      if (
-        menuContainerRef.current &&
-        event.target instanceof Node &&
-        !menuContainerRef.current.contains(event.target)
-      ) {
-        setMenuOpen(false)
-      }
-    }
-    document.addEventListener("pointerdown", handlePointerDown)
-    return () => document.removeEventListener("pointerdown", handlePointerDown)
-  }, [menuOpen])
 
   const semanticStatus = semanticController?.status ?? null
   const semanticCapabilities = semanticController?.capabilities ?? null
@@ -363,12 +345,6 @@ const NotesGraphInspector: React.FC<NotesGraphInspectorProps> = ({
       focusSemanticStatus()
     }
   }, [focusSemanticStatus, semanticActiveRun])
-
-  React.useEffect(() => {
-    if (!menuOpen) return
-    const frame = requestAnimationFrame(() => menuItemRef.current?.focus())
-    return () => cancelAnimationFrame(frame)
-  }, [menuOpen])
 
   const handleTabKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => {
     const tabs = [
@@ -482,7 +458,6 @@ const NotesGraphInspector: React.FC<NotesGraphInspectorProps> = ({
   }
 
   const resetRejections = async () => {
-    setMenuOpen(false)
     const confirmed = await confirmDanger({
       title: t("notesSearch.graphResetDismissedTitle"),
       content: t("notesSearch.graphResetDismissedBody"),
@@ -1026,43 +1001,29 @@ const NotesGraphInspector: React.FC<NotesGraphInspectorProps> = ({
                 {t("notesSearch.graphGroundedSuggestions")}
               </h2>
               {allowedActions.has("reset_rejections") ? (
-                <div ref={menuContainerRef} className="relative">
-                  <IconButton
-                    ref={menuTriggerRef}
-                    ariaLabel={t("notesSearch.graphSuggestionMenu")}
-                    ariaExpanded={menuOpen}
-                    ariaControls="notes-graph-suggestion-menu"
-                    hasPopup="menu"
-                    onClick={() => setMenuOpen((open) => !open)}>
-                    <Ellipsis size={18} aria-hidden="true" />
-                  </IconButton>
-                  {menuOpen ? (
-                    <div
-                      id="notes-graph-suggestion-menu"
-                      role="menu"
-                      className="absolute right-0 z-10 min-w-[220px] border border-border bg-elevated p-1 shadow-lg">
-                      <button
-                        ref={menuItemRef}
-                        type="button"
-                        role="menuitem"
-                        className="min-h-11 w-full px-3 text-left text-sm text-danger focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
-                        disabled={
-                          !isOnline || pending(controller.mutations?.reset)
-                        }
-                        onKeyDown={(event) => {
-                          if (event.key !== "Escape") return
-                          event.preventDefault()
-                          setMenuOpen(false)
-                          requestAnimationFrame(() =>
-                            menuTriggerRef.current?.focus()
-                          )
-                        }}
-                        onClick={() => void resetRejections()}>
-                        {t("notesSearch.graphResetDismissed")}
-                      </button>
-                    </div>
-                  ) : null}
-                </div>
+                <MenuButton
+                  placement="bottomRight"
+                  menu={{
+                    "aria-label": t("notesSearch.graphSuggestionMenu"),
+                    items: [
+                      {
+                        key: "reset_rejections",
+                        label: t("notesSearch.graphResetDismissed"),
+                        danger: true,
+                        className: "min-h-11",
+                        disabled: !isOnline || pending(controller.mutations?.reset)
+                      }
+                    ],
+                    onClick: () => void resetRejections()
+                  }}>
+                  {(triggerProps) => (
+                    <IconButton
+                      {...triggerProps}
+                      ariaLabel={t("notesSearch.graphSuggestionMenu")}>
+                      <Ellipsis size={18} aria-hidden="true" />
+                    </IconButton>
+                  )}
+                </MenuButton>
               ) : null}
             </div>
             {controller.capabilitiesQuery?.isLoading ? (
