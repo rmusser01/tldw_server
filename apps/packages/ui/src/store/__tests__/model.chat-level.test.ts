@@ -98,6 +98,15 @@ describe("chat-level model settings", () => {
     expect(store().temperature).toBeUndefined()
   })
 
+  it.each(["reset", "account change"])("discards pending instructions on %s", (boundary) => {
+    store().setActiveSettingsScope("openai:a")
+    store().setChatDraftPrompt("Private instructions")
+    if (boundary === "reset") store().reset()
+    else window.dispatchEvent(new Event("tldw:auth-principal-changed"))
+    store().setChatLevelKeys(CHAT_LEVEL_SETTING_KEYS)
+    expect(store().systemPrompt).toBeUndefined()
+  })
+
   it("keeps the chat-level keys across reset", () => {
     store().setChatLevelKeys(CHAT_LEVEL_SETTING_KEYS)
     store().reset("openai")

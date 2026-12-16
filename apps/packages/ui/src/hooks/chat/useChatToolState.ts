@@ -72,13 +72,15 @@ const readWithRetry = async <T>(read: () => Promise<T>, stillHere: () => boolean
  * The one owner of each chat's web search, model tools, instructions and style in /chat.
  * Mount once (Playground). It loads a chat's record when the chat opens and saves every change.
  */
-export function useChatToolState(): void {
+export function useChatToolState(): boolean {
+  const [failedChat, setFailedChat] = React.useState<string | null>(null)
   const historyId = useStoreMessageOption((state) => state.historyId)
   // The chat whose record finished loading; saves go only there.
   const loadedRef = React.useRef<string | null>(null)
 
   React.useLayoutEffect(() => {
     loadedRef.current = null
+    setFailedChat(null)
     if (!isSavedChat(historyId)) return
     // Decided now: the draft system's record says how this chat arrived.
     const arrival = newChatArrival(useStoreMessageOption.getState(), historyId)
@@ -113,6 +115,7 @@ export function useChatToolState(): void {
       } catch (error) {
         if (!stillHere()) return
         // Saves stay off: writing what is shown now could overwrite the chat's real values.
+        setFailedChat(historyId)
         console.warn("Chat tool state could not be loaded", error)
       }
     })()
@@ -145,4 +148,6 @@ export function useChatToolState(): void {
       stopModel()
     }
   }, [])
+
+  return failedChat !== null && failedChat === historyId
 }
