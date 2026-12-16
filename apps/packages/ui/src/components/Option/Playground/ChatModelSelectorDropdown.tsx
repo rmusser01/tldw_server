@@ -1,4 +1,4 @@
-import { MODEL_SEARCH_INPUT, focusModelSearchOnOpen, handleModelPickerNavigation } from "@/utils/menu-keyboard"
+import { PICKER_SEARCH_INPUT, focusPickerSearchOnOpen, handlePickerNavigation } from "@/utils/menu-keyboard"
 import { ProviderIcons } from "@/components/Common/ProviderIcon"
 import { Dropdown, Input, Select, Tooltip } from "antd"
 import { ArrowRight, ChevronDown, GitCompare, HelpCircle } from "lucide-react"
@@ -85,7 +85,7 @@ export const ChatModelSelectorDropdown = React.memo(
     }
     React.useEffect(() => {
       if (!modelDropdownOpen) return
-      return focusModelSearchOnOpen(popupRef)
+      return focusPickerSearchOnOpen(popupRef)
     }, [modelDropdownOpen])
     // When no model is selected, the provider connection may well be "Healthy",
     // but showing that green badge next to "Select a model" is contradictory —
@@ -184,7 +184,7 @@ export const ChatModelSelectorDropdown = React.memo(
             tabIndex={-1}
             onFocus={(event) => {
               if (event.target === event.currentTarget) {
-                event.currentTarget.querySelector<HTMLInputElement>(MODEL_SEARCH_INPUT)?.focus()
+                event.currentTarget.querySelector<HTMLInputElement>(PICKER_SEARCH_INPUT)?.focus()
               }
             }}
             onBlur={(event) => {
@@ -194,7 +194,7 @@ export const ChatModelSelectorDropdown = React.memo(
               }
             }}
             className="flex max-h-[calc(100dvh-16px)] min-w-0 flex-col overflow-y-auto rounded-lg border border-border bg-surface shadow-lg"
-            onKeyDownCapture={handleModelPickerNavigation}
+            onKeyDownCapture={handlePickerNavigation}
             onKeyDown={(event) => {
               // Keep Tab available to the search, sort, menu and help controls.
               if (event.key === "Tab") event.stopPropagation()

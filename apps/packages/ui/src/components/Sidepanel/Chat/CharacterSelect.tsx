@@ -1,9 +1,11 @@
 import React, { useState, useMemo, useRef, useEffect } from "react"
 import { useQuery } from "@tanstack/react-query"
 import { Avatar, Dropdown, Empty, Input, Select, Tooltip } from "antd"
-import type { InputRef } from "antd"
+import { useSearchablePicker } from "@/hooks/playground/useSearchablePicker"
+import { usePickerFavoriteButton } from "@/hooks/playground/usePickerFavoriteButton"
+import { moveMenuFocus } from "@/utils/menu-keyboard"
 import type { ItemType, MenuItemType } from "antd/es/menu/interface"
-import { Star, User2, Search, X } from "lucide-react"
+import { User2, Search, X } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import { useServerCapabilities } from "@/hooks/useServerCapabilities"
@@ -184,7 +186,15 @@ export const CharacterSelect: React.FC<Props> = ({
   const [activeTab, setActiveTab] = useState<"character" | "persona">(
     selectedAssistant?.kind === "persona" ? "persona" : "character"
   )
-  const searchInputRef = useRef<InputRef | null>(null)
+  const {
+    triggerRef,
+    popupProps,
+    onOpenChange,
+    onSearchKeyDown,
+    onSortKeyDown,
+    close: closePicker
+  } = useSearchablePicker(dropdownOpen, setDropdownOpen, setSearchText, "[data-assistant-result]")
+  const renderFavorite = usePickerFavoriteButton(dropdownOpen)
   const importInputRef = useRef<HTMLInputElement | null>(null)
   const personaImageInputRef = useRef<HTMLInputElement | null>(null)
   const moodImageInputRef = useRef<HTMLInputElement | null>(null)
@@ -236,10 +246,12 @@ export const CharacterSelect: React.FC<Props> = ({
   }, [selectedAssistant?.kind])
 
   useEffect(() => {
-    if (activeTab === "persona" && !hasPersona) {
+    if (!hasCharacters && hasPersona) {
+      setActiveTab("persona")
+    } else if (activeTab === "persona" && !hasPersona) {
       setActiveTab("character")
     }
-  }, [activeTab, hasPersona])
+  }, [activeTab, hasCharacters, hasPersona])
 
   const openAssistantSelect = React.useCallback(
     (tab?: SidepanelAssistantSelectTab) => {
@@ -1080,7 +1092,7 @@ export const CharacterSelect: React.FC<Props> = ({
         selectedAssistant?.kind === "persona" &&
         String(selectedAssistant.id) === String(selection.id)
       ) {
-        setDropdownOpen(false)
+        closePicker()
         return
       }
       if (hasActiveChat) {
@@ -1093,9 +1105,10 @@ export const CharacterSelect: React.FC<Props> = ({
       setSelectedCharacterId(null)
       await setSelectedCharacter(null)
       await setSelectedAssistant(selection)
-      setDropdownOpen(false)
+      closePicker()
     },
     [
+      closePicker,
       clearChat,
       captureSelectionFence,
       confirmCharacterSwitch,
@@ -1273,7 +1286,7 @@ export const CharacterSelect: React.FC<Props> = ({
       return {
         key: String(char.id),
         label: (
-          <div className="w-56 py-0.5 flex items-center gap-2">
+          <div data-assistant-result="" className="w-56 max-w-full py-0.5 flex items-center gap-2">
             {char.avatar_url ? (
               <Avatar src={char.avatar_url} size="small" />
             ) : (
@@ -1282,38 +1295,23 @@ export const CharacterSelect: React.FC<Props> = ({
             <div className="flex-1 min-w-0">
               <div className="truncate font-medium">{char.name}</div>
               {char.description && (
-                <p className="text-xs text-text-subtle line-clamp-1">
+                <p className="text-caption text-text-subtle line-clamp-1">
                   {char.description}
                 </p>
               )}
             </div>
-            <button
-              type="button"
-              className="rounded p-0.5 text-text-subtle transition hover:bg-surface2"
-              onMouseDown={(event) => {
-                event.preventDefault()
-                event.stopPropagation()
-              }}
-              onClick={(event) => {
-                event.preventDefault()
-                event.stopPropagation()
-                toggleFavoriteCharacter(char)
-              }}
-              aria-label={favoriteTitle}
-              title={favoriteTitle}
-            >
-              <Star
-                className={`h-3.5 w-3.5 ${
-                  isFavorite ? "fill-warn text-warn" : "text-text-subtle"
-                }`}
-              />
-            </button>
+            {renderFavorite({
+              itemKey: String(char.id),
+              title: favoriteTitle,
+              isFavorite,
+              onToggle: () => toggleFavoriteCharacter(char)
+            })}
           </div>
         ),
         onClick: () => handleSelect(String(char.id))
       }
     },
-    [handleSelect, isFavoriteCharacter, t, toggleFavoriteCharacter]
+    [handleSelect, isFavoriteCharacter, renderFavorite, t, toggleFavoriteCharacter]
   )
 
   const menuItems = useMemo<ItemType[]>(() => {
@@ -1552,7 +1550,18 @@ export const CharacterSelect: React.FC<Props> = ({
 
     return (
       <div className="max-h-[320px] overflow-y-auto px-2 py-2">
-        <div className="flex flex-col gap-1">
+        <div
+          role="group"
+          aria-label={t("sidepanel:characterSelect.personasTab", "Personas")}
+          className="flex flex-col gap-1"
+          onKeyDown={(event) => {
+            if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing) return
+            if (moveMenuFocus(event.currentTarget, event.key, "button")) {
+              event.preventDefault()
+              event.stopPropagation()
+            }
+          }}
+        >
           {filteredPersonas.map((persona) => {
             const personaId = String(persona.id ?? "")
             const isActive =
@@ -1561,6 +1570,8 @@ export const CharacterSelect: React.FC<Props> = ({
             return (
               <button
                 key={personaId}
+                data-assistant-result=""
+                aria-pressed={isActive}
                 type="button"
                 className={`w-full rounded-md border px-3 py-2 text-left text-sm transition ${
                   isActive
@@ -1574,7 +1585,7 @@ export const CharacterSelect: React.FC<Props> = ({
                 <span className="block truncate font-medium">
                   {String(persona.name ?? personaId ?? "Persona")}
                 </span>
-                <span className="block truncate text-xs text-text-subtle">
+                <span className="block truncate text-caption text-text-subtle">
                   {t("sidepanel:characterSelect.personaLabel", {
                     defaultValue: "Persona"
                   })}
@@ -1599,41 +1610,13 @@ export const CharacterSelect: React.FC<Props> = ({
     t
   ])
 
-  // Focus search input when dropdown opens
-  useEffect(() => {
-    if (!dropdownOpen) {
-      setSearchText("")
-      return
-    }
-
-    let frameId: number | null = null
-    let attempts = 0
-    let canceled = false
-    const focusWhenReady = () => {
-      if (canceled) return
-      if (searchInputRef.current) {
-        try {
-          searchInputRef.current.focus({ preventScroll: true })
-        } catch {
-          searchInputRef.current.focus()
-        }
-        return
-      }
-      if (attempts < 10) {
-        attempts += 1
-        frameId = window.requestAnimationFrame(focusWhenReady)
-      }
-    }
-
-    frameId = window.requestAnimationFrame(focusWhenReady)
-
-    return () => {
-      canceled = true
-      if (frameId !== null) {
-        window.cancelAnimationFrame(frameId)
-      }
-    }
-  }, [dropdownOpen])
+  const searchLabel = activeTab === "persona"
+    ? t("sidepanel:characterSelect.searchPersonas", "Search personas...")
+    : t("sidepanel:characterSelect.search", "Search characters...")
+  const pickerLabel = hasPersona
+    ? t("sidepanel:characterSelect.tooltipAssistant", "Select an assistant")
+    : t("sidepanel:characterSelect.tooltip", "Select a character")
+  const popupId = React.useId()
 
   // Don't render if neither assistant source is available
   if (!hasCharacters && !hasPersona) {
@@ -1665,9 +1648,12 @@ export const CharacterSelect: React.FC<Props> = ({
       />
       <Dropdown
         open={dropdownOpen}
-        onOpenChange={setDropdownOpen}
+        destroyOnHidden
+        styles={{ root: { maxWidth: "calc(100vw - 16px)", minWidth: 0 } }}
+        onOpenChange={onOpenChange}
         menu={{
           items: menuItems,
+          "aria-label": t("sidepanel:characterSelect.charactersTab", "Characters"),
           style: { maxHeight: 400, overflowY: "auto" },
           className: `no-scrollbar ${
             menuDensity === "compact"
@@ -1677,32 +1663,29 @@ export const CharacterSelect: React.FC<Props> = ({
           activeKey: selectedCharacterId ?? undefined
         }}
         popupRender={(menu) => (
-          <div className="bg-surface rounded-lg shadow-lg border border-border">
-            <div className="p-2 border-b border-border flex items-center gap-2">
+          <div
+            {...popupProps}
+            role="dialog"
+            id={popupId}
+            aria-label={pickerLabel}
+            className="max-h-[calc(100dvh-16px)] overflow-y-auto bg-surface rounded-lg shadow-lg border border-border"
+          >
+            <div className="p-2 border-b border-border flex flex-wrap items-center gap-2">
               <Input
-                ref={searchInputRef}
-                placeholder={
-                  activeTab === "persona"
-                    ? t(
-                        "sidepanel:characterSelect.searchPersonas",
-                        "Search personas..."
-                      )
-                    : t(
-                        "sidepanel:characterSelect.search",
-                        "Search characters..."
-                      )
-                }
+                aria-label={searchLabel}
+                placeholder={searchLabel}
                 prefix={<Search className="size-4 text-text-subtle" />}
                 value={searchText}
                 onChange={(e) => setSearchText(e.target.value)}
                 allowClear
                 size="small"
-                className="flex-1"
-                onKeyDown={(e) => e.stopPropagation()}
+                className="min-w-0 flex-1 basis-32"
+                onKeyDown={onSearchKeyDown}
               />
               {activeTab === "character" ? (
                 <Select
                   size="small"
+                  aria-label={t("sidepanel:characterSelect.sortLabel", "Sort characters")}
                   value={sortMode}
                   onChange={(value) => setSortMode(value as CharacterSortMode)}
                   options={[
@@ -1713,7 +1696,7 @@ export const CharacterSelect: React.FC<Props> = ({
                     { value: "az", label: t("sidepanel:characterSelect.sort.az", "A-Z") }
                   ]}
                   className="min-w-[110px]"
-                  onKeyDown={(event) => event.stopPropagation()}
+                  onKeyDown={onSortKeyDown}
                 />
               ) : null}
             </div>
@@ -1735,6 +1718,7 @@ export const CharacterSelect: React.FC<Props> = ({
                   return (
                     <button
                       key={tab}
+                      aria-pressed={isActive}
                       type="button"
                       className={`rounded-t-md px-3 py-2 text-sm transition ${
                         isActive
@@ -1763,26 +1747,13 @@ export const CharacterSelect: React.FC<Props> = ({
         placement="topLeft"
         trigger={["click"]}
       >
-        <Tooltip
-          title={
-            hasPersona
-              ? t("sidepanel:characterSelect.tooltipAssistant", "Select an assistant")
-              : t("sidepanel:characterSelect.tooltip", "Select a character")
-          }
-        >
+        <Tooltip title={pickerLabel}>
           <IconButton
-            ariaLabel={
-              (hasPersona
-                ? t(
-                    "sidepanel:characterSelect.tooltipAssistant",
-                    "Select an assistant"
-                  )
-                : t(
-                    "sidepanel:characterSelect.tooltip",
-                    "Select a character"
-                  )) as string
-            }
-            hasPopup="menu"
+            ref={triggerRef}
+            ariaLabel={pickerLabel}
+            hasPopup="dialog"
+            ariaExpanded={dropdownOpen}
+            ariaControls={dropdownOpen ? popupId : undefined}
             dataTestId="chat-character-select"
             className={className}
           >

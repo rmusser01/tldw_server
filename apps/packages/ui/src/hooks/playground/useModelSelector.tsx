@@ -2,7 +2,7 @@ import React from "react"
 import { useTranslation } from "react-i18next"
 import { useStorage } from "@plasmohq/storage/hook"
 import { Tooltip } from "antd"
-import { useModelFavoriteButton } from "./useModelFavoriteButton"
+import { usePickerFavoriteButton } from "./usePickerFavoriteButton"
 import { getProviderDisplayName } from "@/utils/provider-registry"
 import { ProviderIcons } from "@/components/Common/ProviderIcon"
 import { useStoreChatModelSettings } from "@/store/model"
@@ -67,7 +67,7 @@ export function useModelSelector({
   const scopedApiProvider = useStoreChatModelSettings(state => state.activeSettingsScope ? state.scopedSettingsByModelKey?.[state.activeSettingsScope]?.apiProvider : undefined)
 
   const [modelDropdownOpen, setModelDropdownOpen] = React.useState(false)
-  const renderFavorite = useModelFavoriteButton(modelDropdownOpen)
+  const renderFavorite = usePickerFavoriteButton(modelDropdownOpen)
   const [modelSearchQuery, setModelSearchQuery] = React.useState("")
   const [favoriteModels, setFavoriteModels, favoriteModelsMeta] = useStorage<string[]>(
     "favoriteChatModels",
@@ -603,7 +603,7 @@ export function useModelSelector({
                 </span>
               ))}
               {renderFavorite({
-                modelKey,
+                itemKey: modelKey,
                 title: favoriteTitle,
                 isFavorite,
                 onToggle: () => toggleFavoriteModel(model)

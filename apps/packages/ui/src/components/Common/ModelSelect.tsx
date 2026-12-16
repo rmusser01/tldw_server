@@ -1,4 +1,4 @@
-import { focusModelSearchOnOpen, handleModelPickerNavigation } from "@/utils/menu-keyboard"
+import { useSearchablePicker } from "@/hooks/playground/useSearchablePicker"
 import { useChatModelCatalog } from "@/hooks/useChatModelCatalog"
 import {
   Avatar,
@@ -9,7 +9,7 @@ import {
   type InputRef,
   type MenuProps
 } from "antd"
-import { useModelFavoriteButton } from "@/hooks/playground/useModelFavoriteButton"
+import { usePickerFavoriteButton } from "@/hooks/playground/usePickerFavoriteButton"
 import { LucideBrain } from "lucide-react"
 import React from "react"
 import { useTranslation } from "react-i18next"
@@ -90,18 +90,15 @@ const ModelSelectBase = (
   )
   const [searchQuery, setSearchQuery] = React.useState("")
   const [dropdownOpen, setDropdownOpen] = React.useState(false)
-  const renderFavorite = useModelFavoriteButton(dropdownOpen)
-  const triggerRef = React.useRef<HTMLButtonElement | null>(null)
+  const renderFavorite = usePickerFavoriteButton(dropdownOpen)
+  const {
+    triggerRef,
+    popupProps,
+    onOpenChange,
+    onSearchKeyDown,
+    onSortKeyDown
+  } = useSearchablePicker(dropdownOpen, setDropdownOpen, setSearchQuery)
   const searchInputRef = React.useRef<InputRef | null>(null)
-  const popupRef = React.useRef<HTMLDivElement>(null)
-  React.useEffect(() => {
-    if (dropdownOpen) return focusModelSearchOnOpen(popupRef)
-  }, [dropdownOpen])
-  const closePicker = (restoreFocus: boolean) => {
-    setDropdownOpen(false)
-    setSearchQuery("")
-    if (restoreFocus) triggerRef.current?.focus({ preventScroll: true })
-  }
   React.useImperativeHandle(ref, () => ({
     openAndFocus: () => {
       if (dropdownOpen) searchInputRef.current?.focus({ preventScroll: true })
@@ -237,7 +234,7 @@ const ModelSelectBase = (
               )}
             </div>
             {renderFavorite({
-              modelKey: getCanonicalModelKey(model),
+              itemKey: getCanonicalModelKey(model),
               title: favoriteTitle,
               isFavorite,
               onToggle: () => toggleFavorite(model.model)
@@ -432,10 +429,7 @@ const ModelSelectBase = (
           open={dropdownOpen}
           destroyOnHidden
           styles={{ root: { maxWidth: "calc(100vw - 16px)", minWidth: 0 } }}
-          onOpenChange={(open) => {
-            if (open) setDropdownOpen(true)
-            else closePicker(Boolean(popupRef.current?.contains(document.activeElement)))
-          }}
+          onOpenChange={onOpenChange}
           menu={{
             items: menuItems,
             className: `no-scrollbar ${menuDensity === 'compact' ? 'menu-density-compact' : 'menu-density-comfortable'}`,
@@ -444,24 +438,8 @@ const ModelSelectBase = (
           }}
           popupRender={(menu) => (
             <div
-              ref={popupRef}
+              {...popupProps}
               className="w-72 max-w-full max-h-[calc(100dvh-16px)] overflow-y-auto"
-              onKeyDownCapture={handleModelPickerNavigation}
-              onKeyDown={(event) => {
-                // Enter selects on keydown. Avoid a native click on the refocused trigger.
-                if (event.key === "Enter" && event.target instanceof HTMLElement &&
-                    event.target.matches('[role="menuitem"]')) event.preventDefault()
-                if (event.key === "Tab") event.stopPropagation()
-                if (event.key === "Escape") {
-                  event.stopPropagation()
-                  closePicker(true)
-                }
-              }}
-              onBlur={(event) => {
-                // A pointer click on the trigger will toggle the dropdown itself.
-                if (event.relatedTarget && event.relatedTarget !== triggerRef.current &&
-                    !event.currentTarget.contains(event.relatedTarget)) closePicker(false)
-              }}
             >
               <div className="flex flex-wrap items-center gap-2 px-2 py-2 border-b border-border">
                 <Input
@@ -473,13 +451,7 @@ const ModelSelectBase = (
                   allowClear
                   className="min-w-0 flex-1 basis-32"
                   onChange={(event) => setSearchQuery(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Tab" && event.shiftKey) {
-                      event.preventDefault()
-                      closePicker(true)
-                    }
-                    if (event.key !== "Escape") event.stopPropagation()
-                  }}
+                  onKeyDown={onSearchKeyDown}
                 />
                 <Select
                   size="small"
@@ -502,9 +474,7 @@ const ModelSelectBase = (
                     }
                   ]}
                   className="min-w-[120px]"
-                  onKeyDown={(event) => {
-                    if (event.key !== "Escape") event.stopPropagation()
-                  }}
+                  onKeyDown={onSortKeyDown}
                 />
               </div>
               <div className="max-h-[420px] overflow-y-auto no-scrollbar">{menu}</div>

@@ -590,6 +590,8 @@
     "label": "Character",
     "tooltip": "Select a character",
     "search": "Search characters...",
+    "searchPersonas": "Search personas...",
+    "sortLabel": "Sort characters",
     "noMatches": "No matching characters",
     "noCharacters": "No characters available",
     "none": "No character",

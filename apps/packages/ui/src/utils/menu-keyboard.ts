@@ -17,9 +17,9 @@ const MENU_ITEM_SELECTOR = [
  * as the WAI-ARIA menu button pattern asks. Moves focus and returns true when
  * `key` is one of those keys; returns false for any other key.
  */
-export const moveMenuFocus = (menu: HTMLElement, key: string): boolean => {
+export const moveMenuFocus = (menu: HTMLElement, key: string, selector = MENU_ITEM_SELECTOR): boolean => {
   const items = Array.from(
-    menu.querySelectorAll<HTMLElement>(MENU_ITEM_SELECTOR)
+    menu.querySelectorAll<HTMLElement>(selector)
   )
   if (items.length === 0) return false
   const current = items.indexOf(document.activeElement as HTMLElement)
@@ -59,10 +59,13 @@ export const dismissMenuOnKeyDown = (
 }
 
 // Catalog scope radios can precede the search box.
-export const MODEL_SEARCH_INPUT = 'input:not([type="radio"]):not([type="checkbox"])'
+export const PICKER_SEARCH_INPUT = 'input:not([type="radio"]):not([type="checkbox"])'
 
 /** Capture before a closed Sort select handles ArrowDown by opening its own list. */
-export function handleModelPickerNavigation(event: KeyboardEvent<HTMLElement>): void {
+export function handlePickerNavigation(
+  event: KeyboardEvent<HTMLElement>,
+  resultSelector = '[role="menuitem"]:not([aria-disabled="true"])'
+): void {
   if (
     (event.key !== "ArrowDown" && event.key !== "ArrowUp") ||
     event.defaultPrevented || event.nativeEvent.isComposing ||
@@ -71,15 +74,17 @@ export function handleModelPickerNavigation(event: KeyboardEvent<HTMLElement>): 
   const popup = event.currentTarget
   const target = event.target
   if (!(target instanceof HTMLElement) || !popup.contains(target)) return
-  const first = popup.querySelector<HTMLElement>('[role="menuitem"]:not([aria-disabled="true"])')
+  // Some menus put setup actions before the first matching result.
+  const result = popup.querySelector<HTMLElement>(resultSelector)
+  const first = result?.closest<HTMLElement>('[role="menuitem"]') ?? result
   if (!first) return
   let destination: HTMLElement | null
   if (event.key === "ArrowDown") {
-    if (!target.matches(MODEL_SEARCH_INPUT) || target.getAttribute("aria-expanded") === "true") return
+    if (!target.matches(PICKER_SEARCH_INPUT) || target.getAttribute("aria-expanded") === "true") return
     destination = first
   } else {
     if (target !== first) return
-    destination = popup.querySelector<HTMLInputElement>(MODEL_SEARCH_INPUT)
+    destination = popup.querySelector<HTMLInputElement>(PICKER_SEARCH_INPUT)
   }
   if (!destination) return
   event.preventDefault()
@@ -88,14 +93,14 @@ export function handleModelPickerNavigation(event: KeyboardEvent<HTMLElement>): 
 }
 
 /** Wait for the dropdown portal without taking focus back from another control. */
-export function focusModelSearchOnOpen(popupRef: { readonly current: HTMLElement | null }) {
+export function focusPickerSearchOnOpen(popupRef: { readonly current: HTMLElement | null }) {
   const openingFocus = document.activeElement
   let current = true
   const frame = window.requestAnimationFrame(() => {
     if (!current || !popupRef.current?.isConnected) return
     const active = document.activeElement
     if (active !== openingFocus && active !== document.body) return
-    popupRef.current.querySelector<HTMLInputElement>(MODEL_SEARCH_INPUT)?.focus()
+    popupRef.current.querySelector<HTMLInputElement>(PICKER_SEARCH_INPUT)?.focus()
   })
   return () => {
     current = false

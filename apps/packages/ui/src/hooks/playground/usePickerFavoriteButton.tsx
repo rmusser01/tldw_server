@@ -3,13 +3,13 @@ import { Star } from "lucide-react"
 import { toolbar } from "@/styles/tokens/toolbar"
 
 type FavoriteAction = {
-  modelKey: string
+  itemKey: string
   title: string
   isFavorite: boolean
   onToggle: () => void
 }
 
-export function useModelFavoriteButton(open: boolean) {
+export function usePickerFavoriteButton(open: boolean) {
   // Favoriting can move a row into another group and replace its DOM node.
   const pending = React.useRef<{
     key: string
@@ -18,7 +18,7 @@ export function useModelFavoriteButton(open: boolean) {
   } | null>(null)
   React.useEffect(() => () => { pending.current = null }, [open])
 
-  return React.useCallback(({ modelKey, title, isFavorite, onToggle }: FavoriteAction) => (
+  return React.useCallback(({ itemKey, title, isFavorite, onToggle }: FavoriteAction) => (
     <button
       type="button"
       aria-label={title}
@@ -26,7 +26,7 @@ export function useModelFavoriteButton(open: boolean) {
       className={`${toolbar.iconButton} text-text-subtle hover:bg-surface2 focus-visible:ring-2 focus-visible:ring-focus`}
       ref={(button) => {
         const prior = pending.current
-        if (!button || !prior || prior.key !== modelKey || button === prior.button) return
+        if (!button || !prior || prior.key !== itemKey || button === prior.button) return
         pending.current = null
         if (open && prior.menu.isConnected && prior.menu.contains(button) &&
           (document.activeElement === document.body || document.activeElement === prior.button)) {
@@ -46,7 +46,7 @@ export function useModelFavoriteButton(open: boolean) {
         const button = event.currentTarget
         const menu = button.closest<HTMLElement>('[role="menu"]')
         pending.current = document.activeElement === button && menu
-          ? { key: modelKey, button, menu } : null
+          ? { key: itemKey, button, menu } : null
         onToggle()
       }}
     >
