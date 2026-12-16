@@ -1097,6 +1097,12 @@
   "requestError_reloadNoteCollections": {
     "message": "Reload Collections before trying again."
   },
+  "requestError_reviewTrashMoves": {
+    "message": "Check Notes and Trash before trying again."
+  },
+  "requestError_reviewNoteTags": {
+    "message": "Refresh Notes and check the tags before trying again."
+  },
   "requestError_reviewNoteCollectionChange": {
     "message": "Reload Collections and check what changed before trying again."
   },

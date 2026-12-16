@@ -1488,7 +1488,7 @@
     "message": "Open the chat this note was saved from"
   },
   "notesSearch_bulkProgressDelete": {
-    "message": "Deleting {{done}}/{{total}}…"
+    "message": "Moving to Trash {{done}}/{{total}}…"
   },
   "notesSearch_bulkProgressAddTags": {
     "message": "Adding tags {{done}}/{{total}}…"
@@ -1497,10 +1497,25 @@
     "message": "Restoring {{done}}/{{total}}…"
   },
   "notesSearch_bulkFailedDelete": {
-    "message": "Delete failed for {{count}}:"
+    "message": "Moves to check ({{count}})"
   },
   "notesSearch_bulkFailedAddTags": {
-    "message": "Adding tags failed for {{count}}:"
+    "message": "Tag changes to check ({{count}})"
+  },
+  "notesSearch_bulkTrashUnconfirmed_one": {
+    "message": "Could not confirm the move to Trash for {{count}} note."
+  },
+  "notesSearch_bulkTrashUnconfirmed_other": {
+    "message": "Could not confirm the move to Trash for {{count}} notes."
+  },
+  "notesSearch_bulkTagsUnconfirmed": {
+    "message": "Could not confirm the tag changes for {{notes}}."
+  },
+  "notesSearch_bulkTagsConflict": {
+    "message": "Tags were not added to {{notes}} because the notes changed. Refresh Notes and try again."
+  },
+  "notesSearch_bulkTagsPartial": {
+    "message": "Some tags could not be attached to {{notes}}."
   },
   "notesSearch_bulkRestoreCheck": {
     "message": "Restores to check ({{count}})"

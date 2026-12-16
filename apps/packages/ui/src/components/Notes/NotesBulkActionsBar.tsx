@@ -97,7 +97,7 @@ export const NotesBulkActionsBar: React.FC<NotesBulkActionsBarProps> = ({
   const progressText = (value: NotesBulkProgress) => {
     const values = { done: value.done, total: value.total }
     const text = {
-      delete: () => t('option:notesSearch.bulkProgressDelete', { defaultValue: 'Deleting {{done}}/{{total}}…', ...values }),
+      delete: () => t('option:notesSearch.bulkProgressDelete', { defaultValue: 'Moving to Trash {{done}}/{{total}}…', ...values }),
       addTags: () => t('option:notesSearch.bulkProgressAddTags', { defaultValue: 'Adding tags {{done}}/{{total}}…', ...values }),
       restore: () => t('option:notesSearch.bulkProgressRestore', { defaultValue: 'Restoring {{done}}/{{total}}…', ...values }),
       undoDelete: () => t('option:notesSearch.bulkProgressRestore', { defaultValue: 'Restoring {{done}}/{{total}}…', ...values })
@@ -107,8 +107,8 @@ export const NotesBulkActionsBar: React.FC<NotesBulkActionsBarProps> = ({
   const failureText = (value: NotesBulkFailures) => {
     const values = { count: value.notes.length }
     const text = {
-      delete: () => t('option:notesSearch.bulkFailedDelete', { defaultValue: 'Delete failed for {{count}}:', ...values }),
-      addTags: () => t('option:notesSearch.bulkFailedAddTags', { defaultValue: 'Adding tags failed for {{count}}:', ...values }),
+      delete: () => t('option:notesSearch.bulkFailedDelete', { defaultValue: 'Moves to check ({{count}})', ...values }),
+      addTags: () => t('option:notesSearch.bulkFailedAddTags', { defaultValue: 'Tag changes to check ({{count}})', ...values }),
       restore: () => t('option:notesSearch.bulkRestoreCheck', { defaultValue: 'Restores to check ({{count}})', ...values }),
       undoDelete: () => t('option:notesSearch.bulkRestoreCheck', { defaultValue: 'Restores to check ({{count}})', ...values })
     }[value.action]()
@@ -252,10 +252,8 @@ export const NotesBulkActionsBar: React.FC<NotesBulkActionsBarProps> = ({
           className="mt-2 rounded border border-warn/30 bg-warn/10 px-2 py-1.5 text-xs text-text"
           data-testid="notes-bulk-failures"
         >
-          {/* Restore outcomes are announced by the shared toast or the Undo offer. */}
-          <span className="font-medium" role={failures.action === 'restore' || failures.action === 'undoDelete' ? undefined : 'status'}>
-            {failureText(failures)}
-          </span>
+          {/* The shared warning or Undo offer announces the outcome. */}
+          <span className="font-medium">{failureText(failures)}</span>
           <ul className="mt-0.5 flex flex-wrap gap-x-2 text-text-muted">
             {failures.notes.slice(0, MAX_LISTED_FAILURES).map((note) => (
               <li key={String(note.id)} className="max-w-full truncate">

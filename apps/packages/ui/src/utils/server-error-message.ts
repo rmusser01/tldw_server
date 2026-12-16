@@ -66,6 +66,8 @@ const requestRecoveryCopy = {
   noteContentRejected: "Note content was rejected. Check the note and try again.",
   reviewNoteTasks: "Check Tasks and the note before trying again.",
   noteTaskChanged: "The task changed. Refresh Tasks and check the note before trying again.",
+  reviewTrashMoves: "Check Notes and Trash before trying again.",
+  reviewNoteTags: "Refresh Notes and check the tags before trying again.",
   reviewNotesTrash: "Refresh Trash and check which notes remain before trying again.",
   reloadNoteCollections: "Reload Collections before trying again.",
   reviewNoteCollectionChange: "Reload Collections and check what changed before trying again.",
@@ -541,6 +543,17 @@ export const describeNoteTaskWriteError = (
   const { status } = classifyBackendUnreachableError(error)
   const recovery = status === 409 ? "noteTaskChanged" : "reviewNoteTasks"
   return formatServerRequestErrorToast(error, summary, translate, recovery, { connectionRecovery: "reviewNoteTasks" })
+}
+
+export const describeNotesBulkWriteError = (
+  errors: readonly unknown[],
+  summary: string,
+  translate: RequestErrorTranslator,
+  fallback: "reviewTrashMoves" | "reviewNoteTags" | "reviewNotesTrash"
+): string => {
+  const hints = new Set(errors.map(error => getRequestRecovery(error, fallback, fallback)))
+  const recovery = hints.has("scopeChanged") ? "scopeChanged" : hints.size === 1 ? [...hints][0] : fallback
+  return `${summary} ${translateRequestRecovery(recovery, translate)}`
 }
 
 export const describeNotesTrashError = (

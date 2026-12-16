@@ -28,8 +28,7 @@ import { useServerCapabilities } from '@/hooks/useServerCapabilities'
 import { tldwClient } from '@/services/tldw/TldwApiClient'
 import { tldwAuth } from '@/services/tldw/TldwAuth'
 import { useAntdMessage } from '@/hooks/useAntdMessage'
-import { reportsScopeChange } from "@/utils/request-scope-copy"
-import { describeNotesAttachmentUploadFailures, describeNoteTaskWriteError, describeNotesTrashError, describeUndoRequestError, formatServerRequestErrorToast, UndoOutcomeError } from '@/utils/server-error-message'
+import { describeNotesBulkWriteError, describeNotesAttachmentUploadFailures, describeNoteTaskWriteError, describeNotesTrashError, describeUndoRequestError, formatServerRequestErrorToast, UndoOutcomeError } from '@/utils/server-error-message'
 import { useAntdModal } from '@/hooks/useAntdModal'
 import { useUndoNotification } from '@/hooks/useUndoNotification'
 import { useStoreMessageOption, type Message as ChatMessage } from "@/store/option"
@@ -1754,7 +1753,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
       return null
     }
     const failedNotes: NoteListItem[] = []
-    let restoreError: unknown
+    const restoreErrors: unknown[] = []
     const operation = beginNoteMutation(original)
     try {
       const ownedRequest = await operation.requestOptions()
@@ -1775,7 +1774,10 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
           if (version == null) {
             // Not in Trash: restored elsewhere already, or gone for good.
             if (await isNoteActive(noteId, ownedRequest)) restoredIds.add(noteId)
-            else failedNotes.push(note)
+            else {
+              failedNotes.push(note)
+              restoreErrors.push(undefined)
+            }
             operation.requireCurrent()
             continue
           }
@@ -1792,7 +1794,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
             continue
           }
           operation.requireCurrent()
-          if (restoreError == null || reportsScopeChange(error)) restoreError = error
+          restoreErrors.push(error)
           // Retry keeps the version it had, unless that version was the problem.
           failedNotes.push(ed.isVersionConflictError(error) ? { ...note, version: undefined } : note)
         } finally {
@@ -1809,9 +1811,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
           : t('option:notesSearch.bulkRestoreConfirmed', {
               restored: count, total, defaultValue: 'Confirmed {{restored}} of {{total}} restores.'
             }).replace('{{restored}}', String(count)).replace('{{total}}', String(total))
-        const warning = formatServerRequestErrorToast(restoreError, summary, t, 'reviewNotesTrash', {
-          connectionRecovery: 'reviewNotesTrash'
-        })
+        const warning = describeNotesBulkWriteError(restoreErrors, summary, t, 'reviewNotesTrash')
         // The original Undo offer stays open and announces its own recovery.
         if (original && count === 0) throw new UndoOutcomeError(warning)
         message.warning(warning)
@@ -1857,6 +1857,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
     }
     const run = bulkRun.begin('delete')
     if (!run) return
+    const moveErrors: unknown[] = []
     const failedNotes: NoteListItem[] = []
     const operation = beginNoteMutation()
     try {
@@ -1885,7 +1886,11 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
             operation.requireCurrent()
             expectedVersion = toNoteVersion(detail)
           }
-          if (expectedVersion == null) { failedNotes.push(note); continue }
+          if (expectedVersion == null) {
+            failedNotes.push(note)
+            moveErrors.push(undefined)
+            continue
+          }
           await bgRequest<any>({
             ...ownedRequest,
             path: `/api/v1/notes/${encodeURIComponent(noteId)}?expected_version=${encodeURIComponent(
@@ -1897,8 +1902,9 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
           operation.requireCurrent()
           deleted += 1
           deletedIds.add(noteId)
-        } catch {
+        } catch (error) {
           operation.requireCurrent()
+          moveErrors.push(error)
           // A retry reads the version again, in case a stale one caused the failure.
           failedNotes.push({ ...note, version: undefined })
         } finally {
@@ -1942,7 +1948,11 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
         operation.requireCurrent()
       }
       if (failed > 0) {
-        message.warning(`${failed} selected note${failed === 1 ? '' : 's'} failed to delete`)
+        const summary = t('option:notesSearch.bulkTrashUnconfirmed', {
+          count: failed,
+          defaultValue: failed === 1 ? 'Could not confirm the move to Trash for {{count}} note.' : 'Could not confirm the move to Trash for {{count}} notes.'
+        })
+        message.warning(describeNotesBulkWriteError(moveErrors, summary, t, 'reviewTrashMoves'))
       }
     } catch (error) {
       if (operation.isCurrent()) {
@@ -2071,6 +2081,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
       const alreadyTagged: string[] = []
       const conflicted: string[] = []
       const failed: string[] = []
+      const tagErrors: unknown[] = []
       const partiallyTagged: string[] = []
       const ownedRequest = await operation.requestOptions()
       run.start(targets.length)
@@ -2087,6 +2098,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
           const version = toNoteVersion(current)
           if (version == null) {
             failed.push(label)
+            tagErrors.push(undefined)
             failedNotes.push(note)
             continue
           }
@@ -2109,7 +2121,10 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
         } catch (error) {
           operation.requireCurrent()
           if (ed.isVersionConflictError(error)) conflicted.push(label)
-          else failed.push(label)
+          else {
+            failed.push(label)
+            tagErrors.push(error)
+          }
           failedNotes.push(note)
         } finally {
           run.step()
@@ -2135,13 +2150,20 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
       }
       const problems: string[] = []
       if (conflicted.length > 0) {
-        problems.push(
-          `Tags were not added to ${formatBulkNoteLabels(conflicted)}: changed on the server. Refresh and try again.`
-        )
+        problems.push(t('option:notesSearch.bulkTagsConflict', {
+          defaultValue: 'Tags were not added to {{notes}} because the notes changed. Refresh Notes and try again.', notes: formatBulkNoteLabels(conflicted)
+        }))
       }
-      if (failed.length > 0) problems.push(`Could not add tags to ${formatBulkNoteLabels(failed)}.`)
+      if (failed.length > 0) {
+        const summary = t('option:notesSearch.bulkTagsUnconfirmed', {
+          defaultValue: 'Could not confirm the tag changes for {{notes}}.', notes: formatBulkNoteLabels(failed)
+        })
+        problems.push(describeNotesBulkWriteError(tagErrors, summary, t, 'reviewNoteTags'))
+      }
       if (partiallyTagged.length > 0) {
-        problems.push(`Some tags could not be attached to ${formatBulkNoteLabels(partiallyTagged)}.`)
+        problems.push(t('option:notesSearch.bulkTagsPartial', {
+          defaultValue: 'Some tags could not be attached to {{notes}}.', notes: formatBulkNoteLabels(partiallyTagged)
+        }))
       }
       if (problems.length > 0) message.warning(problems.join(' '))
     } catch (error) {

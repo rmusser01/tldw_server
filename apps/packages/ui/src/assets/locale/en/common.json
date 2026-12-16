@@ -578,6 +578,8 @@
     "noteTaskChanged": "The task changed. Refresh Tasks and check the note before trying again.",
     "reviewNotesTrash": "Refresh Trash and check which notes remain before trying again.",
     "reloadNoteCollections": "Reload Collections before trying again.",
+    "reviewTrashMoves": "Check Notes and Trash before trying again.",
+    "reviewNoteTags": "Refresh Notes and check the tags before trying again.",
     "reviewNoteCollectionChange": "Reload Collections and check what changed before trying again.",
     "chooseSmallerNoteAttachment": "Choose a smaller file.",
     "chooseNoteAttachment": "Check the file or choose a different one.",

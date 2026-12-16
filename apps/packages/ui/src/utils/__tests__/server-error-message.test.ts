@@ -5,6 +5,7 @@ import {
   describeChatHistoryLoadError,
   describeChatRequestScopeChange,
   describeNotesAttachmentUploadFailures,
+  describeNotesBulkWriteError,
   describeChatMetadataRequestError,
   describeChatOrganizationRequestErrors,
   describeChatRestoreRequestErrors,
@@ -14,6 +15,19 @@ import {
   formatServerRequestErrorToast,
   sanitizeServerErrorMessage
 } from "../server-error-message"
+
+describe("describeNotesBulkWriteError", () => {
+  const translate = (_key: string, { defaultValue }: { defaultValue: string }) => defaultValue
+
+  it("gives one specific hint for matching causes and a check-first hint for mixed outcomes", () => {
+    const limited = { status: 429, message: "internal request" }
+    const warning = (errors: unknown[]) => describeNotesBulkWriteError(errors, "Unconfirmed.", translate, "reviewTrashMoves")
+    expect(warning([limited, limited])).toBe("Unconfirmed. Wait a moment and try again.")
+    for (const errors of [[limited, undefined], [{ status: 403 }, limited], [new Error("private detail")]]) {
+      expect(warning(errors)).toBe("Unconfirmed. Check Notes and Trash before trying again.")
+    }
+  })
+})
 
 describe("describeChatSyncConflictError", () => {
   const translate = (_key: string, { defaultValue }: { defaultValue: string }) => defaultValue
