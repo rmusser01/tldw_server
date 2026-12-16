@@ -43,10 +43,8 @@ async def test_validate_token_success(token_service):
 
 @pytest.mark.asyncio
 async def test_validate_token_refuses_a_blocked_owners_link(token_service, monkeypatch):
-    owner_id = 2
-    token = await token_service.generate_token(resource_type="workspace", resource_id="ws-1", owner_user_id=owner_id)
-    raw = token["raw_token"]
-    monkeypatch.setattr(blocked_owners, "blocked_owner_ids", lambda: frozenset({owner_id}))
+    raw = (await token_service.generate_token(resource_type="workspace", resource_id="ws-1", owner_user_id=2))["raw_token"]
+    monkeypatch.setattr(blocked_owners, "blocked_owner_ids", lambda: frozenset({2}))
     assert await token_service.validate_token(raw) is None
     monkeypatch.setattr(blocked_owners, "blocked_owner_ids", lambda: frozenset())
     assert (await token_service.validate_token(raw))["resource_id"] == "ws-1"
