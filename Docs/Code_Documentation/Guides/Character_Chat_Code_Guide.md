@@ -166,6 +166,19 @@ GET /api/v1/characters/filter?tags=wizard&tags=fantasy&match_all=false
 - Manage groups/entries under `chat_dictionaries.py` endpoints (create/list/export/import/statistics)
 - Pre-generation application occurs in the Chat module path (`/api/v1/chat/completions`). The Character Chat `/complete-v2` flow does not apply dictionaries by default; use the Chat endpoint if you need dictionary processing before provider calls.
 
+## Conversation scope
+
+For workspace chats, send both query parameters on each request, for example
+`GET /api/v1/chats/{chat_id}/export?scope_type=workspace&workspace_id=ws-1`.
+The same parameters apply to `completions/persist`, `greetings`, `greetings/select`,
+`author-note/info`, `diagnostics/lorebook`, `research-runs` and the deprecated
+`complete` rate check. Omitting `scope_type` selects global chats. A missing
+workspace ID with workspace scope returns 400. An owned chat outside the
+requested scope returns 404.
+
+Session `completions`, `prompt-preview` and `complete-v2` remain global-only.
+Use `POST /api/v1/chat/completions` for workspace Persona generation.
+
 ## API Examples (curl/httpx)
 
 Set up some quick env vars:
