@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -223,7 +224,11 @@ class NotificationsService:
                 deliveries.append({"recipient": masked_addr, "status": "sent" if ok else "failed"})
             except Exception:
                 # A redacted exception still lets diagnostic sinks render the original frame locals.
-                error_type = "email_delivery_failed"
+                exc_type = sys.exc_info()[0]
+                is_timeout = exc_type is not None and (
+                    issubclass(exc_type, TimeoutError) or "timeout" in exc_type.__name__.lower()
+                )
+                error_type = "email_delivery_timeout" if is_timeout else "email_delivery_failed"
                 logger.bind(
                     operation="notifications.deliver_email",
                     recipient_index=recipient_index,
