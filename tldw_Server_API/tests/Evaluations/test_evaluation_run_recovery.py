@@ -1,6 +1,7 @@
 """Durability boundaries of core evaluation dispatch, including actual reopens."""
 
 import asyncio
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -91,18 +92,77 @@ async def test_interrupted_runner_resumes_only_unfinished_samples(reopen, monkey
     assert restarted.webhook_manager.send_webhook.await_count == 2
 
 
-@pytest.mark.parametrize("postgres", [False, True])
-async def test_restart_after_claim_fences_stale_writer(reopen, monkeypatch, request, postgres, tmp_path):
-    from tldw_Server_API.app.core.DB_Management import evaluation_dispatch as dispatch
+@pytest.fixture(params=["sqlite", "postgres"])
+def restart_pair(reopen, request, tmp_path):
+    """Open two services against the same persisted execution history."""
     from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
     from tldw_Server_API.app.core.DB_Management.Evaluations_DB import EvaluationsDatabase
 
     first, successor = reopen(), reopen()
-    if postgres:
+    if request.param == "postgres":
         backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
         request.addfinalizer(backend.get_pool().close_all)
         for service in (first, successor):
             service.db = service.runner.db = EvaluationsDatabase(str(tmp_path / "pg"), backend=backend)
+    return first, successor
+
+
+async def test_expired_delivery_keeps_the_unmarked_subscriber_event(restart_pair, monkeypatch):
+    from tldw_Server_API.app.core.DB_Management import evaluation_dispatch as dispatch
+
+    first, successor = restart_pair
+    now = 1000.0
+    monkeypatch.setattr(dispatch, "time", SimpleNamespace(time=lambda: now))
+    with patch.object(asyncio, "create_task", side_effect=lambda coro: coro.close()):
+        run = await accept(first)
+
+    async def finish_after_expiry(*args, **kwargs):
+        nonlocal now
+        now += dispatch.LEASE_SECONDS + 1
+
+    direct = AsyncMock(side_effect=finish_after_expiry)
+    for service in restart_pair:
+        monkeypatch.setattr(service.runner, "_send_webhook", direct)
+    assert await first.recover_pending_runs() == 1
+    assert first.db.get_run(run["id"])["status"] == "completed"
+    execute = AsyncMock()
+    monkeypatch.setattr(successor, "_run_evaluation_async", execute)
+    assert await successor.recover_pending_runs() == 1
+    assert await successor.recover_pending_runs() == 0
+    execute.assert_not_awaited()
+    direct.assert_awaited_once()
+    calls = successor.webhook_manager.send_webhook.await_args_list
+    assert [call.kwargs["event"] for call in calls] == [
+        WebhookEvent.EVALUATION_STARTED,
+        WebhookEvent.EVALUATION_COMPLETED,
+    ]
+    assert calls[-1].kwargs["evaluation_id"] == run["id"]
+
+
+async def test_interrupted_page_yields_to_older_waiting_work(restart_pair, monkeypatch):
+    from tldw_Server_API.app.core.DB_Management import evaluation_dispatch as dispatch
+
+    first, successor = restart_pair
+    now = 1000.0
+    monkeypatch.setattr(dispatch, "time", SimpleNamespace(time=lambda: now))
+    evaluation = first.db.create_evaluation("page", "exact_match", {}, created_by="17")
+    queue = dispatch.RunDispatch(first.db)
+    runs = [first.db.create_run(evaluation, "target", run_id=f"run_{i:02}", dispatch=("17", {})) for i in range(33)]
+    page = queue.due()
+    assert page == runs[:32]
+    now += 1
+    for run_id in page:
+        claim = queue.claim(run_id)
+        queue.release(run_id, claim["token"], finished=False)
+    now += 1
+    first.db.create_run(evaluation, "target", run_id="run_00_new", dispatch=("17", {}))
+    assert dispatch.RunDispatch(successor.db).due() == [runs[-1], *page[:-1]]
+
+
+async def test_restart_after_claim_fences_stale_writer(restart_pair, monkeypatch):
+    from tldw_Server_API.app.core.DB_Management import evaluation_dispatch as dispatch
+
+    first, successor = restart_pair
     with patch.object(asyncio, "create_task", side_effect=lambda coro: coro.close()):
         run = await accept(first)
     run_id = run["id"]

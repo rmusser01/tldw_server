@@ -50,7 +50,7 @@ def enqueue(cursor: Any, run_id: str, owner: str, request: dict[str, Any]) -> No
     """Store only execution inputs absent from the run row, never runtime credentials."""
     # A scanner cannot supply request-only credentials. Give the original task first refusal.
     needs_credentials = request.get("own_key") or request.get("request_key")
-    available_at = time.time() + CREDENTIAL_HANDOFF_SECONDS if needs_credentials else 0
+    available_at = time.time() + (CREDENTIAL_HANDOFF_SECONDS if needs_credentials else 0)
     cursor.execute(
         """INSERT INTO evaluation_run_dispatch (run_id, owner, request, available_at) VALUES (?, ?, ?, ?)
            ON CONFLICT (run_id) DO NOTHING""",
@@ -137,12 +137,20 @@ class RunDispatch:
     def release(self, run_id: str, token: str, *, finished: bool) -> None:
         """Delete scratch results only after the outcome and delivery have settled."""
         with self.transaction() as conn:
+            now = time.time()
             if finished:
-                conn.execute("DELETE FROM evaluation_run_dispatch WHERE run_id = ? AND token = ?", (run_id, token))
-            else:
+                # The lease can expire between the callback and subscriber handoffs.
+                # Leave unmarked events for the next claimant in that case.
                 conn.execute(
-                    "UPDATE evaluation_run_dispatch SET token = NULL, available_at = 0 WHERE run_id = ? AND token = ?",
-                    (run_id, token),
+                    "DELETE FROM evaluation_run_dispatch WHERE run_id = ? AND token = ? AND available_at > ?",
+                    (run_id, token, now),
+                )
+            else:
+                # Remain immediately eligible, behind work already waiting for a scan.
+                conn.execute(
+                    """UPDATE evaluation_run_dispatch SET token = NULL, available_at = ?
+                       WHERE run_id = ? AND token = ? AND available_at > ?""",
+                    (now, run_id, token, now),
                 )
 
     def mark(self, run_id: str, token: str, stage: str) -> bool:
