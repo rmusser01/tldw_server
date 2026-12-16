@@ -1,3 +1,4 @@
+import { toolbar } from "@/styles/tokens/toolbar"
 import { validateNativeCharacterConfiguration } from "@/hooks/chat/native-character-preflight"
 import { useStoreChatModelSettings } from "@/store/model"
 import { useConnectionStore } from "@/store/connection"
@@ -160,6 +161,11 @@ describe("compact explicit model selection", () => {
     expect(hosted.textContent ?? "").toMatch(/^Hosted Gemma/)
     expect(hosted).toHaveTextContent("OpenAI")
     expect(screen.getByText("Vision").parentElement).toHaveClass("flex-wrap", "text-caption")
+    expect(screen.getByText("Vision").parentElement).toHaveClass("whitespace-normal", "[overflow-wrap:anywhere]")
+    const favorite = screen.getAllByRole("button", { name: "Add to favorites" })[0]
+    expect(favorite).toHaveClass(toolbar.iconButton)
+    fireEvent.click(favorite)
+    expect(selection).not.toHaveBeenCalled()
     expect(hosted.textContent).not.toContain(" - ")
   })
 

@@ -9,7 +9,8 @@ import {
   type InputRef,
   type MenuProps
 } from "antd"
-import { LucideBrain, Star } from "lucide-react"
+import { useModelFavoriteButton } from "@/hooks/playground/useModelFavoriteButton"
+import { LucideBrain } from "lucide-react"
 import React from "react"
 import { useTranslation } from "react-i18next"
 import { useStorage } from "@plasmohq/storage/hook"
@@ -89,6 +90,7 @@ const ModelSelectBase = (
   )
   const [searchQuery, setSearchQuery] = React.useState("")
   const [dropdownOpen, setDropdownOpen] = React.useState(false)
+  const renderFavorite = useModelFavoriteButton(dropdownOpen)
   const triggerRef = React.useRef<HTMLButtonElement | null>(null)
   const searchInputRef = React.useRef<InputRef | null>(null)
   const popupRef = React.useRef<HTMLDivElement>(null)
@@ -195,7 +197,7 @@ const ModelSelectBase = (
       return {
         key: getCanonicalModelKey(model),
         label: (
-          <div className="w-56 gap-2 text-sm inline-flex items-start leading-5">
+          <div className="w-56 max-w-full gap-2 text-body inline-flex items-start">
             <div>
               {model.avatar ? (
                 <Avatar src={model.avatar} alt={model.name} size="small" />
@@ -210,12 +212,12 @@ const ModelSelectBase = (
               {/* Model first; the provider is secondary and truncates first (XS-02). */}
               <span className="flex min-w-0 items-baseline gap-1.5">
                 <span className="min-w-0 truncate font-medium">{modelLabel}</span>
-                <span className="min-w-0 max-w-[45%] shrink-[2] truncate text-xs text-text-muted">
+                <span className="min-w-0 max-w-[45%] shrink-[2] truncate text-caption text-text-muted">
                   {providerLabel}
                 </span>
               </span>
               {(hasVision || hasTools || hasFast) && (
-                <div className="mt-0.5 flex flex-wrap gap-1 text-caption">
+                <div className="mt-0.5 flex flex-wrap gap-1 text-caption whitespace-normal [overflow-wrap:anywhere]">
                   {hasVision && (
                     <span className="rounded-full bg-primary/10 px-1.5 py-0.5 text-primary">
                       {t("modelSelect.capability.vision", "Vision")}
@@ -234,30 +236,12 @@ const ModelSelectBase = (
                 </div>
               )}
             </div>
-            <button
-              type="button"
-              className="inline-flex min-h-7 min-w-7 items-center justify-center rounded-lg text-text-subtle transition hover:bg-surface2 focus-visible:ring-2 focus-visible:ring-focus [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
-              onMouseDown={(event) => {
-                event.preventDefault()
-                event.stopPropagation()
-              }}
-              onClick={(event) => {
-                event.preventDefault()
-                event.stopPropagation()
-                toggleFavorite(model.model)
-              }}
-              onKeyDown={(event) => {
-                if (event.key !== "Escape") event.stopPropagation()
-              }}
-              aria-label={favoriteTitle}
-              title={favoriteTitle}
-            >
-              <Star
-                className={`h-3.5 w-3.5 ${
-                  isFavorite ? "fill-warn text-warn" : "text-text-subtle"
-                }`}
-              />
-            </button>
+            {renderFavorite({
+              modelKey: getCanonicalModelKey(model),
+              title: favoriteTitle,
+              isFavorite,
+              onToggle: () => toggleFavorite(model.model)
+            })}
           </div>
         ),
         onClick: () => {
@@ -272,7 +256,7 @@ const ModelSelectBase = (
           key: "__empty__",
           disabled: true,
           label: (
-            <div className="w-56 px-2 py-2 text-xs text-text-muted">
+            <div className="w-56 px-2 py-2 text-caption text-text-muted">
               {t("modelSelect.noMatches", "No models match your search.")}
             </div>
           )
@@ -337,7 +321,7 @@ const ModelSelectBase = (
         type: "group",
         key: `group-${groupKey}`,
         label: (
-          <div className="flex items-center gap-1.5 text-xs leading-4 font-medium uppercase tracking-wider text-text-subtle">
+          <div className="flex items-center gap-1.5 text-caption leading-4 font-medium uppercase tracking-wider text-text-subtle">
             <ProviderIcons provider={iconKey} className="h-3 w-3" />
             <span>{labelText}</span>
           </div>
@@ -348,6 +332,7 @@ const ModelSelectBase = (
     return items
   }, [
     favoriteSet,
+    renderFavorite,
     filteredData,
     setSelectedModel,
     sortMode,
@@ -416,7 +401,7 @@ const ModelSelectBase = (
         className="h-11 min-w-11 px-2 text-text-muted"
       >
         <LucideBrain className={iconClassName} />
-        <span className="ml-1 text-xs">{t("playground:characterChatReadiness.model.retryAction", "Try again")}</span>
+        <span className="ml-1 text-caption">{t("playground:characterChatReadiness.model.retryAction", "Try again")}</span>
       </IconButton></>
     )
   }
@@ -431,7 +416,7 @@ const ModelSelectBase = (
           className="px-2 text-text-muted animate-pulse"
         >
           <LucideBrain className={iconClassName} />
-          <span className="ml-1 hidden sm:inline text-xs">
+          <span className="ml-1 hidden sm:inline text-caption">
             {t("modelSelect.loading", "Loading models...")}
           </span>
         </IconButton>
@@ -549,7 +534,7 @@ const ModelSelectBase = (
               <LucideBrain className={`${iconClassName} shrink-0`} />
               {showSelectedName && selectedModelDisplay ? (
                 <>
-                  <span className="ml-1.5 min-w-0 max-w-[200px] truncate text-xs font-medium text-text">
+                  <span className="ml-1.5 min-w-0 max-w-[200px] truncate text-caption font-medium text-text">
                     {selectedModelDisplay}
                   </span>
                   {evidencedReadiness ? (
@@ -564,11 +549,11 @@ const ModelSelectBase = (
                   ) : null}
                 </>
               ) : showSelectedName ? (
-                <span className="ml-1.5 text-xs font-medium text-text">
+                <span className="ml-1.5 text-caption font-medium text-text">
                   {t("modelSelect.choose", "Choose model")}
                 </span>
               ) : (
-                <span className="ml-1 hidden sm:inline text-xs">
+                <span className="ml-1 hidden sm:inline text-caption">
                   {t("modelSelect.label", "Model")}
                 </span>
               )}
