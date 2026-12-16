@@ -1,4 +1,5 @@
 import type { KeyboardEvent } from "react"
+import { isComposerComposing } from "@/hooks/useComposerCombobox"
 
 /**
  * Items of a `role="menu"`, in DOM order. Items marked aria-disabled stay
@@ -76,13 +77,32 @@ function pickerResult(
 }
 
 /** Capture before a closed Sort select handles ArrowDown by opening its own list. */
-export function handlePickerNavigation(
+export function handlePickerKeyDownCapture(
+  event: KeyboardEvent<HTMLElement>,
+  trigger: HTMLButtonElement | null,
+  close: () => void,
+  resultSelector?: string
+): void {
+  // Keep IME candidate navigation and cancellation out of dropdown handlers.
+  // The browser still needs the default action to edit the composition.
+  if (isComposerComposing(event)) {
+    event.stopPropagation()
+    return
+  }
+  if (event.key === "Tab") {
+    handlePickerTab(event, trigger, close)
+    return
+  }
+  handlePickerNavigation(event, resultSelector)
+}
+
+function handlePickerNavigation(
   event: KeyboardEvent<HTMLElement>,
   resultSelector?: string
 ): void {
   if (
     (event.key !== "ArrowDown" && event.key !== "ArrowUp") ||
-    event.defaultPrevented || event.nativeEvent.isComposing ||
+    event.defaultPrevented ||
     event.shiftKey || event.altKey || event.ctrlKey || event.metaKey
   ) return
   const popup = event.currentTarget
@@ -156,12 +176,12 @@ export function handlePickerResultKeyDown(event: KeyboardEvent<HTMLElement>): vo
 }
 
 /** Continue native Tab from the trigger when leaving a picker portaled at the end of the page. */
-export function handlePickerTab(
+function handlePickerTab(
   event: KeyboardEvent<HTMLElement>,
   trigger: HTMLButtonElement | null,
   close: () => void
 ): void {
-  if (event.key !== "Tab" || event.defaultPrevented || !trigger) return
+  if (event.defaultPrevented || !trigger) return
   // A segmented scope contributes one Tab stop, the checked radio.
   const controls = event.currentTarget.querySelectorAll<HTMLElement>(
     ':is(input, button, a[href], [tabindex="0"]):not(:disabled):not([tabindex="-1"])' +

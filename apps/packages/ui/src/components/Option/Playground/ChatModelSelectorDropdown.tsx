@@ -1,5 +1,5 @@
 import { usePickerOpeningFocus } from "@/hooks/playground/useSearchablePicker"
-import { PICKER_SEARCH_INPUT, handlePickerNavigation, handlePickerTab, preventPickerReopen } from "@/utils/menu-keyboard"
+import { PICKER_SEARCH_INPUT, handlePickerKeyDownCapture, preventPickerReopen } from "@/utils/menu-keyboard"
 import { ProviderIcons } from "@/components/Common/ProviderIcon"
 import { Dropdown, Input, Select, Tooltip } from "antd"
 import { ArrowRight, ChevronDown, GitCompare, HelpCircle } from "lucide-react"
@@ -196,8 +196,7 @@ export const ChatModelSelectorDropdown = React.memo(
             }}
             className="flex max-h-[calc(100dvh-16px)] min-w-0 flex-col overflow-y-auto rounded-lg border border-border bg-surface shadow-lg"
             onKeyDownCapture={(event) => {
-              handlePickerTab(event, selectorRef.current, leavePicker)
-              handlePickerNavigation(event)
+              handlePickerKeyDownCapture(event, selectorRef.current, leavePicker)
             }}
             onKeyDown={(event) => {
               preventPickerReopen(event)

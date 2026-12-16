@@ -110,6 +110,10 @@ describe.each([false, true])("model picker keyboard (catalog controls=%s)", (cat
   it("moves from the search into the list with ArrowDown and back with ArrowUp", async () => {
     const { search, first } = await openPicker(catalog)
 
+    expect(fireEvent.keyDown(search, { key: "Escape", isComposing: true })).toBe(true)
+    expect(search).toHaveFocus()
+    expect(fireEvent.keyDown(search, { key: "ArrowDown", keyCode: 229 })).toBe(true)
+    expect(search).toHaveFocus()
     fireEvent.keyDown(search, { key: "ArrowDown", keyCode: 40 })
     expect(first).toHaveFocus()
     fireEvent.keyDown(first, { key: "ArrowUp", keyCode: 38 })

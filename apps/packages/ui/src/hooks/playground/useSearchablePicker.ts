@@ -1,6 +1,6 @@
 import React from "react"
 import { useMenuArrowOpen } from "@/hooks/useMenuArrowOpen"
-import { focusPickerOnOpen, handlePickerNavigation, handlePickerTab, preventPickerReopen } from "@/utils/menu-keyboard"
+import { focusPickerOnOpen, handlePickerKeyDownCapture, preventPickerReopen } from "@/utils/menu-keyboard"
 
 /** A click opens on search. Arrow keys open at either end of the result list. */
 export function usePickerOpeningFocus(
@@ -55,8 +55,12 @@ export function useSearchablePicker(
     popupProps: {
       ref: popupRef,
       onKeyDownCapture: (event: React.KeyboardEvent<HTMLDivElement>) => {
-        if (!event.shiftKey) handlePickerTab(event, triggerRef.current, () => close(false))
-        handlePickerNavigation(event, resultSelector)
+        handlePickerKeyDownCapture(
+          event,
+          event.shiftKey ? null : triggerRef.current,
+          () => close(false),
+          resultSelector
+        )
       },
       onKeyDown: (event: React.KeyboardEvent<HTMLDivElement>) => {
         preventPickerReopen(event)

@@ -25,7 +25,7 @@ import {
   personaToAssistantSelection,
   type AssistantSelection
 } from "@/types/assistant-selection"
-import { handlePickerNavigation, handlePickerResultKeyDown, handlePickerTab } from "@/utils/menu-keyboard"
+import { handlePickerKeyDownCapture, handlePickerResultKeyDown } from "@/utils/menu-keyboard"
 import { toolbar } from "@/styles/tokens/toolbar"
 import { focusFirstVisibleElement } from "@/utils/focus-return"
 import {
@@ -1070,10 +1070,12 @@ export const AssistantSelect: React.FC<Props> = ({
       role={variant === "dropdown" ? "dialog" : undefined}
       aria-label={variant === "dropdown" ? buttonLabel : undefined}
       onKeyDownCapture={(event) => {
-        if (variant === "dropdown") {
-          handlePickerTab(event, triggerButtonRef.current, () => handleOpenChange(false))
-        }
-        handlePickerNavigation(event, "[data-picker-result]:enabled")
+        handlePickerKeyDownCapture(
+          event,
+          variant === "dropdown" ? triggerButtonRef.current : null,
+          () => handleOpenChange(false),
+          "[data-picker-result]:enabled"
+        )
       }}
       data-testid="assistant-select-panel"
       onBlur={(event) => {
