@@ -4257,12 +4257,6 @@ class ChatDictionaryService:
                 except (TypeError, ValueError):
                     usage_count = 0
 
-                sort_order_raw = raw_entry.get("sort_order")
-                try:
-                    sort_order = int(sort_order_raw) if sort_order_raw is not None else index
-                except (TypeError, ValueError):
-                    sort_order = index
-
                 # SQLite allocates rowids for NULL; PostgreSQL's SERIAL needs its sequence.
                 id_value = (
                     "COALESCE(?, nextval(pg_get_serial_sequence('dictionary_entries', 'id')))"
@@ -4304,7 +4298,8 @@ class ChatDictionaryService:
                         timed_effects_json,
                         bool(raw_entry.get("enabled", True)),
                         bool(raw_entry.get("case_sensitive", True)),
-                        sort_order,
+                        # Snapshots are in execution order, even when legacy deletes left gaps.
+                        index,
                         usage_count,
                         raw_entry.get("last_used_at"),
                         raw_entry.get("created_at"),

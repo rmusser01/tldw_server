@@ -360,3 +360,27 @@ async def test_delete_keeps_only_affected_order_contiguous(catalog):
     assert service.delete_entry(middle)
     reopened = ChatDictionaryService(catalog)
     assert [reopened.get_entry(i)["sort_order"] for i in (first, last, untouched)] == [1, 2, 17]
+
+
+async def test_revert_legacy_deletion_compacts_priorities_before_snapshot(catalog):
+    service = ChatDictionaryService(catalog)
+    target = service.create_dictionary("Target")
+    first = service.add_entry(target, "first", "leaf")
+    middle = service.add_entry(target, "middle", "leaf")
+    last = service.add_entry(target, "last", "leaf")
+    service.reorder_entries(target, [last, middle, first])
+
+    # Older releases took snapshots after deletion before closing priority gaps.
+    with catalog.transaction() as conn:
+        conn.execute("DELETE FROM dictionary_entries WHERE id = ?", (middle,))
+    service.update_dictionary(target, description="After deletion")
+    revision = service.list_dictionary_versions(target)[0][0]["revision"]
+    service.reorder_entries(target, [first, last])
+
+    result = service.revert_dictionary_to_revision(target, revision)
+    reopened = ChatDictionaryService(catalog)
+    restored = reopened.get_dictionary_version(target, result["current_revision"])
+    original = reopened.get_dictionary_version(target, revision)
+    assert [entry["sort_order"] for entry in original["entries"]] == [1, 3]
+    for entries in (reopened.get_entries(target), restored["entries"]):
+        assert [(entry["id"], entry["sort_order"]) for entry in entries] == [(last, 1), (first, 2)]
