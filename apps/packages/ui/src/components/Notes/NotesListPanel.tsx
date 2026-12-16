@@ -238,6 +238,28 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
   const selectedOnPage = hasNotes ? notes.filter((note) => bulkSelectedIdSet.has(String(note.id))).length : 0
   const allOnPageSelected = hasNotes && selectedOnPage === notes.length
   const showSelectAllOnPage = Boolean(onToggleSelectAllOnPage) && hasNotes
+  const restoreLabel = t('option:notesSearch.restoreAction', { defaultValue: 'Restore' })
+  const purgeLabel = t('option:notesSearch.deletePermanentlyAction', { defaultValue: 'Delete permanently' })
+  const trashAction = React.useRef<{ button: HTMLElement; list: HTMLElement; index: number } | null>(null)
+  const rememberTrashAction = (button: HTMLElement, index: number) => {
+    const list = button.closest('aside')
+    trashAction.current = list && document.activeElement === button ? { button, list, index } : null
+  }
+  React.useEffect(() => {
+    const origin = trashAction.current
+    if (!origin) return
+    if (isTrashView && origin.button.isConnected) return
+    trashAction.current = null
+    const { list, index } = origin
+    if (!isTrashView || document.activeElement !== document.body || !list.isConnected ||
+        list.closest('[inert], [aria-hidden="true"]')) return
+    // Repeating Enter must not act on another note after a row disappears.
+    const choices = list.querySelectorAll<HTMLInputElement>('[data-notes-list] input[type="checkbox"]')
+    const next = choices[Math.min(index, choices.length - 1)]
+    if (next) next.focus()
+    else list.focus()
+  }, [isTrashView, notes])
+
   const listDomId = React.useId()
   const rowHintId = `${listDomId}-row-hint`
   // Roving tabindex (AX-03): the list is one Tab stop. It is the row the user
@@ -640,7 +662,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
               defaultValue: 'Notes'
             })}
           >
-            {notes.map((item) => (
+            {notes.map((item, index) => (
               (() => {
                 const itemIdText = String(item.id)
                 const noteTitle = item.title || `Note ${item.id}`
@@ -954,31 +976,37 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                           ? renderRowDate(item.updated_at, rowDate, rowDateTestId)
                           : null}
                       </div>
-                      <div className="flex flex-wrap items-center gap-1.5">
+                      <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
                         {onPurgeNote && (
                           <Button
                             size="small"
                             type="text"
                             danger
                             disabled={restoreDisabled}
-                            onClick={() => onPurgeNote(item.id, item.version)}
+                            aria-label={purgeLabel + ' ' + noteTitle}
+                            className={RESULT_ACTION_CLASS}
+                            onClick={(event) => {
+                              rememberTrashAction(event.currentTarget, index)
+                              onPurgeNote(item.id, item.version)
+                            }}
                             data-testid={`notes-trash-purge-${String(item.id)}`}
                           >
-                            {t('option:notesSearch.deletePermanentlyAction', {
-                              defaultValue: 'Delete permanently'
-                            })}
+                            {purgeLabel}
                           </Button>
                         )}
                         <Button
                           size="small"
                           type="primary"
                           disabled={restoreDisabled}
-                          onClick={() => onRestoreNote(item.id, item.version)}
+                          aria-label={restoreLabel + ' ' + noteTitle}
+                          className={RESULT_ACTION_CLASS}
+                          onClick={(event) => {
+                            rememberTrashAction(event.currentTarget, index)
+                            onRestoreNote(item.id, item.version)
+                          }}
                           data-testid={`notes-restore-${String(item.id)}`}
                         >
-                          {t('option:notesSearch.restoreAction', {
-                            defaultValue: 'Restore'
-                          })}
+                          {restoreLabel}
                         </Button>
                       </div>
                     </div>

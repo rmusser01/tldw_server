@@ -821,6 +821,57 @@ describe("NotesManagerPage NL-05 Trash", () => {
     mockClearSetting.mockResolvedValue(undefined)
   })
 
+  it("identifies both actions by the full title even when the row is shortened", async () => {
+    const title = "Long note ".repeat(10) + "final"
+    serveTrash(undefined, { trash: TRASH_NOTES.map(note => note.id === "t2" ? { ...note, title } : note) })
+    renderPage()
+    await openTrash()
+    for (const [id, action] of [["restore", "Restore"], ["trash-purge", "Delete permanently"]]) {
+      const button = screen.getByTestId("notes-" + id + "-t2")
+      expect(button).toHaveAccessibleName(action + " " + title)
+      expect(button).toHaveClass("!text-control", "min-h-7", "[@media(pointer:coarse)]:min-h-11", "!whitespace-normal")
+    }
+  })
+
+  it.each([
+    ["t1", "t2"], ["t2", "t3"], ["t3", "t2"]
+  ])("moves keyboard focus from restored %s to the selection checkbox for %s", async (id, neighbor) => {
+    serveTrash()
+    renderPage()
+    await openTrash()
+    const restore = screen.getByTestId("notes-restore-" + id)
+    restore.focus()
+    fireEvent.click(restore)
+    await waitFor(() => expect(restore).not.toBeInTheDocument())
+    expect(screen.getByTestId("notes-select-checkbox-" + neighbor)).toHaveFocus()
+  })
+
+  it("leaves focus at the user's new position when a delayed restore completes", async () => {
+    const pending = deferred()
+    serveTrash(() => pending.promise)
+    renderPage()
+    await openTrash()
+    const restore = screen.getByTestId("notes-restore-t1")
+    restore.focus()
+    fireEvent.click(restore)
+    const elsewhere = screen.getByTestId("notes-select-checkbox-t3")
+    elsewhere.focus()
+    pending.resolve({ id: "t1", version: 9, deleted: false })
+    await waitFor(() => expect(restore).not.toBeInTheDocument())
+    expect(elsewhere).toHaveFocus()
+  })
+
+  it("returns focus to the list region after the last Trash row leaves", async () => {
+    serveTrash(undefined, { trash: TRASH_NOTES.slice(0, 1) })
+    renderPage()
+    await openTrash()
+    const restore = screen.getByTestId("notes-restore-t1")
+    restore.focus()
+    fireEvent.click(restore)
+    await waitFor(() => expect(restore).not.toBeInTheDocument())
+    expect(screen.getByTestId("notes-list-region")).toHaveFocus()
+  })
+
   it("stays in Trash after a restore and offers Open note in the toast", async () => {
     serveTrash()
     renderPage()
