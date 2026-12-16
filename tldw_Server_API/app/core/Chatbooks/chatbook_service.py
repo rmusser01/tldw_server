@@ -769,26 +769,34 @@ class ChatbookService:
 
     async def _new_work_dir(self, prefix: str, timestamp: str) -> Path:
         """Create a temporary work directory inside the user chatbook temp directory."""
-        base = self.temp_dir.resolve(strict=False)
-        await asyncio.to_thread(base.mkdir, parents=True, exist_ok=True, mode=0o700)
-        safe_prefix = self._safe_path_component(prefix, fallback="chatbook")
-        path = Path(await asyncio.to_thread(tempfile.mkdtemp, prefix=f"{safe_prefix}_{timestamp}_", dir=base))
-        resolved = path.resolve(strict=False)
-        try:
-            resolved.relative_to(base)
-        except ValueError as exc:
-            raise SecurityError("Chatbook work directory escaped temp directory") from exc
-        return resolved
+
+        def create() -> Path:
+            base = self.temp_dir.resolve(strict=False)
+            base.mkdir(parents=True, exist_ok=True, mode=0o700)
+            safe_prefix = self._safe_path_component(prefix, fallback="chatbook")
+            path = Path(tempfile.mkdtemp(prefix=f"{safe_prefix}_{timestamp}_", dir=base))
+            resolved = path.resolve(strict=False)
+            try:
+                resolved.relative_to(base)
+            except ValueError as exc:
+                raise SecurityError("Chatbook work directory escaped temp directory") from exc
+            return resolved
+
+        return await asyncio.to_thread(create)
 
     async def _remove_work_dir(self, work_dir: Path) -> None:
         """Remove a chatbook work directory after proving it is under temp_dir."""
-        base = self.temp_dir.resolve(strict=False)
-        resolved = work_dir.resolve(strict=False)
-        try:
-            resolved.relative_to(base)
-        except ValueError as exc:
-            raise SecurityError("Refusing to remove work directory outside chatbook temp directory") from exc
-        await asyncio.to_thread(shutil.rmtree, resolved)
+
+        def remove() -> None:
+            base = self.temp_dir.resolve(strict=False)
+            resolved = work_dir.resolve(strict=False)
+            try:
+                resolved.relative_to(base)
+            except ValueError as exc:
+                raise SecurityError("Refusing to remove work directory outside chatbook temp directory") from exc
+            shutil.rmtree(resolved)
+
+        await asyncio.to_thread(remove)
 
     def __init__(
         self,
@@ -2414,7 +2422,7 @@ class ChatbookService:
 
             await run_export_step(self.db, self._stage_continuation_pages, pages, work_dir, manifest)
 
-            output_path = self._resolve_export_path(cont_name, timestamp)
+            output_path = await await_owned_worker(asyncio.to_thread(self._resolve_export_path, cont_name, timestamp))
             await self._finish_export_archive(work_dir, output_path, manifest, purge_epoch)
             completed = True
             return True, "Continuation chatbook created successfully", str(output_path)
@@ -2819,7 +2827,7 @@ class ChatbookService:
             if manifest.version == ChatbookVersion.V1_1:
                 manifest.file_inventory = await await_owned_worker(asyncio.to_thread(build_file_inventory, work_dir))
 
-            output_path = self._resolve_export_path(name, timestamp)
+            output_path = await await_owned_worker(asyncio.to_thread(self._resolve_export_path, name, timestamp))
             await self._finish_export_archive(work_dir, output_path, manifest, purge_epoch)
             completed = True
             return True, "Chatbook created successfully", str(output_path)
