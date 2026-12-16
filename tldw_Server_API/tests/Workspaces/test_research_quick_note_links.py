@@ -177,3 +177,16 @@ def test_append_limits_apply_to_the_complete_workspace_link(db):
     with pytest.raises(ConflictError):
         browser_attachment(store, "research", note_id, "second", ["two"], 1, message_ids=messages[20:])
     assert browser_attachment(store, "research", note_id, "third", ["one"], 1, message_ids=[messages[0]]) == saved
+
+
+def test_archived_project_blocks_quick_note_links_and_edits(db):
+    store = db.workspace_store
+    note_id = str(uuid4())
+    db.add_note("Original", "First body", note_id=note_id)
+    linked = store.link_canonical_quick_note("research", note_id, owner_id="101")
+    store.upsert_workspace("research", "Original name", archived=True)
+    with pytest.raises(ConflictError, match="archived"):
+        store.link_canonical_quick_note("research", str(uuid4()), owner_id="101")
+    with pytest.raises(ConflictError, match="archived"):
+        store.update_workspace_note("research", linked["id"], {"title": "Other"}, expected_version=linked["version"])
+    assert store.get_workspace_note("research", linked["id"])["title"] == "Original"

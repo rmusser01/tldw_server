@@ -53,6 +53,15 @@ context work should start from that contract.
   and Jobs enqueue helpers for project-root file inventory.
 - `workspace_artifact_exports.py` - artifact export helpers and traceability checks.
 
+## Archived workspaces
+
+Context and capability responses disable project writes and tool execution with
+`workspace_archived`, even when the project root and services are ready.
+Source and note changes and inventory scan requests return HTTP 409 before
+queuing work. MCP flashcard changes also check the workspace of the card and
+any destination deck. Inspection, retrieval and export retain their usual
+requirements. Unarchiving restores the normal capability checks.
+
 ## Membership
 
 `workspace_resource_memberships` stores Workspace-to-resource associations. It

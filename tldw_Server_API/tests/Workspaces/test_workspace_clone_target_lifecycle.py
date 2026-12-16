@@ -527,3 +527,15 @@ def test_reservation_validates_clone_identity_and_workspace_fields(
 
     with pytest.raises(InputError):
         _reserve(db, **kwargs)
+
+
+def test_staged_clone_can_receive_sources_and_notes_before_publication(db: CharactersRAGDB) -> None:
+    target = _reserve(db)["id"]
+    store = db.workspace_store
+    store.add_workspace_source(target, {"id": "source", "media_id": 1})
+    store.add_workspace_note(target, {"title": "Copied"})
+    assert store.get_workspace(target) is None
+    store.publish_clone_target(workspace_id=target, operation_id="operation-1")
+    store.confirm_clone_target_publication(workspace_id=target, operation_id="operation-1")
+    assert [row["title"] for row in store.list_workspace_notes(target)] == ["Copied"]
+    assert [row["id"] for row in store.list_workspace_sources(target)] == ["source"]

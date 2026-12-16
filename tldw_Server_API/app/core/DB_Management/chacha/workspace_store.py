@@ -69,6 +69,7 @@ from tldw_Server_API.app.core.Workspaces.membership_models import (
     WORKSPACE_MEMBERSHIP_MAX_PROVENANCE_BYTES,
     dump_membership_json_object,
 )
+from tldw_Server_API.app.core.Workspaces.models import workspace_is_archived
 from tldw_Server_API.app.core.Workspaces.operations import (
     WORKSPACE_OPERATION_ACTIVE_STATUSES,
     WORKSPACE_OPERATION_STATUSES,
@@ -4076,10 +4077,22 @@ class WorkspaceStore:
             "reviewed_by_user_id": actor if state == "reviewed" else None,
         }
 
-    def _lock_source_workspace(self, conn: Any, workspace_id: str) -> None:
-        """Serialize source-set edits with the conditional Research exchange."""
+    def _lock_workspace_for_content_write(self, conn: Any, workspace_id: str) -> None:
+        """Serialize source and note edits with archive and conditional Research exchange."""
+        query = "SELECT archived, system_operation_kind, system_operation_state FROM workspaces WHERE id=?"
         if self._ctx.backend_type == BackendType.POSTGRESQL:
-            conn.execute("SELECT id FROM workspaces WHERE id=? FOR UPDATE", (workspace_id,)).fetchone()
+            query += " FOR UPDATE"
+        row = conn.execute(query, (workspace_id,)).fetchone()
+        if row is None:
+            raise ConflictError("Workspace unavailable.", entity="workspaces", entity_id=workspace_id)
+        # Hidden clone targets are staged with archived=true until their contents are copied.
+        if (
+            row["system_operation_kind"] == _WORKSPACE_CLONE_OPERATION_KIND
+            and row["system_operation_state"] == "staged"
+        ):
+            return
+        if workspace_is_archived(dict(row)):
+            raise ConflictError("Workspace is archived.", entity="workspaces", entity_id=workspace_id)
 
     def add_workspace_source(self, workspace_id: str, data: dict[str, Any]) -> dict[str, Any]:
         """Add a source to a workspace."""
@@ -4116,7 +4129,7 @@ class WorkspaceStore:
             review_transition["reviewed_by_user_id"],
         )
         with self._ctx.transaction() as conn:
-            self._lock_source_workspace(conn, workspace_id)
+            self._lock_workspace_for_content_write(conn, workspace_id)
             try:
                 conn.execute(query, params)
             except sqlite3.IntegrityError as exc:
@@ -4424,7 +4437,7 @@ class WorkspaceStore:
         query = f"UPDATE workspace_sources SET {', '.join(set_clauses)} WHERE workspace_id = ? AND id = ? AND version = ?"  # nosec B608
         params.extend([workspace_id, source_id, expected_version])
         with self._ctx.transaction() as conn:
-            self._lock_source_workspace(conn, workspace_id)
+            self._lock_workspace_for_content_write(conn, workspace_id)
             cursor = conn.execute(query, tuple(params))
             if cursor.rowcount == 0:
                 raise ConflictError(  # noqa: TRY003
@@ -4461,6 +4474,7 @@ class WorkspaceStore:
 
         placeholders = ", ".join("?" for _ in normalized_ids)
         with self._ctx.transaction() as conn:
+            self._lock_workspace_for_content_write(conn, workspace_id)
             rows = conn.execute(
                 f"SELECT id FROM workspace_sources WHERE workspace_id = ? AND id IN ({placeholders})",  # nosec B608  # Placeholders are generated "?" tokens; IDs remain bound parameters.
                 (workspace_id, *normalized_ids),
@@ -4505,7 +4519,7 @@ class WorkspaceStore:
     def delete_workspace_source(self, workspace_id: str, source_id: str) -> None:
         """Hard-delete a workspace source."""
         with self._ctx.transaction() as conn:
-            self._lock_source_workspace(conn, workspace_id)
+            self._lock_workspace_for_content_write(conn, workspace_id)
             conn.execute(
                 "DELETE FROM workspace_sources WHERE workspace_id = ? AND id = ?",
                 (workspace_id, source_id),
@@ -4520,7 +4534,7 @@ class WorkspaceStore:
         will see a conflict on their next individual update.
         """
         with self._ctx.transaction() as conn:
-            self._lock_source_workspace(conn, workspace_id)
+            self._lock_workspace_for_content_write(conn, workspace_id)
             if expected_revision is not None:
                 self._assert_source_revision(conn, workspace_id, expected_revision)
             conn.execute(
@@ -4557,7 +4571,7 @@ class WorkspaceStore:
     ) -> None:
         """Reorder retained associations and unlink explicitly removed rows in one native revision."""
         with self._ctx.transaction() as conn:
-            self._lock_source_workspace(conn, workspace_id)
+            self._lock_workspace_for_content_write(conn, workspace_id)
             self._assert_source_revision(conn, workspace_id, expected_revision)
             rows = conn.execute("SELECT id FROM workspace_sources WHERE workspace_id=?", (workspace_id,)).fetchall()
             all_ids = {row["id"] for row in rows}
@@ -4581,7 +4595,7 @@ class WorkspaceStore:
         Bumps the version of every reordered row for conflict detection.
         """
         with self._ctx.transaction() as conn:
-            self._lock_source_workspace(conn, workspace_id)
+            self._lock_workspace_for_content_write(conn, workspace_id)
             for idx, source_id in enumerate(ordered_ids):
                 conn.execute(
                     "UPDATE workspace_sources SET position = ?, version = version + 1 WHERE workspace_id = ? AND id = ?",
@@ -6258,6 +6272,7 @@ class WorkspaceStore:
             now,
         )
         with self._ctx.transaction() as conn:
+            self._lock_workspace_for_content_write(conn, workspace_id)
             if self._ctx.backend_type == BackendType.POSTGRESQL:
                 cursor = conn.execute(query + " RETURNING id", params)
                 inserted = cursor.fetchone()
@@ -6359,6 +6374,7 @@ class WorkspaceStore:
         )
         params.extend([workspace_id, note_id, expected_version, self._ctx.owner_user_id])
         with self._ctx.transaction() as conn:
+            self._lock_workspace_for_content_write(conn, workspace_id)
             updated = conn.execute(query, tuple(params)).fetchone()
             if updated is None:
                 raise ConflictError(  # noqa: TRY003
@@ -6372,6 +6388,7 @@ class WorkspaceStore:
         """Soft-delete a workspace note."""
         now = self._ctx.utc_now_iso()
         with self._ctx.transaction() as conn:
+            self._lock_workspace_for_content_write(conn, workspace_id)
             if expected_version is not None:
                 lock = " FOR UPDATE" if self._ctx.backend_type == BackendType.POSTGRESQL else ""
                 native = conn.execute(

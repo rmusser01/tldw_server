@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any, Literal, TypedDict
 
 WorkspaceProfile = Literal["research", "project"]
@@ -144,6 +145,11 @@ WORKSPACE_RUNTIME_BINDING_PORTABILITY = frozenset(
 class AllowedAction(TypedDict):
     allowed: bool
     reason_code: str | None
+
+
+def workspace_is_archived(workspace: Mapping[str, Any]) -> bool:
+    """Normalize archive flags from both database backends and serialized workspaces."""
+    return workspace.get("archived") in (True, 1, "1", "true", "True")
 
 
 def normalize_workspace_profile(value: Any) -> WorkspaceProfile:

@@ -27,6 +27,7 @@ from tldw_Server_API.app.core.Workspaces.membership_models import (
     encode_resource_membership_cursor,
     normalize_membership_json_object,
 )
+from tldw_Server_API.app.core.Workspaces.models import workspace_is_archived
 from tldw_Server_API.app.core.exceptions import (
     WorkspaceMembershipAdapterError,
     WorkspaceMembershipServiceError,
@@ -448,7 +449,7 @@ class WorkspaceMembershipService:
         return workspace
 
     def _require_writable_workspace(self, workspace: Mapping[str, Any]) -> None:
-        if workspace.get("archived") in (True, 1, "1", "true", "True"):
+        if workspace_is_archived(workspace):
             raise WorkspaceMembershipServiceError(
                 "workspace_archived",
                 "Archived workspaces cannot be modified.",

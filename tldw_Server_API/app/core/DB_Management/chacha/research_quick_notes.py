@@ -10,6 +10,7 @@ from typing import Any
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.chacha import research_quick_note_tags as tags_store
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDBError, ConflictError, InputError
+from tldw_Server_API.app.core.Workspaces.models import workspace_is_archived
 
 # An associated integer row is an empty shell. A missing Notes target can never
 # expose a stale body from a clip, shared workspace, or previous incarnation.
@@ -39,13 +40,16 @@ def project_sql(ctx):
 
 
 def _lock_workspace(ctx, conn, workspace_id):
-    query = "SELECT id FROM workspaces WHERE id=? AND NOT deleted AND system_operation_state IS NULL"
+    query = "SELECT archived FROM workspaces WHERE id=? AND NOT deleted AND system_operation_state IS NULL"
     params = (workspace_id,)
     if ctx.backend_type == BackendType.POSTGRESQL:
         query += " AND client_id=? FOR UPDATE"
         params += (ctx.owner_user_id,)
-    if conn.execute(query, params).fetchone() is None:
+    row = conn.execute(query, params).fetchone()
+    if row is None:
         raise ConflictError("Research workspace unavailable", entity="workspaces", entity_id=workspace_id)
+    if workspace_is_archived(dict(row)):
+        raise ConflictError("Workspace is archived.", entity="workspaces", entity_id=workspace_id)
 
 
 def projection(row) -> dict[str, Any] | None:
@@ -224,6 +228,7 @@ def update(store, workspace_id, row, updates, expected_version):
             ) from exc
 
     def fence(conn):
+        _lock_workspace(ctx, conn, workspace_id)
         lock = " FOR UPDATE" if ctx.backend_type == BackendType.POSTGRESQL else ""
         member = conn.execute(
             "SELECT w.version FROM workspace_notes w JOIN research_quick_note_links l "  # nosec B608 - fixed lock suffix
