@@ -86,12 +86,17 @@ export interface PipelineWizardValidationResult {
   errors: string[]
 }
 
+export type PipelineWizardSourceLink = "created" | "attached" | "existing"
+
 export interface PipelineWizardSourceBinding {
   mode: PipelineWizardSourceMode
   signature: string
   ids: number[]
   createdByWizard: boolean
   sessionKey: string | number
+  sourceIdsByKey?: ReadonlyMap<string, number>
+  sourceLinks?: ReadonlyMap<number, PipelineWizardSourceLink>
+  incomplete?: boolean
 }
 
 export interface PipelineWizardBriefingPollOptions {

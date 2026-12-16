@@ -1,6 +1,7 @@
 import React from 'react'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
+import { setTestViewportWidth } from '@/test-utils/viewportWidth'
 import { ContentViewer } from '../ContentViewer'
 
 vi.mock('react-i18next', () => ({
@@ -38,6 +39,12 @@ vi.mock('@/hooks/useSetting', async () => {
   }
 })
 
+const chatMocks = vi.hoisted(() => ({ fetchLinkedDocumentChats: vi.fn(async () => []) }))
+vi.mock('@/services/tldw/media-paths', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/services/tldw/media-paths')>()),
+  fetchLinkedDocumentChats: chatMocks.fetchLinkedDocumentChats
+}))
+
 vi.mock('@/hooks/useMediaReadingProgress', () => ({
   useMediaReadingProgress: vi.fn()
 }))
@@ -62,7 +69,24 @@ const baseSelectedMedia = {
   }
 }
 
+// These tests use the Info inspector, which starts open at desktop widths (>= 1600 px).
+setTestViewportWidth(1600)
+
 describe('ContentViewer metadata stage 2 details', () => {
+  it("asks for linked chats with the selected item's uuid, not the previous item's", async () => {
+    render(
+      <ContentViewer
+        selectedMedia={{ ...baseSelectedMedia, raw: { uuid: 'uuid-selected' } }}
+        content="saved source"
+        mediaDetail={{ media_id: 908, uuid: 'uuid-previous' }}
+      />
+    )
+
+    await waitFor(() => expect(chatMocks.fetchLinkedDocumentChats).toHaveBeenCalled())
+    expect(chatMocks.fetchLinkedDocumentChats).toHaveBeenCalledWith(909, 'uuid-selected', expect.anything())
+    expect(chatMocks.fetchLinkedDocumentChats).not.toHaveBeenCalledWith(909, 'uuid-previous', expect.anything())
+  })
+
   it.each([
     [0, "not_indexed", "Not Indexed"],
     ["0", "not_indexed", "Not Indexed"],

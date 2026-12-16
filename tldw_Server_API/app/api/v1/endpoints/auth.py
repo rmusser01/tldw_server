@@ -913,10 +913,9 @@ async def _fetch_user_by_email_for_verification(db: Any, email: str) -> dict[str
 async def _mark_user_verified(user_id: int, now_utc: datetime) -> None:
     """Mark the user verified in its own short, committed transaction.
 
-    The versioned users gateway locks the user row ``FOR UPDATE``. Doing that
-    inside the request-scoped transaction and then creating the session / org
-    membership on other pool connections (whose FKs need ``KEY SHARE`` on the
-    same row) self-deadlocks on PostgreSQL until the pool times out.
+    The versioned users gateway locks the row ``FOR NO KEY UPDATE`` (TASK-16076). The short, committed
+    transaction is still required: ``create_session`` then reads the row ``FOR SHARE`` and the membership
+    writer locks it ``FOR UPDATE`` on other connections, and both conflict with it.
     """
     pool = await get_db_pool()
     async with pool.transaction() as conn:
@@ -1247,6 +1246,27 @@ async def _reserve_auth_rg_requests(
     except _AUTH_NONCRITICAL_EXCEPTIONS as exc:
         _log_auth_rg_diagnostics_only_shim(reason="rg_reserve_failed", policy_id=policy_id, exc=exc)
         return True, None
+
+
+def _auth_rg_before_transaction(
+    policy_id: str, endpoint: str
+) -> Callable[[Request], Awaitable[tuple[bool, Optional[int]]]]:
+    """Dependency that reserves the per-IP rate limit before ``get_db_transaction`` opens.
+
+    On SQLite the daily ledger writes on its own connection, and the request transaction
+    would refuse those writes (TASK-16127). FastAPI resolves a route's dependencies in
+    declaration order, so declare this one before ``db``.
+    """
+
+    async def _reserve(request: Request) -> tuple[bool, Optional[int]]:
+        return await _reserve_auth_rg_requests(
+            request,
+            policy_id=policy_id,
+            entity=f"ip:{_auth_request_client_ip(request)}",
+            tags={"auth_endpoint": endpoint},
+        )
+
+    return _reserve
 
 
 async def _ensure_mfa_cache_available(session_manager: SessionManager, settings: Settings) -> None:
@@ -2694,6 +2714,7 @@ async def refresh_token(
 async def forgot_password(
     request: Request,
     data: ForgotPasswordRequest,
+    rg: tuple[bool, Optional[int]] = Depends(_auth_rg_before_transaction("authnz.forgot_password", "forgot_password")),
     db=Depends(get_db_transaction),
     jwt_service: JWTService = Depends(get_jwt_service_dep),
 ) -> dict[str, str]:
@@ -2706,12 +2727,7 @@ async def forgot_password(
     try:
         # Get client info
         client_ip = _auth_request_client_ip(request)
-        allowed, _retry_after = await _reserve_auth_rg_requests(
-            request,
-            policy_id="authnz.forgot_password",
-            entity=f"ip:{client_ip}",
-            tags={"auth_endpoint": "forgot_password"},
-        )
+        allowed, _retry_after = rg
         if not allowed:
             return {"message": "If the email exists, a reset link has been sent"}
 
@@ -2782,6 +2798,7 @@ async def forgot_password(
 async def reset_password(
     data: ResetPasswordRequest,
     request: Request,
+    rg: tuple[bool, Optional[int]] = Depends(_auth_rg_before_transaction("authnz.reset_password", "reset_password")),
     db=Depends(get_db_transaction),
     jwt_service: JWTService = Depends(get_jwt_service_dep),
     password_service: PasswordService = Depends(get_password_service_dep),
@@ -2792,13 +2809,7 @@ async def reset_password(
     Validates the reset token and updates the user's password.
     """
     try:
-        ip_addr = _auth_request_client_ip(request)
-        allowed, retry_after = await _reserve_auth_rg_requests(
-            request,
-            policy_id="authnz.reset_password",
-            entity=f"ip:{ip_addr}",
-            tags={"auth_endpoint": "reset_password"},
-        )
+        allowed, retry_after = rg
         if not allowed:
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import os
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 
@@ -51,6 +51,7 @@ from tldw_Server_API.app.core.testing import (
 from tldw_Server_API.app.core.testing import (
     is_truthy as _shared_is_truthy,
 )
+from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc as _parse_dt_safe
 
 _JOBS_ADMIN_NONCRITICAL_EXCEPTIONS = (
     asyncio.TimeoutError,
@@ -109,7 +110,7 @@ class PruneRequest(BaseModel):
     @classmethod
     def _norm_statuses(cls, v):
         # Expect list; normalize each item to allowed set
-        allowed = {"queued", "processing", "completed", "failed", "cancelled"}
+        allowed = {"queued", "processing", "completed", "failed", "cancelled", "quarantined"}
         try:
             items = list(v) if isinstance(v, (list, tuple)) else [v]
         except _JOBS_ADMIN_NONCRITICAL_EXCEPTIONS:
@@ -584,7 +585,7 @@ async def list_sla_breaches_endpoint(
     # 2. Load active jobs (queued + processing)
     active_jobs = admin_operations.list_active_jobs(jm, domain=domain, queue=queue, job_type=job_type)
 
-    now = datetime.now(timezone.utc)
+    now = jm._clock.now_utc()
     breaches: list[dict] = []
     for job in active_jobs:
         jd = str(job.get("domain", ""))
@@ -637,17 +638,6 @@ async def list_sla_breaches_endpoint(
     return breaches
 
 
-def _parse_dt_safe(value: Any) -> datetime | None:
-    """Parse a datetime string safely, returning None on failure."""
-    if value is None:
-        return None
-    try:
-        parsed = value if isinstance(value, datetime) else datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-    except (ValueError, TypeError):
-        return None
-    return parsed.astimezone(timezone.utc) if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
-
-
 # --- Maintenance: Encryption key rotation ---
 class CryptoRotateRequest(BaseModel):
     old_key_b64: str
@@ -656,16 +646,18 @@ class CryptoRotateRequest(BaseModel):
     queue: str | None = None
     job_type: str | None = None
     fields: list[str] = Field(default_factory=lambda: ["payload", "result"])
-    limit: int = 1000
+    limit: int = Field(default=1000, ge=1, le=100000)
+    after_id: int | None = Field(default=None, ge=-(2**63), le=2**63 - 1)
     dry_run: bool = False
 
 
 class CryptoRotateResponse(BaseModel):
     affected: int
+    next_after_id: int | None = None
 
 
 @router.post("/jobs/crypto/rotate", response_model=CryptoRotateResponse)
-async def rotate_crypto_endpoint(
+def rotate_crypto_endpoint(
     request: Request,
     body: CryptoRotateRequest,
     principal: AuthPrincipal = Depends(get_auth_principal),
@@ -682,19 +674,20 @@ async def rotate_crypto_endpoint(
         _set_pg_rls_for_user(admin_user, body.domain)
     jm = JobManager(backend=backend, db_url=db_url)
     try:
-        n = jm.rotate_encryption_keys(
+        affected, next_after_id = jm.rotate_encryption_keys_page(
             domain=body.domain,
             queue=body.queue,
             job_type=body.job_type,
             old_key_b64=body.old_key_b64,
             new_key_b64=body.new_key_b64,
             fields=body.fields,
-            limit=int(body.limit),
+            limit=body.limit,
+            after_id=body.after_id,
             dry_run=bool(body.dry_run),
         )
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve)) from ve
-    return CryptoRotateResponse(affected=int(n))
+    return CryptoRotateResponse(affected=affected, next_after_id=next_after_id)
 
 
 class TTLSweepRequest(BaseModel):
@@ -1388,6 +1381,7 @@ async def get_job_detail(
     job = jm.get_job_or_archived(job_id, domain=domain, job_uuid=str(job_uuid) if job_uuid is not None else None)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
+    job.pop("claim_count", None)
     return JobDetailResponse(**job)
 
 

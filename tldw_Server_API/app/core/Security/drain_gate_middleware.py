@@ -17,6 +17,7 @@ CORS_EXPOSE_HEADERS: tuple[str, ...] = (
     "ETag",
     "Last-Modified",
     "Retry-After",
+    "Idempotency-Replayed",
     "Content-Length",
     "X-Request-ID",
     "traceparent",

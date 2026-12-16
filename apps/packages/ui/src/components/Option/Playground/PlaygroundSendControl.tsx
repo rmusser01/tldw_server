@@ -1,19 +1,16 @@
 import React from "react"
+import { Button, Popover, Space, Tooltip } from "antd"
 import {
-  Button,
-  Checkbox,
-  Dropdown,
-  Popover,
-  Space,
-  Tooltip
-} from "antd"
-import {
+  BookOpen,
   ChevronDown,
+  ListChecks,
   PaperclipIcon,
   StopCircleIcon,
   Settings2
 } from "lucide-react"
 import { Button as TldwButton } from "@/components/Common/Button"
+import { MenuButton } from "@/components/a11y/MenuButton"
+import { menuCheckboxItem } from "@/components/a11y/menu-checkbox-item"
 import { COMPOSER_TOOLBAR_TOKENS } from "@/components/Chat/composer/composer-toolbar-tokens"
 import type { KnowledgeTab } from "@/components/Knowledge"
 
@@ -27,6 +24,10 @@ export interface PlaygroundAttachmentButtonProps {
   onImageUpload: () => void
   onDocumentUpload: () => void
   onOpenKnowledgePanel: (tab: KnowledgeTab) => void
+  /** Opens the message-only saved-prompt picker. */
+  onInsertSavedPrompt?: () => void
+  /** Opens the recipe builder; Improve, its other home, is hidden on an empty draft. */
+  onBuildFromRecipe?: () => void
   attachmentMenuOpen: boolean
   onAttachmentMenuChange: (open: boolean) => void
   t: (key: string, defaultValue?: string, options?: any) => any
@@ -40,6 +41,8 @@ export const PlaygroundAttachmentButton: React.FC<PlaygroundAttachmentButtonProp
       onImageUpload,
       onDocumentUpload,
       onOpenKnowledgePanel,
+      onInsertSavedPrompt,
+      onBuildFromRecipe,
       attachmentMenuOpen,
       onAttachmentMenuChange,
       t
@@ -65,7 +68,7 @@ export const PlaygroundAttachmentButton: React.FC<PlaygroundAttachmentButtonProp
             <span>
               {t("playground:actions.attachDocument", "Attach document")}
             </span>
-            <span className="text-[10px] text-text-muted">
+            <span className="text-caption text-text-muted">
               {t(
                 "playground:actions.attachDocumentHint",
                 "PDF/DOCX/TXT/CSV/MD"
@@ -74,6 +77,33 @@ export const PlaygroundAttachmentButton: React.FC<PlaygroundAttachmentButtonProp
           </span>
           <PaperclipIcon className="h-4 w-4" />
         </button>
+        {onInsertSavedPrompt ? (
+          <button
+            type="button"
+            onClick={onInsertSavedPrompt}
+            className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-sm text-text transition hover:bg-surface2"
+          >
+            <span className="flex flex-col items-start">
+              <span>
+                {t("playground:actions.insertSavedPrompt", "Insert saved prompt…")}
+              </span>
+              <span className="text-[10px] text-text-muted">
+                {t("playground:actions.insertSavedPromptHint", "/prompt")}
+              </span>
+            </span>
+            <BookOpen className="h-4 w-4" aria-hidden="true" />
+          </button>
+        ) : null}
+        {onBuildFromRecipe ? (
+          <button
+            type="button"
+            onClick={onBuildFromRecipe}
+            className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-sm text-text transition hover:bg-surface2"
+          >
+            <span>{t("playground:actions.buildFromRecipe", "Build from recipe…")}</span>
+            <ListChecks className="h-4 w-4" aria-hidden="true" />
+          </button>
+        ) : null}
         <div className="border-t border-border my-1" />
         <button
           type="button"
@@ -245,6 +275,11 @@ export const PlaygroundSendControl: React.FC<PlaygroundSendControlProps> =
 
     const activeCharacterSendBlocker =
       characterChatSendBlocker?.active === true
+    const deliveryOptionsLabel = t(
+      "playground:composer.sendOptions",
+      "Open message delivery options"
+    ) as string
+    const deliveryOptionsDisabled = compareNeedsMoreModels || isPreparingDocuments
     const shouldQueuePrimaryAction = isSending && isConnectionReady
     const activeAgentActionLabel = agentRunActive
       ? agentSendMode === "steer"
@@ -377,7 +412,7 @@ export const PlaygroundSendControl: React.FC<PlaygroundSendControlProps> =
               {!compactMobileBlockerAction &&
               !activeCharacterSendBlocker &&
               !shouldQueuePrimaryAction &&
-              sendWhenEnter ? (
+              !isMobileViewport && sendWhenEnter ? (
                 <svg
                   xmlns="http://www.w3.org/2000/svg"
                   fill="none"
@@ -399,12 +434,12 @@ export const PlaygroundSendControl: React.FC<PlaygroundSendControlProps> =
               ) : null}
             </div>
           </Button>
-          <Dropdown
+          <MenuButton
             open={sendMenuOpen}
-            onOpenChange={(open) => onSendMenuChange(open)}
-            disabled={compareNeedsMoreModels || isPreparingDocuments}
-            trigger={["click"]}
+            onOpenChange={onSendMenuChange}
+            disabled={deliveryOptionsDisabled}
             menu={{
+              "aria-label": deliveryOptionsLabel,
               items: [
                 ...(agentRunActive && onAgentSendModeChange
                   ? [
@@ -426,62 +461,42 @@ export const PlaygroundSendControl: React.FC<PlaygroundSendControlProps> =
                       { type: "divider" as const },
                     ]
                   : []),
-                {
-                  key: 1,
-                  label: (
-                    <Checkbox
-                      checked={sendWhenEnter}
-                      onChange={(e) =>
-                        onSendWhenEnterChange(e.target.checked)
-                      }
-                    >
-                      {t("sendWhenEnter")}
-                    </Checkbox>
-                  )
-                }
+                menuCheckboxItem(
+                  "send-when-enter",
+                  t("sendWhenEnter"),
+                  sendWhenEnter,
+                  onSendWhenEnterChange
+                )
               ]
             }}
           >
-            <Button
-              size={controlSize}
-              disabled={compareNeedsMoreModels || isPreparingDocuments}
-              aria-haspopup="menu"
-              aria-expanded={sendMenuOpen}
-              className={
-                isMobileViewport
-                  ? "min-h-[44px] min-w-[44px]"
-                  : undefined
-              }
-              aria-label={
-                t(
-                  "playground:composer.sendOptions",
-                  "Open message delivery options"
-                ) as string
-              }
-              title={
-                t(
-                  "playground:composer.sendOptions",
-                  "Open message delivery options"
-                ) as string
-              }
-              icon={
-                <svg
-                  xmlns="http://www.w3.org/2000/svg"
-                  fill="none"
-                  viewBox="0 0 24 24"
-                  strokeWidth={1.5}
-                  stroke="currentColor"
-                  className="w-4 h-4"
-                >
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    d="m19.5 8.25-7.5 7.5-7.5-7.5"
-                  />
-                </svg>
-              }
-            />
-          </Dropdown>
+            {(triggerProps) => (
+              <Button
+                {...triggerProps}
+                size={controlSize}
+                disabled={deliveryOptionsDisabled}
+                className={isMobileViewport ? "min-h-[44px] min-w-[44px]" : undefined}
+                aria-label={deliveryOptionsLabel}
+                title={deliveryOptionsLabel}
+                icon={
+                  <svg
+                    xmlns="http://www.w3.org/2000/svg"
+                    fill="none"
+                    viewBox="0 0 24 24"
+                    strokeWidth={1.5}
+                    stroke="currentColor"
+                    className="w-4 h-4"
+                  >
+                    <path
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      d="m19.5 8.25-7.5 7.5-7.5-7.5"
+                    />
+                  </svg>
+                }
+              />
+            )}
+          </MenuButton>
         </Space.Compact>
         {isSending ? (
           <Tooltip title={t("tooltip.stopStreaming") as string}>

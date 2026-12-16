@@ -261,6 +261,7 @@ def _summarize_via_adapter(
     credentials_resolved: bool,
     raise_on_error: bool,
     provider_credentials: Optional[ProviderCallCredentials] = None,
+    max_tokens: Optional[int] = None,
     llm_surface: str = DEFAULT_SUMMARY_SURFACE,
 ) -> Union[str, Generator[str, None, None], None]:
     provider = _adapter_provider_name(api_name)
@@ -385,6 +386,8 @@ def _summarize_via_adapter(
         "stream": streaming,
         "app_config": effective_app_config,
     }
+    if max_tokens is not None:
+        request["max_tokens"] = max_tokens
     if explicit_credentials:
         request["credentials_resolved"] = True
     if provider_credentials is not None:
@@ -591,6 +594,7 @@ def _dispatch_to_api(
     credentials_resolved: bool = False,
     provider_credentials: Optional[ProviderCallCredentials] = None,
     raise_on_error: bool = False,
+    max_tokens: Optional[int] = None,
     llm_surface: str = DEFAULT_SUMMARY_SURFACE,
 ) -> Union[str, Generator[str, None, None], None]:
     """
@@ -613,6 +617,7 @@ def _dispatch_to_api(
             system_message=system_message,
             streaming=streaming,
             model_override=model_override,
+            max_tokens=max_tokens,
             app_config=app_config,
             credentials_resolved=credentials_resolved,
             provider_credentials=provider_credentials,
@@ -656,6 +661,7 @@ def analyze(
     credentials_resolved: bool = False,
     provider_credentials: Optional[ProviderCallCredentials] = None,
     raise_on_error: bool = False,
+    max_tokens: Optional[int] = None,
     llm_surface: str = DEFAULT_SUMMARY_SURFACE,
     cancel_event: Optional[threading.Event] = None,
 ) -> Union[str, Generator[str, None, None]]:
@@ -672,6 +678,7 @@ def analyze(
         streaming: If True, attempts to return a generator for streaming output.
                    NOTE: Streaming output is only supported when NO chunking strategy is used.
                    If chunking is enabled, the function will process internally and return a final string.
+        max_tokens: Optional limit on output tokens for each provider request.
         recursive_summarization: If True, uses a recursive summarization strategy:
                                  Summarize chunk 1 -> Combine summary 1 + chunk 2 -> Summarize -> ...
         cancel_event: Stop before the next recursive provider call when the caller cancels.
@@ -787,6 +794,7 @@ def analyze(
                     system_message,  # System message is handled by _dispatch_to_api
                     streaming=False,  # IMPORTANT: Force non-streaming for internal recursive steps
                     model_override=model_override,
+                    max_tokens=max_tokens,
                     app_config=app_config,
                     credentials_resolved=credentials_resolved,
                     provider_credentials=provider_credentials,
@@ -830,6 +838,7 @@ def analyze(
                     chunk['text'], custom_prompt_arg, api_name, api_key,
                     temp, system_message, streaming=False, # Force non-streaming
                     model_override=model_override,
+                    max_tokens=max_tokens,
                     app_config=app_config,
                     credentials_resolved=credentials_resolved,
                     provider_credentials=provider_credentials,
@@ -858,6 +867,7 @@ def analyze(
                  text_content, custom_prompt_arg, api_name, api_key,
                  temp, system_message, streaming=effective_streaming_for_api_call,
                  model_override=model_override,
+                 max_tokens=max_tokens,
                  app_config=app_config,
                  credentials_resolved=credentials_resolved,
                  provider_credentials=provider_credentials,

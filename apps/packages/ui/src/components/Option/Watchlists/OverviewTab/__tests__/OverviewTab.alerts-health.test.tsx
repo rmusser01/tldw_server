@@ -400,8 +400,13 @@ describe("OverviewTab alert and health summary", () => {
     expect(latest.compareDocumentPosition(alertHealthSummary) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(screen.getByText(/Sunday, July 12 at 6:00 PM GMT-7/)).toBeVisible()
 
-    fireEvent.click(within(latest).getByRole("button", { name: "Run now" }))
+    const trigger = within(latest).getByRole("button", { name: "Run now" })
+    fireEvent.click(trigger)
+    expect(trigger).toBeDisabled()
+    fireEvent.click(trigger)
     await waitFor(() => expect(mocks.triggerWatchlistRunMock).toHaveBeenCalledWith(19))
+    expect(mocks.triggerWatchlistRunMock).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(trigger).toBeEnabled())
     expect(container).toBeInTheDocument()
   })
 
@@ -578,7 +583,10 @@ describe("OverviewTab alert and health summary", () => {
     try {
       render(<OverviewTab />)
       await act(async () => { await vi.advanceTimersByTimeAsync(10) })
-      fireEvent.click(screen.getByRole("button", { name: "Retry saving report for Old occurrence" }))
+      const retry = screen.getByRole("button", { name: "Retry saving report for Old occurrence" })
+      fireEvent.click(retry)
+      expect(retry).toBeDisabled()
+      fireEvent.click(retry)
       await act(async () => { await vi.advanceTimersByTimeAsync(10) })
       expect(mocks.retryWatchlistBriefingStageMock).toHaveBeenCalledTimes(1)
       const retryOptions = mocks.retryWatchlistBriefingStageMock.mock.calls[0][2]

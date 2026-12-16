@@ -1,14 +1,23 @@
 from __future__ import annotations
 
+import sqlite3
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import ROUND_CEILING, Decimal
 from typing import Any
 
+import asyncpg
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
-from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import execute, fetch_all, fetch_one, fetch_value
+from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError
+from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import (
+    affected_rows,
+    execute,
+    fetch_all,
+    fetch_one,
+    fetch_value,
+)
 from tldw_Server_API.app.core.AuthNZ.repos.datetime_utils import _strip_tzinfo
 from tldw_Server_API.app.core.AuthNZ.repos.provider_usage_reservations_repo import (
     BillingScope,
@@ -16,6 +25,8 @@ from tldw_Server_API.app.core.AuthNZ.repos.provider_usage_reservations_repo impo
     ReservationActuals,
 )
 
+ROLLUP_STORAGE_ERRORS = (sqlite3.Error, asyncpg.PostgresError, asyncpg.InterfaceError, DatabaseError, OSError)
+_CLOSED_ROLLUP_BATCH = 7
 COST_UNITS_PER_USD = 1_000_000_000
 _MAX_ACCOUNTING_UNITS = (1 << 63) - 1
 
@@ -495,7 +506,6 @@ class AuthnzUsageRepo:
             if isinstance(day, date):
                 day_val = day
             else:
-                # Default to "today" in UTC; Date() on Postgres is always UTC.
                 day_val = datetime.now(timezone.utc).date()
 
             if getattr(self.db_pool, "pool", None) is not None:
@@ -503,7 +513,7 @@ class AuthnzUsageRepo:
                     """
                     SELECT COALESCE(SUM(total_tokens),0)
                     FROM llm_usage_log
-                    WHERE date(ts AT TIME ZONE 'UTC') = $1
+                    WHERE DATE(ts) = $1
                       AND key_id = $2
                     """,
                     day_val,
@@ -513,7 +523,7 @@ class AuthnzUsageRepo:
                     """
                     SELECT COALESCE(SUM(total_cost_usd),0)
                     FROM llm_usage_log
-                    WHERE date(ts AT TIME ZONE 'UTC') = $1
+                    WHERE DATE(ts) = $1
                       AND key_id = $2
                     """,
                     day_val,
@@ -572,7 +582,7 @@ class AuthnzUsageRepo:
                     """
                     SELECT COALESCE(SUM(total_tokens),0)
                     FROM llm_usage_log
-                    WHERE date(ts AT TIME ZONE 'UTC') = $1
+                    WHERE DATE(ts) = $1
                       AND user_id = $2
                     """,
                     day_val,
@@ -582,7 +592,7 @@ class AuthnzUsageRepo:
                     """
                     SELECT COALESCE(SUM(total_cost_usd),0)
                     FROM llm_usage_log
-                    WHERE date(ts AT TIME ZONE 'UTC') = $1
+                    WHERE DATE(ts) = $1
                       AND user_id = $2
                     """,
                     day_val,
@@ -717,58 +727,86 @@ class AuthnzUsageRepo:
             logger.error(f"AuthnzUsageRepo.summarize_key_rolling_window failed: {exc}")
             raise
 
-    async def prune_llm_usage_log_before(self, cutoff: datetime) -> int:
-        """
-        Delete ``llm_usage_log`` rows older than the given cutoff timestamp.
+    async def _ensure_rollup_boundary(self, conn: Any, *, llm: bool, today: date) -> None:
+        """Initialize a stream once, conservatively preserving legacy summaries.
 
-        Returns the number of deleted rows (best-effort when the backend does
-        not report an accurate rowcount).
+        A retained raw event proves a rolling cutoff never passed its instant.
+        Only its own UTC day and earlier days can already be partial. Empty
+        histories have no summary to protect, and today's source is retained.
         """
-        try:
-            async with self.db_pool.transaction() as conn:
-                if self._is_postgres_backend():
-                    cutoff_param = _strip_tzinfo(cutoff)
-                    rows = await conn.fetch(
-                        "DELETE FROM llm_usage_log WHERE ts < $1 RETURNING 1",
-                        cutoff_param,
-                    )
-                    return len(rows)
-                # SQLite path
-                cursor = await conn.execute(
-                    "DELETE FROM llm_usage_log WHERE ts < ?",
-                    (cutoff.isoformat(),),
+        raw, daily = ("llm_usage_log", "llm_usage_daily") if llm else ("usage_log", "usage_daily")
+        pg = self._is_postgres_backend()
+        least = "LEAST" if pg else "MIN"
+        fallback = "DATE '0001-01-01'" if pg else "'0001-01-01'"
+        yesterday = today - timedelta(days=1)
+        # Dates with offsets can sort differently from UTC on SQLite. A UTC
+        # offset is less than one day, so only the first three local dates
+        # can contain the earliest absolute instant.
+        if pg:
+            oldest = f"SELECT DATE(MIN(ts)) FROM {raw}"  # nosec B608 - fixed raw table
+        else:
+            # Legacy cleanup compared raw text to a UTC T-separated cutoff.
+            # A surviving space value bounds it to an earlier local date. With
+            # T, an offset-bearing event from this local date could have been
+            # removed while belonging to the next UTC day.
+            oldest = f"""SELECT MAX(
+                    (SELECT MIN(SUBSTR(tldw_utc_iso(ts), 1, 10)) FROM {raw}
+                     WHERE ts < DATE(SUBSTR(first_ts, 1, 10), '+3 days')),
+                    DATE(SUBSTR(first_ts, 1, 10), CASE WHEN SUBSTR(first_ts, 11, 1) >= 'T'
+                        THEN '+1 day' ELSE '+0 days' END))
+                FROM (SELECT MIN(ts) AS first_ts FROM {raw}) AS first_raw"""  # nosec B608
+        sql = f"""INSERT INTO usage_rollup_retention (stream, partial_through)
+            SELECT ?, (SELECT {least}(?, COALESCE(latest, {fallback}), COALESCE(oldest, latest, {fallback}))
+                       FROM (SELECT (SELECT MAX(day) FROM {daily}) AS latest, ({oldest}) AS oldest) AS evidence)
+            WHERE NOT EXISTS (SELECT 1 FROM usage_rollup_retention WHERE stream = ?)
+            ON CONFLICT (stream) DO NOTHING"""  # nosec B608 - fixed stream tables and dialect expressions
+        params = (raw, yesterday if pg else yesterday.isoformat(), raw)
+        if not pg:
+            await conn.enable_utc_timestamp_comparison()
+        await execute(conn, pg, sql, params)
+
+    async def _prune_usage_log(self, cutoff: datetime, *, llm: bool, today: date | None) -> int:
+        """Finalize reportable groups and publish their coverage before deleting raw events."""
+        from tldw_Server_API.app.core.AuthNZ.settings import get_settings
+
+        raw = "llm_usage_log" if llm else "usage_log"
+        pg = self._is_postgres_backend()
+        cutoff = _strip_tzinfo(cutoff)
+        today = today or datetime.now(timezone.utc).date()
+        settings = get_settings()
+        days = settings.LLM_USAGE_DAILY_RETENTION_DAYS if llm else settings.USAGE_DAILY_RETENTION_DAYS
+        floor = today - timedelta(days=days)
+        # The DELETE sees exactly the source snapshot used for aggregation,
+        # including on PostgreSQL while other requests continue logging.
+        async with self.db_pool.transaction(repeatable_read=True) as conn:
+            await self._ensure_rollup_boundary(conn, llm=llm, today=today)
+            if floor <= cutoff.date():
+                await self._write_usage_rollups(
+                    floor, cutoff.date(), llm=llm, preserve_larger_counts=True, conn=conn,
                 )
-                deleted = getattr(cursor, "rowcount", 0) or 0
-                return int(deleted)
-        except Exception as exc:  # pragma: no cover - surfaced via callers
-            logger.error(f"AuthnzUsageRepo.prune_llm_usage_log_before failed: {exc}")
-            raise
-
-    async def prune_usage_log_before(self, cutoff: datetime) -> int:
-        """
-        Delete ``usage_log`` rows older than the given cutoff timestamp.
-
-        Returns the number of deleted rows (best-effort).
-        """
-        try:
-            async with self.db_pool.transaction() as conn:
-                if self._is_postgres_backend():
-                    cutoff_param = _strip_tzinfo(cutoff)
-                    rows = await conn.fetch(
-                        "DELETE FROM usage_log WHERE ts < $1 RETURNING 1",
-                        cutoff_param,
-                    )
-                    return len(rows)
-
-                cursor = await conn.execute(
-                    "DELETE FROM usage_log WHERE ts < ?",
-                    (cutoff.isoformat(),),
+            # A midnight cutoff removes no part of the following UTC day.
+            partial = (cutoff - timedelta(microseconds=1)).date()
+            bound = partial if pg else partial.isoformat()
+            await execute(conn, pg, """UPDATE usage_rollup_retention SET partial_through = ?
+                WHERE stream = ? AND partial_through < ?""", (bound, raw, bound))
+            if pg:
+                result = await conn.execute(f"DELETE FROM {raw} WHERE ts < $1", cutoff)  # nosec B608
+            else:
+                low, high, _, _ = self._rollup_window(cutoff.date(), cutoff.date())
+                utc_cutoff = cutoff.replace(tzinfo=timezone.utc).isoformat(timespec="microseconds")
+                result = await conn.execute(
+                    f"DELETE FROM {raw} WHERE ts < ? AND (ts < ? OR tldw_utc_iso(ts) < ?)",  # nosec B608
+                    (high, low, utc_cutoff),
                 )
-                deleted = getattr(cursor, "rowcount", 0) or 0
-                return int(deleted)
-        except Exception as exc:  # pragma: no cover - surfaced via callers
-            logger.error(f"AuthnzUsageRepo.prune_usage_log_before failed: {exc}")
-            raise
+            return affected_rows(result)
+
+    async def prune_llm_usage_log_before(self, cutoff: datetime, *, today: date | None = None) -> int:
+        """Delete raw LLM events strictly older than the rolling UTC cutoff."""
+        return await self._prune_usage_log(cutoff, llm=True, today=today)
+
+    async def prune_usage_log_before(self, cutoff: datetime, *, today: date | None = None) -> int:
+        """Delete raw HTTP events strictly older than the rolling UTC cutoff."""
+        return await self._prune_usage_log(cutoff, llm=False, today=today)
 
     async def prune_usage_daily_before(self, cutoff_day: date) -> int:
         """
@@ -794,6 +832,10 @@ class AuthnzUsageRepo:
             logger.error(f"AuthnzUsageRepo.prune_usage_daily_before failed: {exc}")
             raise
 
+    def _usage_log_clock_sql(self) -> str:
+        """Use database time in UTC for native timestamp-without-time-zone columns."""
+        return "CURRENT_TIMESTAMP AT TIME ZONE 'UTC'" if self._is_postgres_backend() else "CURRENT_TIMESTAMP"
+
     async def insert_usage_log(
         self,
         *,
@@ -814,17 +856,18 @@ class AuthnzUsageRepo:
         ``UsageLoggingMiddleware`` while centralizing dialect differences
         and fallback behavior (with/without ``bytes_in``) in one place.
         """
+        clock = self._usage_log_clock_sql()
         try:
             # Prefer the extended schema including bytes_in when available;
             # fall back to the legacy schema when the column is missing.
             try:
                 await self.db_pool.execute(
-                    """
+                    f"""
                     INSERT INTO usage_log (
-                        user_id, key_id, endpoint, status, latency_ms,
+                        ts, user_id, key_id, endpoint, status, latency_ms,
                         bytes, bytes_in, meta, request_id
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
+                    ) VALUES ({clock}, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,  # nosec B608 - fixed database UTC clock expression
                     user_id,
                     key_id,
                     endpoint,
@@ -837,12 +880,12 @@ class AuthnzUsageRepo:
                 )
             except Exception:
                 await self.db_pool.execute(
-                    """
+                    f"""
                     INSERT INTO usage_log (
-                        user_id, key_id, endpoint, status, latency_ms,
+                        ts, user_id, key_id, endpoint, status, latency_ms,
                         bytes, meta, request_id
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
+                    ) VALUES ({clock}, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,  # nosec B608 - fixed database UTC clock expression
                     user_id,
                     key_id,
                     endpoint,
@@ -901,6 +944,8 @@ class AuthnzUsageRepo:
         schema without that column is written without it.
         """
 
+        clock = self._usage_log_clock_sql()
+
         async def _insert_full(with_source: bool) -> None:
             """The current statement, with or without ``credential_source``."""
             source_column = ", credential_source" if with_source else ""
@@ -918,7 +963,7 @@ class AuthnzUsageRepo:
                     prompt_fingerprint, prompt_fingerprint_version, world_book_fingerprint,
                     raw_usage_metadata_json{source_column}
                 ) VALUES (
-                    CURRENT_TIMESTAMP, ?, ?, ?, ?, ?, ?, ?, ?,
+                    {clock}, ?, ?, ?, ?, ?, ?, ?, ?,
                     ?, ?, ?,
                     ?, ?, ?, ?, ?, ?,
                     ?, ?, ?, ?,
@@ -975,19 +1020,19 @@ class AuthnzUsageRepo:
                 try:
                     # Backward-compatible fallback for pre-088 schemas.
                     await self.db_pool.execute(
-                        """
+                        f"""
                         INSERT INTO llm_usage_log (
                             ts, user_id, key_id, endpoint, operation, provider, model, status, latency_ms,
                             prompt_tokens, completion_tokens, total_tokens,
                             prompt_cost_usd, completion_cost_usd, total_cost_usd, currency, estimated, request_id,
                             remote_ip, user_agent, token_name, conversation_id
                         ) VALUES (
-                            CURRENT_TIMESTAMP, ?, ?, ?, ?, ?, ?, ?, ?,
+                            {clock}, ?, ?, ?, ?, ?, ?, ?, ?,
                             ?, ?, ?,
                             ?, ?, ?, ?, ?, ?,
                             ?, ?, ?, ?
                         )
-                        """,
+                        """,  # nosec B608 - fixed database UTC clock expression
                         user_id,
                         key_id,
                         endpoint,
@@ -1013,17 +1058,17 @@ class AuthnzUsageRepo:
                 except Exception:
                     # Backward-compatible fallback for pre-054 schemas.
                     await self.db_pool.execute(
-                        """
+                        f"""
                         INSERT INTO llm_usage_log (
                             ts, user_id, key_id, endpoint, operation, provider, model, status, latency_ms,
                             prompt_tokens, completion_tokens, total_tokens,
                             prompt_cost_usd, completion_cost_usd, total_cost_usd, currency, estimated, request_id
                         ) VALUES (
-                            CURRENT_TIMESTAMP, ?, ?, ?, ?, ?, ?, ?, ?,
+                            {clock}, ?, ?, ?, ?, ?, ?, ?, ?,
                             ?, ?, ?,
                             ?, ?, ?, ?, ?, ?
                         )
-                        """,
+                        """,  # nosec B608 - fixed database UTC clock expression
                         user_id,
                         key_id,
                         endpoint,
@@ -1067,199 +1112,168 @@ class AuthnzUsageRepo:
             logger.debug(f"AuthnzUsageRepo.get_api_key_name skipped/failed: {exc}")
             return None
 
-    async def aggregate_usage_daily_for_day(self, *, day: date | None = None) -> None:
-        """
-        Aggregate per-request usage from ``usage_log`` into ``usage_daily`` for a UTC day.
+    def _rollup_window(self, start: date, end: date) -> tuple[datetime | str, datetime | str, date | str, date | str]:
+        """Return indexed timestamp bounds and exact UTC dates for inclusive calendar days."""
+        if self._is_postgres_backend():
+            # Native AuthNZ stores naive UTC in TIMESTAMP columns.
+            return datetime.combine(start, time.min), datetime.combine(end, time.max), start, end
+        # SQLite's DATE() also accepts timestamps with explicit UTC offsets.
+        # Include adjacent local dates in the index range before comparing UTC dates.
+        # Z sorts after both supported timestamp separators (space and T).
+        return (
+            date.fromordinal(max(date.min.toordinal(), start.toordinal() - 1)).isoformat(),
+            date.fromordinal(min(date.max.toordinal(), end.toordinal() + 1)).isoformat() + "Z",
+            start.isoformat(), end.isoformat(),
+        )
 
-        This mirrors the logic previously in app/services/usage_aggregator.py.
-        """
-        try:
-            day_val = day if isinstance(day, date) else datetime.now(timezone.utc).date()
-            day_str = day_val.isoformat()
+    async def refresh_daily_rollups(
+        self, *, today: date, scan_from: date | None, retention_days: int, llm: bool
+    ) -> date:
+        """Refresh today, then up to seven incomplete closed UTC days of this stream.
 
-            if getattr(self.db_pool, "pool", None) is not None:
-                # Postgres: use date(ts AT TIME ZONE 'UTC') and ON CONFLICT upsert.
-                try:
-                    await self.db_pool.execute(
-                        """
-                        INSERT INTO usage_daily (user_id, day, requests, errors, bytes_total, bytes_in_total, latency_avg_ms)
-                        SELECT
-                            user_id as user_id,
-                            ?::date as day,
-                            COUNT(*) as requests,
-                            SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END) as errors,
-                            COALESCE(SUM(COALESCE(bytes, 0)), 0) as bytes_total,
-                            COALESCE(SUM(COALESCE(bytes_in, 0)), 0) as bytes_in_total,
-                            AVG(latency_ms)::float as latency_avg_ms
-                        FROM usage_log
-                        WHERE user_id IS NOT NULL AND date(ts AT TIME ZONE 'UTC') = ?::date
-                        GROUP BY user_id
-                        ON CONFLICT (user_id, day) DO UPDATE SET
-                            requests = EXCLUDED.requests,
-                            errors = EXCLUDED.errors,
-                            bytes_total = EXCLUDED.bytes_total,
-                            bytes_in_total = EXCLUDED.bytes_in_total,
-                            latency_avg_ms = EXCLUDED.latency_avg_ms
-                        """,
-                        day_val,
-                        day_val,
-                    )
-                except Exception:
-                    # Fallback to legacy schema without bytes_in_total
-                    await self.db_pool.execute(
-                        """
-                        INSERT INTO usage_daily (user_id, day, requests, errors, bytes_total, latency_avg_ms)
-                        SELECT
-                            user_id as user_id,
-                            ?::date as day,
-                            COUNT(*) as requests,
-                            SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END) as errors,
-                            COALESCE(SUM(COALESCE(bytes, 0)), 0) as bytes_total,
-                            AVG(latency_ms)::float as latency_avg_ms
-                        FROM usage_log
-                        WHERE user_id IS NOT NULL AND date(ts AT TIME ZONE 'UTC') = ?::date
-                        GROUP BY user_id
-                        ON CONFLICT (user_id, day) DO UPDATE SET
-                            requests = EXCLUDED.requests,
-                            errors = EXCLUDED.errors,
-                            bytes_total = EXCLUDED.bytes_total,
-                            latency_avg_ms = EXCLUDED.latency_avg_ms
-                        """,
-                        day_val,
-                        day_val,
-                    )
-            else:
-                # SQLite: INSERT OR REPLACE grouped aggregates.
-                try:
-                    await self.db_pool.execute(
-                        """
-                        INSERT OR REPLACE INTO usage_daily (user_id, day, requests, errors, bytes_total, bytes_in_total, latency_avg_ms)
-                        SELECT
-                            user_id as user_id,
-                            ? as day,
-                            COUNT(*) as requests,
-                            SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END) as errors,
-                            IFNULL(SUM(IFNULL(bytes, 0)), 0) as bytes_total,
-                            IFNULL(SUM(IFNULL(bytes_in, 0)), 0) as bytes_in_total,
-                            AVG(latency_ms) as latency_avg_ms
-                        FROM usage_log
-                        WHERE user_id IS NOT NULL AND DATE(ts) = ?
-                        GROUP BY user_id
-                        """,
-                        day_str,
-                        day_str,
-                    )
-                except Exception:
-                    await self.db_pool.execute(
-                        """
-                        INSERT OR REPLACE INTO usage_daily (user_id, day, requests, errors, bytes_total, latency_avg_ms)
-                        SELECT
-                            user_id as user_id,
-                            ? as day,
-                            COUNT(*) as requests,
-                            SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END) as errors,
-                            IFNULL(SUM(IFNULL(bytes, 0)), 0) as bytes_total,
-                            AVG(latency_ms) as latency_avg_ms
-                        FROM usage_log
-                        WHERE user_id IS NOT NULL AND DATE(ts) = ?
-                        GROUP BY user_id
-                        """,
-                        day_str,
-                        day_str,
-                    )
-        except Exception as exc:  # pragma: no cover - surfaced via callers
-            if _looks_like_sqlite_corruption(exc):
-                _log_sqlite_corruption_skip_once(
-                    operation="aggregate_usage_daily_for_day",
-                    db_pool=self.db_pool,
-                    exc=exc,
+        Stored group counts survive restarts and legacy partial runs. The return value
+        is only a scan optimization for the next tick of this worker.
+        """
+        aggregate = self.aggregate_llm_usage_daily_for_day if llm else self.aggregate_usage_daily_for_day
+        await aggregate(day=today, preserve_larger_counts=True, today=today)
+
+        yesterday = today - timedelta(days=1)
+        floor = today - timedelta(days=retention_days)
+        start = max(floor, min(scan_from or floor, yesterday))
+        if llm:
+            raw, daily = "llm_usage_log", "llm_usage_daily"
+            dimensions = ", COALESCE(operation, '') AS op, COALESCE(provider, '') AS prov, COALESCE(model, '') AS mdl"
+            groups = ", 3, 4, 5"
+            join = "AND daily.operation = src.op AND daily.provider = src.prov AND daily.model = src.mdl"
+        else:
+            raw, daily = "usage_log", "usage_daily"
+            dimensions = groups = join = ""
+        # All SQL fragments select between the two fixed usage schemas.
+        rows = await self.db_pool.fetchall(
+            f"""WITH src AS (
+                    SELECT DATE(ts) AS day, user_id{dimensions}, COUNT(*) AS requests
+                    FROM {raw}
+                    WHERE user_id IS NOT NULL AND ts BETWEEN ? AND ? AND DATE(ts) BETWEEN ? AND ?
+                    GROUP BY 1, 2{groups}
                 )
-                return
-            logger.error(f"AuthnzUsageRepo.aggregate_usage_daily_for_day failed: {exc}")
+                SELECT DISTINCT src.day FROM src
+                LEFT JOIN {daily} AS daily ON daily.day = src.day AND daily.user_id = src.user_id {join}
+                WHERE daily.user_id IS NULL OR (
+                    src.day > (SELECT partial_through FROM usage_rollup_retention WHERE stream = ?)
+                    AND src.requests > COALESCE(daily.requests, 0))
+                ORDER BY src.day LIMIT ?""",  # nosec B608 - fixed table and dimension choices
+            *self._rollup_window(start, yesterday), raw, _CLOSED_ROLLUP_BATCH,
+        )
+        for row in rows:
+            day = date.fromisoformat(str(row["day"]))
+            await aggregate(day=day, preserve_larger_counts=True, today=today)
+        if len(rows) == _CLOSED_ROLLUP_BATCH:
+            return date.fromisoformat(str(rows[-1]["day"])) + timedelta(days=1)
+        # Keep yesterday eligible for commits that straddle the first post-midnight tick.
+        return yesterday
+
+    async def _write_usage_rollups(
+        self, start: date, end: date, *, llm: bool, preserve_larger_counts: bool,
+        conn: Any,
+    ) -> None:
+        """Rebuild available groups, protecting earlier snapshots on partially retained days."""
+        pg = self._is_postgres_backend()
+        raw = "llm_usage_log" if llm else "usage_log"
+        params = (*self._rollup_window(start, end), preserve_larger_counts, raw)
+
+        if llm:
+            sql = """INSERT INTO llm_usage_daily (
+                       day, user_id, operation, provider, model, requests, errors,
+                       input_tokens, output_tokens, total_tokens, total_cost_usd, latency_avg_ms
+                   )
+                   SELECT DATE(ts), user_id, COALESCE(operation, ''), COALESCE(provider, ''),
+                          COALESCE(model, ''), COUNT(*), SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END),
+                          COALESCE(SUM(prompt_tokens), 0), COALESCE(SUM(completion_tokens), 0),
+                          COALESCE(SUM(total_tokens), 0), COALESCE(SUM(total_cost_usd), 0), AVG(latency_ms)
+                   FROM llm_usage_log
+                   WHERE user_id IS NOT NULL AND ts BETWEEN ? AND ? AND DATE(ts) BETWEEN ? AND ?
+                   GROUP BY 1, 2, 3, 4, 5
+                   ON CONFLICT (day, user_id, operation, provider, model) DO UPDATE SET
+                       requests = excluded.requests, errors = excluded.errors,
+                       input_tokens = excluded.input_tokens, output_tokens = excluded.output_tokens,
+                       total_tokens = excluded.total_tokens, total_cost_usd = excluded.total_cost_usd,
+                       latency_avg_ms = excluded.latency_avg_ms
+                   WHERE (NOT ? OR excluded.requests >= COALESCE(llm_usage_daily.requests, 0))
+                     AND excluded.day > (SELECT partial_through FROM usage_rollup_retention WHERE stream = ?)
+                """
+            await execute(conn, pg, sql, params)
+            return
+
+        async def write_http(*, bytes_in: bool) -> None:
+            column = ", bytes_in_total" if bytes_in else ""
+            total = ", COALESCE(SUM(bytes_in), 0)" if bytes_in else ""
+            update = ", bytes_in_total = excluded.bytes_in_total" if bytes_in else ""
+            sql = f"""INSERT INTO usage_daily
+                    (user_id, day, requests, errors, bytes_total, latency_avg_ms{column})
+                    SELECT user_id, DATE(ts), COUNT(*), SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END),
+                           COALESCE(SUM(bytes), 0), AVG(latency_ms){total}
+                    FROM usage_log
+                    WHERE user_id IS NOT NULL AND ts BETWEEN ? AND ? AND DATE(ts) BETWEEN ? AND ?
+                    GROUP BY user_id, DATE(ts)
+                    ON CONFLICT (user_id, day) DO UPDATE SET
+                        requests = excluded.requests, errors = excluded.errors,
+                        bytes_total = excluded.bytes_total, latency_avg_ms = excluded.latency_avg_ms{update}
+                    WHERE (NOT ? OR excluded.requests >= COALESCE(usage_daily.requests, 0))
+                      AND excluded.day > (SELECT partial_through FROM usage_rollup_retention WHERE stream = ?)
+                """  # nosec B608 - fixed report columns
+            await execute(conn, pg, sql, params)
+
+        try:
+            if pg:
+                # The historical HTTP layout lacks bytes_in. Isolate the column
+                # probe so its failure cannot abort the enclosing retention transaction.
+                async with conn.transaction():
+                    await write_http(bytes_in=True)
+            else:
+                await write_http(bytes_in=True)
+        except (sqlite3.OperationalError, asyncpg.UndefinedColumnError) as exc:
+            if "bytes_in" not in str(exc).lower():
+                raise
+            await write_http(bytes_in=False)
+
+    async def _aggregate_usage_day(
+        self, day: date | None, *, today: date | None, llm: bool, preserve_larger_counts: bool,
+    ) -> None:
+        today = today or datetime.now(timezone.utc).date()
+        day = day if isinstance(day, date) else today
+        corruption: Exception | None = None
+        try:
+            async with self.db_pool.transaction(repeatable_read=True) as conn:
+                try:
+                    await self._ensure_rollup_boundary(conn, llm=llm, today=today)
+                    await self._write_usage_rollups(
+                        day, day, llm=llm, preserve_larger_counts=preserve_larger_counts, conn=conn,
+                    )
+                except sqlite3.DatabaseError as exc:
+                    # The transaction rolls back and translates storage exceptions.
+                    # Retain the diagnostic for the manual rebuild's existing warning.
+                    if _looks_like_sqlite_corruption(exc):
+                        corruption = exc
+                    raise
+        except Exception as exc:
+            if corruption is not None or _looks_like_sqlite_corruption(exc):
+                operation = "aggregate_llm_usage_daily_for_day" if llm else "aggregate_usage_daily_for_day"
+                _log_sqlite_corruption_skip_once(operation=operation, db_pool=self.db_pool, exc=corruption or exc)
+                if not preserve_larger_counts:
+                    return
             raise
 
-    async def aggregate_llm_usage_daily_for_day(self, *, day: date | None = None) -> None:
-        """
-        Aggregate per-request LLM usage from ``llm_usage_log`` into ``llm_usage_daily`` for a UTC day.
+    async def aggregate_usage_daily_for_day(
+        self, *, day: date | None = None, preserve_larger_counts: bool = False, today: date | None = None
+    ) -> None:
+        """Aggregate HTTP request counts, bytes and latency by UTC day and user."""
+        await self._aggregate_usage_day(day, today=today, llm=False, preserve_larger_counts=preserve_larger_counts)
 
-        Mirrors app/services/llm_usage_aggregator.py.
-        """
-        try:
-            day_val = day if isinstance(day, date) else datetime.now(timezone.utc).date()
-            day_str = day_val.isoformat()
-
-            if getattr(self.db_pool, "pool", None) is not None:
-                await self.db_pool.execute(
-                    """
-                    INSERT INTO llm_usage_daily (
-                        day, user_id, operation, provider, model,
-                        requests, errors, input_tokens, output_tokens, total_tokens, total_cost_usd, latency_avg_ms
-                    )
-                    SELECT
-                        ?::date as day,
-                        user_id as user_id,
-                        COALESCE(operation,'') as operation,
-                        COALESCE(provider,'') as provider,
-                        COALESCE(model,'') as model,
-                        COUNT(*) as requests,
-                        SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END) as errors,
-                        COALESCE(SUM(COALESCE(prompt_tokens,0)),0) as input_tokens,
-                        COALESCE(SUM(COALESCE(completion_tokens,0)),0) as output_tokens,
-                        COALESCE(SUM(COALESCE(total_tokens,0)),0) as total_tokens,
-                        COALESCE(SUM(COALESCE(total_cost_usd,0)),0) as total_cost_usd,
-                        AVG(latency_ms)::float as latency_avg_ms
-                    FROM llm_usage_log
-                    WHERE user_id IS NOT NULL AND date(ts AT TIME ZONE 'UTC') = ?::date
-                    GROUP BY user_id, COALESCE(operation,''), COALESCE(provider,''), COALESCE(model,'')
-                    ON CONFLICT (day, user_id, operation, provider, model) DO UPDATE SET
-                        requests = EXCLUDED.requests,
-                        errors = EXCLUDED.errors,
-                        input_tokens = EXCLUDED.input_tokens,
-                        output_tokens = EXCLUDED.output_tokens,
-                        total_tokens = EXCLUDED.total_tokens,
-                        total_cost_usd = EXCLUDED.total_cost_usd,
-                        latency_avg_ms = EXCLUDED.latency_avg_ms
-                    """,
-                    day_val,
-                    day_val,
-                )
-            else:
-                await self.db_pool.execute(
-                    """
-                    INSERT OR REPLACE INTO llm_usage_daily (
-                        day, user_id, operation, provider, model,
-                        requests, errors, input_tokens, output_tokens, total_tokens, total_cost_usd, latency_avg_ms
-                    )
-                    SELECT
-                        ? as day,
-                        user_id as user_id,
-                        IFNULL(operation,'') as operation,
-                        IFNULL(provider,'') as provider,
-                        IFNULL(model,'') as model,
-                        COUNT(*) as requests,
-                        SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END) as errors,
-                        IFNULL(SUM(IFNULL(prompt_tokens,0)),0) as input_tokens,
-                        IFNULL(SUM(IFNULL(completion_tokens,0)),0) as output_tokens,
-                        IFNULL(SUM(IFNULL(total_tokens,0)),0) as total_tokens,
-                        IFNULL(SUM(IFNULL(total_cost_usd,0)),0) as total_cost_usd,
-                        AVG(latency_ms) as latency_avg_ms
-                    FROM llm_usage_log
-                    WHERE user_id IS NOT NULL AND DATE(ts) = ?
-                    GROUP BY user_id, IFNULL(operation,''), IFNULL(provider,''), IFNULL(model,'')
-                    """,
-                    day_str,
-                    day_str,
-                )
-        except Exception as exc:  # pragma: no cover - surfaced via callers
-            if _looks_like_sqlite_corruption(exc):
-                _log_sqlite_corruption_skip_once(
-                    operation="aggregate_llm_usage_daily_for_day",
-                    db_pool=self.db_pool,
-                    exc=exc,
-                )
-                return
-            logger.error(f"AuthnzUsageRepo.aggregate_llm_usage_daily_for_day failed: {exc}")
-            raise
+    async def aggregate_llm_usage_daily_for_day(
+        self, *, day: date | None = None, preserve_larger_counts: bool = False, today: date | None = None
+    ) -> None:
+        """Aggregate LLM requests, tokens, cost and latency per UTC day and model group."""
+        await self._aggregate_usage_day(day, today=today, llm=True, preserve_larger_counts=preserve_larger_counts)
 
     async def prune_llm_usage_daily_before(self, cutoff_day: date) -> int:
         """

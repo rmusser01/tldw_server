@@ -35,6 +35,7 @@ import {
 } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { useUndoNotification } from "@/hooks/useUndoNotification"
+import { UndoOutcomeError } from "@/utils/server-error-message"
 import { useFetchWatchlistsQuery, useInvalidateWatchlists, useIsCurrentWatchlistsAccount, useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
 import { useWatchlistsStore } from "@/store/watchlists"
 import {
@@ -92,7 +93,7 @@ import {
   type SourceStatusIconToken
 } from "./sourceStatus"
 import { findActiveSourceUsage, mapActiveSourceUsage } from "./source-usage"
-import { mapWatchlistsError } from "../shared/watchlists-error"
+import { createWatchlistsUndoScopeChangedError, mapWatchlistsError, toWatchlistsUndoError } from "../shared/watchlists-error"
 import { useWatchlistsViewport } from "../shared/useWatchlistsViewport"
 import { buildClonedWatchlistSourcePayload } from "./clone-utils"
 
@@ -341,21 +342,19 @@ export const SourcesTab: React.FC = () => {
   }
 
   const loadJobsForSourceUsageCheck = useCallback(() => {
-    const params = {
-      watchlist_id: selectedWatchlistId ?? undefined,
-      size: SOURCE_USAGE_LOOKUP_PAGE_SIZE
-    }
+    // Feed deletion affects every Watchlist that uses the feed.
+    const params = { size: SOURCE_USAGE_LOOKUP_PAGE_SIZE }
     return fetchWatchlistsQuery("jobs", { ...params, maxPages: SOURCE_USAGE_LOOKUP_MAX_PAGES }, async ({ signal }) => {
-      const allJobs: WatchlistJob[] = []
+      const allJobs = new Map<number, WatchlistJob>()
       for (let page = 1; page <= SOURCE_USAGE_LOOKUP_MAX_PAGES; page += 1) {
         const response = await fetchWatchlistJobs({ ...params, page }, signal)
-        const pageItems = Array.isArray(response.items) ? response.items : []
-        allJobs.push(...pageItems)
-        if (pageItems.length < params.size || allJobs.length >= Number(response.total || 0)) break
+        for (const job of response.items) allJobs.set(job.id, job)
+        if (allJobs.size === response.total && !response.has_more) return Array.from(allJobs.values())
+        if (!response.items.length) break
       }
-      return allJobs
+      throw new Error("Incomplete monitor lookup")
     })
-  }, [fetchWatchlistsQuery, selectedWatchlistId])
+  }, [fetchWatchlistsQuery])
 
   // Handle delete
   const handleDelete = async (sourceId: number) => {
@@ -383,20 +382,11 @@ export const SourcesTab: React.FC = () => {
         ),
         duration: undoWindowSeconds,
         onUndo: async () => {
-          if (!isCurrentAccount()) throw new DOMException("Watchlists account changed", "AbortError")
+          if (!isCurrentAccount()) throw createWatchlistsUndoScopeChangedError()
           try {
             await restoreWatchlistSource(toSourceRestoreId(deletedSource))
-          } catch (restoreErr) {
-            const restoreError = mapWatchlistsError(restoreErr, {
-              t,
-              context: t("watchlists:sources.title", "Feeds"),
-              operationLabel: t("watchlists:errors.operation.retry", "retry"),
-              fallbackMessage: t(
-                "watchlists:sources.undoRestoreError",
-                "Could not restore this feed. Refresh Feeds and retry while the undo timer is active."
-              )
-            })
-            throw new Error(restoreError.description)
+          } catch (error) {
+            throw toWatchlistsUndoError(error, t, t("watchlists:sources.title", "Feeds"))
           } finally {
             await refreshSourceCatalog()
           }
@@ -409,19 +399,15 @@ export const SourcesTab: React.FC = () => {
   }
 
   const requestDeleteConfirmation = useCallback(async (source: WatchlistSource) => {
+    let lookupFailed = false
     let activeUsage: Array<{ id: number; name: string }> = []
     try {
       const jobs = await loadJobsForSourceUsageCheck()
-      activeUsage = findActiveSourceUsage(jobs, source.id)
+      activeUsage = findActiveSourceUsage(jobs, source)
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") return
       console.error("Failed to check source usage:", err)
-      message.warning(
-        t(
-          "watchlists:sources.deleteUsageLookupError",
-          "Could not verify active monitor usage before deletion."
-        )
-      )
+      lookupFailed = true
     }
 
     if (!isCurrentAccount()) return
@@ -430,7 +416,9 @@ export const SourcesTab: React.FC = () => {
       title: usageCount > 0
         ? t("watchlists:sources.deleteConfirmInUseTitle", "Feed is used by active monitors")
         : t("watchlists:sources.deleteConfirm", "Delete this feed?"),
-      content: usageCount > 0 ? (
+      content: lookupFailed
+        ? t("watchlists:sources.deleteUsageLookupError", "Could not verify active monitor usage before deletion.")
+        : usageCount > 0 ? (
         <div className="space-y-2">
           <p>
             {t(
@@ -472,7 +460,7 @@ export const SourcesTab: React.FC = () => {
           { seconds: SOURCE_DELETE_UNDO_WINDOW_SECONDS }
         )
       ),
-      okText: usageCount > 0
+      okText: lookupFailed || usageCount > 0
         ? t("watchlists:sources.deleteConfirmForce", "Delete anyway")
         : t("watchlists:sources.delete", "Delete"),
       cancelText: t("common:cancel", "Cancel"),
@@ -517,7 +505,7 @@ export const SourcesTab: React.FC = () => {
           ),
           duration: SOURCE_DELETE_UNDO_WINDOW_SECONDS,
           onUndo: async () => {
-            if (!isCurrentAccount()) throw new DOMException("Watchlists account changed", "AbortError")
+            if (!isCurrentAccount()) throw createWatchlistsUndoScopeChangedError()
             const restoreResults = await Promise.allSettled(
               previouslyToggledSources.map((source) =>
                 updateWatchlistSource(source.id, { active: source.active })
@@ -535,7 +523,7 @@ export const SourcesTab: React.FC = () => {
 
             await refreshSourceCatalog()
             if (restoreFailures > 0) {
-              throw new Error(
+              throw new UndoOutcomeError(
                 t(
                   "watchlists:sources.undoBulkTogglePartialError",
                   "{{restored}} restored, {{failed}} failed to restore",
@@ -543,7 +531,8 @@ export const SourcesTab: React.FC = () => {
                     restored: restoredCount,
                     failed: restoreFailures
                   }
-                )
+                ),
+                restoredCount > 0
               )
             }
           }
@@ -621,14 +610,14 @@ export const SourcesTab: React.FC = () => {
           description: `${undoDescription}${variableWindowHint}`,
           duration: undoWindow.seconds,
           onUndo: async () => {
-            if (!isCurrentAccount()) throw new DOMException("Watchlists account changed", "AbortError")
+            if (!isCurrentAccount()) throw createWatchlistsUndoScopeChangedError()
             const restoreSummary = await restoreDeletedSources(
               removedSources,
               restoreWatchlistSource
             )
             await refreshSourceCatalog()
             if (restoreSummary.failed > 0) {
-              throw new Error(
+              throw new UndoOutcomeError(
                 t(
                   "watchlists:sources.undoBulkRestorePartialError",
                   "{{restored}} restored, {{failed}} failed to restore. Refresh Feeds and retry while the undo timer is active.",
@@ -636,7 +625,8 @@ export const SourcesTab: React.FC = () => {
                     restored: restoreSummary.restored,
                     failed: restoreSummary.failed
                   }
-                )
+                ),
+                restoreSummary.restored > 0
               )
             }
           }
@@ -695,20 +685,16 @@ export const SourcesTab: React.FC = () => {
     if (!isCurrentAccount() || selectedSources.length === 0) return
 
     const selectedIds = selectedSources.map((source) => source.id)
+    let lookupFailed = false
     let usageMap = new Map<number, Array<{ id: number; name: string }>>()
 
     try {
       const jobs = await loadJobsForSourceUsageCheck()
-      usageMap = mapActiveSourceUsage(jobs, selectedIds)
+      usageMap = mapActiveSourceUsage(jobs, selectedSources)
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") return
       console.error("Failed to check selected source usage:", err)
-      message.warning(
-        t(
-          "watchlists:sources.deleteUsageLookupError",
-          "Could not verify active monitor usage before deletion."
-        )
-      )
+      lookupFailed = true
     }
 
     if (!isCurrentAccount()) return
@@ -739,6 +725,7 @@ export const SourcesTab: React.FC = () => {
               }
             )}
           </p>
+          {lookupFailed && <p role="alert">{t("watchlists:sources.deleteUsageLookupError", "Could not verify active monitor usage before deletion.")}</p>}
           {impactedSourcesCount > 0 && (
             <>
               <p>
@@ -821,7 +808,7 @@ export const SourcesTab: React.FC = () => {
           ),
           duration: SOURCE_DELETE_UNDO_WINDOW_SECONDS,
           onUndo: async () => {
-            if (!isCurrentAccount()) throw new DOMException("Watchlists account changed", "AbortError")
+            if (!isCurrentAccount()) throw createWatchlistsUndoScopeChangedError()
             const restoreResults = await Promise.allSettled(
               updatedSources.map((source) =>
                 updateWatchlistSource(source.id, {
@@ -840,7 +827,7 @@ export const SourcesTab: React.FC = () => {
             })
             await refreshSourceCatalog()
             if (restoreFailures > 0) {
-              throw new Error(
+              throw new UndoOutcomeError(
                 t(
                   "watchlists:sources.undoBulkMovePartialError",
                   "{{restored}} restored, {{failed}} failed to restore",
@@ -848,7 +835,8 @@ export const SourcesTab: React.FC = () => {
                     restored: restoredCount,
                     failed: restoreFailures
                   }
-                )
+                ),
+                restoredCount > 0
               )
             }
           }
@@ -1091,39 +1079,34 @@ export const SourcesTab: React.FC = () => {
       settings?: Record<string, unknown> | null
     }
   ) => {
-    try {
-      if (!isCurrentAccount()) return
-      if (sourceFormEditId) {
-        await updateWatchlistSource(sourceFormEditId, values)
-        message.success(t("watchlists:sources.updated", "Source updated"))
-      } else {
-        await createWatchlistSource({
-          ...values,
-          ...(sourceCloneDraft
-            ? {
-                active: false,
-                group_ids: values.group_ids ?? sourceCloneDraft.group_ids,
-                watchlist_id: sourceCloneDraft.watchlist_id ?? selectedWatchlistId ?? undefined
-              }
-            : {
-                watchlist_id: selectedWatchlistId ?? undefined
-              })
-        })
-        message.success(
-          sourceCloneDraft
-            ? t(
-                "watchlists:sources.cloneSuccess",
-                "Feed cloned as an inactive copy. Review and enable it when ready."
-              )
-            : t("watchlists:sources.created", "Source created")
-        )
-      }
-      handleCloseSourceForm()
-      void refreshSourceCatalog()
-    } catch (err) {
-      console.error("Failed to save source:", err)
-      message.error(t("watchlists:sources.saveError", "Failed to save source"))
+    if (!isCurrentAccount()) return
+    if (sourceFormEditId) {
+      await updateWatchlistSource(sourceFormEditId, values)
+      message.success(t("watchlists:sources.updated", "Source updated"))
+    } else {
+      await createWatchlistSource({
+        ...values,
+        ...(sourceCloneDraft
+          ? {
+              active: false,
+              group_ids: values.group_ids ?? sourceCloneDraft.group_ids,
+              watchlist_id: sourceCloneDraft.watchlist_id ?? selectedWatchlistId ?? undefined
+            }
+          : {
+              watchlist_id: selectedWatchlistId ?? undefined
+            })
+      })
+      message.success(
+        sourceCloneDraft
+          ? t(
+              "watchlists:sources.cloneSuccess",
+              "Feed cloned as an inactive copy. Review and enable it when ready."
+            )
+          : t("watchlists:sources.created", "Source created")
+      )
     }
+    handleCloseSourceForm()
+    void refreshSourceCatalog()
   }
 
   const handleExport = async () => {
