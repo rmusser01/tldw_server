@@ -652,7 +652,7 @@ class StorageQuotaService:
     def _calculate_directory_size(self, path: str, exclude_native: bool = False) -> int:
         """Calculate directory size (runs in thread pool)."""
         total = 0
-        path_obj = Path(path)
+        path_obj = Path(path).expanduser().resolve()
         if not path_obj.exists():
             return 0
         from tldw_Server_API.app.core.Storage import media_storage_root

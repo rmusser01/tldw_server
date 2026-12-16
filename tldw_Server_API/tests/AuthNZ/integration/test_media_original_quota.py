@@ -197,7 +197,9 @@ async def test_recalculation_preserves_retained_original_once_and_refreshes_warm
     await case.submit((0, 101))
     _, info = await observer.check_quota(case.uid, 0)
     assert round(info["legacy_usage_mb"] * _MIB) == 99 * _MIB + 101
-    for root in (tmp_path / "user-data", case.storage.base_path):
+    symlink_root = tmp_path / "storage-link"
+    symlink_root.symlink_to(case.storage.base_path, target_is_directory=True)
+    for root in (tmp_path / "user-data", case.storage.base_path, symlink_root):
         case.quota.settings = SimpleNamespace(USER_DATA_BASE_PATH=root, CHROMADB_BASE_PATH="")
         report = await case.quota.calculate_user_storage(case.uid, update_database=True)
         assert report["total_bytes"] == 101
