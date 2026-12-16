@@ -72,7 +72,9 @@ def test_postgres_companion_upgrade_finishes_fast_path_and_installs_rls(
     monkeypatch.setattr(postgres_schema, "_apply_postgres_migration_script", apply_sql)
     monkeypatch.setattr(postgres_schema, "_ensure_chacha_rls_postgres", install_rls)
     try:
-        db._initialize_schema_postgres()
+        # Exercise the migration dispatcher directly. The facade also
+        # probes auxiliary chat tables, which require a real SQL backend.
+        schema_bootstrap._initialize_schema_postgres(db.ctx)
         assert state["version"] == 77
         assert state["is_current_calls"] >= 1  # the patched current-schema probe was reached, not bypassed
         assert "CREATE TABLE IF NOT EXISTS persona_buddy_preferences" in state["companion_sql"]
