@@ -7,3 +7,11 @@ The default audit file is `security_audit.db`. The default size threshold is 100
 When the logical database size exceeds the threshold, maintenance publishes a consistent SQLite snapshot alongside the active file. The page count includes committed WAL content. The active database retains the most recent 30 days, or the configured retention period when shorter. If only recent rows remain, further size checks wait until rows can age out before rotating again. Normal age cleanup uses the configured retention period. Deletions commit before optional compaction.
 
 Archives use a timestamp and a unique identifier followed by `.archive.gz`. If compression fails, the published `.archive` file remains readable with SQLite. A snapshot publication failure leaves the live history intact for a later check. Operators manage the retention of published archive files separately.
+
+## Search request diagnostics
+
+Ablation applies the same expected-user, rate, `media.read` and scoped-token checks as standard search before loading content. A permitted call still compares four retrieval conditions.
+
+The standard, simple and advanced search handlers log the route, request ID, query length, elapsed milliseconds and document count or failure. Topic monitoring still receives the query. Client debug options do not enable raw server logging of result metadata, stage timings or exception details.
+
+Partial results retain evidence and bounded error codes. Unstructured stage errors are replaced with a diagnostic placeholder, and per-stage timings and optional diagnostic fields may be empty. Unexpected downstream server errors keep their HTTP status with a generic public message. Use the request ID to correlate logs.
