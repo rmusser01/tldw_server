@@ -11,6 +11,17 @@
     "../packages/ui/src/utils/safe-external-url.ts",
     "../packages/ui/src/utils/request-timeout.ts",
     "../packages/ui/src/utils/api-key.ts",
+    "../packages/ui/src/utils/clean-headers.ts",
+    "../packages/ui/src/utils/json-validation.ts",
+    "../packages/ui/src/utils/return-to.ts",
+    "../packages/ui/src/utils/safe-slice.ts",
+    "../packages/ui/src/utils/safe-storage.ts",
+    "../packages/ui/src/utils/server-error-message.ts",
+    "../packages/ui/src/utils/stable-hash.ts",
+    "../packages/ui/src/utils/storage-budget.ts",
+    "../packages/ui/src/utils/storage-guard.ts",
+    "../packages/ui/src/utils/template-guards.ts",
+    "../packages/ui/src/utils/uuid.ts",
     "../packages/ui/src/services/web-clipper/extension-storage.ts"
   ],
   "exclude": ["node_modules"]

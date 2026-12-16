@@ -803,7 +803,8 @@ class _CapturingPostgresBackend:
         self.executed.append(query)
         return QueryResult(rows=[], rowcount=0)
 
-    def get_table_info(self, table_name: str) -> list[dict[str, Any]]:
+    def get_table_info(self, table_name: str, connection: Any = None) -> list[dict[str, Any]]:
+        assert connection is self
         existing_columns = {
             "scrape_jobs": {"wf_schedule_id", "job_filters_json", "watchlist_id"},
             "sources": {"defer_until", "consec_not_modified", "consec_errors"},

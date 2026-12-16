@@ -181,7 +181,6 @@ def _resolve_agentic_request_contract(
     top_k: int,
     min_score: float,
     index_namespace: str | None,
-    user_id: str | None,
     resolved_request: ResolvedRAGRequest | None,
     retrieval_plan: RetrievalPlan | None,
 ) -> tuple[ResolvedRAGRequest, RetrievalPlan]:
@@ -199,8 +198,8 @@ def _resolve_agentic_request_contract(
             },
             index_namespace=index_namespace,
             rag_profile=None,
-            user_id=user_id,
-            feedback_user_id=user_id,
+            user_id=None,
+            feedback_user_id=None,
         )
     if retrieval_plan is None:
         retrieval_plan = build_retrieval_plan(resolved_request)
@@ -318,7 +317,6 @@ async def agentic_rag_pipeline(
     top_k: int = 10,
     min_score: float = 0.0,
     index_namespace: str | None = None,
-    user_id: str | None = None,
     # agentic config
     agentic: AgenticConfig | None = None,
     # generation config passthrough
@@ -363,7 +361,6 @@ async def agentic_rag_pipeline(
         top_k=top_k,
         min_score=min_score,
         index_namespace=index_namespace,
-        user_id=user_id,
         resolved_request=resolved_request,
         retrieval_plan=retrieval_plan,
     )
@@ -590,13 +587,15 @@ async def agentic_rag_pipeline(
 
     # 3) Cache key
     agentic_embedding_metadata: dict[str, Any] = {}
-    cache_key = _build_ephemeral_cache_key(
-        user_id=resolved_request.user_id,
-        index_namespace=effective_index_namespace,
-        query=effective_query,
-        cfg=cfg,
-        docs=docs,
-    )
+    cache_key = None
+    if credential_runtime is None or not cfg.agentic_use_provider_embeddings_within:
+        cache_key = _build_ephemeral_cache_key(
+            user_id=resolved_request.user_id,
+            index_namespace=effective_index_namespace,
+            query=effective_query,
+            cfg=cfg,
+            docs=docs,
+        )
     cached = _cache_get(cache_key) if cache_key is not None else None
     if cached:
         chunk_text = cached.get("chunk_text", "")

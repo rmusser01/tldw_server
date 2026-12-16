@@ -62,11 +62,11 @@ describe("Tools value lines", () => {
     expect(characterValueLine({ name: null, sceneOn: false }, t)).toBe("None")
   })
 
-  it("disables turning on Interactive response in a saved role-play chat", () => {
+  it("disables turning on Interactive answer in a saved role-play chat", () => {
     expect(interactiveRowState({ on: false, savedRoleplay: true, sending: false }, t)).toMatchObject({ canTurnOn: false, reason: BLOCKED })
     expect(interactiveRowState({ on: true, savedRoleplay: true, sending: false }, t)).toMatchObject({ canTurnOn: true })
     expect(interactiveRowState({ on: false, savedRoleplay: false, sending: false }, t)).toEqual({
-      value: "Answer with an interactive view",
+      value: "Reply with buttons and forms where useful",
       canTurnOn: true,
       reason: null
     })

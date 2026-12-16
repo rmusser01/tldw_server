@@ -2,6 +2,13 @@ import { act, renderHook, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { MemoryDexie } from "@/components/Option/Playground/__tests__/harness/memory-dexie"
 
+import { usePromptPersistence } from "../usePromptPersistence"
+
+const globalPrompt = vi.hoisted(() => ({ value: null as string | null, write: vi.fn() }))
+vi.mock("@plasmohq/storage/hook", () => ({
+  useStorage: () => [globalPrompt.value, globalPrompt.write]
+}))
+
 const memory = vi.hoisted(() => ({ db: null as unknown }))
 
 vi.mock("@/db/dexie/schema", async () => {
@@ -62,6 +69,56 @@ describe("useChatToolState", () => {
     option().startNewChatDraft(false)
     model().setChatLevelKeys(CHAT_LEVEL_SETTING_KEYS)
     model().reset()
+  })
+
+  it("keeps a late global prompt out of the open chat and its saved instructions", async () => {
+    globalPrompt.value = null
+    globalPrompt.write.mockClear()
+    const view = renderHook(() => {
+      useChatToolState()
+      usePromptPersistence({
+        selectedSystemPrompt: useStoreMessageOption(state => state.selectedSystemPrompt),
+        setSelectedSystemPrompt: option().setSelectedSystemPrompt
+      })
+    })
+    await open("h2")
+    await loaded("h2")
+    await act(async () => { option().setSelectedSystemPrompt("prompt-b") })
+    await waitFor(async () => expect((await getChatToolState("h2"))?.instructions.selectedSystemPrompt).toBe("prompt-b"))
+    globalPrompt.value = "prompt-a"
+    view.rerender()
+    expect(option().selectedSystemPrompt).toBe("prompt-b")
+    expect((await getChatToolState("h2"))?.instructions.selectedSystemPrompt).toBe("prompt-b")
+    expect(globalPrompt.write).not.toHaveBeenCalled()
+  })
+
+  it("isolates an opening chat and keeps instruction edits made during its read", async () => {
+    const saved = {
+      history_id: "delayed", webSearch: true, toolChoice: "none" as const, updatedAt: 1,
+      instructions: { systemPrompt: "Saved", templateId: null, selectedSystemPrompt: null }, style: {}
+    }
+    await saveChatToolState(saved)
+    let release!: () => void
+    const pending = new Promise<void>(resolve => { release = resolve })
+    const read = vi.spyOn(db().chatToolStates, "get").mockImplementationOnce(async () => {
+      await pending
+      return saved
+    })
+    try {
+      renderHook(() => useChatToolState())
+      await typeDraft({ systemPrompt: "Previous" })
+      await open("delayed")
+      expect(read).toHaveBeenCalled()
+      expect(model().systemPrompt ?? "").toBe("")
+      await typeDraft({ systemPrompt: "Edited" })
+      await act(async () => { release() })
+      await waitFor(() => expect(option().webSearch).toBe(true))
+      expect(model().systemPrompt).toBe("Edited")
+      await waitFor(async () => expect((await getChatToolState("delayed"))?.instructions.systemPrompt).toBe("Edited"))
+    } finally {
+      release()
+      read.mockRestore()
+    }
   })
 
   it("restores a chat's web search, model tools, instructions and style when it opens", async () => {

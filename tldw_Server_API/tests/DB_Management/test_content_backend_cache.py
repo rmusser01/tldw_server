@@ -909,7 +909,7 @@ def test_watchlists_database_pins_backend_for_multi_query_read_operations(
                     holder["backend"] = new_backend
                 return QueryResult(rows=[source_row], rowcount=1)
             if "FROM source_tags" in query:
-                return QueryResult(rows=[{"name": backend.label}], rowcount=1)
+                return QueryResult(rows=[{"source_id": source_row["id"], "name": backend.label}], rowcount=1)
             return QueryResult(rows=[], rowcount=0)
 
         return execute

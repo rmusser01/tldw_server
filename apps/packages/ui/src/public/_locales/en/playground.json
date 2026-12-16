@@ -1,4 +1,40 @@
 {
+  "buddyReactions_title": {
+    "message": "Buddy reactions"
+  },
+  "buddyReactions_lifetime": {
+    "message": "Only for this chat until you leave or reload."
+  },
+  "buddyReactions_attached": {
+    "message": "Your attached Buddy takes priority over a Persona link."
+  },
+  "buddyReactions_unlink": {
+    "message": "Unlink Persona"
+  },
+  "buddyReactions_artwork": {
+    "message": "Persona artwork"
+  },
+  "buddyReactions_empty": {
+    "message": "No Persona with Buddy artwork"
+  },
+  "buddyReactions_choose": {
+    "message": "Choose Persona artwork"
+  },
+  "buddyReactions_link": {
+    "message": "Link Persona"
+  },
+  "buddyReactions_notice": {
+    "message": "Native Chat uses its own prompt and your selected model. The provider and cost may differ from saved Roleplay. Your server receives these names with each eligible message and may share them with its configured OpenAI provider."
+  },
+  "buddyReactions_active": {
+    "message": "Native streaming active. Stop sharing to return to saved Roleplay."
+  },
+  "buddyReactions_share": {
+    "message": "Use native streaming and share expressions"
+  },
+  "buddyReactions_error": {
+    "message": "Could not verify this chat or artwork. Reopen Buddy reactions to try again."
+  },
   "requestedWorkspace_localWork": {
     "message": "Your local draft or saved Chat has been kept. Return to the account where it was created to save or export it, then retry."
   },
@@ -290,6 +326,9 @@
   "characterChatFailure_providerUnconfigured_summary": {
     "message": "Character chat model setup needs attention."
   },
+  "characterChatFailure_reviewModelSettings": {
+    "message": "Open model settings to review the selected model and provider."
+  },
   "characterChatFailure_providerUnconfigured_message": {
     "message": "Open model settings and configure the selected model provider. Your character chat state and draft are kept so you can return and try again."
   },
@@ -446,6 +485,27 @@
   "documentProcessing_blocked": {
     "message": "Document processing blocked"
   },
+  "documentProcessing_queuedRequestHelp": {
+    "message": "Review the attached document in the composer before running this request again."
+  },
+  "documentProcessing_waitBeforeSend": {
+    "message": "Wait for the document to finish processing before sending."
+  },
+  "documentProcessing_switchModeBeforeSend": {
+    "message": "Choose {{mode}} for the attachment, then try sending again."
+  },
+  "documentProcessing_retryBeforeSend": {
+    "message": "Retry preparing the document or remove it before sending."
+  },
+  "documentProcessing_reviewBeforeSend": {
+    "message": "Review the attachment options or remove the document before sending."
+  },
+  "documentProcessing_fileCouldNotBePrepared": {
+    "message": "Could not prepare this document."
+  },
+  "documentProcessing_fileNeedsReview": {
+    "message": "Review this document before sending."
+  },
   "documentProcessing_failed": {
     "message": "Document processing failed"
   },
@@ -472,6 +532,15 @@
   },
   "aria_chatTranscript": {
     "message": "Chat messages"
+  },
+  "aria_chatTurnPosition": {
+    "message": "Chat item {{current}} of {{total}}"
+  },
+  "aria_replyFrom": {
+    "message": "Reply from {{speaker}}"
+  },
+  "aria_turnWithTime": {
+    "message": "{{speaker}}, {{time}}"
   },
   "more_history": {
     "message": "Chat saving"
@@ -825,10 +894,10 @@
     "message": "This answer doesn't use web results. Check Manage web search in Settings › Preferences."
   },
   "composer_openuiMode": {
-    "message": "Interactive response"
+    "message": "Interactive answer"
   },
   "composer_openuiModeTooltip": {
-    "message": "Answer the next message with an interactive interface (OpenUI)."
+    "message": "Reply with buttons and forms where useful"
   },
   "composer_scrollToLatest": {
     "message": "Scroll to latest messages"
@@ -1893,7 +1962,7 @@
     "message": "Unhelpful source"
   },
   "composer_toolChoiceLabel": {
-    "message": "Tool choice"
+    "message": "When to use tools"
   },
   "composer_toolChoiceAuto": {
     "message": "Auto"
@@ -2018,6 +2087,24 @@
   "documentGenerator_errors_missingModel": {
     "message": "Select a model and provider first."
   },
+  "documentGenerator_errors_load": {
+    "message": "Could not load documents."
+  },
+  "documentGenerator_errors_loadPrompt": {
+    "message": "Could not load the prompt preset."
+  },
+  "documentGenerator_errors_generate": {
+    "message": "Could not generate the document."
+  },
+  "documentGenerator_errors_delete": {
+    "message": "Could not delete the document."
+  },
+  "documentGenerator_errors_cancel": {
+    "message": "Could not cancel document generation."
+  },
+  "documentGenerator_errors_savePrompt": {
+    "message": "Could not save the prompt preset."
+  },
   "documentGenerator_types_summary": {
     "message": "Summary"
   },
@@ -2049,7 +2136,10 @@
     "message": "No TTS voices are available on the server."
   },
   "composer_mcpToolsLabel": {
-    "message": "MCP tools"
+    "message": "Tools"
+  },
+  "composer_mcpToolsHelp": {
+    "message": "Uses MCP tools configured on your server"
   },
   "composer_mcpToolsLoading": {
     "message": "Loading tools..."
@@ -2064,10 +2154,10 @@
     "message": "No MCP tools available"
   },
   "composer_mcpAriaUnavailable": {
-    "message": "MCP tools unavailable"
+    "message": "Tools unavailable"
   },
   "composer_mcpAriaLabel": {
-    "message": "MCP tools: {{choice}}, {{summary}}"
+    "message": "Tools: {{choice}}, {{summary}}"
   },
   "composer_mcpConfigure": {
     "message": "Configure tools"
@@ -2589,7 +2679,7 @@
     "message": "Presence Penalty"
   },
   "ttsClips_title": {
-    "message": "TTS clips"
+    "message": "Audio clips"
   },
   "ttsClips_empty": {
     "message": "Generate chat audio to save it here."
@@ -2598,7 +2688,7 @@
     "message": "Clear all"
   },
   "ttsClips_clearConfirm": {
-    "message": "Clear all saved TTS clips?"
+    "message": "Clear all saved chat audio clips?"
   },
   "ttsClips_deleteConfirm": {
     "message": "Delete this clip?"
@@ -4247,6 +4337,9 @@
   "composer_queueConnectionUnavailable": {
     "message": "Connection was interrupted. Review this request and run it after reconnecting."
   },
+  "composer_queue_dispatchFailed": {
+    "message": "Could not run this queued request. Review it and try again."
+  },
   "characterRail_nativePersonaUnavailable": {
     "message": "Saved persona chats cannot start in this view. Use an overlay personality instead; your current chat and draft are still here."
   },
@@ -4366,6 +4459,9 @@
   },
   "sidepanelHandoff_dismissReceipt": {
     "message": "Dismiss notice"
+  },
+  "imageGeneration_refineSettingsUnavailable": {
+    "message": "Could not load prompt refinement settings. Try again."
   },
   "imageGeneration_settingsLoadFailedTitle": {
     "message": "Image settings unavailable"
@@ -4827,10 +4923,7 @@
     "message": "This conversation couldn't be loaded. Your messages are safe on the server."
   },
   "serverChatLoadFailure_title": {
-    "message": "Couldn't load this conversation."
-  },
-  "serverChatLoadFailure_body": {
-    "message": "Your messages are safe on the server."
+    "message": "Could not load this chat."
   },
   "serverChatLoadFailure_retry": {
     "message": "Retry"
@@ -4840,9 +4933,6 @@
   },
   "serverChatLoadFailure_details": {
     "message": "Technical details"
-  },
-  "serverChatLoadFailure_toastBody": {
-    "message": "Your messages are safe on the server. Reopen the chat to try again."
   },
   "search_open": {
     "message": "Search this conversation"
@@ -4867,6 +4957,9 @@
   },
   "savedReplyActions_regenerateUnavailable": {
     "message": "This saved reply can't be regenerated here. Use New Branch to try again from this point."
+  },
+  "replyModelAriaLabel": {
+    "message": "{{message}}, model {{model}}"
   },
   "composer_scrollToLatestReplyInProgress": {
     "message": "Reply in progress, scroll to latest messages"
@@ -5491,10 +5584,10 @@
     "message": "{{name}} · scene on"
   },
   "composer_tools_interactive": {
-    "message": "Interactive response"
+    "message": "Interactive answer"
   },
   "composer_tools_interactiveHint": {
-    "message": "Answer with an interactive view"
+    "message": "Reply with buttons and forms where useful"
   },
   "composer_tools_newChatDefaults": {
     "message": "Defaults for new chats"
@@ -5527,10 +5620,10 @@
     "message": "Turn model tools off"
   },
   "composer_context_interactive": {
-    "message": "Interactive"
+    "message": "Interactive answer"
   },
   "composer_context_interactiveOff": {
-    "message": "Turn interactive response off"
+    "message": "Turn interactive answer off"
   },
   "composer_context_nextMessage": {
     "message": "Next message"

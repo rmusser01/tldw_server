@@ -112,6 +112,28 @@ def test_concurrent_first_use_migrates_only_once(backend, monkeypatch):
     assert len(installs) == 1
 
 
+@pytest.mark.parametrize(
+    "missing",
+    [
+        "ALTER TABLE scrape_jobs DROP COLUMN collections_feed_binding_json",
+        "ALTER TABLE scraped_items DROP COLUMN queued_for_briefing",
+        "DROP TABLE watchlist_schedule_retirements",
+    ],
+)
+def test_warm_sqlite_rechecks_schedule_storage_before_reuse(tmp_path, missing):
+    config = DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=str(tmp_path / "watchlists.db"))
+    backend = DatabaseBackendFactory.create_backend(config)
+    try:
+        WatchlistsDatabase(1, backend)
+        backend.execute(missing)
+        WatchlistsDatabase(1, backend)
+        backend.execute("SELECT collections_feed_binding_json FROM scrape_jobs LIMIT 0")
+        backend.execute("SELECT queued_for_briefing FROM scraped_items LIMIT 0")
+        assert backend.table_exists("watchlist_schedule_retirements")
+    finally:
+        backend.get_pool().close_all()
+
+
 def test_replaced_and_deleted_external_sqlite_store_is_installed_again(tmp_path):
     path = tmp_path / "external.db"
     config = DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=str(path), sqlite_wal_mode=False)
@@ -144,7 +166,7 @@ async def test_legacy_upgrade_failure_is_reported_and_retried(backend, monkeypat
     execute = backend.execute
 
     def fail_upgrade(query, *args, **kwargs):
-        if "ADD COLUMN last_success_at" in query:
+        if "ADD COLUMN" in query and "last_success_at" in query:
             raise RuntimeError("upgrade interrupted")
         return execute(query, *args, **kwargs)
 
@@ -310,3 +332,34 @@ async def test_collections_feed_tag_failure_rolls_back_source_fields(backend, mo
     assert failure.value.detail == "feed_update_failed"
     actual = db.get_source(saved.id)
     assert (actual.name, actual.tags, actual.settings_json) == ("old", ["original"], saved.settings_json)
+
+
+def test_combined_feed_edit_rolls_back_job_and_source_on_tag_failure(backend, monkeypatch):
+    db = WatchlistsDatabase(1, backend)
+    source = db.create_source(name="original", url="https://example.org/feed", source_type="rss", tags=["old"])
+    job = db.create_job(
+        name="monitor",
+        description=None,
+        scope_json=None,
+        schedule_expr="0 * * * *",
+        schedule_timezone="UTC",
+        active=True,
+        max_concurrency=None,
+        per_host_delay_ms=None,
+        retry_policy_json=None,
+        output_prefs_json=None,
+        collections_feed=source,
+    )
+    _fail_insert(monkeypatch, backend, "source_tags")
+    with pytest.raises(RuntimeError, match="association interrupted"):
+        db.update_feed_and_job(
+            source.id,
+            {"name": "changed"},
+            tags=["new"],
+            expected_job=job,
+            job_patch={"schedule_expr": "0 9 * * *"},
+            expected_source=source,
+        )
+    saved = db.get_source(source.id)
+    assert (saved.name, saved.tags) == ("original", ["old"])
+    assert db.get_job(job.id) == job
