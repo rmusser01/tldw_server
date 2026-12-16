@@ -1,9 +1,11 @@
+import { toChatTurnPreview } from "@/utils/plain-text-preview"
+
 const DEFAULT_PREVIEW_BUDGET = 180
 const MIN_PREVIEW_BUDGET = 120
 const MAX_PREVIEW_BUDGET = 280
 
 export const collapsePreviewText = (value: string): string => {
-  return value.replace(/\s+/g, " ").trim()
+  return toChatTurnPreview(value, "assistant").replace(/\s+/g, " ").trim()
 }
 
 export const computeNormalizedPreviewBudget = (
@@ -12,7 +14,7 @@ export const computeNormalizedPreviewBudget = (
 ): number => {
   const lengths = values
     .map(collapsePreviewText)
-    .map((value) => value.length)
+    .map((value) => Array.from(value).length)
     .filter((length) => length > 0)
   if (lengths.length === 0) {
     return fallbackBudget
@@ -31,11 +33,12 @@ export const buildNormalizedPreview = (
     Number.isFinite(maxChars) && maxChars > 0
       ? Math.max(1, Math.floor(maxChars))
       : DEFAULT_PREVIEW_BUDGET
-  if (collapsed.length <= safeBudget) {
+  const characters = Array.from(collapsed)
+  if (characters.length <= safeBudget) {
     return collapsed
   }
   if (safeBudget <= 1) {
     return "..."
   }
-  return `${collapsed.slice(0, safeBudget - 1)}...`
+  return `${characters.slice(0, safeBudget - 1).join("")}...`
 }

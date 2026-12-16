@@ -7,6 +7,7 @@ import { Clock, DollarSign, Hash } from "lucide-react"
 import { PlaygroundMessage } from "@/components/Common/Playground/Message"
 import { ProviderIcons } from "@/components/Common/ProviderIcon"
 import { useAntdNotification } from "@/hooks/useAntdNotification"
+import { toChatTurnPreview } from "@/utils/plain-text-preview"
 import { decodeChatErrorPayload } from "@/utils/chat-error-message"
 import { humanizeMilliseconds } from "@/utils/humanize-milliseconds"
 import { resolveMessageCostUsd } from "@/components/Common/Playground/message-usage"
@@ -295,6 +296,15 @@ export const PlaygroundCompareCluster = ({
     hiddenModels.length > 0
       ? replyItems.filter((item) => !hiddenModels.includes(item.modelKey))
       : replyItems
+  const normalizedPreviewBudget = normalizedPreviewEnabled
+    ? computeNormalizedPreviewBudget(
+        filteredReplyItems.map((item) =>
+          typeof item.message?.message === "string"
+            ? item.message.message
+            : ""
+        )
+      )
+    : 0
   const chosenItem = selectedModelKey
     ? replyItems.find((item) => item.modelKey === selectedModelKey) || null
     : null
@@ -728,15 +738,6 @@ export const PlaygroundCompareCluster = ({
           const costLabel = costUsd != null ? formatCost(costUsd) : null
           const splitMap = compareSplitChats[block.clusterId] || {}
           const spawnedHistoryId = splitMap[modelKey]
-          const normalizedPreviewBudget = normalizedPreviewEnabled
-            ? computeNormalizedPreviewBudget(
-                filteredReplyItems.map((item) =>
-                  typeof item.message?.message === "string"
-                    ? item.message.message
-                    : ""
-                )
-              )
-            : 0
           const normalizedPreviewText = normalizedPreviewEnabled
             ? buildNormalizedPreview(
                 typeof message?.message === "string" ? message.message : "",
@@ -1112,8 +1113,8 @@ export const PlaygroundCompareCluster = ({
                   {threadPreviewItems.map(({ m, idx: threadIndex }) => (
                     <div
                       key={`thread-${block.clusterId}-${modelKey}-${threadIndex}`}
-                      className="flex gap-1">
-                      <span className="font-semibold">
+                      className="flex flex-wrap gap-1">
+                      <span className="min-w-0 font-semibold">
                         {m.isBot
                           ? m.modelName || m.name
                           : m.messageType === "compare:user"
@@ -1124,7 +1125,12 @@ export const PlaygroundCompareCluster = ({
                             : t("playground:composer.compareThreadYou", "You")}
                         :
                       </span>
-                      <span className="line-clamp-2">{m.message}</span>
+                      <span className="line-clamp-2 min-w-0">
+                        {toChatTurnPreview(
+                          typeof m.message === "string" ? m.message : "",
+                          m.isBot ? "assistant" : "user"
+                        )}
+                      </span>
                     </div>
                   ))}
                 </div>
