@@ -10,6 +10,12 @@ from tldw_Server_API.app.core.AuthNZ.settings import get_settings
 from tldw_Server_API.tests.LLamaCpp.llamacpp_test_app import llamacpp_test_client
 
 
+@pytest.fixture(autouse=True)
+def approved_rerankers(monkeypatch):
+    monkeypatch.setenv("RAG_LLAMA_RERANKER_MODEL", "/models/Qwen3-Embedding-0.6B_f16.gguf")
+    monkeypatch.setenv("RAG_TRANSFORMERS_RERANKER_MODEL", "BAAI/bge-reranker-v2-m3")
+
+
 @pytest.fixture(scope="module")
 def client():
     settings = get_settings()
