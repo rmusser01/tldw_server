@@ -55,6 +55,7 @@ describe("MentionsDropdown integration", () => {
 
     const listbox = screen.getByRole("listbox", { name: "Tab mention suggestions" })
     expect(listbox).toHaveAttribute("id", "tab-options")
+    expect(screen.getByTestId("mentions-category-docs.example.com")).toHaveClass("text-label", "uppercase")
     const docs = within(listbox).getByRole("group", { name: "docs.example.com" })
     expect(within(docs).getAllByRole("option")).toHaveLength(2)
     const api = within(listbox).getByRole("group", { name: "api.example.com" })

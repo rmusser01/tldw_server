@@ -392,6 +392,8 @@ type ComposerPopoverKey =
   | "send";
 
 const FOLLOW_UP_RESEARCH_PROMPT_PREFIX = "Follow up on this research:";
+const RESEARCH_ACTION_CLASS =
+  "inline-flex min-h-7 max-w-full items-center rounded-lg border border-border px-2 py-0.5 text-control text-text hover:bg-elevated focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus [@media(pointer:coarse)]:min-h-11";
 const CASUAL_COMPOSER_MAX_HEIGHT_PX = 120;
 const PRO_COMPOSER_MAX_HEIGHT_PX = 160;
 
@@ -594,7 +596,10 @@ export const PlaygroundForm = ({
     setIncludeAttachedResearchAsBackground,
   ] = React.useState(Boolean(attachedResearchContext));
   const [pendingAttachmentFollowUp, setPendingAttachmentFollowUp] =
-    React.useState<ResearchFollowUpTarget | null>(null);
+    React.useState<{
+      source: "pinned" | "history";
+      target: ResearchFollowUpTarget;
+    } | null>(null);
   const [followUpResearchPending, setFollowUpResearchPending] =
     React.useState(false);
   const followUpResearchPendingRef = React.useRef(false);
@@ -4651,13 +4656,15 @@ export const PlaygroundForm = ({
     textAreaFocus,
   ]);
 
+  const voiceLabelId = React.useId();
   const voiceChatSettingsFields = (
     <>
       <div className="flex flex-col gap-1">
-        <span className="text-[11px] text-text-muted">
+        <span id={`${voiceLabelId}-model`} className="text-control text-text-muted">
           {t("playground:voiceChat.modelLabel", "Voice model")}
         </span>
         <Select
+          aria-labelledby={`${voiceLabelId}-model`}
           size="small"
           value={voiceChatModel || ""}
           options={voiceChatModelOptions}
@@ -4665,10 +4672,11 @@ export const PlaygroundForm = ({
         />
       </div>
       <div className="flex flex-col gap-1">
-        <span className="text-[11px] text-text-muted">
+        <span id={`${voiceLabelId}-pause`} className="text-control text-text-muted">
           {t("playground:voiceChat.pauseLabel", "Auto-send pause (ms)")}
         </span>
         <InputNumber
+          aria-labelledby={`${voiceLabelId}-pause`}
           size="small"
           min={200}
           max={5000}
@@ -4679,10 +4687,11 @@ export const PlaygroundForm = ({
         />
       </div>
       <div className="flex flex-col gap-1">
-        <span className="text-[11px] text-text-muted">
+        <span id={`${voiceLabelId}-trigger`} className="text-control text-text-muted">
           {t("playground:voiceChat.triggerLabel", "Trigger phrases")}
         </span>
         <Input
+          aria-labelledby={`${voiceLabelId}-trigger`}
           size="small"
           placeholder={t(
             "playground:voiceChat.triggerPlaceholder",
@@ -4701,10 +4710,11 @@ export const PlaygroundForm = ({
         />
       </div>
       <div className="flex flex-col gap-1">
-        <span className="text-[11px] text-text-muted">
+        <span id={`${voiceLabelId}-mode`} className="text-control text-text-muted">
           {t("playground:voiceChat.ttsModeLabel", "Response audio")}
         </span>
         <Radio.Group
+          aria-labelledby={`${voiceLabelId}-mode`}
           size="small"
           optionType="button"
           value={voiceChatTtsMode}
@@ -4719,7 +4729,7 @@ export const PlaygroundForm = ({
         </Radio.Group>
       </div>
       <div className="flex flex-col gap-1">
-        <span className="text-[11px] text-text-muted">
+        <span className="text-control text-text-muted">
           {t("playground:voiceChat.sourceLabel", "Input source")}
         </span>
         <AudioSourcePicker
@@ -4743,23 +4753,25 @@ export const PlaygroundForm = ({
         />
       </div>
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[11px] text-text-muted">
+        <span id={`${voiceLabelId}-resume`} className="text-control text-text-muted">
           {t(
             "playground:voiceChat.autoResume",
             "Continue listening after response",
           )}
         </span>
         <Switch
+          aria-labelledby={`${voiceLabelId}-resume`}
           size="small"
           checked={voiceChatAutoResume}
           onChange={(checked) => setVoiceChatAutoResume(checked)}
         />
       </div>
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[11px] text-text-muted">
+        <span id={`${voiceLabelId}-interrupt`} className="text-control text-text-muted">
           {t("playground:voiceChat.bargeIn", "Interrupt while speaking")}
         </span>
         <Switch
+          aria-labelledby={`${voiceLabelId}-interrupt`}
           size="small"
           checked={voiceChatBargeIn}
           onChange={(checked) => setVoiceChatBargeIn(checked)}
@@ -6005,10 +6017,59 @@ export const PlaygroundForm = ({
       </Button>
     </>
   ) : null;
+  const renderResearchConfirmation = (
+    source: "pinned" | "history",
+    runId: string,
+  ) => {
+    if (pendingAttachmentFollowUp?.source !== source ||
+        pendingAttachmentFollowUp.target.run_id !== runId) {
+      return null;
+    }
+    const { target } = pendingAttachmentFollowUp;
+    const buttonClass = `${RESEARCH_ACTION_CLASS} ${
+      source === "pinned" ? "bg-surface2" : "bg-surface"
+    }`;
+    return (
+      <div className={`space-y-2 rounded-lg border border-border px-3 py-2 text-caption text-text ${
+        source === "pinned" ? "bg-surface" : "mt-2 bg-surface2"
+      }`}>
+        <div className="font-medium">
+          {t("playground:actions.prepareFollowUpTitle", "Prepare follow-up?")}
+        </div>
+        <div className="text-text-muted">
+          {t(
+            "playground:actions.prepareFollowUpBody",
+            'This will use "{{query}}" and prefill a follow-up research prompt in the composer.',
+            { query: target.query },
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            className={buttonClass}
+            onClick={() => {
+              onPrepareResearchFollowUp?.(target);
+              setPendingAttachmentFollowUp(null);
+            }}
+          >
+            {t("playground:actions.prepareFollowUp", "Prepare follow-up")}
+          </button>
+          <button
+            type="button"
+            className={buttonClass}
+            onClick={() => setPendingAttachmentFollowUp(null)}
+          >
+            {t("common:cancel", "Cancel")}
+          </button>
+        </div>
+      </div>
+    );
+  };
+
   const rawRequestAttachedResearchPanel = attachedResearchContextDraft ? (
     <div
       data-testid="attached-research-context-panel"
-      className="space-y-3 rounded-md border border-border bg-surface px-3 py-3"
+      className="space-y-3 rounded-lg border border-border bg-surface px-3 py-3 [overflow-wrap:anywhere]"
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
@@ -6022,7 +6083,7 @@ export const PlaygroundForm = ({
             {attachedResearchContextDraft.query}
           </p>
         </div>
-        <div className="space-y-1 text-right text-[11px] text-text-muted">
+        <div className="space-y-1 text-right text-caption text-text-muted">
           <div>
             {t("playground:tools.attachedResearchRunId", "Run ID")}:{" "}
             <span className="font-mono">
@@ -6581,7 +6642,7 @@ export const PlaygroundForm = ({
                           {attachedResearchContextPinned ? (
                             <div
                               data-testid="pinned-research-fallback-card"
-                              className="rounded-md border border-border bg-surface2 px-3 py-3 text-xs text-text"
+                              className="min-w-0 rounded-lg border border-border bg-surface2 px-3 py-3 text-caption text-text [overflow-wrap:anywhere]"
                             >
                               <div className="flex flex-col gap-2">
                                 <div className="flex flex-wrap items-center gap-2">
@@ -6591,11 +6652,11 @@ export const PlaygroundForm = ({
                                       "Pinned research",
                                     )}
                                   </span>
-                                  <span className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text">
+                                  <span className="rounded border border-border bg-surface px-2 py-0.5 text-caption text-text">
                                     {attachedResearchContextPinned.query}
                                   </span>
                                 </div>
-                                <p className="text-[11px] text-text-muted">
+                                <p className="text-caption text-text-muted">
                                   {t(
                                     "playground:composer.pinnedResearchFallbackDescription",
                                     "This thread keeps this research as its default context.",
@@ -6607,7 +6668,7 @@ export const PlaygroundForm = ({
                                     onClick={() =>
                                       onRestorePinnedResearchContext?.()
                                     }
-                                    className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text hover:bg-elevated"
+                                    className={`${RESEARCH_ACTION_CLASS} bg-surface`}
                                   >
                                     {t(
                                       "playground:actions.usePinnedResearchNow",
@@ -6619,7 +6680,7 @@ export const PlaygroundForm = ({
                                     onClick={() =>
                                       onUnpinAttachedResearchContext?.()
                                     }
-                                    className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text hover:bg-elevated"
+                                    className={`${RESEARCH_ACTION_CLASS} bg-surface`}
                                   >
                                     {t(
                                       "playground:actions.unpinResearchContext",
@@ -6630,7 +6691,7 @@ export const PlaygroundForm = ({
                                     to={
                                       attachedResearchContextPinned.research_url
                                     }
-                                    className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text hover:bg-elevated"
+                                    className={`${RESEARCH_ACTION_CLASS} bg-surface`}
                                   >
                                     {t(
                                       "playground:actions.openInResearch",
@@ -6642,13 +6703,14 @@ export const PlaygroundForm = ({
                                       type="button"
                                       onClick={() =>
                                         setPendingAttachmentFollowUp({
-                                          run_id:
-                                            attachedResearchContextPinned.run_id,
-                                          query:
-                                            attachedResearchContextPinned.query,
+                                          source: "pinned",
+                                          target: {
+                                            run_id: attachedResearchContextPinned.run_id,
+                                            query: attachedResearchContextPinned.query,
+                                          },
                                         })
                                       }
-                                      className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text hover:bg-elevated"
+                                      className={`${RESEARCH_ACTION_CLASS} bg-surface`}
                                     >
                                       {t(
                                         "playground:actions.followUp",
@@ -6657,60 +6719,14 @@ export const PlaygroundForm = ({
                                     </button>
                                   ) : null}
                                 </div>
-                                {pendingAttachmentFollowUp?.run_id ===
-                                attachedResearchContextPinned.run_id ? (
-                                  <div className="space-y-2 rounded border border-border bg-surface px-3 py-2 text-[11px] text-text">
-                                    <div className="font-medium">
-                                      {t(
-                                        "playground:actions.prepareFollowUpTitle",
-                                        "Prepare follow-up?",
-                                      )}
-                                    </div>
-                                    <div className="text-text-muted">
-                                      {t(
-                                        "playground:actions.prepareFollowUpBody",
-                                        'This will use "{{query}}" and prefill a follow-up research prompt in the composer.',
-                                        {
-                                          query:
-                                            pendingAttachmentFollowUp.query,
-                                        },
-                                      )}
-                                    </div>
-                                    <div className="flex flex-wrap items-center gap-2">
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          onPrepareResearchFollowUp?.(
-                                            pendingAttachmentFollowUp,
-                                          );
-                                          setPendingAttachmentFollowUp(null);
-                                        }}
-                                        className="rounded border border-border bg-surface2 px-2 py-0.5 text-[11px] text-text hover:bg-elevated"
-                                      >
-                                        {t(
-                                          "playground:actions.prepareFollowUp",
-                                          "Prepare follow-up",
-                                        )}
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          setPendingAttachmentFollowUp(null)
-                                        }
-                                        className="rounded border border-border bg-surface2 px-2 py-0.5 text-[11px] text-text hover:bg-elevated"
-                                      >
-                                        {t("common:cancel", "Cancel")}
-                                      </button>
-                                    </div>
-                                  </div>
-                                ) : null}
+                                {renderResearchConfirmation("pinned", attachedResearchContextPinned.run_id)}
                               </div>
                             </div>
                           ) : null}
                           {attachedResearchContextHistory.length > 0 ? (
                             <div
                               data-testid="pinned-research-history-block"
-                              className="rounded-md border border-border bg-surface2 px-3 py-3 text-xs text-text"
+                              className="min-w-0 rounded-lg border border-border bg-surface2 px-3 py-3 text-caption text-text [overflow-wrap:anywhere]"
                             >
                               <div className="mb-2 font-medium text-text-muted">
                                 {t(
@@ -6726,10 +6742,10 @@ export const PlaygroundForm = ({
                                   >
                                     <div className="flex flex-wrap items-center justify-between gap-2">
                                       <div className="min-w-0">
-                                        <div className="truncate font-medium text-text">
+                                        <div className="font-medium text-text">
                                           {entry.query}
                                         </div>
-                                        <div className="truncate text-[11px] text-text-muted">
+                                        <div className="text-caption text-text-muted">
                                           {entry.question}
                                         </div>
                                       </div>
@@ -6741,7 +6757,7 @@ export const PlaygroundForm = ({
                                               entry,
                                             )
                                           }
-                                          className="rounded border border-border bg-surface2 px-2 py-0.5 text-[11px] text-text hover:bg-elevated"
+                                          className={`${RESEARCH_ACTION_CLASS} bg-surface2`}
                                         >
                                           {t(
                                             "playground:actions.usePinnedResearchNow",
@@ -6755,7 +6771,7 @@ export const PlaygroundForm = ({
                                               entry,
                                             )
                                           }
-                                          className="rounded border border-border bg-surface2 px-2 py-0.5 text-[11px] text-text hover:bg-elevated"
+                                          className={`${RESEARCH_ACTION_CLASS} bg-surface2`}
                                         >
                                           {t(
                                             "playground:actions.pinResearchContext",
@@ -6767,11 +6783,14 @@ export const PlaygroundForm = ({
                                             type="button"
                                             onClick={() =>
                                               setPendingAttachmentFollowUp({
-                                                run_id: entry.run_id,
-                                                query: entry.query,
+                                                source: "history",
+                                                target: {
+                                                  run_id: entry.run_id,
+                                                  query: entry.query,
+                                                },
                                               })
                                             }
-                                            className="rounded border border-border bg-surface2 px-2 py-0.5 text-[11px] text-text hover:bg-elevated"
+                                            className={`${RESEARCH_ACTION_CLASS} bg-surface2`}
                                           >
                                             {t(
                                               "playground:actions.followUp",
@@ -6781,55 +6800,7 @@ export const PlaygroundForm = ({
                                         ) : null}
                                       </div>
                                     </div>
-                                    {pendingAttachmentFollowUp?.run_id ===
-                                    entry.run_id ? (
-                                      <div className="mt-2 space-y-2 rounded border border-border bg-surface2 px-3 py-2 text-[11px] text-text">
-                                        <div className="font-medium">
-                                          {t(
-                                            "playground:actions.prepareFollowUpTitle",
-                                            "Prepare follow-up?",
-                                          )}
-                                        </div>
-                                        <div className="text-text-muted">
-                                          {t(
-                                            "playground:actions.prepareFollowUpBody",
-                                            'This will use "{{query}}" and prefill a follow-up research prompt in the composer.',
-                                            {
-                                              query:
-                                                pendingAttachmentFollowUp.query,
-                                            },
-                                          )}
-                                        </div>
-                                        <div className="flex flex-wrap items-center gap-2">
-                                          <button
-                                            type="button"
-                                            onClick={() => {
-                                              onPrepareResearchFollowUp?.(
-                                                pendingAttachmentFollowUp,
-                                              );
-                                              setPendingAttachmentFollowUp(
-                                                null,
-                                              );
-                                            }}
-                                            className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text hover:bg-elevated"
-                                          >
-                                            {t(
-                                              "playground:actions.prepareFollowUp",
-                                              "Prepare follow-up",
-                                            )}
-                                          </button>
-                                          <button
-                                            type="button"
-                                            onClick={() =>
-                                              setPendingAttachmentFollowUp(null)
-                                            }
-                                            className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text hover:bg-elevated"
-                                          >
-                                            {t("common:cancel", "Cancel")}
-                                          </button>
-                                        </div>
-                                      </div>
-                                    ) : null}
+                                    {renderResearchConfirmation("history", entry.run_id)}
                                   </div>
                                 ))}
                               </div>

@@ -58,7 +58,7 @@ describe("ToolsModelToolsRow", () => {
   // The old MCP popover's "Tool run" line (pending approval, running, done) moved here with the menu (Stage 4).
   it("shows the current tool run in its menu", () => {
     const view = render(<ToolsModelToolsRow {...props({ toolRunStatus: "Pending approval" })} />)
-    expect(screen.getByText("Tool run: Pending approval")).toBeInTheDocument()
+    expect(screen.getByText("Tool run: Pending approval")).toHaveClass("text-caption")
     view.rerender(<ToolsModelToolsRow {...props({ open: false, toolRunStatus: "Pending approval" })} />)
     expect(screen.queryByText(/Tool run:/)).toBeNull()
   })

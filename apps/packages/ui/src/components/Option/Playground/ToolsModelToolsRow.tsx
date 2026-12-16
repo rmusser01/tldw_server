@@ -80,7 +80,7 @@ export const ToolsModelToolsRow: React.FC<Props> = ({
             aria-pressed={choice === option}
             disabled={option !== "none" && !canTurnOn}
             onClick={() => onChoiceChange(option)}
-            className={`min-h-8 rounded-md border px-2 text-xs ${
+            className={`min-h-8 rounded-lg border px-2 text-control [@media(pointer:coarse)]:min-h-11 ${
               choice === option ? "border-primary bg-primary/10 text-text" : "border-border text-text-muted hover:bg-surface2"
             } disabled:cursor-not-allowed disabled:opacity-50`}>
             {labels[option]}
@@ -89,9 +89,9 @@ export const ToolsModelToolsRow: React.FC<Props> = ({
       </div>
       {characterChat && choice === "none" ? <p className="text-xs text-warn">{characterReason}</p> : null}
       {toolRunStatus ? (
-        <p className="text-[11px] text-text-muted">{`${t("playground:composer.toolRunStatus", "Tool run")}: ${toolRunStatus}`}</p>
+        <p className="text-caption text-text-muted">{`${t("playground:composer.toolRunStatus", "Tool run")}: ${toolRunStatus}`}</p>
       ) : null}
-      <button type="button" onClick={onConfigure} className="text-xs text-primary underline underline-offset-2">
+      <button type="button" onClick={onConfigure} className="min-h-7 rounded-lg text-control text-primary [@media(pointer:coarse)]:min-h-11 underline underline-offset-2">
         {t("playground:composer.tools.configureTools", "Configure tools")}
       </button>
     </div>
@@ -121,7 +121,7 @@ export const ToolsModelToolsRow: React.FC<Props> = ({
               onOpenChange(false)
             }
           }}
-          className="inline-flex min-h-8 items-center gap-1 rounded-md border border-border px-2 text-xs text-text hover:bg-surface2 disabled:cursor-not-allowed disabled:opacity-50">
+          className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-border px-2 text-control [@media(pointer:coarse)]:min-h-11 text-text hover:bg-surface2 disabled:cursor-not-allowed disabled:opacity-50">
           {labels[choice]}
           <ChevronDown className="h-3 w-3" aria-hidden="true" />
         </button>

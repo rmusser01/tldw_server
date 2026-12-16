@@ -317,7 +317,7 @@ export const ChatModelSelectorDropdown = React.memo(
                     <span>{footerAction.label}</span>
                   </button>
                   {footerAction.reason ? (
-                    <p id={footerReasonId} className="px-1 text-[11px] text-text-muted">
+                    <p id={footerReasonId} className="px-1 text-caption text-text-muted">
                       {footerAction.reason}
                     </p>
                   ) : null}

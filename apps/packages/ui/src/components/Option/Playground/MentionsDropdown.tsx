@@ -136,7 +136,7 @@ export const MentionsDropdown: React.FC<MentionsDropdownProps> = ({
             <div key={category} role="group" aria-label={category}>
               <div
                 aria-hidden="true"
-                className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wide text-text-subtle"
+                className="px-3 py-1 [overflow-wrap:anywhere] text-label font-semibold uppercase tracking-wide text-text-subtle"
                 data-testid={`mentions-category-${category}`}
               >
                 {category}
