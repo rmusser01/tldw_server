@@ -397,7 +397,7 @@ body {
   /* Density for custom inputs */
   [data-density="compact"] .panel-input {
     padding: round(calc(var(--spacing-unit) * 1.5), 1px) round(calc(var(--spacing-unit) * 2.5), 1px);
-    font-size: 13px;
+    @apply text-control;
   }
   [data-density="comfortable"] .panel-input {
     padding: round(calc(var(--spacing-unit) * 2.5), 1px) round(calc(var(--spacing-unit) * 3.5), 1px);
@@ -1021,13 +1021,13 @@ body {
   padding-left: 8px !important;
   padding-right: 8px !important;
   line-height: 1.25 !important;
-  font-size: 12px !important;
+  font-size: var(--font-size-caption) !important;
 }
 
 .menu-density-compact .ant-dropdown-menu-item-group-title {
   padding: 6px 8px 4px 8px !important;
   line-height: 1.25 !important;
-  font-size: 11px !important;
+  font-size: var(--font-size-caption) !important;
 }
 
 .menu-density-comfortable .ant-dropdown-menu-item,
@@ -1037,13 +1037,13 @@ body {
   padding-left: 12px !important;
   padding-right: 12px !important;
   line-height: 1.4 !important;
-  font-size: 14px !important;
+  font-size: var(--font-size-body) !important;
 }
 
 .menu-density-comfortable .ant-dropdown-menu-item-group-title {
   padding: 8px 12px 6px 12px !important;
   line-height: 1.35 !important;
-  font-size: 12px !important;
+  font-size: var(--font-size-caption) !important;
 }
 
 @keyframes gradient-border {

@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import postcss from "postcss"
+import tailwindcss from "tailwindcss"
 import { theme } from "antd"
 import { describe, expect, it } from "vitest"
 import { buildAntdThemeConfig, rgbTripleToHex } from "../antd-theme"
@@ -364,6 +365,31 @@ describe("default palette text tokens", () => {
     expect(values.get("--color-focus")).toBe(tokens.focus)
     expect(values.get("--color-danger")).toBe(tokens.danger)
     expect(values.get("--color-warn")).toBe(tokens.warn)
+  })
+})
+
+describe("selector menu density typography", () => {
+  it.each(["tldw-frontend", "extension"])("uses theme sizes in %s", async client => {
+    const config = require(`../../../../../${client}/tailwind.config.js`)
+    const shared = readFileSync(require.resolve("../../assets/tailwind-shared.css"), "utf8")
+    const result = await postcss([tailwindcss({
+      ...config,
+      content: [{ raw: '<div class="text-control" data-density="compact"><input class="panel-input" /></div>' }]
+    })]).process(shared + "\n@tailwind base; @tailwind components; @tailwind utilities;", { from: undefined })
+    const sizes = new Map<string, string>()
+    result.root.walkRules(rule => {
+      rule.walkDecls("font-size", decl => {
+        for (const selector of rule.selectors) sizes.set(selector, decl.value)
+      })
+    })
+    expect(sizes.get('[data-density="compact"] .panel-input')).toBe(config.theme.extend.fontSize.control)
+    for (const density of ["compact", "comfortable"]) {
+      const menu = `.menu-density-${density} .ant-dropdown-menu-`
+      const role = density === "compact" ? "caption" : "body"
+      expect(sizes.get(menu + "item")).toBe(`var(--font-size-${role})`)
+      expect(sizes.get(menu + "submenu-title")).toBe(`var(--font-size-${role})`)
+      expect(sizes.get(menu + "item-group-title")).toBe("var(--font-size-caption)")
+    }
   })
 })
 
