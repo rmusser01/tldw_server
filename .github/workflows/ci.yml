@@ -1430,6 +1430,7 @@ jobs:
             paths: >-
               tldw_Server_API/tests/Media/test_document*.py
               tldw_Server_API/tests/Media/test_pdf_text_normalization.py
+              tldw_Server_API/tests/Media/test_pdf_prepared_processing.py
           - name: media-core-api
             paths: >-
               tldw_Server_API/tests/Media/test_archive_member_cap.py
@@ -1497,6 +1498,7 @@ jobs:
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_playlist_*.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_process_batch_media_*.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_process_document_like_item_*.py
+              tldw_Server_API/tests/MediaIngestion_NEW/unit/test_result_chunking.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_transcription_models_endpoint.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_utils_time_conversion.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_video_*.py
@@ -3255,6 +3257,7 @@ jobs:
             paths: >-
               tldw_Server_API/tests/Media/test_document*.py
               tldw_Server_API/tests/Media/test_pdf_text_normalization.py
+              tldw_Server_API/tests/Media/test_pdf_prepared_processing.py
           - name: media-core-api
             paths: >-
               tldw_Server_API/tests/Media/test_archive_member_cap.py
@@ -3300,6 +3303,7 @@ jobs:
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_playlist_*.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_process_batch_media_*.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_process_document_like_item_*.py
+              tldw_Server_API/tests/MediaIngestion_NEW/unit/test_result_chunking.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_transcription_models_endpoint.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_utils_time_conversion.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_video_*.py
@@ -4799,6 +4803,7 @@ jobs:
             paths: >-
               tldw_Server_API/tests/Media/test_document*.py
               tldw_Server_API/tests/Media/test_pdf_text_normalization.py
+              tldw_Server_API/tests/Media/test_pdf_prepared_processing.py
           - name: media-core-api
             paths: >-
               tldw_Server_API/tests/Media/test_archive_member_cap.py
@@ -4844,6 +4849,7 @@ jobs:
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_playlist_*.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_process_batch_media_*.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_process_document_like_item_*.py
+              tldw_Server_API/tests/MediaIngestion_NEW/unit/test_result_chunking.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_transcription_models_endpoint.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_utils_time_conversion.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_video_*.py
