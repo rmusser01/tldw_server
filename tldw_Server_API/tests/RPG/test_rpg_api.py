@@ -1075,3 +1075,23 @@ def test_context_prioritizes_relevant_world_entities_with_a_strict_budget():
     assert len(first["text"]) <= 1000
     assert "Lighthouse watch" in first["text"] and "Lighthouse key" in first["text"]
     assert "actors" in first["diagnostics"]["omitted_sections"]
+
+
+def test_sheet_check_uses_persisted_skill():
+    """Manual bonuses cannot override the user's saved attribute."""
+    client = TestClient(app)
+    _, sid = _create_campaign_and_session(client, "sheet")
+    base = f"/api/v1/rpg/sessions/{sid}"
+    sheet = {"system": "fate", "level": 1, "attributes": {"Sail": 3}, "abilities": [],
+             "resources": {"fate_points": {"current": 2, "maximum": 3}}}
+    event = {"event_type": "actor.upserted", "event_payload": {"actor_id": "a", "name": "Sol", "sheet": sheet}}
+    saved = client.post(base + "/events", headers=_headers(**{"Idempotency-Key": "sheet-save"}),
+                        json={"expected_last_event_sequence": 0, "events": [event]})
+    assert saved.status_code == 200, saved.text
+    check = {"expected_last_event_sequence": 1, "check_label": "Sail", "ladder_target": 2,
+             "actor_id": "a", "attribute": "Sail"}
+    headers = _headers(**{"Idempotency-Key": "sheet-check"})
+    assert client.post(base + "/checks", headers=headers, json=dict(check, skill_bonus=5)).status_code == 400
+    result = client.post(base + "/checks", headers=headers, json=check)
+    assert result.status_code == 200, result.text
+    assert result.json()["result"]["roll"]["modifier"] == 3

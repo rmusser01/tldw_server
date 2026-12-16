@@ -208,3 +208,31 @@ Those boundaries are intentional for this backend-first harness. The runtime sho
 Open `/rpg`, create a campaign and choose its rules system. Create a new session or select **Continue in new session** to copy the displayed checkpoint. Record notes, roll dice, resolve a check or look up a rule. The journal shows pending changes separately for review. Archiving keeps the history available.
 
 Choose **Link chat** to select an eligible saved character conversation. **Send action** sends committed state along with the player action to that chat’s configured model. **Retry turn** reuses the same message IDs if the connection drops. If you leave during a request, check the saved chat before resending. The in-page turn list lasts only while the linked session is open.
+
+## Character sheets
+
+In **Character sheets**, create a character or edit an actor, then save the full sheet. The workspace sends an `actor.upserted` event with a permanent `actor_id`, a display name and a `sheet`. For example, a Fate character can use this payload.
+
+```json
+{
+  "actor_id": "pilot",
+  "name": "Mira",
+  "sheet": {
+    "system": "fate",
+    "attributes": {"Notice": 3, "Sail": 2},
+    "level": 1,
+    "resources": {"fate_points": {"current": 2, "maximum": 3}},
+    "abilities": ["Read the tide"]
+  }
+}
+```
+
+| System | Attributes | Advancement | Required pool |
+|---|---|---|---|
+| D&D 5e SRD | str, dex, con, int, wis, cha scores from 1 to 30 | Level 1–20 | hp |
+| Pathfinder 2e | The same six modifiers from −5 to 10 | Level 1–20 | hp |
+| Fate Core | Named skills from −4 to 12 | Milestones 0–1000 in the level field | fate_points |
+
+Use whole numbers. Current resources must fall between zero and the maximum. Up to 20 pools, 50 named skills and 50 abilities are supported. Keep each name under 81 characters. A new sheet replaces the previous sheet for that actor. Ordinary actor updates can omit the sheet. Check the event cursor before editing. Resource spending and advancement are explicit edits and appear in session history.
+
+For a check send `actor_id` and `attribute` together with the label, expected sequence and target. For example, use `{"actor_id":"pilot","attribute":"Sail","check_label":"Cross the sound","ladder_target":2,"expected_last_event_sequence":1}` on the session's checks route. The server derives the modifier from the saved attribute and rejects dice or bonus overrides. D&D uses the ability score modifier. Pathfinder and Fate use the stored rating directly. Proficiency, feats and passive effects remain manual.

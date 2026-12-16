@@ -19,13 +19,15 @@ export const heading = "flex items-center gap-2 font-semibold text-text"
 export function useRpgRead<T>(
   key: readonly unknown[],
   read: (signal: AbortSignal) => Promise<T>,
-  enabled = true
+  enabled = true,
+  keepPrevious = false
 ) {
   return useQuery({
     queryKey: ["rpg", getAuthConnectionRevision(), ...key],
     queryFn: ({ signal }) => read(signal),
     retry: false,
     gcTime: 0,
+    placeholderData: keepPrevious ? (previous) => previous : undefined,
     enabled
   })
 }

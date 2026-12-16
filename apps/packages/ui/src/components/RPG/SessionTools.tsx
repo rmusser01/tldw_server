@@ -1,3 +1,5 @@
+import { CharacterSheets } from "./CharacterSheets"
+import { record, Roll } from "./Roll"
 import React, { useState } from "react"
 import { BookOpen, Dices, MapPin } from "lucide-react"
 import { Button } from "@/components/Common/Button"
@@ -22,38 +24,9 @@ export function SessionTools({
   return (
     <aside aria-label="Session tools" className="min-w-0 space-y-4">
       {!readOnly && <Dice session={session} />}
-      <State session={session} />
+      <State session={session} readOnly={readOnly} />
       <Rules id={session.id} />
     </aside>
-  )
-}
-
-function record(value: unknown): value is Record<string, unknown> {
-  return Boolean(value && typeof value === "object" && !Array.isArray(value))
-}
-
-function Roll({ result }: { result: Record<string, unknown> }) {
-  const dice = record(result.roll) ? result.roll : result
-  return (
-    <div className="flex flex-wrap items-center gap-3 rounded-lg bg-primary/10 p-3">
-      <strong className="text-2xl tabular-nums">
-        {String(dice.total ?? "—")}
-      </strong>
-      <div className="min-w-0">
-        <p className="font-medium">
-          {String(result.check_label ?? dice.expression ?? "Roll")}
-          {typeof result.success === "boolean" &&
-            (result.success ? " · Success" : " · Failure")}
-        </p>
-        <p className="text-xs text-text-muted">
-          {Array.isArray(dice.values) && dice.values.join(" · ")}
-          {typeof dice.modifier === "number" &&
-            dice.modifier !== 0 &&
-            ` (${dice.modifier > 0 ? "+" : ""}${dice.modifier})`}
-          {typeof result.target === "number" && ` vs ${result.target}`}
-        </p>
-      </div>
-    </div>
   )
 }
 
@@ -94,16 +67,24 @@ function Fields({ data }: { data: Record<string, unknown> }) {
   )
 }
 
-function State({ session }: { session: RpgSession }) {
+function State({
+  session,
+  readOnly
+}: {
+  session: RpgSession
+  readOnly: boolean
+}) {
   const snapshot = useRpgRead(
     ["snapshot", session.id, session.current_snapshot_version],
     (signal) =>
-      rpg.snapshot(session.id, session.current_snapshot_version, signal)
+      rpg.snapshot(session.id, session.current_snapshot_version, signal),
+    true,
+    true
   )
   const data = snapshot.data?.snapshot ?? {}
   const sections = Object.entries(data).filter(
     ([key, value]) =>
-      !["scene", "notes", "rolls"].includes(key) &&
+      !["scene", "notes", "rolls", "actors"].includes(key) &&
       value &&
       Object.keys(value).length > 0
   )
@@ -116,12 +97,24 @@ function State({ session }: { session: RpgSession }) {
         Game state
       </h3>
       <ReadStatus query={snapshot} label="game state" />
-      {scene && <Fields data={scene} />}
-      {snapshot.isSuccess && !sections.length && !scene && (
-        <p className="text-text-muted">
-          Set a scene in the journal to start tracking the party’s world.
-        </p>
+      {snapshot.data && (
+        <fieldset className="min-w-0" disabled={snapshot.isPlaceholderData}>
+          <CharacterSheets
+            session={session}
+            actors={data.actors}
+            readOnly={readOnly}
+          />
+        </fieldset>
       )}
+      {scene && <Fields data={scene} />}
+      {snapshot.isSuccess &&
+        !sections.length &&
+        !scene &&
+        !(record(data.actors) && Object.keys(data.actors).length) && (
+          <p className="text-text-muted">
+            Set a scene in the journal to start tracking the party’s world.
+          </p>
+        )}
       {sections.map(([name, values]) => (
         <div key={name} className="space-y-2">
           <h4 className="text-xs font-medium uppercase tracking-wide text-text-muted">

@@ -13,6 +13,7 @@ from tldw_Server_API.app.core.RPG.constants import (
 )
 from tldw_Server_API.app.core.RPG.errors import RPGNotFoundError, RPGValidationError
 from tldw_Server_API.app.core.RPG.models import CheckResult, DiceRollResult, RuleAdapterInfo, RuleLicenseSummary
+from tldw_Server_API.app.core.RPG.sheets import validate_actor_sheet
 
 
 class RuleAdapter(Protocol):
@@ -89,6 +90,7 @@ class StaticRuleAdapter:
         return set(_CORE_EVENT_TYPES)
 
     def validate_actor(self, actor_payload: dict[str, Any]) -> dict[str, Any]:
+        validate_actor_sheet(self.adapter_key, actor_payload)
         return dict(actor_payload)
 
     def resolve_check(self, roller: Any, payload: dict[str, Any]) -> CheckResult:

@@ -267,7 +267,13 @@ class RPGService:
         intent = command.model_dump(exclude_none=True)
 
         def resolve(session: RPGSession) -> dict[str, Any]:
-            result = resolve_command(command, self.adapter_registry.get(session.adapter_key), roller or DiceRoller())
+            actor = None
+            if isinstance(command, CheckRequest) and command.actor_id:
+                current = self.get_snapshot(session.id, session.current_snapshot_version)
+                actor = current.snapshot.actors.get(command.actor_id)
+            result = resolve_command(
+                command, self.adapter_registry.get(session.adapter_key), roller or DiceRoller(), actor=actor,
+            )
             roll_id = str(uuid4())
             payload = {"roll_id": roll_id, "result": result}
             recorded = self.record_events(
@@ -313,6 +319,9 @@ class RPGService:
             )
             for event in events
         ]
+        for event in normalized:
+            if event["event_type"] == "actor.upserted" and "sheet" in event["event_payload"]:
+                self.adapter_registry.get(session.adapter_key).validate_actor(event["event_payload"])
         decisions = [
             decide_authority(source_type, event["event_type"], session.authority_settings) for event in normalized
         ]

@@ -54,6 +54,10 @@ type Rule = {
   }
 }
 type Check = { check_label: string } & (
+  | ({ actor_id: string; attribute: string } & (
+      | { dc: number }
+      | { ladder_target: number }
+    ))
   | { dc: number; modifier: number }
   | { ladder_target: number; skill_bonus: number }
 )
