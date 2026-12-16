@@ -9,7 +9,6 @@ import uuid
 from collections import defaultdict, deque
 from collections.abc import Coroutine
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any, Callable
 
 from loguru import logger
@@ -543,8 +542,8 @@ class ACPRuntimePolicySupportMixin:
                     payload=payload,
                     expires_at=expires_at,
                 )
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001 - preserve best-effort delivery of other ACP events
+            logger.warning("ACP pending decision persistence failed error_type={}", type(exc).__name__)
 
     async def _resolve_persisted_decision(self, request_id: str, *, status: str) -> None:
         try:
@@ -552,8 +551,8 @@ class ACPRuntimePolicySupportMixin:
             db = getattr(store, "_db", None)
             if db is not None and hasattr(db, "resolve_pending_decision"):
                 db.resolve_pending_decision(request_id, status=status)
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001 - preserve best-effort delivery of other ACP events
+            logger.warning("ACP pending decision resolution failed error_type={}", type(exc).__name__)
 
     async def _evaluate_tool_hooks(
         self,
@@ -598,7 +597,7 @@ class ACPRuntimePolicySupportMixin:
             try:
                 snapshot = await self._runtime_policy_service.build_snapshot(
                     session_record=record,
-                    user_id=int(getattr(record, "user_id")),
+                    user_id=int(record.user_id),
                 )
                 await self._runtime_policy_service.persist_snapshot(
                     session_store=store,
@@ -702,7 +701,6 @@ class ACPGovernanceCoordinator:
 
     def __init__(self) -> None:
         self._service: Any | None = None
-        self._store: Any | None = None
         self._lock = asyncio.Lock()
 
     @staticmethod
@@ -781,7 +779,6 @@ class ACPGovernanceCoordinator:
                 return self._service
             try:
                 from tldw_Server_API.app.core.Governance.service import GovernanceService
-                from tldw_Server_API.app.core.Governance.store import GovernanceStore
                 from tldw_Server_API.app.core.MCP_unified.config import get_config
             except _ACP_GOVERNANCE_NONCRITICAL_EXCEPTIONS as exc:
                 logger.debug("ACP governance coordinator unavailable (import failure): {}", exc)
@@ -789,19 +786,13 @@ class ACPGovernanceCoordinator:
 
             try:
                 cfg = get_config()
-                configured_path = getattr(cfg, "governance_db_path", None)
-                sqlite_path = str(configured_path or "Databases/governance.db")
-                db_path = Path(sqlite_path).expanduser()
-                db_path.parent.mkdir(parents=True, exist_ok=True)
-
-                self._store = GovernanceStore(sqlite_path=str(db_path))
-                await self._store.ensure_schema()
-                self._service = GovernanceService(store=self._store)
-                return self._service
+                service = await GovernanceService.from_sqlite(cfg)
+                if service.store_ready:
+                    self._service = service
+                return service
             except _ACP_GOVERNANCE_NONCRITICAL_EXCEPTIONS as exc:
                 logger.debug("ACP governance coordinator disabled (service init failure): {}", exc)
                 self._service = None
-                self._store = None
                 return None
 
     async def validate_change(
@@ -1546,8 +1537,8 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
                     )
                     await _publish_acp_bus_event(session_id, "plan_update", plan_snap)
                     await self._broadcast_to_session(session_id, plan_snap)
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001 - preserve best-effort delivery of other ACP events
+                logger.warning("ACP plan update failed error_type={}", type(exc).__name__)
 
         # Queue update for polling clients
         self._updates[str(session_id)].append(bounded_session_update_payload(params))

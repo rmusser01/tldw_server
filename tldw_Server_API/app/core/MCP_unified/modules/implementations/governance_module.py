@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 from dataclasses import asdict, is_dataclass
-from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 
 from loguru import logger
 
 from tldw_Server_API.app.core.Governance.service import GovernanceService
-from tldw_Server_API.app.core.Governance.store import GovernanceStore
 
 from ..base import BaseModule, ModuleConfig, create_tool_definition
 
@@ -25,7 +24,6 @@ class GovernanceModule(BaseModule):
     ) -> None:
         super().__init__(config)
         self._governance_service = governance_service
-        self._store: GovernanceStore | None = None
         self._service_lock = asyncio.Lock()
 
     async def on_initialize(self) -> None:
@@ -143,18 +141,13 @@ class GovernanceModule(BaseModule):
             if self._governance_service is not None:
                 return self._governance_service
 
-            sqlite_path = str(
-                self.config.settings.get("sqlite_path")
-                or self.config.settings.get("db_path")
-                or "Databases/governance.db"
-            )
-            db_parent = Path(sqlite_path).expanduser().resolve().parent
-            db_parent.mkdir(parents=True, exist_ok=True)
+            from ...config import get_config
 
-            self._store = GovernanceStore(sqlite_path=sqlite_path)
-            await self._store.ensure_schema()
-            self._governance_service = GovernanceService(store=self._store)
-            return self._governance_service
+            path = self.config.settings.get("sqlite_path") or self.config.settings.get("db_path")
+            service = await GovernanceService.from_sqlite(get_config(), sqlite_path=path)
+            if service.store_ready:
+                self._governance_service = service
+            return service
 
     @staticmethod
     def _optional_int(value: Any) -> int | None:
