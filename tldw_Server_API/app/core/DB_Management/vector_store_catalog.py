@@ -104,28 +104,39 @@ def publish_store(uid: str, sid: str, metadata: dict[str, Any]) -> None:
         )
 
 
+def _snapshot(name: str, created: int, data: str | None) -> dict[str, Any]:
+    """The original registry can rename a store without updating the JSON snapshot."""
+    if data is None:
+        return {"name": name, "created_at": created}
+    return {**json.loads(data), "name": name}
+
+
 def details(uid: str, sid: str) -> dict[str, Any] | None:
-    """Return a single published snapshot, including older name-only registrations."""
-    with closing(meta._connect(uid)) as conn:
-        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='store_details'").fetchone():
+    """Read the owner registration and optional details at one SQLite snapshot."""
+    with closing(meta._connect(uid)) as conn, conn:
+        conn.execute("BEGIN")
+        tables = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('vector_stores', 'store_details')"
+            )
+        }
+        if "vector_stores" not in tables:
             return None
-        row = conn.execute(
-            "SELECT s.name, s.created_at, d.metadata FROM vector_stores s "
-            "LEFT JOIN store_details d ON d.id=s.id WHERE s.id=?",
-            (sid,),
-        ).fetchone()
-    if not row:
-        return None
-    if row[2] is None:
-        return {"name": row[0], "created_at": row[1]}
-    return dict(json.loads(row[2]))
+        row = conn.execute("SELECT name, created_at FROM vector_stores WHERE id=?", (sid,)).fetchone()
+        if row is None:
+            return None
+        detail = None
+        if "store_details" in tables:
+            detail = conn.execute("SELECT metadata FROM store_details WHERE id=?", (sid,)).fetchone()
+        return _snapshot(row[0], row[1], detail[0] if detail else None)
 
 
 def list_details(uid: str) -> dict[str, dict[str, Any]]:
     """Fetch all live projections in one read for the list endpoint."""
     with closing(meta._connect(uid)) as conn:
         return {
-            sid: json.loads(data) if data else {"name": name, "created_at": created}
+            sid: _snapshot(name, created, data)
             for sid, name, created, data in conn.execute(
                 "SELECT s.id, s.name, s.created_at, d.metadata FROM vector_stores s "
                 "LEFT JOIN store_details d ON d.id=s.id ORDER BY s.created_at DESC"

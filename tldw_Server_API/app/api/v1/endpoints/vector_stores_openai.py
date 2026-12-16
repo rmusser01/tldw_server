@@ -341,10 +341,18 @@ def _owner(user: User) -> str:
     ))
 
 
+def _visible_details(uid: str, store_id: str) -> dict[str, Any] | None:
+    """Read the same snapshot for managed visibility and the returned store name."""
+    saved = _catalog.details(uid, store_id)
+    if saved is None and _MANAGED_ID.fullmatch(store_id):
+        raise HTTPException(404, detail="Vector store not found")
+    return saved
+
+
 def _require_visible(uid: str, store_id: str) -> None:
     """Only published managed stores may reach the provider. Legacy IDs remain usable."""
-    if _MANAGED_ID.fullmatch(store_id) and not _catalog.details(uid, store_id):
-        raise HTTPException(404, detail="Vector store not found")
+    if _MANAGED_ID.fullmatch(store_id):
+        _visible_details(uid, store_id)
 
 
 async def _prepare_catalog(uid: str, adapter: VectorStoreAdapter) -> None:
@@ -856,14 +864,14 @@ async def duplicate_vector_store(
     uid = _owner(current_user)
     if not payload.new_name or not payload.new_name.strip():
         raise HTTPException(400, detail="new_name is required")
-    _require_visible(uid, store_id)
+    saved = _visible_details(uid, store_id)
     adapter = await _get_adapter_for_user(current_user, payload.dimensions or 1536)
     await adapter.initialize()
     try:
         src_stats = await adapter.get_collection_stats(store_id)
     except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as exc:
         raise HTTPException(404, detail="Source store not found") from exc
-    source = _projection(store_id, src_stats, _catalog.details(uid, store_id))
+    source = _projection(store_id, src_stats, saved)
     dim = source["dimensions"]
     if payload.dimensions is not None and payload.dimensions != dim:
         raise HTTPException(400, detail="Destination dimensions must match the source")
@@ -1953,11 +1961,11 @@ async def get_vector_store(
     Placed after batch/admin routes to avoid path shadowing of '/vector_stores/batches'.
     """
     uid = _owner(current_user)
-    _require_visible(uid, store_id)
+    saved = _visible_details(uid, store_id)
     adapter = await _get_adapter_for_user(current_user, 1536)
     await adapter.initialize()
     try:
         stats = await adapter.get_collection_stats(store_id)
     except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as exc:
         raise HTTPException(status_code=404, detail="Vector store not found") from exc
-    return _projection(store_id, stats, _catalog.details(uid, store_id))
+    return _projection(store_id, stats, saved)

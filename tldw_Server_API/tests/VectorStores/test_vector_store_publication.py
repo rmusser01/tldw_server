@@ -441,3 +441,29 @@ async def test_failed_rename_keeps_writer_claim_until_provider_rollback(provider
     assert admitted == [False]
     assert provider.collections[store.id] == store.metadata
     assert (await api.update_vector_store(store.id, api.VectorStoreUpdate(name="after"), USER)).name == "after"
+
+
+@pytest.mark.parametrize("route", ["get", "list"])
+async def test_registration_name_takes_precedence_over_stale_metadata(provider, route):
+    """A name-only registry update must not discard the rest of a published store."""
+    store = await api.create_vector_store(
+        api.VectorStoreCreate(name="old", dimensions=8, metadata={"custom": "kept"}), USER
+    )
+    meta.rename_store("7", store.id, "current")
+    if route == "get":
+        item = await api.get_vector_store(store.id, USER)
+    else:
+        listing = await api.list_vector_stores(USER)
+        item = next(row for row in listing["data"] if row["id"] == store.id)
+    assert item["name"] == item["metadata"]["name"] == "current"
+    assert item["metadata"]["custom"] == "kept"
+    assert item["dimensions"] == 8
+
+
+async def test_legacy_registration_is_visible_before_first_mutation(provider):
+    """Read the owner registry before the new details table has been created."""
+    meta.init_meta_db("7")
+    meta.register_store("7", "legacy", "registered")
+    item = await api.get_vector_store("legacy", USER)
+    assert item["name"] == item["metadata"]["name"] == "registered"
+    assert provider.scans == 0
