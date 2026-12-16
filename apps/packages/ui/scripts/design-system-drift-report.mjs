@@ -1,4 +1,4 @@
-const RULES = new Set(["literal-color", "palette-color", "custom-radius", "layout-value"])
+const RULES = new Set(["literal-color", "palette-color", "custom-radius", "layout-value", "arbitrary-font-size"])
 const CATEGORIES = new Set(["theme-definition", "data-visualization", "user-controlled-styling", "media-editor-rendering", "layout-geometry"])
 const compareText = (a, b) => a < b ? -1 : a > b ? 1 : 0
 const valueKey = value => String(value).trim().replace(/\s+/g, " ")

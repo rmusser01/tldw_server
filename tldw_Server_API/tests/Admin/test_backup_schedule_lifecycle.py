@@ -25,6 +25,18 @@ from tldw_Server_API.app.services.admin_backup_scheduler import _AdminBackupSche
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
 
 
+async def test_schema_requires_resolved_sqlite_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An unresolved path must never reach the driver as a filename."""
+    instance = database.DatabasePool()
+
+    def unexpected_open(*args: object, **kwargs: object) -> None:
+        pytest.fail("SQLite was opened before the database path was resolved")
+
+    monkeypatch.setattr(aiosqlite, "connect", unexpected_open)
+    with pytest.raises(database.DatabaseError, match="SQLite database path"):
+        await instance._create_sqlite_schema()
+
+
 @pytest.fixture(params=["sqlite", "postgres"])
 async def pool(request, tmp_path):
     """Use a private file or the repository-provisioned PostgreSQL database."""

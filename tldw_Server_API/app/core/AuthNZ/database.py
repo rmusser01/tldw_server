@@ -61,7 +61,6 @@ from tldw_Server_API.app.core.AuthNZ.settings import Settings, get_settings
 from tldw_Server_API.app.core.AuthNZ.sqlite_profile_version_schema import (
     validate_sqlite_profile_version_database,
 )
-from tldw_Server_API.app.core.DB_Management.authnz_backup_schedule_schema import install_backup_schedule_schema
 from tldw_Server_API.app.core.DB_Management.authnz_usage_rollup_schema import USAGE_ROLLUP_RETENTION_DDL
 from tldw_Server_API.app.core.DB_Management.postgres_auth_catalog import (
     POSTGRES_AUTH_MIGRATION_AUTHORITY_SQL,
@@ -935,6 +934,42 @@ def _sqlite_parameters(args: tuple[Any, ...]) -> Any | None:
     )
     return parameters if isinstance(parameters, dict) else tuple(parameters)
 
+
+async def _repair_provider_usage_triggers(conn: aiosqlite.Connection) -> None:
+    """Narrow legacy timestamp triggers within the serialized SQLite bootstrap."""
+    async with conn.execute(
+        """
+        SELECT name, sql FROM sqlite_master WHERE type='trigger'
+        AND name IN ('update_user_provider_secrets_timestamp', 'update_org_provider_secrets_timestamp')
+        """
+    ) as cursor:
+        definitions = {name: " ".join(sql.lower().split()) for name, sql in await cursor.fetchall()}
+    if "after update on user_provider_secrets" in definitions.get("update_user_provider_secrets_timestamp", ""):
+        await conn.execute("DROP TRIGGER update_user_provider_secrets_timestamp")
+        await conn.execute(
+            """
+            CREATE TRIGGER update_user_provider_secrets_timestamp
+            AFTER UPDATE OF provider, encrypted_blob, key_hint, metadata, revoked_at ON user_provider_secrets
+            FOR EACH ROW WHEN NEW.updated_at IS OLD.updated_at
+            BEGIN
+                UPDATE user_provider_secrets SET updated_at = CURRENT_TIMESTAMP WHERE id = NEW.id;
+            END
+            """
+        )
+    if "after update on org_provider_secrets" in definitions.get("update_org_provider_secrets_timestamp", ""):
+        await conn.execute("DROP TRIGGER update_org_provider_secrets_timestamp")
+        await conn.execute(
+            """
+            CREATE TRIGGER update_org_provider_secrets_timestamp
+            AFTER UPDATE OF provider, encrypted_blob, key_hint, metadata, revoked_at ON org_provider_secrets
+            FOR EACH ROW WHEN NEW.updated_at IS OLD.updated_at
+            BEGIN
+                UPDATE org_provider_secrets SET updated_at = CURRENT_TIMESTAMP WHERE id = NEW.id;
+            END
+            """
+        )
+
+
 class DatabasePool:
     """Database connection pool manager supporting both PostgreSQL and SQLite"""
 
@@ -948,9 +983,10 @@ class DatabasePool:
         self._sqlite_uri: bool = False
         self._read_only = False
         self._sqlite_memory_anchor: sqlite3.Connection | None = None
+        self._backup_execution_ready = False
+        self._repository_readiness = None
         self._initialized = False
         self._lock = asyncio.Lock()
-        self._backup_execution_ready = False
         # Track the event loop this pool is attached to (Postgres only)
         self._loop: asyncio.AbstractEventLoop | None = None
 
@@ -1203,6 +1239,10 @@ class DatabasePool:
 
     async def _create_postgresql_schema(self):
         """Create PostgreSQL schema if it doesn't exist"""
+        from tldw_Server_API.app.core.DB_Management.authnz_backup_schedule_schema import (
+            install_backup_schedule_schema,
+        )
+
         schema_file = Path(__file__).parent.parent.parent.parent / "Databases" / "Postgres" / "Schema" / "postgresql_users.sql"
 
         schema_available = schema_file.exists()
@@ -1283,6 +1323,14 @@ class DatabasePool:
 
     async def _create_sqlite_schema(self):
         """Create SQLite schema if it doesn't exist"""
+        from tldw_Server_API.app.core.DB_Management.authnz_backup_schedule_schema import (
+            install_backup_schedule_schema,
+        )
+
+        db_path = self.db_path
+        if db_path is None:
+            raise DatabaseError("SQLite database path has not been resolved")
+
         schema_file = Path(__file__).parent.parent.parent.parent / "Databases" / "SQLite" / "Schema" / "sqlite_users.sql"
 
         schema_available = schema_file.exists()
@@ -1290,7 +1338,7 @@ class DatabasePool:
             logger.warning("Packaged SQLite schema file not found")
 
         try:
-            async with aiosqlite.connect(self.db_path, uri=self._sqlite_uri) as conn:
+            async with aiosqlite.connect(db_path, uri=self._sqlite_uri) as conn:
                 await configure_sqlite_connection_async(conn)
 
                 # Check if users table exists
@@ -1318,6 +1366,7 @@ class DatabasePool:
 
                 # Serialize legacy column discovery and ALTER across concurrently starting pools.
                 await conn.execute("BEGIN IMMEDIATE")
+                await _repair_provider_usage_triggers(conn)
                 await migrate_sqlite_ingestion_sources(conn)
                 await conn.execute(USAGE_ROLLUP_RETENTION_DDL)
                 for statement in native_quota_schema_statements(postgres=False):
@@ -1352,7 +1401,7 @@ class DatabasePool:
             # Don't raise in permissive contexts - schema might already exist
 
         # This schema is required even when legacy file harmonization is permissive.
-        async with aiosqlite.connect(self.db_path, uri=self._sqlite_uri) as conn:
+        async with aiosqlite.connect(db_path, uri=self._sqlite_uri) as conn:
             await install_backup_schedule_schema(conn, postgres=False)
             await conn.commit()
 
@@ -1919,6 +1968,7 @@ class DatabasePool:
                 self._sqlite_memory_anchor.close()
                 self._sqlite_memory_anchor = None
             self._initialized = False
+            self._repository_readiness = None
         logger.info("Database pool closed")
         if cancelled:
             raise asyncio.CancelledError
@@ -2192,6 +2242,7 @@ async def execute_migration(migration_sql: str) -> bool:
     try:
         pool = await get_db_pool()
         await pool.execute(migration_sql)
+        pool._repository_readiness = None
         logger.info("Migration executed successfully")
         return True
     except _AUTHNZ_DB_NONCRITICAL_EXCEPTIONS as e:
