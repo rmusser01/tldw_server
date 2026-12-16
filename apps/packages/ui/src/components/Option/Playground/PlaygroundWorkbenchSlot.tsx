@@ -254,7 +254,7 @@ export const PlaygroundWorkbenchSlot: React.FC<PlaygroundWorkbenchSlotProps> = (
               onClick={() => onTabChange(tab.id)}
               className={`inline-flex min-h-11 min-w-0 max-w-full items-center gap-1.5 rounded-md px-2.5 py-1 text-caption font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus lg:min-h-8 ${
                 selected
-                  ? "bg-surface2 text-text shadow-xs"
+                  ? "bg-surface2 text-text shadow-sm"
                   : "text-text-muted hover:bg-surface2/60 hover:text-text"
               }`}
             >

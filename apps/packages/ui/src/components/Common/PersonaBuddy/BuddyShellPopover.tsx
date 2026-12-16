@@ -237,7 +237,7 @@ export const BuddyShellPopover: React.FC<BuddyShellPopoverProps> = ({
             : ""}
         </div>
         {ambientPreferenceMessage ? (
-          <div role="status" className="text-warning">{ambientPreferenceMessage}</div>
+          <div role="status" className="text-warn">{ambientPreferenceMessage}</div>
         ) : null}
       </div>
       {liveControl ? (
@@ -268,7 +268,7 @@ export const BuddyShellPopover: React.FC<BuddyShellPopoverProps> = ({
           {needsApproval ? (
             <div
               data-testid="persona-buddy-approval-needed"
-              className="rounded-md border border-warning/40 bg-warning/10 px-2.5 py-2 text-xs font-medium text-text"
+              className="rounded-md border border-warn/40 bg-warn/10 px-2.5 py-2 text-xs font-medium text-text"
             >
               Needs approval
             </div>

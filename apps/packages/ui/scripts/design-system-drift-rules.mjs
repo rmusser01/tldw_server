@@ -102,10 +102,10 @@ function maskCssComments(value) {
 }
 
 /** Analyze styling syntax only; analyzed application code is never evaluated.
- * @param {{path:string, source:string, authority:Authority}} input
+ * @param {{path:string, source:string, authority:Authority, onUtility?:(base:string, line:number) => void}} input
  * @returns {Analysis}
  */
-export function analyzeDriftSource({ path, source, authority }) {
+export function analyzeDriftSource({ path, source, authority, onUtility }) {
   const surface = path.startsWith("apps/tldw-frontend/") ? "webui" : path.startsWith("apps/extension/") ? "extension" : path.startsWith("admin-ui/") ? "admin-ui" : "shared-ui"
   const tokens = authority.surfaces[surface]
   const otherColorNames = new Set(Object.values(authority.surfaces)
@@ -255,6 +255,7 @@ export function analyzeDriftSource({ path, source, authority }) {
       const offset = offsetAt(part.start)
       const variants = split(raw, /:/)
       const base = variants.at(-1)?.value.replace(/^!|!$/g, "") ?? ""
+      onUtility?.(base, location(offset).line)
       if (layoutUtility.test(base)) {
         const value = base.slice(base.indexOf("[") + 1, base.lastIndexOf("]")).replace(/_/g, " ")
         variables(value, () => offset)

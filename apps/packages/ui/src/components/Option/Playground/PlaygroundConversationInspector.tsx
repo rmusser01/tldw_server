@@ -421,7 +421,7 @@ export const PlaygroundConversationInspector: React.FC<
               onClick={() => setActiveView(view.id)}
               className={`inline-flex min-h-9 flex-1 items-center justify-center gap-1.5 rounded-md px-2 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus ${
                 isActive
-                  ? "bg-surface text-text shadow-xs border border-border"
+                  ? "bg-surface text-text shadow-sm border border-border"
                   : "border border-transparent text-text-muted hover:bg-surface/60 hover:text-text"
               }`}
             >

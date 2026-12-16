@@ -258,7 +258,7 @@ function ReactionPanel({
               <label>
                 {t("buddyReactions.artwork", "Persona artwork")}{" "}
                 <select
-                  className="rounded border border-border bg-background p-1"
+                  className="rounded border border-border bg-bg p-1"
                   value={id}
                   disabled={pending}
                   onChange={(e) => setId(e.target.value)}
