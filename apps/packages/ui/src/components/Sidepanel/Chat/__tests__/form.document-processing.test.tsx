@@ -65,6 +65,11 @@ describe("sidepanel document processing contract", () => {
     )
   })
 
+  it("uses the shared recovery guidance for a blocked send", () => {
+    expect(sidepanelFormSource).toContain("description: documentProcessingRecoveryHint(")
+    expect(sidepanelFormSource).not.toContain("firstBlockedOrFailed?.processingError")
+  })
+
   it("cancels stale preparation and rejects duplicate sidepanel sends", () => {
     expect(sidepanelFormSource).toContain("documentProcessingSelectionKey")
     expect(sidepanelFormSource).toContain("sidepanelDocumentPreparationRef")
