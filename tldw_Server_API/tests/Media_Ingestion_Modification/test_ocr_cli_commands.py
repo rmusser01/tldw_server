@@ -222,7 +222,10 @@ def test_failed_remote_uses_override_before_installed_module(no_dots, monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_workflow_can_report_a_command_timeout_without_private_output(monkeypatch, tmp_path):
+@pytest.mark.parametrize("output_format", ["text", "json"])
+async def test_workflow_can_report_a_command_timeout_without_private_output(
+    monkeypatch, tmp_path, output_format
+):
     from tldw_Server_API.app.core.Workflows.adapters import run_ocr_adapter
 
     monkeypatch.delenv("TEST_MODE", raising=False)
@@ -236,7 +239,9 @@ async def test_workflow_can_report_a_command_timeout_without_private_output(monk
         raise subprocess.TimeoutExpired(cmd, timeout, output=b"private output")
 
     monkeypatch.setattr(tesseract_cli, "run_ocr_command", expire)
-    result = await run_ocr_adapter({"image_uri": image.as_uri(), "backend": "tesseract", "output_format": "json"}, {})
+    result = await run_ocr_adapter(
+        {"image_uri": image.as_uri(), "backend": "tesseract", "output_format": output_format}, {}
+    )
     [warning] = result["warnings"]
     assert not result["text"]
     assert "timed out" in warning and "private" not in warning

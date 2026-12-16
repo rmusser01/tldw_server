@@ -74,3 +74,34 @@ async def test_backend_specific_structure_survives_workflow_and_pdf(requested, m
 
     for result in await _both_results(StructuredBackend(), requested, monkeypatch, tmp_path):
         assert result == rich.as_dict()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("requested", ["json", "html"])
+async def test_process_pdf_task_reports_actual_page_format_for_text_only_backend(
+    requested, monkeypatch, tmp_path
+):
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF import PDF_Processing_Lib as pdf_lib
+
+    pdf = tmp_path / "scan.pdf"
+    with pymupdf.open() as doc:
+        doc.new_page(width=72, height=72)
+        doc.save(pdf)
+
+    monkeypatch.setattr(tesseract_cli, "run_ocr_command", lambda *a, **kw: SimpleNamespace(stdout="scanned text\n"))
+    monkeypatch.setattr(pdf_lib, "_get_ocr_backend", lambda _name=None: tesseract_cli.TesseractCLIBackend())
+
+    result = await pdf_lib.process_pdf_task(
+        file_bytes=pdf.read_bytes(),
+        filename="scan.pdf",
+        perform_chunking=False,
+        perform_analysis=False,
+        enable_ocr=True,
+        ocr_backend="tesseract",
+        ocr_mode="always",
+        ocr_output_format=requested,
+    )
+    structured = result["analysis_details"]["ocr"]["structured"]
+    assert structured["format"] == "text"
+    assert structured["meta"]["output_format"] == requested
+    assert structured["pages"][0]["format"] == "text"
