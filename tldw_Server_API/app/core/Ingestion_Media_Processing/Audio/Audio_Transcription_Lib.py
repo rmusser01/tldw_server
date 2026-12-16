@@ -3854,11 +3854,14 @@ def _speech_to_text_planned(
             options["word_timestamps"] = True
         if execution_plan.prompt:
             options["initial_prompt"] = execution_plan.prompt
+        _check_cancel(cancel_check, label="whisper transcribe")
         segments_raw, info = model.transcribe(audio_input, **options)
         if callable(close_segments := getattr(segments_raw, "close", None)):
             lease.callback(close_segments)
+        _check_cancel(cancel_check, label="whisper segments")
         segments: list[dict[str, Any]] = []
         for segment in segments_raw:
+            _check_cancel(cancel_check, label="whisper segments")
             segments.append(
                 {
                     "start_seconds": segment.start,
@@ -3868,6 +3871,7 @@ def _speech_to_text_planned(
                     "Text": segment.text.strip(),
                 }
             )
+    _check_cancel(cancel_check, label="whisper segments")
     text = " ".join(str(segment["Text"]) for segment in segments).strip()
     if not text:
         raise STTTranscriptionError("No transcription produced")
@@ -4269,6 +4273,7 @@ def speech_to_text(
             if detected_lang:
                 logging.info(f"speech-to-text: Detected language: {detected_lang} (Confidence: {lang_prob:.2f})")
 
+            _check_cancel(cancel_check, label="whisper segments")
             segments = []
             for segment_chunk in segments_raw:
                 _check_cancel(cancel_check, label="whisper segments")
@@ -4301,6 +4306,7 @@ def speech_to_text(
                 segments.append(chunk)
                 logging.debug(f"Segment: [{chunk['start_seconds']:.2f}-{chunk['end_seconds']:.2f}] {chunk['Text'][:100]}...")
 
+        _check_cancel(cancel_check, label="whisper segments")
         if segments and include_metadata_header:
             segments[0]["Text"] = (
                 f"This text was transcribed using whisper model: {whisper_model}\n"

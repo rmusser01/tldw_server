@@ -252,6 +252,57 @@ async def test_cancelled_persona_decode_releases_only_after_native_exit(monkeypa
     assert model.closed == 1
 
 
+@pytest.mark.parametrize("planned", [False, True])
+@pytest.mark.parametrize("cancel_at", ["load", "transcribe", "segment", "end"])
+def test_cancelled_whisper_releases_slot_before_more_work(monkeypatch, planned, cancel_at):
+    from tldw_Server_API.tests.Audio.test_stt_execution_plan_local import _plan, _route
+
+    plan = None
+    if planned:
+        route = _route(
+            provider="faster-whisper", model_label="tiny", backend="ctranslate2", device="cpu", compute_type="int8"
+        )
+        plan = _plan(route, runtime_settings=(("compute_type", "int8"), ("device", "cpu"), ("model_path", "tiny")))
+    cancel = Event()
+    model = Model(device="cpu", compute_type="int8")
+    stages = []
+    closed = []
+
+    def reach(stage):
+        stages.append(stage)
+        if cancel_at == stage:
+            audio.unload_whisper_model()
+            cancel.set()
+
+    def load(**kwargs):
+        reach("load")
+        return model
+
+    def segments():
+        try:
+            reach("segment")
+            yield SimpleNamespace(start=0, end=1, text="partial")
+            reach("end")
+        finally:
+            closed.append(model.closed)
+
+    def transcribe(*args, **kwargs):
+        reach("transcribe")
+        return segments(), SimpleNamespace()
+
+    monkeypatch.setattr(audio, "check_model_exists", lambda name: True)
+    monkeypatch.setattr(audio, "WhisperModel", load)
+    monkeypatch.setattr(model, "transcribe", transcribe, raising=False)
+    with pytest.raises(audio.TranscriptionCancelled):
+        audio.speech_to_text(
+            np.zeros(16000, dtype=np.float32), whisper_model="tiny", execution_plan=plan, cancel_check=cancel.is_set
+        )
+    assert stages[-1] == cancel_at
+    assert closed == ([0] if cancel_at in ("segment", "end") else [])
+    assert model.closed == 1
+    assert len(audio.whisper_model_cache) == 0
+
+
 def test_batch_cancellation_closes_lazy_generator_before_retiring_native_model(monkeypatch):
     model = audio.get_whisper_model("tiny", "cpu")
     cancel = Event()
