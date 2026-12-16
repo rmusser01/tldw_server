@@ -1,10 +1,10 @@
+import { MenuButton } from "@/components/a11y/MenuButton"
 import React from "react"
 import type { InputRef } from "antd"
 import {
   Button,
   Checkbox,
   Collapse,
-  Dropdown,
   Input,
   List,
   Modal,
@@ -886,7 +886,13 @@ export const RagSearchBar: React.FC<Props> = ({
           <button key="ask" type="button" onClick={() => resultsDisplay.handleAsk(item)} className="text-primary hover:text-primaryStrong">{t("sidepanel:rag.actions.ask", "Ask")}</button>,
           <button key="preview" type="button" onClick={() => resultsDisplay.setPreviewItem(toPinnedResult(item))} className="text-primary hover:text-primaryStrong">{t("sidepanel:rag.actions.preview", "Preview")}</button>,
           <button key="open" type="button" onClick={() => resultsDisplay.handleOpen(item)} className="text-primary hover:text-primaryStrong">{t("sidepanel:rag.actions.open", "Open")}</button>,
-          <Dropdown key="copy" menu={resultsDisplay.copyMenu(item)}><button type="button" className="text-primary hover:text-primaryStrong">{t("sidepanel:rag.actions.copy", "Copy")}</button></Dropdown>,
+          <MenuButton key="copy" menu={resultsDisplay.copyMenu(item)}>
+            {(triggerProps) => (
+              <button {...triggerProps} type="button" className="text-primary hover:text-primaryStrong">
+                {t("sidepanel:rag.actions.copy", "Copy")}
+              </button>
+            )}
+          </MenuButton>,
           <button key="pin" type="button" onClick={() => resultsDisplay.handlePin(item)} className="text-primary hover:text-primaryStrong">{t("sidepanel:rag.actions.pin", "Pin")}</button>
         ]}
       >
@@ -1373,9 +1379,23 @@ export const RagSearchBar: React.FC<Props> = ({
             <div className="flex items-center gap-2">
               <Button size="small" onClick={() => { void (async () => { const resolvedPinned = await withFullMediaTextIfAvailable(resultsDisplay.previewItem!); onInsert(formatRagResult(resolvedPinned, "markdown")) })() }}>{t("sidepanel:rag.actions.insert", "Insert")}</Button>
               <Button size="small" onClick={() => resultsDisplay.handleAsk({ content: resultsDisplay.previewItem!.snippet, metadata: { url: resultsDisplay.previewItem!.url, source: resultsDisplay.previewItem!.source, title: resultsDisplay.previewItem!.title } })}>{t("sidepanel:rag.actions.ask", "Ask")}</Button>
-              <Dropdown menu={resultsDisplay.copyMenu({ content: resultsDisplay.previewItem.snippet, metadata: { url: resultsDisplay.previewItem.url, source: resultsDisplay.previewItem.source, title: resultsDisplay.previewItem.title } })}>
-                <Button size="small">{t("sidepanel:rag.actions.copy", "Copy")}</Button>
-              </Dropdown>
+              <MenuButton
+                getPopupContainer={(trigger) => trigger.closest<HTMLElement>('[role="dialog"]') ?? trigger.ownerDocument.body}
+                menu={resultsDisplay.copyMenu({
+                  content: resultsDisplay.previewItem.snippet,
+                  metadata: {
+                    url: resultsDisplay.previewItem.url,
+                    source: resultsDisplay.previewItem.source,
+                    title: resultsDisplay.previewItem.title
+                  }
+                })}
+              >
+                {(triggerProps) => (
+                  <Button {...triggerProps} size="small">
+                    {t("sidepanel:rag.actions.copy", "Copy")}
+                  </Button>
+                )}
+              </MenuButton>
             </div>
           </div>
         )}

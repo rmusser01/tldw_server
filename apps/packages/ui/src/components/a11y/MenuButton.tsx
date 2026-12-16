@@ -11,7 +11,7 @@ type MenuTriggerProps = {
   "aria-controls"?: string
 }
 
-type MenuButtonProps = Pick<DropdownProps, "disabled" | "open" | "placement"> & {
+type MenuButtonProps = Pick<DropdownProps, "disabled" | "getPopupContainer" | "open" | "placement"> & {
   menu: NonNullable<DropdownProps["menu"]>
   onOpenChange?: (open: boolean) => void
   children: (props: MenuTriggerProps) => React.ReactElement
@@ -21,6 +21,7 @@ type MenuButtonProps = Pick<DropdownProps, "disabled" | "open" | "placement"> & 
 export function MenuButton({
   children,
   disabled,
+  getPopupContainer,
   menu,
   onOpenChange,
   open,
@@ -65,6 +66,7 @@ export function MenuButton({
     <Dropdown
       destroyOnHidden
       disabled={disabled}
+      getPopupContainer={getPopupContainer}
       open={isOpen}
       placement={placement}
       trigger={["click"]}

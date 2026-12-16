@@ -1,5 +1,6 @@
 import React from "react"
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { RagSearchBar } from "../RagSearchBar"
 
@@ -95,6 +96,36 @@ describe("RagSearchBar input ownership", () => {
     rerender(<RagSearchBar {...props} open autoFocus={false} />)
     flushFrames()
     expect(focus).not.toHaveBeenCalled()
+  })
+
+  it.each(["result", "preview"])("supports keyboard copying from the %s", async (surface) => {
+    vi.unstubAllGlobals()
+    const user = userEvent.setup()
+    ragSearch.mockResolvedValueOnce({
+      results: [{ content: "Orbital mechanics", metadata: { title: "Space" } }]
+    })
+    render(<RagSearchBar {...props} open autoFocus={false} />)
+    const input = screen.getByRole("textbox", { name: "Search query" })
+    fireEvent.change(input, { target: { value: "orbit" } })
+    fireEvent.keyDown(input, { key: "Enter", code: "Enter", charCode: 13 })
+    const preview = await screen.findByRole("button", { name: "Preview" })
+    if (surface === "preview") await user.click(preview)
+    const scope = surface === "preview" ? within(await screen.findByRole("dialog")) : screen
+    const copy = scope.getByRole("button", { name: "Copy" })
+    expect(copy).toHaveAttribute("aria-haspopup", "menu")
+    copy.focus()
+    await user.keyboard("{Enter}")
+    const first = await screen.findByRole("menuitem", { name: "Copy as Markdown" })
+    await waitFor(() => expect(first).toHaveFocus())
+    if (surface === "preview") expect(first.closest('[role="dialog"]')).toBe(copy.closest('[role="dialog"]'))
+    expect(copy).toHaveAttribute("aria-expanded", "true")
+    await user.keyboard("{Escape}")
+    expect(copy).toHaveFocus()
+    expect(copy).toHaveAttribute("aria-expanded", "false")
+    await user.keyboard("{Enter}")
+    const text = await screen.findByRole("menuitem", { name: "Copy as text" })
+    fireEvent.keyDown(text, { key: "Enter", keyCode: 13 })
+    expect(await navigator.clipboard.readText()).toContain("Orbital mechanics")
   })
 
   it("submits the edited query and filters through the search state hook", async () => {
