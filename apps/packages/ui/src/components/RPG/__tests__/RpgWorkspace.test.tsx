@@ -1,6 +1,13 @@
 import "@testing-library/jest-dom/vitest"
 import React from "react"
-import { act, render, screen, waitFor } from "@testing-library/react"
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within
+} from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { MemoryRouter } from "react-router-dom"
@@ -145,12 +152,29 @@ function setup({ empty = false, adapter = "fate" } = {}) {
         return { ...active, current_snapshot_version: currentSnapshot }
       case "/sessions/2/proposals":
         return results(proposals)
+      case "/shared/15/sessions/2":
+        return {
+          owner_id: 15,
+          session_id: 2,
+          role: "player",
+          actor_ids: ["r"],
+          actors: { r: { name: "Rowan" } },
+          messages: [
+            { message_id: "hello", actor_id: "GM", text: "Welcome aboard" }
+          ],
+          round: 2,
+          current: "r",
+          last_event_sequence: 17
+        }
       case "/sessions/2/snapshot":
         return {
           snapshot_version: 3,
           last_event_sequence: 4,
           snapshot: {
             scene: { title: "Foggy harbor" },
+            table_messages: [
+              { actor_id: "a", text: "Can you see the ship?", message_id: "m1" }
+            ],
             actors: { a: { name: "Morgan", hp: 9 } }
           }
         }
@@ -223,6 +247,87 @@ const button = (name: string) =>
 beforeEach(() => vi.resetAllMocks())
 
 describe("RPG session workspace", () => {
+  it("opens Solo with the saved scene and gameplay tools and no public composer", async () => {
+    const { mount } = setup()
+    mount()
+    expect(await button("Play Solo")).toHaveAttribute("aria-pressed", "true")
+    await screen.findByRole("heading", { name: "Foggy harbor" })
+    expect(await button("Link chat")).toBeEnabled()
+    expect(await button("Create map")).toBeEnabled()
+    expect(screen.queryByLabelText("Public message")).toBeNull()
+    expect(screen.queryByText("Manage party")).toBeNull()
+    expect(screen.queryByText("Can you see the ship?")).toBeNull()
+  })
+  it("hosts from the active campaign and only publishes explicit narration", async () => {
+    const { mount, user, writes } = setup()
+    mount()
+    await user.click(await button("Host a Game"))
+    const feed = await screen.findByRole("list", { name: "Table messages" })
+    expect(within(feed).getByText("Can you see the ship?")).toBeVisible()
+    expect(within(feed).getByText("Morgan")).toBeVisible()
+    expect(within(feed).queryByText("Follow the tide")).toBeNull()
+    expect(screen.queryByRole("button", { name: "Link chat" })).toBeNull()
+    expect(screen.getByText("Manage party")).toBeVisible()
+    fireEvent.change(screen.getByLabelText("Public message"), {
+      target: { value: "All aboard" }
+    })
+    await user.click(await button("Send message"))
+    await waitFor(() => expect(writes).toHaveLength(1))
+    expect(writes[0]).toMatchObject({
+      path: "/sessions/2/events",
+      body: {
+        expected_last_event_sequence: 4,
+        events: [
+          {
+            event_type: "table.message",
+            event_payload: { actor_id: "GM", text: "All aboard" }
+          }
+        ]
+      }
+    })
+  })
+  it("removes public narration and party editing after archiving a hosted session", async () => {
+    const { mount, user } = setup()
+    mount()
+    await user.click(await button("Host a Game"))
+    await screen.findByLabelText("Public message")
+    await user.click(await button("Archive session"))
+    await button("Restore session")
+    expect(screen.queryByLabelText("Public message")).toBeNull()
+    expect(screen.queryByText("Manage party")).toBeNull()
+  })
+  it("replaces all owner tools with the invited player's table and drops it on leave", async () => {
+    const { mount, user, writes } = setup()
+    mount()
+    await screen.findByText("Follow the tide")
+    await user.click(await button("Join a Game"))
+    expect(screen.queryByLabelText("Campaign")).toBeNull()
+    expect(screen.queryByText("Follow the tide")).toBeNull()
+    expect(screen.queryByLabelText("Session note")).toBeNull()
+    fireEvent.change(screen.getByLabelText("Join code"), {
+      target: { value: "15/2" }
+    })
+    await user.click(await button("Join"))
+    await screen.findByText("Welcome aboard")
+    expect(screen.getByLabelText("Act as")).toHaveValue("r")
+    fireEvent.change(screen.getByLabelText("Public action"), {
+      target: { value: "On deck" }
+    })
+    await user.click(await button("Send action"))
+    await waitFor(() =>
+      expect(writes[0]).toMatchObject({
+        path: "/shared/15/sessions/2/actions",
+        body: {
+          expected_last_event_sequence: 17,
+          actor_id: "r",
+          text: "On deck"
+        }
+      })
+    )
+    await user.click(await button("Leave"))
+    expect(screen.queryByText("Welcome aboard")).toBeNull()
+    expect(screen.queryByLabelText("Public action")).toBeNull()
+  })
   it("receives a newer snapshot while the GM is watching the map", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] })
     try {

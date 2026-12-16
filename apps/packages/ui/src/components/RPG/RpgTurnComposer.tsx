@@ -34,7 +34,12 @@ type Turn = {
   evidence?: GmEvidence
   roll?: Record<string, unknown>
 }
-type Props = { sessionId: number; chatId: string; onRefresh: () => void }
+type Props = {
+  defaultGm?: boolean
+  sessionId: number
+  chatId: string
+  onRefresh: () => void
+}
 type GmContext = { session: RpgSession; evidence: GmEvidence }
 type Pending = RoleplayResumeRecovery & { owner: string; gm?: GmContext }
 type Write = { key: string; attempted?: boolean }
@@ -59,12 +64,17 @@ function submitLabel(step: Step | undefined, retry: boolean) {
 }
 
 /** The parent remounts this component on account, session or conversation changes. */
-export function RpgTurnComposer({ sessionId, chatId, onRefresh }: Props) {
+export function RpgTurnComposer({
+  sessionId,
+  chatId,
+  onRefresh,
+  defaultGm = false
+}: Props) {
   const [draft, setDraft] = useState("")
   const [turns, setTurns] = useState<Turn[]>([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
-  const [gmMode, setGmMode] = useState(false)
+  const [gmMode, setGmMode] = useState(defaultGm)
   const [step, setStep] = useState<Step>()
   const [notice, setNotice] = useState("")
   const transport = useRef<AbortController | null>(null)

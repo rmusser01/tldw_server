@@ -123,6 +123,21 @@ describe("linked RPG actions", () => {
       })
     )
   })
+  it("lets solo players start with the AI GM and opt out before sending", () => {
+    render(
+      <RpgTurnComposer
+        sessionId={12}
+        chatId="chat"
+        onRefresh={vi.fn()}
+        defaultGm
+      />
+    )
+    const gm = screen.getByRole("checkbox", { name: "AI GM" })
+    expect(gm).toBeChecked()
+    fireEvent.click(gm)
+    expect(gm).not.toBeChecked()
+    expect(api.appendRoleplayResumeInput).not.toHaveBeenCalled()
+  })
   const send = (gm = false) => {
     const view = render(
       <RpgTurnComposer sessionId={12} chatId="chat" onRefresh={vi.fn()} />

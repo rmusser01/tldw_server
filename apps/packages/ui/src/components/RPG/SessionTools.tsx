@@ -1,5 +1,4 @@
 import { CustomParty } from "./CustomRules"
-import { PartyManager } from "./SharedCampaign"
 import { CampaignRecap } from "./CampaignRecap"
 import { EncounterTracker } from "./EncounterTracker"
 import { CharacterSheets } from "./CharacterSheets"
@@ -7,7 +6,12 @@ import { record, Roll } from "./Roll"
 import React, { useState } from "react"
 import { BookOpen, Dices, MapPin } from "lucide-react"
 import { Button } from "@/components/Common/Button"
-import { rpg, type RpgSession, type RpgEvent } from "@/services/tldw/rpg"
+import {
+  rpg,
+  type RpgSession,
+  type RpgSnapshot,
+  type RpgEvent
+} from "@/services/tldw/rpg"
 import { safeExternalUrl } from "@/utils/safe-external-url"
 import {
   ReadStatus,
@@ -18,17 +22,16 @@ import {
   useRpgWrite
 } from "./workspace-data"
 
-export function SessionTools({
-  session,
-  readOnly
-}: {
+type ToolsProps = {
   session: RpgSession
   readOnly: boolean
-}) {
+  snapshot: ReturnType<typeof useRpgRead<RpgSnapshot>>
+}
+export function SessionTools({ session, readOnly, snapshot }: ToolsProps) {
   return (
     <aside aria-label="Session tools" className="min-w-0 space-y-4">
+      <State session={session} readOnly={readOnly} snapshot={snapshot} />
       {!readOnly && <Dice session={session} />}
-      <State session={session} readOnly={readOnly} />
       <Rules id={session.id} />
     </aside>
   )
@@ -71,24 +74,12 @@ function Fields({ data }: { data: Record<string, unknown> }) {
   )
 }
 
-function State({
-  session,
-  readOnly
-}: {
-  session: RpgSession
-  readOnly: boolean
-}) {
-  const snapshot = useRpgRead(
-    ["snapshot", session.id, session.current_snapshot_version],
-    (signal) =>
-      rpg.snapshot(session.id, session.current_snapshot_version, signal),
-    true,
-    true
-  )
+function State({ session, readOnly, snapshot }: ToolsProps) {
   const data = snapshot.data?.snapshot ?? {}
   const sections = Object.entries(data).filter(
     ([key, value]) =>
       ![
+        "table_messages",
         "custom_rules",
         "scene",
         "notes",
@@ -111,7 +102,10 @@ function State({
       </h3>
       <ReadStatus query={snapshot} label="game state" />
       {snapshot.data && (
-        <fieldset className="min-w-0" disabled={snapshot.isPlaceholderData}>
+        <fieldset
+          className="min-w-0"
+          disabled={snapshot.isPlaceholderData || snapshot.isError}
+        >
           {session.custom_rules ? (
             <CustomParty
               session={session}
@@ -130,11 +124,6 @@ function State({
             session={session}
             actors={data.actors}
             encounter={data.encounter}
-            readOnly={readOnly}
-          />
-          <PartyManager
-            session={session}
-            actors={data.actors}
             readOnly={readOnly}
           />
           <CampaignRecap

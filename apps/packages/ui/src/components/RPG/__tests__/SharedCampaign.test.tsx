@@ -4,6 +4,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { TabletopScene } from "../TabletopScene"
+import { HostConversation } from "../TableConversation"
 import { PartyManager, SharedCampaign } from "../SharedCampaign"
 
 const request = vi.hoisted(() => vi.fn())
@@ -77,7 +78,6 @@ async function join(withBoard = false) {
       }
     />
   )
-  fireEvent.click(screen.getByText("Join shared session"))
   await screen.findByLabelText("Join code")
   change("Join code", "10/2")
   fireEvent.click(button("Join"))
@@ -137,8 +137,32 @@ describe("GM party access", () => {
     )
   })
 
+  it("previews just the current scene title without posting or replacing a DM draft", () => {
+    mount(
+      <HostConversation
+        session={session}
+        state={{ actors, scene: { title: "Greywake", summary: "Hidden clue" } }}
+        readOnly={false}
+        stale={false}
+      />
+    )
+    fireEvent.click(button("Insert scene title"))
+    expect(screen.getByLabelText("Public message")).toHaveValue("Greywake")
+    expect(posts()).toHaveLength(0)
+    change("Public message", "At the docks")
+    expect(button("Insert scene title")).toBeDisabled()
+    expect(screen.getByLabelText("Public message")).toHaveValue("At the docks")
+  })
+
   it("records a public message only when explicitly sent by the GM", async () => {
-    await manage()
+    mount(
+      <HostConversation
+        session={session}
+        state={{ actors }}
+        readOnly={false}
+        stale={false}
+      />
+    )
     expect(button("Send message")).toBeDisabled()
     request.mockRejectedValueOnce({ status: 503 })
     change("Public message", " Hello everyone. ")
@@ -247,7 +271,6 @@ describe("Shared session", () => {
 
   it("rejects malformed codes and unsafe IDs before requesting a session", async () => {
     mount(<SharedCampaign />)
-    fireEvent.click(screen.getByText("Join shared session"))
     await screen.findByLabelText("Join code")
     for (const code of [
       "10/0",
