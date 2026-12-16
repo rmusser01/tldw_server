@@ -727,7 +727,7 @@ class TestValidateProviderKey:
         request = _make_mock_request()
         response = await validate_provider_key(body, request)
         assert response.valid is False
-        assert response.error is not None
+        assert response.error == "Key validation is unsupported for this provider."
         assert load_calls == 0
         assert adapter.call_count == 0
 
@@ -765,9 +765,38 @@ class TestValidateProviderKey:
 
         assert response.provider == "ollama"
         assert response.valid is False
-        assert response.error is not None
+        assert response.error == "Key validation is unsupported for this provider."
         assert load_calls == 0
         assert adapter.call_count == 0
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("failure", "expected_code"),
+        [
+            (ChatBadRequestError, "provider_configuration_invalid"),
+            (ChatRateLimitError, "provider_unavailable"),
+            (ChatAuthenticationError, "provider_authentication_failed"),
+            (None, None),
+        ],
+    )
+    async def test_anthropic_validation_requires_positive_adapter_result(
+        self, monkeypatch: pytest.MonkeyPatch, failure: type[Exception] | None, expected_code: str | None
+    ) -> None:
+        """Only an accepted response confirms the key."""
+        problem = failure(message="private upstream detail", provider="anthropic") if failure else None
+        adapter = _RecordingValidationAdapter(problem)
+        _install_config_validation_adapter_boundary(
+            monkeypatch,
+            adapters={"anthropic": adapter},
+            snapshot_loader=lambda: {"anthropic_api": {"model": "fixture-model"}},
+        )
+        response = await validate_provider_key(
+            ProviderValidateRequest(provider="anthropic", api_key="caller-test-value"),
+            _make_mock_request(),
+        )
+        assert adapter.call_count == 1
+        assert response.valid is (failure is None)
+        assert response.error == (PROVIDER_STREAM_ERROR_MESSAGES[expected_code] if expected_code else None)
 
     @pytest.mark.asyncio
     async def test_successful_validation(

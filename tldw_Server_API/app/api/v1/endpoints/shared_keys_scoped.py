@@ -1,11 +1,15 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import NoReturn
+from typing import Any, NoReturn
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from loguru import logger
 
+import tldw_Server_API.app.core.AuthNZ.database as _database
+import tldw_Server_API.app.core.Provider_Credentials.byok_helpers as _byok_helpers
+import tldw_Server_API.app.core.Provider_Credentials.repos.org_provider_secrets_repo as _org_provider_secrets_repo
+import tldw_Server_API.app.core.Provider_Credentials.user_provider_secrets as _user_provider_secrets
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     _authnz_busy_http_exception,
     get_auth_principal,
@@ -29,7 +33,7 @@ from tldw_Server_API.app.core.AuthNZ.membership_writer import (
     MembershipAuthorizationError,
     MembershipScopeNotFound,
 )
-from tldw_Server_API.app.core.AuthNZ.orgs_teams import list_org_members, list_team_members
+from tldw_Server_API.app.core.AuthNZ.orgs_teams import get_org_member, get_team_member
 from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.Chat.Chat_Deps import ChatAPIError
@@ -51,10 +55,6 @@ from tldw_Server_API.app.core.Provider_Credentials.user_provider_secrets import 
     build_secret_payload,
     key_hint_for_api_key,
 )
-import tldw_Server_API.app.core.AuthNZ.database as _database
-import tldw_Server_API.app.core.Provider_Credentials.byok_helpers as _byok_helpers
-import tldw_Server_API.app.core.Provider_Credentials.repos.org_provider_secrets_repo as _org_provider_secrets_repo
-import tldw_Server_API.app.core.Provider_Credentials.user_provider_secrets as _user_provider_secrets
 
 router = APIRouter(prefix="", tags=["org-team-keys"])
 _ADMIN_CLAIM_PERMISSIONS = PLATFORM_ADMIN_PERMISSIONS  # see core/AuthNZ/platform_admin.py
@@ -87,10 +87,14 @@ async def _get_shared_byok_repo() -> AuthnzOrgProviderSecretsRepo:
         raise _authnz_busy_http_exception() from exc
 
 
-def _is_manager(role: str | None) -> bool:
-    if not role:
-        return False
-    return str(role).lower() in {"owner", "admin", "lead"}
+def _is_active_manager(member: dict[str, Any] | None, user_id: int) -> bool:
+    """Require the caller's current, active manager membership."""
+    return (
+        member is not None
+        and member.get("user_id") == user_id
+        and str(member.get("status") or "").strip().lower() == "active"
+        and str(member.get("role") or "").lower() in {"owner", "admin", "lead"}
+    )
 
 
 def _is_admin_principal(principal: AuthPrincipal) -> bool:
@@ -140,15 +144,9 @@ async def _require_org_manager(principal: AuthPrincipal, org_id: int) -> None:
     if _is_admin_principal(principal):
         return
     try:
-        members = await list_org_members(org_id=org_id, limit=1000, offset=0)
-        uid = int(principal.user_id)
-        for m in members:
-            if (
-                int(m.get("user_id")) == uid
-                and str(m.get("status") or "").strip().lower() == "active"
-                and _is_manager(m.get("role"))
-            ):
-                return
+        member = await get_org_member(org_id=org_id, user_id=principal.user_id)
+        if _is_active_manager(member, principal.user_id):
+            return
     except _BUSY_ERRORS as exc:
         raise _authnz_busy_http_exception() from exc
     except Exception:
@@ -162,15 +160,9 @@ async def _require_team_manager(principal: AuthPrincipal, team_id: int) -> None:
     if _is_admin_principal(principal):
         return
     try:
-        members = await list_team_members(team_id)
-        uid = int(principal.user_id)
-        for m in members:
-            if (
-                int(m.get("user_id")) == uid
-                and str(m.get("status") or "").strip().lower() == "active"
-                and _is_manager(m.get("role"))
-            ):
-                return
+        member = await get_team_member(team_id=team_id, user_id=principal.user_id)
+        if _is_active_manager(member, principal.user_id):
+            return
     except _BUSY_ERRORS as exc:
         raise _authnz_busy_http_exception() from exc
     except Exception:

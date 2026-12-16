@@ -179,7 +179,7 @@ async def test_require_org_manager_backend_failure_log_is_sanitized(monkeypatch)
         raise RuntimeError("org membership backend exploded at /private/shared-keys.db")
 
     monkeypatch.setattr(routes, "logger", logger_stub)
-    monkeypatch.setattr(routes, "list_org_members", fail_membership_lookup)
+    monkeypatch.setattr(routes, "get_org_member", fail_membership_lookup)
 
     with pytest.raises(HTTPException) as exc_info:
         await routes._require_org_manager(_non_admin_principal(), org_id=42)
@@ -193,11 +193,11 @@ async def test_require_org_manager_backend_failure_log_is_sanitized(monkeypatch)
 async def test_require_team_manager_backend_failure_log_is_sanitized(monkeypatch) -> None:
     logger_stub = _LoggerStub()
 
-    async def fail_membership_lookup(_team_id):
+    async def fail_membership_lookup(**_kwargs):
         raise RuntimeError("team membership backend exploded at /private/shared-keys.db")
 
     monkeypatch.setattr(routes, "logger", logger_stub)
-    monkeypatch.setattr(routes, "list_team_members", fail_membership_lookup)
+    monkeypatch.setattr(routes, "get_team_member", fail_membership_lookup)
 
     with pytest.raises(HTTPException) as exc_info:
         await routes._require_team_manager(_non_admin_principal(), team_id=42)
@@ -208,23 +208,23 @@ async def test_require_team_manager_backend_failure_log_is_sanitized(monkeypatch
 
 
 @pytest.mark.parametrize(
-    ("checker_name", "list_name", "identifier_name"),
+    ("checker_name", "lookup_name", "identifier_name"),
     (
-        ("_require_org_manager", "list_org_members", "org_id"),
-        ("_require_team_manager", "list_team_members", "team_id"),
+        ("_require_org_manager", "get_org_member", "org_id"),
+        ("_require_team_manager", "get_team_member", "team_id"),
     ),
 )
 @pytest.mark.asyncio
 async def test_inactive_scope_manager_is_rejected(
     monkeypatch,
     checker_name: str,
-    list_name: str,
+    lookup_name: str,
     identifier_name: str,
 ) -> None:
-    async def _inactive_members(*_args, **_kwargs):
-        return [{"user_id": 7, "role": "admin", "status": "inactive"}]
+    async def _inactive_member(*_args, **_kwargs):
+        return {"user_id": 7, "role": "admin", "status": "inactive"}
 
-    monkeypatch.setattr(routes, list_name, _inactive_members)
+    monkeypatch.setattr(routes, lookup_name, _inactive_member)
 
     with pytest.raises(HTTPException) as exc_info:
         await getattr(routes, checker_name)(

@@ -882,7 +882,7 @@ async def validate_provider_key(body: ProviderValidateRequest, request: Request)
         return ProviderValidateResponse(
             provider=provider_input,
             valid=False,
-            error=PROVIDER_STREAM_ERROR_MESSAGES["provider_configuration_invalid"],
+            error="Key validation is unsupported for this provider.",
         )
 
     custom_number = custom_openai_provider_number(provider)
@@ -890,7 +890,7 @@ async def validate_provider_key(body: ProviderValidateRequest, request: Request)
         return ProviderValidateResponse(
             provider=provider,
             valid=False,
-            error=PROVIDER_STREAM_ERROR_MESSAGES["provider_configuration_invalid"],
+            error="Key validation is unsupported for this provider.",
         )
 
     try:
