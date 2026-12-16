@@ -138,10 +138,10 @@ class HyperparameterOptimizer:
 
                 if param in ["max_tokens"]:
                     # Integer parameters
-                    params[param] = random.randint(int(min_val), int(max_val))
+                    params[param] = random.randint(int(min_val), int(max_val))  # nosec B311 - integer search sample
                 else:
                     # Float parameters
-                    params[param] = random.uniform(min_val, max_val)
+                    params[param] = random.uniform(min_val, max_val)  # nosec B311 - continuous search sample
 
         return params
 
@@ -600,7 +600,7 @@ class GeneticOptimizer:
                 child = await self._crossover(parent1, parent2)
 
                 # Mutation
-                if random.random() < mutation_rate:
+                if random.random() < mutation_rate:  # nosec B311 - mutation rate sampling
                     child = await self._mutate(child)
 
                 new_population.append(child)
@@ -691,7 +691,7 @@ Variation:"""
     def _tournament_select(self, fitness_scores: list[tuple[dict, float]],
                           tournament_size: int = 3) -> dict[str, Any]:
         """Tournament selection."""
-        tournament = random.sample(fitness_scores, min(tournament_size, len(fitness_scores)))
+        tournament = random.sample(fitness_scores, min(tournament_size, len(fitness_scores)))  # nosec B311 - tournament selection
         tournament.sort(key=lambda x: x[1], reverse=True)
         return tournament[0][0]
 
@@ -761,7 +761,7 @@ Mutated user prompt:"""
             ]
 
             return {
-                "user_prompt": (individual.get("user_prompt", "") + random.choice(mutations)).strip(),
+                "user_prompt": (individual.get("user_prompt", "") + random.choice(mutations)).strip(),  # nosec B311 - mutation selection
                 "system_prompt": individual.get("system_prompt", "")
             }
 
@@ -794,7 +794,7 @@ Mutated user prompt:"""
         # Build a unique name to avoid UNIQUE(project_id, name, version_number) collisions
         # when creating many temporary prompts during optimization/evaluation.
         # Keep a readable base name while guaranteeing uniqueness.
-        unique_suffix = f"{int(datetime.utcnow().timestamp()*1000)}-{random.randint(0, 99999):05d}"
+        unique_suffix = f"{int(datetime.utcnow().timestamp()*1000)}-{random.randint(0, 99999):05d}"  # nosec B311 - display name collision reduction
         prompt_name = f"Genetic Prompt {unique_suffix}"
 
         candidate = self.db.create_prompt(
