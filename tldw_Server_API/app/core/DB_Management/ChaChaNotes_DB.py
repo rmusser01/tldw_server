@@ -1058,7 +1058,7 @@ class CharactersRAGDB:
         def unsynced_conversation_is_foreign(self, *, conversation_id: str, sync_client_id: str) -> bool: ...
 
         def update_conversation(
-            self, conversation_id: str, update_data: dict[str, Any], expected_version: int
+            self, conversation_id: str, update_data: dict[str, Any], expected_version: int, *, conn: Any | None = None
         ) -> bool | None: ...
 
         def restore_conversation(
@@ -1068,6 +1068,12 @@ class CharactersRAGDB:
         def count_keywords(self) -> int: ...
 
         def add_message(self, msg_data: dict[str, Any], *, conn: Any | None = None) -> str | None: ...
+
+        def append_message_image(
+            self, message_id: str, image_bytes: bytes, mime_type: str, *, commit: bool = True, conn: Any | None = None
+        ) -> int: ...
+
+        def get_message_images(self, message_id: str, *, strict: bool = False) -> list[dict[str, Any]]: ...
 
         def insert_or_validate_user_turn(
             self,

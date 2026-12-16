@@ -1486,6 +1486,8 @@ export type ApiPath =
   | "/api/v1/prompt-studio/evaluations"
   | "/api/v1/prompt-studio/evaluations/{evaluation_id}"
   | "/api/v1/prompt-studio/optimizations"
+  | "/api/v1/prompt-studio/optimizations/ablation/create"
+  | "/api/v1/prompt-studio/optimizations/ablation/preview"
   | "/api/v1/prompt-studio/optimizations/bootstrap/preview"
   | "/api/v1/prompt-studio/optimizations/cancel/{optimization_id}"
   | "/api/v1/prompt-studio/optimizations/compare"

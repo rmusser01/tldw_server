@@ -148,6 +148,8 @@ if PSYCOPG2_AVAILABLE:
     class _PublicationPostgreSQLCursor(psycopg.Cursor):
         """Retained native cursors consult the current connection fence."""
 
+        connection: "_PublicationPostgreSQLConnection"
+
         def execute(self, query, params=None, **kwargs):
             with self.connection._publication_dispatch():
                 query, params = self.connection._publication_bindings(self, query, params)
