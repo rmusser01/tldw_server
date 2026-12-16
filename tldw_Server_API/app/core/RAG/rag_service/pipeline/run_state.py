@@ -43,7 +43,6 @@ if TYPE_CHECKING:
     class _RerankerClient(Protocol):
         used: bool
 
-
 # (group, name) of every parameter the pipeline body assigns; frozen by test_rag_pipeline_types.py.
 MUTATED_PARAMS: tuple[tuple[str, str], ...] = (
     ("verification", "adaptive_time_budget_sec"),
@@ -90,10 +89,6 @@ class EarlyReturn(Exception):
 
 class PipelineState:
     """One call's mutable state; ``rcfg`` is the frozen configuration it started from."""
-
-    claims_payload: list[dict[str, Any]] | None
-    factuality_payload: dict[str, Any] | None
-    retrieval_search_mode: Literal["fts", "vector", "hybrid"]
 
     __slots__: tuple[str, ...] = (
         "rcfg",
@@ -299,7 +294,7 @@ class PipelineState:
         claims_handle: ProviderCallCredentials | None
         claims_payload: list[dict[str, Any]] | None
         claims_state: dict[str, bool]
-        config: RetrievalConfigType
+        config: RetrievalConfigType | None
         context: str
         context_docs: list[up.Document]
         documents: list[up.Document]
@@ -327,7 +322,7 @@ class PipelineState:
         retrieval_cache_eligible: bool
         retrieval_scalar_overrides_applied: bool
         retrieval_start: float
-        retriever: MultiDatabaseRetrieverType
+        retriever: MultiDatabaseRetrieverType | None
         selected_strategy: RerankingStrategy
         skip_claims_due_to_groundedness: bool
         standard_evidence_coordinated: bool

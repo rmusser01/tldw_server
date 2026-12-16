@@ -265,10 +265,10 @@ async def test_citation_refresh_does_not_repeat_filtering_or_chain_extraction(mo
     up.EvidenceChainBuilder.assert_not_called()
 
 
-def test_media_evidence_handles_unset_pipeline_state_slots_and_respects_safety_filters() -> None:
+async def test_media_evidence_handles_unset_pipeline_state_slots_and_respects_safety_filters() -> None:
     """Cache-hit states with unset slots must not raise UnboundLocalError, and safety filters disable fresh DB reads."""
     from tldw_Server_API.app.core.RAG.rag_service.pipeline.claims import _optional_state_attr, media_evidence
-    from tldw_Server_API.app.core.RAG.rag_service.pipeline.prepare import init_run
+    from tldw_Server_API.app.core.RAG.rag_service.pipeline.prepare import init_run, prepare_request
     from tldw_Server_API.app.core.RAG.rag_service.pipeline.run_config import RagRunConfig
     from tldw_Server_API.app.core.RAG.rag_service.pipeline.run_state import PipelineState
 
@@ -280,28 +280,28 @@ def test_media_evidence_handles_unset_pipeline_state_slots_and_respects_safety_f
     assert _optional_state_attr(raw_state, "retriever") is None
     assert _optional_state_attr(raw_state, "config") is None
 
-    registry = MultiDatabaseRetriever({})
     base_cfg = RagRunConfig.from_kwargs(query="question")
-    unfiltered = media_evidence(base_cfg, raw_state, registry)
-    assert unfiltered.registry is registry
-    assert unfiltered.config is None
+    with MultiDatabaseRetriever({}) as registry:
+        unfiltered = media_evidence(base_cfg, raw_state, registry)
+        assert unfiltered.registry is registry
+        assert unfiltered.config is None
 
-    for safety_kwargs in (
-        {"enable_security_filter": True},
-        {"enable_content_policy_filter": True},
-        {"enable_html_sanitizer": True},
-        {"ocr_confidence_threshold": 0.75},
-        {"chunk_type_filter": ["text"]},
-    ):
-        restricted_cfg = RagRunConfig.from_kwargs(query="question", **safety_kwargs)
-        restricted = media_evidence(restricted_cfg, raw_state, registry)
-        assert restricted.registry is None, f"Expected registry=None for {safety_kwargs}"
+        for safety_kwargs in (
+            {"enable_security_filter": True},
+            {"enable_content_policy_filter": True},
+            {"enable_html_sanitizer": True},
+            {"ocr_confidence_threshold": 0.75},
+            {"chunk_type_filter": ["text"]},
+        ):
+            restricted_cfg = RagRunConfig.from_kwargs(query="question", **safety_kwargs)
+            restricted = media_evidence(restricted_cfg, raw_state, registry)
+            assert restricted.registry is None, f"Expected registry=None for {safety_kwargs}"
 
     initialized = PipelineState(base_cfg)
     initialized.enable_cache = False
     initialized.expand_query = False
     initialized.enable_hyde = False
-    initialized.authorization_cache_error = None
+    prepare_request(base_cfg, initialized)
     init_run(base_cfg, initialized)
     assert initialized.retriever is None
     assert initialized.config is None
