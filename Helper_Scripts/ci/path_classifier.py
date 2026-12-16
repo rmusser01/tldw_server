@@ -130,6 +130,7 @@ RAG_PIPELINE_GLOBS = [
 
 _RAG_NEW = "tldw_Server_API/tests/RAG_NEW/"
 _RAG_NEW_UNIT = [
+    "test_batch_query_identity",
     "test_batch_round2_flags",
     "test_evidence_chain_provider_isolation",
     "test_generation_executor",
