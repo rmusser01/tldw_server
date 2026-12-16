@@ -34,7 +34,6 @@ const FORBID_TAGS = [
 const FORBID_ATTR = ["style", "srcset"]
 const ALLOWED_PROTOCOLS = new Set(["http", "https", "mailto", "tel", "blob"])
 const DATA_IMAGE_RE = /^data:image\/(png|jpeg|jpg|gif|webp|svg\+xml);base64,[a-z0-9+/=\s]+$/i
-const FENCED_CODE_RE = /```[\s\S]*?```/g
 const BLOCK_SPOILER_RE = /\[spoiler\]([\s\S]*?)\[\/spoiler\]/gi
 const INLINE_SPOILER_RE = /\|\|([^|\n][\s\S]*?)\|\|/g
 
@@ -92,25 +91,6 @@ const installDomPurifyHooks = () => {
   hooksInstalled = true
 }
 
-const transformOutsideCodeBlocks = (
-  input: string,
-  transform: (value: string) => string
-): string => {
-  const text = String(input || "")
-  let result = ""
-  let lastIndex = 0
-
-  for (const match of text.matchAll(FENCED_CODE_RE)) {
-    const index = match.index ?? 0
-    result += transform(text.slice(lastIndex, index))
-    result += match[0]
-    lastIndex = index + match[0].length
-  }
-
-  result += transform(text.slice(lastIndex))
-  return result
-}
-
 const applySpoilerTransforms = (input: string): string => {
   const withBlockSpoilers = input.replace(
     BLOCK_SPOILER_RE,
@@ -124,8 +104,29 @@ const applySpoilerTransforms = (input: string): string => {
   )
 }
 
-export const preprocessStCompatMarkdown = (markdown: string): string =>
-  transformOutsideCodeBlocks(String(markdown || ""), applySpoilerTransforms)
+export const preprocessStCompatMarkdown = (markdown: string): string => {
+  const text = String(markdown || "").replace(/\r\n?/g, "\n")
+  if (!/\|\||\[spoiler\]/i.test(text)) return text
+
+  // Let the Markdown lexer identify literal spans, including tilde fences and
+  // unfinished blocks in streaming replies. Keep surrounding spoilers intact.
+  let marker = "\uE000"
+  while (text.includes(marker)) marker += "\uE001"
+  const literals: string[] = []
+  let masked = ""
+  let cursor = 0
+  stCompatMarked.walkTokens(stCompatMarked.lexer(text), token => {
+    if (token.type !== "code" && token.type !== "codespan") return
+    const start = text.indexOf(token.raw, cursor)
+    if (start < 0) return
+    masked += text.slice(cursor, start) + marker
+    literals.push(token.raw)
+    cursor = start + token.raw.length
+  })
+  let index = 0
+  return applySpoilerTransforms(masked + text.slice(cursor))
+    .replaceAll(marker, () => literals[index++])
+}
 
 export const normalizeChatRichTextMode = (
   value: unknown,

@@ -92,3 +92,16 @@ describe("chat rich text utilities", () => {
     expect(normalizeChatRichTextMode(null)).toBe("safe_markdown")
   })
 })
+
+it("preserves literal spoiler markers in streaming code and inside a spoiler", () => {
+  const source = [
+    "||Use `[spoiler]sample[/spoiler]` here||",
+    "",
+    "~~~~text",
+    "~~~",
+    "||literal||"
+  ].join("\r\n")
+  const output = preprocessStCompatMarkdown(source)
+  expect(output).toContain('<span class="st-inline-spoiler">Use `[spoiler]sample[/spoiler]` here</span>')
+  expect(output).toContain("~~~~text\n~~~\n||literal||")
+})

@@ -1,6 +1,6 @@
 import React from "react"
-import { render, screen, within } from "@testing-library/react"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { toChatTurnPreview, toPlainPreview } from "@/utils/plain-text-preview"
 import Markdown, { type MarkdownVariant } from "../Markdown"
 import { MarkdownPreview } from "../MarkdownPreview"
@@ -155,5 +155,57 @@ describe("Chat compatibility tables", () => {
     expect(screen.queryByTestId("table-scroll-region")).toBeNull()
     rerender(renderMessage(source))
     expect(screen.getByRole("table")).toHaveTextContent("Ada")
+  })
+})
+
+describe("Chat compatibility code", () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  const source = [
+    "Use `||value||` with ||hidden||.",
+    "",
+    "~~~python",
+    "if a < b:",
+    "    print('||value||')",
+    "~~~",
+    "",
+    "| Name |",
+    "| --- |",
+    "| `Ada` |",
+    "",
+    "```",
+    "last",
+    "```"
+  ].join("\n")
+
+  it.each(["compact", "github", "default"] as const)("shares %s controls and preserves literal code", async variant => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } })
+    const { rerender } = render(
+      <Markdown message={source} richTextModeOverride="st_compat" codeBlockVariant={variant} enableCodeArtifactActions={false} />
+    )
+    const copyLabel = variant === "default" ? "Copy to clipboard" : "Copy code"
+    expect(screen.getAllByRole("button", { name: copyLabel })).toHaveLength(2)
+    expect(screen.getByText("hidden")).toHaveClass("st-inline-spoiler")
+    expect(screen.getByText("||value||")).toHaveClass("not-prose", "font-mono")
+    expect(screen.getByText("Ada")).toHaveClass("font-mono")
+    expect(screen.getByRole("table")).toHaveAttribute("data-stackable")
+    fireEvent.click(screen.getAllByRole("button", { name: copyLabel })[0])
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("if a < b:\n    print('||value||')"))
+    expect(screen.getByText("python")).toBeInTheDocument()
+    rerender(<Markdown message={"```js\nnext\n```"} richTextModeOverride="st_compat" codeBlockVariant={variant} />)
+    expect(screen.getAllByRole("button", { name: copyLabel })).toHaveLength(1)
+    fireEvent.click(screen.getByRole("button", { name: copyLabel }))
+    await waitFor(() => expect(writeText).toHaveBeenLastCalledWith("next"))
+    expect(screen.queryByRole("table")).toBeNull()
+  })
+
+  it("keeps plain blocks quiet and leaves authored rich preformatted markup intact", () => {
+    const { container } = render(
+      <Markdown message={"<pre><code><em>Example</em></code></pre>\n\n```\n  plain\n```"} richTextModeOverride="st_compat" codeBlockVariant="plain" />
+    )
+    expect(screen.getByText("Example").tagName).toBe("EM")
+    expect(container.querySelector("pre.font-mono")?.textContent).toBe("  plain")
+    expect(screen.queryByRole("button", { name: "Copy code" })).toBeNull()
   })
 })

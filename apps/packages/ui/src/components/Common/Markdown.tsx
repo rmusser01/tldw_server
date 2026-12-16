@@ -211,7 +211,26 @@ const collectClosedMermaidFenceSources = (
 
 export type MarkdownVariant = "message" | "document" | "compact"
 
-type CompatibilityTable = { host: HTMLDivElement; table: HTMLTableElement }
+type CompatibilityBlock = { host: HTMLDivElement; source: HTMLTableElement | HTMLPreElement }
+
+function collectCompatibilityBlocks(root: HTMLDivElement): CompatibilityBlock[] {
+  for (const code of root.querySelectorAll("code")) {
+    if (!code.closest("pre")) code.classList.add(...INLINE_CODE_CLASSES.split(" "))
+  }
+  const blocks: CompatibilityBlock[] = []
+  for (const source of root.querySelectorAll<HTMLTableElement | HTMLPreElement>("table, pre")) {
+    if (source.parentElement?.closest("table, pre")) continue
+    if (source instanceof HTMLPreElement) {
+      // Keep authored HTML with additional elements or formatting intact.
+      const code = source.firstElementChild
+      if (source.childNodes.length !== 1 || code?.localName !== "code" || code.childElementCount) continue
+    }
+    const host = root.ownerDocument.createElement("div")
+    source.replaceWith(host)
+    blocks.push({ host, source })
+  }
+  return blocks
+}
 
 function CompatibilityMarkdown({
   html, enableTableArtifactActions, className, style
@@ -222,31 +241,21 @@ function CompatibilityMarkdown({
   style: React.CSSProperties
 }) {
   const markup = React.useMemo(() => ({ __html: html }), [html])
-  const [tables, setTables] = React.useState<CompatibilityTable[]>([])
-  // Leave sanitized spoilers, math and links in place. Only replace top-level
-  // tables, so each set of controls stays inside its original container.
-  const mounted = React.useRef<CompatibilityTable[]>([])
+  const [blocks, setBlocks] = React.useState<CompatibilityBlock[]>([])
+  // Restore the sanitized nodes when React detaches and replays the ref.
+  const mounted = React.useRef<CompatibilityBlock[]>([])
   const attach = React.useCallback((root: HTMLDivElement | null) => {
     if (!root) {
-      mounted.current.forEach(({ host, table }) => host.replaceWith(table))
+      mounted.current.forEach(({ host, source }) => host.replaceWith(source))
       mounted.current = []
       return
     }
-    if (!markup.__html.includes("<table")) {
-      setTables(previous => previous.length ? [] : previous)
-      return
-    }
-    const next = Array.from(root.querySelectorAll("table"))
-      .filter(table => !table.parentElement?.closest("table"))
-      .map(table => {
-        const host = root.ownerDocument.createElement("div")
-        table.replaceWith(host)
-        return { host, table }
-      })
+    const next = /<(?:code|table)\b/.test(markup.__html) ? collectCompatibilityBlocks(root) : []
     mounted.current = next
-    setTables(next)
+    setBlocks(previous => previous.length || next.length ? next : previous)
   }, [markup])
 
+  let blockIndex = 0
   return (
     <>
       <div
@@ -257,10 +266,21 @@ function CompatibilityMarkdown({
         aria-label="Message content"
         dangerouslySetInnerHTML={markup}
       />
-      {tables.map(({ table, host }) => createPortal(
-        <TableBlock sourceTable={table} enableArtifactAction={enableTableArtifactActions} />,
-        host
-      ))}
+      {blocks.map(({ source, host }) => {
+        if (source instanceof HTMLTableElement) {
+          return createPortal(
+            <TableBlock sourceTable={source} enableArtifactAction={enableTableArtifactActions} />,
+            host
+          )
+        }
+        const code = source.firstElementChild!
+        const rawLanguage = /(?:^|\s)language-(\S+)/.exec(code.className)?.[1] ?? ""
+        const value = (code.textContent ?? "").replace(/\n$/, "")
+        return createPortal(
+          <MarkdownCodeBlock rawLanguage={rawLanguage} value={value} blockIndex={blockIndex++} />,
+          host
+        )
+      })}
     </>
   )
 }
@@ -501,12 +521,14 @@ function MarkdownContent({
     !shouldUseComponentMermaid
   ) {
     return (
-      <CompatibilityMarkdown
-        html={stCompatHtml}
-        enableTableArtifactActions={enableTableArtifactActions}
-        className={`${resolvedClassName} ${RICH_TEXT_ELEMENT_STYLE_CLASS} [&_.st-inline-spoiler]:rounded-sm [&_.st-inline-spoiler]:bg-surface2 [&_.st-inline-spoiler]:px-1 [&_.st-inline-spoiler]:py-0.5 [&_.st-inline-spoiler]:font-medium [&_.st-spoiler]:my-2 [&_.st-spoiler]:rounded-md [&_.st-spoiler]:border [&_.st-spoiler]:border-border [&_.st-spoiler]:bg-surface2/70 [&_.st-spoiler]:px-3 [&_.st-spoiler]:py-2 [&_.st-spoiler_>summary]:cursor-pointer [&_.st-spoiler_>summary]:font-medium [&_.st-external-image-blocked]:inline-flex [&_.st-external-image-blocked]:items-center [&_.st-external-image-blocked]:gap-2 [&_.st-external-image-blocked]:rounded-md [&_.st-external-image-blocked]:border [&_.st-external-image-blocked]:border-border [&_.st-external-image-blocked]:bg-surface2 [&_.st-external-image-blocked]:px-2 [&_.st-external-image-blocked]:py-1 [&_.st-external-image-blocked]:max-w-full [&_.st-external-image-blocked]:[overflow-wrap:anywhere] [&_.st-external-image-blocked]:text-caption [&_.st-external-image-blocked]:text-text-muted`}
-        style={richTextStyleVars as React.CSSProperties}
-      />
+      <MarkdownRenderContext.Provider value={renderContext}>
+        <CompatibilityMarkdown
+          html={stCompatHtml}
+          enableTableArtifactActions={enableTableArtifactActions}
+          className={`${resolvedClassName} ${RICH_TEXT_ELEMENT_STYLE_CLASS} [&_.st-inline-spoiler]:rounded-sm [&_.st-inline-spoiler]:bg-surface2 [&_.st-inline-spoiler]:px-1 [&_.st-inline-spoiler]:py-0.5 [&_.st-inline-spoiler]:font-medium [&_.st-spoiler]:my-2 [&_.st-spoiler]:rounded-md [&_.st-spoiler]:border [&_.st-spoiler]:border-border [&_.st-spoiler]:bg-surface2/70 [&_.st-spoiler]:px-3 [&_.st-spoiler]:py-2 [&_.st-spoiler_>summary]:cursor-pointer [&_.st-spoiler_>summary]:font-medium [&_.st-external-image-blocked]:inline-flex [&_.st-external-image-blocked]:items-center [&_.st-external-image-blocked]:gap-2 [&_.st-external-image-blocked]:rounded-md [&_.st-external-image-blocked]:border [&_.st-external-image-blocked]:border-border [&_.st-external-image-blocked]:bg-surface2 [&_.st-external-image-blocked]:px-2 [&_.st-external-image-blocked]:py-1 [&_.st-external-image-blocked]:max-w-full [&_.st-external-image-blocked]:[overflow-wrap:anywhere] [&_.st-external-image-blocked]:text-caption [&_.st-external-image-blocked]:text-text-muted`}
+          style={richTextStyleVars as React.CSSProperties}
+        />
+      </MarkdownRenderContext.Provider>
     )
   }
 
@@ -638,6 +660,80 @@ const createHeading = (level: number) =>
     )
   }
 
+function MarkdownCodeBlock({ rawLanguage, value, blockIndex }: {
+  rawLanguage: string
+  value: string
+  blockIndex: number
+}) {
+  const { autoCodeTheme, codeBlockVariant, codeTheme, enableCodeArtifactActions } = useMarkdownRenderContext()
+  const normalizedLanguage = normalizeLanguage(rawLanguage)
+  if (codeBlockVariant === "plain") {
+    return (
+      <pre className="not-prose my-2 overflow-x-auto whitespace-pre rounded-lg border border-border bg-surface2/70 px-3 py-2 font-mono text-xs leading-relaxed text-text">
+        <code className="[font:inherit]">{value}</code>
+      </pre>
+    )
+  }
+  if (codeBlockVariant === "compact" || codeBlockVariant === "github") {
+    const isGithub = codeBlockVariant === "github"
+    const frameClass = isGithub ? "rounded-md border-border/80" : "rounded-lg border-border"
+    const paddingClass = isGithub ? "px-4 py-3" : "px-3 py-2"
+    const theme = isGithub || codeTheme === "auto"
+      ? autoCodeTheme
+      : resolveTheme(codeTheme || "dracula")
+    return (
+      <div
+        data-code-block
+        className={`not-prose my-2 border bg-surface2/70 ${frameClass} ${CODE_BLOCK_GROUP_CLASS}`}>
+        <CodeBlockToolbar language={normalizedLanguage} value={value} />
+        <div className={`overflow-x-auto ${paddingClass}`}>
+          <Highlight
+            code={value}
+            language={safeLanguage(normalizedLanguage)}
+            theme={theme}
+          >
+            {({
+              className: highlightClassName,
+              style,
+              tokens,
+              getLineProps,
+              getTokenProps
+            }) => (
+              <pre
+                className={`${highlightClassName} m-0 text-xs font-mono leading-relaxed`}
+                style={{
+                  ...style,
+                  backgroundColor: "transparent",
+                  fontFamily: "var(--font-mono)"
+                }}
+              >
+                <code className="[font:inherit]">
+                  {tokens.map((line, lineIndex) => (
+                    <span key={lineIndex} {...getLineProps({ line })}>
+                      {line.map((token, tokenIndex) =>
+                        token.empty ? null : <span key={tokenIndex} {...getTokenProps({ token })} />
+                      )}
+                      {lineIndex + 1 < tokens.length && "\n"}
+                    </span>
+                  ))}
+                </code>
+              </pre>
+            )}
+          </Highlight>
+        </div>
+      </div>
+    )
+  }
+  return (
+    <CodeBlock
+      language={rawLanguage}
+      value={value}
+      blockIndex={blockIndex}
+      enableArtifactAction={enableCodeArtifactActions}
+    />
+  )
+}
+
 // Tag components live at module level so their identity never changes.
 // react-markdown uses them as element types; new functions on every render
 // made React unmount and remount the whole message (TASK-15622). Values that
@@ -646,12 +742,8 @@ const MARKDOWN_COMPONENTS: Components = {
   pre: function MarkdownPre({ children, ...props }) {
     const {
       artifactContextId,
-      autoCodeTheme,
       blockIndexRef,
       closedMermaidFenceSources,
-      codeBlockVariant,
-      codeTheme,
-      enableCodeArtifactActions,
       enableMermaidArtifactActions,
       enableMermaidDiagrams
     } = useMarkdownRenderContext()
@@ -714,71 +806,7 @@ const MARKDOWN_COMPONENTS: Components = {
       )
     }
 
-    if (codeBlockVariant === "plain") {
-      return (
-        <pre className="not-prose my-2 overflow-x-auto whitespace-pre rounded-lg border border-border bg-surface2/70 px-3 py-2 font-mono text-xs leading-relaxed text-text">
-          <code className="[font:inherit]">{value}</code>
-        </pre>
-      )
-    }
-    if (codeBlockVariant === "compact" || codeBlockVariant === "github") {
-      const isGithub = codeBlockVariant === "github"
-      const frameClass = isGithub ? "rounded-md border-border/80" : "rounded-lg border-border"
-      const paddingClass = isGithub ? "px-4 py-3" : "px-3 py-2"
-      const theme = isGithub || codeTheme === "auto"
-        ? autoCodeTheme
-        : resolveTheme(codeTheme || "dracula")
-      return (
-        <div
-          data-code-block
-          className={`not-prose my-2 border bg-surface2/70 ${frameClass} ${CODE_BLOCK_GROUP_CLASS}`}>
-          <CodeBlockToolbar language={normalizedLanguage} value={value} />
-          <div className={`overflow-x-auto ${paddingClass}`}>
-            <Highlight
-              code={value}
-              language={safeLanguage(normalizedLanguage)}
-              theme={theme}
-            >
-              {({
-                className: highlightClassName,
-                style,
-                tokens,
-                getLineProps,
-                getTokenProps
-              }) => (
-                <pre
-                  className={`${highlightClassName} m-0 text-xs font-mono leading-relaxed`}
-                  style={{
-                    ...style,
-                    backgroundColor: "transparent",
-                    fontFamily: "var(--font-mono)"
-                  }}
-                >
-                  <code className="[font:inherit]">
-                    {tokens.map((line, lineIndex) => (
-                      <span key={lineIndex} {...getLineProps({ line })}>
-                        {line.map((token, tokenIndex) =>
-                          token.empty ? null : <span key={tokenIndex} {...getTokenProps({ token })} />
-                        )}
-                        {lineIndex + 1 < tokens.length && "\n"}
-                      </span>
-                    ))}
-                  </code>
-                </pre>
-              )}
-            </Highlight>
-          </div>
-        </div>
-      )
-    }
-    return (
-      <CodeBlock
-        language={match ? match[1] : ""}
-        value={value}
-        blockIndex={blockIndex}
-        enableArtifactAction={enableCodeArtifactActions}
-      />
-    )
+    return <MarkdownCodeBlock rawLanguage={rawLanguage} value={value} blockIndex={blockIndex} />
   },
   code({ className, children, ...props }) {
     // Inline code (fenced blocks are handled by `pre` above).
