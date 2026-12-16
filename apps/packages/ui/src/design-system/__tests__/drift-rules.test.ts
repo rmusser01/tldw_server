@@ -78,6 +78,38 @@ describe("syntax-aware drift rules", () => {
     ])
   })
 
+  it("reports raw CSS sizes outside token definitions with the value location", () => {
+    const definition = ".theme { font-size: 11px }"
+    const authority = fixtureAuthority()
+    authority.definitionScopes = [{ path: cssPath, start: 0, end: definition.length, owner: ".theme", kind: "css" }]
+    const source = [
+      definition,
+      ".notice { font-size: 12.5px !important; }",
+      ".copy { font-size: var(--size); line-height: 22px; --example: 10px }",
+      ".other { font-size: 1rem; content: 'font-size: 18px' }"
+    ].join("\n")
+    expect(analyze(source, cssPath, authority).findings).toEqual([
+      expect.objectContaining({ rule: "arbitrary-font-size", value: "12.5px", owner: ".notice", line: 2, column: 22 })
+    ])
+  })
+
+  it("recognizes inline React pixels and arbitrary font-size properties without counting overridden styles", () => {
+    const source = [
+      "function Notice() {",
+      "  const base = { fontSize: 99 }",
+      '  return <span className="sm:[font-size:15px] text-body"',
+      '    style={{ ...base, fontSize: small ? 12 : "13px", lineHeight: 1.5 }}>14px</span>',
+      "}"
+    ].join("\n")
+    const findings = analyze(source).findings
+    expect(findings.map(f => [f.rule, f.value, f.owner, f.line, f.column])).toEqual([
+      ["arbitrary-font-size", "sm:[font-size:15px]", "Notice", 3, source.split("\n")[2].indexOf("sm:") + 1],
+      ["arbitrary-font-size", "12px", "Notice", 4, source.split("\n")[3].indexOf("12") + 1],
+      ["arbitrary-font-size", "13px", "Notice", 4, source.split("\n")[3].indexOf("13") + 1]
+    ])
+    expect(analyze('<div style={{fontSize: "inherit"}}><span style={{fontSize: "var(--size)"}} /></div>').findings).toEqual([])
+  })
+
   it("uses separate admin vocabulary and preserves each product surface", () => {
     for (const [filePath, surface] of [[path, "shared-ui"], ["apps/tldw-frontend/app/page.tsx", "webui"], ["apps/extension/src/view.tsx", "extension"], ["admin-ui/app/page.tsx", "admin-ui"]]) {
       const result = analyze('<div class="bg-red-500" />', filePath)

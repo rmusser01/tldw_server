@@ -242,6 +242,10 @@ export function analyzeDriftSource({ path, source, authority, onUtility }) {
     if (property.startsWith("--")) colorsIn(value, offset, owner, utility, false)
     else if (colorProperty.test(property)) colorsIn(value, offset, owner, utility)
     else if (radiusProperty.test(property)) radius(value, offset, owner, utility)
+    else if (property === "font-size" && /^(?:\d*\.)?\d+px$/i.test(value.trim())) {
+      const start = utility ? 0 : value.length - value.trimStart().length
+      finding("arbitrary-font-size", utility ?? value.trim(), positionAt(offset)(start), owner)
+    }
     else if (layoutProperty.test(property)) {
       variables(value, offset)
       if (!allowed.has(value.toLowerCase()) && !/^var\(\s*--[\w-]+\s*\)$/.test(value)) finding("layout-value", utility ?? value, positionAt(offset)(0), owner)
@@ -613,7 +617,7 @@ export function analyzeDriftSource({ path, source, authority, onUtility }) {
         overwritten.add(name)
         if (!ts.isPropertyAssignment(prop)) { unresolved(prop, "style property"); continue }
         const property = name.startsWith("--") ? name : kebab(name)
-        if (!property.startsWith("--") && !colorProperty.test(property) && !radiusProperty.test(property) && !layoutProperty.test(property)) continue
+        if (property !== "font-size" && !property.startsWith("--") && !colorProperty.test(property) && !radiusProperty.test(property) && !layoutProperty.test(property)) continue
         styleValue(prop.initializer, property, nextVisited)
       }
       return overwritten
