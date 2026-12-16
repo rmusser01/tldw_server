@@ -5,12 +5,16 @@
  * local history renames that history.
  */
 import type { HistoryOperationOptions } from "@/db/dexie/history-selection"
+import { runChatPersistenceTransaction } from "@/db/dexie/chat-persistence-transaction"
 import type { ChatScope } from "@/types/chat-scope"
 import { removeServerChatMirror } from "@/db/dexie/server-chat-mirror"
 import { getTitleById, updateHistory } from "@/db/dexie/helpers"
 import type { ServicePromptRequestScope } from "@/services/tldw/domains/service-prompts"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import type { SidepanelChatTab } from "@/store/sidepanel-chat-tabs"
+
+export const isSameTabConversation = (tab: SidepanelChatTab, current?: SidepanelChatTab): boolean =>
+  current?.id === tab.id && current.serverChatId === tab.serverChatId && current.historyId === tab.historyId
 
 /**
  * The full title of the conversation a tab shows, for a rename to start from:
@@ -41,31 +45,39 @@ export async function readTabConversationTitle(
   return null
 }
 
-/**
- * Rename the conversation a tab shows: its server chat when it has one, then
- * its local history. Returns the title to show. Throws, changing nothing, if
- * the server rename fails.
- */
+/** Keep the server acknowledgement when updating its on-device copy fails. */
 export async function renameTabConversation(
   tab: Pick<SidepanelChatTab, "historyId" | "serverChatId">,
   title: string,
-  requestScope?: ServicePromptRequestScope
-): Promise<string> {
+  requestScope: ServicePromptRequestScope | undefined,
+  isCurrent: () => boolean
+): Promise<{ title: string; deviceCopyFailed: boolean } | null> {
+  if (!isCurrent()) return null
   let resolvedTitle = title
+  let deviceCopyFailed = false
   if (tab.serverChatId) {
     if (!requestScope) throw new Error("A server chat is renamed only for a verified account")
     const updated = await tldwClient.updateChat(tab.serverChatId, { title }, { requestScope })
     resolvedTitle = updated?.title || title
   }
+  if (!isCurrent()) return null
   if (tab.historyId) {
+    const historyId = tab.historyId
     try {
-      await updateHistory(tab.historyId, resolvedTitle)
+      const updated = await runChatPersistenceTransaction(
+        undefined,
+        () => updateHistory(historyId, resolvedTitle),
+        undefined,
+        isCurrent
+      )
+      if (updated === 0) throw new Error("Chat history is unavailable on this device")
     } catch (error) {
-      // The server holds the name; the local copy takes it when next linked.
-      console.warn("[sidepanel] Could not rename the local copy of a chat", error)
+      if (!isCurrent()) return null
+      if (!tab.serverChatId) throw error
+      deviceCopyFailed = true
     }
   }
-  return resolvedTitle
+  return isCurrent() ? { title: resolvedTitle, deviceCopyFailed } : null
 }
 
 /** Move a server chat to Trash: a soft delete that can be undone or restored from Trash. */
