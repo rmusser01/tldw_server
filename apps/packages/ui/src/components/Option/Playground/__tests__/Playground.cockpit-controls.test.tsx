@@ -854,7 +854,7 @@ describe("Playground cockpit controls", () => {
     });
     fireEvent.click(settingsButton);
     fireEvent.click(
-      await screen.findByRole("tab", { name: "Conversation" }),
+      await screen.findByRole("tab", { name: "Chat" }),
     );
     const instruction =
       "UAT367 NATIVE ORBIT742. Describe visible image contents accurately in one short sentence.";
@@ -871,7 +871,7 @@ describe("Playground cockpit controls", () => {
     expect(useStoreChatModelSettings.getState().systemPrompt).toBe(instruction);
     fireEvent.click(settingsButton);
     fireEvent.click(
-      await screen.findByRole("tab", { name: "Conversation" }),
+      await screen.findByRole("tab", { name: "Chat" }),
     );
     expect(
       await screen.findByPlaceholderText("Enter System Prompt"),
@@ -911,7 +911,7 @@ describe("Playground cockpit controls", () => {
       expect(
         within(compositionPreview).getAllByText("gpt-4.1-mini (OpenAI)").length,
       ).toBeGreaterThan(0);
-      expect(within(compositionPreview).getAllByText("MCP tools").length).toBeGreaterThan(0);
+      expect(within(compositionPreview).getAllByText("Model tools").length).toBeGreaterThan(0);
       expect(
         within(compositionPreview).getByText("Scope: gpt-4.1-mini (OpenAI)"),
       ).toBeInTheDocument();
@@ -982,7 +982,7 @@ describe("Playground cockpit controls", () => {
       expect(openKnowledgePanel).toHaveBeenCalledTimes(1);
       fireEvent.click(
         within(contextRail).getByRole("button", {
-          name: /save conversation/i,
+          name: /save chat/i,
         }),
       );
       expect(setTemporaryChat).toHaveBeenCalledTimes(1);
@@ -1002,7 +1002,7 @@ describe("Playground cockpit controls", () => {
       expect(within(runtimeInspector).getByText("gpt-4.1-mini")).toBeInTheDocument();
       // The raw route stays available to screen readers (CC-06).
       expect(
-        within(runtimeInspector).getByText("Route openai:gpt-4.1-mini"),
+        within(runtimeInspector).getByText("Using gpt-4.1-mini · OpenAI"),
       ).toBeInTheDocument();
       fireEvent.click(within(runtimeInspector).getByText("Default settings"));
       expect(within(runtimeInspector).getByText("Temperature")).toBeInTheDocument();
@@ -1032,7 +1032,7 @@ describe("Playground cockpit controls", () => {
       expect(within(runtimeInspector).getByText("2 messages")).toBeInTheDocument();
       expect(within(contextRail).getAllByText("Mira Vale")[0]).toBeInTheDocument();
       const mcpCounts = within(runtimeInspector).getByLabelText(
-        "MCP tool state counts",
+        "Model tool state counts",
       );
       expect(within(mcpCounts).getByText("Discovered")).toBeInTheDocument();
       expect(
@@ -1067,12 +1067,12 @@ describe("Playground cockpit controls", () => {
       );
       fireEvent.click(
         within(runtimeInspector).getByRole("button", {
-          name: "MCP tool choice Required",
+          name: "Model tool choice Required",
         }),
       );
       fireEvent.click(
         within(runtimeInspector).getByRole("button", {
-          name: "Configure MCP tools",
+          name: "Configure model tools",
         }),
       );
 
@@ -1277,20 +1277,20 @@ describe("Playground cockpit controls", () => {
       ).getByTestId("playground-runtime-inspector");
 
       expect(
-        within(runtimeInspector).getByText("MCP unavailable"),
+        within(runtimeInspector).getByText("Tools unavailable"),
       ).toBeInTheDocument();
       expect(
-        within(runtimeInspector).getByText("MCP tools unavailable"),
+        within(runtimeInspector).getByText("Model tools unavailable"),
       ).toBeInTheDocument();
       expect(
         within(runtimeInspector).queryByRole("button", {
-          name: "MCP tool choice Auto",
+          name: "Model tool choice Auto",
         }),
       ).toBeNull();
 
       fireEvent.click(
         within(runtimeInspector).getByRole("button", {
-          name: "Configure MCP tools",
+          name: "Configure model tools",
         }),
       );
 

@@ -106,7 +106,7 @@ describe("McpToolSelector", () => {
     await user.keyboard("{Enter}")
     expect(reset).toHaveBeenCalledOnce()
     await user.tab()
-    expect(screen.getByRole("textbox", { name: "Search MCP tools" })).toHaveFocus()
+    expect(screen.getByRole("textbox", { name: "Search model tools" })).toHaveFocus()
   })
 
   it("does not toggle unavailable or colliding tools", async () => {
@@ -134,11 +134,11 @@ describe("McpToolSelector", () => {
 
     expect(screen.getByRole("switch", { name: /media.search/i })).toBeDisabled()
     expect(
-      screen.getByRole("switch", { name: "docs.search MCP tool" })
+      screen.getByRole("switch", { name: "docs.search model tool" })
     ).toBeDisabled()
     await user.click(screen.getByRole("switch", { name: /media.search/i }))
     await user.click(
-      screen.getByRole("switch", { name: "docs.search MCP tool" })
+      screen.getByRole("switch", { name: "docs.search model tool" })
     )
 
     expect(onToolEnabledChange).not.toHaveBeenCalled()

@@ -1572,7 +1572,7 @@
     "message": "Message ID"
   },
   "notesSearch_openConversation": {
-    "message": "Open conversation"
+    "message": "Open linked chat"
   },
   "notesSearch_openConversationTooltip": {
     "message": "Open linked conversation"

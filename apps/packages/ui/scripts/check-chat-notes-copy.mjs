@@ -76,25 +76,35 @@ const git = (args, cwd) => execFileSync("git", args, {
   cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"]
 })
 
-function checkCopy(baseRef) {
+function resolveBase(baseRef, repo) {
+  if (baseRef === "--all") return null
   if (!baseRef) throw new Error("Supply the Git base revision to compare with the working tree.")
-  const repo = git(["rev-parse", "--show-toplevel"]).trim()
-  let base
   try {
-    base = git(["rev-parse", "--verify", "--end-of-options", baseRef + "^{commit}"], repo).trim()
+    return git(["rev-parse", "--verify", "--end-of-options", baseRef + "^{commit}"], repo).trim()
   } catch {
     throw new Error("Unable to resolve copy lint base " + JSON.stringify(baseRef))
   }
-  const baseFiles = new Set(git([
+}
+
+function checkCopy(baseRef) {
+  const repo = git(["rev-parse", "--show-toplevel"]).trim()
+  const base = resolveBase(baseRef, repo)
+  const baseFiles = base && new Set(git([
     "ls-tree", "-rz", "--name-only", base, "--", sourceDirectory
   ], repo).split("\0"))
 
   for (const [namespace, sections] of Object.entries(chatAndNotesSections)) {
     const path = sourceDirectory + "/" + namespace + ".json"
     const file = join(repo, path)
-    if (!existsSync(file)) continue
+    if (!existsSync(file)) {
+      if (!base) {
+        console.error("Missing English catalog " + path)
+        process.exitCode = 1
+      }
+      continue
+    }
     const current = JSON.parse(readFileSync(file, "utf8"))
-    const previous = baseFiles.has(path) ? JSON.parse(git(["show", base + ":" + path], repo)) : {}
+    const previous = baseFiles?.has(path) ? JSON.parse(git(["show", base + ":" + path], repo)) : {}
     for (const [keys, value] of changedStrings(current, previous)) {
       // i18next catalogs use both nested objects and dotted keys.
       const segments = keys.flatMap((key) => key.split("."))

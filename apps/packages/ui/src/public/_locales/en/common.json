@@ -1929,7 +1929,7 @@
     "message": "Model"
   },
   "modelSettings_tabs_conversation": {
-    "message": "Conversation"
+    "message": "Chat"
   },
   "modelSettings_tabs_advanced": {
     "message": "Advanced"
@@ -2709,7 +2709,7 @@
     "message": "Retry account verification"
   },
   "chatSidebar_folderConversationFallback": {
-    "message": "Conversation {{id}}"
+    "message": "Chat {{id}}"
   },
   "chatSidebar_folderAccountError": {
     "message": "Unable to verify this account."
@@ -2768,7 +2768,7 @@
     "message": "Switch normal / RAG chat mode"
   },
   "shortcuts_searchThread": {
-    "message": "Search this conversation"
+    "message": "Search this chat"
   },
   "shortcuts_navigateChatTurns": {
     "message": "Previous or next message (focus Chat messages)"

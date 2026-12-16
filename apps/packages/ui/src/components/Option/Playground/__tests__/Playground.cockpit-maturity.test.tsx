@@ -144,7 +144,7 @@ describe("Playground mature cockpit surfaces", () => {
         ]}
         toolSummary={{
           state: "available",
-          label: "MCP tools",
+          label: "Model tools",
           detail: "3 chat tools available",
           onOpen: openTools
         }}
@@ -152,15 +152,15 @@ describe("Playground mature cockpit surfaces", () => {
     )
 
     expect(screen.getByRole("heading", { name: "Model & settings" })).toBeInTheDocument()
-    expect(screen.getByText("Route openai:gpt-4.1-mini")).toBeInTheDocument()
+    expect(screen.getByText("Using gpt-4.1-mini · OpenAI")).toBeInTheDocument()
     expect(screen.getByText("Temperature")).toBeInTheDocument()
     fireEvent.click(screen.getByText("Default settings"))
     expect(screen.getByText("0.7")).toBeInTheDocument()
-    expect(screen.getByText("MCP tools")).toBeInTheDocument()
+    expect(screen.getByText("Model tools")).toBeInTheDocument()
     expect(screen.getByText("Chat tool access")).toBeInTheDocument()
     expect(screen.getByText("3 chat tools available")).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole("button", { name: "Open MCP tools" }))
+    fireEvent.click(screen.getByRole("button", { name: "Open model tools" }))
     expect(openTools).toHaveBeenCalledTimes(1)
   })
 

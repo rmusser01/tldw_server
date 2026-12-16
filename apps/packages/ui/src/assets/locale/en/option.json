@@ -1716,7 +1716,7 @@
     "shortcutListOpenChatDescription": "Open the chat the focused note came from.",
     "linkedConversationIdLabel": "Conversation ID",
     "linkedMessageIdLabel": "Message ID",
-    "openConversation": "Open conversation",
+    "openConversation": "Open linked chat",
     "openConversationTooltip": "Open linked conversation",
     "openConversationError": "Could not open the linked chat.",
     "noLinkedConversation": "No linked conversation to open.",

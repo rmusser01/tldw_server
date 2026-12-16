@@ -3683,7 +3683,7 @@ const PlaygroundContent = () => {
         t("playground:cockpit.mcpDiscoveredLabel", "Discovered"),
       ),
       emptyDetail: toText(
-        t("playground:composer.mcpToolsEmpty", "No MCP tools available"),
+        t("playground:composer.mcpToolsEmpty", "No model tools available"),
       ),
       executableLabel: toText(
         t("playground:cockpit.mcpExecutableLabel", "Executable"),
@@ -3695,14 +3695,14 @@ const PlaygroundContent = () => {
         t("playground:cockpit.mcpNameConflictsLabel", "Name conflicts"),
       ),
       offlineDetail: toText(
-        t("playground:composer.mcpToolsUnhealthy", "MCP tools are offline"),
+        t("playground:composer.mcpToolsUnhealthy", "Model tools are offline"),
       ),
-      toolsLabel: toText(t("playground:cockpit.mcpTools", "MCP tools")),
+      toolsLabel: toText(t("playground:cockpit.mcpTools", "Model tools")),
       unavailableDetail: toText(
-        t("playground:composer.mcpToolsUnavailable", "MCP tools unavailable"),
+        t("playground:composer.mcpToolsUnavailable", "Model tools unavailable"),
       ),
       unavailableLabel: toText(
-        t("playground:composer.mcpUnavailable", "MCP unavailable"),
+        t("playground:composer.mcpUnavailable", "Tools unavailable"),
       ),
       unavailableToolsLabel: toText(
         t(
@@ -4425,10 +4425,10 @@ const PlaygroundContent = () => {
                     type="button"
                     data-testid="playground-thread-search-trigger"
                     onClick={threadSearchOpen ? closeThreadSearch : openThreadSearch}
-                    aria-label={t("playground:search.open", "Search this conversation") as string}
+                    aria-label={t("playground:search.open", "Search this chat") as string}
                     aria-expanded={threadSearchOpen}
                     title={
-                      t("playground:search.openWithShortcut", "Search this conversation ({{shortcut}})", {
+                      t("playground:search.openWithShortcut", "Search this chat ({{shortcut}})", {
                         shortcut: formatShortcut({ key: "f", modifiers: [getPlatformModifier()] }),
                       } as any) as string
                     }

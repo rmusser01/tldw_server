@@ -72,7 +72,7 @@
     "message": "Flashcards"
   },
   "header_tempPill": {
-    "message": "Temp"
+    "message": "Temporary"
   },
   "header_modesLabel": {
     "message": "Open modes in Web UI"
@@ -447,7 +447,7 @@
     "message": "Temporary Chat"
   },
   "temporaryBadge_label": {
-    "message": "Temp"
+    "message": "Temporary chat"
   },
   "temporaryBadge_description": {
     "message": "This chat won't be saved. Messages will be cleared when you close or start a new chat."
@@ -492,13 +492,13 @@
     "message": "Loading tools..."
   },
   "controlRow_mcpToolsUnavailable": {
-    "message": "MCP tools unavailable"
+    "message": "Model tools unavailable"
   },
   "controlRow_mcpToolsUnhealthy": {
-    "message": "MCP tools are offline"
+    "message": "Model tools are offline"
   },
   "controlRow_mcpToolsEmpty": {
-    "message": "No MCP tools available"
+    "message": "No model tools available"
   },
   "contextMenu_movedChatToTrash": {
     "message": "Moved \"{{title}}\" to Trash."
@@ -753,7 +753,7 @@
     "message": "Strategy"
   },
   "rag_rerankTopK": {
-    "message": "Rerank top_k"
+    "message": "Results to rerank"
   },
   "rag_rerankingModel": {
     "message": "Reranking model"
@@ -918,7 +918,7 @@
     "message": "Advanced"
   },
   "rag_advancedHelper": {
-    "message": "Expert settings for fine-tuning RAG behavior"
+    "message": "Fine-tune how sources are found and ranked"
   },
   "rag_queryExpansion": {
     "message": "Query Expansion"
@@ -999,7 +999,7 @@
     "message": "Max pages"
   },
   "rag_vlmLateChunkTopK": {
-    "message": "Late chunk top_k"
+    "message": "Late chunk result limit"
   },
   "rag_claims": {
     "message": "Claims Verification"
@@ -1014,7 +1014,7 @@
     "message": "Verifier"
   },
   "rag_claimsTopK": {
-    "message": "Claims top_k"
+    "message": "Claim result limit"
   },
   "rag_claimsConfThreshold": {
     "message": "Confidence"

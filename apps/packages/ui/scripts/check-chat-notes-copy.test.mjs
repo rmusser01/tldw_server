@@ -219,3 +219,24 @@ test("checks Chat timeline labels while allowing technical search help", (t) => 
   assert.match(result.stderr, /timeline\.searchMode\.fragments .*plain language/)
   assert.doesNotMatch(result.stderr, /searchHelp/)
 })
+
+test("checks unchanged labels and requires each English catalog in a full scan", (t) => {
+  const { lint } = setup(t, {
+    common: { chatSidebar: { recent: "Recent conversations" } },
+    playground: { cockpit: { tools: "MCP tools" } },
+    option: {}
+  })
+  assert.equal(lint().status, 0)
+  const result = lint("--all")
+  assert.equal(result.status, 1, result.stderr)
+  assert.match(result.stderr, /common\.json:chatSidebar\.recent .*Use “chat”/)
+  assert.match(result.stderr, /playground\.json:cockpit\.tools .*plain language/)
+  assert.match(result.stderr, /sidepanel\.json/)
+})
+
+test("the complete English Chat and Notes catalogs follow the glossary", () => {
+  const result = spawnSync(process.execPath, [script, "--all"], {
+    cwd: dirname(script), encoding: "utf8"
+  })
+  assert.equal(result.status, 0, result.stderr)
+})

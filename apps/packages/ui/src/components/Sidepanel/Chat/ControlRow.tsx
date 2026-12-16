@@ -494,13 +494,13 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
       <Tooltip
         title={
           !hasMcp
-            ? t("sidepanel:controlRow.mcpToolsUnavailable", "MCP tools unavailable")
+            ? t("sidepanel:controlRow.mcpToolsUnavailable", "Model tools unavailable")
             : mcpHealthState === "unhealthy"
-              ? t("sidepanel:controlRow.mcpToolsUnhealthy", "MCP tools are offline")
+              ? t("sidepanel:controlRow.mcpToolsUnhealthy", "Model tools are offline")
               : mcpToolsLoading
                 ? t("sidepanel:controlRow.mcpToolsLoading", "Loading tools...")
                 : chatMcpToolCount === 0
-                  ? t("sidepanel:controlRow.mcpToolsEmpty", "No MCP tools available")
+                  ? t("sidepanel:controlRow.mcpToolsEmpty", "No model tools available")
                   : t(
                       "playground:composer.mcpToolsHelp",
                       "Uses MCP tools configured on your server"

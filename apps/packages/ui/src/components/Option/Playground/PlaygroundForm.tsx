@@ -4481,7 +4481,7 @@ export const PlaygroundForm = ({
     Modal.confirm({
       title: t(
         "playground:composer.clearContextConfirmTitle",
-        "Clear conversation?",
+        "Clear chat?",
       ),
       content: t(
         "playground:composer.clearContextConfirmContent",

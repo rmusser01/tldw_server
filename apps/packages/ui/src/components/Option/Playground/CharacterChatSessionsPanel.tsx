@@ -155,7 +155,7 @@ const CharacterSessionList = ({
         const actionTitle = duplicateTitle
           ? t(
               "characterChatSessions.titleReference",
-              "{{title}}, session {{id}}",
+              "{{title}}, chat {{id}}",
               { title, id: session.id },
             )
           : title;
@@ -201,7 +201,7 @@ const CharacterSessionList = ({
                   <p className="mt-1 text-caption text-text-muted">
                     {t(
                       "characterChatSessions.sessionReference",
-                      "Session {{id}}",
+                      "Chat {{id}}",
                       { id: session.id },
                     )}
                   </p>
@@ -412,7 +412,7 @@ export const CharacterChatSessionsPanel = ({
       )
     : t(
         "characterChatSessions.currentCharacterFallbackLabel",
-        "Recent character sessions",
+        "Recent character chats",
       );
 
   const historyFeedback = (

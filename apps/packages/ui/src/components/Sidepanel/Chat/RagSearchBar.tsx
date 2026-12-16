@@ -532,7 +532,7 @@ export const RagSearchBar: React.FC<Props> = ({
       t("sidepanel:rag.enableClaims", "Enable claims") as string,
       t("sidepanel:rag.claimExtractor", "Claim extractor") as string,
       t("sidepanel:rag.claimVerifier", "Claim verifier") as string,
-      t("sidepanel:rag.claimsTopK", "Claims top_k") as string,
+      t("sidepanel:rag.claimsTopK", "Claim result limit") as string,
       t("sidepanel:rag.claimsThreshold", "Confidence threshold") as string,
       t("sidepanel:rag.claimsMax", "Claims max") as string,
       t("sidepanel:rag.claimsConcurrency", "Concurrency") as string,
@@ -558,8 +558,8 @@ export const RagSearchBar: React.FC<Props> = ({
                 filter.renderSelect(t("sidepanel:rag.claimExtractor", "Claim extractor"), search.draftSettings.claim_extractor, (next) => search.updateSetting("claim_extractor", next as any), CLAIM_EXTRACTOR_OPTIONS)}
               {matchesAny(t("sidepanel:rag.claims", "Claims & factuality") as string, t("sidepanel:rag.claimVerifier", "Claim verifier") as string) &&
                 filter.renderSelect(t("sidepanel:rag.claimVerifier", "Claim verifier"), search.draftSettings.claim_verifier, (next) => search.updateSetting("claim_verifier", next as any), CLAIM_VERIFIER_OPTIONS)}
-              {matchesAny(t("sidepanel:rag.claims", "Claims & factuality") as string, t("sidepanel:rag.claimsTopK", "Claims top_k") as string) &&
-                filter.renderNumberInput(t("sidepanel:rag.claimsTopK", "Claims top_k"), search.draftSettings.claims_top_k, (next) => search.updateSetting("claims_top_k", next), { min: 1 })}
+              {matchesAny(t("sidepanel:rag.claims", "Claims & factuality") as string, t("sidepanel:rag.claimsTopK", "Claim result limit") as string) &&
+                filter.renderNumberInput(t("sidepanel:rag.claimsTopK", "Claim result limit"), search.draftSettings.claims_top_k, (next) => search.updateSetting("claims_top_k", next), { min: 1 })}
               {matchesAny(t("sidepanel:rag.claims", "Claims & factuality") as string, t("sidepanel:rag.claimsThreshold", "Confidence threshold") as string) &&
                 filter.renderNumberInput(t("sidepanel:rag.claimsThreshold", "Confidence threshold"), search.draftSettings.claims_conf_threshold, (next) => search.updateSetting("claims_conf_threshold", next), { min: 0, max: 1, step: 0.05 })}
               {matchesAny(t("sidepanel:rag.claims", "Claims & factuality") as string, t("sidepanel:rag.claimsMax", "Claims max") as string) &&
@@ -1034,7 +1034,7 @@ export const RagSearchBar: React.FC<Props> = ({
                   {search.draftSettings.enable_reranking && (
                     <>
                       {filter.renderSelect(t("sidepanel:rag.rerankStrategy", "Strategy"), search.draftSettings.reranking_strategy, (next) => search.updateSetting("reranking_strategy", next as any), RERANK_STRATEGY_OPTIONS)}
-                      {filter.renderNumberInput(t("sidepanel:rag.rerankTopK", "Rerank top_k"), search.draftSettings.rerank_top_k, (next) => search.updateSetting("rerank_top_k", next), { min: 1 })}
+                      {filter.renderNumberInput(t("sidepanel:rag.rerankTopK", "Results to rerank"), search.draftSettings.rerank_top_k, (next) => search.updateSetting("rerank_top_k", next), { min: 1 })}
                       {filter.renderTextInput(t("sidepanel:rag.rerankingModel", "Reranking model"), search.draftSettings.reranking_model, (next) => search.updateSetting("reranking_model", next))}
                       {filter.renderNumberInput(t("sidepanel:rag.rerankMinProb", "Min relevance prob"), search.draftSettings.rerank_min_relevance_prob, (next) => search.updateSetting("rerank_min_relevance_prob", next), { min: 0, max: 1, step: 0.05 })}
                       {filter.renderNumberInput(t("sidepanel:rag.rerankSentinel", "Sentinel margin"), search.draftSettings.rerank_sentinel_margin, (next) => search.updateSetting("rerank_sentinel_margin", next), { min: 0, max: 1, step: 0.05 })}

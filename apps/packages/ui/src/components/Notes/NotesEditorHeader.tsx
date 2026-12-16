@@ -295,7 +295,7 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
         organizeChildren.push({
           key: 'open-conversation',
           label: t('option:notesSearch.openConversation', {
-            defaultValue: 'Open linked conversation'
+            defaultValue: 'Open linked chat'
           }),
           icon: (<LinkIcon className="w-4 h-4" />)
         })

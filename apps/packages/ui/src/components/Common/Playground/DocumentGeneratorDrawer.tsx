@@ -585,7 +585,7 @@ const DocumentGeneratorSession: React.FC<DocumentGeneratorDrawerProps> = ({
             {conversationId
               ? t(
                   "playground:documentGenerator.sourceId",
-                  "Conversation {{id}}",
+                  "Chat {{id}}",
                   { id: conversationId }
                 )
               : t(

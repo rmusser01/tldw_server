@@ -158,13 +158,14 @@ export const PlaygroundRuntimeInspector = ({
         : selectedModel || null);
   // Plain names (CC-06): "OpenAI" and "gpt-4.1-mini", never "openai" or
   // "tldw:gpt-4.1-mini". The raw provider:model route stays in the Model
-  // settings button's title and the screen-reader route text.
+  // settings button's title.
   const providerName = displayProvider
     ? formatChatProviderName(displayProvider)
     : "";
   const modelName = displayModel
     ? getChatModelLabelParts({ modelId: displayModel }).modelName
     : "";
+  const modelSummary = [modelName, providerName].filter(Boolean).join(" · ");
   const emptyAssistantRouteLabel =
     typeof emptyAssistantResponseRouteLabel === "string"
       ? emptyAssistantResponseRouteLabel.trim()
@@ -219,7 +220,7 @@ export const PlaygroundRuntimeInspector = ({
     { value: "required", label: t("cockpit.toolChoiceRequired", "Required") },
     { value: "none", label: t("cockpit.toolChoiceNone", "None") },
   ];
-  const mcpToolsLabel = t("cockpit.mcpTools", "MCP tools");
+  const mcpToolsLabel = t("cockpit.mcpTools", "Model tools");
   const toolCardLabel =
     toolSummary?.label === mcpToolsLabel
       ? t("cockpit.chatToolAccess", "Chat tool access")
@@ -357,7 +358,7 @@ export const PlaygroundRuntimeInspector = ({
       </PlaygroundRailSection>
 
       <PlaygroundRailSection
-        label={t("cockpit.modelRoute", "Model route")}
+        label={t("cockpit.modelRoute", "Model selection")}
         title={t("cockpit.modelAndSettings", "Model & settings")}
       >
         <dl className="mt-1 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-2 text-xs text-text-muted">
@@ -371,9 +372,9 @@ export const PlaygroundRuntimeInspector = ({
             {modelName || t("cockpit.noModelSelected", "No model selected")}
           </dd>
         </dl>
-        {routeLabel && (
+        {modelSummary && (
           <p className="sr-only">
-            {t("cockpit.route", `Route ${routeLabel}`, { route: routeLabel })}
+            {t("cockpit.route", `Using ${modelSummary}`, { route: modelSummary })}
           </p>
         )}
         {modelUsabilityDetail &&
@@ -465,7 +466,7 @@ export const PlaygroundRuntimeInspector = ({
               <dl
                 aria-label={t(
                   "cockpit.mcpToolStateCounts",
-                  "MCP tool state counts",
+                  "Model tool state counts",
                 )}
                 className="mt-2 grid grid-cols-[minmax(0,1fr)_auto] gap-x-2 gap-y-1 text-caption text-text-muted"
               >
@@ -482,16 +483,16 @@ export const PlaygroundRuntimeInspector = ({
                 type="button"
                 className={`${cockpitRailStyles.action} mt-2 gap-1.5`}
                 onClick={toolSummary.onOpen}
-                aria-label={t("cockpit.openMcpTools", "Open MCP tools")}
+                aria-label={t("cockpit.openMcpTools", "Open model tools")}
               >
                 <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-                {t("cockpit.openMcpTools", "Open MCP tools")}
+                {t("cockpit.openMcpTools", "Open model tools")}
               </button>
             ) : null}
             {canChooseMcpTools && toolChoice && onToolChoiceChange ? (
               <div
                 className="mt-3 grid grid-cols-3 gap-1"
-                aria-label={t("cockpit.mcpToolChoice", "MCP tool choice")}
+                aria-label={t("cockpit.mcpToolChoice", "Model tool choice")}
               >
                 {toolChoices.map((choice) => {
                   const selected = toolChoice === choice.value;
@@ -506,7 +507,7 @@ export const PlaygroundRuntimeInspector = ({
                       }`}
                       aria-label={t(
                         `cockpit.mcpToolChoice.${choice.value}`,
-                        `MCP tool choice ${choice.label}`,
+                        `Model tool choice ${choice.label}`,
                       )}
                       aria-pressed={selected}
                       onClick={() => onToolChoiceChange(choice.value)}
@@ -525,11 +526,11 @@ export const PlaygroundRuntimeInspector = ({
                 data-cockpit-mcp-settings-trigger
                 aria-label={t(
                   "cockpit.configureMcpTools",
-                  "Configure MCP tools",
+                  "Configure model tools",
                 )}
               >
                 <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-                {t("cockpit.configureMcpTools", "Configure MCP tools")}
+                {t("cockpit.configureMcpTools", "Configure model tools")}
               </button>
             ) : null}
           </div>
@@ -537,7 +538,7 @@ export const PlaygroundRuntimeInspector = ({
           <p className={cockpitRailStyles.muted}>
             {t(
               "cockpit.toolsComposerManaged",
-              "Turn tools are managed from the composer.",
+              "Check which tools are available under Tools in the message box.",
             )}
           </p>
         )}

@@ -377,15 +377,15 @@ export const CharacterControlsSheet = ({
                 onClick={() => handleOpenTrackedSession(item)}
                 aria-label={current
                   ? duplicate
-                    ? t("playground:characterRail.currentSessionReferenceAction", "Current {{title}}, session {{id}}", { title, id: item.id })
+                    ? t("playground:characterRail.currentSessionReferenceAction", "Current {{title}}, chat {{id}}", { title, id: item.id })
                     : t("playground:characterRail.currentSessionAction", "Current {{title}}", { title })
-                  : duplicate ? t("playground:characterRail.resumeSessionAction", "Resume {{title}}, session {{id}}", { title, id: item.id }) : title}
+                  : duplicate ? t("playground:characterRail.resumeSessionAction", "Resume {{title}}, chat {{id}}", { title, id: item.id }) : title}
                 className="flex items-start justify-between gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-left hover:bg-surface2">
                 <span className="min-w-0">
                   <span className="block truncate text-body text-text">
                     {title}
                   </span>
-                  {duplicate ? <span className="block break-all text-text-muted">{t("playground:characterRail.sessionReference", "Session {{id}}", { id: item.id })}</span> : null}
+                  {duplicate ? <span className="block break-all text-text-muted">{t("playground:characterRail.sessionReference", "Chat {{id}}", { id: item.id })}</span> : null}
                   <span className="mt-1 block text-text-muted">
                     {characterName || (item.assistant_kind === "persona"
                       ? t("playground:characterRail.personaSession", "Persona")

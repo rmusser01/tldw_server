@@ -1718,7 +1718,7 @@ export function ServerChatList({
         {filterControl}
         {t("common:chatSidebar.loadServerChatsHint", {
           defaultValue:
-            "Load server conversations on demand to keep the chat page lighter."
+            "Load saved chats from the server when you need them."
         })}
         <button
           type="button"
@@ -1726,7 +1726,7 @@ export function ServerChatList({
           onClick={() => markPanelEngaged("server-history")}
           className="rounded-lg border border-border px-3 py-2 text-sm">
           {t("common:chatSidebar.loadServerChats", {
-            defaultValue: "Load conversations"
+            defaultValue: "Load chats"
           })}
         </button>
       </div>

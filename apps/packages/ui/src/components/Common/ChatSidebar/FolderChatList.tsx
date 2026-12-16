@@ -169,7 +169,7 @@ export function FolderChatList({ className, onConversationSelected, owner,
     return folderConversationIds.map(id => {
       const title = byId.get(id)?.title
       return { id, title: title ? ((counts.get(title) || 0) > 1 ? `${title} · ${id}` : title)
-        : t("common:chatSidebar.folderConversationFallback", { defaultValue: "Conversation {{id}}", id }) }
+        : t("common:chatSidebar.folderConversationFallback", { defaultValue: "Chat {{id}}", id }) }
     })
   }, [folderConversationIds, currentTitles, t])
 

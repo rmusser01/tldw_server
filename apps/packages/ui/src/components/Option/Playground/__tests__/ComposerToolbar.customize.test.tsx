@@ -433,7 +433,7 @@ describe("Casual task-based customization", () => {
       for (const name of ["Choose model", "Attach", "More tools", "Start dictation", "Send"])
         expect(screen.getByRole("button", { name })).toBeVisible()
       for (const name of [
-        "MCP tools",
+        "Model tools",
         "Choose character or persona",
         "Choose system prompt",
         "Research",

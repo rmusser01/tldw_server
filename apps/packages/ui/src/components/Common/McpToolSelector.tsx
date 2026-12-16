@@ -106,7 +106,7 @@ export const McpToolSelector: React.FC<McpToolSelectorProps> = ({
   if (!hasMcp) {
     return (
       <div className="text-caption text-text-muted">
-        {t("mcpToolSelector.unavailable", "MCP tools unavailable")}
+        {t("mcpToolSelector.unavailable", "Model tools unavailable")}
       </div>
     )
   }
@@ -114,7 +114,7 @@ export const McpToolSelector: React.FC<McpToolSelectorProps> = ({
   if (healthState === "unhealthy") {
     return (
       <div className="text-caption text-text-muted">
-        {t("mcpToolSelector.unhealthy", "MCP tools are offline")}
+        {t("mcpToolSelector.unhealthy", "Model tools are offline")}
       </div>
     )
   }
@@ -130,7 +130,7 @@ export const McpToolSelector: React.FC<McpToolSelectorProps> = ({
   if (discoveredTools.length === 0) {
     return (
       <div className="text-caption text-text-muted">
-        {t("mcpToolSelector.empty", "No MCP tools discovered")}
+        {t("mcpToolSelector.empty", "No model tools discovered")}
       </div>
     )
   }
@@ -176,7 +176,7 @@ export const McpToolSelector: React.FC<McpToolSelectorProps> = ({
         value={query}
         onChange={(event) => setQuery(event.target.value)}
         placeholder={t("mcpToolSelector.searchPlaceholder", "Search tools")}
-        aria-label={t("mcpToolSelector.searchAriaLabel", "Search MCP tools")}
+        aria-label={t("mcpToolSelector.searchAriaLabel", "Search model tools")}
       />
       <div className={compact ? "flex max-h-48 flex-col gap-2 overflow-auto" : "flex max-h-72 flex-col gap-3 overflow-auto"}>
         {groupedTools.map(([groupLabel, tools]) => (
@@ -218,7 +218,7 @@ export const McpToolSelector: React.FC<McpToolSelectorProps> = ({
                     disabled={switchDisabled}
                     aria-label={t(
                       "mcpToolSelector.toggleAriaLabel",
-                      "{{name}} MCP tool",
+                      "{{name}} model tool",
                       { name: tool.displayName }
                     )}
                     onChange={(checked) =>

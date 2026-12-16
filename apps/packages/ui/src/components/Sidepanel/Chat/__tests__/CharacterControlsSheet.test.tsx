@@ -303,10 +303,10 @@ describe("CharacterControlsSheet", () => {
       { id: "tracked-chat-2", title: "Captain Mira", assistant_kind: "character", character_id: "char-2", character_name: "Mira II", updated_at: "2026-05-21T12:00:00.000Z" }
     ]
     render(<CharacterControlsSheet />)
-    expect(screen.getByRole("button", { name: "Current Captain Mira, session tracked-chat-1" })).toBeDisabled()
-    expect(screen.getByRole("button", { name: "Resume Captain Mira, session tracked-chat-2" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Current Captain Mira, chat tracked-chat-1" })).toBeDisabled()
+    expect(screen.getByRole("button", { name: "Resume Captain Mira, chat tracked-chat-2" })).toBeInTheDocument()
     expect(screen.getByText("Mira II").closest(".text-caption")).toBeInTheDocument()
-    expect(screen.getAllByText(/Session tracked-chat-/)).toHaveLength(2)
+    expect(screen.getAllByText(/Chat tracked-chat-/)).toHaveLength(2)
     expect(screen.getAllByRole("time")).toHaveLength(2)
   })
 

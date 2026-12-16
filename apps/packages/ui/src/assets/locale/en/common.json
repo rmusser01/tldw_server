@@ -336,7 +336,7 @@
     "requestOverrides": "Request overrides",
     "tabs": {
       "model": "Model",
-      "conversation": "Conversation",
+      "conversation": "Chat",
       "advanced": "Advanced",
       "actor": "Scene Director"
     },
@@ -901,7 +901,7 @@
       "foreignScope": "Some Server results were excluded because they belong to a different chat scope.",
       "page": "Page {{page}}"
     },
-    "folderConversationFallback": "Conversation {{id}}",
+    "folderConversationFallback": "Chat {{id}}",
     "folderAccountError": "Unable to verify this account.",
     "foldersUnavailable": "Folders are unavailable on this server.",
     "folderLoadError": "Unable to load folders for this account.",
@@ -1108,7 +1108,7 @@
     "goToDictionaries": "Go to Dictionaries",
     "goToCharacters": "Go to Characters",
     "toggleChatWithPage": "Toggle chat with current page",
-    "searchThread": "Search this conversation",
+    "searchThread": "Search this chat",
     "navigateChatTurns": "Previous or next message (focus Chat messages)",
     "switchModel": "Switch model",
     "toggleArtifacts": "Toggle artifacts panel (when available)",

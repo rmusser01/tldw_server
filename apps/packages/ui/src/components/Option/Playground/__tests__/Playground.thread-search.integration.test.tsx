@@ -48,7 +48,7 @@ describe("Playground in-thread search (CS-11)", { timeout: 60_000 }, () => {
   it("opens from a Search button in the chat header, which names its shortcut", async () => {
     const view = await openPlanChat()
 
-    const button = screen.getByRole("button", { name: "Search this conversation" })
+    const button = screen.getByRole("button", { name: "Search this chat" })
     expect(button.getAttribute("title")).toMatch(/Ctrl\+F|⌘F/)
     await view.user.click(button)
 
@@ -62,7 +62,7 @@ describe("Playground in-thread search (CS-11)", { timeout: 60_000 }, () => {
 
   it("highlights the phrase that was searched for, not each word on its own", async () => {
     const view = await openPlanChat()
-    await view.user.click(screen.getByRole("button", { name: "Search this conversation" }))
+    await view.user.click(screen.getByRole("button", { name: "Search this chat" }))
 
     await view.user.type(
       await screen.findByPlaceholderText("Search messages in this conversation"),
@@ -78,7 +78,7 @@ describe("Playground in-thread search (CS-11)", { timeout: 60_000 }, () => {
     await view.user.click(view.composer)
     await view.user.keyboard("{Control>}f{/Control}")
     expect(screen.queryByPlaceholderText("Search messages in this conversation")).toBeNull()
-    const opener = screen.getByRole("button", { name: "Search this conversation" })
+    const opener = screen.getByRole("button", { name: "Search this chat" })
     opener.focus()
     await view.user.keyboard("{Control>}f{/Control}")
     const input = await screen.findByPlaceholderText("Search messages in this conversation")

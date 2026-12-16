@@ -206,11 +206,11 @@ describe("owned complete character-session discovery", () => {
     expect(
       duplicateActions.map((button) => button.getAttribute("aria-label")),
     ).toEqual([
-      "Resume Campfire, session mira-0",
-      "Resume Campfire, session mira-1",
+      "Resume Campfire, chat mira-0",
+      "Resume Campfire, chat mira-1",
     ]);
-    expect(screen.getByText("Session mira-0")).toBeVisible();
-    expect(screen.getByText("Session mira-1")).toBeVisible();
+    expect(screen.getByText("Chat mira-0")).toBeVisible();
+    expect(screen.getByText("Chat mira-1")).toBeVisible();
     fireEvent.click(duplicateActions[1]);
     expect(io.select).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ id: "mira-1" }),

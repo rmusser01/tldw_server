@@ -975,7 +975,7 @@
     "message": "Character"
   },
   "composer_context_persona": {
-    "message": "Persona"
+    "message": "Character"
   },
   "composer_context_assistant": {
     "message": "Assistant"
@@ -1998,7 +1998,7 @@
     "message": "Source"
   },
   "documentGenerator_sourceId": {
-    "message": "Conversation {{id}}"
+    "message": "Chat {{id}}"
   },
   "documentGenerator_sourceMissing": {
     "message": "No active conversation yet."
@@ -2154,13 +2154,13 @@
     "message": "Loading tools..."
   },
   "composer_mcpToolsUnavailable": {
-    "message": "MCP tools unavailable"
+    "message": "Model tools unavailable"
   },
   "composer_mcpToolsUnhealthy": {
-    "message": "MCP tools are offline"
+    "message": "Model tools are offline"
   },
   "composer_mcpToolsEmpty": {
-    "message": "No MCP tools available"
+    "message": "No model tools available"
   },
   "composer_mcpAriaUnavailable": {
     "message": "Tools unavailable"
@@ -2172,7 +2172,7 @@
     "message": "Configure tools"
   },
   "composer_mcpSettingsTitle": {
-    "message": "MCP tool settings"
+    "message": "Model tool settings"
   },
   "actor_uploadedFiles": {
     "message": "Uploaded Files ({{count}})"
@@ -3144,7 +3144,7 @@
     "message": "Conversation session"
   },
   "cockpit_session": {
-    "message": "Session"
+    "message": "Chat status"
   },
   "cockpit_historyLinked": {
     "message": "History linked"
@@ -3153,7 +3153,7 @@
     "message": "No saved history yet"
   },
   "cockpit_saveConversation": {
-    "message": "Save conversation"
+    "message": "Save chat"
   },
   "cockpit_useTemporaryChat": {
     "message": "Use temporary chat"
@@ -3204,7 +3204,7 @@
     "message": "No model selected"
   },
   "cockpit_route": {
-    "message": "Route {{route}}"
+    "message": "Using {{route}}"
   },
   "cockpit_runControls": {
     "message": "Run controls"
@@ -3477,16 +3477,16 @@
     "message": "Tools"
   },
   "cockpit_mcpTools": {
-    "message": "MCP tools"
+    "message": "Model tools"
   },
   "cockpit_openMcpTools": {
-    "message": "Open MCP tools"
+    "message": "Open model tools"
   },
   "cockpit_openTools": {
     "message": "Open tools"
   },
   "cockpit_toolsComposerManaged": {
-    "message": "Use composer MCP controls to inspect availability."
+    "message": "Check which tools are available under Tools in the message box."
   },
   "cockpit_mobileContextPanelSummary": {
     "message": "Context panel open. Your draft is still available below."
@@ -3528,7 +3528,7 @@
     "message": "Review model settings"
   },
   "cockpit_modelRoute": {
-    "message": "Model route"
+    "message": "Model selection"
   },
   "cockpit_noAssistantDetail": {
     "message": "No persona or character will shape replies."
@@ -3540,7 +3540,7 @@
     "message": "Chat tool access"
   },
   "cockpit_configureMcpTools": {
-    "message": "Configure MCP tools"
+    "message": "Configure model tools"
   },
   "cockpit_empty": {
     "message": "Empty"
@@ -4191,7 +4191,7 @@
     "message": "All sessions for {{name}}"
   },
   "characterChatSessions_currentCharacterFallbackLabel": {
-    "message": "Recent character sessions"
+    "message": "Recent character chats"
   },
   "characterChatSessions_otherCharactersListLabel": {
     "message": "Other character sessions"
@@ -4278,10 +4278,10 @@
     "message": "Retry account verification"
   },
   "characterChatSessions_titleReference": {
-    "message": "{{title}}, session {{id}}"
+    "message": "{{title}}, chat {{id}}"
   },
   "characterChatSessions_sessionReference": {
-    "message": "Session {{id}}"
+    "message": "Chat {{id}}"
   },
   "composer_customizeChat": {
     "message": "Customize chat"
@@ -4923,16 +4923,16 @@
     "message": "No character sessions yet."
   },
   "characterRail_sessionReference": {
-    "message": "Session {{id}}"
+    "message": "Chat {{id}}"
   },
   "characterRail_currentSessionAction": {
     "message": "Current {{title}}"
   },
   "characterRail_resumeSessionAction": {
-    "message": "Resume {{title}}, session {{id}}"
+    "message": "Resume {{title}}, chat {{id}}"
   },
   "characterRail_currentSessionReferenceAction": {
-    "message": "Current {{title}}, session {{id}}"
+    "message": "Current {{title}}, chat {{id}}"
   },
   "characterRail_pagesLabel": {
     "message": "Character sessions pages"
@@ -4980,10 +4980,10 @@
     "message": "Technical details"
   },
   "search_open": {
-    "message": "Search this conversation"
+    "message": "Search this chat"
   },
   "search_openWithShortcut": {
-    "message": "Search this conversation ({{shortcut}})"
+    "message": "Search this chat ({{shortcut}})"
   },
   "search_placeholder": {
     "message": "Search messages in this conversation"
@@ -5095,7 +5095,7 @@
     "message": "For reading and everyday chat"
   },
   "messageViews_conversation": {
-    "message": "Conversation"
+    "message": "Roleplay"
   },
   "messageViews_conversationHelp": {
     "message": "For roleplay and character chat"
@@ -5164,7 +5164,7 @@
     "message": "Add sources from Search & Context"
   },
   "cockpit_conversation": {
-    "message": "Conversation"
+    "message": "Chat"
   },
   "cockpit_requestPreview": {
     "message": "Request preview"

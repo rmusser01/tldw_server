@@ -516,7 +516,7 @@ export async function editNativeChildSettings(page: Page, server: Awaited<Return
     await inspector.getByRole('button', { name: 'Open model settings', exact: true }).click()
     const dialog = page.getByRole('dialog', { name: 'Advanced model settings', exact: true })
     await expect(dialog).toBeVisible()
-    await dialog.getByRole('tab', { name: 'Conversation', exact: true }).click()
+    await dialog.getByRole('tab', { name: 'Chat', exact: true }).click()
     return dialog
   }
   let dialog = await open()
@@ -594,7 +594,7 @@ export async function rejectNativeMetadataSettings(page: Page, server: Awaited<R
   if (!await inspector.isVisible()) await page.getByRole('button', { name: 'Restore runtime sidechannel', exact: true }).click()
   await inspector.getByRole('button', { name: 'Open model settings', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: 'Advanced model settings', exact: true })
-  await dialog.getByRole('tab', { name: 'Conversation', exact: true }).click()
+  await dialog.getByRole('tab', { name: 'Chat', exact: true }).click()
   const note = dialog.getByPlaceholder('E.g., Keep responses grounded, avoid repetition, and progress the scene.')
   await expect(note).toHaveValue('')
   await note.scrollIntoViewIfNeeded()

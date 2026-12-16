@@ -972,7 +972,7 @@ const ensureDesktopCockpitRailsVisible = async (page: Page) => {
 };
 
 const assertRuntimeProviderSummary = async (runtimeInspector: Locator) => {
-  const modelRoute = runtimeInspector.getByRole('region', { name: 'Model route', exact: true });
+  const modelRoute = runtimeInspector.getByRole('region', { name: 'Model selection', exact: true });
   await expect(modelRoute.getByRole('heading', { name: 'Model & settings', exact: true })).toBeVisible();
   await expect(modelRoute.getByText('Provider', { exact: true })).toBeVisible();
   await expect(modelRoute.getByText('Model', { exact: true })).toBeVisible();
@@ -983,21 +983,21 @@ const assertRuntimeProviderSummary = async (runtimeInspector: Locator) => {
 };
 
 const assertRuntimeMcpRailState = async (runtimeInspector: Locator) => {
-  await expect(runtimeInspector.getByRole('button', { name: 'Configure MCP tools' })).toBeVisible();
+  await expect(runtimeInspector.getByRole('button', { name: 'Configure model tools' })).toBeVisible();
 
   const autoToolChoice = runtimeInspector.getByRole('button', {
-    name: 'MCP tool choice Auto',
+    name: 'Model tool choice Auto',
   });
 
   if (await autoToolChoice.isVisible().catch(() => false)) {
     await expect(autoToolChoice).toBeVisible();
     await expect(
-      runtimeInspector.getByRole('button', { name: 'MCP tool choice Required' })
+      runtimeInspector.getByRole('button', { name: 'Model tool choice Required' })
     ).toBeVisible();
     await expect(
-      runtimeInspector.getByRole('button', { name: 'MCP tool choice None' })
+      runtimeInspector.getByRole('button', { name: 'Model tool choice None' })
     ).toBeVisible();
-    const stateCounts = runtimeInspector.getByLabel('MCP tool state counts');
+    const stateCounts = runtimeInspector.getByLabel('Model tool state counts');
     if (await stateCounts.isVisible().catch(() => false)) {
       await expect(stateCounts).toContainText('Discovered');
       await expect(stateCounts).toContainText('Executable');
@@ -1007,8 +1007,8 @@ const assertRuntimeMcpRailState = async (runtimeInspector: Locator) => {
     return;
   }
 
-  await expect(runtimeInspector.getByRole('region', { name: 'MCP tools' })).toContainText(
-    /No MCP tools available|MCP tools unavailable|MCP tools are offline|Loading MCP tools|Loading tools|MCP unavailable|Not checked yet/i
+  await expect(runtimeInspector.getByRole('region', { name: 'Model tools' })).toContainText(
+    /No model tools available|Model tools unavailable|Model tools are offline|Loading Model tools|Loading tools|Tools unavailable|Not checked yet/i
   );
 };
 
@@ -1948,7 +1948,7 @@ test.describe('/chat cockpit real-server parity', () => {
     const contextRail = getDesktopContextRail(page);
     const runtimeInspector = getDesktopRuntimeInspector(page);
     await assertRuntimeProviderSummary(runtimeInspector);
-    await expect(runtimeInspector.getByRole('heading', { name: 'MCP tools' })).toBeVisible();
+    await expect(runtimeInspector.getByRole('heading', { name: 'Model tools' })).toBeVisible();
     await expect(
       runtimeInspector.getByRole('button', { name: 'Open model settings' })
     ).toBeVisible();
@@ -2018,7 +2018,7 @@ test.describe('/chat cockpit real-server parity', () => {
     expect(toolsBeforePointerFocus).not.toBeNull();
     await toolsTrigger.click();
     const toolsPopup = page.locator('.playground-more-tools:visible');
-    await expect(toolsPopup.getByRole('button', { name: 'Clear conversation', exact: true })).toBeVisible();
+    await expect(toolsPopup.getByRole('button', { name: 'Clear chat', exact: true })).toBeVisible();
     const toolsAfterPointerFocus = await toolsTrigger.boundingBox();
     expect(toolsAfterPointerFocus).not.toBeNull();
     expect(Math.abs(toolsAfterPointerFocus!.y - toolsBeforePointerFocus!.y)).toBeLessThanOrEqual(1);
@@ -2026,7 +2026,7 @@ test.describe('/chat cockpit real-server parity', () => {
     await expect(toolsPopup).toBeHidden();
     await expect(toolsTrigger).toBeFocused();
     await page.keyboard.press('Enter');
-    await expect(toolsPopup.getByRole('button', { name: 'Clear conversation', exact: true })).toBeVisible();
+    await expect(toolsPopup.getByRole('button', { name: 'Clear chat', exact: true })).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(toolsPopup).toBeHidden();
     await expect(toolsTrigger).toBeFocused();
@@ -2040,9 +2040,9 @@ test.describe('/chat cockpit real-server parity', () => {
     await modelSettingsDialog.getByRole('button', { name: 'Close' }).click();
     await expect(modelSettingsDialog).toBeHidden();
 
-    await runtimeInspector.getByRole('button', { name: 'Configure MCP tools' }).click();
+    await runtimeInspector.getByRole('button', { name: 'Configure model tools' }).click();
     const mcpSettingsDialog = page.getByRole('dialog', {
-      name: 'MCP tool settings',
+      name: 'Model tool settings',
     });
     await expect(mcpSettingsDialog).toBeVisible();
     await mcpSettingsDialog
@@ -2231,7 +2231,7 @@ test.describe('/chat cockpit real-server parity', () => {
       await expect(compositionPreview).toContainText(promptName);
       await expect(compositionPreview).toContainText(/Scope: [^()]+ \([^()]+\)/);
       await expect(compositionPreview).toContainText(
-        /MCP tools|MCP unavailable|MCP tools managed from composer/
+        /Model tools|Tools unavailable|Model tools managed from composer/
       );
       // Prompt and assistant summaries have dedicated controls and are excluded
       // from the document source list. Check the saved selection in both views.
@@ -2311,7 +2311,7 @@ test.describe('/chat cockpit real-server parity', () => {
       const mcpSettingsTrigger = runtimeInspector.locator('[data-cockpit-mcp-settings-trigger]');
       await mcpSettingsTrigger.click();
       const mcpSettingsDialog = page.getByRole('dialog', {
-        name: 'MCP tool settings',
+        name: 'Model tool settings',
       });
       await expect(mcpSettingsDialog).toBeVisible();
       const mcpSelector = mcpSettingsDialog.getByTestId('mcp-tool-selector');
@@ -2334,7 +2334,7 @@ test.describe('/chat cockpit real-server parity', () => {
         }
       } else {
         await expect(mcpSettingsDialog).toContainText(
-          /MCP tools unavailable|MCP tools are offline|No MCP tools discovered|Loading tools/i
+          /Model tools unavailable|Model tools are offline|No model tools discovered|Loading tools/i
         );
       }
       await mcpSettingsDialog
@@ -2534,7 +2534,7 @@ test.describe('/chat cockpit real-server parity', () => {
     );
     await expectMobileDraftPreserved();
     await assertRuntimeProviderSummary(runtimePanel);
-    await expect(runtimePanel.getByRole('heading', { name: 'MCP tools' })).toBeVisible();
+    await expect(runtimePanel.getByRole('heading', { name: 'Model tools' })).toBeVisible();
     const mobileModelSettingsTrigger = runtimePanel.getByRole('button', {
       name: 'Open model settings',
     });
@@ -2542,7 +2542,7 @@ test.describe('/chat cockpit real-server parity', () => {
     await expect(
       runtimePanel.getByRole('button', { name: 'Select character or persona' })
     ).toHaveCount(0);
-    await expect(runtimePanel.getByRole('button', { name: 'Configure MCP tools' })).toBeVisible();
+    await expect(runtimePanel.getByRole('button', { name: 'Configure model tools' })).toBeVisible();
     await assertNoHorizontalOverflow(page);
     await assertMobileComposerDraftVisible(page);
     await expect(runtimeButton).toBeFocused();
@@ -2566,9 +2566,9 @@ test.describe('/chat cockpit real-server parity', () => {
     await expect(modelSettingsDialog).toBeHidden();
     await expect(mobileModelSettingsTrigger).toBeFocused({ timeout: 5_000 });
     await expectMobileDraftPreserved();
-    await runtimePanel.getByRole('button', { name: 'Configure MCP tools' }).click();
+    await runtimePanel.getByRole('button', { name: 'Configure model tools' }).click();
     const mcpSettingsDialog = page.getByRole('dialog', {
-      name: 'MCP tool settings',
+      name: 'Model tool settings',
     });
     await expect(mcpSettingsDialog).toBeVisible();
     await mcpSettingsDialog
@@ -2660,9 +2660,9 @@ test.describe('/chat cockpit real-server parity', () => {
       const draft = 'Keep this draft while MCP tools arrive.';
       await fillEditableComposer(page, draft);
       await waitForPlaygroundDraftSaved(page);
-      const trigger = runtimePanel.getByRole('button', { name: 'Configure MCP tools' });
+      const trigger = runtimePanel.getByRole('button', { name: 'Configure model tools' });
       await trigger.click();
-      const dialog = page.getByRole('dialog', { name: 'MCP tool settings' });
+      const dialog = page.getByRole('dialog', { name: 'Model tool settings' });
       const close = dialog
         .getByTestId('mcp-settings-modal-footer')
         .getByRole('button', { name: 'Close' });
@@ -2719,13 +2719,13 @@ test.describe('/chat cockpit real-server parity', () => {
     await page.goto('/chat', { waitUntil: 'domcontentloaded' });
     const rails = await waitForMobileCockpitPanel(page, 'runtime');
     const panel = rails.getByRole('region', { name: 'Runtime', exact: true });
-    await expect(panel.getByRole('heading', { name: 'MCP tools' })).toBeVisible();
+    await expect(panel.getByRole('heading', { name: 'Model tools' })).toBeVisible();
     await fillEditableComposer(page, 'Keep this short-screen draft.');
     await assertMobileComposerDraftVisible(page);
     await assertNoMobilePanelComposerOverlap(page, 'runtime', 'short mobile runtime panel should leave composer space');
     await expect(page.getByTestId('chat-input')).toHaveValue('Keep this short-screen draft.');
-    await panel.getByRole('button', { name: 'Configure MCP tools' }).focus();
-    await expect(panel.getByRole('button', { name: 'Configure MCP tools' })).toBeFocused();
+    await panel.getByRole('button', { name: 'Configure model tools' }).focus();
+    await expect(panel.getByRole('button', { name: 'Configure model tools' })).toBeFocused();
     await assertNoHorizontalOverflow(page);
   });
 
@@ -3259,7 +3259,7 @@ test.describe('/chat cockpit real-server parity', () => {
     await expect(compositionPreview).toContainText(compositionScopeText(modelKey));
     expect(modelKey).toBe(chatModelSelection.key);
     await assertRuntimeProviderSummary(runtimeInspector);
-    const modelRoute = runtimeInspector.getByRole('region', { name: 'Model route', exact: true });
+    const modelRoute = runtimeInspector.getByRole('region', { name: 'Model selection', exact: true });
     const routeValues = modelRoute.locator('dl').first().locator('dd');
     // Plain names (CC-06): the provider's display name ("Custom OpenAI API"
     // for custom-openai-api), never a raw key, route or the empty fallback.

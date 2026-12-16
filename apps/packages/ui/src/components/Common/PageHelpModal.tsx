@@ -394,7 +394,7 @@ export function PageHelpModal({
                 {
                   label: t(
                     "common:shortcuts.searchThread",
-                    "Search this conversation"
+                    "Search this chat"
                   ),
                   keys: `${modKey} + F`
                 },

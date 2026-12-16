@@ -965,7 +965,7 @@ export const CurrentChatModelSettings = ({
         },
         {
           key: "conversation",
-          label: t("modelSettings.tabs.conversation", "Conversation"),
+          label: t("modelSettings.tabs.conversation", "Chat"),
           children: (
             <ConversationTab
               key={renderedView.revision}

@@ -352,7 +352,7 @@ export const PlaygroundToolsPopover: React.FC<PlaygroundToolsPopoverProps> =
           title={t("tooltip.clearContext")}
           className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-danger transition hover:bg-danger/10 disabled:cursor-not-allowed disabled:opacity-40 disabled:text-text-muted disabled:hover:bg-transparent">
           <span className="min-w-0">
-            {t("playground:actions.clearConversation", "Clear conversation")}
+            {t("playground:actions.clearConversation", "Clear chat")}
           </span>
           <EraserIcon className="h-4 w-4 shrink-0" />
         </button>

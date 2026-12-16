@@ -298,7 +298,7 @@ describe("Horizon 0D: State honesty in Session Summary, Context Rail & Runtime I
     )
 
     expect(screen.getAllByText("History linked")).toHaveLength(1)
-    const toggle = screen.getByRole("button", { name: "Save conversation" })
+    const toggle = screen.getByRole("button", { name: "Save chat" })
     expect(toggle).toBeDisabled()
   })
 
@@ -316,7 +316,7 @@ describe("Horizon 0D: State honesty in Session Summary, Context Rail & Runtime I
         canStopStreaming={false}
         canRegenerate={false}
         toolSummary={{
-          label: "MCP tools",
+          label: "Model tools",
           detail: "2 chat tools available",
           state: "available"
         }}
@@ -339,10 +339,10 @@ describe("Horizon 0D: State honesty in Session Summary, Context Rail & Runtime I
     ).toBeInTheDocument()
 
     const requiredBtn = screen.getByRole("button", {
-      name: /MCP tool choice Required/i
+      name: /Model tool choice Required/i
     })
     const autoBtn = screen.getByRole("button", {
-      name: /MCP tool choice Auto/i
+      name: /Model tool choice Auto/i
     })
     expect(requiredBtn).toHaveAttribute("aria-pressed", "true")
     expect(requiredBtn.className).toContain("border-primary")

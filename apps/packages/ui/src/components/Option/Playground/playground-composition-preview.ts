@@ -269,7 +269,7 @@ export const buildPlaygroundCompositionPreviewSummary = ({
     ? {
         id: "tools",
         kind: "tools",
-        label: "MCP tools",
+        label: "Model tools",
         title: toolSummary.label,
         detail: toolSummary.detail,
         state: mapToolState(toolSummary.state),
@@ -277,8 +277,8 @@ export const buildPlaygroundCompositionPreviewSummary = ({
     : {
         id: "tools",
         kind: "tools",
-        label: "MCP tools",
-        title: "MCP tools managed from composer",
+        label: "Model tools",
+        title: "Model tools managed from composer",
         detail: null,
         state: "disabled",
       };

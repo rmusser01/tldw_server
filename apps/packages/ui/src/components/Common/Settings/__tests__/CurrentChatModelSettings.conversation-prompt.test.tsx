@@ -247,7 +247,7 @@ const mountSettings = async (
 ) => {
   const view = renderSettings(settingsScope, client, signal)
   if (tab === "conversation") {
-    const conversationTab = await waitFor(() => getSettingsTab("Conversation"))
+    const conversationTab = await waitFor(() => getSettingsTab("Chat"))
     signal.throwIfAborted()
     fireEvent.click(conversationTab)
   }
@@ -312,7 +312,7 @@ describe("Conversation prompt editor through real model settings Save", () => {
     const mounted = render(<QueryClientProvider client={client}><ConfigProvider theme={{ token: { motion: false } }}><Owner /></ConfigProvider></QueryClientProvider>)
     try {
       fireEvent.click(getSettingsButton("Open model editor"))
-      fireEvent.click(await waitFor(() => getSettingsTab("Conversation")))
+      fireEvent.click(await waitFor(() => getSettingsTab("Chat")))
       await screen.findByPlaceholderText("Enter System Prompt")
       expect(completed).not.toHaveBeenCalled()
       fireEvent.click(getSettingsButton("Cancel"))
@@ -340,7 +340,7 @@ describe("Conversation prompt editor through real model settings Save", () => {
     )
     controller.abort(new Error("Expired settings fixture"))
     await expect(mounting).rejects.toThrow("Expired settings fixture")
-    expect(screen.getByText("Conversation", { selector: '[role="tab"]' }))
+    expect(screen.getByText("Chat", { selector: '[role="tab"]' }))
       .toHaveAttribute("aria-selected", "false")
   })
 
@@ -557,7 +557,7 @@ describe("Conversation prompt editor through real model settings Save", () => {
     expect(useStoreChatModelSettings.getState().getEffectiveSettings("llamacpp:/models/gemma.gguf")).toMatchObject({ systemPrompt: "KEEP A", temperature: 0.2 })
     expect(await screen.findByLabelText("modelSettings.form.temperature.label")).toHaveValue("0.6")
     expect(validateNativeCharacterConfiguration({ temporary: false, clientToolCount: 0, settings: {}, model: useStoreMessageOption.getState().selectedModel! })).toMatchObject({ provider: "openai", model: "/models/gemma.gguf" })
-    fireEvent.click(getSettingsTab("Conversation"))
+    fireEvent.click(getSettingsTab("Chat"))
     fireEvent.change(await screen.findByPlaceholderText("Enter System Prompt"), { target: { value: instruction } })
     fireEvent.click(getMainSaveButton())
     await waitFor(() => expect(close).toHaveBeenCalledWith(false))
@@ -617,7 +617,7 @@ describe("Conversation prompt editor through real model settings Save", () => {
     await screen.findByRole("alert")
     const temperature = await screen.findByLabelText("modelSettings.form.temperature.label")
     fireEvent.change(temperature, { target: { value: "0.31" } })
-    fireEvent.click(getSettingsTab("Conversation"))
+    fireEvent.click(getSettingsTab("Chat"))
     const prompt = await screen.findByPlaceholderText("Enter System Prompt")
     fireEvent.change(prompt, { target: { value: "Newer staged instructions" } })
     const revision = useStoreMessageOption.getState().selectedModelRevision
@@ -707,7 +707,7 @@ describe("Conversation prompt editor through real model settings Save", () => {
   it("C01 settings metadata loading preserves the selected Conversation tab", async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     const view = await mountSettings(undefined, client)
-    expect(screen.getByRole("tab", { name: "Conversation" })).toHaveAttribute("aria-selected", "true")
+    expect(screen.getByRole("tab", { name: "Chat" })).toHaveAttribute("aria-selected", "true")
     let finish!: (value: { temperature: number }) => void
     inputs.settingsRead = () => new Promise(resolve => { finish = resolve })
     inputs.character = { id: "42", name: "Late loaded character" }
@@ -720,7 +720,7 @@ describe("Conversation prompt editor through real model settings Save", () => {
     )
     await waitFor(() => expect(finish).toBeTypeOf("function"))
     await act(async () => { finish({ temperature: 0.7 }) })
-    const conversation = await screen.findByRole("tab", { name: "Conversation" })
+    const conversation = await screen.findByRole("tab", { name: "Chat" })
     expect(conversation).toHaveAttribute("aria-selected", "true")
     expect(screen.getByPlaceholderText("Enter System Prompt")).toBeVisible()
     expect(view.close).not.toHaveBeenCalled()
@@ -737,7 +737,7 @@ describe("Conversation prompt editor through real model settings Save", () => {
       </ConfigProvider>
     )
     const view = render(body(true))
-    fireEvent.click(await screen.findByRole("tab", { name: "Conversation" }))
+    fireEvent.click(await screen.findByRole("tab", { name: "Chat" }))
     await screen.findByPlaceholderText("Enter System Prompt")
     view.rerender(body(false))
     view.rerender(body(true))
@@ -1279,7 +1279,7 @@ describe("Conversation prompt editor through real model settings Save", () => {
 
     it("links to Instructions instead of a second prompt box when asked", async () => {
       const { openInstructions } = renderLinked()
-      fireEvent.click(await waitFor(() => getSettingsTab("Conversation")))
+      fireEvent.click(await waitFor(() => getSettingsTab("Chat")))
       expect(await screen.findByText(LINK_TEXT)).toBeInTheDocument()
       expect(screen.queryByPlaceholderText("Enter System Prompt")).toBeNull()
       expect(openInstructions).not.toHaveBeenCalled()
@@ -1294,7 +1294,7 @@ describe("Conversation prompt editor through real model settings Save", () => {
       const { openInstructions } = renderLinked()
       fireEvent.click(await waitFor(() => getSettingsTab("Model")))
       fireEvent.change(await screen.findByLabelText("modelSettings.form.temperature.label"), { target: { value: "0.31" } })
-      fireEvent.click(getSettingsTab("Conversation"))
+      fireEvent.click(getSettingsTab("Chat"))
       fireEvent.click(await waitFor(() => getSettingsButton("Edit in Instructions")))
 
       expect((await screen.findAllByText("Discard unsaved settings?")).length).toBeGreaterThan(0)
@@ -1316,7 +1316,7 @@ describe("Conversation prompt editor through real model settings Save", () => {
       renderLinked()
       fireEvent.click(await waitFor(() => getSettingsTab("Model")))
       await waitFor(() => expect(screen.getByLabelText("modelSettings.form.temperature.label")).toHaveValue("0.7"))
-      fireEvent.click(getSettingsTab("Conversation"))
+      fireEvent.click(getSettingsTab("Chat"))
       await screen.findByText(LINK_TEXT)
 
       fireEvent.click(getMainSaveButton())

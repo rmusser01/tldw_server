@@ -72,7 +72,7 @@ export const TemporaryChatBadge: React.FC<TemporaryChatBadgeProps> = ({
         )}
       >
         <BsIncognito className="size-3" aria-hidden="true" />
-        <span>{t("sidepanel:temporaryBadge.label", "Temp")}</span>
+        <span>{t("sidepanel:temporaryBadge.label", "Temporary chat")}</span>
       </button>
     </Tooltip>
   )

@@ -40,7 +40,7 @@ const chooseView = async (page: Page, label: string) => {
 
 for (const width of [1440, 390]) {
   for (const theme of ['light', 'dark']) {
-    for (const [view, label] of [['transcript', 'Transcript'], ['conversation', 'Conversation'], ['research', 'Research']]) {
+    for (const [view, label] of [['transcript', 'Transcript'], ['conversation', 'Roleplay'], ['research', 'Research']]) {
       test(`${view} ${width} ${theme}`, async ({ page }, info) => {
         const errors: string[] = [];
         page.on('pageerror', error => errors.push(error.message));
@@ -136,7 +136,7 @@ test('switching views preserves messages, drafts and explicit source disclosure'
   const sources = page.getByTestId('message-sources').getByRole('button', { name: /2 sources/ });
   await sources.click();
   await expect(sources).toHaveAttribute('aria-expanded', 'false');
-  await chooseView(page, 'Conversation');
+  await chooseView(page, 'Roleplay');
   await chooseView(page, 'Research');
   await expect(sources).toHaveAttribute('aria-expanded', 'false');
   await expect(input).toHaveValue('An unfinished follow-up');

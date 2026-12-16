@@ -706,7 +706,7 @@ describe("Playground thread search integration", () => {
     expect(
       screen.queryByTestId("playground-shortcuts-help-panel")
     ).not.toBeInTheDocument()
-    expect(within(dialog).getByText("Search this conversation")).toBeVisible()
+    expect(within(dialog).getByText("Search this chat")).toBeVisible()
     fireEvent.keyDown(dialog, { key: "Escape" })
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
     expect(trigger).toHaveFocus()
