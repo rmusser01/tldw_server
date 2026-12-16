@@ -3,6 +3,7 @@
 #
 # Imports
 import asyncio
+import hashlib
 import json
 import os
 import secrets
@@ -52,15 +53,18 @@ from tldw_Server_API.app.core.AuthNZ.repos.orgs_teams_repo import (
 
 #
 # Local imports
+from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
 from tldw_Server_API.app.core.AuthNZ.settings import Settings, get_settings
 from tldw_Server_API.app.core.AuthNZ.transaction_policy import (
     get_authnz_transaction_policy,
 )
+from tldw_Server_API.app.core.DB_Management.backends.postgresql_locks import acquire_schema_lock
 from tldw_Server_API.app.core.DB_Management.user_profile_writes import (
     email_recently_released_by_another_user,
 )
 from tldw_Server_API.app.core.testing import is_test_mode
 from tldw_Server_API.app.core.UserProfiles.overrides_repo import UserProfileOverridesRepo
+from tldw_Server_API.app.services import admin_system_ops_service
 
 _OWNER_ONLY_DIR_MODE = stat.S_IRWXU
 _REGISTRATION_MEMBERSHIP_CONTEXT = TrustedMembershipWriteContext(
@@ -371,6 +375,7 @@ class RegistrationService:
         source_request_id: str | None = None,
         *,
         reserved_user_uuid: str | None = None,
+        invitation_token: str | None = None,
     ) -> dict[str, Any]:
         """
         Register a new user with full transaction safety
@@ -380,6 +385,7 @@ class RegistrationService:
             email: Email address (must be unique)
             password: Plain text password
             registration_code: Optional registration code
+            invitation_token: One-time admin invitation for this email address
             created_by: ID of user creating this account (for admin creation)
             role_override: Optional admin-specified role for the new user
             is_active_override: Optional admin override for active status
@@ -416,6 +422,7 @@ class RegistrationService:
             self._command_id_factory() if event_preparation is not None else None
         )
         user_id = None
+        accepted_uuid = None
         directories_created = False
         code_info: Optional[dict[str, Any]] = None
 
@@ -425,6 +432,26 @@ class RegistrationService:
                     get_authnz_transaction_policy().db_pool_acquire_timeout_seconds
                 ),
             ) as conn:
+                invited_role = None
+                if invitation_token is not None:
+                    if privileged_creation or registration_code is not None:
+                        raise InvalidRegistrationCodeError()
+                    if self._is_postgres_backend():
+                        # SQLite acquires its write lock at transaction entry. On
+                        # PostgreSQL serialize redeemers before checking the store.
+                        await acquire_schema_lock(
+                            conn.execute,
+                            "authnz_registration_invitation",
+                            hashlib.sha256(invitation_token.encode()).hexdigest(),
+                        )
+                    invited_role = await asyncio.to_thread(
+                        admin_system_ops_service.registration_invitation_role,
+                        token=invitation_token,
+                        email=email,
+                    )
+                    if not invited_role:
+                        raise InvalidRegistrationCodeError()
+
                 # Check for duplicate username/email
                 if self._is_postgres_backend():
                     # PostgreSQL
@@ -470,7 +497,9 @@ class RegistrationService:
                     if storage_quota_override is not None and int(storage_quota_override) < 0:
                         raise ValueError("storage_quota_override must be non-negative")
 
-                if registration_code and not privileged_creation:
+                if invited_role:
+                    role = invited_role
+                elif registration_code and not privileged_creation:
                     # Validate and use registration code (optional when not required)
                     code_info = await self._validate_and_use_registration_code(
                         registration_code,
@@ -603,6 +632,28 @@ class RegistrationService:
                         ),
                     )
 
+                if invitation_token is not None:
+                    # Recheck after all other writes so revocation, expiry or resend
+                    # during registration rolls back the entire account.
+                    claim = asyncio.create_task(asyncio.to_thread(
+                        admin_system_ops_service.registration_invitation_role,
+                        token=invitation_token,
+                        email=email,
+                        accept_as=role,
+                        user_uuid=user_uuid,
+                    ))
+                    try:
+                        accepted = await asyncio.shield(claim)
+                    except asyncio.CancelledError:
+                        # A running file write cannot be cancelled. Wait for its
+                        # outcome before compensating the rolled-back transaction.
+                        if await claim:
+                            accepted_uuid = user_uuid
+                        raise
+                    if not accepted:
+                        raise InvalidRegistrationCodeError()
+                    accepted_uuid = user_uuid
+
                 # If we get here, everything succeeded
                 try:
                     _s = get_settings()
@@ -636,7 +687,16 @@ class RegistrationService:
                     "registration_code_team_id": code_info.get("team_id") if code_info else None,
                 }
 
-        except Exception as e:
+        except (Exception, asyncio.CancelledError) as e:
+            # The admin store is outside AuthNZ. Never reopen the invitation
+            # on an ambiguous commit until we can confirm the user is absent.
+            if accepted_uuid is not None:
+                if await AuthnzUsersRepo(self.db_pool).get_user_by_uuid(accepted_uuid) is None:
+                    await asyncio.to_thread(
+                        admin_system_ops_service.release_registration_invitation, user_uuid=accepted_uuid,
+                    )
+                else:
+                    raise
             # Rollback: Clean up directories if they were created
             if user_id and directories_created:
                 await asyncio.to_thread(self._cleanup_user_directories, user_id)
