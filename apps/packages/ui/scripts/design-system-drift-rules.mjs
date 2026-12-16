@@ -7,7 +7,7 @@ import { JSDOM } from "jsdom"
 /** @typedef {"shared-ui" | "webui" | "extension" | "admin-ui"} Surface */
 /** @typedef {{path:string, code:string, message:string, severity:"error"|"coverage", line?:number, column?:number}} Diagnostic */
 /** @typedef {{path:string, start:number, end:number, owner:string, kind:string}} Definition */
-/** @typedef {{path:string, surface:Surface, line:number, column:number, rule:"literal-color"|"palette-color"|"custom-radius"|"layout-value"|"arbitrary-font-size", value:string, owner:string|null, classification:"token-review"|"radius-review"|"layout-review", reason:string, suggestion?:string}} Finding */
+/** @typedef {{path:string, surface:Surface, line:number, column:number, rule:"literal-color"|"palette-color"|"custom-radius"|"layout-value"|"arbitrary-font-size"|"control-height", value:string, owner:string|null, classification:"token-review"|"radius-review"|"layout-review", reason:string, suggestion?:string}} Finding */
 /** @typedef {{findings:Finding[], definitions:Definition[], diagnostics:Diagnostic[]}} Analysis */
 /** @typedef {{surfaces:Record<Surface, {semanticColors:Set<string>, semanticTextColors?:Set<string>, declaredColorNames?:Set<string>, nonColorUtilityNames?:Set<string>, cssVariables:Set<string>, radiusClasses:Set<string>, radiusValues:Set<string>, definitionPaths:string[]}>, definitionScopes:Definition[], diagnostics:Diagnostic[]}} Authority */
 
@@ -39,7 +39,13 @@ const colorProperty = /^(?:color|background(?:-color|-image)?|(?:border(?:-(?:to
 const colorUtility = /^(text|bg|border(?:-[trblxyse])?|ring(?:-offset)?|outline|divide(?:-[xy])?|placeholder|decoration|fill|stroke|shadow|from|via|to)-(.+)$/
 const layoutUtility = /^(?:-)?(?:[mp][trblxyse]?|space-[xy]|gap(?:-[xy])?|(?:min-|max-)?[wh]|size|inset(?:-[xy])?|top|right|bottom|left|start|end|z|grid-cols|grid-rows|auto-cols|auto-rows)-\[/
 const pixelFontSize = /^\[(?:length:)?(?:\d*\.)?\d+px\]$/i
+// Default controls are 28/32/40px. Preserve the 44px touch target (AX-16).
+const controlSteps = new Set(["7", "8", "10", "11"])
+const inputTypes = new Set(["text", "search", "email", "password", "tel", "url", "number", "submit", "reset", "button"])
+const isControl = (tag, type) =>
+  tag === "button" || tag === "select" || (tag === "input" && inputTypes.has(type?.toLowerCase()))
 const findingReasons = {
+  "control-height": "Review against the 28, 32 and 40px control scale. Preserve larger touch targets.",
   "literal-color": "Literal color needs semantic token review.",
   "palette-color": "Direct palette color bypasses semantic color tokens.",
   "custom-radius": "Radius is outside the surface's documented scale.",
@@ -253,6 +259,8 @@ export function analyzeDriftSource({ path, source, authority, onUtility }) {
     }
   }
 
+  // Class expressions can resolve to declarations outside the consuming JSX element.
+  let controlContext = false
   function classes(value, offsetAt, owner, separators = classWhitespace, skip) {
     for (const part of split(value, separators)) {
       if (skip?.(part)) continue
@@ -261,6 +269,13 @@ export function analyzeDriftSource({ path, source, authority, onUtility }) {
       const variants = split(raw, /:/)
       const base = variants.at(-1)?.value.replace(/^!|!$/g, "") ?? ""
       onUtility?.(base, location(offset).line)
+      if (controlContext) {
+        const step = /^(?:h|min-h|size)-(\d+(?:\.\d+)?)$/.exec(base)?.[1]
+        if (step && step !== "0" && Object.hasOwn(defaultTheme.spacing, step) && !controlSteps.has(step) &&
+          !variants.slice(0, -1).some(part => /^(?:\[|\*|before$|after$|file$)/.test(part.value))) {
+          finding("control-height", raw, offset, owner)
+        }
+      }
       if (layoutUtility.test(base)) {
         const value = base.slice(base.indexOf("[") + 1, base.lastIndexOf("]")).replace(/_/g, " ")
         variables(value, () => offset)
@@ -319,6 +334,7 @@ export function analyzeDriftSource({ path, source, authority, onUtility }) {
       if (!attr) continue
       const value = element.getAttribute("class")
       const index = source.slice(attr.startOffset, attr.endOffset).indexOf(value)
+      controlContext = isControl(element.localName, element.getAttribute("type") ?? "text")
       classes(value, i => index < 0 ? attr.startOffset : attr.startOffset + index + i, element.localName)
     }
     dom.window.close()
@@ -636,17 +652,30 @@ export function analyzeDriftSource({ path, source, authority, onUtility }) {
       }
       return overwritten
     }
+    function inputType(prop) {
+      if (!prop) return undefined
+      const value = ts.isShorthandPropertyAssignment(prop) ? prop.name : prop.initializer
+      const resolved = value && resolve(ts.isJsxExpression(value) ? value.expression : value, new Set())
+      return resolved && ts.isStringLiteralLike(resolved) ? resolved.text : undefined
+    }
     function jsxAttributes(node) {
+      const tag = node.parent.tagName.getText(ast)
+      let type = "text"
       const properties = new Map()
       for (const prop of node.properties) {
         if (ts.isJsxSpreadAttribute(prop)) {
           const spread = effectiveProperties(prop.expression, new Set(), "JSX prop")
-          if (spread.unknown) properties.clear()
+          if (spread.unknown) {
+            properties.clear()
+            type = undefined
+          }
+          if (tag === "input" && spread.properties.has("type")) type = inputType(spread.properties.get("type"))
           for (const [name, member] of spread.properties) {
             if (isJsxStylingProp(name)) properties.set(name, member)
           }
         } else {
           const name = prop.name.getText(ast)
+          if (tag === "input" && name === "type") type = inputType(prop)
           if (isJsxStylingProp(name)) properties.set(name, prop)
         }
       }
@@ -661,7 +690,11 @@ export function analyzeDriftSource({ path, source, authority, onUtility }) {
         else { unresolved(prop, "JSX prop"); continue }
         if (name === "style") styleExpression(value)
         else if (name === "classNames") classExpression(value, new Set(), "slots")
-        else classExpression(value)
+        else {
+          controlContext = (name === "className" || name === "class") && isControl(tag, type)
+          classExpression(value)
+          controlContext = false
+        }
       }
     }
     const compositionCalls = []

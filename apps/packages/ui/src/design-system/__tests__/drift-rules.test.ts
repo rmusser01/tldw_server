@@ -27,6 +27,42 @@ function analyze(source: string, filePath = path, authority = fixtureAuthority()
 }
 
 describe("syntax-aware drift rules", () => {
+  it("reviews named control heights in JSX without treating icons or nested selectors as controls", () => {
+    const source = [
+      'const shared = "h-9"',
+      'const field = { type: "search", className: "min-h-6" }',
+      'const Form = () => <>',
+      '  <div className={shared}><svg className="size-3" /></div>',
+      '  <button className={cn(shared, wide && "md:!size-6", "[&>svg]:size-4")} />',
+      '  <select className="min-h-7 sm:h-8 lg:h-10" />',
+      '  <input {...field} />',
+      '  <input type="checkbox" className="size-4" />',
+      '  <input type={kind} className="h-6" />',
+      '  <input className="h-5" {...unknownProps} />',
+      '  <button className="size-11 min-h-11 h-auto h-full h-0 max-h-6" />',
+      '  <Widget className="h-6" />',
+      '</>'
+    ].join("\n")
+    expect(analyze(source).findings.map(f => [f.rule, f.value, f.line])).toEqual([
+      ["control-height", "h-9", 1],
+      ["control-height", "min-h-6", 2],
+      ["control-height", "md:!size-6", 5]
+    ])
+  })
+
+  it("reviews HTML control heights while preserving touch targets and existing layout findings", () => {
+    const html = [
+      '<input class="h-9"><input type="radio" class="size-5">',
+      '<button class="min-h-11 sm:h-8 size-6"><span class="size-4"></span></button>',
+      '<select class="h-[30px]"></select><div class="h-9"></div>'
+    ].join("\n")
+    expect(analyze(html, "apps/extension/index.html").findings.map(f => [f.rule, f.value, f.owner])).toEqual([
+      ["control-height", "h-9", "input"],
+      ["control-height", "size-6", "button"],
+      ["layout-value", "h-[30px]", "select"]
+    ])
+  })
+
   it("locates variants, layout utilities and inline named colors in their nearest owner", () => {
     const source = 'function Notice() {\n  return <div className="dark:hover:bg-red-500/20 sm:w-[44px]" style={{color: "red"}} />\n}'
     const result = analyze(source)

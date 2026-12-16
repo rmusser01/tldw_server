@@ -22,6 +22,7 @@ const supportPaths = [".gitignore", "apps/bun.lock", "apps/package.json", "apps/
   ...TOKEN_SOURCE_PATHS]
 const skippedDirectories = new Set(["node_modules", "dist", "build", ".next", ".wxt", ".output", ".turbo", ".cache", "coverage", "vendor", "vendors", "__tests__", "tests", "test", "__fixtures__", "fixtures", "__snapshots__", "scripts", "e2e", ".worktrees", ".superpowers"])
 const limitations = [
+  "Control height checks cover named Tailwind spacing on native buttons, selects and common single-line inputs. Custom controls and computed sizes need manual review.",
   "Backend templates, static HTML and MDX are outside v1 syntax coverage.",
   "Runtime-generated styles and unresolved dynamic expressions are not evaluated.",
   "Layout values are review candidates, not confirmed visual defects.",
