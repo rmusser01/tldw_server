@@ -514,6 +514,22 @@ class TestSearchOperations:
         assert [r["id"] for r in results] == ["id1", "id2"]
         mock_collection.query.assert_called_once()
 
+    def test_vector_search_uses_one_shared_embedding_with_deadline(self, chromadb_manager, mock_chroma_client):
+        """Use the same model and deadline handling as precomputed Kanban searches."""
+        collection = mock_chroma_client.get_collection.return_value
+        collection.query.return_value = {"ids": [[]]}
+        with (
+            patch("tldw_Server_API.app.core.Embeddings.ChromaDB_Library.create_embedding", return_value=[0.2, 0.4]),
+            patch.object(chromadb_manager, "embed_search_query", wraps=chromadb_manager.embed_search_query) as embed,
+        ):
+            chromadb_manager.vector_search(
+                "query", "notes", embedding_model_id_override="manual", embedding_timeout=2.5
+            )
+
+        embed.assert_called_once_with("query", "manual", 2.5)
+        collection.query.assert_called_once()
+        assert collection.query.call_args.kwargs["query_embeddings"] == [[0.2, 0.4]]
+
     def test_vector_search_with_filter(self, chromadb_manager, mock_chroma_client):
 
         """Test vector search with metadata filter."""
