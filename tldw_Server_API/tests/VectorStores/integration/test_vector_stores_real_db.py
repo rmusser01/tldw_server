@@ -19,6 +19,7 @@ def testing_env(monkeypatch, tmp_path):
     os.environ['TESTING'] = 'true'
     from tldw_Server_API.app.core import config as cfg
     # Ensure base dir is a Path for DB helpers
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
     monkeypatch.setitem(cfg.settings, 'USER_DB_BASE_DIR', pathlib.Path(tmp_path))
     yield
     os.environ.pop('TESTING', None)
