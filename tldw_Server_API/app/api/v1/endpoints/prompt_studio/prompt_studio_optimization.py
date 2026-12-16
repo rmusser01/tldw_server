@@ -892,7 +892,7 @@ def _submit_optimization(
     bootstrap_samples: int | None = None,
     comparison: list[str] | None = None,
     check_legacy: bool = False,
-) -> tuple[dict, str, str]:
+) -> tuple[dict, str | None, str]:
     """Commit the scoped launch before dispatch and repair missing receipts on retry."""
     fields = {
         "project_id": project_id,
@@ -952,14 +952,25 @@ def _submit_optimization(
     try:
         adapter = _jobs_adapter.PromptStudioJobsAdapter()
         job = None
-        if legacy:
+        terminal = record.get("status") in {"completed", "cancelled", "failed"}
+        if terminal and not legacy:
+            # Recover a lost acknowledgement without restarting finished work.
+            job = adapter.get_optimization_dispatch(
+                user_id=owner,
+                project_id=project_id,
+                entity_id=record["id"],
+                optimization_uuid=record["uuid"],
+            )
+        elif legacy:
             job = adapter.get_latest_job_for_entity(
                 db=db, user_id=owner, job_type=JobType.OPTIMIZATION.value, entity_id=record["id"]
             )
             if job and json.loads(job["payload"]).get("optimization_uuid") != record["uuid"]:
                 raise HTTPException(409, {"code": "idempotency_conflict"})
-            if not job and record["status"] != "pending":
+            if not job and not terminal and record["status"] != "pending":
                 raise HTTPException(409, {"code": "dispatch_unavailable"})
+        if not job and terminal:
+            return record, None, record["status"]
         if not job:
             job = adapter.create_job(
                 user_id=owner,
@@ -983,6 +994,8 @@ def _submit_optimization(
         if not key:
             raise
         raise HTTPException(503, {"code": "dispatch_pending", "optimization_id": record["id"]}) from None
+    if terminal:
+        return record, job_id, record["status"]
     with log_context(request_id=req_id, traceparent=trace, ps_component="endpoint", ps_job_kind="optimization"):
         logger.info("User {} dispatched optimization {}", actor, record["id"])
     return record, job_id, job.get("status", "pending")

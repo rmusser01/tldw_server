@@ -189,3 +189,66 @@ def test_compatibility_route_replays_stable_identity(submission):
         first = client.post(ROOT, json=body, headers=HEADERS)
         assert first.status_code == 200, first.text
         assert client.post(ROOT, json=body, headers=HEADERS).json()["id"] == first.json()["id"]
+
+
+@pytest.mark.parametrize("delivery", ["missing", "cancelled", "archived"])
+def test_cancelled_retry_never_starts_new_work(submission, monkeypatch, delivery):
+    """A lost dispatch receipt must not undo cancellation on retry."""
+    app, db, manager, body = submission
+    enqueued = delivery != "missing"
+    create = jobs_adapter.PromptStudioJobsAdapter.create_job
+
+    def interrupted(adapter, **kwargs):
+        if enqueued:
+            create(adapter, **kwargs)
+        raise RuntimeError("interrupted")
+
+    with TestClient(app) as client:
+        with monkeypatch.context() as patch:
+            patch.setattr(jobs_adapter.PromptStudioJobsAdapter, "create_job", interrupted)
+            failure = client.post(ROOT + "/create", json=body, headers=HEADERS)
+        assert failure.status_code == 503, failure.text
+        accepted = failure.json()["detail"]["optimization_id"]
+        cancelled = client.post(f"{ROOT}/cancel/{accepted}")
+        assert cancelled.status_code == 200, cancelled.text
+        jobs = manager.list_jobs(domain="prompt_studio", owner_user_id="7", job_type="optimization")
+        assert len(jobs) == int(enqueued)
+        expected = str(jobs[0]["uuid"]) if enqueued else None
+        if delivery == "archived":
+            monkeypatch.setenv("JOBS_ARCHIVE_BEFORE_DELETE", "1")
+            assert manager.prune_jobs(statuses=["cancelled"], older_than_days=0, domain="prompt_studio") == 1
+        for _ in range(2):
+            replay = client.post(ROOT + "/create", json=body, headers=HEADERS)
+            assert replay.status_code == 201, replay.text
+            data = replay.json()["data"]
+            assert data["optimization"]["id"] == accepted
+            assert data["optimization"]["status"] == "cancelled"
+            assert data["job_id"] == expected
+        rows = db.list_optimizations(project_id=body["project_id"])
+        assert rows["pagination"]["total"] == 1
+        remaining = manager.list_jobs(domain="prompt_studio", owner_user_id="7", job_type="optimization")
+        assert [job["uuid"] for job in remaining] == ([expected] if delivery == "cancelled" else [])
+
+
+@pytest.mark.parametrize("status", ["completed", "failed"])
+def test_terminal_retry_without_job_keeps_outcome(submission, monkeypatch, status):
+    """Do not manufacture a job when an outcome has already been recorded."""
+    app, db, manager, body = submission
+
+    def interrupted(adapter, **kwargs):
+        raise RuntimeError("interrupted")
+
+    with TestClient(app) as client:
+        with monkeypatch.context() as patch:
+            patch.setattr(jobs_adapter.PromptStudioJobsAdapter, "create_job", interrupted)
+            failure = client.post(ROOT + "/create", json=body, headers=HEADERS)
+        assert failure.status_code == 503, failure.text
+        accepted = failure.json()["detail"]["optimization_id"]
+        db.update_optimization(accepted, {"status": status})
+        replay = client.post(ROOT + "/create", json=body, headers=HEADERS)
+        assert replay.status_code == 201, replay.text
+        data = replay.json()["data"]
+        assert data["optimization"]["id"] == accepted
+        assert data["optimization"]["status"] == status
+        assert data["job_id"] is None
+        assert not manager.list_jobs(domain="prompt_studio", owner_user_id="7", job_type="optimization")
