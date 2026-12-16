@@ -45,9 +45,11 @@ export const useComposerCombobox = ({
 }
 
 /** Check before editing a collapsed draft, navigating suggestions or submitting. */
-export const isComposerComposing = (event: React.KeyboardEvent, typing = false) =>
-  typing || event.nativeEvent.isComposing || event.keyCode === 229 ||
-  event.key === "Process" || event.key === "229"
+export const isComposerComposing = (event: React.KeyboardEvent | KeyboardEvent, typing = false) => {
+  const native = "nativeEvent" in event ? event.nativeEvent : event
+  return typing || native.isComposing || event.keyCode === 229 ||
+    event.key === "Process" || event.key === "229"
+}
 
 /** Follow an explicit choice by ID while the same query refreshes or reorders. */
 export function useSuggestionSelection(

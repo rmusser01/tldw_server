@@ -33,7 +33,7 @@ import {
   formatShortcut,
   type ShortcutModifier
 } from "@/hooks/useKeyboardShortcuts"
-import { comboboxOptionId, useComposerCombobox } from "@/hooks/useComposerCombobox"
+import { comboboxOptionId, isComposerComposing, useComposerCombobox } from "@/hooks/useComposerCombobox"
 import { useShortcutConfig } from "@/hooks/keyboard/useShortcutConfig"
 import type { KeyboardShortcut as ConfiguredKeyboardShortcut } from "@/hooks/keyboard/useKeyboardShortcuts"
 import {
@@ -922,7 +922,7 @@ export function CommandPalette({
 
   // Handle keyboard navigation
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
-    if (e.nativeEvent.isComposing) return
+    if (isComposerComposing(e)) return
     if (e.key === "Tab") {
       const palette = listRef.current?.parentElement
       if (!palette) return

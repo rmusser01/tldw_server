@@ -134,8 +134,14 @@ describe("HeaderShortcuts launcher modal", () => {
       expect(search).toHaveAttribute("aria-activedescendant", options[1].id)
       fireEvent.mouseMove(options[0])
       expect(search).toHaveAttribute("aria-activedescendant", options[0].id)
-      fireEvent.keyDown(search, { key: "Enter", isComposing: true })
-      fireEvent.keyDown(search, { key: "Escape", isComposing: true })
+      for (const flags of [{ isComposing: true }, { keyCode: 229 }]) {
+        for (const key of ["ArrowDown", "Enter", "Escape", "Tab"]) {
+          expect(fireEvent.keyDown(search, { key, ...flags })).toBe(true)
+        }
+        expect(fireEvent.keyDown(search, { key: "1", ctrlKey: true, ...flags })).toBe(true)
+        expect(search).toHaveFocus()
+        expect(search).toHaveAttribute("aria-activedescendant", options[0].id)
+      }
       expect(close).not.toHaveBeenCalled()
       fireEvent.change(search, { target: { value: "xyznonexistent" } })
       expect(screen.getByRole("status")).toHaveTextContent("No pages match")

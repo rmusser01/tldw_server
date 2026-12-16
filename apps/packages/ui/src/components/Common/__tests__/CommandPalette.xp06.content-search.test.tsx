@@ -156,10 +156,12 @@ describe("CommandPalette chats and notes (XP-06)", () => {
     expect(input).toHaveAttribute("aria-controls", list.id)
     expect(input).toHaveAttribute("aria-expanded", "true")
     expect(options.every(option => option.tabIndex === -1)).toBe(true)
-    for (const key of ["ArrowDown", "Escape", "Enter"]) {
-      expect(fireEvent.keyDown(input, { key, isComposing: true })).toBe(true)
-      expect(input).toHaveFocus()
-      expect(input).toHaveAttribute("aria-activedescendant", options[0].id)
+    for (const flags of [{ isComposing: true }, { keyCode: 229 }]) {
+      for (const key of ["ArrowDown", "Escape", "Enter", "Tab"]) {
+        expect(fireEvent.keyDown(input, { key, ...flags })).toBe(true)
+        expect(input).toHaveFocus()
+        expect(input).toHaveAttribute("aria-activedescendant", options[0].id)
+      }
     }
     fireEvent.keyDown(input, { key: "ArrowDown" })
     fireEvent.mouseEnter(options[0])

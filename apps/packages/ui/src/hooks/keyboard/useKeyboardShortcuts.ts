@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useCallback, useRef } from 'react'
 import { useShortcutConfig, type ShortcutConfig } from './useShortcutConfig'
 import { useRouteTransitionStore } from '@/store/route-transition'
+import { isComposerComposing } from "@/hooks/useComposerCombobox"
 import { isEditableTarget } from "@/utils/editable-target"
 
 export { isMac } from '../useKeyboardShortcuts'
@@ -104,6 +105,7 @@ export const executeKeyboardShortcuts = (
   event: KeyboardEvent,
   shortcuts: KeyboardShortcutConfig[]
 ) => {
+  if (isComposerComposing(event)) return
   const activeElement =
     typeof document === "undefined" ? null : document.activeElement
   const editable =

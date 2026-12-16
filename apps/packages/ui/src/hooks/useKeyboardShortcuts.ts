@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useCallback, useRef } from "react"
+import { isComposerComposing } from "@/hooks/useComposerCombobox"
 import { isEditableTarget } from "@/utils/editable-target"
 
 /**
@@ -86,7 +87,7 @@ export function matchesShortcut(
   event: KeyboardEvent,
   shortcut: Pick<Shortcut, "key" | "modifiers">
 ): boolean {
-  if (event.isComposing) return false
+  if (isComposerComposing(event)) return false
   const { key, modifiers } = shortcut
 
   // Check key (case-insensitive for letters)

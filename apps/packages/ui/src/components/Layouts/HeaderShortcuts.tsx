@@ -10,7 +10,7 @@ import {
   HEADER_SHORTCUT_SELECTION_SETTING,
   HEADER_SHORTCUT_IDS
 } from "@/services/settings/ui-settings"
-import { comboboxOptionId, useComposerCombobox } from "@/hooks/useComposerCombobox"
+import { comboboxOptionId, isComposerComposing, useComposerCombobox } from "@/hooks/useComposerCombobox"
 import { Search } from "lucide-react"
 import { cn } from "@/libs/utils"
 import {
@@ -273,7 +273,7 @@ export function HeaderShortcuts({
   useEffect(() => {
     if (!open) return
     const handler = (e: KeyboardEvent) => {
-      if (e.isComposing) return
+      if (isComposerComposing(e)) return
       const digit = parseInt(e.key, 10)
       if (digit >= 1 && digit <= 9 && (e.metaKey || e.ctrlKey)) {
         const target = allItems.find((ri) => ri.item.shortcutIndex === digit)
@@ -290,7 +290,7 @@ export function HeaderShortcuts({
   /* ---------- keyboard navigation within modal ---------- */
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
-      if (e.nativeEvent.isComposing) return
+      if (isComposerComposing(e)) return
       // Tab trapping
       if (e.key === "Tab") {
         const modal = e.currentTarget
