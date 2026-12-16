@@ -118,7 +118,7 @@ def _count_calls(fn):
     return wrapped
 
 
-def _attach_pdf(db, ident, pages, bookmarks, monkeypatch):
+def _attach_pdf(db, ident, pages, bookmarks, monkeypatch, *, titles=None):
     """Give the reader an original PDF whose page boundaries are known to the test."""
     import pymupdf
 
@@ -129,7 +129,7 @@ def _attach_pdf(db, ident, pages, bookmarks, monkeypatch):
             page = doc.new_page()
             if text:
                 page.insert_text((72, 72), text)
-        doc.set_toc([[1, f"Chapter {page}", page] for page in bookmarks])
+        doc.set_toc([[1, (titles or {}).get(page, f"Chapter {page}"), page] for page in bookmarks])
         content = doc.tobytes()
     db.execute_query(
         """INSERT INTO MediaFiles (media_id, file_type, storage_path, mime_type, uuid, last_modified, client_id)
@@ -191,6 +191,24 @@ async def test_sparse_pdf_preserves_native_and_generated_excerpts(database, read
 
 
 @pytest.mark.asyncio
+async def test_repeated_bookmark_title_cannot_select_another_pages_index(database, reader, monkeypatch):
+    db, ident = database("repeated", media_type="pdf", content="First summary. Middle chapter. Final summary.")
+    db.write_document_structure_index(ident, [heading("Summary", 0, len("First summary."))])
+    reader.update(db=db, owner=1)
+    cache = _FakeRedis()
+    monkeypatch.setattr(navigation._cache, "get_cache_client", lambda: cache)
+    pages = ["First summary.", "Middle chapter.", "Final summary."]
+    _attach_pdf(db, ident, pages, [1, 2, 3], monkeypatch, titles={1: "Summary", 3: "Summary"})
+    base = f"/api/v1/media/{ident}/navigation"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        nodes = (await client.get(base)).json()["nodes"]
+        for index in (2, 0):
+            result = await client.get(f"{base}/{nodes[index]['id']}/content")
+            assert result.status_code == 200
+            assert result.json()["content"] == pages[index]
+
+
+@pytest.mark.asyncio
 async def test_missing_pdf_source_does_not_fall_back_to_flat_document(database, reader, monkeypatch):
     from tldw_Server_API.app.api.v1.utils import cache as response_cache
 
@@ -223,6 +241,8 @@ async def test_transcript_content_uses_normalized_segment_identity(database, rea
                 {"text": "No timestamp, not a node"},
                 {"start": 0, "end": 1, "text": words, "speaker": "A"},
                 {"start_ms": 540000, "end_ms": 590000, "text": "Yes."},
+                {"start": 592, "end_ms": 593000, "text": "Briefly."},
+                {"start_ms": 595000, "end": 598, "text": "Again."},
                 {"start": 599, "text": ""},
             ],
         }
@@ -237,18 +257,29 @@ async def test_transcript_content_uses_normalized_segment_identity(database, rea
     base = f"/api/v1/media/{ident}/navigation"
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         nodes = (await client.get(base)).json()["nodes"]
-        for node, text in zip(nodes, [words, "Yes.", ""], strict=True):
+        expected = [(0, 1, words), (540, 590, "Yes."), (592, 593, "Briefly."), (595, 598, "Again."), (599, None, "")]
+        for node, (start, end, text) in zip(nodes, expected, strict=True):
             excerpt = await client.get(f"{base}/{node['id']}/content", params={"format": "plain"})
             assert excerpt.status_code == 200
             payload = excerpt.json()
             assert payload["content"] == text
-            assert payload["target"]["target_start"] == node["target_start"]
+            assert payload["target"]["target_start"] == node["target_start"] == start
+            assert payload["target"]["target_end"] == node["target_end"] == end
             assert payload["available_formats"] == (["plain"] if text else [])
 
 
 @pytest.mark.asyncio
-async def test_audio_fallback_uses_transcript_text_instead_of_serialized_segments(database, reader):
-    raw = json.dumps([{"start": 50, "end": 51, "text": "Just the words."}])
+@pytest.mark.parametrize(
+    "payload",
+    [
+        [{"start": 50, "end": 51, "text": "Just the words."}],
+        [{"Text": "Just the"}, {"text": "words."}],
+        {"transcription": [{"Text": "Just the"}, {"text": "words."}]},
+        {"segments": [{"text": "Just the"}, {"start": 50, "text": "words."}]},
+    ],
+)
+async def test_audio_fallback_uses_transcript_text_instead_of_serialized_segments(database, reader, payload):
+    raw = json.dumps(payload)
     db, ident = database("fallback", media_type="audio", content=raw)
     reader.update(db=db, owner=1)
     base = f"/api/v1/media/{ident}/navigation"

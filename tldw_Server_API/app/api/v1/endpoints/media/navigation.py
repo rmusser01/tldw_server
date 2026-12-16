@@ -6,7 +6,7 @@ import hashlib
 import html as html_lib
 import json
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import PurePath
 from typing import Any, BinaryIO, Protocol
@@ -68,7 +68,7 @@ NAVIGATION_SOURCE_PRIORITY = (
     "transcript_segment",
     "chunk_metadata",
 )
-NAVIGATION_CACHE_VERSION = 3
+NAVIGATION_CACHE_VERSION = 4
 _WS_RE = re.compile(r"\s+")
 _MD_HEADING_LINE_RE = re.compile(
     r"(?m)^(?P<prefix>\s{0,3})(?P<marks>#{1,6})\s+(?P<title>[^\n#].*?)\s*$",
@@ -892,10 +892,12 @@ def _coerce_segment_seconds(value: Any, *, is_millis_hint: bool = False) -> floa
     return parsed
 
 
-def _normalize_transcript_segments(segments: Any) -> list[dict[str, Any]]:
+def _normalize_transcript_segments(segments: Any) -> tuple[str, list[dict[str, Any]]]:
+    """Keep untimed words in the plain text without inventing time-range nodes."""
     if not isinstance(segments, list):
-        return []
+        return "", []
 
+    words: list[str] = []
     normalized: list[dict[str, Any]] = []
     for idx, seg in enumerate(segments):
         if not isinstance(seg, dict):
@@ -909,7 +911,9 @@ def _normalize_transcript_segments(segments: Any) -> list[dict[str, Any]]:
             or seg.get("composite")
             or ""
         )
-        text = _WS_RE.sub(" ", str(text_value or "")).strip()
+        text = _WS_RE.sub(" ", text_value).strip() if isinstance(text_value, str) else ""
+        if text:
+            words.append(text)
 
         start_any = seg.get("start")
         end_any = seg.get("end")
@@ -925,14 +929,12 @@ def _normalize_transcript_segments(segments: Any) -> list[dict[str, Any]]:
             start_any = seg.get("Time_Start")
         if end_any is None:
             end_any = seg.get("Time_End")
-        if start_any is None:
-            start_any = seg.get("start_ms")
-        if end_any is None:
-            end_any = seg.get("end_ms")
-
-        is_millis_hint = ("start_ms" in seg) or ("end_ms" in seg)
-        start_seconds = _coerce_segment_seconds(start_any, is_millis_hint=is_millis_hint)
-        end_seconds = _coerce_segment_seconds(end_any, is_millis_hint=is_millis_hint)
+        start_seconds = _coerce_segment_seconds(
+            start_any if start_any is not None else seg.get("start_ms"), is_millis_hint=start_any is None
+        )
+        end_seconds = _coerce_segment_seconds(
+            end_any if end_any is not None else seg.get("end_ms"), is_millis_hint=end_any is None
+        )
         if start_seconds is None:
             continue
         if end_seconds is not None and end_seconds <= start_seconds:
@@ -952,7 +954,7 @@ def _normalize_transcript_segments(segments: Any) -> list[dict[str, Any]]:
             }
         )
 
-    return normalized
+    return " ".join(words), normalized
 
 
 def _coerce_transcript_payload(raw_payload: Any) -> tuple[str, list[dict[str, Any]]]:
@@ -972,16 +974,14 @@ def _coerce_transcript_payload(raw_payload: Any) -> tuple[str, list[dict[str, An
     if isinstance(raw_payload, dict):
         text_val = raw_payload.get("text") or raw_payload.get("transcription") or raw_payload.get("transcript") or ""
         segments_any = raw_payload.get("segments") or raw_payload.get("Segments") or raw_payload.get("entries") or []
-        segments = _normalize_transcript_segments(segments_any)
-        text = str(text_val or "")
-        if not text and segments:
-            text = " ".join(seg.get("text", "") for seg in segments if seg.get("text"))
+        if not segments_any and isinstance(text_val, (list, dict)):
+            return _coerce_transcript_payload(text_val)
+        words, segments = _normalize_transcript_segments(segments_any)
+        text = text_val if isinstance(text_val, str) and text_val.strip() else words
         return text, segments
 
     if isinstance(raw_payload, list):
-        segments = _normalize_transcript_segments(raw_payload)
-        text = " ".join(seg.get("text", "") for seg in segments if seg.get("text"))
-        return text, segments
+        return _normalize_transcript_segments(raw_payload)
 
     return str(raw_payload), []
 
@@ -1430,6 +1430,7 @@ class _NavigationSnapshot:
     positions: dict[str, int]
     pages: list[int]
     page_count: int | None
+    page_title_counts: dict[str, int]
     segment_text: dict[str, str]
 
 
@@ -1446,6 +1447,7 @@ async def _navigation_snapshot(
                 isinstance(snapshot.version, str) and isinstance(snapshot.source_order, list)
                 and isinstance(snapshot.nodes, list) and isinstance(snapshot.positions, dict)
                 and isinstance(snapshot.pages, list) and isinstance(snapshot.segment_text, dict)
+                and isinstance(snapshot.page_title_counts, dict)
                 and (snapshot.page_count is None or type(snapshot.page_count) is int)
             ):
                 if node_id is not None and node_id in snapshot.positions:
@@ -1476,6 +1478,7 @@ async def _navigation_snapshot(
         pages=pages,
         # These source fields stay private to the authorized snapshot, outside public node payloads.
         page_count=_to_int(raw[0].get("_page_count")) if raw and isinstance(raw[0], dict) else None,
+        page_title_counts=dict(Counter(node.title.casefold() for node in nodes if node.target_type == "page")),
         segment_text={
             row["id"]: row["_segment_text"] for row in raw
             if isinstance(row, dict) and isinstance(row.get("_segment_text"), str) and row.get("id") in positions
@@ -1588,9 +1591,11 @@ async def _navigation_excerpt(
         if stored is not None:
             return stored
 
-    span = _derive_content_span(node, snapshot.pages, media, db, media_id, len(content))
-    if span is not None:
-        return _slice_text(content, *span)
+    # A heading-only lookup cannot distinguish repeated bookmarks on different pages.
+    if page is None or snapshot.page_title_counts.get(node.title.casefold()) == 1:
+        span = _derive_content_span(node, snapshot.pages, media, db, media_id, len(content))
+        if span is not None:
+            return _slice_text(content, *span)
     if page is None:
         return ""
 
