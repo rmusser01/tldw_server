@@ -700,7 +700,7 @@ export const Sidebar = ({ onClose, isOpen }: Props) => {
           <div className="flex flex-col overflow-hidden flex-1">
             <span className="truncate text-sm">{chat.title}</span>
             <div className="flex flex-wrap items-center gap-2 text-xs text-text-subtle mt-0.5">
-              <span className="inline-flex items-center rounded-full bg-surface2 px-2 py-0.5 text-[11px] font-medium lowercase text-text">
+              <span className="inline-flex items-center rounded-full bg-surface2 px-2 py-0.5 text-caption font-medium lowercase text-text">
                 {(chat.state as string) || "in-progress"}
               </span>
               {chat.topic_label && (
@@ -1058,7 +1058,7 @@ export const Sidebar = ({ onClose, isOpen }: Props) => {
           </div>
           {pinnedServerChats.length > 0 && (
             <div className="flex flex-col gap-2 mt-1">
-              <div className="px-2 text-[11px] font-medium text-text-subtle uppercase tracking-wide">
+              <div className="px-2 text-label font-medium text-text-subtle uppercase tracking-wide">
                 {t("common:pinned", { defaultValue: "Pinned" })}
               </div>
               {pinnedServerChats.map(renderServerChatRow)}

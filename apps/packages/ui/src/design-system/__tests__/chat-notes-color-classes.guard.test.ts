@@ -90,7 +90,7 @@ const COLOR_UTILITY =
 
 const collectCandidates = (source: string, file = "packages/ui/src/fixture.tsx") => {
   const candidates = new Map<string, Set<number>>()
-  const { diagnostics } = analyzeDriftSource({
+  const { diagnostics, findings } = analyzeDriftSource({
     path: "apps/" + file, source, authority,
     onUtility(base: string, line: number) {
       if (!COLOR_UTILITY.test(base)) return
@@ -101,7 +101,10 @@ const collectCandidates = (source: string, file = "packages/ui/src/fixture.tsx")
   })
   const failure = diagnostics.find(item => item.code === "parse-error")
   if (failure) throw new Error(file + ": " + failure.message)
-  return candidates
+  const fontSizes = findings
+    .filter(item => item.rule === "arbitrary-font-size")
+    .map(item => file + ":" + item.line + " " + item.value)
+  return { candidates, fontSizes }
 }
 
 const generatedSelectors = async (client: string, classes: string[]) => {
@@ -122,41 +125,39 @@ const generatedSelectors = async (client: string, classes: string[]) => {
 }
 
 const scan = (files: string[]) => {
+  const fontSizes: string[] = []
   const locations = new Map<string, string[]>()
   for (const file of [...files].sort()) {
     const source = readFileSync(path.join(appsRoot, file), "utf8")
-    for (const [name, lines] of collectCandidates(source, file)) {
+    const result = collectCandidates(source, file)
+    fontSizes.push(...result.fontSizes)
+    for (const [name, lines] of result.candidates) {
       const matches = locations.get(name) ?? []
       for (const line of lines) matches.push(file + ":" + line + " " + name)
       locations.set(name, matches)
     }
   }
-  return locations
+  return { locations, fontSizes }
 }
 
-it("keeps Chat Knowledge on the shared type scale", () => {
-  expect(knowledgeFiles.length).toBeGreaterThan(0)
-  const violations = knowledgeFiles.flatMap(file => {
-    const source = readFileSync(path.join(appsRoot, file), "utf8")
-    return analyzeDriftSource({ path: "apps/" + file, source, authority }).findings
-      .filter(item => item.rule === "arbitrary-font-size")
-      .map(item => file + ":" + item.line + " " + item.value)
-  })
-  expect(violations).toEqual([])
-})
-
-describe("Chat and Notes colour classes", () => {
+describe("Chat and Notes typography and colour classes", () => {
   let shared: ReturnType<typeof scan>
   beforeAll(() => {
+    expect(knowledgeFiles.length).toBeGreaterThan(0)
     shared = scan(sharedFiles)
   }, 60_000)
 
+  it("uses the shared type scale in Chat and Notes", () => {
+    expect(shared.fontSizes).toEqual([])
+  })
+
   it.each(["tldw-frontend", "extension"] as const)(
-    "uses only colour utilities that the %s theme defines",
+    "checks the type scale and defined colour utilities for %s",
     async (client) => {
       const local = scan(clientFiles[client])
-      expect(local.size).toBeGreaterThan(0)
-      const candidates = [...new Set([...shared.keys(), ...local.keys()])]
+      expect(local.fontSizes).toEqual([])
+      expect(local.locations.size).toBeGreaterThan(0)
+      const candidates = [...new Set([...shared.locations.keys(), ...local.locations.keys()])]
       expect(candidates.length).toBeGreaterThan(10)
       const selectors = await generatedSelectors(client, [
         ...candidates, "bg-missing-cc12", "bg-primary/10", "bg-missing-cc12/[0.06]", "bg-primary/[0.06]"
@@ -166,7 +167,7 @@ describe("Chat and Notes colour classes", () => {
       expect(selectors.has("bg-missing-cc12/[0.06]")).toBe(false)
       expect(selectors.has("bg-primary/[0.06]")).toBe(true)
       const missing = candidates.filter(name => !selectors.has(name))
-      expect(missing.flatMap(name => [...(shared.get(name) ?? []), ...(local.get(name) ?? [])])).toEqual([])
+      expect(missing.flatMap(name => [...(shared.locations.get(name) ?? []), ...(local.locations.get(name) ?? [])])).toEqual([])
     },
     30_000
   )
@@ -179,7 +180,7 @@ it("collects static class tokens without treating prose or imports as utilities"
     'const tone = pending ? "bg-popover" : "text-text-muted"',
     'const view = <div className={cn(tone, "sm:hover:!text-primaryStrong ring-offset-missing/50", { "border-surface": active })} />'
   ].join("\n")
-  expect([...collectCandidates(source).keys()].sort()).toEqual([
+  expect([...collectCandidates(source).candidates.keys()].sort()).toEqual([
     "bg-popover", "border-surface", "ring-offset-missing/50", "text-primaryStrong", "text-text-muted"
   ])
 })
@@ -190,7 +191,9 @@ it("checks nested styling props and named colors with bracketed opacity", () => 
     'const view = <Panel {...props} iconClassName="text-missing-icon" className="bg-primary/[0.06] text-[13px]" />',
     'const other = <Panel {...props} panelClassName="bg-surface" />'
   ].join("\n")
-  expect([...collectCandidates(source).entries()]).toEqual([
+  const { candidates, fontSizes } = collectCandidates(source)
+  expect(fontSizes).toEqual(["packages/ui/src/fixture.tsx:2 text-[13px]"])
+  expect([...candidates.entries()]).toEqual([
     ["bg-missing-panel/[0.06]", new Set([1])],
     ["text-missing-icon", new Set([2])],
     ["bg-primary/[0.06]", new Set([2])],
@@ -200,7 +203,7 @@ it("checks nested styling props and named colors with bracketed opacity", () => 
 
 it("reads extension HTML classes without scanning script strings", () => {
   const html = '<!doctype html>\n<body class="bg-bg dark:text-missing"><script>const label = "text-ignore"</script></body>'
-  expect([...collectCandidates(html, "extension/entrypoints/sidepanel/index.html")]).toEqual([
+  expect([...collectCandidates(html, "extension/entrypoints/sidepanel/index.html").candidates]).toEqual([
     ["bg-bg", new Set([2])], ["text-missing", new Set([2])]
   ])
 })
@@ -210,7 +213,7 @@ it("checks Ant Design slot values and skips slot names and overridden classes", 
     'const slots = { root: "bg-old", body: "text-body" }',
     'const view = <Drawer classNames={{ ...slots, root: "bg-missing", "border-slot": active ? "text-danger" : "text-text" }} />'
   ].join("\n")
-  expect([...collectCandidates(source).keys()].sort()).toEqual([
+  expect([...collectCandidates(source).candidates.keys()].sort()).toEqual([
     "bg-missing", "text-body", "text-danger", "text-text"
   ])
 })
