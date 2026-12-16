@@ -507,7 +507,7 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
             />
           </button>
           {isMobile && toolsButton}
-          <span className="min-w-0 flex-1 text-xs text-text-muted sm:hidden sm:whitespace-nowrap sm:px-2 xl:inline">
+          <span className="min-w-0 flex-1 basis-24 text-caption text-text-muted [overflow-wrap:anywhere] sm:hidden sm:px-2 xl:inline">
             {composerShortcutHint(t, mentionsAvailable)}
           </span>
         </div>

@@ -21,6 +21,9 @@ const RECENT_EDIT_WINDOW_MS = 24 * 60 * 60 * 1000
 const ROW_CONTROL_TARGET_CLASS =
   'inline-flex min-h-7 min-w-7 shrink-0 items-center justify-center [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11'
 
+const RESULT_ACTION_CLASS =
+  'max-w-full !h-auto min-h-7 !whitespace-normal !rounded-lg !text-control [@media(pointer:coarse)]:min-h-11'
+
 const truncateText = (value?: string | null, max?: number) => {
   if (!value) return ''
   if (!max || value.length <= max) return value
@@ -334,7 +337,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
     <div className="flex min-h-0 flex-col h-full">
       {/* Export header */}
       <div className="flex-shrink-0 px-4 py-2 border-b border-border bg-surface2">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 [overflow-wrap:anywhere]">
           <div className="flex items-center gap-2">
             {showSelectAllOnPage && (
               <label className={`${ROW_CONTROL_TARGET_CLASS} cursor-pointer`}>
@@ -361,7 +364,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
           </div>
           {/* Import, folder sync and export do not apply to Trash (NL-15). */}
           {!isTrashView && (
-            <div className="flex items-center gap-1">
+            <div className="flex max-w-full flex-wrap items-center gap-1">
               <Tooltip
                 title={
                   importDisabled
@@ -376,7 +379,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                 <Button
                   size="small"
                   type="text"
-                  className="text-xs"
+                  className={RESULT_ACTION_CLASS}
                   disabled={importDisabled}
                   loading={importInProgress}
                   onClick={() => onImportNotes?.()}
@@ -390,7 +393,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                 <Button
                   size="small"
                   type="text"
-                  className="text-xs"
+                  className={RESULT_ACTION_CLASS}
                   disabled={syncFolderDisabled}
                   loading={syncFolderInProgress}
                   title={syncFolderDisabled ? syncFolderDisabledReason : undefined}
@@ -415,7 +418,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                         })
                     : undefined
                 }>
-                <span className="inline-flex">
+                <span className="inline-flex max-w-full">
                   <MenuButton
                     disabled={exportDisabled}
                     menu={{
@@ -451,7 +454,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                         {...triggerProps}
                         size="small"
                         type="text"
-                        className="text-xs aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+                        className={`${RESULT_ACTION_CLASS} aria-disabled:cursor-not-allowed aria-disabled:opacity-50`}
                         disabled={exportDisabled && !isExporting}
                         aria-disabled={isExporting || undefined}
                       >
