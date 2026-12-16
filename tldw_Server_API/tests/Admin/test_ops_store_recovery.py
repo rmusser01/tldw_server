@@ -319,6 +319,7 @@ def test_admin_reads_and_writes_return_recoverable_error(
             ("GET", "maintenance", None),
             ("PUT", "maintenance", {"enabled": False}),
             ("GET", "feature-flags", None),
+            ("GET", "compliance/report-schedules", None),
         ):
             response = client.request(method, f"/api/v1/admin/{path}", json=body)
             assert response.status_code == 503, response.text
