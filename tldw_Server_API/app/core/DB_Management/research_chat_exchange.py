@@ -5,12 +5,19 @@ from __future__ import annotations
 import json
 from graphlib import TopologicalSorter
 
+from loguru import logger
+
 from tldw_Server_API.app.core.Chat.generation_metadata import GENERATION_METADATA_KEYS, validate_generation_metadata
 from tldw_Server_API.app.core.Collections.reading_bookmark_exchange import BookmarkConflict, BookmarkSelectionError
 from tldw_Server_API.app.core.DB_Management import owned_workspace_exchange as parents
 from tldw_Server_API.app.core.DB_Management import research_chat_files as files
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError, InputError
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
+    CharactersRAGDB,
+    ConflictError,
+    InputError,
+    KeywordPublicationCommittedCleanupError,
+)
 from tldw_Server_API.app.core.Sync_Contracts.chat_files import MAX_TOTAL_BYTES
 from tldw_Server_API.app.core.Sync_Contracts.research_chat import (
     DETAILS_FEATURE,
@@ -556,31 +563,39 @@ def put(
     if portable_id(record["id"]) != uid:
         raise BookmarkConflict
     intent = fingerprint([epoch, uid, expected_head, record])
-    with parents._transaction(db, publication=True) as conn:
-        scope = _scope(db, conn, dataset, device, epoch, details=details)
-        key = (db.owner_user_id, dataset, device, mutation)
-        done = conn.execute(
-            """SELECT request_hash,accepted_head FROM research_chat_receipts
-               WHERE owner_id=? AND dataset_id=? AND device_id=? AND mutation_id=?""",
-            key,
-        ).fetchone()
-        if done:
-            if done["request_hash"] != intent:
-                raise BookmarkConflict
-            return {**scope, "id": uid, "head": done["accepted_head"], "record": record}
-        try:
-            item = _apply(db, conn, key, epoch, uid, expected_head, record, details)
-        except (ConflictError, InputError, ValueError) as exc:
-            raise BookmarkConflict from exc
-        _observe(conn, db.owner_user_id, dataset, device, item)
-        conn.execute(
-            """INSERT INTO research_chat_receipts(owner_id,dataset_id,device_id,mutation_id,request_hash,accepted_head)
-               VALUES(?,?,?,?,?,?)""",
-            (*key, intent, item["head"]),
-        )
-        if details:
-            files.release(conn, key)
-        return {**scope, **item}
+    response = None
+    try:
+        with parents._transaction(db, publication=True) as conn:
+            scope = _scope(db, conn, dataset, device, epoch, details=details)
+            key = (db.owner_user_id, dataset, device, mutation)
+            done = conn.execute(
+                """SELECT request_hash,accepted_head FROM research_chat_receipts
+                   WHERE owner_id=? AND dataset_id=? AND device_id=? AND mutation_id=?""",
+                key,
+            ).fetchone()
+            if done:
+                if done["request_hash"] != intent:
+                    raise BookmarkConflict
+                item = {"id": uid, "head": done["accepted_head"], "record": record}
+            else:
+                try:
+                    item = _apply(db, conn, key, epoch, uid, expected_head, record, details)
+                except (ConflictError, InputError, ValueError) as exc:
+                    raise BookmarkConflict from exc
+                _observe(conn, db.owner_user_id, dataset, device, item)
+                conn.execute(
+                    """INSERT INTO research_chat_receipts(owner_id,dataset_id,device_id,mutation_id,request_hash,accepted_head)
+                       VALUES(?,?,?,?,?,?)""",
+                    (*key, intent, item["head"]),
+                )
+                if details:
+                    files.release(conn, key)
+            response = {**scope, **item}
+    except KeywordPublicationCommittedCleanupError:
+        if response is None:
+            raise
+        logger.warning("Research chat PUT committed but publication cleanup failed for {}", uid)
+    return response
 
 
 def _file_parent(db, conn, dataset, device, workspace, cid, head):

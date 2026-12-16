@@ -8821,18 +8821,25 @@ async def delete_chat_session(
                                 )
 
                 def delete_chat_directly(_unpublished: Sequence[tuple[str, str]]) -> None:
-                    with db._keyword_publication() as conn:
-                        db.soft_delete_conversation(
-                            chat_id,
-                            expected_version if expected_version is not None else conversation.get('version', 1),
-                        )
-                        db.sync_outbox.enqueue(
-                            conn,
-                            owner_id=owner,
-                            domain="chat.conversation",
-                            object_id=chat_id,
-                            tombstone_payload=chat_tombstone_payload,
-                        )
+                    enqueued = False
+                    try:
+                        with db._keyword_publication() as conn:
+                            db.soft_delete_conversation(
+                                chat_id,
+                                expected_version if expected_version is not None else conversation.get('version', 1),
+                            )
+                            db.sync_outbox.enqueue(
+                                conn,
+                                owner_id=owner,
+                                domain="chat.conversation",
+                                object_id=chat_id,
+                                tombstone_payload=chat_tombstone_payload,
+                            )
+                            enqueued = True
+                    except KeywordPublicationCommittedCleanupError:
+                        if not enqueued:
+                            raise
+                        logger.warning("Chat delete committed but publication cleanup failed for chat {}", chat_id)
 
                 # One check covers the whole chat, so a dataset that cannot take a needed
                 # tombstone refuses the request before anything is deleted.
