@@ -96,6 +96,10 @@ RERUN_KEYWORDS: tuple[str, ...] = (
     "reranking_model",
     "rerank_min_relevance_prob",
     "rerank_sentinel_margin",
+    "enable_knowledge_strips",
+    "strip_size_tokens",
+    "strip_min_relevance",
+    "max_strips",
     "enable_citations",
     "citation_style",
     "include_page_numbers",
@@ -126,6 +130,7 @@ RERUN_KEYWORDS: tuple[str, ...] = (
     "highlight_query_terms",
     "track_cost",
     "debug_mode",
+    "include_retrieval_diagnostics",
     "include_rerank_debug_documents",
 )
 RERUN_COMPUTED: dict[str, str] = {

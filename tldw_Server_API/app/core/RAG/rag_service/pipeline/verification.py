@@ -2,14 +2,12 @@
 
 import asyncio
 import time
-from typing import TYPE_CHECKING
 
 from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline as up
 
+from . import post_retrieval
 from .run_config import RagRunConfig
-
-if TYPE_CHECKING:
-    from .run_state import PipelineState
+from .run_state import PipelineState
 
 
 def check_answer_citations(
@@ -116,6 +114,69 @@ async def run_fast_groundedness(rcfg: RagRunConfig, state: "PipelineState") -> N
     )
 
 
+async def _retry_numeric_strips(rcfg: RagRunConfig, state: PipelineState, additions: list[up.Document]) -> None:
+    """Publish replacement evidence only when the retry used a qualifying new source."""
+    if not up.AnswerGenerator:
+        return
+    candidates = {doc.id: doc for doc in state.numeric_strip_candidates}
+    for doc in additions:
+        candidates.setdefault(doc.id, doc)
+
+    retry = PipelineState(rcfg)
+    retry.query = state.query
+    retry.top_k = state.top_k
+    retry.result = up.UnifiedSearchResult(documents=list(candidates.values()), query=state.query)
+    await post_retrieval.select_knowledge_strips(rcfg, retry)
+    if not retry.result.metadata.get("knowledge_strips", {}).get("filtered_strips"):
+        state.result.errors.extend(retry.result.errors)
+        return
+    original_ids = {doc.id for doc in state.result.documents}
+    context_docs = retry.result.documents[:5]
+    added = sum(doc.id not in original_ids for doc in context_docs)
+    if not added:
+        return
+
+    generator = up.AnswerGenerator(
+        model=rcfg.generation.generation_model,
+        provider=rcfg.generation.generation_provider,
+        credential_runtime=rcfg.runtime.credential_runtime,
+    )
+    context = "\n\n".join(doc.content for doc in context_docs)
+    response = await generator.generate(
+        query=state.query,
+        context=context,
+        prompt_template=state.generation_prompt,
+        max_tokens=rcfg.generation.max_generation_tokens,
+    )
+    answer = response.get("answer") if isinstance(response, dict) else response
+    if not isinstance(answer, str) or not answer.strip():
+        return
+
+    retry.result.generated_answer = answer
+    await post_retrieval.cite_selected_sources(rcfg, retry)
+    if retry.result.errors:
+        state.result.errors.extend(retry.result.errors)
+        return
+    verified = up.check_numeric_fidelity(answer, retry.result.documents)
+    state.result.documents = retry.result.documents
+    state.result.citations = retry.result.citations
+    state.result.metadata.update(retry.result.metadata)
+    state.result.timings.update(retry.result.timings)
+    state.result.generated_answer = answer
+    state.citation_candidate_answer = answer
+    state.answer_declined = False
+    state.context_docs = context_docs
+    state.context = context
+    numeric = state.result.metadata["numeric_fidelity"]
+    numeric["retry_docs_added"] = added
+    if verified:
+        numeric.update(
+            present=sorted(verified.present),
+            missing=sorted(verified.missing),
+            source_numbers=sorted(verified.union_source_numbers)[:100],
+        )
+
+
 async def run_numeric_fidelity(rcfg: RagRunConfig, state: "PipelineState") -> None:
     """Verify the numeric tokens of the answer against the sources."""
     # ========== NUMERIC FIDELITY (verify numeric tokens) ==========
@@ -198,7 +259,9 @@ async def run_numeric_fidelity(rcfg: RagRunConfig, state: "PipelineState") -> No
                                             asyncio.TimeoutError,
                                         ):
                                             continue
-                                    if numeric_added:
+                                    if numeric_added and rcfg.self_correct.enable_knowledge_strips:
+                                        await _retry_numeric_strips(rcfg, state, numeric_added)
+                                    elif numeric_added:
                                         # Merge with existing docs and optionally re-rerank in place
                                         by_id_numeric: dict[str, up.Document] = {
                                             getattr(d, "id", ""): d for d in (state.result.documents or [])
@@ -445,6 +508,10 @@ async def adaptive_rerun(rcfg: RagRunConfig, state: "PipelineState") -> None:
             reranking_model=rcfg.rerank.reranking_model,
             rerank_min_relevance_prob=rcfg.rerank.rerank_min_relevance_prob,
             rerank_sentinel_margin=rcfg.rerank.rerank_sentinel_margin,
+            enable_knowledge_strips=rcfg.self_correct.enable_knowledge_strips,
+            strip_size_tokens=rcfg.self_correct.strip_size_tokens,
+            strip_min_relevance=rcfg.self_correct.strip_min_relevance,
+            max_strips=rcfg.self_correct.max_strips,
             enable_citations=rcfg.citations.enable_citations,
             citation_style=rcfg.citations.citation_style,
             include_page_numbers=rcfg.citations.include_page_numbers,
@@ -478,6 +545,7 @@ async def adaptive_rerun(rcfg: RagRunConfig, state: "PipelineState") -> None:
             highlight_query_terms=rcfg.observability.highlight_query_terms,
             track_cost=rcfg.observability.track_cost,
             debug_mode=rcfg.observability.debug_mode,
+            include_retrieval_diagnostics=rcfg.observability.include_retrieval_diagnostics,
             include_rerank_debug_documents=rcfg.observability.include_rerank_debug_documents,
         )
         # Quick verify the new answer without repairs to compare factuality
