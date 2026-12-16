@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react"
+import { type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { Tooltip, message as staticMessage } from "antd"
 import { useAnnouncingMessage } from "@/hooks/useAntdMessage"
+import { isComposerComposing } from "@/hooks/useComposerCombobox"
 import { useCopyFeedback } from "@/components/Common/useCopyFeedback"
 import { writeClipboardText } from "@/utils/write-clipboard-text"
 import {
@@ -204,6 +205,17 @@ export const ArtifactsPanel = () => {
   const [staleParentConflict, setStaleParentConflict] = useState(false)
   const [isRenaming, setIsRenaming] = useState(false)
   const [draftTitle, setDraftTitle] = useState("")
+  const editTrigger = useRef<HTMLButtonElement>(null)
+  const sourceField = useRef<HTMLTextAreaElement>(null)
+  const renameTrigger = useRef<HTMLButtonElement>(null)
+  const titleField = useRef<HTMLInputElement>(null)
+  // Only explicit edit actions should move focus. Switching revisions also closes editors.
+  const pendingFocus = useRef<RefObject<HTMLElement | null> | null>(null)
+  useLayoutEffect(() => {
+    const target = pendingFocus.current
+    pendingFocus.current = null
+    target?.current?.focus()
+  }, [isEditingSource, isRenaming])
   useEffect(() => {
     setIsEditingSource(false)
     setStaleParentConflict(false)
@@ -237,10 +249,17 @@ export const ArtifactsPanel = () => {
     (active.kind === "diagram" && !isMermaidDiagramArtifact)
 
   const handleStartEdit = () => {
+    pendingFocus.current = sourceField
     setDraftContent(active.content)
     setEditBaseRevisionId(activeRevision?.id ?? null)
     setStaleParentConflict(false)
     setIsEditingSource(true)
+  }
+
+  const finishEdit = () => {
+    pendingFocus.current = editTrigger
+    setIsEditingSource(false)
+    setStaleParentConflict(false)
   }
 
   const handleSaveRevision = (asBranch = false) => {
@@ -255,15 +274,19 @@ export const ArtifactsPanel = () => {
       setStaleParentConflict(true)
       return
     }
-    setIsEditingSource(false)
-    setStaleParentConflict(false)
+    finishEdit()
+  }
+
+  const finishRename = () => {
+    pendingFocus.current = renameTrigger
+    setIsRenaming(false)
   }
 
   const handleCommitRename = () => {
     if (activeDoc && draftTitle.trim()) {
       renameDocument(activeDoc.id, draftTitle.trim())
     }
-    setIsRenaming(false)
+    finishRename()
   }
 
   const handleCopy = () => {
@@ -372,11 +395,16 @@ export const ArtifactsPanel = () => {
               <input
                 type="text"
                 data-testid="canvas-rename-input"
+                ref={titleField}
                 value={draftTitle}
                 onChange={(event) => setDraftTitle(event.target.value)}
                 onKeyDown={(event) => {
+                  if (isComposerComposing(event)) return
+                  if (event.key !== "Enter" && event.key !== "Escape") return
+                  event.preventDefault()
+                  event.stopPropagation()
                   if (event.key === "Enter") handleCommitRename()
-                  if (event.key === "Escape") setIsRenaming(false)
+                  else finishRename()
                 }}
                 aria-label={t("canvasRenameInput", "Canvas document title") as string}
                 className="min-h-7 min-w-0 flex-1 rounded-lg border border-border bg-surface2 px-2 py-0.5 text-control text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
@@ -416,8 +444,10 @@ export const ArtifactsPanel = () => {
                 <button
                   type="button"
                   data-testid="canvas-rename-trigger"
+                  ref={renameTrigger}
                   aria-label={t("canvasRename", "Rename artifact") as string}
                   onClick={() => {
+                    pendingFocus.current = titleField
                     setDraftTitle(activeDoc.title)
                     setIsRenaming(true)
                   }}
@@ -466,6 +496,7 @@ export const ArtifactsPanel = () => {
                 <button
                   type="button"
                   data-testid="canvas-edit-source-trigger"
+                  ref={editTrigger}
                   onClick={handleStartEdit}
                   className={`${revisionControlClass} inline-flex items-center gap-1 border border-border bg-surface px-1.5 py-0.5 font-medium text-text hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus`}
                 >
@@ -560,10 +591,7 @@ export const ArtifactsPanel = () => {
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                      setIsEditingSource(false)
-                      setStaleParentConflict(false)
-                    }}
+                    onClick={finishEdit}
                     className={`${revisionControlClass} border border-border bg-surface px-2.5 py-1 text-text`}
                   >
                     {t("cancel", "Cancel")}
@@ -573,6 +601,7 @@ export const ArtifactsPanel = () => {
             ) : null}
             <textarea
               data-testid="canvas-edit-textarea"
+              ref={sourceField}
               aria-label={t("sourceLabel", "Source")}
               rows={14}
               value={draftContent}
@@ -582,10 +611,7 @@ export const ArtifactsPanel = () => {
             <div className="flex flex-wrap items-center justify-end gap-2">
               <button
                 type="button"
-                onClick={() => {
-                  setIsEditingSource(false)
-                  setStaleParentConflict(false)
-                }}
+                onClick={finishEdit}
                 className={`${revisionControlClass} border border-border bg-surface px-3 py-1.5 font-medium text-text hover:bg-surface2`}
               >
                 {t("cancel", "Cancel")}

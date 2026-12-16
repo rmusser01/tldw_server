@@ -77,13 +77,50 @@ describe("ArtifactsPanel footer at side-panel widths (XS-18)", () => {
     resetArtifactsStore()
   })
 
-  it("opens the rename field from a compact icon button", () => {
+  it.each(["Enter", "Escape"])("retains focus through rename and %s without intercepting composition", key => {
     useArtifactsStore.getState().openArtifact(codeArtifact)
     render(<ArtifactsPanel />)
     const rename = screen.getByTestId("canvas-rename-trigger")
     expect(rename).toHaveClass("size-7", "shrink-0")
+    rename.focus()
     fireEvent.click(rename)
-    expect(screen.getByTestId("canvas-rename-input")).toHaveValue("Script")
+    const field = screen.getByRole("textbox", { name: "Canvas document title" })
+    expect(field).toHaveFocus()
+    expect(field).toHaveValue("Script")
+    fireEvent.change(field, { target: { value: "Report" } })
+    fireEvent.keyDown(field, { key, isComposing: true })
+    fireEvent.keyDown(field, { key, keyCode: 229 })
+    expect(field).toHaveFocus()
+    fireEvent.keyDown(field, { key })
+    expect(screen.getByRole("button", { name: "Rename artifact" })).toHaveFocus()
+    expect(screen.getByText(key === "Enter" ? "Report" : "Script")).toBeVisible()
+  })
+
+  it.each(["Cancel", "Save new revision"])("returns focus to Edit after %s", action => {
+    useArtifactsStore.getState().openArtifact(codeArtifact)
+    render(<ArtifactsPanel />)
+    const edit = screen.getByRole("button", { name: "Edit" })
+    edit.focus()
+    fireEvent.click(edit)
+    const field = screen.getByRole("textbox", { name: "Source" })
+    expect(field).toHaveFocus()
+    fireEvent.change(field, { target: { value: "print(123)" } })
+    fireEvent.click(screen.getByRole("button", { name: action }))
+    expect(screen.getByRole("button", { name: "Edit" })).toHaveFocus()
+    expect(useArtifactsStore.getState().active?.content).toBe(action === "Cancel" ? codeArtifact.content : "print(123)")
+  })
+
+  it("leaves focus on revision navigation when a different revision closes the editor", () => {
+    const store = useArtifactsStore.getState()
+    store.openArtifact(codeArtifact)
+    store.createRevision(codeArtifact.id, { content: "print(2)" })
+    render(<ArtifactsPanel />)
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }))
+    const revisions = screen.getByRole<HTMLSelectElement>("combobox", { name: "Select revision" })
+    revisions.focus()
+    fireEvent.change(revisions, { target: { value: revisions.options[0].value } })
+    expect(screen.queryByRole("textbox", { name: "Source" })).toBeNull()
+    expect(revisions).toHaveFocus()
   })
 
   it.each(["revision", "close", "retry"])("ignores a pending copy superseded by %s", async (change) => {
