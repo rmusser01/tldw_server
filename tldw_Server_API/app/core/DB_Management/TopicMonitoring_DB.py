@@ -402,21 +402,23 @@ class TopicMonitoringDB:
         cutoff = now if due_only else 2**63 - 1
         with self.watchlist_transaction() as conn:
             row = conn.execute(
-                """SELECT d.recipient FROM monitoring_digest_items d
+                """SELECT d.recipient, d.claim FROM monitoring_digest_items d
                    WHERE d.recipient >= ? AND (? IS NULL OR d.recipient = ?) AND d.due_at <= ?
                      AND NOT EXISTS (SELECT 1 FROM monitoring_digest_items busy
                                      WHERE busy.recipient = d.recipient AND busy.lease_until > ?)
-                   ORDER BY d.recipient LIMIT 1""",
+                   ORDER BY d.recipient, d.claim IS NULL, d.id LIMIT 1""",
                 (start, recipient, recipient, cutoff, now),
             ).fetchone()
             if row is None:
                 return None
             key = str(row["recipient"])
+            # Retry an abandoned batch separately. Absorbing new arrivals into
+            # each expired lease would grow the in-flight batch on every crash.
             claim = uuid4().hex
             conn.execute(
                 "UPDATE monitoring_digest_items SET claim = ?, lease_until = ? "
-                "WHERE recipient = ? AND due_at <= ?",
-                (claim, now + 300, key, cutoff),
+                "WHERE recipient = ? AND due_at <= ? AND claim IS ?",
+                (claim, now + 300, key, cutoff, row["claim"]),
             )
             rows = conn.execute(
                 "SELECT payload FROM monitoring_digest_items WHERE recipient = ? AND claim = ? ORDER BY id",

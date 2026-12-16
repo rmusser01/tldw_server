@@ -187,3 +187,24 @@ def test_scheduled_retry_preserves_next_intervals_items(monkeypatch):
         assert service.flush_digest(due_only=True) == 1
         assert sink.call_args.args[0]["items"] == [{**alert, "idx": 1}]
     assert service.get_pending_digest_count("owner") == 1
+
+
+def test_repeated_crashes_retry_the_abandoned_batch_without_absorbing_arrivals():
+    """Every retry stays bounded and a stale acknowledgement cannot drop new work."""
+    leases = []
+    for cycle in range(4):
+        db = _make_service(digest_mode="hourly")._digest_store()
+        now = 3600 * (cycle + 1)
+        for idx in range(2):
+            db.enqueue_digest("a", {"idx": 2 * cycle + idx}, now, limit=2)
+        batch = db.claim_digest(recipient="a", start="", now=now, due_only=True)
+        assert batch is not None
+        assert [item["idx"] for item in batch[2]] == [0, 1]
+        leases.append(batch[1])
+    for expired in leases[:-1]:
+        db.finish_digest("a", expired, delivered=True, limit=2)
+    assert db.digest_count("a") == 4
+    db.finish_digest("a", leases[-1], delivered=True, limit=2)
+    pending = db.claim_digest(recipient="a", start="", now=now, due_only=True)
+    assert pending is not None
+    assert [item["idx"] for item in pending[2]] == [6, 7]
