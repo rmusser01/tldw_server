@@ -275,6 +275,46 @@ class MCTSOptimizer:
                     project_id=base_prompt.get("project_id"),
                 )
 
+        async def emit_progress(
+            sim: int, identity: dict[str, Any], score: float, best_score: float, depth: int, tokens: int
+        ) -> None:
+            if broadcaster and optimization_id is not None:
+                with contextlib.suppress(_MCTS_NONCRITICAL_EXCEPTIONS):
+                    await broadcaster.broadcast_optimization_iteration(
+                        optimization_id=optimization_id,
+                        iteration=sim,
+                        max_iterations=n_sims,
+                        current_metric=float(score),
+                        best_metric=float(best_score),
+                        extra_data={
+                            "strategy": "mcts",
+                            "sim_index": sim,
+                            "depth": depth,
+                            "reward": float(score),
+                            "best_reward": float(best_score),
+                            "token_spend_so_far": tokens,
+                            "trace_summary": {
+                                "prompt_id": identity["prompt_id"],
+                                "system_hash": identity["system_hash"],
+                            },
+                        },
+                    )
+
+            if optimization_id is not None:
+                with contextlib.suppress(_MCTS_NONCRITICAL_EXCEPTIONS):
+                    self.db.record_optimization_iteration(
+                        optimization_id,
+                        iteration_number=sim,
+                        prompt_variant=identity,
+                        metrics={
+                            "score": float(score),
+                            "best_metric": float(best_score),
+                        },
+                        tokens_used=tokens,
+                        note="mcts-iteration",
+                    )
+
+        pending_progress = None
         for sim in range(1, n_sims + 1):
             if self._optimization_cancelled(optimization_id):
                 logger.info("MCTS detected cancellation before provider dispatch")
@@ -401,42 +441,10 @@ class MCTSOptimizer:
                 or improved
                 or (sim % ws_throttle_every == 0)
             )
-            if broadcaster and do_broadcast:
-                with contextlib.suppress(_MCTS_NONCRITICAL_EXCEPTIONS):
-                    await broadcaster.broadcast_optimization_iteration(
-                        optimization_id=optimization_id,
-                        iteration=sim,
-                        max_iterations=n_sims,
-                        current_metric=float(score),
-                        best_metric=float(best_score),
-                        extra_data={
-                            "strategy": "mcts",
-                            "sim_index": sim,
-                            "depth": int(node.segment_index),
-                            "reward": float(score),
-                            "best_reward": float(best_score),
-                            "token_spend_so_far": int(budget.spent),
-                            "trace_summary": {
-                                "prompt_id": prompt_id,
-                                "system_hash": identity["system_hash"],
-                            },
-                        },
-                    )
-
-            # Persist iteration record (throttled similarly to WS)
-            if optimization_id is not None and do_broadcast:
-                with contextlib.suppress(_MCTS_NONCRITICAL_EXCEPTIONS):
-                    self.db.record_optimization_iteration(
-                        optimization_id,
-                        iteration_number=sim,
-                        prompt_variant=identity,
-                        metrics={
-                            "score": float(score),
-                            "best_metric": float(best_score),
-                        },
-                        tokens_used=int(budget.spent),
-                        note="mcts-iteration",
-                    )
+            pending_progress = (sim, identity, score, best_score, int(node.segment_index), budget.spent)
+            if do_broadcast:
+                await emit_progress(*pending_progress)
+                pending_progress = None
 
             if self._optimization_cancelled(optimization_id):
                 logger.info("MCTS detected cancellation; exiting loop")
@@ -444,6 +452,11 @@ class MCTSOptimizer:
             if stop_for_no_improvement:
                 logger.info("MCTS early stop: no improvement for {} sims", early_no_improve)
                 break
+
+        # A budget cutoff during expansion or evaluation leaves the previous
+        # completed simulation as the terminal one, with its own token count.
+        if pending_progress is not None and budget.exhausted and not self._optimization_cancelled(optimization_id):
+            await emit_progress(*pending_progress)
 
         duration_ms = (datetime.utcnow() - t_start).total_seconds() * 1000.0
         parents_used = len(parent_ids) or 1
