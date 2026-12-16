@@ -13,9 +13,23 @@ from tldw_Server_API.app.core.DB_Management.prompt_studio_db.repositories._commo
     is_unique_violation,
     json_or_none,
 )
-from tldw_Server_API.app.core.DB_Management.prompt_studio_db.repositories.lineage import inherited_family
+from tldw_Server_API.app.core.DB_Management.prompt_studio_db.repositories.lineage import (
+    inherited_family,
+    lock_repair_projects,
+)
 from tldw_Server_API.app.core.DB_Management.Prompts_DB import ConflictError, DatabaseError, InputError
 from tldw_Server_API.app.core.DB_Management.retry_policy import run_with_contention_retry
+
+
+def experiment_identity(prompt: dict) -> dict:
+    """Expose the provenance of experimental versions without their training answers."""
+    examples = prompt.get("few_shot_examples")
+    if not isinstance(examples, list):
+        return {}
+    for item in examples:
+        if isinstance(item, dict) and item.get("variant") in ("original_examples", "rewrite_examples"):
+            return {"experiment_variant": item["variant"], "experiment_uuid": item.get("optimization_uuid")}
+    return {}
 
 
 class PromptsRepository:
@@ -36,6 +50,7 @@ class PromptsRepository:
         owner_params = (str(tenant),) if tenant is not None else ()
         try:
             with db._write_lock, db.transaction() as conn:
+                lock_repair_projects(db, conn)
                 cursor = db._cursor_exec(
                     conn,
                     "SELECT id, uuid FROM prompt_studio_prompts WHERE (uuid LIKE ? OR uuid LIKE ? "  # nosec B608 - Only a fixed owner clause is appended; all values are parameters.
@@ -159,7 +174,10 @@ class PromptsRepository:
         """
         if not include_deleted:
             query += " AND p.deleted = FALSE"
-        return self._get_one(query, prompt_id)
+        row = self._get_one(query, prompt_id)
+        if row:
+            row.update(experiment_identity(row))
+        return row
 
     def list(
         self,
@@ -185,6 +203,9 @@ class PromptsRepository:
             total_row = count_cursor.fetchone()
             cursor = db._execute(list_sql, (project_id, per_page, (page - 1) * per_page))
             rows = [db._row_to_dict(cursor, row) for row in cursor.fetchall() if row]
+            for prompt in rows:
+                if identity := experiment_identity(prompt):
+                    prompt.update(identity, few_shot_examples=None)
             return (int(total_row[0]) if total_row and total_row[0] is not None else 0), rows
 
         try:
@@ -213,11 +234,16 @@ class PromptsRepository:
         try:
             count = db._execute("SELECT COUNT(*)" + where, params).fetchone()[0]
             cursor = db._execute(
-                "SELECT id, uuid, name, version_number, parent_version_id, family_uuid"
-                + where + " ORDER BY id LIMIT ? OFFSET ?",
+                "SELECT id, uuid, name, version_number, parent_version_id, family_uuid, few_shot_examples"
+                + where
+                + " ORDER BY id LIMIT ? OFFSET ?",
                 (*params, per_page, (page - 1) * per_page),
             )
-            return [db._row_to_dict(cursor, row) for row in cursor.fetchall()], int(count)
+            rows = [db._row_to_dict(cursor, row) for row in cursor.fetchall()]
+            for row in rows:
+                row.update(experiment_identity(row))
+                row.pop("few_shot_examples", None)
+            return rows, int(count)
         except DB_ERRORS as exc:
             raise DatabaseError("Failed to list the Prompt Studio family") from exc
 

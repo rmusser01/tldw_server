@@ -1,4 +1,6 @@
-import { useEffect, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
+
+import type { CommandPaletteSearchFailure } from "@/utils/server-error-message"
 
 import type { CommandItem } from "./CommandPalette"
 
@@ -17,56 +19,61 @@ export type CommandPaletteContentProvider = {
   search: (query: string, signal: AbortSignal) => Promise<CommandItem[]>
 }
 
-type ContentResults = { query: string; items: CommandItem[]; failed: boolean }
+type ContentSearch = { query: string; providers: CommandPaletteContentProvider[] }
+type ContentResults = { request: ContentSearch; items: CommandItem[]; failures: CommandPaletteSearchFailure[] }
 
 const NO_ITEMS: CommandItem[] = []
-const EMPTY: ContentResults = { query: "", items: NO_ITEMS, failed: false }
+const NO_FAILURES: CommandPaletteSearchFailure[] = []
 
 /**
  * Search the content providers for `query`: 200 ms after the last keystroke,
  * one AbortController per query, at most five results per provider, in
- * provider order. A failing provider contributes nothing and sets `failed`.
+ * provider order. A failing provider records its error alongside any results
+ * from the other providers.
  * `pending` is true from the keystroke until the results for that query arrive.
  */
 export const useCommandPaletteContentResults = (
   query: string,
   providers: CommandPaletteContentProvider[] | undefined,
   enabled: boolean
-): { items: CommandItem[]; pending: boolean; failed: boolean } => {
+): { items: CommandItem[]; pending: boolean; failures: CommandPaletteSearchFailure[] } => {
   const trimmed = query.trim()
-  const active = enabled && trimmed.length > 0 && (providers?.length ?? 0) > 0
-  const [results, setResults] = useState<ContentResults>(EMPTY)
+  const request = useMemo<ContentSearch | null>(
+    () => enabled && trimmed && providers?.length ? { query: trimmed, providers } : null,
+    [enabled, providers, trimmed]
+  )
+  const [results, setResults] = useState<ContentResults | null>(null)
 
   useEffect(() => {
-    if (!active || !providers) return
+    if (!request) return
     const controller = new AbortController()
     const timer = window.setTimeout(() => {
-      let failed = false
-      void Promise.all(
-        providers.map((provider) =>
-          provider
-            .search(trimmed, controller.signal)
-            .then((items) => items.slice(0, COMMAND_PALETTE_CONTENT_LIMIT))
-            .catch(() => {
-              failed = true
-              return [] as CommandItem[]
-            })
+      void Promise.allSettled(
+        request.providers.map(async (provider) =>
+          (await provider.search(request.query, controller.signal)).slice(0, COMMAND_PALETTE_CONTENT_LIMIT)
         )
-      ).then((groups) => {
-        if (!controller.signal.aborted) setResults({ query: trimmed, items: groups.flat(), failed })
+      ).then((settled) => {
+        if (controller.signal.aborted) return
+        const items: CommandItem[] = []
+        const failures: CommandPaletteSearchFailure[] = []
+        settled.forEach((result, index) => {
+          if (result.status === "fulfilled") items.push(...result.value)
+          else failures.push({ providerId: request.providers[index].id, error: result.reason })
+        })
+        setResults({ request, items, failures })
       })
     }, COMMAND_PALETTE_CONTENT_DEBOUNCE_MS)
     return () => {
       window.clearTimeout(timer)
       controller.abort()
     }
-  }, [active, providers, trimmed])
+  }, [request])
 
-  // Results belong to one query; while another is typed they are not shown.
-  const current = active && results.query === trimmed
+  // A later search for the same query must wait for its own results.
+  const current = request && results?.request === request ? results : null
   return {
-    items: current ? results.items : NO_ITEMS,
-    pending: active && !current,
-    failed: current && results.failed
+    items: current?.items ?? NO_ITEMS,
+    pending: request !== null && !current,
+    failures: current?.failures ?? NO_FAILURES
   }
 }
