@@ -3,16 +3,16 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 import tldw_Server_API.app.core.Sandbox.runners.firecracker_runner as firecracker_module
 import tldw_Server_API.app.core.Sandbox.runners.lima_runner as lima_module
-from tldw_Server_API.app.core.Sandbox.models import RunSpec, RuntimeType
+from tldw_Server_API.app.core.Sandbox.models import RunPhase, RunSpec, RuntimeType
 from tldw_Server_API.app.core.Sandbox.runners.firecracker_runner import FirecrackerRunner
 from tldw_Server_API.app.core.Sandbox.runners.lima_runner import LimaRunner
-
 
 _requires_posix_shell = pytest.mark.skipif(
     os.name == "nt",
@@ -44,6 +44,7 @@ def _run_entry_script_with_local_workspace(workspace: Path) -> subprocess.Comple
         text=True,
         capture_output=True,
         check=False,
+        timeout=10,
     )
 
 
@@ -96,16 +97,11 @@ def test_firecracker_entry_script_writes_status_for_nonzero_user_command(tmp_pat
 def test_lima_env_file_quotes_values_and_rejects_invalid_keys(tmp_path: Path) -> None:
     marker = tmp_path / "env-injection-created"
     raw_value = f"ok'; touch {marker}; echo '"
-    LimaRunner._write_env_file(
-        str(tmp_path),
-        {
-            "SAFE_VALUE": raw_value,
-            "BAD-NAME": "bad",
-        },
-    )
+    with pytest.raises(ValueError, match="Invalid environment variable name"):
+        LimaRunner._write_env_file(str(tmp_path), {"SAFE_VALUE": "ok", "BAD-NAME": "bad"})
+    assert not (tmp_path / ".env").exists()
 
-    env_text = (tmp_path / ".env").read_text(encoding="utf-8")
-    assert "BAD-NAME" not in env_text
+    LimaRunner._write_env_file(str(tmp_path), {"SAFE_VALUE": raw_value})
     assert _source_env_file(tmp_path) == raw_value
     assert not marker.exists()
 
@@ -114,18 +110,58 @@ def test_lima_env_file_quotes_values_and_rejects_invalid_keys(tmp_path: Path) ->
 def test_firecracker_env_file_quotes_values_and_rejects_invalid_keys(tmp_path: Path) -> None:
     marker = tmp_path / "env-injection-created"
     raw_value = f"ok'; touch {marker}; echo '"
-    firecracker_module._write_env_file(
-        str(tmp_path),
-        {
-            "SAFE_VALUE": raw_value,
-            "BAD-NAME": "bad",
-        },
-    )
+    with pytest.raises(ValueError, match="Invalid environment variable name"):
+        firecracker_module._write_env_file(str(tmp_path), {"SAFE_VALUE": "ok", "BAD-NAME": "bad"})
+    assert not (tmp_path / ".env").exists()
 
-    env_text = (tmp_path / ".env").read_text(encoding="utf-8")
-    assert "BAD-NAME" not in env_text
+    firecracker_module._write_env_file(str(tmp_path), {"SAFE_VALUE": raw_value})
     assert _source_env_file(tmp_path) == raw_value
     assert not marker.exists()
+
+
+@_requires_posix_shell
+@pytest.mark.parametrize("runtime", [RuntimeType.firecracker, RuntimeType.lima])
+def test_guest_entry_preserves_argv_and_env(tmp_path: Path, runtime: RuntimeType) -> None:
+    args = ["two words", "O'Brien", 'the "first" draft', "café 東京", "", "line one\nline two"]
+    env = {"REPORT_TITLE": "O'Brien’s café 東京", "EMPTY": "", "NOTES": "line one\nline two", "start_ms": "early"}
+    probe = (
+        "import json, os, sys\n"
+        "print(json.dumps([sys.argv[1:], [os.environ[k] for k in ('REPORT_TITLE', 'EMPTY', 'NOTES', 'start_ms')]]))\n"
+        "sys.exit(7)"
+    )
+    command = [sys.executable, "-I", "-c", probe, *args]
+    if runtime == RuntimeType.firecracker:
+        firecracker_module._write_env_file(str(tmp_path), env)
+        firecracker_module._write_entry_script(str(tmp_path), command)
+    else:
+        LimaRunner._write_env_file(str(tmp_path), env)
+        LimaRunner._write_entry_script(str(tmp_path), command)
+
+    result = _run_entry_script_with_local_workspace(tmp_path)
+
+    assert result.returncode == 7
+    assert json.loads((tmp_path / "run.log").read_text(encoding="utf-8")) == [
+        args,
+        [env["REPORT_TITLE"], "", "line one line two", "early"],
+    ]
+    status = json.loads((tmp_path / ".sandbox_status.json").read_text(encoding="utf-8"))
+    assert status["exit_code"] == 7
+    assert status["reason"] == "exit"
+
+
+@pytest.mark.parametrize("runtime", [RuntimeType.firecracker, RuntimeType.lima])
+@pytest.mark.parametrize("key", ["", " NAME ", "3NAME", "BAD-NAME"])
+def test_guest_rejects_invalid_env_before_dispatch(
+    monkeypatch: pytest.MonkeyPatch, runtime: RuntimeType, key: str
+) -> None:
+    spec = _spec(runtime)
+    spec.env = {key: "unused"}
+    monkeypatch.setenv(f"TLDW_SANDBOX_{runtime.value.upper()}_FAKE_EXEC", "1")
+    runner = FirecrackerRunner() if runtime == RuntimeType.firecracker else LimaRunner()
+    monkeypatch.setattr(runner, "_run_fake", lambda *_: pytest.fail("unexpected dispatch"))
+
+    with pytest.raises(ValueError, match="Invalid environment variable name"):
+        runner.start_run("invalid-env", spec)
 
 
 @_requires_posix_shell
@@ -148,6 +184,22 @@ def test_lima_entry_script_exports_env_to_user_command(tmp_path: Path) -> None:
 
     assert result.returncode == 0
     assert "SAFE_VALUE=visible-in-child" in (tmp_path / "run.log").read_text(encoding="utf-8")
+
+
+def test_lima_guest_timeout_preserves_status(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake_run(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        if args[:2] == ["limactl", "shell"]:
+            assert kwargs["timeout"] == 5
+            raise subprocess.TimeoutExpired(args, 5)
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setenv("TLDW_SANDBOX_LIMA_VERSION", "test-version")
+    monkeypatch.setattr(lima_module.subprocess, "run", fake_run)
+    status = LimaRunner()._run_real("run-lima-timeout", _spec(RuntimeType.lima))
+
+    assert status.phase == RunPhase.timed_out
+    assert status.exit_code is None
+    assert status.message == "execution_timeout"
 
 
 def test_lima_real_run_cleans_run_dir_when_setup_fails_after_workspace_create(
@@ -312,7 +364,11 @@ def test_firecracker_real_run_logs_status_parse_failures(
     monkeypatch.setattr(firecracker_module, "_fc_api_request", lambda *args, **kwargs: None)
     monkeypatch.setattr(firecracker_module, "logger", _Logger(), raising=False)
 
-    FirecrackerRunner()._run_real("run-firecracker-status-parse", _spec(RuntimeType.firecracker))
+    status = FirecrackerRunner()._run_real("run-firecracker-status-parse", _spec(RuntimeType.firecracker))
+
+    assert status.phase == RunPhase.timed_out
+    assert status.exit_code is None
+    assert status.message == "execution_timeout"
 
     if not warnings:
         pytest.fail("Firecracker status parse failures should be logged")

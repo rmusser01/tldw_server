@@ -4,7 +4,6 @@ import contextlib
 import hashlib
 import json
 import os
-import re
 import shutil
 import socket
 import stat
@@ -22,6 +21,8 @@ from tldw_Server_API.app.core.testing import is_truthy
 
 from ..models import RunPhase, RunSpec, RunStatus
 from ..streams import get_hub
+from .guest_entry import guest_command, validate_env_names
+from .guest_entry import write_env_file as _write_env_file
 from .resource_limits import collect_runner_artifacts, log_limit_counters
 
 _FIRECRACKER_RUNNER_NONCRITICAL_EXCEPTIONS = (
@@ -37,7 +38,6 @@ _FIRECRACKER_RUNNER_NONCRITICAL_EXCEPTIONS = (
 )
 
 _OWNER_EXEC_ONLY_FILE_MODE = stat.S_IRUSR | stat.S_IWUSR | stat.S_IXUSR
-_ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 def _truthy(v: str | None) -> bool:
@@ -158,21 +158,15 @@ def _fc_api_request(sock_path: str, method: str, path: str, payload: dict | None
 
 
 def _write_entry_script(workspace: str, command: list[str]) -> None:
-    import shlex
-
     log_path = "/workspace/run.log"
     status_path = "/workspace/.sandbox_status.json"
-    user_cmd = " ".join(shlex.quote(x) for x in command)
     script = f"""#!/bin/sh
 set -e
-if [ -f /workspace/.env ]; then
-  . /workspace/.env
-fi
 start_ts=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 start_ms=$(date +%s%3N 2>/dev/null || date +%s)
 # Run command, capture stdout/stderr
 set +e
-/bin/sh -lc "{user_cmd}" > {log_path} 2>&1
+{guest_command(command)} > {log_path} 2>&1
 exit_code=$?
 set -e
 end_ts=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
@@ -187,22 +181,6 @@ exit $exit_code
     entry = Path(workspace) / "entry.sh"
     entry.write_text(script, encoding="utf-8")
     os.chmod(entry, _OWNER_EXEC_ONLY_FILE_MODE)
-
-
-def _write_env_file(workspace: str, env: dict[str, str]) -> None:
-    import shlex
-
-    if not env:
-        return
-    lines = []
-    for k, v in env.items():
-        key = str(k).strip()
-        if not _ENV_KEY_RE.fullmatch(key):
-            continue
-        val = str(v).replace("\n", " ")
-        lines.append(f"export {key}={shlex.quote(val)}")
-    if lines:
-        Path(workspace, ".env").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def _copy_tree(src: str, dst: str) -> None:
@@ -285,6 +263,7 @@ class FirecrackerRunner:
         return True
 
     def start_run(self, run_id: str, spec: RunSpec, session_workspace: str | None = None) -> RunStatus:
+        validate_env_names(spec.env or {})
         if _truthy(os.getenv("TLDW_SANDBOX_FIRECRACKER_FAKE_EXEC")) or not _real_enabled():
             return self._run_fake(run_id, spec)
         # Real mode preflight

@@ -4,7 +4,6 @@ import contextlib
 import hashlib
 import json
 import os
-import re
 import shutil
 import stat
 import subprocess
@@ -21,6 +20,7 @@ from tldw_Server_API.app.core.testing import is_truthy
 from ..models import RunPhase, RunSpec, RunStatus, RuntimeType
 from ..runtime_capabilities import RuntimePreflightResult
 from ..streams import get_hub
+from .guest_entry import guest_command, guest_env, validate_env_names, write_env_file
 from .lima_enforcer import build_lima_enforcer
 from .resource_limits import collect_runner_artifacts, log_limit_counters
 
@@ -44,7 +44,6 @@ _LIMA_RUNNER_NONCRITICAL_EXCEPTIONS = (
 )
 
 _OWNER_EXEC_ONLY_FILE_MODE = stat.S_IRUSR | stat.S_IWUSR | stat.S_IXUSR
-_ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 def _truthy(v: str | None) -> bool:
@@ -139,7 +138,7 @@ def _generate_lima_config(
 
     # Add environment variables
     if env:
-        config["env"] = {k: str(v).replace("\n", " ") for k, v in env.items()}
+        config["env"] = guest_env(env)
 
     # Remove None values
     config = {k: v for k, v in config.items() if v is not None}
@@ -249,7 +248,8 @@ class LimaRunner:
         self, run_id: str, spec: RunSpec, session_workspace: str | None = None
     ) -> RunStatus:
         """Execute a run in a Lima VM."""
-        logger.debug(f"LimaRunner.start_run called with spec: {spec}")
+        validate_env_names(spec.env or {})
+        logger.debug("LimaRunner.start_run called for run_id={}", run_id)
 
         # Fake mode for tests/CI without Lima
         if _truthy(os.getenv("TLDW_SANDBOX_LIMA_FAKE_EXEC")):
@@ -450,7 +450,6 @@ class LimaRunner:
                 )
 
             # Execute the command in the VM
-            " ".join(f"'{x}'" for x in list(spec.command))
             shell_cmd = "cd /workspace && chmod +x entry.sh && ./entry.sh"
 
             timeout_sec = int(spec.timeout_sec or 300)
@@ -597,18 +596,12 @@ class LimaRunner:
     @staticmethod
     def _write_entry_script(workspace: str, command: list[str]) -> None:
         """Write the entry script that will run inside the VM."""
-        import shlex
-
         log_path = "/workspace/run.log"
         status_path = "/workspace/.sandbox_status.json"
-        user_cmd = " ".join(shlex.quote(x) for x in command)
         stored_log_bytes = LimaRunner._max_log_bytes() + 1
 
         script = f"""#!/bin/sh
 set -e
-if [ -f /workspace/.env ]; then
-  . /workspace/.env
-fi
 start_ts=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 start_ms=$(date +%s%3N 2>/dev/null || date +%s)
 # Retain one extra byte so the host can report truncation; drain the rest.
@@ -618,7 +611,7 @@ mkfifo "$log_pipe"
 {{ head -c {stored_log_bytes}; cat >/dev/null; }} < "$log_pipe" > {log_path} &
 log_pid=$!
 set +e
-/bin/sh -lc {shlex.quote(user_cmd)} > "$log_pipe" 2>&1
+{guest_command(command)} > "$log_pipe" 2>&1
 exit_code=$?
 wait "$log_pid"
 rm -rf "$log_dir"
@@ -636,22 +629,7 @@ exit $exit_code
         entry.write_text(script, encoding="utf-8")
         os.chmod(entry, _OWNER_EXEC_ONLY_FILE_MODE)
 
-    @staticmethod
-    def _write_env_file(workspace: str, env: dict[str, str]) -> None:
-        """Write environment variables to a file for sourcing in the VM."""
-        import shlex
-
-        if not env:
-            return
-        lines = []
-        for k, v in env.items():
-            key = str(k).strip()
-            if not _ENV_KEY_RE.fullmatch(key):
-                continue
-            val = str(v).replace("\n", " ")
-            lines.append(f"export {key}={shlex.quote(val)}")
-        if lines:
-            Path(workspace, ".env").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    _write_env_file = staticmethod(write_env_file)
 
     @staticmethod
     def _tail_log(run_id: str, log_path: str, stop_flag: dict[str, bool]) -> None:
