@@ -41,6 +41,14 @@ describe("NotesDockButton stage 3 responsive behavior", () => {
     expect(useNotesDockStore.getState().isOpen).toBe(true)
   })
 
+  it("sizes the primary launcher for desktop and touch", () => {
+    responsiveState.isMobile = false
+    render(<NotesDockButton appearance="primary" />)
+    expect(screen.getByRole("button", { name: "Quick note" })).toHaveClass(
+      "size-10", "[@media(pointer:coarse)]:min-w-11", "[@media(pointer:coarse)]:min-h-11"
+    )
+  })
+
   it("draws its own icon, not the Notes page's (XP-11)", () => {
     responsiveState.isMobile = false
     const notesItem = getHeaderShortcutItems().find((item) => item.id === "notes")

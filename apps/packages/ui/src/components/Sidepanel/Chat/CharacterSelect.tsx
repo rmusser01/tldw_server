@@ -1530,7 +1530,7 @@ export const CharacterSelect: React.FC<Props> = ({
       return <div role="alert" className="space-y-2 px-3 py-4 text-sm text-text-muted">
         <p>{t("sidepanel:characterSelect.personasLoadFailed", "Personas could not be loaded. Check your connection, then retry.")}</p>
         <button type="button" disabled={personasFetching} onClick={() => void refetchPersonas()}
-          className="min-h-9 rounded border border-border px-3 py-1 focus-visible:ring-2 focus-visible:ring-focus">{t("common:retry", "Retry")}</button>
+          className="min-h-10 max-w-full rounded-lg border border-border px-3 py-1 [overflow-wrap:anywhere] focus-visible:ring-2 focus-visible:ring-focus [@media(pointer:coarse)]:min-w-11 [@media(pointer:coarse)]:min-h-11">{t("common:retry", "Retry")}</button>
       </div>
     }
 
@@ -1733,7 +1733,7 @@ export const CharacterSelect: React.FC<Props> = ({
               <div role="alert" className="space-y-2 px-3 py-4 text-sm text-text-muted">
                 <p>{t("sidepanel:characterSelect.charactersLoadFailed", "Characters could not be loaded. Check your connection, then retry.")}</p>
                 <button type="button" disabled={charactersFetching} onClick={() => void refetch()}
-                  className="min-h-9 rounded border border-border px-3 py-1 focus-visible:ring-2 focus-visible:ring-focus">{t("common:retry", "Retry")}</button>
+                  className="min-h-10 max-w-full rounded-lg border border-border px-3 py-1 [overflow-wrap:anywhere] focus-visible:ring-2 focus-visible:ring-focus [@media(pointer:coarse)]:min-w-11 [@media(pointer:coarse)]:min-h-11">{t("common:retry", "Retry")}</button>
               </div>
             ) : menu}
           </div>

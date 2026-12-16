@@ -192,7 +192,9 @@ describe("CharacterSelect assistant picker", () => {
     mocks.useQuery.mockImplementation(() => ({ data: [], isLoading: false, isError: true, refetch: retry }));
     render(<CharacterSelect selectedCharacterId={null} setSelectedCharacterId={vi.fn()} openRequest={{ id: 1, tab }} />);
     const alert = await screen.findByRole("alert");
-    fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    const button = within(alert).getByRole("button", { name: "Retry" });
+    expect(button).toHaveClass("min-h-10", "[@media(pointer:coarse)]:min-h-11");
+    fireEvent.click(button);
     expect(retry).toHaveBeenCalledOnce();
     expect(screen.queryByText(/No (characters|personas) available/)).not.toBeInTheDocument();
   });

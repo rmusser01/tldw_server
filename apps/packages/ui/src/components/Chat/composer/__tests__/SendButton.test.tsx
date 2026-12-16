@@ -54,11 +54,17 @@ describe("SendButton", () => {
     expect(btn.textContent).toContain("⌘↩")
   })
 
-  it("compact button meets WCAG 2.5.5 min tap target (≥24×24)", () => {
-    const { container } = render(<SendButton density="compact" />)
-    const btn = container.querySelector("button") as HTMLButtonElement
-    expect(btn.className).toContain("min-w-[28px]")
-    expect(btn.className).toContain("min-h-[28px]")
+  it.each([
+    ["rect", "compact", "min-h-7"],
+    ["rect", "desktop", "min-h-10"],
+    ["round", "compact", "size-8"],
+    ["round", "desktop", "size-10"]
+  ] as const)("uses shared sizes for %s at %s density", (shape, density, size) => {
+    render(<SendButton shape={shape} density={density} />)
+    const send = screen.getByRole("button", { name: "Send" })
+    expect(send).toHaveClass(size, "[@media(pointer:coarse)]:min-w-11", "[@media(pointer:coarse)]:min-h-11")
+    expect(send).toHaveClass(shape === "round" ? "rounded-full" : "rounded-lg")
+    if (shape === "rect" && density === "compact") expect(send).toHaveClass("min-w-7")
   })
 
   it("applies danger color classes while stopping", () => {

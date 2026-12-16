@@ -484,7 +484,7 @@ export const ServerChatRow = React.memo((props: ServerChatRowAllProps) => {
                 {...triggerProps}
                 type="button"
                 onClick={(event) => event.stopPropagation()}
-                className="rounded p-1 text-text-subtle hover:bg-surface2 hover:text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus h-9 w-9 sm:min-w-0 sm:min-h-0"
+                className="inline-flex size-10 items-center justify-center rounded-lg p-1 text-text-subtle hover:bg-surface2 hover:text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus [@media(pointer:coarse)]:min-w-11 [@media(pointer:coarse)]:min-h-11"
                 aria-label={menuLabel}>
                 <MoreHorizontal className="size-3.5" aria-hidden="true" />
               </button>

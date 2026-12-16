@@ -59,7 +59,7 @@ type ConversationContextPopoverProps = {
 }
 
 const triggerBaseClass =
-  "flex min-w-[44px] sm:min-w-[104px] min-h-[44px] sm:min-h-0 h-9 items-center justify-center gap-2 rounded px-2 text-body font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+  "flex min-w-11 sm:min-w-[104px] min-h-11 sm:min-h-10 [@media(pointer:coarse)]:min-h-11 items-center justify-center gap-2 rounded-lg px-2 text-body font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
 
 const toneClass = {
   ready: "text-text-muted hover:bg-surface2 hover:text-text",

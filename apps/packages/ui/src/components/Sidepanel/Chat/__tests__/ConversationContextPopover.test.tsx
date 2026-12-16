@@ -313,8 +313,10 @@ describe("ConversationContextPopover", () => {
     const readyClassName = screen.getByTestId(
       "conversation-context-trigger"
     ).className
-    expect(loadingClassName).toContain("min-w-[44px]")
-    expect(readyClassName).toContain("min-w-[44px]")
+    expect(loadingClassName).toContain("sm:min-h-10")
+    expect(readyClassName).toContain("min-h-11")
+    expect(loadingClassName).toContain("min-w-11")
+    expect(readyClassName).toContain("min-w-11")
     expect(loadingClassName).toContain("sm:min-w-[104px]")
     expect(readyClassName).toContain("sm:min-w-[104px]")
   })
