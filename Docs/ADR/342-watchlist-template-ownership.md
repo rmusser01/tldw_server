@@ -1,4 +1,4 @@
-# ADR-319 Scope Watchlist template revisions to the authenticated account
+# ADR-342 Scope Watchlist template revisions to the authenticated account
 
 **Status:** Proposed
 **Date:** 2026-12-13

@@ -124,7 +124,7 @@ Templates:
 
 In multi-user mode each account has its own names, revisions and composer metadata. Manual outputs and scheduled briefings use the owner's templates. A name private to another account returns 404. Release templates are shared and read-only. Saving or deleting one returns 403. Choose a different name to save a personal copy.
 
-Single-user mode keeps the original template directory. Multi-user deployments leave old ownerless files and Collections imports in place and hide them from users. See [ADR-319](../ADR/319-watchlist-template-ownership.md) for the offline ownership check, migration and rollback procedure.
+Single-user mode keeps the original template directory. Multi-user deployments leave old ownerless files and Collections imports in place and hide them from users. See [ADR-342](../ADR/342-watchlist-template-ownership.md) for the offline ownership check, migration and rollback procedure.
 
 Scoped list filters:
 - `GET /sources?watchlist_id=<id>`
