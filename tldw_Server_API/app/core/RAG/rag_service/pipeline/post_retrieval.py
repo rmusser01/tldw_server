@@ -343,6 +343,18 @@ async def _generate_citations(rcfg: RagRunConfig, state: "PipelineState") -> "Ch
 
 async def build_citations_and_chains(rcfg: RagRunConfig, state: "PipelineState") -> None:
     """Select knowledge strips before deriving citations and evidence chains."""
+    if (
+        rcfg.self_correct.enable_knowledge_strips
+        and state.enable_numeric_fidelity
+        and state.numeric_fidelity_behavior == "retry"
+    ):
+        # Re-select from the original candidates on retry, never from already rebuilt strips.
+        state.numeric_strip_candidates = state.result.documents
+    await select_knowledge_strips(rcfg, state)
+    await cite_selected_sources(rcfg, state)
+
+
+async def select_knowledge_strips(rcfg: RagRunConfig, state: "PipelineState") -> None:
     # ========== SELF-CORRECTING RAG: KNOWLEDGE STRIPS (Stage 4) ==========
     # Partition documents into semantic strips and filter by relevance before generation
     if rcfg.self_correct.enable_knowledge_strips and state.result.documents and up.process_knowledge_strips:
@@ -416,6 +428,9 @@ async def build_citations_and_chains(rcfg: RagRunConfig, state: "PipelineState")
             up.logger.warning(f"Knowledge strips error: {e}")
             state.result.metadata["knowledge_strips"] = {"enabled": True, "error": str(e)}
 
+
+async def cite_selected_sources(rcfg: RagRunConfig, state: "PipelineState") -> None:
+    """Describe and cite only the evidence selected for this answer."""
     if rcfg.self_correct.enable_knowledge_strips:
         _explain_sources(rcfg, state)
 
