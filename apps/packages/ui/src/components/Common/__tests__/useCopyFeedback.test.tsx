@@ -16,6 +16,17 @@ afterEach(() => {
 })
 
 describe("useCopyFeedback", () => {
+  it("does not render twice per streamed update when no copy is displayed", () => {
+    const renders = vi.fn()
+    const { rerender } = renderHook((text: string) => {
+      renders(text)
+      return useCopyFeedback(2000, text)
+    }, { initialProps: "one" })
+    renders.mockClear()
+    rerender("one two")
+    expect(renders).toHaveBeenCalledTimes(1)
+  })
+
   it("ignores older completions and pending writes for replaced content", async () => {
     let finish!: () => void
     const held = new Promise<void>((resolve) => { finish = resolve })
@@ -61,6 +72,29 @@ describe("useCopyFeedback", () => {
 })
 
 describe("CopyStatus announcements", () => {
+  it("drops late clipboard results and visible feedback when code changes", async () => {
+    let finish!: () => void
+    const pending = new Promise<void>(resolve => { finish = resolve })
+    const writeText = vi.fn().mockReturnValueOnce(pending).mockResolvedValue(undefined)
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } })
+    const view = (value: string) => <CodeCopyButton value={value} label="Copy code" />
+    const { rerender } = render(view("first"))
+    const button = screen.getByRole("button", { name: "Copy code" })
+    button.focus()
+    fireEvent.click(button)
+    expect(writeText).toHaveBeenCalledWith("first")
+    rerender(view("second"))
+    await act(async () => { finish(); await pending })
+    expect(screen.getByRole("status")).toBeEmptyDOMElement()
+    expect(button).toHaveFocus()
+    fireEvent.click(button)
+    expect(await screen.findByText("Copied")).toBeInTheDocument()
+    expect(writeText).toHaveBeenLastCalledWith("second")
+    rerender(view("third"))
+    expect(screen.getByRole("status")).toBeEmptyDOMElement()
+    expect(button).toHaveFocus()
+  })
+
   it("announces a second successful copy within the window again", async () => {
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,

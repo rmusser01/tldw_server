@@ -2,7 +2,7 @@ import { Tooltip } from "antd"
 import { CopyCheckIcon, CopyIcon } from "lucide-react"
 import type { FC } from "react"
 import { CopyStatus, useCopyFailedHint } from "./CopyStatus"
-import { useCopyFeedback } from "./useCopyFeedback"
+import { COPY_FEEDBACK_MS, useCopyFeedback } from "./useCopyFeedback"
 
 type Props = {
   /** The exact source to put on the clipboard. */
@@ -25,7 +25,7 @@ export const CodeCopyButton: FC<Props> = ({
   copiedLabel,
   className = ""
 }) => {
-  const { status, attempt, copied, failed, copy } = useCopyFeedback()
+  const { status, attempt, copied, failed, copy } = useCopyFeedback(COPY_FEEDBACK_MS, value)
   const failedHint = useCopyFailedHint()
 
   return (

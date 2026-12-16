@@ -25,18 +25,19 @@ export const useCopyFeedback = (
   { persistFailure = false } = {}
 ) => {
   const [result, setResult] = useState<{ status: CopyFeedbackStatus; attempt: number; source: unknown }>({
-    source,
+    source: undefined,
     status: "idle",
     attempt: 0
   })
-  if (!Object.is(result.source, source)) {
-    setResult({ source, status: "idle", attempt: 0 })
+  // An idle toolbar can receive new text on every streaming update.
+  if (result.status !== "idle" && !Object.is(result.source, source)) {
+    setResult({ source: undefined, status: "idle", attempt: 0 })
   }
   const resetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const latest = useRef(0)
   const clearResult = useCallback(() => {
-    setResult((current) => current.status === "idle" ? current : { ...current, status: "idle" })
+    setResult((current) => current.status === "idle" ? current : { ...current, source: undefined, status: "idle" })
   }, [])
 
   useEffect(() => {

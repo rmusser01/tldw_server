@@ -515,7 +515,6 @@ const arePlaygroundMessagePropsEqual = (prev: Props, next: Props): boolean => {
 const PlaygroundMessageImpl = (props: Props) => {
   const [sourcesExpanded, setSourcesExpanded] = useState<boolean | null>(null)
   const articleRef = useRef<HTMLElement | null>(null)
-  const copyFeedback = useCopyFeedback(2000)
   const [editPresentation, setEditPresentation] = React.useState<"flat" | "bubble" | null>(null)
   const [reasoningEditIndex, setReasoningEditIndex] = React.useState<number | null>(null)
   const editMode = editPresentation !== null
@@ -1403,14 +1402,20 @@ const PlaygroundMessageImpl = (props: Props) => {
     props.isBot
   ])
 
+  const copyText = errorFriendlyText || props.message
+  const copySource = React.useMemo(
+    () => ({ messageKey, copyText, copyAsFormattedText }),
+    [messageKey, copyText, copyAsFormattedText]
+  )
+  const copyFeedback = useCopyFeedback(2000, copySource)
   const runCopy = copyFeedback.run
   const handleCopy = React.useCallback(async () => {
     const copied = await runCopy(() => copyToClipboard({
-      text: errorFriendlyText || props.message,
+      text: copyText,
       formatted: copyAsFormattedText
     }))
     if (copied) trackCopy()
-  }, [copyAsFormattedText, errorFriendlyText, props.message, runCopy, trackCopy])
+  }, [copyAsFormattedText, copyText, runCopy, trackCopy])
 
   const handleGenerateDocument = React.useCallback(() => {
     if (!props.serverChatId || typeof window === "undefined") return

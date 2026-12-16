@@ -34,6 +34,20 @@ describe("CompactMessage Copy feedback", () => {
     expect(clipboard.copy).toHaveBeenCalledWith({ text: "Saved question", formatted: false })
   })
 
+  it("clears feedback when an edited message or another row replaces the copied question", async () => {
+    clipboard.copy.mockResolvedValue(undefined)
+    const row = (message: string, index: number) => (
+      <CompactMessage message={message} isBot={false} name="You" currentMessageIndex={index} totalMessages={2} />
+    )
+    const { rerender } = render(row("First", 0))
+    for (const next of [row("Edited", 0), row("Edited", 1)]) {
+      fireEvent.click(screen.getByRole("button", { name: "Copy" }))
+      expect(await screen.findByText("Copied")).toBeInTheDocument()
+      rerender(next)
+      expect(screen.queryByText("Copied")).toBeNull()
+    }
+  })
+
   it("says the copy failed instead of confirming it", async () => {
     clipboard.copy.mockRejectedValue(new Error("Denied"))
     renderRow()

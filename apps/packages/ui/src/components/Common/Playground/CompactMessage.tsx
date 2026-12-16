@@ -134,7 +134,8 @@ export function CompactMessage({
 }: CompactMessageProps) {
   const { t, i18n } = useTranslation(["common", "playground"])
   const antdMessage = useAnnouncingMessage(staticMessage)
-  const { status: copyStatus, attempt: copyAttempt, copied, failed: copyFailed, run: runCopy } = useCopyFeedback(2000)
+  const copySource = useMemo(() => ({ message, currentMessageIndex }), [message, currentMessageIndex])
+  const { status: copyStatus, attempt: copyAttempt, copied, failed: copyFailed, run: runCopy } = useCopyFeedback(2000, copySource)
   const copyFailedHint = useCopyFailedHint()
   const [editMode, setEditMode] = useState(false)
   const [editedText, setEditedText] = useState(message)
