@@ -1,5 +1,4 @@
-import { registerInterruptibleBrowserSpeech } from '@/services/browser-speech'
-import React from 'react'
+import { registerInterruptibleBrowserSpeech, speakBrowserUtterance } from '@/services/browser-speech'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -509,6 +508,75 @@ describe('useMediaReadAlongSession', () => {
     } finally {
       release()
     }
+  })
+
+  it('does not take playback back when a previous Read Along request finishes setup late', async () => {
+    const { result, unmount } = setupHook()
+    const next = new SpeechSynthesisUtterance('New message')
+    providerContext = {
+      provider: 'browser',
+      utterance: 'First sentence.',
+      playbackSpeed: 1,
+      supported: true,
+      normalizeText: (text: string) => text
+    }
+    await act(async () => {
+      const starting = result.current.start('full-item')
+      speakBrowserUtterance(window.speechSynthesis, next)
+      await starting
+    })
+    unmount()
+    expect(window.speechSynthesis.speak).toHaveBeenCalledOnce()
+    expect(window.speechSynthesis.speak).toHaveBeenCalledWith(next)
+    expect(window.speechSynthesis.cancel).not.toHaveBeenCalled()
+  })
+
+  it('retires Read Along before a foreground takeover and ignores late callbacks and unmount', async () => {
+    providerContext = {
+      provider: 'browser',
+      utterance: 'First sentence.',
+      playbackSpeed: 1,
+      supported: true,
+      normalizeText: (text: string) => text
+    }
+    const { result, unmount } = setupHook()
+    await act(async () => {
+      await result.current.start('full-item')
+    })
+    const synthesis = window.speechSynthesis
+    const first = vi.mocked(synthesis.speak).mock.calls[0][0]
+    const next = new SpeechSynthesisUtterance('New message')
+    act(() => speakBrowserUtterance(synthesis, next))
+    expect(result.current.state.status).toBe('stopped')
+    act(() => first.onend?.(new Event('end') as SpeechSynthesisEvent))
+    unmount()
+    expect(synthesis.cancel).toHaveBeenCalledOnce()
+    expect(synthesis.speak).toHaveBeenCalledTimes(2)
+    expect(synthesis.speak).toHaveBeenLastCalledWith(next)
+    expect(vi.mocked(synthesis.cancel).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(synthesis.speak).mock.invocationCallOrder[1]
+    )
+  })
+
+  it('does not cancel the next speaker when a failed segment unmounts', async () => {
+    providerContext = {
+      provider: 'browser',
+      utterance: 'First sentence.',
+      playbackSpeed: 1,
+      supported: true,
+      normalizeText: (text: string) => text
+    }
+    const { result, unmount } = setupHook()
+    await act(async () => {
+      await result.current.start('selection')
+    })
+    const synthesis = window.speechSynthesis
+    const first = vi.mocked(synthesis.speak).mock.calls[0][0]
+    act(() => first.onerror?.(new Event('error') as SpeechSynthesisErrorEvent))
+    expect(result.current.state.status).toBe('segment-error')
+    speakBrowserUtterance(synthesis, new SpeechSynthesisUtterance('Message'))
+    unmount()
+    expect(synthesis.cancel).not.toHaveBeenCalled()
   })
 
   it('cleans up browser voice listeners when browser segments are replaced', async () => {

@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable
 
 import fastapi.encoders as _encoders
+from fastapi import HTTPException
 
 import tldw_Server_API.app.core.Character_Chat.modules.character_utils as _character_utils
 import tldw_Server_API.app.core.Chat.Chat_Deps as _Chat_Deps
@@ -322,11 +323,14 @@ async def collect_non_stream_reply(cst: "NonStreamCall") -> None:
     from tldw_Server_API.app.core.Chat.chat_service import (
         _emit_chat_run_first_completion_metric,
         _extract_text_from_content,
+        _validate_selected_durable_provider_result,
         _wrap_raw_string_response,
         should_force_normalize_string_responses,
     )
 
-    if isinstance(cst.llm_response, str) and should_force_normalize_string_responses():
+    if isinstance(cst.llm_response, str) and (
+        cst.selected_durable_text_only or cst.normalize_string_response or should_force_normalize_string_responses()
+    ):
         cst.llm_response = _wrap_raw_string_response(cst.llm_response, cst.model)
 
     cst.processed_choices: list[NonStreamChoice] = collect_non_stream_choices(cst.llm_response)
@@ -336,8 +340,9 @@ async def collect_non_stream_reply(cst: "NonStreamCall") -> None:
     cst.function_call_to_save: Any | None = cst.first_choice.function_call if cst.first_choice else None
     cst.first_turn_tool_calls: Any | None = cst.tool_calls_to_save
     cst.first_turn_function_call: Any | None = cst.function_call_to_save
+    total = 0
     if cst.llm_response and isinstance(cst.llm_response, dict):
-        await _completion_pipeline._record_dict_response_usage(
+        total = await _completion_pipeline._record_dict_response_usage(
             cst,
             response=cst.llm_response,
             messages=cst.templated_llm_payload,
@@ -348,7 +353,7 @@ async def collect_non_stream_reply(cst: "NonStreamCall") -> None:
         )
     elif isinstance(cst.llm_response, str):
         cst.content_to_save = cst.llm_response
-        await _completion_pipeline._record_dict_response_usage(
+        total = await _completion_pipeline._record_dict_response_usage(
             cst,
             response={},
             messages=cst.templated_llm_payload,
@@ -364,6 +369,14 @@ async def collect_non_stream_reply(cst: "NonStreamCall") -> None:
             outcome="error",
         )
         raise _Chat_Deps.ChatProviderError(provider=cst.provider, message="Provider unavailable or returned no response", status_code=502)
+
+    if cst.selected_durable_text_only:
+        try:
+            _validate_selected_durable_provider_result(cst.llm_response)
+        except HTTPException:
+            if total > 0 and cst.on_projection_rejected is not None:
+                await cst.on_projection_rejected(total)
+            raise
 
     # Cache content text for moderation/usage when content is non-string
     cst.content_text_for_usage = _extract_text_from_content(cst.content_to_save)

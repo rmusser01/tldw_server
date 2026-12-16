@@ -5,12 +5,19 @@ from __future__ import annotations
 import argparse
 import os
 from collections.abc import Sequence
+from typing import TYPE_CHECKING, Any
 
 import uvicorn
 
-from tldw_Server_API.app.core.MCP_unified.transport.guarded_slides_websocket import (
-    GuardedSlidesWebSocketProtocol,
-)
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.MCP_unified.transport.guarded_slides_websocket import GuardedSlidesWebSocketProtocol
+
+
+def guarded_websocket(*args: Any, **kwargs: Any) -> GuardedSlidesWebSocketProtocol:
+    """Defer MCP imports until after Uvicorn starts the spawned worker heartbeat."""
+    from tldw_Server_API.app.core.MCP_unified.transport.guarded_slides_websocket import GuardedSlidesWebSocketProtocol
+
+    return GuardedSlidesWebSocketProtocol(*args, **kwargs)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -47,10 +54,12 @@ def main(argv: Sequence[str] | None = None) -> None:
         host=args.host,
         port=args.port,
         workers=args.workers,
+        # A failed lifespan must not be mistaken for an application without one.
+        lifespan="on",
         log_level=args.log_level,
         proxy_headers=args.proxy_headers,
         forwarded_allow_ips=args.forwarded_allow_ips,
-        ws=GuardedSlidesWebSocketProtocol,
+        ws=guarded_websocket,
         ws_per_message_deflate=False,
     )
 

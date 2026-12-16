@@ -32,6 +32,7 @@ import {
   getTutorialsForRoute,
   type TutorialDefinition
 } from "@/tutorials"
+import { getTutorialHelpPath } from "@/tutorials/help-path"
 
 // Register the English fallback only when this demand-loaded help surface arrives.
 const registerTutorialTranslations = () => {
@@ -284,13 +285,14 @@ export function PageHelpModal({
   const [compareEnabled] = useFeatureFlag(FEATURE_FLAGS.COMPARE_MODE)
 
   // Get tutorials for current route
+  const helpPath = getTutorialHelpPath(location.pathname, location.search)
   const availableTutorials = useMemo(
     () =>
-      getTutorialsForRoute(location.pathname, {
+      getTutorialsForRoute(helpPath, {
         completedTutorialIds: completedTutorials,
         includeLocked: true
       }),
-    [location.pathname, completedTutorials]
+    [helpPath, completedTutorials]
   )
 
   // Determine default tab based on available tutorials
@@ -352,6 +354,13 @@ export function PageHelpModal({
           {
             label: t("common:shortcuts.newChat", "Start new chat"),
             keys: formatShortcut(shortcuts.newChat)
+          },
+          {
+            label: t(
+              "common:shortcuts.navigateChatTurns",
+              "Previous or next message (focus Chat messages)"
+            ),
+            keys: "Alt + ↑ / ↓"
           },
           ...(scope === "sidepanel"
             ? [
