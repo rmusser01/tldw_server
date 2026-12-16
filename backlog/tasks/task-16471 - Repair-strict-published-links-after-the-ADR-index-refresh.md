@@ -25,6 +25,7 @@ Fix broken source destinations in the published ADRs and guides after PR #5695, 
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR required: no. Only reference destinations and generated publication parity changed. No decision, publication policy, site configuration or production code changed. The initial strict build identified 25 broken links across 15 sources. Verified all 25 rendered Markdown hrefs and 20 distinct destinations against origin/dev, including the four distinct heading anchors. Regenerated with Helper_Scripts/refresh_docs_published.sh into an isolated directory. The refresh also restored the existing ADR-293 and its index entry. Compared every file with Docs/Published and found no drift. python -m pytest -q -p pytest_asyncio.plugin tldw_Server_API/tests/Docs tldw_Server_API/tests/test_public_private_boundary.py passed 225 tests, including strict MkDocs. git diff --check passed. Bandit does not apply to Markdown-only changes.
+After rebasing onto dev 198f465bc2a, the official refresh also published the four-line Quickstart recovery note from #4652. A second complete docs and public/private boundary run passed all 225 cases in 249.18 seconds, including strict MkDocs. The entire published directory matches the refreshed output byte for byte.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
