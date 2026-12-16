@@ -52,6 +52,7 @@ import {
   type TranscriptSelectionPayload,
 } from "./TranscriptSelectionPill";
 import { PlaygroundSelectionSideChat } from "./PlaygroundSelectionSideChat";
+import { describeChatReplySaveError } from "@/utils/server-error-message";
 import { useAntdNotification } from "@/hooks/useAntdNotification";
 import { PlaygroundAssistantContext } from "./PlaygroundAssistantContext";
 import {
@@ -4108,15 +4109,7 @@ const PlaygroundContent = () => {
       } catch (error) {
         notificationApi.error({
           message: toText(t("common:error.label", "Error")),
-          description:
-            error instanceof Error
-              ? error.message
-              : toText(
-                  t(
-                    "playground:selection.saveNoteError",
-                    "Could not save the excerpt to Notes.",
-                  ),
-                ),
+          description: describeChatReplySaveError(error, t, "notes"),
         });
       }
     },

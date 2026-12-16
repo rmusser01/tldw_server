@@ -13,6 +13,8 @@ import {
 import { TldwChatService, type TldwChatOptions } from "@/services/tldw/TldwChat"
 import type { ChatMessage } from "@/services/tldw/TldwApiClient"
 import { watchChatAccountChanges } from "@/services/chat-account-boundary"
+import { isExplicitRequestCancellation } from "@/services/request-events"
+import { describeChatRequestError } from "@/utils/server-error-message"
 import { normalizeChatModelId } from "@/utils/chat-model-availability"
 import {
   parseProviderQualifiedModelSelection,
@@ -181,17 +183,8 @@ export const PlaygroundSelectionSideChat: React.FC<
           )
         }
       } catch (error) {
-        if (!isCurrent()) return
-        if (error instanceof Error && error.name === "AbortError") {
-          return
-        }
-        const message =
-          error instanceof Error
-            ? error.message
-            : t(
-                "playground:sideChat.streamError",
-                "Could not complete side-chat request."
-              )
+        if (!isCurrent() || isExplicitRequestCancellation(error)) return
+        const message = describeChatRequestError(error, t)
         setTurns((prev) =>
           prev.map((turn) =>
             turn.id === assistantTurnId ? { ...turn, error: message } : turn
@@ -404,16 +397,14 @@ export const PlaygroundSelectionSideChat: React.FC<
                     </div>
                   )}
                 </div>
-                {turn.error ? (
+                {(turn.content || (isStreaming && isLast && !turn.error)) && (
+                  <p className="whitespace-pre-wrap break-words leading-relaxed">
+                    {turn.content || t("common:loading.title", "Loading…")}
+                  </p>
+                )}
+                {turn.error && (
                   <p role="alert" className="break-words text-danger">
                     {turn.error}
-                  </p>
-                ) : (
-                  <p className="whitespace-pre-wrap break-words leading-relaxed">
-                    {turn.content ||
-                      (isStreaming && isLast
-                        ? t("common:loading.title", "Loading…")
-                        : "")}
                   </p>
                 )}
               </div>

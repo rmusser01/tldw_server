@@ -11,6 +11,8 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { notification } from "antd";
+import * as selection from "../TranscriptSelectionPill";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { CurrentChatModelSettings } from "@/components/Common/Settings/CurrentChatModelSettings";
@@ -223,6 +225,8 @@ const tldwServerState = vi.hoisted(() => ({
 }));
 
 const tldwClientState = vi.hoisted(() => ({
+  saveChatKnowledge: vi.fn(),
+  createNote: vi.fn(),
   initialize: vi.fn(async () => null),
   getProvidersStatus: vi.fn(async () => ({
     providers: [
@@ -737,6 +741,30 @@ describe("Playground cockpit controls", () => {
         chatEnabled: 2,
       },
     });
+  });
+
+  it.each([true, false])("explains an uncertain excerpt save (server message %s)", async server => {
+    const error = vi.spyOn(notification, "error").mockImplementation(() => {});
+    const save = server ? tldwClientState.saveChatKnowledge : tldwClientState.createNote;
+    save.mockRejectedValueOnce(new Error("private save detail"));
+    const pill = vi.spyOn(selection, "TranscriptSelectionPill").mockImplementation(({ onSaveToNote }) => (
+      <button onClick={() => void onSaveToNote({
+        excerpt: "An excerpt", messageId: "local", serverMessageId: server ? "remote" : null,
+        role: "assistant", surroundingText: ""
+      })}>Save excerpt</button>
+    ));
+    try {
+      renderPlayground();
+      fireEvent.click(await screen.findByRole("button", { name: "Save excerpt" }));
+      await waitFor(() => expect(error).toHaveBeenCalledWith(expect.objectContaining({
+        description: "Could not confirm the save to Notes. Check Notes before trying again."
+      })));
+      expect(save).toHaveBeenCalledOnce();
+    } finally {
+      pill.mockRestore();
+      error.mockRestore();
+      save.mockClear();
+    }
   });
 
   it.each(["different-chat", "same-id-new-draft"])("refuses a retained settings callback after %s retirement", async retirement => {

@@ -187,6 +187,39 @@ describe("Horizon 1.5: Transcript Selection Pill & Ephemeral Selection Side-Chat
     window.removeEventListener("tldw:set-composer-message", listener)
   })
 
+  it.each(["scope", "abort", "retired"])("handles stream failure (%s) without exposing details", async mode => {
+    let finish!: () => void
+    const pending = new Promise<void>(resolve => { finish = resolve })
+    const service = {
+      streamMessage: async function* () {
+        yield "Partial answer"
+        await pending
+        if (mode === "abort") throw new DOMException("private detail", "AbortError")
+        throw Object.assign(new Error("private detail"), { status: 412, code: "request_config_scope_changed" })
+      },
+      cancelStream: vi.fn()
+    }
+    const view = (excerpt: string) => (
+      <PlaygroundSelectionSideChat
+        seed={{ excerpt, role: "assistant", messageId: "m", serverMessageId: null, surroundingText: "" }}
+        selectedModel="gpt-4.1-mini" chatService={service} onDiscard={vi.fn()}
+      />
+    )
+    const { rerender } = render(view("Original selection"))
+    fireEvent.change(screen.getByTestId("sidechat-input"), { target: { value: "Explain" } })
+    fireEvent.click(screen.getByTestId("sidechat-send-button"))
+    await screen.findByText("Partial answer")
+    if (mode === "retired") rerender(view("New selection"))
+    await act(async () => { finish(); await pending })
+    if (mode === "scope") {
+      expect(await screen.findByRole("alert")).toHaveTextContent("The active server or account changed.")
+      expect(screen.getByText("Partial answer")).toBeVisible()
+    } else {
+      expect(screen.queryByRole("alert")).toBeNull()
+    }
+    expect(screen.queryByText(/private detail/)).toBeNull()
+  })
+
   it("streams isolated Q&A in PlaygroundSelectionSideChat without mutating main ADR-049 conversation history", async () => {
     const seed: TranscriptSelectionPayload = {
       excerpt: "Zero mutation of main conversation",
