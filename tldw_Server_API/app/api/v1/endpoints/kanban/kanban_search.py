@@ -24,12 +24,16 @@ semantic similarity (vector):
 - VECTOR_WEIGHT: 0.4 (40%) - Semantic similarity supplements FTS
 - VECTOR_ONLY_WEIGHT: 0.3 (30%) - Pure semantic matches ranked lower
 
+Vector totals count SQL-eligible, indexed cards. Hybrid totals count their union
+with eligible lexical matches. Equal scores are ordered by ascending card ID.
+
 These weights can be customized via environment variables:
 - KANBAN_SEARCH_FTS_WEIGHT
 - KANBAN_SEARCH_VECTOR_WEIGHT
 - KANBAN_SEARCH_VECTOR_ONLY_WEIGHT
 """
 import asyncio
+import heapq
 import os
 from typing import Any, Optional
 
@@ -170,15 +174,9 @@ def _execute_search(
             db, query, board_id, label_ids, priority, include_archived, limit, offset
         )
         actual_mode = "fts"
-    elif search_mode == "vector":
-        cards, total, actual_mode = _perform_vector_search(
-            db, vector_search, query, board_id, label_ids, priority,
-            include_archived, limit, offset
-        )
-    else:  # hybrid
-        cards, total, actual_mode = _perform_hybrid_search(
-            db, vector_search, query, board_id, label_ids, priority,
-            include_archived, limit, offset
+    else:
+        cards, total, actual_mode = _perform_ranked_search(
+            db, vector_search, query, board_id, label_ids, priority, include_archived, limit, offset, search_mode
         )
 
     # Convert to response schema
@@ -219,201 +217,138 @@ def _perform_fts_search(
     )
 
 
-def _perform_vector_search(
+# Exact totals cross two independent stores. Scan lightweight eligible IDs in bounded
+# batches and fetch full card bodies/labels only for the winning page.
+_SEARCH_BATCH_SIZE = 128
+
+
+def _ranked_page(
     db: KanbanDB,
-    vector_search: Optional[KanbanVectorSearch],
+    vector_search: KanbanVectorSearch,
     query: str,
-    board_id: Optional[int],
-    label_ids: Optional[list[int]],
-    priority: Optional[str],
+    board_id: int | None,
+    label_ids: list[int] | None,
+    priority: str | None,
     include_archived: bool,
+    mode: str,
     limit: int,
     offset: int,
-) -> tuple[list[dict[str, Any]], int, str]:
+) -> tuple[list[dict[str, Any]], int, str] | None:
+    """Return the exact eligible union count and hydrate only the highest-ranked page.
+
+    SQLite owns lexical ranks and eligibility. Chroma owns index membership and similarity.
+    Score lexical IDs in rank order first; then inspect only the eligible nonlexical IDs.
+    An indexed semantic-only hit changes the total even when it cannot enter the page.
     """
-    Perform vector search with fallback to FTS.
+    embedding = vector_search.embed_query(query)
+    capacity = offset + limit
+    winners: list[tuple[float, int]] = []
+    total = 0
+    has_vectors = False
 
-    Returns: (cards, total, actual_mode)
-    """
-    if vector_search is None or not vector_search.available:
-        logger.debug("Vector search unavailable, falling back to FTS")
-        cards, total = _perform_fts_search(
-            db, query, board_id, label_ids, priority, include_archived, limit, offset
-        )
-        return cards, total, "fts"
+    def offer(card_id: int, score: float) -> None:
+        # Lower IDs win ties, including at a page boundary.
+        candidate = (score, -card_id)
+        if len(winners) < capacity:
+            heapq.heappush(winners, candidate)
+        else:
+            heapq.heappushpop(winners, candidate)
 
-    try:
-        # Get vector search results
-        vector_results = vector_search.search(
-            query=query,
-            board_id=board_id,
-            priority=priority,
-            limit=limit + offset,  # Get extra for pagination
-        )
-
-        if not vector_results:
-            # No vector results, fall back to FTS
-            logger.debug("No vector results, falling back to FTS")
-            cards, total = _perform_fts_search(
-                db, query, board_id, label_ids, priority, include_archived, limit, offset
+    if mode == "hybrid":
+        position = 0
+        while True:
+            rows, total = db.search_cards(
+                query,
+                board_id,
+                label_ids,
+                priority,
+                include_archived,
+                limit=_SEARCH_BATCH_SIZE,
+                offset=position,
+                ids_only=True,
             )
-            return cards, total, "fts"
+            if not rows:
+                break
+            ids = [row["id"] for row in rows]
+            semantic = vector_search.score_card_ids(embedding, ids, board_id, priority)
+            has_vectors |= bool(semantic)
+            for rank, cid in enumerate(ids, position):
+                offer(cid, FTS_WEIGHT * (1.0 - rank / total) + VECTOR_WEIGHT * semantic.get(cid, 0.0))
+            position += len(rows)
+            if position >= total:
+                break
+            # Normalized similarity is at most 1. For negative FTS weights, 0 bounds
+            # the remaining lexical contributions. Equality still requires resolving ties.
+            upper = max(0.0, FTS_WEIGHT * (1.0 - position / total)) + max(0.0, VECTOR_WEIGHT)
+            if has_vectors and len(winners) == capacity and upper < winners[0][0]:
+                break
 
-        # Get card IDs from vector results
-        card_ids = [r["card_id"] for r in vector_results if r.get("card_id")]
-        relevance_map = {r["card_id"]: r["relevance_score"] for r in vector_results}
+    weight = VECTOR_ONLY_WEIGHT if mode == "hybrid" else 1.0
+    for ids in db.search_card_id_batches(
+        board_id,
+        label_ids,
+        priority,
+        include_archived,
+        batch_size=_SEARCH_BATCH_SIZE,
+        exclude_query=query if mode == "hybrid" else None,
+    ):
+        # The SQL batches arrive in ascending ID order, so the first ID is the best
+        # possible tie breaker. Count-only lookups transfer IDs and calculate no distances.
+        best_possible = (max(0.0, weight), -ids[0])
+        if has_vectors and len(winners) == capacity and best_possible <= winners[0]:
+            total += vector_search.count_indexed_cards(ids, board_id, priority)
+        else:
+            semantic = vector_search.score_card_ids(embedding, ids, board_id, priority)
+            has_vectors |= bool(semantic)
+            total += len(semantic)
+            for cid, similarity in semantic.items():
+                offer(cid, weight * similarity)
 
-        # Batch fetch cards (more efficient than N+1 queries)
-        fetched_cards = db.get_cards_by_ids(
-            card_ids=card_ids,
+    if not has_vectors:
+        return None
+    selected = sorted(winners, reverse=True)[offset:]
+    ranked_ids = [-neg_id for _, neg_id in selected]
+    by_id = {
+        card["id"]: card
+        for card in db.get_cards_by_ids(
+            card_ids=ranked_ids,
             include_deleted=False,
-            include_archived=include_archived
+            include_archived=include_archived,
         )
-
-        # Apply additional filters and add relevance scores
-        cards = []
-        for card in fetched_cards:
-            # Apply label filter (vector search doesn't support this)
-            if label_ids:
-                card_label_ids = {l["id"] for l in card.get("labels", [])}
-                if not set(label_ids).issubset(card_label_ids):
-                    continue
-
-            # Add relevance score
-            card["relevance_score"] = relevance_map.get(card["id"], 0.0)
-            cards.append(card)
-
-        # Apply pagination
-        total = len(cards)
-        cards = cards[offset:offset + limit]
-
-        return cards, total, "vector"
-
-    except Exception as e:
-        if _is_embeddings_refusal(e):
-            raise
-        logger.warning("Vector search failed, falling back to FTS")
-        cards, total = _perform_fts_search(
-            db, query, board_id, label_ids, priority, include_archived, limit, offset
-        )
-        return cards, total, "fts"
+    }
+    cards = [dict(by_id[-neg_id], relevance_score=score) for score, neg_id in selected if -neg_id in by_id]
+    return cards, total, mode
 
 
-def _perform_hybrid_search(
+def _perform_ranked_search(
     db: KanbanDB,
-    vector_search: Optional[KanbanVectorSearch],
+    vector_search: KanbanVectorSearch | None,
     query: str,
-    board_id: Optional[int],
-    label_ids: Optional[list[int]],
-    priority: Optional[str],
+    board_id: int | None,
+    label_ids: list[int] | None,
+    priority: str | None,
     include_archived: bool,
     limit: int,
     offset: int,
+    mode: str,
 ) -> tuple[list[dict[str, Any]], int, str]:
-    """
-    Perform hybrid search combining FTS and vector results.
-
-    Returns: (cards, total, actual_mode)
-    """
-    # Always get FTS results as baseline
-    fts_cards, fts_total = _perform_fts_search(
-        db, query, board_id, label_ids, priority, include_archived, limit * 2, 0
-    )
-
-    # If vector search unavailable, just return FTS
-    if vector_search is None or not vector_search.available:
-        logger.debug("Vector search unavailable for hybrid, using FTS only")
-        return fts_cards[offset:offset + limit], fts_total, "fts"
-
-    try:
-        # Get vector results
-        vector_results = vector_search.search(
-            query=query,
-            board_id=board_id,
-            priority=priority,
-            limit=limit * 2,
-        )
-
-        if not vector_results:
-            # No vector results, just use FTS
-            return fts_cards[offset:offset + limit], fts_total, "fts"
-
-        # Build a map of card_id -> vector relevance score
-        vector_scores: dict[int, float] = {
-            r["card_id"]: r["relevance_score"]
-            for r in vector_results
-            if r.get("card_id")
-        }
-
-        # Combine results: union of FTS and vector
-        seen_ids: set[int] = set()
-        combined_cards: list[dict[str, Any]] = []
-
-        # Score FTS results (give them a base score)
-        for i, card in enumerate(fts_cards):
-            card_id = card["id"]
-            if card_id in seen_ids:
-                continue
-            seen_ids.add(card_id)
-
-            # FTS score: 1.0 - (position / total) for ranking
-            fts_score = 1.0 - (i / max(len(fts_cards), 1))
-            # Combine with vector score if available
-            vector_score = vector_scores.get(card_id, 0.0)
-
-            # Hybrid score: weighted average (60% FTS, 40% vector for keyword relevance)
-            hybrid_score = (FTS_WEIGHT * fts_score) + (VECTOR_WEIGHT * vector_score)
-            card["relevance_score"] = hybrid_score
-
-            combined_cards.append(card)
-
-        # Add any vector-only results (cards that matched semantically but not keyword)
-        # Collect IDs that need to be fetched (not already in FTS results)
-        vector_only_ids = [cid for cid in vector_scores if cid not in seen_ids]
-
-        if vector_only_ids:
-            # Batch fetch all vector-only cards in a single query
-            try:
-                vector_only_cards = db.get_cards_by_ids(
-                    card_ids=vector_only_ids,
-                    include_deleted=False,
-                    include_archived=include_archived
-                )
-
-                for card in vector_only_cards:
-                    card_id = card["id"]
-                    if card_id in seen_ids:
-                        continue
-
-                    # Apply label filter
-                    if label_ids:
-                        card_label_ids = {l["id"] for l in card.get("labels", [])}
-                        if not set(label_ids).issubset(card_label_ids):
-                            continue
-
-                    # Vector-only results get lower base score (semantic but not keyword match)
-                    vector_score = vector_scores.get(card_id, 0.0)
-                    card["relevance_score"] = VECTOR_ONLY_WEIGHT * vector_score
-
-                    combined_cards.append(card)
-                    seen_ids.add(card_id)
-
-            except Exception as e:
-                logger.warning("Failed to fetch vector-only cards in hybrid search")
-
-        # Sort by combined relevance
-        combined_cards.sort(key=lambda c: c.get("relevance_score", 0.0), reverse=True)
-
-        total = len(combined_cards)
-        paginated = combined_cards[offset:offset + limit]
-
-        return paginated, total, "hybrid"
-
-    except Exception as e:
-        if _is_embeddings_refusal(e):
-            raise
-        logger.warning("Hybrid search failed, using FTS only")
-        return fts_cards[offset:offset + limit], fts_total, "fts"
+    """Use the requested FTS page for an empty/unavailable index or ordinary provider failure."""
+    if vector_search is not None and vector_search.available:
+        try:
+            page = _ranked_page(
+                db, vector_search, query, board_id, label_ids, priority, include_archived, mode, limit, offset
+            )
+            if page is not None:
+                return page
+        except Exception as exc:
+            if _is_embeddings_refusal(exc):
+                raise
+            if mode == "vector":
+                logger.warning("Vector search failed, falling back to FTS")
+            else:
+                logger.warning("Hybrid search failed, using FTS only")
+    cards, total = _perform_fts_search(db, query, board_id, label_ids, priority, include_archived, limit, offset)
+    return cards, total, "fts"
 
 
 @router.get(
