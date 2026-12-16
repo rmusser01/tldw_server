@@ -244,11 +244,15 @@ class _ReserveClaimLost(Exception):
 _RESERVE_CLAIM_TTL = 30
 
 
+def _token_prefix(handle_id: str) -> str:
+    """Preserve all UUID bits without repeating the scope or tenant in every member."""
+    return base64.urlsafe_b64encode(uuid.UUID(handle_id).bytes).decode("ascii").rstrip("=") + ":"
+
+
 def _token_members(handle_id: str, count: int) -> list[str]:
     """One opaque ID per ADR-056 quantum, reusable across distinct scope keys."""
-    # Preserve all UUID bits without repeating the scope or tenant in every member.
-    prefix = base64.urlsafe_b64encode(uuid.UUID(handle_id).bytes).decode("ascii").rstrip("=")
-    return [f"{prefix}:{index}" for index in range(count)]
+    prefix = _token_prefix(handle_id)
+    return [f"{prefix}{index}" for index in range(count)]
 
 
 class RedisResourceGovernor(ResourceGovernor):
@@ -670,6 +674,41 @@ class RedisResourceGovernor(ResourceGovernor):
             client = await self._client_get()
             with contextlib.suppress(*_RG_NONCRITICAL_EXCEPTIONS):
                 await client.zrem(key, *members)
+
+    async def _refund_window_members(
+        self,
+        policy_id: str,
+        category: str,
+        handle_id: str,
+        scopes: dict[str, list[str]],
+        count: int,
+    ) -> None:
+        """Remove each scope's unused suffix without mutating a shared member list."""
+        if count <= 0:
+            return
+        for scope, members in scopes.items():
+            if ":" not in scope:
+                continue
+            sc, ev = scope.split(":", 1)
+            key = self._keys.win(policy_id, category, sc, ev)
+            unused = members[-count:]
+            if count > len(unused):
+                # Older or incomplete handles can omit charged IDs. Recover only
+                # this handle's live members, accepting both token ID formats.
+                prefixes: tuple[str, ...] = (f"{handle_id}:{scope}:",)
+                if category == "tokens":
+                    with contextlib.suppress(ValueError):
+                        prefixes += (_token_prefix(handle_id),)
+                with contextlib.suppress(*_RG_NONCRITICAL_EXCEPTIONS):
+                    client = await self._client_get()
+                    live = await client.zrange(key, 0, -1)
+                    known = set(unused)
+                    owned = [
+                        item for item in live
+                        if isinstance(item, str) and (item in known or item.startswith(prefixes))
+                    ]
+                    unused = owned[-count:]
+            await self._zrem_members(key=key, members=unused)
 
     async def _allow_requests_sliding_check_only(self, *, key: str, limit: int, window: int, units: int, now: float, fail_mode: str) -> tuple[bool, int, int]:
         """Non-mutating check: returns (allowed, retry_after, current_count)."""
@@ -2374,37 +2413,9 @@ class RedisResourceGovernor(ResourceGovernor):
                     # Remove up to refund_members members per scope (LIFO of what we added);
                     # tokens round down so a partial quantum is never refunded.
                     quantum = _window_members(category, int((pol.get(category) or {}).get("per_min") or 0))[0]
-                    refund_members = refund_units // quantum
-                    scope_map = members.get(category) or {}
-                    for key_scope, mem_list in scope_map.items():
-                        try:
-                            sc, ev = key_scope.split(":", 1)
-                        except _RG_NONCRITICAL_EXCEPTIONS:
-                            continue
-                        key = self._keys.win(policy_id, category, sc, ev)
-                        # Scope keys may share a member list in the local handle.
-                        take = min(refund_members, len(mem_list))
-                        if take:
-                            await self._zrem_members(key=key, members=mem_list[-take:])
-                        # Fallback: if we still need to refund more but local list is shorter,
-                        # remove additional members matching this handle_id prefix.
-                        remaining = refund_members - take
-                        if remaining > 0:
-                            try:
-                                client = await self._client_get()
-                                all_members = []
-                                try:
-                                    all_members = await client.zrange(key, 0, -1)
-                                except _RG_NONCRITICAL_EXCEPTIONS:
-                                    all_members = []
-                                prefix = f"{handle_id}:{sc}:{ev}:"
-                                candidates = [m for m in (all_members or []) if isinstance(m, str) and m.startswith(prefix)]
-                                # Remove from the end (newest first)
-                                extra = candidates[-remaining:]
-                                if extra:
-                                    await self._zrem_members(key=key, members=list(extra))
-                            except _RG_NONCRITICAL_EXCEPTIONS:
-                                pass
+                    await self._refund_window_members(
+                        policy_id, category, handle_id, members.get(category) or {}, refund_units // quantum
+                    )
             except _RG_NONCRITICAL_EXCEPTIONS:
                 pass
 
@@ -2460,35 +2471,7 @@ class RedisResourceGovernor(ResourceGovernor):
                     continue
                 # Members to remove; tokens round down so a partial quantum is never refunded.
                 units = max(0, int(delta)) // _window_members(category, int((pol.get(category) or {}).get("per_min") or 0))[0]
-                if units <= 0:
-                    continue
-                # Remove reserved members for this handle to reflect refund request
-                scope_map = members.get(category) or {}
-                for key_scope, mem_list in scope_map.items():
-                    try:
-                        sc, ev = key_scope.split(":", 1)
-                    except _RG_NONCRITICAL_EXCEPTIONS:
-                        continue
-                    key = self._keys.win(policy_id, category, sc, ev)
-                    take = min(units, len(mem_list))
-                    if take:
-                        await self._zrem_members(key=key, members=mem_list[-take:])
-                    remaining = units - take
-                    if remaining > 0:
-                        try:
-                            client = await self._client_get()
-                            all_members = []
-                            try:
-                                all_members = await client.zrange(key, 0, -1)
-                            except _RG_NONCRITICAL_EXCEPTIONS:
-                                all_members = []
-                            prefix = f"{handle_id}:{sc}:{ev}:"
-                            candidates = [m for m in (all_members or []) if isinstance(m, str) and m.startswith(prefix)]
-                            extra = candidates[-remaining:]
-                            if extra:
-                                await self._zrem_members(key=key, members=list(extra))
-                        except _RG_NONCRITICAL_EXCEPTIONS:
-                            pass
+                await self._refund_window_members(policy_id, category, handle_id, members.get(category) or {}, units)
             # Emit metrics for explicit refund requests (low-cardinality)
             reg = self._reg()
             if reg:

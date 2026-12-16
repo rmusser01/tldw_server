@@ -145,3 +145,48 @@ async def test_chunked_request_writes_keep_token_and_lease_offsets(real_redis, r
             assert await client.zcount(key, 2000.25, 2000.25) == count
         lease = gov._keys.lease("p", "jobs", sc, ev)
         assert await client.zcount(lease, 2030.25, 2030.25) == 1
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["compact", "legacy"])
+@pytest.mark.parametrize("settlement", ["refund", "commit"])
+async def test_short_scope_lists_recover_only_owned_members_in_one_removal(
+    real_redis, rg_unique_ns, monkeypatch, legacy: bool, settlement: str
+) -> None:
+    """Incomplete scoped membership must never shift a refund to another handle."""
+    gov = RedisResourceGovernor(policy_loader=_Policy(16), ns=rg_unique_ns)
+    client = await gov._client_get()
+    _, handle = await gov.reserve(_request(8))
+    assert handle
+    hkey = gov._keys.handle(handle)
+    members = json.loads(await client.hget(hkey, "members"))
+    windows = {}
+    for scope, ids in members["tokens"].items():
+        key = gov._keys.win("p", "tokens", *scope.split(":", 1))
+        if legacy:
+            score = await client.zscore(key, ids[0])
+            await client.zrem(key, *ids)
+            ids = [f"{handle}:{scope}:{i}" for i in range(8)]
+            await client.zadd(key, dict.fromkeys(ids, score))
+        windows[key] = set(ids)
+        members["tokens"][scope] = ids[:1] if scope == "global:*" else []
+    await client.hset(hkey, mapping={"members": json.dumps(members)})
+    _, other = await gov.reserve(_request(8))
+    assert other
+    calls = []
+    remove = client.zrem
+
+    async def record(key, *ids):
+        calls.append(key)
+        return await remove(key, *ids)
+
+    monkeypatch.setattr(client, "zrem", record)
+    if settlement == "refund":
+        await gov.refund(handle, {"tokens": 8}, op_id="cancel")
+        await gov.refund(handle, {"tokens": 8}, op_id="cancel")
+    else:
+        await gov.commit(handle, {"tokens": 4})
+    for key, owned in windows.items():
+        live = set(await client.zrange(key, 0, -1))
+        assert len(live & owned) == (0 if settlement == "refund" else 4)
+        assert len(live - owned) == 8
+        assert calls.count(key) == 1
