@@ -1616,6 +1616,25 @@ class _MediaImportBatch:
         self.upserted += count
         _vector_store_batches_db.update_batch(self.id, user_id=self.uid, upserted=self.upserted)
 
+    async def write_generated(
+        self,
+        adapter: VectorStoreAdapter,
+        page: list[tuple[str, str, dict[str, Any]]],
+        documents: list[str],
+        vectors: list[list[float]],
+    ) -> None:
+        """Keep a provider commit and its acknowledgement inside one owned operation."""
+        adapter.config.embedding_dim = len(vectors[0])
+        await adapter.upsert_vectors(
+            self.store_id,
+            ids=[row[0] for row in page],
+            vectors=vectors,
+            documents=documents,
+            metadatas=[row[2] for row in page],
+        )
+        self.dimension = len(vectors[0])
+        await anyio.to_thread.run_sync(self.acknowledge, len(vectors))
+
     def fail(self, error: str) -> None:
         """Repair the ledger even when the normal status update path failed."""
         fields: dict[str, Any] = {
@@ -1795,9 +1814,11 @@ async def _write_media_selection(
                 vs = await destination.enter_async_context(_staged_store(create_payload, current_user))
                 store_id = vs.id
             batch = _MediaImportBatch(uid, store_id, item_count, refresh=bool(payload.update_existing_store_id))
-            await anyio.to_thread.run_sync(partial(
+            # Cancellation must drain each ledger write before fail() can supersede it.
+            create_batch = partial(
                 _vector_store_batches_db.create_batch, batch.id, store_id=store_id, user_id=uid, meta=batch.meta,
-            ))
+            )
+            await await_owned_worker(anyio.to_thread.run_sync(create_batch))
             if copying:
                 selected_ids = (row["id"] for page in selection.pages() for row in page)
                 await _copy_media_embeddings(db, current_user, batch, selected_ids, dimension)
@@ -1805,10 +1826,11 @@ async def _write_media_selection(
                 await _embed_media_chunks(current_user, batch, db, selection, payload, provider, model_id)
             if vs is not None and batch.dimension is not None:
                 vs.dimensions = batch.dimension
-            await anyio.to_thread.run_sync(partial(
+            complete_batch = partial(
                 _vector_store_batches_db.update_batch, batch.id, user_id=uid, status="completed",
                 upserted=batch.upserted, meta={**batch.meta, "applied": batch.upserted},
-            ))
+            )
+            await await_owned_worker(anyio.to_thread.run_sync(complete_batch))
     except (Exception, asyncio.CancelledError) as exc:
         if batch is None:
             raise
@@ -1818,7 +1840,7 @@ async def _write_media_selection(
         elif isinstance(exc, asyncio.CancelledError):
             error = "Media embedding import cancelled"
         with anyio.CancelScope(shield=True):
-            await anyio.to_thread.run_sync(batch.fail, error)
+            await await_owned_worker(anyio.to_thread.run_sync(batch.fail, error))
         if isinstance(exc, asyncio.CancelledError):
             raise
         # Preserve policy refusals and first-slice errors. Later failures also
@@ -1865,7 +1887,8 @@ async def _embed_media_chunks(
         adapter = await vector_store_deps.get_adapter_for_user(current_user, payload.dimensions or 1536)
         await adapter.initialize()
         while True:
-            page = await anyio.to_thread.run_sync(_media_db_worker, db, next, batches, None)
+            # The finally block closes this generator, which cannot race a pending next().
+            page = await await_owned_worker(anyio.to_thread.run_sync(_media_db_worker, db, next, batches, None))
             if page is None:
                 break
             documents = [row[1] for row in page]
@@ -1883,12 +1906,7 @@ async def _embed_media_chunks(
                 adapter = None
                 adapter = await vector_store_deps.get_adapter_for_user(current_user, len(vectors[0]))
                 await adapter.initialize()
-            await adapter.upsert_vectors(
-                batch.store_id, ids=[row[0] for row in page], vectors=vectors,
-                documents=documents, metadatas=[row[2] for row in page],
-            )
-            batch.dimension = len(vectors[0])
-            await anyio.to_thread.run_sync(batch.acknowledge, len(vectors))
+            await await_owned_worker(batch.write_generated(adapter, page, documents, vectors))
             del page, vectors, documents
         if not batch.upserted:
             raise HTTPException(400, detail="No textual content found to embed")
