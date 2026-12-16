@@ -1,4 +1,5 @@
 import { WorkspaceSaveDetails } from "@/components/Common/WorkspaceSaveDetails"
+import { useOptionalAnnounce } from '@/hooks/useAnnounce'
 import React from 'react'
 import { Tooltip } from 'antd'
 import { useTranslation } from 'react-i18next'
@@ -42,7 +43,18 @@ const NotesSaveStatus: React.FC<NotesSaveStatusProps> = ({
   }, [state, lastSavedAt])
   const config = statusConfig(state, lastSavedAt, t)
   const announcesOutcome = ANNOUNCED_STATES.has(state) && (state !== 'saved' || announceSaved)
-  const announcement = announcesOutcome && config ? config.text : ''
+  const announce = useOptionalAnnounce()
+  // Only the visible pill should change when the relative timestamp advances.
+  const announcement = !announcesOutcome ? '' : state === 'saved'
+    ? t('option:notesSearch.saveStatusSaved', { defaultValue: 'Saved' })
+    : config?.text ?? ''
+  const savedAt = state === 'saved' ? lastSavedAt : null
+  const previous = React.useRef<{ text: string; savedAt?: string | null } | null>(null)
+  React.useEffect(() => {
+    if (previous.current?.text === announcement && previous.current.savedAt === savedAt) return
+    previous.current = { text: announcement, savedAt }
+    if (announcement) announce?.(announcement)
+  }, [announce, announcement, savedAt])
   const showRetry = !hideInlineRetry && (state === 'error' || state === 'retrying') && Boolean(onRetry)
 
   const label = (tabIndex?: number) => (
@@ -83,15 +95,17 @@ const NotesSaveStatus: React.FC<NotesSaveStatusProps> = ({
           </button>
         )}
       </span>
-      <span
-        className="sr-only"
-        role="status"
-        aria-live="polite"
-        aria-atomic="true"
-        data-testid="notes-save-status-announcement"
-      >
-        {announcement}
-      </span>
+      {!announce && (
+        <span
+          className="sr-only"
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+          data-testid="notes-save-status-announcement"
+        >
+          {announcement}
+        </span>
+      )}
     </>
   )
 }

@@ -1,4 +1,5 @@
 import React from "react"
+import { useOptionalAnnounce } from "@/hooks/useAnnounce"
 import { useTranslation } from "react-i18next"
 
 type ChatReplyAnnouncer = {
@@ -77,6 +78,7 @@ export const ChatReplyAnnouncerProvider = ({
   children: React.ReactNode
 }) => {
   const { t } = useTranslation(["playground"])
+  const announce = useOptionalAnnounce()
   const [announcement, setAnnouncement] = React.useState("")
   const lastKeyRef = React.useRef<string | null>(null)
   const clearTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -95,21 +97,26 @@ export const ChatReplyAnnouncerProvider = ({
           defaultValue: "Response complete"
         })
       )
+      if (announce) {
+        announce(text)
+        return
+      }
       // A second reply finishing before the first clears still changes the region.
       setAnnouncement((previous) => (previous === text ? `${text}${NO_BREAK_SPACE}` : text))
       if (clearTimerRef.current) clearTimeout(clearTimerRef.current)
       clearTimerRef.current = setTimeout(() => setAnnouncement(""), ANNOUNCEMENT_CLEAR_MS)
     },
-    [t]
+    [announce, t]
   )
   const value = React.useMemo(() => ({ announceComplete }), [announceComplete])
   return (
     <ChatReplyAnnouncerContext.Provider value={value}>
       {children}
-      {/* A polite region, not role=status, so it does not compete with a surface's own status notices. */}
-      <div aria-live="polite" aria-atomic="true" className="sr-only" data-testid="chat-reply-announcer">
-        {announcement}
-      </div>
+      {!announce && (
+        <div aria-live="polite" aria-atomic="true" className="sr-only" data-testid="chat-reply-announcer">
+          {announcement}
+        </div>
+      )}
     </ChatReplyAnnouncerContext.Provider>
   )
 }

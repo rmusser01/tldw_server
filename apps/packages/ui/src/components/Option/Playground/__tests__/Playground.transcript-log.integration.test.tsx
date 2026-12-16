@@ -78,7 +78,8 @@ describe("Playground transcript log (AX-11)", { timeout: 60_000 }, () => {
       HARNESS_WAIT
     )
     await waitFor(() => expect(transcriptLog()).toHaveAttribute("aria-busy", "true"), HARNESS_WAIT)
-    const announcer = screen.getByTestId("chat-reply-announcer")
+    expect(screen.queryByTestId("chat-reply-announcer")).not.toBeInTheDocument()
+    const announcer = screen.getByTestId("live-announcer-polite")
     expect(announcer).toBeEmptyDOMElement()
     // Record what the announcer says; it clears itself shortly after.
     const announced: string[] = []

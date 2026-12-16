@@ -264,6 +264,7 @@ describe("WorkspaceChatPanel", () => {
     )
     const { rerender } = render(panel())
     const log = screen.getByRole("log", { name: "Workspace chat" })
+    expect(log).not.toContainElement(screen.getByTestId("chat-reply-announcer"))
     expect(log).not.toHaveAttribute("tabindex")
     chatHookState.value.messages = [
       { id: "question", isBot: false, role: "user", message: "Question" },

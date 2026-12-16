@@ -1,5 +1,6 @@
 import React from "react"
-import { fireEvent, render, screen } from "@testing-library/react"
+import { LiveAnnouncer } from "@/components/a11y/LiveAnnouncer"
+import { act, fireEvent, render, screen } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 import NotesSaveStatus from "../NotesSaveStatus"
 import type { SaveIndicatorState } from "../notes-manager-types"
@@ -112,5 +113,40 @@ it("keeps the note revision and retry separate from the trial disclosure", async
     expect(screen.getByRole("button", { name: "Saved" })).toHaveAttribute("aria-expanded", "false")
   } finally {
     trial.enabled = false
+  }
+})
+
+it("announces outcomes once through the shell, keeping elapsed time and edits quiet", () => {
+  vi.useFakeTimers()
+  try {
+    const savedAt = new Date().toISOString()
+    const view = (state: SaveIndicatorState, announceSaved = true) => (
+      <React.StrictMode>
+        <LiveAnnouncer>
+          <NotesSaveStatus state={state} lastSavedAt={savedAt} announceSaved={announceSaved} />
+        </LiveAnnouncer>
+      </React.StrictMode>
+    )
+    const { rerender } = render(view("saved"))
+    const region = screen.getByTestId("live-announcer-polite")
+    expect(screen.queryByTestId("notes-save-status-announcement")).not.toBeInTheDocument()
+    expect(region.children).toHaveLength(1)
+    expect(region).toHaveTextContent("Saved")
+    act(() => vi.advanceTimersByTime(60_000))
+    expect(screen.getByTestId("notes-save-status")).toHaveTextContent("Saved 1m ago")
+    expect(region).toBeEmptyDOMElement()
+    rerender(view("dirty"))
+    rerender(view("saving"))
+    rerender(view("saved", false))
+    expect(region).toBeEmptyDOMElement()
+    rerender(view("retrying"))
+    rerender(view("conflict"))
+    rerender(view("error"))
+    rerender(view("error"))
+    expect(Array.from(region.children, node => node.textContent)).toEqual([
+      "Not saved, retrying", "Changed elsewhere", "Not saved, needs attention"
+    ])
+  } finally {
+    vi.useRealTimers()
   }
 })
