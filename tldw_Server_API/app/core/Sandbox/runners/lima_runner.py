@@ -6,7 +6,7 @@ import json
 import os
 import shutil
 import stat
-import subprocess
+import subprocess  # nosec B404 # Required for the host limactl CLI.
 import tempfile
 import threading
 import time
@@ -58,15 +58,22 @@ def lima_available() -> bool:
     return shutil.which("limactl") is not None
 
 
+def _run_limactl(*args: str, timeout: int, check: bool = False) -> subprocess.CompletedProcess[str]:
+    path = shutil.which("limactl")
+    if path is None:
+        raise FileNotFoundError("limactl")
+    return subprocess.run(  # nosec B603 # Resolved limactl with separate arguments and no host shell.
+        [os.path.abspath(path), *args], capture_output=True, text=True, timeout=timeout, check=check,
+    )
+
+
 def lima_version() -> str | None:
     """Get Lima version string."""
     env = os.getenv("TLDW_SANDBOX_LIMA_VERSION")
     if env:
         return env
     try:
-        out = subprocess.check_output(
-            ["limactl", "version"], text=True, timeout=5
-        ).strip()
+        out = _run_limactl("version", timeout=5, check=True).stdout.strip()
         # Output might be like "limactl version 0.20.0" or just "0.20.0"
         parts = out.split()
         for tok in parts:
@@ -217,21 +224,13 @@ class LimaRunner:
         if not vm_name:
             return False
         try:
-            stopped = subprocess.run(
-                ["limactl", "stop", vm_name], check=False, timeout=30, capture_output=True,
-            )
+            stopped = _run_limactl("stop", vm_name, timeout=30)
             if stopped.returncode != 0:
                 return False
-            # Owned VM identifier passed as argv; no shell interpolation.
-            state = subprocess.run(  # nosec B603, B607
-                ["limactl", "list", vm_name, "--json"], check=True,
-                timeout=5, capture_output=True, text=True,
-            )
+            state = _run_limactl("list", vm_name, "--json", check=True, timeout=5)
             if str(json.loads(state.stdout).get("status", "")).lower() != "stopped":
                 return False
-            deleted = subprocess.run(
-                ["limactl", "delete", vm_name, "-f"], check=False, timeout=30, capture_output=True,
-            )
+            deleted = _run_limactl("delete", vm_name, "-f", timeout=30)
             if deleted.returncode != 0:
                 return False
         except _LIMA_RUNNER_NONCRITICAL_EXCEPTIONS:
@@ -423,13 +422,8 @@ class LimaRunner:
         try:
             # Create the VM
             logger.info(f"Creating Lima VM: {vm_name}")
-            create_result = subprocess.run(
-                ["limactl", "create", "--name", vm_name, config_path],
-                capture_output=True,
-                text=True,
-                timeout=300,  # 5 minute timeout for VM creation (includes image download)
-            )
-
+            # Creation may include an image download.
+            create_result = _run_limactl("create", "--name", vm_name, config_path, timeout=300)
             if create_result.returncode != 0:
                 raise RuntimeError(
                     f"limactl create failed: {create_result.stderr or create_result.stdout}"
@@ -437,13 +431,7 @@ class LimaRunner:
 
             # Start the VM
             logger.info(f"Starting Lima VM: {vm_name}")
-            start_result = subprocess.run(
-                ["limactl", "start", vm_name],
-                capture_output=True,
-                text=True,
-                timeout=120,  # 2 minute timeout for VM start
-            )
-
+            start_result = _run_limactl("start", vm_name, timeout=120)
             if start_result.returncode != 0:
                 raise RuntimeError(
                     f"limactl start failed: {start_result.stderr or start_result.stdout}"
@@ -465,11 +453,8 @@ class LimaRunner:
 
             # Execute via limactl shell
             logger.info(f"Executing command in Lima VM: {vm_name}")
-            exec_result = subprocess.run(
-                ["limactl", "shell", vm_name, "--workdir", "/workspace", "/bin/sh", "-c", shell_cmd],
-                capture_output=True,
-                text=True,
-                timeout=timeout_sec,
+            exec_result = _run_limactl(
+                "shell", vm_name, "--workdir", "/workspace", "/bin/sh", "-c", shell_cmd, timeout=timeout_sec,
             )
 
             exit_code = exec_result.returncode
@@ -519,20 +504,10 @@ class LimaRunner:
                     log_thread.join(timeout=2)
             # Cleanup: stop and delete VM
             with contextlib.suppress(_LIMA_RUNNER_NONCRITICAL_EXCEPTIONS):
-                subprocess.run(
-                    ["limactl", "stop", vm_name],
-                    check=False,
-                    timeout=30,
-                    capture_output=True,
-                )
+                _run_limactl("stop", vm_name, timeout=30)
 
             with contextlib.suppress(_LIMA_RUNNER_NONCRITICAL_EXCEPTIONS):
-                subprocess.run(
-                    ["limactl", "delete", vm_name, "-f"],
-                    check=False,
-                    timeout=30,
-                    capture_output=True,
-                )
+                _run_limactl("delete", vm_name, "-f", timeout=30)
 
             # Cleanup run directory
             with contextlib.suppress(_LIMA_RUNNER_NONCRITICAL_EXCEPTIONS):

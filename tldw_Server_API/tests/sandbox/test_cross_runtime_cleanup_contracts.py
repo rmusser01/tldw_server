@@ -186,9 +186,37 @@ def test_lima_entry_script_exports_env_to_user_command(tmp_path: Path) -> None:
     assert "SAFE_VALUE=visible-in-child" in (tmp_path / "run.log").read_text(encoding="utf-8")
 
 
+def test_host_versions_use_resolved_tools(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    tools = tmp_path / "Host Tools"
+    monkeypatch.delenv("TLDW_SANDBOX_FIRECRACKER_VERSION", raising=False)
+    monkeypatch.delenv("TLDW_SANDBOX_LIMA_VERSION", raising=False)
+    monkeypatch.setenv("SANDBOX_FC_BIN", "custom-fc")
+    monkeypatch.setattr(lima_module.shutil, "which", lambda name: str(tools / name))
+
+    def version(args: list[str], **kwargs: object) -> str:
+        assert args == [str(tools / "custom-fc"), "--version"]
+        assert kwargs["timeout"] == 2
+        return "Firecracker v1.6.0\n"
+
+    def run(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        assert args == [str(tools / "limactl"), "version"]
+        assert kwargs["timeout"] == 5
+        assert kwargs["check"] is True
+        return subprocess.CompletedProcess(args, 0, "limactl version 0.20.0\n", "")
+
+    monkeypatch.setattr(subprocess, "check_output", version)
+    monkeypatch.setattr(subprocess, "run", run)
+    assert firecracker_module.firecracker_version() == "1.6.0"
+    assert lima_module.lima_version() == "0.20.0"
+
+
 def test_lima_guest_timeout_preserves_status(monkeypatch: pytest.MonkeyPatch) -> None:
+    limactl = os.path.abspath("Host Tools/limactl")
+    monkeypatch.setattr(lima_module.shutil, "which", lambda name: limactl if name == "limactl" else None)
+
     def fake_run(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
-        if args[:2] == ["limactl", "shell"]:
+        assert args[0] == limactl
+        if args[1] == "shell":
             assert kwargs["timeout"] == 5
             raise subprocess.TimeoutExpired(args, 5)
         return subprocess.CompletedProcess(args, 0, "", "")
@@ -301,6 +329,7 @@ def test_firecracker_real_run_waits_for_spawned_processes_on_setup_failure(
         proc = _FakeProcess()
         processes.append(proc)
         if "--api-sock" in args:
+            assert args[0] == str(tmp_path / "Host Tools" / "custom-fc")
             cwd = kwargs.get("cwd")
             if not isinstance(cwd, str):
                 pytest.fail("Firecracker Popen should receive a string cwd")
@@ -313,6 +342,9 @@ def test_firecracker_real_run_waits_for_spawned_processes_on_setup_failure(
 
     monkeypatch.setenv("SANDBOX_FC_KERNEL_PATH", str(kernel))
     monkeypatch.setenv("SANDBOX_FC_ROOTFS_PATH", str(rootfs))
+    monkeypatch.setattr(firecracker_module.shutil, "which", lambda name: str(tmp_path / "Host Tools" / name))
+    monkeypatch.setenv("SANDBOX_FC_BIN", "custom-fc")
+    monkeypatch.setenv("SANDBOX_FC_VIRTIOFSD", "custom-vfs")
     monkeypatch.setattr(firecracker_module.subprocess, "Popen", _fake_popen)
     monkeypatch.setattr(firecracker_module, "_fc_api_request", _fail_api_request)
 
@@ -345,11 +377,13 @@ def test_firecracker_real_run_logs_status_parse_failures(
     def _fake_popen(args: list[str], **kwargs: object) -> _FakeProcess:
         proc = _FakeProcess()
         if "--api-sock" in args:
+            assert args[0] == str(tmp_path / "Host Tools" / "custom-fc")
             cwd = kwargs.get("cwd")
             if not isinstance(cwd, str):
                 pytest.fail("Firecracker Popen should receive a string cwd")
             (Path(cwd) / "fc.sock").touch()
         if "--socket-path" in args:
+            assert args[0] == str(tmp_path / "Host Tools" / "custom-vfs")
             source_arg = next((arg for arg in args if arg.startswith("source=")), None)
             if source_arg is None:
                 pytest.fail("virtiofsd Popen should receive a source mount option")
@@ -360,6 +394,9 @@ def test_firecracker_real_run_logs_status_parse_failures(
     monkeypatch.setenv("SANDBOX_FC_KERNEL_PATH", str(kernel))
     monkeypatch.setenv("SANDBOX_FC_ROOTFS_PATH", str(rootfs))
     monkeypatch.setenv("TLDW_SANDBOX_FIRECRACKER_VERSION", "test-version")
+    monkeypatch.setattr(firecracker_module.shutil, "which", lambda name: str(tmp_path / "Host Tools" / name))
+    monkeypatch.setenv("SANDBOX_FC_BIN", "custom-fc")
+    monkeypatch.setenv("SANDBOX_FC_VIRTIOFSD", "custom-vfs")
     monkeypatch.setattr(firecracker_module.subprocess, "Popen", _fake_popen)
     monkeypatch.setattr(firecracker_module, "_fc_api_request", lambda *args, **kwargs: None)
     monkeypatch.setattr(firecracker_module, "logger", _Logger(), raising=False)
