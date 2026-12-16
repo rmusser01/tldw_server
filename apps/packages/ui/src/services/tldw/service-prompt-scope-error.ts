@@ -1,9 +1,10 @@
 import { deriveSingleUserApiKeyCredentialScope } from "@/services/chat-surface-scope"
 import { deriveScopedUserId } from "@/utils/media-navigation-scope"
 
-const SCOPE_CHANGED_CODE = "request_config_scope_changed"
-const SCOPE_CHANGED_MESSAGE =
-  "The server or authenticated account changed before the request was sent."
+export {
+  createServicePromptScopeChangedError,
+  isRequestConfigScopeChangedError
+} from "./request-scope-change"
 
 type ServicePromptTarget = Readonly<{
   serverUrl?: unknown
@@ -294,7 +295,7 @@ export const isServicePromptRequestPath = (
   if (/^\/api\/v1\/notes\/tasks\/activity\/[^/]+$/.test(pathname)) return requestMethod === "PATCH"
   if (/^\/api\/v1\/chats\/[^/]+$/.test(pathname)) return ["GET", "PUT", "DELETE"].includes(requestMethod)
   if (/^\/api\/v1\/chat\/conversations\/[^/]+$/.test(pathname)) return ["GET", "PATCH"].includes(requestMethod)
-  if (/^\/api\/v1\/chat\/conversations\/[^/]+\/share-links$/.test(pathname)) return requestMethod === "POST"
+  if (/^\/api\/v1\/chat\/conversations\/[^/]+\/share-links$/.test(pathname)) return ["GET", "POST"].includes(requestMethod)
   if (/^\/api\/v1\/chat\/conversations\/[^/]+\/share-links\/[^/]+$/.test(pathname)) return requestMethod === "DELETE"
   if (/^\/api\/v1\/persona\/profiles\/[^/]+$/.test(pathname) && requestMethod === "PATCH") return true
   if (/^\/api\/v1\/persona\/profiles\/[^/]+\/(?:voice-commands|connections)$/.test(pathname) && requestMethod === "GET") return true
@@ -303,7 +304,9 @@ export const isServicePromptRequestPath = (
     /^\/api\/v1\/workspaces\/[^/]+\/(?:context|artifacts|notes)$/.test(pathname) ||
     /^\/api\/v1\/characters\/[^/]+\/?$/.test(pathname) ||
     /^\/api\/v1\/persona\/profiles\/[^/]+$/.test(pathname) ||
+    /^\/api\/v1\/persona\/profiles\/[^/]+\/visual-packs(?:\/[^/]+(?:\/assets\/[^/]+\/content)?)?$/.test(pathname) ||
     /^\/api\/v1\/characters(?:\/search)?\/?$/.test(pathname) ||
+    pathname === "/api/v1/persona/catalog" ||
     pathname === "/api/v1/chat/conversations" ||
     /^\/api\/v1\/chat\/conversations\/[^/]+\/messages-with-context$/.test(pathname) ||
     pathname === "/api/v1/notes/search/" ||
@@ -336,6 +339,8 @@ export const isServicePromptRequestPath = (
   if (/^\/api\/v1\/notes\/keywords\/[0-9]+$/.test(pathname)) return requestMethod === "DELETE"
   if (/^\/api\/v1\/notes\/(?:collections\/[0-9]+|conversations\/[^/]+)\/keywords$/.test(pathname)) return requestMethod === "GET"
   if (/^\/api\/v1\/notes\/(?:collections\/[0-9]+|conversations\/[^/]+)\/keywords\/[0-9]+$/.test(pathname)) return ["POST", "DELETE"].includes(requestMethod)
+  if (/^\/api\/v1\/notes\/[^/]+\/attachments$/.test(pathname)) return ["GET", "POST"].includes(requestMethod)
+  if (/^\/api\/v1\/notes\/[^/]+\/attachments\/canonical$/.test(pathname)) return requestMethod === "GET"
   if (requestMethod === "POST" && (pathname === "/api/v1/notes/trash/empty" || /^\/api\/v1\/media\/[0-9]+\/restore$/.test(pathname) || /^\/api\/v1\/notes\/(?!tasks\/|collections\/|trash\/|purge\/|permanent\/|keywords\/|folders\/|moodboards\/|templates\/|import\/|export(?:\.csv)?\/|search\/)[^/]+\/(?:provenance\/)?restore$/.test(pathname))) return true
   if (requestMethod === "DELETE" && /^\/api\/v1\/notes\/(?!tasks\/|collections\/|trash\/|purge\/|permanent\/|keywords\/|folders\/|moodboards\/|templates\/|import\/|export(?:\.csv)?\/|search\/)[^/]+\/purge$/.test(pathname)) return true
   if (pathname === "/api/v1/notes/") return ["GET", "POST"].includes(requestMethod)
@@ -377,39 +382,4 @@ export const isServicePromptRequestPath = (
     /^\/api\/v1\/(?:auth\/refresh|chat\/completions|media\/add|rag\/search|research\/websearch)$/.test(pathname) ||
     /^\/api\/v1\/chats\/[^/]+\/messages$/.test(pathname)
 )
-}
-
-export const createServicePromptScopeChangedError = (
-  message = SCOPE_CHANGED_MESSAGE
-) =>
-  Object.assign(new Error(message), {
-    status: 412,
-    details: {
-      detail: { code: SCOPE_CHANGED_CODE, message }
-    }
-  })
-
-const asRecord = (value: unknown): Record<string, unknown> | null =>
-  value && typeof value === "object"
-    ? (value as Record<string, unknown>
-    ) : null
-
-export const isRequestConfigScopeChangedError = (error: unknown): boolean => {
-  const seen = new Set<unknown>()
-  let current: unknown = error
-
-  while (current && !seen.has(current)) {
-    seen.add(current)
-    const candidate = asRecord(current)
-    if (!candidate) return false
-
-    const details = asRecord(candidate.details)
-    const detail = asRecord(candidate.detail) ?? asRecord(details?.detail)
-    const status = Number(candidate.status ?? candidate.statusCode)
-    const code = candidate.code ?? details?.code ?? detail?.code
-    if (status === 412 && code === SCOPE_CHANGED_CODE) return true
-
-    current = candidate.cause
-  }
-  return false
 }
