@@ -8,7 +8,6 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.API_Deps import auth_deps, prompt_studio_deps
-from tldw_Server_API.app.api.v1.API_Deps.Prompts_DB_Deps import get_prompts_db_for_user
 from tldw_Server_API.app.api.v1.endpoints import prompts
 from tldw_Server_API.app.api.v1.endpoints.prompt_studio import (
     prompt_studio_projects,
@@ -56,7 +55,7 @@ def scoped_routes(isolated_db, tmp_path, monkeypatch):
     app.dependency_overrides[prompt_studio_deps.get_security_config] = lambda: SecurityConfig(
         enable_rate_limiting=False
     )
-    app.dependency_overrides[get_prompts_db_for_user] = lambda: library
+    app.dependency_overrides[prompts.get_prompts_db_for_user] = lambda: library
     app.dependency_overrides[prompts.verify_prompts_user] = lambda: True
     with TestClient(app) as client:
         yield client, isolated_db, library, project["id"]

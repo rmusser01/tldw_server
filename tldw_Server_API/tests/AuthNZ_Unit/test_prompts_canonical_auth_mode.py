@@ -1,115 +1,149 @@
-"""Prompt route mode selection, with real per-user collection databases."""
+"""Prompt-library policy and personal databases use the same authenticated user."""
 
 from types import SimpleNamespace
 
 import pytest
 import pytest_asyncio
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException
 from httpx import ASGITransport, AsyncClient
 
 from tldw_Server_API.app.api.v1.API_Deps import Prompts_DB_Deps as db_deps
 from tldw_Server_API.app.api.v1.endpoints import prompts
-from tldw_Server_API.app.core.AuthNZ.settings import Settings
-from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
+from tldw_Server_API.app.core.AuthNZ import User_DB_Handling as auth
+from tldw_Server_API.app.core.AuthNZ import settings as auth_settings
+from tldw_Server_API.app.core.config import settings
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 SINGLE_KEY = "synthetic-prompt-single-key"
+LIBRARY = "/api/v1/prompts"
 
 
-@pytest_asyncio.fixture
-async def route(monkeypatch, tmp_path):
-    """Control credential resolution, retaining route policy and actual DB selection."""
-    monkeypatch.delenv("APP_MODE", raising=False)
+@pytest_asyncio.fixture(params=["single_user", "multi_user"])
+async def route(request, monkeypatch, tmp_path):
+    """Keep get_request_user and DB selection real. Stub only the credential backends."""
+    mode = request.param
+    canonical = SimpleNamespace(AUTH_MODE=mode, SINGLE_USER_FIXED_ID=2)
+    monkeypatch.setattr(auth_settings, "get_settings", lambda: canonical)
+    monkeypatch.setattr(auth, "get_settings", lambda: canonical)
+    monkeypatch.setitem(settings, "SINGLE_USER_MODE", mode != "single_user")
+    monkeypatch.setitem(settings, "SINGLE_USER_API_KEY", SINGLE_KEY)
     monkeypatch.delenv("PROMPTS_REQUIRE_ADMIN", raising=False)
-    canonical = Settings(_env_file=None, AUTH_MODE="multi_user",
-                         JWT_SECRET_KEY="synthetic-jwt-signing-key-for-prompts-00000")
-    monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.settings.get_settings", lambda: canonical)
-    monkeypatch.setitem(prompts.settings, "SINGLE_USER_MODE", True)
-    monkeypatch.setitem(prompts.settings, "SINGLE_USER_API_KEY", SINGLE_KEY)
-    monkeypatch.setattr(db_deps, "_get_prompts_db_path_for_user",
-                        lambda user_id, salt=None: tmp_path / f"{user_id}-{salt}.sqlite")
+    monkeypatch.setattr(
+        db_deps, "_get_prompts_db_path_for_user", lambda user_id, salt=None: tmp_path / f"{user_id}-{salt}.sqlite"
+    )
     calls = []
+    alice = auth.User(id=2, username="alice", roles=["user"], permissions=["prompts.read"])
+    users = {
+        SINGLE_KEY: alice,
+        "alice": alice,
+        "alice.test.jwt": alice,
+        "bob": auth.User(id=3, username="bob", roles=["user"]),
+    }
 
-    async def resolve(request: Request, api_key=None, token=None, legacy_token_header=None):
-        calls.append((api_key, token, legacy_token_header))
-        credential = token or api_key or (
-            request.headers.get("Authorization") or request.headers.get("X-API-KEY")
-            or request.headers.get("Token", "")
-        ).removeprefix("Bearer ")
-        users = {"alice": (2, "user"), "bob": (3, "user"), "admin": (4, "admin")}
+    async def resolve(kind, credential):
+        calls.append((kind, credential))
         if credential not in users:
             raise HTTPException(401, "Invalid synthetic credential")
-        user_id, role = users[credential]
-        return User(id=user_id, username=credential, is_active=True, is_verified=True,
-                    roles=[role], permissions=["prompts.read"])
+        return users[credential]
 
+    async def api_key(request, credential):
+        return await resolve("key", credential)
+
+    async def jwt(request, credential):
+        return await resolve("jwt", credential)
+
+    monkeypatch.setattr(auth, "authenticate_api_key_user", api_key)
+    monkeypatch.setattr(auth, "verify_jwt_and_fetch_user", jwt)
     app = FastAPI()
-    app.include_router(prompts.router, prefix="/api/v1/prompts")
-    app.dependency_overrides[db_deps.get_request_user] = resolve
-    monkeypatch.setattr("tldw_Server_API.app.api.v1.API_Deps.auth_deps.get_request_user", resolve)
-    async with AsyncClient(transport=ASGITransport(app=app, raise_app_exceptions=False),
-                           base_url="http://test") as client:
-        yield client, canonical, calls
+    app.include_router(prompts.router, prefix=LIBRARY)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        yield client, mode, calls, users
     await db_deps.close_all_cached_prompts_db_instances()
     await db_deps.stop_prompts_pending_close_worker()
 
 
-@pytest.mark.parametrize("legacy", [True, False])
-async def test_canonical_multi_collections_remain_owner_scoped(route, monkeypatch, legacy):
-    client, canonical, calls = route
-    assert canonical.AUTH_MODE == "multi_user"
-    monkeypatch.setitem(prompts.settings, "SINGLE_USER_MODE", legacy)
+async def test_collections_remain_owner_scoped(route):
+    client, _, calls, _ = route
     alice = {"Authorization": "Bearer alice"}
-    bob = {"Authorization": "Bearer bob"}
-    created = await client.post("/api/v1/prompts/collections/create", headers=alice,
-                                json={"name": "Alice private collection"})
+    created = await client.post(
+        LIBRARY + "/collections/create", headers=alice, json={"name": "Alice private collection"}
+    )
     assert created.status_code == 200, created.text
-    own = await client.get("/api/v1/prompts/collections", headers=alice)
-    foreign = await client.get("/api/v1/prompts/collections", headers=bob)
+    own = await client.get(LIBRARY + "/collections", headers={"Token": SINGLE_KEY})
+    foreign = await client.get(LIBRARY + "/collections", headers={"X-API-KEY": "bob"})
     assert own.status_code == foreign.status_code == 200
     assert [item["name"] for item in own.json()["collections"]] == ["Alice private collection"]
     assert foreign.json()["collections"] == []
-    assert any(call[1] == "alice" for call in calls)
+    assert calls == [("key", "alice"), ("key", SINGLE_KEY), ("key", "bob")]
 
 
-@pytest.mark.parametrize("headers,expected", [
-    ({}, 401), ({"Authorization": "Bearer invalid"}, 401),
-    ({"X-API-KEY": "invalid"}, 401),
-    ({"X-API-KEY": "alice"}, 200),
-    ({"Token": "Bearer alice"}, 200),
-])
-async def test_multi_credentials_delegate_without_single_user_bypass(route, headers, expected):
-    response = await route[0].get("/api/v1/prompts/collections", headers=headers)
-    assert response.status_code == expected
-
-
-async def test_multi_admin_policy_stays_claim_based(route, monkeypatch):
+@pytest.mark.parametrize(
+    "header,prefix",
+    [
+        ("Authorization", "Bearer "),
+        ("X-API-KEY", ""),
+        ("Token", ""),
+        ("Token", "Bearer "),
+    ],
+)
+async def test_verified_claims_and_revocation_apply_to_library_and_sync_log(route, monkeypatch, header, prefix):
+    client, _, calls, users = route
+    headers = {header: prefix + SINGLE_KEY}
     monkeypatch.setenv("PROMPTS_REQUIRE_ADMIN", "true")
-    ordinary = await route[0].get("/api/v1/prompts/collections", headers={"Authorization": "Bearer alice"})
-    admin = await route[0].get("/api/v1/prompts/collections", headers={"Authorization": "Bearer admin"})
-    assert ordinary.status_code == 403
-    assert admin.status_code == 200
+    for path in ("/collections", "/sync-log"):
+        assert (await client.get(LIBRARY + path, headers=headers)).status_code == 403
+    users[SINGLE_KEY].roles = ["admin"]
+    for path in ("/collections", "/sync-log"):
+        assert (await client.get(LIBRARY + path, headers=headers)).status_code == 200
+    del users[SINGLE_KEY]
+    for path in ("/collections", "/sync-log"):
+        response = await client.get(LIBRARY + path, headers=headers)
+        assert response.status_code == 401
+        assert response.json() == {"detail": "Invalid authentication token"}
+    assert calls == [("key", SINGLE_KEY)] * 6
 
 
-@pytest.mark.parametrize("credential,expected", [(SINGLE_KEY, 200), ("wrong", 401), (None, 401)])
-async def test_canonical_single_ignores_legacy_false(route, monkeypatch, credential, expected):
-    monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.settings.get_settings", lambda: SimpleNamespace(AUTH_MODE="single_user"))
-    monkeypatch.setitem(prompts.settings, "SINGLE_USER_MODE", False)
-    # Database identity is separately resolved by the existing shared dependency.
-    headers = {"Authorization": "Bearer alice"}
-    if credential is not None:
-        headers["Token"] = credential
-    else:
-        headers = {}
-    response = await route[0].get("/api/v1/prompts/collections", headers=headers)
-    assert response.status_code == expected
+@pytest.mark.parametrize("header", ["Authorization", "Token"])
+async def test_bearer_routing_uses_canonical_mode(route, header):
+    client, mode, calls, _ = route
+    response = await client.get(LIBRARY + "/collections", headers={header: "Bearer alice.test.jwt"})
+    assert response.status_code == 200
+    assert calls == [("jwt" if mode == "multi_user" else "key", "alice.test.jwt")]
 
 
-async def test_canonical_settings_failure_cannot_authorize_legacy_single_admin(route, monkeypatch):
-    def fail_settings():
-        raise ValueError("Invalid canonical settings")
+async def test_sync_log_is_admin_only_even_when_library_is_open(route):
+    client, _, calls, _ = route
+    headers = {"X-API-KEY": SINGLE_KEY}
+    assert (await client.get(LIBRARY + "/collections", headers=headers)).status_code == 200
+    assert (await client.get(LIBRARY + "/sync-log", headers=headers)).status_code == 403
+    assert calls == [("key", SINGLE_KEY)] * 2
 
-    monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.settings.get_settings", fail_settings)
-    response = await route[0].get("/api/v1/prompts/collections", headers={
-        "Token": SINGLE_KEY, "Authorization": "Bearer alice"})
+
+async def test_canonical_failure_cannot_authorize_legacy_single_admin(route, monkeypatch):
+    client, _, _, _ = route
+
+    async def fail_auth(*args, **kwargs):
+        raise HTTPException(500, "Invalid canonical settings")
+
+    monkeypatch.setattr(auth, "authenticate_api_key_user", fail_auth)
+    response = await client.get(LIBRARY + "/sync-log", headers={"Token": SINGLE_KEY})
     assert response.status_code == 500
+
+
+@pytest.mark.parametrize("header", ["Authorization", "X-API-KEY"])
+@pytest.mark.parametrize("identity,expected", [("bob", 200), ("invalid", 401)])
+async def test_standard_header_takes_precedence_over_legacy_token(route, header, identity, expected):
+    client, _, calls, _ = route
+    value = f"Bearer {identity}" if header == "Authorization" else identity
+    response = await client.get(LIBRARY + "/collections", headers={header: value, "Token": f"Bearer {SINGLE_KEY}"})
+    assert response.status_code == expected
+    assert calls == [("key", identity)]
+
+
+async def test_prompt_library_preserves_bearer_discovery():
+    app = FastAPI()
+    app.include_router(prompts.router, prefix=LIBRARY)
+    schema = app.openapi()
+    for path in ("/collections", "/sync-log"):
+        operation = schema["paths"][LIBRARY + path]["get"]
+        assert {"OAuth2PasswordBearer": []} in operation.get("security", [])

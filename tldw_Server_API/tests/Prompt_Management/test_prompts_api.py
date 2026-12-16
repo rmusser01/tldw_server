@@ -3,32 +3,36 @@
 #
 # Imports
 import asyncio
-from datetime import datetime, timezone
-import urllib.parse
-import pytest
 import base64
 import urllib.parse
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, Any, Optional
+from typing import Any, Dict, Optional
 from unittest.mock import MagicMock
+
+import pytest
 
 #
 # Third-Party Imports
-from fastapi import HTTPException, status
+from fastapi import HTTPException, Request, status
 from fastapi.testclient import TestClient
 
 #
 # Local Imports
-from tldw_Server_API.app.api.v1.API_Deps import Prompts_DB_Deps
-from tldw_Server_API.app.main import app as fastapi_app
+from tldw_Server_API.app.api.v1.API_Deps import Prompts_DB_Deps, auth_deps
 from tldw_Server_API.app.api.v1.API_Deps.Prompts_DB_Deps import (
     close_all_cached_prompts_db_instances,
-    get_prompts_db_for_user,
 )
-from tldw_Server_API.app.api.v1.endpoints.prompts import verify_prompts_auth, verify_prompts_user
-from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
+from tldw_Server_API.app.api.v1.endpoints.prompts import (
+    _resolve_prompts_auth_user,
+    get_prompts_db_for_user,
+    verify_prompts_auth,
+    verify_prompts_user,
+)
+from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 from tldw_Server_API.app.core.config import settings
-from tldw_Server_API.app.core.DB_Management.Prompts_DB import PromptsDatabase, DatabaseError, InputError, ConflictError
+from tldw_Server_API.app.core.DB_Management.Prompts_DB import DatabaseError, InputError, PromptsDatabase
+from tldw_Server_API.app.main import app as fastapi_app
 
 #
 #######################################################################################################################
@@ -64,101 +68,44 @@ def get_sample_keyword_payload(text_suffix: str = "") -> Dict[str, str]:
     return {"keyword_text": f"api_keyword_{text_suffix}".strip()}
 
 
-# Fixture for a specific API token value for direct testing of verify_prompts_auth
 @pytest.fixture(scope="session")
-def actual_test_api_key() -> str:
-    return "this_is_the_actual_single_user_key_for_testing"
-
-
-# Standalone tests for verify_prompts_auth (if they are in test_prompts_api.py)
-@pytest.mark.asyncio
-async def test_verify_prompts_auth_success_single_user_mode(monkeypatch, actual_test_api_key: str):
-    # Simulate single-user mode and set the expected API key
-    original_single_user_mode = settings.get("SINGLE_USER_MODE")
-    original_api_key = settings.get("SINGLE_USER_API_KEY")
-
-    monkeypatch.setitem(settings, "SINGLE_USER_MODE", True)
-    monkeypatch.setitem(settings, "SINGLE_USER_API_KEY", actual_test_api_key)
-    try:
-        assert await verify_prompts_auth(request=None, Token=actual_test_api_key) is True
-    finally:
-        # Restore original settings
-        monkeypatch.setitem(settings, "SINGLE_USER_MODE", original_single_user_mode)
-        if original_api_key is not None:
-            monkeypatch.setitem(settings, "SINGLE_USER_API_KEY", original_api_key)
-        else:
-            monkeypatch.delitem(settings, "SINGLE_USER_API_KEY", raising=False)
+def test_api_token() -> str:
+    return FIXED_TEST_API_TOKEN
 
 
 @pytest.mark.asyncio
-async def test_verify_prompts_auth_missing_token_header_direct():  # Renamed for clarity
+@pytest.mark.parametrize("header", [FIXED_TEST_API_TOKEN, f"Bearer {FIXED_TEST_API_TOKEN}"])
+async def test_verify_prompts_auth_success_for_verified_legacy_owner(monkeypatch, header):
+    owner = User(id=1, username=TEST_USERNAME, roles=["admin"])
+
+    async def resolve(request, *, api_key, token, legacy_token_header):
+        assert (token or api_key) == FIXED_TEST_API_TOKEN
+        return owner
+
+    monkeypatch.setattr(auth_deps, "get_request_user", resolve)
+    user = await _resolve_prompts_auth_user(Request({"type": "http", "headers": []}), Token=header)
+    assert user is owner
+    assert await verify_prompts_auth(user) is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("header,code,expected", [
+    (None, 401, "Missing authentication token"),
+    ("invalid", 401, "Invalid authentication token"),
+    ("Bearer invalid", 401, "Invalid authentication token"),
+    (" ", 401, "Invalid authentication token"),
+    ("synthetic", 500, "Server authentication misconfigured"),
+    ("synthetic", 403, "Access denied"),
+])
+async def test_prompt_authentication_error_contract(monkeypatch, header, code, expected):
+    async def reject(*args, **kwargs):
+        raise HTTPException(code, "Rejected" if code == 401 else expected)
+
+    monkeypatch.setattr(auth_deps, "get_request_user", reject)
     with pytest.raises(HTTPException) as excinfo:
-        await verify_prompts_auth(request=None, Token=None)  # FastAPI would pass None if Header is missing
-    assert excinfo.value.status_code == status.HTTP_401_UNAUTHORIZED
-    assert "Missing authentication token" in excinfo.value.detail
-
-
-@pytest.mark.asyncio
-async def test_verify_prompts_auth_invalid_token_single_user_mode(monkeypatch, actual_test_api_key: str):
-    original_single_user_mode = settings.get("SINGLE_USER_MODE")
-    original_api_key = settings.get("SINGLE_USER_API_KEY")
-
-    monkeypatch.setitem(settings, "SINGLE_USER_MODE", True)
-    monkeypatch.setitem(settings, "SINGLE_USER_API_KEY", actual_test_api_key)
-    try:
-        with pytest.raises(HTTPException) as excinfo:
-            await verify_prompts_auth(request=None, Token="completely-wrong-token")
-        assert excinfo.value.status_code == status.HTTP_401_UNAUTHORIZED
-        assert "Invalid authentication token" in excinfo.value.detail
-    finally:
-        monkeypatch.setitem(settings, "SINGLE_USER_MODE", original_single_user_mode)
-        if original_api_key is not None:
-            monkeypatch.setitem(settings, "SINGLE_USER_API_KEY", original_api_key)
-        else:
-            monkeypatch.delitem(settings, "SINGLE_USER_API_KEY", raising=False)
-
-
-@pytest.mark.asyncio
-async def test_verify_prompts_auth_server_misconfigured_key_missing_single_user(monkeypatch):
-    original_single_user_mode = settings.get("SINGLE_USER_MODE")
-    original_api_key = settings.get("SINGLE_USER_API_KEY")
-
-    monkeypatch.setitem(settings, "SINGLE_USER_MODE", True)
-    monkeypatch.setitem(settings, "SINGLE_USER_API_KEY", None)  # Simulate API key not set
-    try:
-        with pytest.raises(HTTPException) as excinfo:
-            await verify_prompts_auth(request=None, Token="any-token-will-do-for-this-check")
-        assert excinfo.value.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
-        assert "Server authentication misconfigured (API key missing)" in excinfo.value.detail
-    finally:
-        monkeypatch.setitem(settings, "SINGLE_USER_MODE", original_single_user_mode)
-        if original_api_key is not None:
-            monkeypatch.setitem(settings, "SINGLE_USER_API_KEY", original_api_key)
-        else:
-            # If original was None or not present, restore that state
-            monkeypatch.setitem(
-                settings, "SINGLE_USER_API_KEY", None
-            )  # Or delitem if that's more appropriate for your settings load
-
-
-@pytest.fixture(scope="session")
-def test_api_token(actual_test_api_key: str):  # Depends on the actual_test_api_key fixture
-    if settings.get("SINGLE_USER_MODE"):
-        # For single-user mode, tests should use a known, valid API key.
-        # We can set this key in settings for the test session if it's not already there.
-        # This assumes your settings["SINGLE_USER_API_KEY"] is the source of truth.
-        # If settings() are reloaded per test function (via `client` fixture),
-        # ensure SINGLE_USER_API_KEY is explicitly set (tests default to "test-api-key-12345").
-        # Using actual_test_api_key makes it consistent.
-        return actual_test_api_key
-    # For multi-user mode, this is a placeholder, as real JWTs are complex.
-    # The verify_prompts_auth override in the `client` fixture handles this for endpoint tests.
-    return "fixed_test_api_token_for_pytest_jwt_placeholder"
-
-
-#######################################################################################################################
-# Fixtures
-#######################################################################################################################
+        await _resolve_prompts_auth_user(Request({"type": "http", "headers": []}), Token=header)
+    assert excinfo.value.status_code == code
+    assert excinfo.value.detail == expected
 
 
 @pytest.fixture(scope="session")
@@ -176,9 +123,7 @@ def test_user_instance() -> User:
 
 @pytest.fixture(scope="session")
 def actual_api_token_value() -> str:
-    """Returns the API token value that verify_prompts_auth would expect."""
-    # This should align with what settings.API_BEARER would be in a real scenario.
-    # For testing, we can use a fixed value and monkeypatch settings.API_BEARER.
+    """Value accepted by the synthetic AuthNZ user resolver."""
     return FIXED_TEST_API_TOKEN
 
 
@@ -196,16 +141,16 @@ def client_env_setup(tmp_path: Path, monkeypatch, test_user_instance: User):
         "tldw_Server_API.app.api.v1.API_Deps.Prompts_DB_Deps._get_prompts_db_path_for_user", mock_get_db_path
     )
 
-    # Override get_request_user dependency
+    # Override the library user dependency
     def override_get_request_user_dependency():
         return test_user_instance
 
-    fastapi_app.dependency_overrides[get_request_user] = override_get_request_user_dependency
+    fastapi_app.dependency_overrides[_resolve_prompts_auth_user] = override_get_request_user_dependency
 
     yield  # Allows dependent fixtures to run
 
     # Teardown: remove overrides
-    del fastapi_app.dependency_overrides[get_request_user]
+    del fastapi_app.dependency_overrides[_resolve_prompts_auth_user]
     if callable(close_all_cached_prompts_db_instances):
         asyncio.run(close_all_cached_prompts_db_instances())
 
@@ -241,7 +186,7 @@ def client(test_user: User, test_api_token: str, tmp_path: Path, monkeypatch):
         return True
 
     original_overrides = fastapi_app.dependency_overrides.copy()
-    fastapi_app.dependency_overrides[get_request_user] = override_get_request_user
+    fastapi_app.dependency_overrides[_resolve_prompts_auth_user] = override_get_request_user
     fastapi_app.dependency_overrides[verify_prompts_auth] = override_verify_prompts_auth_dependency_for_client_tests
     fastapi_app.dependency_overrides[verify_prompts_user] = override_verify_prompts_auth_dependency_for_client_tests
 
@@ -273,41 +218,20 @@ def client_with_auth(tmp_path: Path, monkeypatch, test_user_instance: User, actu
         "tldw_Server_API.app.api.v1.API_Deps.Prompts_DB_Deps._get_prompts_db_path_for_user", mock_get_db_path
     )
 
-    # Override get_request_user dependency
-    async def override_get_request_user_dependency_async():  # Make it async if original is
+    async def resolve(request, *, api_key, token, legacy_token_header):
+        if api_key != actual_api_token_value:
+            raise HTTPException(401, "Invalid synthetic credential")
         return test_user_instance
 
-    original_overrides = fastapi_app.dependency_overrides.copy()
-    fastapi_app.dependency_overrides[get_request_user] = override_get_request_user_dependency_async
-
-    original_api_key = settings.get("SINGLE_USER_API_KEY")
-    monkeypatch.setitem(settings, "SINGLE_USER_API_KEY", actual_api_token_value)
-    # Ensure single user mode is True for these tests if verify_prompts_auth relies on it
-    original_single_user_mode = settings.get("SINGLE_USER_MODE")
-    monkeypatch.setitem(settings, "SINGLE_USER_MODE", True)
-
-    # No override for verify_prompts_auth, so the actual dependency will be called
+    monkeypatch.setattr(auth_deps, "get_request_user", resolve)
     with TestClient(fastapi_app) as c:
         yield c
-
-    # Teardown
-    fastapi_app.dependency_overrides = original_overrides
-    if original_api_key is not None:
-        monkeypatch.setitem(settings, "SINGLE_USER_API_KEY", original_api_key)
-    else:
-        monkeypatch.delitem(settings, "SINGLE_USER_API_KEY", raising=False)  # Or set to None
-    if original_single_user_mode is not None:
-        monkeypatch.setitem(settings, "SINGLE_USER_MODE", original_single_user_mode)
-
-    if callable(close_all_cached_prompts_db_instances):
-        asyncio.run(close_all_cached_prompts_db_instances())
+    asyncio.run(close_all_cached_prompts_db_instances())
 
 
 @pytest.fixture
 def auth_headers(actual_api_token_value: str) -> Dict[str, str]:
     """Provides authentication headers for tests where auth is NOT bypassed."""
-    # The `verify_prompts_auth` dependency is `Token: str = Header(None)`
-    # In single-user mode, it directly compares the token.
     return {"Token": actual_api_token_value}
 
 
@@ -339,55 +263,6 @@ def create_prompt_utility(
     response.raise_for_status()  # Will raise for non-2xx
     assert response.status_code == status.HTTP_201_CREATED
     return response.json()
-
-
-#######################################################################################################################
-# Unit Tests (for helpers like verify_prompts_auth)
-#######################################################################################################################
-
-
-@pytest.mark.asyncio
-async def test_verify_prompts_auth_missing_token(monkeypatch, actual_api_token_value: str):
-    monkeypatch.setitem(settings, "SINGLE_USER_API_KEY", actual_api_token_value)
-    with pytest.raises(HTTPException) as exc_info:
-        await verify_prompts_auth(request=None, Token=None)
-    assert exc_info.value.status_code == status.HTTP_401_UNAUTHORIZED
-    assert "Missing authentication token" in exc_info.value.detail
-
-
-@pytest.mark.asyncio
-async def test_verify_prompts_auth_invalid_token(monkeypatch, actual_api_token_value: str):
-    monkeypatch.setitem(settings, "SINGLE_USER_API_KEY", actual_api_token_value)
-    with pytest.raises(HTTPException) as exc_info:
-        await verify_prompts_auth(request=None, Token="Bearer invalid")
-    assert exc_info.value.status_code == status.HTTP_401_UNAUTHORIZED
-    assert "Invalid authentication token" in exc_info.value.detail
-
-
-@pytest.mark.asyncio
-async def test_verify_prompts_auth_server_misconfigured(monkeypatch):
-    # Simulate SINGLE_USER_API_KEY not being set correctly
-    original_single_user_mode = settings.get("SINGLE_USER_MODE")
-    original_api_key = settings.get("SINGLE_USER_API_KEY")
-
-    monkeypatch.setitem(settings, "SINGLE_USER_MODE", True)  # Ensure single user mode for this test
-    monkeypatch.setitem(settings, "SINGLE_USER_API_KEY", None)  # Simulate API key not set
-
-    try:
-        with pytest.raises(HTTPException) as exc_info:
-            await verify_prompts_auth(request=None, Token="anytoken")
-        assert exc_info.value.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
-        assert "Server authentication misconfigured (API key missing)." in exc_info.value.detail
-    finally:
-        # Restore original settings
-        monkeypatch.setitem(settings, "SINGLE_USER_MODE", original_single_user_mode)
-        if original_api_key is not None:
-            monkeypatch.setitem(settings, "SINGLE_USER_API_KEY", original_api_key)
-        else:
-            # If the original key was None or absent, ensure it's set back to None
-            # or deleted if that's more appropriate for how settings are typically handled.
-            # Given `settings` is a dict, setting to None is generally safe.
-            monkeypatch.setitem(settings, "SINGLE_USER_API_KEY", None)
 
 
 #######################################################################################################################

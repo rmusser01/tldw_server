@@ -12,7 +12,7 @@ import re
 import traceback
 from collections.abc import Mapping
 from dataclasses import asdict
-from typing import Any, Optional, Union, cast
+from typing import Annotated, Any, Optional, Union, cast
 
 #
 # 3rd-party imports
@@ -25,11 +25,11 @@ from starlette.requests import ClientDisconnect
 
 import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
 import tldw_Server_API.app.core.AuthNZ.database as _database
-import tldw_Server_API.app.core.AuthNZ.settings as _settings
 import tldw_Server_API.app.core.Prompt_Management.prompt_improvement_dispatch as _prompt_improvement_dispatch
 import tldw_Server_API.app.core.Prompt_Management.Prompts_Interop as _Prompts_Interop
 import tldw_Server_API.app.core.Prompt_Management.structured_prompts as _structured_prompts
 import tldw_Server_API.app.core.Usage.llm_budget_guard as _llm_budget_guard
+from tldw_Server_API.app.api.v1.API_Deps import Prompts_DB_Deps
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     AuthPrincipal,
     TokenScopeGuard,
@@ -43,14 +43,13 @@ from tldw_Server_API.app.api.v1.API_Deps.billing_deps import require_within_limi
 from tldw_Server_API.app.api.v1.API_Deps.llm_routing_deps import (
     get_request_routing_decision_store,
 )
-from tldw_Server_API.app.api.v1.API_Deps.Prompts_DB_Deps import get_prompts_db_for_user
+from tldw_Server_API.app.api.v1.API_Deps.v1_endpoint_deps import oauth2_scheme
 from tldw_Server_API.app.api.v1.schemas import prompt_schemas as schemas
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
 from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta, build_page_pagination_meta
 from tldw_Server_API.app.core.AuthNZ.auth_principal_resolver import bearer_credential
 from tldw_Server_API.app.core.Billing.enforcement import LimitCategory
 from tldw_Server_API.app.core.Chat.chat_exceptions import set_request_id
-from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.prompt_export_files import remove_prompt_export
 from tldw_Server_API.app.core.DB_Management.Prompts_DB import (
     ConflictError,
@@ -382,133 +381,44 @@ def _generate_unique_prompt_name(base_name: str, used_names: set, name_counts: d
             return candidate
     raise InputError(f"Could not generate unique name for '{base_name}' after {_MAX_DUPLICATE_NAME_ITERATIONS} attempts.")
 
-def _is_single_user_auth_mode() -> bool:
-    # Legacy APP_MODE defaults must not override canonical authentication or
-    # authorize a single-user identity when canonical settings fail to load.
-    return _settings.get_settings().AUTH_MODE == "single_user"
-
-
-def _get_single_user_api_key() -> Optional[str]:
-    if "SINGLE_USER_API_KEY" in settings:
-        key = settings.get("SINGLE_USER_API_KEY")
-        return key if key else None
-    try:
-        key = getattr(_settings.get_settings(), "SINGLE_USER_API_KEY", None)
-    except _PROMPTS_LOOKUP_EXCEPTIONS:
-        key = None
-    if key:
-        return cast(Optional[str], key)
-    return cast(Optional[str], settings.get("SINGLE_USER_API_KEY"))
-
 
 async def _resolve_prompts_auth_user(
     request: Request,
-    Token: Optional[str] = Header(None, alias="Token"),
-    x_api_key: Optional[str] = Header(None, alias="X-API-KEY"),
-    Authorization: Optional[str] = Header(None, alias="Authorization"),
-) -> Optional[User]:
-    """
-    Authenticate prompts requests, including the legacy Token header.
-
-    Headerless requests resolve canonical cookie-session owners. Single-user
-    headers validate against SINGLE_USER_API_KEY; multi-user headers defer to
-    the unified AuthNZ path for API keys/JWTs.
-    """
-    raw_token = None
-    for candidate in (Token, x_api_key, Authorization):
-        if isinstance(candidate, str) and candidate.strip():
-            raw_token = candidate.strip()
-            break
-
-    if not raw_token:
-        if request is not None:
-            try:
-                return await _auth_deps.get_request_user(
-                    request,
-                    api_key=None,
-                    token=None,
-                    legacy_token_header=None,
-                )
-            except HTTPException as exc:
-                if exc.status_code != status.HTTP_401_UNAUTHORIZED:
-                    raise
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Missing authentication token",
-        )
-
-    normalized = bearer_credential(raw_token) or raw_token
-
-    if _is_single_user_auth_mode():
-        expected = _get_single_user_api_key()
-        if not expected:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Server authentication misconfigured (API key missing).",
-            )
-        if normalized != expected:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid authentication token",
-            )
-        # Preserve claim-first authorization semantics in downstream checks by
-        # returning a synthetic admin-style User rather than branching on mode.
-        try:
-            user_id = int(getattr(_settings.get_settings(), "SINGLE_USER_FIXED_ID", 1))
-        except _PROMPTS_LOOKUP_EXCEPTIONS:
-            user_id = 1
-        return User(
-            id=user_id,
-            username="single_user",
-            role="admin",
-            is_active=True,
-            is_verified=True,
-            is_superuser=True,
-            roles=["admin"],
-            permissions=["*"],
-            is_admin=True,
-        )
-
-    if request is None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid authentication token",
-        )
-
-    bearer_token = None
-    api_key = None
-    legacy_header = None
-
-    if isinstance(Authorization, str) and Authorization.strip():
-        bearer_token = bearer_credential(Authorization.strip())
-
-    if isinstance(Token, str) and Token.strip():
-        legacy_header = Token.strip()
-        legacy_bearer = bearer_credential(legacy_header)
-        if legacy_bearer is not None:
-            bearer_token = legacy_bearer
-        else:
-            api_key = legacy_header
-
-    if isinstance(x_api_key, str) and x_api_key.strip():
-        api_key = x_api_key.strip()
+    Token: Annotated[str | None, Header(alias="Token")] = None,
+    x_api_key: Annotated[str | None, Header(alias="X-API-KEY")] = None,
+    token: Annotated[str | None, Depends(oauth2_scheme)] = None,
+) -> User:
+    """Adapt legacy Token only for the library. AuthNZ owns identity in both modes."""
+    api_key = x_api_key.strip() if x_api_key else None
+    bearer = token.strip() if token else None
+    # An explicit but malformed standard header still takes precedence over Token.
+    standard_header = "Authorization" in request.headers or x_api_key is not None
+    if not standard_header and Token is not None:
+        legacy = Token.strip()
+        if not legacy:
+            raise HTTPException(status_code=401, detail="Invalid authentication token")
+        bearer = bearer_credential(legacy)
+        if bearer is None:
+            api_key = legacy
 
     try:
-        user = await _auth_deps.get_request_user(
-            request,
-            api_key=api_key,
-            token=bearer_token,
-            legacy_token_header=legacy_header,
+        return await _auth_deps.get_request_user(
+            request, api_key=api_key, token=bearer, legacy_token_header=None,
         )
     except HTTPException as exc:
-        if exc.status_code == status.HTTP_401_UNAUTHORIZED:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid authentication token",
-            ) from exc
-        raise
+        if exc.status_code != status.HTTP_401_UNAUTHORIZED:
+            raise
+        missing = not standard_header and Token is None
+        detail = "Missing authentication token" if missing else "Invalid authentication token"
+        raise HTTPException(status_code=401, detail=detail) from exc
 
-    return user
+
+async def get_prompts_db_for_user(
+    request: Request,
+    current_user: User = Depends(_resolve_prompts_auth_user),
+) -> PromptsDatabase:
+    """Use the same request-cached user as the library policy dependencies."""
+    return await Prompts_DB_Deps.get_prompts_db_for_user(request, current_user)
 
 
 def _is_prompts_admin_user(user: Optional[User | AuthPrincipal]) -> bool:
@@ -541,25 +451,9 @@ def _is_prompt_persistence_authorized(user: Optional[User | AuthPrincipal]) -> b
 
     return not env_flag_enabled("PROMPTS_REQUIRE_ADMIN") or _is_prompts_admin_user(user)
 
-async def verify_prompts_auth(
-    request: Request,
-    Token: Optional[str] = Header(None, alias="Token"),
-    x_api_key: Optional[str] = Header(None, alias="X-API-KEY"),
-    Authorization: Optional[str] = Header(None, alias="Authorization"),
-) -> bool:
-    """
-    Validate the legacy Token header for prompts endpoints.
 
-    Single-user mode validates against SINGLE_USER_API_KEY. Multi-user mode
-    defers to the unified AuthNZ path for API keys/JWTs and enforces admin.
-    """
-    user = await _resolve_prompts_auth_user(
-        request=request,
-        Token=Token,
-        x_api_key=x_api_key,
-        Authorization=Authorization,
-    )
-
+async def verify_prompts_auth(user: User = Depends(_resolve_prompts_auth_user)) -> bool:
+    """Restrict the personal sync log to an authenticated administrator."""
     if not _is_prompts_admin_user(user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -568,22 +462,9 @@ async def verify_prompts_auth(
 
     return True
 
-async def verify_prompts_user(
-    request: Request,
-    Token: Optional[str] = Header(None, alias="Token"),
-    x_api_key: Optional[str] = Header(None, alias="X-API-KEY"),
-    Authorization: Optional[str] = Header(None, alias="Authorization"),
-) -> bool:
-    """Authenticate prompts requests for non-admin users.
 
-    Set PROMPTS_REQUIRE_ADMIN=true to force admin-only access for these routes.
-    """
-    user = await _resolve_prompts_auth_user(
-        request=request,
-        Token=Token,
-        x_api_key=x_api_key,
-        Authorization=Authorization,
-    )
+async def verify_prompts_user(user: User = Depends(_resolve_prompts_auth_user)) -> bool:
+    """Apply the configured library access policy to the authenticated owner."""
     if not _is_prompt_persistence_authorized(user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

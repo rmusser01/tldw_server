@@ -64,7 +64,8 @@ Related Schemas
     - Metrics/monitoring: tldw_Server_API/app/core/Prompt_Management/prompt_studio/monitoring.py:1
     - MCTS optimizer: tldw_Server_API/app/core/Prompt_Management/prompt_studio/mcts_optimizer.py:1
 - Security, RBAC, and rate limits
-  - Prompts API typically guarded by token (`verify_token`) and per-user DB scoping.
+  - The prompt library uses the same AuthNZ user for access checks and per-user database selection in both authentication modes. Use `Authorization: Bearer …` or `X-API-KEY`. The library accepts a legacy `Token` key or Bearer value when neither standard header is present. Headerless requests use the canonical cookie session.
+  - The sync log always requires an admin claim. Set `PROMPTS_REQUIRE_ADMIN=true` to apply this restriction to the other library routes. Invalid or missing credentials return HTTP 401 and insufficient claims return HTTP 403.
   - Prompt Studio: `get_prompt_studio_user`, `require_project_access`, `require_project_write_access`, and `check_rate_limit` dependencies enforce access and quotas (see endpoint files at references above).
 - Exports
   - `GET /api/v1/prompts/export` returns base64-encoded CSV or a ZIP of Markdown files. Each ZIP member has a portable filename based on the prompt title. Titles that collide receive a numeric suffix, and long names are shortened to fit a filesystem component. The document contains the full title and UUID.
