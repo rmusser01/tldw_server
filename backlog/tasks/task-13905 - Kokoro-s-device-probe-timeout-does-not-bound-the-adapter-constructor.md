@@ -22,7 +22,7 @@ KokoroAdapter.__init__ (core/TTS/adapters/kokoro_adapter.py:222-232 on dev e06ee
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 2026-12-14 PR reconciliation: No open PR fixes the Kokoro constructor timeout. #4921 touches streaming only. Stage 1 is independent. Plan: Docs/superpowers/plans/2026-12-14-tts-runtime-reliability.md. ADR check: ADR required: no. ADR path: Docs/ADR/011-audio-api-semantics.md. Existing Audio API and in-process ownership contracts stay unchanged. Planning only; offline baseline: 77 passed. Bandit not applicable to documentation.
-Stage 1 started. ADR check: ADR required: no for the bounded probe; ADR-319 applies to shared engines only. Baseline 50 Kokoro tests passed.
+Stage 1 started. ADR check: ADR required: no for the bounded probe; ADR-344 applies to shared engines only. Baseline 50 Kokoro tests passed.
 Implemented bounded Kokoro device probing. Confirmed original 50 ms constructor probe still blocked after 1 s; repeated timeouts now share one pending worker and recover after release. Invalid timeouts default to 2 s. Native workers can still delay interpreter shutdown. Offline Kokoro adapter and cancellation suites: 103 passed, 10 warnings. Ruff clean. Project Bandit clean on runtime and both files with B101 excluded for test assertions.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 

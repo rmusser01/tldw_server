@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - Planning baseline: `origin/dev` at `7df9a0e8c2` on 2026-12-14. Line numbers below refer to this tree, not pending PRs. Do not implement against an unreviewed PR head.
-- ADR check: ADR required: yes for shared ownership in TASK-13906/13908. ADR path: [ADR-319 (Proposed)](../../ADR/319-local-tts-engine-retirement.md). Eviction and destructive cleanup now have distinct lifetimes across adapters. [ADR-011](../../ADR/011-audio-api-semantics.md) remains unchanged. TASK-13905 alone requires no ADR.
+- ADR check: ADR required: yes for shared ownership in TASK-13906/13908. ADR path: [ADR-344 (Proposed)](../../ADR/344-local-tts-engine-retirement.md). Eviction and destructive cleanup now have distinct lifetimes across adapters. [ADR-011](../../ADR/011-audio-api-semantics.md) remains unchanged. TASK-13905 alone requires no ADR.
 - No live provider calls, downloads, real weights or accelerator requirements. Preserve existing offline checks, error types and sanitization. Never log request contents, references or credentials.
 - Never use a process-wide synthesis lock. Distinct engines must still progress concurrently. Existing asyncio locks coordinate one event loop, not multiple processes. A timeout or cancellation cannot stop an already-running native call.
 - Each new native site gets both plain task cancellation and AnyIO cancel-scope coverage. Start the second caller before cancelling the first. Verify queued state, not just absence of a second start after a sleep. Release gates in finally and bound all waits.
