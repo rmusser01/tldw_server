@@ -15,3 +15,5 @@ A saved roleplay chat is an explicit, owner-checked binding. Only a deliberate R
 Prefer relevant entities in a bounded context. Expose the existing dice and check resolvers to REST clients and MCP tools with a stored result on retries. The initial WebUI must make the selected campaign, character and session visible. Later work can build on this contract in the order recorded in Backlog.
 
 ADR check — ADR required: yes. [ADR-333](../ADR/333-rpg-session-continuation.md) proposes the durable replay boundary. [ADR-069](../ADR/069-frontend-api-contract-package.md) governs API artifacts.
+
+ADR check — ADR required: yes. Docs/ADR/334-rpg-roleplay-link.md defines explicit consent and receipt ownership for linked turns.

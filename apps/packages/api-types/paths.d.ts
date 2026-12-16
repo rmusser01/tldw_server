@@ -1674,6 +1674,7 @@ export type ApiPath =
   | "/api/v1/rpg/sessions"
   | "/api/v1/rpg/sessions/{session_id}"
   | "/api/v1/rpg/sessions/{session_id}/authority-settings"
+  | "/api/v1/rpg/sessions/{session_id}/chat/proposals"
   | "/api/v1/rpg/sessions/{session_id}/context"
   | "/api/v1/rpg/sessions/{session_id}/events"
   | "/api/v1/rpg/sessions/{session_id}/proposals"

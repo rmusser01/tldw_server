@@ -34,6 +34,7 @@ from tldw_Server_API.app.api.v1.schemas.rpg_schemas import (
     RPGCampaignListResponse,
     RPGCampaignResponse,
     RPGCampaignUpdateRequest,
+    RPGChatProposalRequest,
     RPGContextBuildRequest,
     RPGContextResponse,
     RPGEventResponse,
@@ -784,6 +785,8 @@ def update_session(
     try:
         service.update_session(
             session_id,
+            linked_chat_id=request.linked_chat_id,
+            change_chat="linked_chat_id" in request.model_fields_set,
             title=request.title,
             status=request.status,
             expected_version=request.expected_version,
@@ -851,5 +854,31 @@ def rebuild_snapshot(
             replayed=result.replayed,
             diagnostics=result.snapshot.diagnostics_json,
         )
+    except Exception as exc:
+        raise _map_error(exc) from exc
+
+
+@router.post(
+    "/sessions/{session_id}/chat/proposals",
+    response_model=RPGRecordEventsResponse,
+    dependencies=_write_dependencies(RPG_SESSIONS_MANAGE, "chat.conversations.messages"),
+)
+def propose_chat_events(
+    session_id: int,
+    request: RPGChatProposalRequest,
+    idempotency_key: str = Header(alias="Idempotency-Key"),
+    service: RPGService = Depends(_service),
+) -> RPGRecordEventsResponse:
+    """Submit an explicit interpretation of a saved character reply for review."""
+    try:
+        result = service.record_events(
+            session_id=session_id,
+            events=[event.model_dump() for event in request.events],
+            source_type="model",
+            expected_last_event_sequence=request.expected_last_event_sequence,
+            idempotency_key=idempotency_key,
+            chat_reply=(request.chat_id, request.assistant_message_id),
+        )
+        return RPGRecordEventsResponse(committed_events=[], proposal=_proposal_payload(result.proposal))
     except Exception as exc:
         raise _map_error(exc) from exc

@@ -81,6 +81,13 @@ class RPGRecordEventsRequest(BaseModel):
     events: list[RPGEventInput] = Field(min_length=1, max_length=20)
 
 
+class RPGChatProposalRequest(RPGRecordEventsRequest):
+    """Suggest events based on a stored reply from the linked character."""
+
+    chat_id: str = Field(min_length=1, max_length=255)
+    assistant_message_id: str = Field(min_length=1, max_length=255)
+
+
 class RPGRecordEventsResponse(BaseModel):
     """Response body for event recording and proposal workflows."""
 
@@ -266,6 +273,8 @@ class RPGCampaignUpdateRequest(BaseModel):
 class RPGSessionUpdateRequest(BaseModel):
     """Request body for PATCH /rpg/sessions/{session_id}."""
 
+    linked_chat_id: str | None = Field(default=None, min_length=1, max_length=255)
+
     model_config = ConfigDict(extra="forbid")
 
     title: str | None = Field(default=None, min_length=1, max_length=200)
@@ -274,7 +283,7 @@ class RPGSessionUpdateRequest(BaseModel):
 
     @model_validator(mode="after")
     def _require_mutable_field(self) -> RPGSessionUpdateRequest:
-        if self.title is None and self.status is None:
+        if self.title is None and self.status is None and "linked_chat_id" not in self.model_fields_set:
             raise ValueError("no_mutable_fields")
         return self
 
@@ -316,7 +325,7 @@ class RPGSessionDetail(RPGSessionListItem):
     """Session row as returned by the single-session read endpoint."""
 
     authority_settings: dict[str, Any]
-    linked_chat_id: int | None
+    linked_chat_id: str | int | None
 
 
 class RPGCampaignListResponse(BaseModel):

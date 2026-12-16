@@ -13,7 +13,6 @@ from tldw_Server_API.tests.LLM_Calls.test_provider_inventory_egress_scope import
     gateway as loopback_gateway,
 )
 
-
 pytestmark = pytest.mark.real_chat_service
 
 
@@ -219,7 +218,6 @@ def generation_request(client, db, cid, headers):
 
 
 def test_unchanged_protected_generation_dispatches_saved_prompt_and_persists_once(resume_api, monkeypatch):
-    from tldw_Server_API.app.api.v1.endpoints import character_chat_sessions as endpoint
 
     client, db, cid, headers = resume_api
     body = generation_request(client, db, cid, headers)
@@ -392,7 +390,6 @@ def test_concurrent_writer_retains_generated_content_without_wrong_save(resume_a
     ],
 )
 def test_invalid_provider_result_is_never_saved_as_roleplay_text(resume_api, monkeypatch, provider_result):
-    from tldw_Server_API.app.api.v1.endpoints import character_chat_sessions as endpoint
 
     client, db, cid, headers = resume_api
     body = generation_request(client, db, cid, headers)
@@ -406,7 +403,6 @@ def test_invalid_provider_result_is_never_saved_as_roleplay_text(resume_api, mon
 
 @pytest.mark.parametrize("action", ["block", "warn"])
 def test_frozen_lore_obeys_current_segment_cost_policy(resume_api, monkeypatch, action):
-    from tldw_Server_API.app.api.v1.endpoints import character_chat_sessions as endpoint
     from tldw_Server_API.app.core.Character_Chat.world_book_manager import (
         WorldBookService,
     )
@@ -898,7 +894,6 @@ def test_protected_resume_generation_enforces_llm_quota(resume_api, monkeypatch,
     """Every LLM cap refuses generation without changing the admitted source."""
     from unittest.mock import Mock
 
-    from tldw_Server_API.app.api.v1.endpoints import character_chat_sessions as endpoint
     from tldw_Server_API.app.core.Usage import quota_checks
 
     client, db, cid, headers = resume_api
@@ -933,7 +928,6 @@ def test_protected_resume_generation_enforces_llm_quota(resume_api, monkeypatch,
 def test_protected_resume_generation_admits_an_over_limit_user_on_their_own_key(resume_api, monkeypatch) -> None:
     """Past a limit, a resume whose saved provider runs on the user's own key is let through unmarked (TASK-13956)."""
     from tldw_Server_API.app.api.v1.API_Deps import usage_quota_deps
-    from tldw_Server_API.app.api.v1.endpoints import character_chat_sessions as endpoint
     from tldw_Server_API.app.core.Usage.llm_call_context import current_llm_call_context
     from tldw_Server_API.tests.helpers.llm_quota import refuse_llm_work
 
@@ -970,7 +964,6 @@ def test_completed_resume_replay_ignores_new_llm_quota(resume_api, monkeypatch, 
     """Stored reply readback remains available after any LLM cap is exhausted."""
     from unittest.mock import Mock
 
-    from tldw_Server_API.app.api.v1.endpoints import character_chat_sessions as endpoint
     from tldw_Server_API.app.core.Usage import quota_checks
 
     client, db, cid, headers = resume_api
@@ -1003,3 +996,63 @@ def test_completed_resume_replay_ignores_new_llm_quota(resume_api, monkeypatch, 
     assert reads == []
     assert provider.call_count == 1
     assert db.conversation_resume_store.get_roleplay_resume_state(cid) == before
+
+
+def test_rpg_linked_turn_uses_current_state_and_proposes_changes(resume_api, monkeypatch) -> None:
+    """Only an explicitly linked turn gets state, and suggested changes wait for review."""
+    from tldw_Server_API.app.core.DB_Management.RPG_DB import RPGRepository
+    from tldw_Server_API.app.core.RPG.service import RPGService
+
+    client, db, cid, headers = resume_api
+    service = RPGService(repo=RPGRepository.initialized(db), owner_user_id=1)
+    campaign = service.create_campaign("Sea", None, "fate", "create-campaign")
+    session = service.create_session(campaign.id, "Port", "fate", "create-session")
+    url = f"/api/v1/rpg/sessions/{session.id}"
+    link = {"linked_chat_id": cid, "expected_version": session.version}
+    keys = {**headers, "Idempotency-Key": "link-chat"}
+    missing = client.patch(url, headers=keys, json=dict(link, linked_chat_id="missing"))
+    assert missing.status_code == 404, missing.text
+    linked = client.patch(url, headers=keys, json=link)
+    assert linked.status_code == 200, linked.text
+    assert linked.json()["linked_chat_id"] == cid
+    assert client.patch(url, headers=keys, json=link).json() == linked.json()
+    service.record_events(session.id, [
+        {"event_type": "scene.updated", "event_payload": {"scene_id": "port", "summary": "Glass Harbor"}},
+    ], "user", 0, "scene")
+    calls = []
+
+    def provider(**kwargs):
+        calls.append(kwargs["messages_payload"])
+        return {"choices": [{"message": {"role": "assistant", "content": "The boat arrives."}}]}
+
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", provider)
+    body = generation_request(client, db, cid, headers)
+    contract = body["tldw_roleplay_resume_v1"]
+    contract["rpg_session_id"] = session.id + 1
+    complete = f"/api/v1/chats/{cid}/complete-v2"
+    assert client.post(complete, headers=headers, json=body).status_code == 404
+    assert not calls
+    contract["rpg_session_id"] = session.id
+    response = client.post(complete, headers=headers, json=body)
+    assert response.status_code == 200, response.text
+    assert "Glass Harbor" in str(calls[0])
+    assert response.json()["saved"]
+    assert client.post(complete, headers=headers, json=body).json() == response.json()
+    assert len(calls) == 1
+    proposal = {
+        "chat_id": cid, "assistant_message_id": contract["assistant_message_id"],
+        "expected_last_event_sequence": 1,
+        "events": [{"event_type": "note.added", "event_payload": {"note_id": "boat", "text": "Arrived"}}],
+    }
+    propose = f"{url}/chat/proposals"
+    review_keys = {**headers, "Idempotency-Key": "review-boat"}
+    pending = client.post(propose, headers=review_keys, json=proposal)
+    assert pending.status_code == 200, pending.text
+    assert pending.json()["proposal"]["status"] == "pending"
+    assert not service.get_snapshot(session.id).snapshot.notes
+    assert client.post(propose, headers=review_keys, json=proposal).json() == pending.json()
+    version = client.get(url, headers=headers).json()["version"]
+    unlinked = client.patch(url, headers={**headers, "Idempotency-Key": "unlink-chat"},
+                            json={"expected_version": version, "linked_chat_id": None})
+    assert unlinked.json()["linked_chat_id"] is None
+    assert client.post(propose, headers=review_keys, json=proposal).status_code == 404

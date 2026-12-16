@@ -10,6 +10,7 @@ from typing import Any, cast
 from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
 from tldw_Server_API.app.core.DB_Management.schema_once import ensure_once
 from tldw_Server_API.app.core.RPG.constants import (
     RPG_EVENT_SCHEMA_VERSION,
@@ -307,7 +308,7 @@ class RPGRepository:
         adapter_key: str,
         adapter_version: str,
         authority_settings: dict[str, Any],
-        linked_chat_id: int | None,
+        linked_chat_id: str | int | None,
         active_rules_pack_refs: list[dict[str, Any]],
         idempotency_key: str,
         request_payload_hash: str,
@@ -878,6 +879,38 @@ class RPGRepository:
             )
             return CampaignUpdateResult(campaign=self._get_campaign_with_conn(conn, owner_user_id, campaign_id), replayed=False)
 
+    def _require_roleplay_chat(self, conn: Any, owner_user_id: int, chat_id: str) -> None:
+        """Use native Resume eligibility and ownership rather than a second chat policy."""
+        try:
+            state = self.db.conversation_resume_store.get_roleplay_resume_state(
+                chat_id, conn=conn, owner_client_id=str(owner_user_id)
+            )
+        except NotFoundError as exc:
+            raise RPGNotFoundError("rpg_chat_not_found") from exc
+        chat = state["conversation"]
+        if chat.get("scope_type") not in (None, "global") or chat.get("workspace_id") is not None:
+            raise RPGNotFoundError("rpg_chat_not_found")
+        if not state["resume_eligible"]:
+            raise RPGValidationError("rpg_chat_not_resumable")
+
+    def require_chat_reply(self, owner_user_id: int, session_id: int, chat_id: str, message_id: str) -> None:
+        """Check the active link and the saved completion receipt before proposing events."""
+        with self.db.transaction() as conn:
+            session = self._get_session_with_conn(conn, owner_user_id, session_id)
+            if session.linked_chat_id != chat_id:
+                raise RPGNotFoundError("rpg_chat_not_found")
+            self._require_roleplay_chat(conn, owner_user_id, chat_id)
+            row = conn.execute(
+                """SELECT history_admission_json FROM messages
+                   WHERE id = ? AND conversation_id = ? AND client_id = ?
+                     AND sender = 'assistant' AND deleted = FALSE AND version = 1""",
+                (message_id, chat_id, str(owner_user_id)),
+            ).fetchone()
+            authority = self._from_json(row[0], {}) if row else {}
+            completion = authority.get("roleplay_completion_v1") or {}
+            if completion.get("request", {}).get("rpg_session_id") != session_id:
+                raise RPGNotFoundError("rpg_reply_not_found")
+
     def update_session(
         self,
         owner_user_id: int,
@@ -889,6 +922,8 @@ class RPGRepository:
         idempotency_key: str,
         request_payload_hash: str,
         source_type: str,
+        change_chat: bool = False,
+        linked_chat_id: str | None = None,
     ) -> SessionUpdateResult:
         self._validate_source_type(source_type)
         operation_scope = f"session:{session_id}:update"
@@ -906,14 +941,19 @@ class RPGRepository:
             session = self._get_session_with_conn(conn, owner_user_id, session_id)
             if session.version != expected_version:
                 raise RPGConflictError("stale_version")
+            if change_chat and linked_chat_id is not None:
+                self._require_roleplay_chat(conn, owner_user_id, linked_chat_id)
+            # Prefix text so SQLite's legacy INTEGER affinity preserves numeric-looking IDs.
+            stored_link = f"chat:{linked_chat_id}" if linked_chat_id is not None else None
             cursor = conn.execute(
                 """
                 UPDATE rpg_sessions
                 SET title = COALESCE(?, title), status = COALESCE(?, status),
+                    linked_chat_id = CASE WHEN ? THEN ? ELSE linked_chat_id END,
                     version = version + 1, updated_at = ?
                 WHERE id = ? AND owner_user_id = ? AND version = ?
                 """,
-                (title, status, now, session_id, owner_user_id, expected_version),
+                (title, status, change_chat, stored_link, now, session_id, owner_user_id, expected_version),
             )
             if cursor.rowcount != 1:
                 raise RPGConflictError("stale_version")
@@ -1341,6 +1381,7 @@ class RPGRepository:
 
     @classmethod
     def _session_from_row(cls, row: Any) -> RPGSession:
+        link = cls._row_value(row, "linked_chat_id")
         return RPGSession(
             id=int(cls._row_value(row, "id")),
             campaign_id=int(cls._row_value(row, "campaign_id")),
@@ -1350,7 +1391,7 @@ class RPGRepository:
             adapter_key=str(cls._row_value(row, "adapter_key")),
             adapter_version=str(cls._row_value(row, "adapter_version")),
             authority_settings=cls._from_json(cls._row_value(row, "authority_settings_json"), {}),
-            linked_chat_id=cls._row_value(row, "linked_chat_id"),
+            linked_chat_id=link.removeprefix("chat:") if isinstance(link, str) else link,
             active_rules_pack_refs=cls._from_json(cls._row_value(row, "active_rules_pack_refs_json"), []),
             current_snapshot_version=int(cls._row_value(row, "current_snapshot_version")),
             last_event_sequence=int(cls._row_value(row, "last_event_sequence")),

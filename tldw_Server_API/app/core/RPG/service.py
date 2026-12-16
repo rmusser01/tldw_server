@@ -262,6 +262,8 @@ class RPGService:
         source_type: str,
         expected_last_event_sequence: int,
         idempotency_key: str,
+        *,
+        chat_reply: tuple[str, str] | None = None,
     ) -> RecordEventsResult:
         self._require_idempotency_key(idempotency_key)
         if not events:
@@ -269,6 +271,9 @@ class RPGService:
 
         session = self.repo.get_session(owner_user_id=self.owner_user_id, session_id=session_id)
         source_actor_id = self._source_actor_id(source_type)
+        if chat_reply is not None:
+            self.repo.require_chat_reply(self.owner_user_id, session_id, *chat_reply)
+            source_actor_id = f"reply:{chat_reply[1]}"
         normalized = [
             validate_event_envelope(
                 {
@@ -289,7 +294,7 @@ class RPGService:
                 "source_type": source_type,
             }
         )
-        if any(decision.action == "proposal" for decision in decisions):
+        if chat_reply is not None or any(decision.action == "proposal" for decision in decisions):
             current = self.repo.get_latest_snapshot(
                 owner_user_id=self.owner_user_id,
                 session_id=session_id,
@@ -547,12 +552,15 @@ class RPGService:
         status: str | None = None,
         expected_version: int,
         idempotency_key: str,
+        change_chat: bool = False,
+        linked_chat_id: str | None = None,
     ) -> SessionUpdateResult:
         self._require_idempotency_key(idempotency_key)
         request_hash = canonical_request_hash(
             {
                 "target_type": "session",
                 "session_id": session_id,
+                **({"linked_chat_id": linked_chat_id} if change_chat else {}),
                 "title": title,
                 "status": status,
                 "expected_version": expected_version,
@@ -560,6 +568,8 @@ class RPGService:
             }
         )
         return self.repo.update_session(
+            change_chat=change_chat,
+            linked_chat_id=linked_chat_id,
             owner_user_id=self.owner_user_id,
             session_id=session_id,
             title=title,

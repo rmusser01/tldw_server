@@ -92,7 +92,7 @@ class RPGSession:
     adapter_key: str
     adapter_version: str
     authority_settings: dict[str, Any]
-    linked_chat_id: int | None
+    linked_chat_id: str | int | None
     active_rules_pack_refs: list[dict[str, Any]]
     current_snapshot_version: int
     last_event_sequence: int

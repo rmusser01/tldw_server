@@ -17,14 +17,14 @@ Status: Complete
 
 ## Stage 2 — Chat integration (TASK-16462)
 
-Status: In Progress
+Status: Complete
 
-- [ ] Test an owned, global, saved character conversation and a missing or mismatched chat. Require explicit links and version checks on writes. Test unlink and replay.
-- [ ] Introduce the binding in RPGRepository, the service and RPG routes. Exercise a real character turn with a mocked provider. Ensure an ordinary chat never receives RPG data and model changes require review.
+- [x] Test an owned, global, saved character conversation and a missing or mismatched chat. Require explicit links and version checks on writes. Test unlink and replay.
+- [x] Introduce the binding in RPGRepository, the service and RPG routes. Exercise a real character turn with a mocked provider. Ensure an ordinary chat never receives RPG data and model changes require review.
 
 ## Stage 3 — Context (TASK-16463)
 
-Status: Not Started
+Status: In Progress
 
 - [ ] Extend `test_rpg_rules_context.py` with a quest and item matching a query plus oversized actors. Prove deterministic ordering, bounded output and omission diagnostics.
 - [ ] Update `SessionContextBuilder.build` and pass relevance hints from the service. Exercise the same builder for the linked chat, REST and MCP.
@@ -41,3 +41,5 @@ Status: Not Started
 Status: Not Started
 
 Follow the remaining task dependencies, one tested increment per feature. Start with the workspace, then character sheets, GM turns and encounters. Continue through summaries, custom systems, multiplayer and tabletop. Each has its own acceptance tests in Backlog. Design the shared ownership boundary before implementing multiplayer. Verify the complete browser flow against the server with a mocked model and two users.
+
+ADR check — ADR required: yes. Docs/ADR/334-rpg-roleplay-link.md defines explicit consent and receipt ownership for linked turns.

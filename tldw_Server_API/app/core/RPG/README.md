@@ -84,6 +84,21 @@ Otherwise, the service creates a pending proposal. Applying a proposal validates
 
 New sessions default to conservative authority settings with `model_auto_commit` and `mcp_auto_commit` disabled. Authority settings are mutable after creation: `PUT /sessions/{session_id}/authority-settings` replaces all four fields (`import_auto_commit`, `mcp_auto_commit`, `model_auto_commit`, and the `model_auto_commit_event_types` whitelist) wholesale, requires the session's `expected_version`, and validates that whitelisted event types are known. Unlisted values keep their review-required behavior; the conservative defaults still apply at session creation.
 
+## Saved character turns
+
+PATCH a session with `expected_version` and `linked_chat_id` to link a resumable,
+owned global character conversation. Send null to unlink it. Append an action
+through the existing roleplay input route. Supply `rpg_session_id` inside
+`tldw_roleplay_resume_v1` on `POST /api/v1/chats/{chat_id}/complete-v2` to
+include committed session data in that turn. This shares gameplay state with
+the character's selected provider. Ordinary turns omit it.
+
+To record a suggestion, send `chat_id`, `assistant_message_id`, `events` and
+`expected_last_event_sequence` with an Idempotency-Key to
+`POST /api/v1/rpg/sessions/{session_id}/chat/proposals`. Only saved replies
+from the linked RPG turn qualify. The caller supplies structured changes.
+Review the resulting pending proposal through the usual apply/reject routes.
+
 ## Context Builder
 
 `RPGService.build_context()` creates bounded text context for inference. It combines the session title, adapter key, current snapshot summary, recent notes, open rulings, NPC names, and optional rules citations. The context size is bounded between 1,000 and 24,000 characters, and diagnostics report truncation, returned character count, rules result count, and omitted sections.
@@ -110,6 +125,7 @@ The REST router is registered under `/api/v1/rpg`. Current endpoints:
 | GET | `/sessions/{session_id}` | `rpg.sessions.read` | Session detail with authority settings and pending-proposal count |
 | PATCH | `/sessions/{session_id}` | `rpg.sessions.manage` | Update session title/status (CAS on `expected_version`) |
 | PUT | `/sessions/{session_id}/authority-settings` | `rpg.sessions.manage` | Replace authority settings wholesale (CAS on `expected_version`) |
+| POST | `/sessions/{session_id}/chat/proposals` | `rpg.sessions.manage` + `chat.conversations.messages` | Propose events for a saved RPG reply |
 | POST | `/sessions/{session_id}/events` | `rpg.sessions.manage` | Append events (auto-commit or proposal per authority rules) |
 | GET | `/sessions/{session_id}/events` | `rpg.sessions.read` | Event log with cursor pagination (`after_sequence`) and `source_type`/`event_type` filters |
 | POST | `/sessions/{session_id}/rules/lookup` | `rpg.rules.read` + `media.read` | Rules lookup over attached refs, optional answer mode |
