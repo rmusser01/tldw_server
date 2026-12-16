@@ -12,6 +12,7 @@ the instance cache and the health probe live in ``ChaChaRuntimeManager``.
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -19,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from tldw_Server_API.app.core.Character_Chat import chacha_db_provider as provider
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.chacha.runtime import ChaChaRuntimeManager
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Utils.app_services import app_services
@@ -65,9 +67,7 @@ async def test_ensure_default_character_runs_once_per_cached_instance(
         ensure_calls.append(1)
         return 1
 
-    monkeypatch.setattr(
-        provider, "create_and_prepare_chacha_db", lambda user_id, client_id: _FakeDB(f"db-{user_id}")
-    )
+    monkeypatch.setattr(provider, "create_and_prepare_chacha_db", lambda user_id, client_id: _FakeDB(f"db-{user_id}"))
     monkeypatch.setattr(provider, "_ensure_default_character_owned", counting_ensure)
     monkeypatch.setattr(runtime, "_probe", lambda db_instance: True)
 
@@ -144,9 +144,7 @@ async def test_soft_failed_ensure_clears_marker_and_retries(
     assert getattr(db, "_default_char_ensure_pending", False) is True
 
 
-async def test_unhealthy_instance_still_evicted(
-    monkeypatch: pytest.MonkeyPatch, runtime: ChaChaRuntimeManager
-) -> None:
+async def test_unhealthy_instance_still_evicted(monkeypatch: pytest.MonkeyPatch, runtime: ChaChaRuntimeManager) -> None:
     """A failing probe still evicts the cached instance and rebuilds it."""
     stale = _FakeDB("stale")
     key = str(DatabasePaths.get_user_base_directory(42))
@@ -166,3 +164,74 @@ async def test_unhealthy_instance_still_evicted(
     with runtime._cache_lock:
         assert stale not in runtime._instances.values()
         assert runtime._instances[key] is rebuilt
+
+
+@pytest.mark.parametrize("succeeds", [True, False])
+async def test_slow_postgres_probe_is_shared_and_applies_its_actual_result(
+    monkeypatch: pytest.MonkeyPatch, runtime: ChaChaRuntimeManager, succeeds: bool
+) -> None:
+    """The one-second deadline never turns a queued or slow probe into a failed one."""
+    warm = _FakeDB("warm")
+    warm.backend_type = BackendType.POSTGRESQL
+    runtime._instances["owner"] = warm
+    release = threading.Event()
+    probes = []
+
+    def slow_probe(db):
+        probes.append(db)
+        return release.wait(8) and succeeds
+
+    monkeypatch.setattr(runtime, "_probe", slow_probe)
+
+    async def access():
+        return await runtime.get_db("owner", lambda: _FakeDB("rebuilt"), user_id=42)
+
+    try:
+        first, second = await asyncio.gather(access(), access())
+        assert first is second is warm
+        assert not runtime._probe_within_ttl(warm)
+    finally:
+        release.set()
+        await _drain(runtime)
+
+    assert probes == [warm]
+    assert runtime._probe_within_ttl(warm) is succeeds
+    assert (await access() is warm) is succeeds
+    assert probes == [warm]
+    await runtime.aclose()
+
+
+async def test_cancelled_waiter_cannot_evict_replacement_on_late_probe_failure(
+    monkeypatch: pytest.MonkeyPatch, runtime: ChaChaRuntimeManager
+) -> None:
+    """The independently owned probe finishes after the original requester leaves."""
+    old = _FakeDB("old")
+    old.backend_type = BackendType.POSTGRESQL
+    runtime._instances["owner"] = old
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    finished = threading.Event()
+    release = threading.Event()
+
+    def slow_failure(db):
+        loop.call_soon_threadsafe(started.set)
+        release.wait(8)
+        finished.set()
+        return False
+
+    monkeypatch.setattr(runtime, "_probe", slow_failure)
+    request = asyncio.create_task(runtime.get_db("owner", lambda: _FakeDB("unused"), user_id=42))
+    replacement = _FakeDB("replacement")
+    try:
+        await asyncio.wait_for(started.wait(), timeout=5)
+        request.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+        runtime._instances["owner"] = replacement
+    finally:
+        release.set()
+        await _drain(runtime)
+
+    assert finished.is_set()
+    assert runtime.cached_instances() == (replacement,)
+    await runtime.aclose()
