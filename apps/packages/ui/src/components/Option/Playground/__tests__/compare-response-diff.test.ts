@@ -31,6 +31,28 @@ describe("compare-response-diff", () => {
     expect(diff.hasMeaningfulDifference).toBe(false)
   })
 
+  it("compares only the visible answer, even during a reasoning stream", () => {
+    const diff = computeResponseDiffPreview({
+      baseline: "<think>Notes.\nEarlier draft.</think>Shared answer.",
+      candidate: "Shared answer. <reasoning>Later draft.\nStill working."
+    })
+    expect(diff).toMatchObject({
+      sharedSegments: 1, baselineSegments: 1, candidateSegments: 1,
+      overlapRatio: 1, hasMeaningfulDifference: false
+    })
+  })
+
+  it("finds late differences and clips highlights without splitting an emoji", () => {
+    const prefix = "Shared answer. ".repeat(50)
+    const changed = "a".repeat(156) + "😀more"
+    const diff = computeResponseDiffPreview({
+      baseline: prefix + "Original.",
+      candidate: prefix + changed
+    })
+    expect(diff.addedHighlights).toEqual(["a".repeat(156) + "😀..."])
+    expect(diff.removedHighlights).toEqual(["Original."])
+  })
+
   it("limits highlight counts and handles empty candidate text", () => {
     const diff = computeResponseDiffPreview({
       baseline: "One. Two. Three.",

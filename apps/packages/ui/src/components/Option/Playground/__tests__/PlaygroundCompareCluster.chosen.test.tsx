@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from "react"
-import { render, screen } from "@testing-library/react"
+import { fireEvent, render, screen } from "@testing-library/react"
 import { expect, it, vi } from "vitest"
 import { PlaygroundCompareCluster } from "../PlaygroundCompareCluster"
 
@@ -10,7 +10,9 @@ vi.mock("@/components/Common/Playground/Message", () => ({ PlaygroundMessage: ()
 vi.mock("@/components/Common/ProviderIcon", () => ({ ProviderIcons: () => null }))
 vi.mock("@/services/tldw", () => ({ tldwModels: { getProviderDisplayName: () => "Local" } }))
 vi.mock("@plasmohq/storage/hook", () => ({
-  useStorage: (_key: string, fallback: unknown) => [fallback]
+  useStorage: (key: string, fallback: unknown) => [
+    key === "chatUserTextSize" ? "sm" : key === "chatAssistantTextSize" ? "lg" : fallback
+  ]
 }))
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string, fallback?: string) => fallback ?? key })
@@ -21,7 +23,8 @@ it("keeps the chosen response complete and nests its Markdown below the turn", a
     "More details. ".repeat(35) + "\n\n**Final line**"
   const messages = [
     { message: "**Question**", messageType: "compare:user", clusterId: "c" },
-    { id: "a", message: answer, modelName: "Local", clusterId: "c", isBot: true }
+    { id: "a", message: answer, modelName: "Local", clusterId: "c", isBot: true },
+    { id: "b", message: "<think>other draft</think>Another answer.", modelName: "Other", clusterId: "c", isBot: true }
   ]
   const unexpectedAction = (): never => { throw new Error("Rendering a choice should not trigger an action") }
   const props: React.ComponentProps<typeof PlaygroundCompareCluster> = {
@@ -73,7 +76,7 @@ it("keeps the chosen response complete and nests its Markdown below the turn", a
     setCompareParentForHistory: unexpectedAction,
     setCompareSplitChat: unexpectedAction,
     createCompareBranch: unexpectedAction,
-    block: { kind: "compare", userIndex: 0, assistantIndices: [1], clusterId: "c" },
+    block: { kind: "compare", userIndex: 0, assistantIndices: [1, 2], clusterId: "c" },
     blockIndex: 0,
     messages,
     compareSelectionByCluster: {},
@@ -89,12 +92,24 @@ it("keeps the chosen response complete and nests its Markdown below the turn", a
     buildMessageResearchActions: () => null
   }
   const { container, rerender } = render(<PlaygroundCompareCluster {...props} />)
-  expect(screen.getByText("Question")).toBeVisible()
+  const questions = screen.getAllByText("Question")
+  expect(questions).toHaveLength(2)
+  expect(questions[0]).toBeVisible()
   expect(container).not.toHaveTextContent("private draft")
   expect(await screen.findByRole("heading", { name: "Result", level: 3 }, { timeout: 5000 })).toBeVisible()
   expect(screen.getByText("total", { selector: "code" })).toBeVisible()
   expect(screen.getByText("Final line", { selector: "strong" })).toBeVisible()
   expect(container).not.toHaveTextContent("private draft")
+  fireEvent.click(screen.getByRole("button", { name: "Diff highlights" }))
+  const diff = screen.getByTestId("compare-diff-preview-c-Other")
+  expect(diff).not.toHaveTextContent(/draft|<think>/)
+  expect(screen.getByText("+ Another answer.")).toHaveClass("text-xl")
+  expect(questions[0]).toHaveClass("text-body")
+  expect(screen.getByText("Another answer.")).toHaveClass("text-xl")
+  expect(screen.getByText("Final line", { selector: "strong" }).closest(".prose")).toHaveClass("text-xl")
+  fireEvent.click(screen.getByRole("button", { name: "Normalized previews" }))
+  expect(screen.getByTestId("compare-normalized-preview-c-Other").querySelector("p")).toHaveClass("text-xl")
+  expect(container).not.toHaveTextContent(/private draft|other draft/)
   expect(messages[1].message).toBe(answer)
   rerender(<PlaygroundCompareCluster {...props} compareCanonicalByCluster={{}} />)
   expect(screen.queryByRole("heading", { name: "Result" })).toBeNull()

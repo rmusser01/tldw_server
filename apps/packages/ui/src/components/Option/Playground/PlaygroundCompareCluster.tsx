@@ -2,6 +2,7 @@ import type { ChatMessageView } from "@/services/settings/ui-settings"
 import type { ForkResultV1 } from "@/types/history-selection"
 import { useHistorySelectionContext } from "@/hooks/chat/useHistorySelection"
 import React from "react"
+import { useChatTurnSizes } from "@/hooks/useChatTurnSizes"
 import { useTranslation } from "react-i18next"
 import { Clock, DollarSign, Hash } from "lucide-react"
 import { PlaygroundMessage } from "@/components/Common/Playground/Message"
@@ -252,6 +253,7 @@ export const PlaygroundCompareCluster = ({
   createCompareBranch
 }: PlaygroundCompareClusterProps) => {
   const { t } = useTranslation(["playground", "common"])
+  const sizes = useChatTurnSizes()
   const tr = React.useCallback(
     (key: string, fallback: string, options?: Record<string, unknown>) =>
       t(key, fallback, options as any) as string,
@@ -906,7 +908,7 @@ export const PlaygroundCompareCluster = ({
                       })}
                     </span>
                   </div>
-                  <p className="whitespace-pre-wrap">
+                  <p className={`whitespace-pre-wrap ${normalizedPreviewText ? sizes.assistant : "text-caption"}`}>
                     {normalizedPreviewText ||
                       tr(
                         "playground:composer.comparePreviewEmpty",
@@ -957,7 +959,7 @@ export const PlaygroundCompareCluster = ({
                           {diffPreview.addedHighlights.map((entry) => (
                             <p
                               key={`diff-add-${block.clusterId}-${modelKey}-${entry}`}
-                              className="line-clamp-2 text-caption text-success">
+                              className={`line-clamp-2 ${sizes.assistant} text-success`}>
                               + {entry}
                             </p>
                           ))}
@@ -974,7 +976,7 @@ export const PlaygroundCompareCluster = ({
                           {diffPreview.removedHighlights.map((entry) => (
                             <p
                               key={`diff-remove-${block.clusterId}-${modelKey}-${entry}`}
-                              className="line-clamp-2 text-caption text-warn">
+                              className={`line-clamp-2 ${sizes.assistant} text-warn`}>
                               - {entry}
                             </p>
                           ))}
@@ -1128,7 +1130,7 @@ export const PlaygroundCompareCluster = ({
                             : t("playground:composer.compareThreadYou", "You")}
                         :
                       </span>
-                      <span className="line-clamp-2 min-w-0">
+                      <span className={`line-clamp-2 min-w-0 ${m.isBot ? sizes.assistant : sizes.user}`}>
                         {toChatTurnPreview(
                           typeof m.message === "string" ? m.message : "",
                           m.isBot ? "assistant" : "user"
@@ -1371,7 +1373,7 @@ export const PlaygroundCompareCluster = ({
                   variant="compact"
                   message={answer}
                   nestHeadings
-                  className="prose max-w-none break-words text-control text-text dark:prose-invert"
+                  className={`prose max-w-none break-words ${sizes.assistant} text-text dark:prose-invert`}
                   enableCodeArtifactActions={false}
                   enableTableArtifactActions={false}
                 />
