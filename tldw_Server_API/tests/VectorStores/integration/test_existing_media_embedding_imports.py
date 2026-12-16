@@ -526,3 +526,43 @@ async def test_postgres_width_survives_new_adapter_with_default_config(vector_da
     finally:
         await first.close()
         await second.close()
+
+
+@pytest.mark.parametrize("conflicting_rows", [False, True])
+def test_copy_checks_durable_destination_width_before_first_write(library, conflicting_rows):
+    client, manager, mid, _ = library
+    store_worker_chunks(mid, 2)
+    dest = client.post(PREFIX, json={"name": "Wide", "dimensions": 1536}).json()["id"]
+    collection = manager.get_collection(dest)
+    if conflicting_rows:
+        collection.upsert(ids=["previous"], embeddings=[[1.0, 2.0]], documents=["legacy"])
+    routes._STORE_DIMENSIONS.pop(dest, None)
+    response = import_existing(client, dest, media_ids=[mid])
+    assert response.status_code == (409 if conflicting_rows else 422), response.text
+    detail = response.json()["detail"]
+    assert detail["upserted"] == 0
+    batch = client.get(f"{PREFIX}/{dest}/vectors/batches/{detail['batch_id']}").json()
+    assert (batch["status"], batch["upserted"]) == ("failed", 0)
+    assert collection.get()["ids"] == (["previous"] if conflicting_rows else [])
+    assert manager.get_collection(dest).metadata["embedding_dimension"] == 1536
+
+
+def test_copy_checks_every_vector_before_writing_the_page(library, monkeypatch):
+    client, manager, mid, dest = library
+    store_worker_chunks(mid, 4)
+    get = Collection.get
+
+    def damaged_page(self, *args, **kwargs):
+        data = get(self, *args, **kwargs)
+        if self.name == SOURCE and kwargs.get("offset") == 2 and data["ids"]:
+            data["embeddings"][-1][0] = float("nan")
+        return data
+
+    monkeypatch.setattr(Collection, "get", damaged_page)
+    response = import_existing(client, dest, media_ids=[mid])
+    assert response.status_code == 500, response.text
+    detail = response.json()["detail"]
+    assert detail["upserted"] == 2
+    batch = client.get(f"{PREFIX}/{dest}/vectors/batches/{detail['batch_id']}").json()
+    assert (batch["status"], batch["upserted"]) == ("failed", 2)
+    assert len(rows(manager, dest)) == 2
