@@ -3882,7 +3882,7 @@ export const SidepanelForm = ({
                       {/* Draft saved indicator */}
                       {draftSaved && (
                         <span
-                          className="absolute bottom-1 right-2 text-label text-text-muted transition-opacity pointer-events-none"
+                          className="absolute bottom-1 right-2 text-caption text-text-muted transition-opacity pointer-events-none"
                           role="status"
                           aria-live="polite"
                         >
@@ -3935,7 +3935,7 @@ export const SidepanelForm = ({
                             </div>
                           )}
                           {!form.errors.message && isConnectionReady && !streaming && isProMode && (
-                            <div className="px-2 py-1 text-label text-text-subtle">
+                            <div className="px-2 py-1 text-caption text-text-subtle">
                               {!selectedModel ? (
                                 <span className="flex items-center gap-1">
                                   <svg className="h-3 w-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">

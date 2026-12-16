@@ -57,7 +57,7 @@ const ActionButtonWithLabel: React.FC<{
   <span className={`inline-flex items-center gap-1 ${className}`}>
     {icon}
     {showLabel && (
-      <span className="text-label text-text-subtle">{label}</span>
+      <span className="text-caption text-text-subtle">{label}</span>
     )}
   </span>
 )

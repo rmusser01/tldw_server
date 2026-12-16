@@ -275,7 +275,7 @@ export const EmptySidePanel = ({ inputRef }: EmptySidePanelProps) => {
 
         {/* Quick tips for first-time users */}
         {!hasCompletedFirstRun && (
-          <div className="text-center text-label text-text-muted">
+          <div className="text-center text-caption text-text-muted">
             {t(
               "sidepanel:firstRun.quickTip",
               "Need help? Check our docs or try demo mode.",

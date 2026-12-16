@@ -120,7 +120,7 @@ function maskCssComments(value) {
 }
 
 /** Analyze styling syntax only; analyzed application code is never evaluated.
- * @param {{path:string, source:string, authority:Authority, onUtility?:(base:string, line:number, control:boolean) => void}} input
+ * @param {{path:string, source:string, authority:Authority, onUtility?:(base:string, line:number, control:boolean, parts:ReadonlyArray<{value:string}>, prefix:string) => void}} input
  * @returns {Analysis}
  */
 export function analyzeDriftSource({ path, source, authority, onUtility }) {
@@ -273,7 +273,8 @@ export function analyzeDriftSource({ path, source, authority, onUtility }) {
   // Class expressions can resolve to declarations outside the consuming JSX element.
   let controlContext = false
   function classes(value, offsetAt, owner, separators = classWhitespace, skip) {
-    for (const part of split(value, separators)) {
+    const parts = split(value, separators)
+    for (const part of parts) {
       if (skip?.(part)) continue
       const raw = part.value
       const offset = offsetAt(part.start)
@@ -281,7 +282,7 @@ export function analyzeDriftSource({ path, source, authority, onUtility }) {
       const base = variants.at(-1)?.value.replace(/^!|!$/g, "") ?? ""
       const control = controlContext &&
         !variants.slice(0, -1).some(part => /^(?:\[|\*|before$|after$|file$)/.test(part.value))
-      onUtility?.(base, location(offset).line, control)
+      onUtility?.(base, location(offset).line, control, parts, raw.slice(0, variants.at(-1)?.start ?? 0))
       if (control) {
         const height = controlHeightPx(base)
         if (height && !controlHeights.has(height)) {

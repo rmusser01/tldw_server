@@ -99,9 +99,14 @@ const collectCandidates = (source: string, file = "packages/ui/src/fixture.tsx")
   const controlAndTypeViolations = new Set<string>()
   const { diagnostics, findings } = analyzeDriftSource({
     path: "apps/" + file, source, authority,
-    onUtility(base: string, line: number, control: boolean) {
-      if (OFF_SCALE_HEADING.test(base) ||
-          (control && /^rounded(?:-|$)/.test(base) && !CONTROL_RADIUS.test(base))) {
+    onUtility(base, line, control, parts, prefix) {
+      // A conditional uppercase utility only covers a label with the same variants.
+      const mixedCaseLabel = /^text-label(?:\/|$)/.test(base) && !parts.some(({ value }) =>
+        value === "uppercase" || value === "!uppercase" ||
+        value === prefix + "uppercase" || value === prefix + "!uppercase"
+      )
+      const invalidCorner = control && /^rounded(?:-|$)/.test(base) && !CONTROL_RADIUS.test(base)
+      if (OFF_SCALE_HEADING.test(base) || mixedCaseLabel || invalidCorner) {
         controlAndTypeViolations.add(file + ":" + line + " " + base)
       }
       if (!COLOR_UTILITY.test(base)) return
@@ -310,5 +315,25 @@ it("rejects named heading sizes outside the Chat and Notes scale with variants a
     "packages/ui/src/fixture.tsx:4 text-2xl",
     "packages/ui/src/fixture.tsx:4 text-3xl/[2rem]",
     "packages/ui/src/fixture.tsx:4 text-9xl"
+  ])
+})
+
+it("reserves 11px labels for uppercase text in the same class list", () => {
+  const source = [
+    'const heading = "text-label font-semibold uppercase"',
+    'const view = <>',
+    '<h3 className={heading} />',
+    '<p className="text-label" title="uppercase" />',
+    '<p className="uppercase" /><p className="sm:!text-label/4" />',
+    '<h3 className="sm:text-label sm:uppercase" />',
+    '<h3 className="!uppercase md:text-label" />',
+    '<p className="text-label hover:uppercase" />',
+    '<p className="text-caption" />',
+    '</>'
+  ].join("\n")
+  expect(collectCandidates(source).scaleViolations).toEqual([
+    "packages/ui/src/fixture.tsx:4 text-label",
+    "packages/ui/src/fixture.tsx:5 text-label/4",
+    "packages/ui/src/fixture.tsx:8 text-label"
   ])
 })

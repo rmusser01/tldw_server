@@ -101,7 +101,7 @@ describe("ComposerStyleSettings", () => {
       "text-caption"
     )
     expect(screen.getByText(/Source chip \+ toggle pills/)).toHaveClass("text-caption")
-    expect(screen.getByText("V1", { exact: true })).toHaveClass("text-label")
-    expect(screen.getByTestId("composer-variant-active-badge")).toHaveClass("text-label")
+    expect(screen.getByText("V1", { exact: true })).toHaveClass("text-caption")
+    expect(screen.getByTestId("composer-variant-active-badge")).toHaveClass("text-caption")
   })
 })

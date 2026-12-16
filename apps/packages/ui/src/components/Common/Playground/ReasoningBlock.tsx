@@ -68,7 +68,7 @@ export function ReasoningBlock({
                 {t("reasoning.thought", "Model's reasoning (optional)")}
               </span>
               {reasoningTimeTaken != null && (
-                <span className="text-label text-text-subtle">
+                <span className="text-caption text-text-subtle">
                   {humanizeMilliseconds(reasoningTimeTaken)}
                 </span>
               )}

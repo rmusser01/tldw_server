@@ -160,12 +160,9 @@ export const ComposerStyleSettings: React.FC = () => {
               }
               data-variant-option={opt.id}
             >
-              <div className="flex items-baseline gap-2 mb-2">
+              <div className="flex flex-wrap items-baseline gap-2 mb-2">
                 <span
-                  className={
-                    "font-mono text-label tracking-wider " +
-                    (selected ? "text-primary" : "text-text-subtle")
-                  }
+                  className={`font-mono text-caption ${selected ? "text-primary" : "text-text-subtle"}`}
                 >
                   {opt.id.toUpperCase()}
                 </span>
@@ -173,12 +170,7 @@ export const ComposerStyleSettings: React.FC = () => {
                   {opt.name}
                 </span>
                 <span
-                  className={
-                    "ml-auto font-mono text-label uppercase tracking-wider " +
-                    (selected
-                      ? "text-primary font-semibold"
-                      : "text-text-subtle")
-                  }
+                  className={`ml-auto font-mono text-caption ${selected ? "text-primary font-semibold" : "text-text-subtle"}`}
                   data-testid={
                     selected ? "composer-variant-active-badge" : undefined
                   }

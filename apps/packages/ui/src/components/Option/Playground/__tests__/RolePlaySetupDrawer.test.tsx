@@ -560,8 +560,8 @@ describe("RolePlaySetupDrawer", () => {
     renderDrawer()
     const sections = await screen.findByRole("region", { name: "Character & scene sections" })
     expect(sections.closest(".text-body")).toHaveClass("break-words")
-    expect(within(sections).getByRole("heading", { name: "Character" })).toHaveClass("text-label")
-    expect(within(sections).getByRole("heading", { name: "Behavior" })).toHaveClass("text-label")
+    expect(within(sections).getByRole("heading", { name: "Character" })).toHaveClass("text-label", "uppercase")
+    expect(within(sections).getByRole("heading", { name: "Behavior" })).toHaveClass("text-label", "uppercase")
   })
 
   it("opens Saved setups from the footer", async () => {

@@ -1244,7 +1244,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
             aria-label={t("playground:composer.context.character", "Character")}
             className="rounded-md border border-border bg-surface p-3">
             <fieldset disabled={draftLocked} className="min-w-0 space-y-1">
-              <h3 className="text-label font-semibold text-text">
+              <h3 className="text-label font-semibold uppercase text-text">
                 {t("playground:composer.context.character", "Character")}
               </h3>
               <AssistantSelect
@@ -1302,7 +1302,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
             <fieldset disabled={draftLocked} className="min-w-0 space-y-3">
               <div className="flex items-center justify-between gap-3">
                 <div>
-                  <h3 className="text-label font-semibold text-text">
+                  <h3 className="text-label font-semibold uppercase text-text">
                     {t("playground:composer.context.scene", "Scene")}
                   </h3>
                   <p className="text-caption text-text-muted">
@@ -1360,7 +1360,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
               aria-label={t("playground:composer.avatar", "Avatar")}
               className="flex items-center justify-between gap-3 rounded-md border border-border bg-surface p-3">
               <div className="min-w-0">
-                <h3 className="text-label font-semibold text-text">{t("playground:composer.avatar", "Avatar")}</h3>
+                <h3 className="text-label font-semibold uppercase text-text">{t("playground:composer.avatar", "Avatar")}</h3>
                 <p className="min-w-0 break-words text-body text-text">{avatarName ?? t("playground:composer.avatarNone", "No avatar")}</p>
                 <p className="text-caption text-text-muted">
                   {t("playground:composer.avatarDecoration", "Decoration only; doesn't change the conversation")}
@@ -1383,7 +1383,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
             aria-label={t("playground:composer.context.behavior", "Behavior")}
             className="space-y-1 rounded-md border border-border bg-surface p-3"
             data-testid="role-play-behavior">
-            <h3 className="text-label font-semibold text-text">
+            <h3 className="text-label font-semibold uppercase text-text">
               {t("playground:composer.context.behavior", "Behavior")}
             </h3>
             <div className="flex min-h-9 flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-surface2 px-3 py-1.5">

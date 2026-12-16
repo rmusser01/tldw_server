@@ -6963,7 +6963,7 @@ export const PlaygroundForm = ({
                               isConnectionReady &&
                               !isSending &&
                               isProMode && (
-                                <div className="px-2 py-1 text-label text-text-subtle">
+                                <div className="px-2 py-1 text-caption text-text-subtle">
                                   {!selectedModel && !activeImageCommand ? (
                                     <span className="flex items-center gap-1">
                                       <svg
