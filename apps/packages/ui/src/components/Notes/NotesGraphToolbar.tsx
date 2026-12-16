@@ -1,5 +1,5 @@
 import { toolbar } from "@/styles/tokens/toolbar"
-import { comboboxOptionId, useComposerCombobox } from "@/hooks/useComposerCombobox"
+import { comboboxOptionId, isComposerComposing, useComposerCombobox, useSuggestionSelection } from "@/hooks/useComposerCombobox"
 import IconButton from "@/components/Common/IconButton"
 import type { NotesGraphEdgeType } from "@/services/note-graph-suggestions"
 import {
@@ -194,7 +194,7 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
   })
   const [edgeMenuOpen, setEdgeMenuOpen] = React.useState(false)
   const [searchMenuDismissed, setSearchMenuDismissed] = React.useState(false)
-  const [activeNodeId, setActiveNodeId] = React.useState<string | null>(null)
+  const composing = React.useRef(false)
   const edgeMenuRef = React.useRef<HTMLDivElement | null>(null)
   const searchContainerRef = React.useRef<HTMLDivElement | null>(null)
   const iconSize = 16
@@ -219,7 +219,6 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
 
   React.useEffect(() => {
     setSearchMenuDismissed(false)
-    setActiveNodeId(null)
   }, [search])
 
   React.useEffect(() => {
@@ -246,7 +245,7 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
 
   const searchMenuVisible = Boolean(search.trim()) && !searchMenuDismissed
   const expanded = searchMenuVisible && searchResults.length > 0
-  const activeIndex = searchResults.findIndex(node => node.id === activeNodeId)
+  const [activeIndex, setActiveIndex, clearSelection] = useSuggestionSelection(searchResults, search, { selectFirst: false })
   const { listboxId, inputProps } = useComposerCombobox({
     open: expanded, count: searchResults.length, activeIndex
   })
@@ -255,16 +254,17 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
     if (activeOption) document.getElementById(activeOption)?.scrollIntoView?.({ block: "nearest" })
   }, [activeOption])
 
-  const dismissSearch = () => {
+  const dismissSearch = React.useCallback(() => {
     setSearchMenuDismissed(true)
-    setActiveNodeId(null)
-  }
+    clearSelection()
+  }, [clearSelection])
   const selectResult = (id: string) => {
     dismissSearch()
     onSelectSearchResult(id)
   }
   const handleSearchKey = (event: React.KeyboardEvent<HTMLInputElement>) => {
-    if (event.nativeEvent.isComposing) return
+    if (event.defaultPrevented || isComposerComposing(event, composing.current) ||
+      event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return
     const count = searchResults.length
     if (event.key === "Escape" && searchMenuVisible) {
       event.preventDefault()
@@ -275,7 +275,7 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
       const step = event.key === "ArrowDown" ? 1 : -1
       const start = activeIndex < 0 && step < 0 ? 0 : activeIndex
       setSearchMenuDismissed(false)
-      setActiveNodeId(searchResults[(start + step + count) % count].id)
+      setActiveIndex((start + step + count) % count)
     } else if (event.key === "Enter" && expanded && activeIndex >= 0) {
       event.preventDefault()
       selectResult(searchResults[activeIndex].id)
@@ -295,7 +295,7 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
     }
     document.addEventListener("pointerdown", handlePointerDown)
     return () => document.removeEventListener("pointerdown", handlePointerDown)
-  }, [searchMenuVisible])
+  }, [searchMenuVisible, dismissSearch])
 
   return (
     <div
@@ -382,7 +382,12 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
             value={search}
             onFocus={() => setSearchMenuDismissed(false)}
             onClick={() => setSearchMenuDismissed(false)}
-            onBlur={dismissSearch}
+            onCompositionStart={() => { composing.current = true }}
+            onCompositionEnd={() => { composing.current = false }}
+            onBlur={() => {
+              composing.current = false
+              dismissSearch()
+            }}
             onKeyDown={handleSearchKey}
             onChange={(event) => {
               setSearchMenuDismissed(false)

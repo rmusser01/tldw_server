@@ -5,7 +5,7 @@ import {
   type SlashCommandItem
 } from "@/components/Sidepanel/Chat/SlashCommandMenu"
 import { MentionsDropdown, type TabMentionGroup } from "./MentionsDropdown"
-import { isComposerComposing, useComposerCombobox } from "@/hooks/useComposerCombobox"
+import { handleSuggestionKey, isComposerComposing, useComposerCombobox, useSuggestionSelection } from "@/hooks/useComposerCombobox"
 import { useServerCapabilities } from "@/hooks/useServerCapabilities"
 import type { MentionPosition, TabInfo, TabNotice } from "@/hooks/useTabMentions"
 import { useNoteMentions } from "./hooks/useNoteMentions"
@@ -136,16 +136,15 @@ export const ComposerTextarea = React.memo(function ComposerTextarea({
     () => groupedTabs.flatMap((group) => group.items),
     [groupedTabs]
   )
-  const [selectedTabIndex, setSelectedTabIndex] = React.useState(0)
-  const tabActiveIndex = selectedTabIndex < orderedTabs.length ? selectedTabIndex : 0
+  const [tabActiveIndex, setSelectedTabIndex] = useSuggestionSelection(
+    orderedTabs, tabMentionsOpen ? `${mentionPosition?.start}:${mentionPosition?.query}` : null,
+    { loading: tabNotice?.loading }
+  )
   const tabCombobox = useComposerCombobox({
     open: tabMentionsOpen,
     count: orderedTabs.length,
     activeIndex: tabActiveIndex
   })
-  React.useEffect(() => {
-    setSelectedTabIndex(0)
-  }, [tabMentionsOpen, orderedTabs])
 
   const closeTabMentions = () => {
     onMentionsClose()
@@ -161,29 +160,16 @@ export const ComposerTextarea = React.memo(function ComposerTextarea({
       event.metaKey
     ) return false
 
-    switch (event.key) {
-      case "ArrowDown":
-      case "ArrowUp": {
-        const count = orderedTabs.length
-        if (count === 0) return false
-        event.preventDefault()
-        const direction = event.key === "ArrowDown" ? 1 : -1
-        setSelectedTabIndex((tabActiveIndex + direction + count) % count)
-        return true
-      }
-      case "Enter": {
-        event.preventDefault()
-        const tab = orderedTabs[tabActiveIndex]
-        if (tab) onMentionSelect(tab)
-        return true
-      }
-      case "Escape":
-        event.preventDefault()
-        closeTabMentions()
-        return true
-      default:
-        return false
+    // Tab reaches Refresh and Close. A pending mention must not submit the draft.
+    if (event.key === "Tab") return false
+    if (event.key === "Enter" && !orderedTabs.length) {
+      event.preventDefault()
+      return true
     }
+    return handleSuggestionKey(event, {
+      items: orderedTabs, activeIndex: tabActiveIndex, setActiveIndex: setSelectedTabIndex,
+      select: onMentionSelect, dismiss: closeTabMentions
+    })
   }
 
   const suggestionInputProps = noteMentions.open

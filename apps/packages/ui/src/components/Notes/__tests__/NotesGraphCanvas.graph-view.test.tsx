@@ -1001,6 +1001,43 @@ describe("NotesGraphToolbar controls", () => {
     expect(input).not.toHaveAttribute("aria-controls")
   })
 
+  it("keeps editing and composition keys out of graph navigation", () => {
+    render(<NotesGraphToolbar {...toolbarProps} />)
+    const input = screen.getByRole("combobox", { name: "Search loaded nodes" })
+    input.focus()
+    fireEvent.keyDown(input, { key: "ArrowDown" })
+    const first = input.getAttribute("aria-activedescendant")
+    for (const init of [{ shiftKey: true }, { ctrlKey: true }, { altKey: true }, { metaKey: true }, { keyCode: 229 }]) {
+      for (const key of ["ArrowDown", "Enter", "Escape"]) {
+        expect(fireEvent.keyDown(input, { key, ...init })).toBe(true)
+      }
+    }
+    fireEvent.compositionStart(input)
+    for (const key of ["ArrowUp", "Enter", "Escape"]) {
+      expect(fireEvent.keyDown(input, { key })).toBe(true)
+    }
+    fireEvent.compositionEnd(input)
+    expect(input).toHaveAttribute("aria-activedescendant", first)
+    expect(toolbarProps.onSelectSearchResult).not.toHaveBeenCalled()
+    fireEvent.keyDown(input, { key: "Enter" })
+    expect(toolbarProps.onSelectSearchResult).toHaveBeenCalledExactlyOnceWith("note:a")
+  })
+
+  it("tracks reordered graph results but retires a removed choice", () => {
+    const { rerender } = render(<NotesGraphToolbar {...toolbarProps} />)
+    const input = screen.getByRole("combobox", { name: "Search loaded nodes" })
+    input.focus()
+    fireEvent.keyDown(input, { key: "ArrowUp" })
+    const [alpha, beta] = toolbarProps.searchResults
+    rerender(<NotesGraphToolbar {...toolbarProps} searchResults={[beta, alpha]} />)
+    expect(input).toHaveAttribute("aria-activedescendant", screen.getByText(beta.label).id)
+    rerender(<NotesGraphToolbar {...toolbarProps} searchResults={[alpha]} />)
+    rerender(<NotesGraphToolbar {...toolbarProps} />)
+    expect(input).not.toHaveAttribute("aria-activedescendant")
+    fireEvent.keyDown(input, { key: "Enter" })
+    expect(toolbarProps.onSelectSearchResult).not.toHaveBeenCalled()
+  })
+
   it("dismisses results, reopens for keyboard or pointer use and announces no matches", () => {
     const { rerender } = render(<NotesGraphToolbar {...toolbarProps} />)
     const input = screen.getByRole("combobox", { name: "Search loaded nodes" })

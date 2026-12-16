@@ -276,6 +276,29 @@ describe("ComposerTextarea browser-tab suggestions", () => {
     expect(screen.queryByRole("listbox", { name: "Tab mention suggestions" })).toBeNull()
   })
 
+  it("retains a highlighted tab through loading and reordering only for the same mention", () => {
+    const props = tabProps()
+    const view = render(<ComposerTextarea {...props} />)
+    const input = screen.getByRole("textbox", { name: "Message input" })
+    input.focus()
+    fireEvent.keyDown(input, { key: "ArrowDown" })
+    const updated = { ...tabs[2], title: "Updated release notes" }
+    const refreshed = [tabs[1], tabs[0], updated]
+    view.rerender(<ComposerTextarea {...props} filteredTabs={[]} tabNotice={{ loading: true, text: "Loading" }} />)
+    expect(input).not.toHaveAttribute("aria-activedescendant")
+    fireEvent.keyDown(input, { key: "Enter" })
+    expect(props.onMentionSelect).not.toHaveBeenCalled()
+    view.rerender(<ComposerTextarea {...props} filteredTabs={refreshed} />)
+    const last = screen.getAllByRole("option")[2]
+    expect(last).toHaveTextContent(updated.title)
+    expect(input).toHaveAttribute("aria-activedescendant", last.id)
+    fireEvent.keyDown(input, { key: "Enter" })
+    expect(props.onMentionSelect).toHaveBeenCalledExactlyOnceWith(updated)
+    view.rerender(<ComposerTextarea {...props} filteredTabs={refreshed}
+      mentionPosition={{ start: 4, end: 5, query: "" }} />)
+    expect(input).toHaveAttribute("aria-activedescendant", screen.getAllByRole("option")[0].id)
+  })
+
   it("activates Refresh and Close from their buttons without selecting a tab", async () => {
     const user = userEvent.setup()
     const props = tabProps()

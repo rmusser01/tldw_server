@@ -49,6 +49,32 @@ export const isComposerComposing = (event: React.KeyboardEvent, typing = false) 
   typing || event.nativeEvent.isComposing || event.keyCode === 229 ||
   event.key === "Process" || event.key === "229"
 
+/** Follow an explicit choice by ID while the same query refreshes or reorders. */
+export function useSuggestionSelection(
+  items: readonly { id: string | number }[],
+  scope: string | null,
+  { loading = false, selectFirst = true } = {}
+) {
+  type Choice = { scope: string; id: string | number }
+  const [choice, setChoice] = React.useState<Choice | null>(null)
+  const indexOf = (current: Choice | null) => current && current.scope === scope
+    ? items.findIndex(item => item.id === current.id)
+    : -1
+  const fallback = selectFirst && items.length ? 0 : -1
+  const index = indexOf(choice)
+  // A loading list can temporarily omit every tab. A completed list retires missing IDs.
+  if (choice && (choice.scope !== scope || (!loading && index < 0))) setChoice(null)
+  const setIndex: React.Dispatch<React.SetStateAction<number>> = next => {
+    setChoice(current => {
+      const previous = indexOf(current)
+      const item = items[typeof next === "function" ? next(previous < 0 ? fallback : previous) : next]
+      return item && scope !== null ? { scope, id: item.id } : null
+    })
+  }
+  const clear = React.useCallback(() => setChoice(null), [])
+  return [index < 0 ? fallback : index, setIndex, clear] as const
+}
+
 type SuggestionKeys<T> = {
   items: readonly T[]
   activeIndex: number

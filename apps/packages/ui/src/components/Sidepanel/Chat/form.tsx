@@ -112,7 +112,7 @@ import { PromptAssistComposerAction } from "@/components/Chat/composer/PromptAss
 import { ContextChips } from "@/components/Sidepanel/Chat/ContextChips"
 import { SlashCommandMenu } from "@/components/Sidepanel/Chat/SlashCommandMenu"
 import { MentionsMenu, type MentionMenuItem } from "@/components/Sidepanel/Chat/MentionsMenu"
-import { handleSuggestionKey, isComposerComposing, useComposerCombobox } from "@/hooks/useComposerCombobox"
+import { handleSuggestionKey, isComposerComposing, useComposerCombobox, useSuggestionSelection } from "@/hooks/useComposerCombobox"
 import {
   shouldEnableOptionalResource,
   useChatSurfaceCoordinatorStore
@@ -576,7 +576,6 @@ export const SidepanelForm = ({
   )
   const documentWebUiHandoffRef = React.useRef<AbortController | null>(null)
   React.useLayoutEffect(() => () => documentWebUiHandoffRef.current?.abort(), [])
-  const [mentionActiveIndex, setMentionActiveIndex] = React.useState(0)
   const [dictationAutoFallbackEnabled] = useStorage(
     "dictation_auto_fallback",
     false
@@ -1905,20 +1904,13 @@ export const SidepanelForm = ({
   }, [filteredTabs, mentionQuery, staticMentionItems, tabMentionsEnabled])
 
   const showMentionMenu = Boolean(mentionPosition) && tabMentionsEnabled
+  const [mentionActiveIndex, setMentionActiveIndex] = useSuggestionSelection(
+    mentionItems, showMentionMenu ? `${mentionPosition?.start}:${mentionQuery}` : null,
+    { loading: tabNotice?.loading }
+  )
   // The textarea points into whichever suggestion menu shows (AX-12).
   const slashCombobox = useComposerCombobox({ open: showSlashMenu, count: filteredSlashCommands.length, activeIndex: slashActiveIndex })
   const mentionCombobox = useComposerCombobox({ open: showMentionMenu, count: mentionItems.length, activeIndex: mentionActiveIndex })
-
-  React.useEffect(() => {
-    if (!showMentionMenu) {
-      setMentionActiveIndex(0)
-      return
-    }
-    setMentionActiveIndex((prev) => {
-      if (mentionItems.length === 0) return 0
-      return Math.min(prev, mentionItems.length - 1)
-    })
-  }, [mentionItems.length, showMentionMenu])
 
   const handleMentionSelect = React.useCallback(
     (item: MentionMenuItem) => {
