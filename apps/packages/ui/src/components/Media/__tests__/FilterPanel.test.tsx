@@ -424,4 +424,27 @@ describe('FilterPanel', () => {
     expect(keywordsToggle).toHaveAttribute('aria-expanded', 'false')
     expect(screen.queryByLabelText('Filter by keyword')).not.toBeInTheDocument()
   })
+
+  it('hides the filter controls behind a Filters disclosure when collapsed', () => {
+    const onToggleCollapsed = vi.fn()
+    renderFilterPanel({ collapsed: true, onToggleCollapsed })
+
+    const toggle = screen.getByRole('button', { name: /^Filters/ })
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    // The body is not rendered, so the button must not point at its id.
+    expect(toggle).not.toHaveAttribute('aria-controls')
+    expect(screen.queryByRole('combobox', { name: 'Sort by' })).not.toBeInTheDocument()
+
+    fireEvent.click(toggle)
+    expect(onToggleCollapsed).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows the filter controls when the disclosure is expanded', () => {
+    renderFilterPanel({ collapsed: false, onToggleCollapsed: vi.fn() })
+
+    const toggle = screen.getByRole('button', { name: /^Filters/ })
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    expect(document.getElementById(toggle.getAttribute('aria-controls')!)).toBeInTheDocument()
+    expect(screen.getByRole('combobox', { name: 'Sort by' })).toBeInTheDocument()
+  })
 })

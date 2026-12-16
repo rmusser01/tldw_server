@@ -266,7 +266,7 @@ export const MediaReviewPage: React.FC<MediaReviewPageProps> = ({ initialFilters
             </span>
           )}
         </div>
-        <span className="text-text-muted/60">
+        <span className="text-text-muted">
           {t('mediaPage.statusHelpHint', '? for shortcuts')}
         </span>
       </div>

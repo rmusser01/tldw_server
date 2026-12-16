@@ -305,9 +305,6 @@ export const PlaygroundContextRail = ({
         title={t("cockpit.instructions", "Instructions")}
         defaultOpen={!setupRecoveryMode}
       >
-        <p className="text-xs text-text-muted">
-          {t("cockpit.prompt", "Prompt")}
-        </p>
         <p className={cockpitRailStyles.value}>{promptManagementLabel}</p>
         {promptSelected && promptManagementDetail && (
           <p className={cockpitRailStyles.muted}>{promptManagementDetail}</p>
@@ -318,10 +315,10 @@ export const PlaygroundContextRail = ({
             <button
               type="button"
               className={railActionClass}
-              aria-label={t("cockpit.clearPrompt", "Clear prompt")}
+              aria-label={t("cockpit.clearPrompt", "Clear instructions")}
               onClick={clearPromptFromRail}
             >
-              {t("cockpit.clearPrompt", "Clear prompt")}
+              {t("cockpit.clearPrompt", "Clear instructions")}
             </button>
           )}
         </div>
@@ -364,7 +361,7 @@ export const PlaygroundContextRail = ({
                         </span>
                         {source.state && source.state !== "active" && (
                           <span
-                            className={`rounded-full border px-1.5 py-0.5 text-[10px] ${sourceStateClass(
+                            className={`rounded-full border px-1.5 py-0.5 text-caption ${sourceStateClass(
                               source.state,
                             )}`}
                           >

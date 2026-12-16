@@ -9,9 +9,7 @@ import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
-from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.exceptions import TransactionError
-from tldw_Server_API.app.core.AuthNZ.settings import get_settings
 from tldw_Server_API.app.core.DB_Management.Resource_Daily_Ledger import (
     LedgerEntry,
     ResourceDailyLedger,
@@ -20,25 +18,6 @@ from tldw_Server_API.app.core.Resource_Governance import MemoryResourceGovernor,
 
 pytestmark = [pytest.mark.unit, pytest.mark.rate_limit]
 INTEGER_CEILING = (1 << 63) - 1
-
-
-@pytest.fixture
-async def ledger(tmp_path, monkeypatch):
-    """Use an owned SQLite pool without changing the process-wide pool."""
-    config = get_settings().model_copy(
-        update={
-            "AUTH_MODE": "single_user",
-            "DATABASE_URL": f"sqlite:///{tmp_path / 'reconciliation.db'}",
-        }
-    )
-    pool = DatabasePool(settings=config)
-    result = ResourceDailyLedger(db_pool=pool)
-    await result.initialize()
-    monkeypatch.setattr(daily_caps, "_daily_ledger", result)
-    try:
-        yield result
-    finally:
-        await pool.close()
 
 
 @pytest.fixture
@@ -834,3 +813,93 @@ async def test_postgres_downward_adjustment_parity(isolated_test_environment):
     replay = await pg_ledger.consume_if_within_cap(entry, daily_cap=INTEGER_CEILING)
     assert replay.allowed and not replay.inserted
     assert await pg_ledger.total_for_day("user", "reconcile", "minutes") == 0
+
+
+@pytest.mark.parametrize("bottleneck", ["requests", "tokens", "streams", "jobs"])
+async def test_all_live_capacity_is_reserved_together_after_daily_read(ledger, monkeypatch, bottleneck):
+    """Both callers read headroom before either can finish its durable daily check."""
+    from tldw_Server_API.app.core.Resource_Governance import governor
+
+    limits = {"requests": "rpm", "tokens": "per_min", "streams": "max_concurrent", "jobs": "max_concurrent"}
+    policy = {name: {field: 1 if name == bottleneck else 2} for name, field in limits.items()}
+    policy.update(scopes=["global", "user"], minutes={"daily_cap": 10})
+    gov = MemoryResourceGovernor(policies={"p": policy}, time_source=lambda: 1000.0)
+    gate = asyncio.Barrier(2)
+    original = governor.check_daily_cap
+
+    async def staged_read(**kwargs):
+        result = await original(**kwargs)
+        await asyncio.wait_for(gate.wait(), timeout=5)
+        return result
+
+    monkeypatch.setattr(governor, "check_daily_cap", staged_read)
+    categories = {name: {"units": 1} for name in (*limits, "minutes")}
+    requests = [RGRequest(entity=f"user:{i}", categories=categories, tags={"policy_id": "p"}) for i in range(2)]
+    results = await asyncio.gather(*(gov.reserve(req, op_id=f"op-{i}") for i, req in enumerate(requests)))
+    assert sorted((decision.allowed, bool(handle)) for decision, handle in results) == [(False, False), (True, True)]
+    for i, (decision, _) in enumerate(results):
+        assert await ledger.total_for_day("user", str(i), "minutes") == int(decision.allowed)
+        assert await gov.reserve(requests[i], op_id=f"op-{i}") == results[i]
+    loser = next(i for i, (decision, _) in enumerate(results) if not decision.allowed)
+    denied = results[loser][0]
+    assert denied.details["categories"][bottleneck]["allowed"] is False
+    assert denied.retry_after > 0
+    for name, field in limits.items():
+        limit = policy[name][field]
+        probe = RGRequest(entity=f"user:{loser}", categories={name: {"units": 1}}, tags={"policy_id": "p"})
+        assert (await gov.check(probe)).details["categories"][name]["remaining"] == limit - 1
+
+async def test_cancelled_memory_admission_same_operation_retry_charges_daily(ledger, monkeypatch):
+    from tldw_Server_API.app.core.Resource_Governance import governor
+
+    gov = _governor(daily_cap=4)
+    req = RGRequest(entity="user:cancel", categories={"minutes": {"units": 3}, "tokens": {"units": 1}}, tags={"policy_id": "p"})
+    ready = asyncio.Event()
+    spend = governor.consume_daily_cap
+
+    async def pause_next_category(**kwargs):
+        if kwargs["category"] == "tokens":
+            ready.set()
+            await asyncio.Future()
+        return await spend(**kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(governor, "consume_daily_cap", pause_next_category)
+        attempt = asyncio.create_task(gov.reserve(req, op_id="same"))
+        await asyncio.wait_for(ready.wait(), timeout=5)
+        assert await ledger.total_for_day("user", "cancel", "minutes") == 3
+        attempt.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await attempt
+    assert await ledger.total_for_day("user", "cancel", "minutes") == 0
+    result = await gov.reserve(req, op_id="same")
+    assert result[0].allowed and result[1]
+    assert await gov.reserve(req, op_id="same") == result
+    assert await ledger.total_for_day("user", "cancel", "minutes") == 3
+
+
+async def _verify_unpublished_charge_fence(ledger):
+    entry = _entry(4)
+    day = entry.occurred_at.date().isoformat()
+    first = await ledger.consume_if_within_cap(entry, daily_cap=5)
+    assert first.inserted and first.entry_id is not None
+    assert not await ledger.discard_unpublished(replace(entry, units=3), day_utc=day, entry_id=first.entry_id)
+    assert await ledger.discard_unpublished(entry, day_utc=day, entry_id=first.entry_id)
+    replacement = await ledger.consume_if_within_cap(entry, daily_cap=5)
+    assert replacement.inserted and replacement.entry_id != first.entry_id
+    assert not await ledger.discard_unpublished(entry, day_utc=day, entry_id=first.entry_id)
+    assert await ledger.adjust_downward(replace(entry, units=0), day_utc=day)
+    assert not await ledger.discard_unpublished(entry, day_utc=day, entry_id=replacement.entry_id)
+    replay = await ledger.consume_if_within_cap(entry, daily_cap=5)
+    assert replay.allowed and not replay.inserted and replay.used == 0
+
+
+async def test_sqlite_unpublished_rollback_only_removes_its_original_charge(ledger):
+    await _verify_unpublished_charge_fence(ledger)
+
+
+@pytest.mark.integration
+async def test_postgres_unpublished_rollback_only_removes_its_original_charge(isolated_test_environment):
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+
+    await _verify_unpublished_charge_fence(ResourceDailyLedger(db_pool=await get_db_pool()))

@@ -15,3 +15,15 @@ Preserve text ownership, drafts, IME input, slash commands, mentions, privacy lo
 ADR required: no. This changes presentation and disclosure within existing shared UI boundaries; storage, server APIs, provider integration, and security ownership do not change.
 
 Validation: focused component and integration tests, responsive browser checks at 1440×1000 and 390×844 in light and dark themes, composer-scoped axe checks, optional-shell delivery checks, TypeScript, scoped ESLint, Bandit applicability check, and a bounded Impeccable review.
+
+## Tools panel review follow-up (2026-12-10)
+
+A heuristic review of the open Tools panel found controls that did not say what they do. The quick wins:
+
+- Search & Context keeps one name; its open state shows with the shared on-state tint and `aria-expanded`, not a "Close …" label plus `aria-pressed`.
+- The OpenUI toggle is named "Interactive response" (matching the "Interactive response on" status), with the tooltip keeping the OpenUI name, and uses the shared text-control size.
+- Improve prompt shows its name beside the icon in Tools (`showLabel`); the side panel keeps the icon-only trigger.
+- At-rest Truncation and Context mix readouts leave Tools. As warnings they still join the active-context strip; the token meter's context window dialog keeps both figures.
+- "Chat settings" uses sentence case like its neighbours.
+
+Deferred to the panel restructure (rows with inline values, one home per feature): removing Modes, which still backs the `toggle_modes` shortcut and the "Review modes"/"Adjust modes" conflict actions; merging Character, Avatar and Role-play setup; clearer MCP and Avatar names. More tools moves into the composer bar separately.

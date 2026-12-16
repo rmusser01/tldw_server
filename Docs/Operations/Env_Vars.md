@@ -42,6 +42,8 @@ Note: Secrets should be set via environment or `.env`. `config.txt` is supported
 
 Operational notes:
 - For multi-worker deployments, prefer `CIRCUIT_BREAKER_REGISTRY_MODE=persistent`.
+- In persistent mode, `half_open_calls` counts unexpired probe leases across workers. A replacement worker can continue a partially completed recovery once a slot is available. The admin listing reads source membership, recovery state and active leases in one registry snapshot.
+- A probe that finishes after its lease expires still returns its provider result or error to the caller. Only a result recorded while its lease is live can count toward the shared recovery threshold or reopen the breaker.
 - If `CIRCUIT_BREAKER_PERSIST_MAX_RETRIES` is too low under heavy write contention, `circuit_breaker_persist_conflicts_total` may spike and stale local mutations can be dropped after retry exhaustion.
 - If `CIRCUIT_BREAKER_HALF_OPEN_LEASE_TTL_SECONDS` is too high, abandoned probe slots take longer to self-heal; if too low, long-running probes can lose their lease before completion.
 
@@ -294,7 +296,7 @@ These settings are environment-only (including values supplied through `.env`); 
 
 ## Chatbooks
 - `CHATBOOKS_JOBS_BACKEND`: Backend is fixed to "core"; this environment variable exists for compatibility and is ignored.
-- `CHATBOOKS_CORE_WORKER_ENABLED`: Enable shared Chatbooks worker when backend=core (default `true`).
+- `CHATBOOKS_CORE_WORKER_ENABLED`: Enable the in-process Chatbooks worker outside sidecar mode (default `true`).
 - `CHATBOOKS_SIGNED_URLS`: Require HMAC-signed download URLs (`true|false`, default `false`).
 - `CHATBOOKS_SIGNING_SECRET`: Secret key used for download URL signing (required when signed URLs are enabled).
 - `CHATBOOKS_ENFORCE_EXPIRY`: Enforce job `expires_at` on download (`true|false`, default `true`).
@@ -317,6 +319,14 @@ The first time the worker runs, the server records the date in `Databases/notes_
 - `NOTES_TRASH_RETENTION_DAYS`: Days a note stays in Trash before the worker deletes it (default `30`). `0` or less turns the worker off, and `GET /api/v1/notes/trash` then reports `trash_retention_days: null`.
 - `NOTES_TRASH_PURGE_INTERVAL_SEC`: Seconds between passes (default `86400`, minimum `60`).
 - `NOTES_TRASH_PURGE_BATCH`: Notes purged per owner per query (default `200`, clamped to `1..1000`).
+
+## Sync v2 Outbox
+A chat a completion saves without a Sync selection is published to the owner's Sync v2 devices through an outbox (#3182): the save records what it wrote, and a drain publishes it. A direct message or chat delete, and a Notes Trash purge, whose id-only tombstone Sync could not take at once wait there too. The outbox is drained right after a completion's last save, at the start of the owner's next device push or pull, and by a background sweep that catches what neither published (a blocked dataset, a busy projection fence, a Sync outage). Within one process an owner is drained by one drain at a time; a drain that finds the owner taken leaves the rows to it. None of these drains ever fails a save, a reply, a push or a pull. A completion's reply never waits for its drain, which runs in the background. A push or pull waits for its drain first, at most `SYNC_V2_OUTBOX_DRAIN_REQUEST_WAIT_SEC`, so the device receives the rows in that exchange. Settings are read by `core/config_sections/sync_outbox.py`.
+- `SYNC_V2_OUTBOX_DRAIN_ENABLED`: Run the background sweep (`true|false`). Unset means on, except in test mode, where it is off like the Notes Trash worker. The drains after a save and at a push or pull run either way.
+- `SYNC_V2_OUTBOX_DRAIN_INTERVAL_SEC`: Seconds between sweeps (default `300`, minimum `30`). Each process's first sweep waits a random part of it, up to a quarter, so processes started together do not sweep together.
+- `SYNC_V2_OUTBOX_DRAIN_BATCH`: Outbox rows drained per owner per sweep, and the most rows a drain after a save or at a push or pull looks at (default `200`, clamped to `1..1000`).
+- `SYNC_V2_OUTBOX_DRAIN_REQUEST_WAIT_SEC`: Seconds a device's push or pull waits for its drain before it goes on (default `2`, clamped to `0..30`, fractions allowed). A drain still running then finishes in the background, and the devices get the rows on their next pull. `0` starts the drain without waiting. This bounds the wait, not the drain: a drain still running keeps the owner's Sync projection fence, so a push's own envelopes can queue behind it, on PostgreSQL for up to the fence's 10-second lock timeout, after which the push answers a retryable `sync_projection_busy` for them. A completion's reply does not use this wait.
+- `SYNC_V2_OUTBOX_STALE_WARN_SEC`: A row still waiting to be published this many seconds after it was saved is logged once as a warning by the sweep (default `86400`, minimum `60`, maximum `31536000`, a year; a larger value is clamped to it).
 
 ## Flashcards
 - `FLASHCARDS_IMPORT_MAX_BODY_BYTES`: Maximum HTTP request body size in bytes (including JSON framing or multipart headers/boundaries) for flashcard text imports (`/api/v1/flashcards/import` and `/api/v1/flashcards/import/json`, default `67108864` / 64 MiB; values below `1` clamp to `1`).
@@ -637,6 +647,13 @@ Quick start (local dev):
 - `MODELSTUDIO_IMAGE_REGION`: Region preset for Model Studio image backend when no explicit base URL override is set (`sg|cn|us`).
 - `MODELSTUDIO_IMAGE_MODEL`: Env override for Model Studio default image model.
 
+## Web Search - DeepSeek
+- `DEEPSEEK_SEARCH_API_KEY`: API key for DeepSeek's standalone Search API (`POST https://api.deepseek.com/v1/tools/search`). Precedence: explicit argument > `DEEPSEEK_SEARCH_API_KEY` > `SEARCH_ENGINE_API_KEY_DEEPSEEK` > `[Search-Engines] search_engine_api_key_deepseek` > `DEEPSEEK_API_KEY` > `[API] deepseek_api_key`.
+- `SEARCH_ENGINE_API_KEY_DEEPSEEK`: Alias for `DEEPSEEK_SEARCH_API_KEY`.
+- `DEEPSEEK_SEARCH_API_URL`: Override URL for DeepSeek Search API (default `https://api.deepseek.com/v1/tools/search`). Overrides `SEARCH_ENGINE_API_URL_DEEPSEEK` and `[Search-Engines] search_engine_api_url_deepseek`.
+- `SEARCH_ENGINE_API_URL_DEEPSEEK`: Alias for `DEEPSEEK_SEARCH_API_URL`.
+- `DEEPSEEK_SEARCH_NEED_CONTENT`: Default `need_content` boolean for DeepSeek search requests (`true|false`, default `false`). Overrides `[Search-Engines] search_engine_deepseek_need_content`; per-request `deepseek_need_content` takes precedence when provided.
+
 ## MCP Unified
 - `MCP_JWT_SECRET`: Secret used by the MCP server for issuing/verifying tokens.
 - `MCP_API_KEY_SALT`: Salt used for API key hashing/derivation.
@@ -695,7 +712,7 @@ Quick start (local dev):
 - `SCHEDULER_DATABASE_URL`: Database URL for the core task scheduler. Defaults to `sqlite:///PROJECT_ROOT/Databases/scheduler.db` (test mode uses a per-process temp file). Set this to place the scheduler DB alongside other DBs.
 - `SCHEDULER_BASE_PATH`: Base path for the scheduler’s payload storage. Defaults to `PROJECT_ROOT/Databases/scheduler`.
 - `WORKFLOWS_SCHEDULER_DATABASE_URL`: Optional override for the Workflows Scheduler (cron) persistence; if using SQLite and not set, it defaults to the per-user path under `USER_DB_BASE_DIR/<user_id>/workflows/workflows_scheduler.db`.
-- `WORKFLOWS_SCHEDULER_RESCAN_SEC`: Seconds between recurring schedule reconciliations. Defaults to `30`.
+- `WORKFLOWS_SCHEDULER_RESCAN_SEC` sets the number of seconds between recurring schedule reconciliations. An unset, empty, or invalid value uses `30`. Integers below `1` use one second. Set `WORKFLOWS_SCHEDULER_ENABLED=false` to turn off the recurring scheduler.
 - `POINTS_MODEL_PATH`: HF model path when running locally (e.g., `tencent/POINTS-Reader`).
 - `POINTS_PROMPT`: Optional prompt override.
 
@@ -756,9 +773,9 @@ Operator notes:
   - `OTEL_METRICS_EXPORTER`: Comma list of metrics exporters (`prometheus` by default).
   - `OTEL_TRACES_EXPORTER`: Comma list of traces exporters (`console` by default).
 
-- Prometheus (pull/endpoint exporter)
-  - `PROMETHEUS_HOST`: Bind host for Prometheus exporter (default `0.0.0.0`).
-  - `PROMETHEUS_PORT`: Bind port for Prometheus exporter (default `9090`).
+- Prometheus scraping
+  - The ASGI server serves `/metrics` and `/api/v1/metrics/text` on its configured host and port. Point the scraper at this address and provide credentials with the `system.logs` permission.
+  - `PROMETHEUS_HOST` and `PROMETHEUS_PORT` are legacy telemetry configuration values. Configure the app listener with the ASGI server's host and port options.
 
 - OTLP (push exporters for traces/metrics)
   - `OTEL_EXPORTER_OTLP_ENDPOINT`: e.g., `http://otel-collector:4317`.
@@ -768,7 +785,7 @@ Operator notes:
 
 Notes
 - Metrics/OTEL wiring is initialized in the server; see `tldw_Server_API/app/core/Metrics/telemetry.py` for defaults.
-- When `OTEL_METRICS_EXPORTER` includes `prometheus`, the server exposes a scrape endpoint consumed by Prometheus; the port/host are controlled by `PROMETHEUS_*` above.
+- Including `prometheus` in `OTEL_METRICS_EXPORTER` adds OpenTelemetry measurements to the existing scrape routes. The monitoring Compose configuration scrapes `app:8000` and exposes the Prometheus service on port `9090`.
 
 ### Quick Defaults
 
@@ -786,8 +803,8 @@ Notes
 | `METRICS_CUMULATIVE_SERIES_MAX_PER_METRIC` | `10000`   | Hard cap for cumulative label sets per metric |
 | `OTEL_METRICS_EXPORTER`         | `prometheus`        | Comma-separated exporters |
 | `OTEL_TRACES_EXPORTER`          | `console`           | Comma-separated exporters |
-| `PROMETHEUS_HOST`               | `0.0.0.0`           | Bind host for Prometheus exporter |
-| `PROMETHEUS_PORT`               | `9090`              | Bind port for Prometheus exporter |
+| `PROMETHEUS_HOST`               | `127.0.0.1`         | Legacy telemetry configuration value |
+| `PROMETHEUS_PORT`               | `9090`              | Legacy telemetry configuration value |
 | `OTEL_EXPORTER_OTLP_ENDPOINT`   | (empty)             | e.g., `http://otel-collector:4317` |
 | `OTEL_EXPORTER_OTLP_PROTOCOL`   | `grpc`              | `grpc` or `http/protobuf` |
 | `OTEL_EXPORTER_OTLP_HEADERS`    | (empty)             | Optional headers string |

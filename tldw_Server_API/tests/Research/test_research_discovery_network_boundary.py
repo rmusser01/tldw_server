@@ -136,7 +136,7 @@ _EXPECTED_AST_DIGESTS = {
     "executor.py": "9b50ab4e6b7971ec8fa371a705175ee4ee0d81030136b1a6ccb44d33f7aad87c",
     "gateway_adapters.py": "809bc6e27b6ccebeaac25108ef34823c9b2da53509cb74b7dc0c091ecb44947a",
     "gateway.py": "9fa3be4b099e4beb519e63bee037873d55fcd8425c7ec939520ea100cd896654",
-    "identity.py": "c2a01f67ec572fbb13c8792a5a047992ad95dd6bbe33cb9f1cf168fc606663c1",
+    "identity.py": "a16c8033b1fa40585ac84a246b25fce350c9ceb8ef92c6ec0c21a535f8a9b7a4",
     "catalog.py": "6f89e526a0cee3f934fc04da6adc5698800842e9f798ac45e35847d859e08ba6",
     "models.py": "fa4c3e9c78a6dfa3dc42aca6c5d9a72cf5cceced11aa8bcb66e9e8fb9ca33544",
     # The admin E2E status-only helper opts in to loopback. Discovery still

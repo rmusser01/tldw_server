@@ -87,6 +87,19 @@ async def test_malformed_provider_urls_cannot_abort_or_leak_into_snapshot(tmp_pa
     assert "SECRET" not in str(response)
 
 
+def test_filter_snapshot_only_expands_dataclass_instances():
+    """A class used as custom filter metadata follows the normal string fallback."""
+    from dataclasses import dataclass
+
+    from tldw_Server_API.app.core.Research.discovery.payloads import to_jsonable
+
+    @dataclass
+    class Rule:
+        year: int
+
+    assert to_jsonable([Rule(2025), Rule]) == [{"year": 2025}, str(Rule)]
+
+
 def test_only_non_json_filters_require_post_sanitization_validation():
     from tldw_Server_API.app.core.Research.discovery.payloads import validate_filter_bounds
 
@@ -875,16 +888,3 @@ def test_default_service_wires_first_slice_adapter_registry():
         "figshare",
         "osf",
     }.issubset(service.adapter_names)
-
-
-def test_filter_snapshot_only_expands_dataclass_instances():
-    """A class used as custom filter metadata follows the normal string fallback."""
-    from dataclasses import dataclass
-
-    from tldw_Server_API.app.core.Research.discovery.payloads import to_jsonable
-
-    @dataclass
-    class Rule:
-        year: int
-
-    assert to_jsonable([Rule(2025), Rule]) == [{"year": 2025}, str(Rule)]

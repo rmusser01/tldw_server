@@ -32,6 +32,7 @@ from .schemas import (
     ActionResult,
     ActionType,
     ParsedIntent,
+    VoiceCommand,
     VoiceIntent,
     VoiceSessionContext,
     VoiceSessionState,
@@ -404,8 +405,6 @@ class VoiceCommandRouter:
 
         Returns a list of step dicts, each with keys: name, passed, message, details.
         """
-        from .schemas import ActionType  # already imported at module level, but explicit
-
         steps: list[dict[str, Any]] = []
 
         # ---- Step 1: config_schema -- basic structural checks ----
@@ -1147,7 +1146,8 @@ class VoiceCommandRouter:
         message = intent.action_config.get("message", intent.raw_text)
 
         try:
-            from tldw_Server_API.app.core.LLM_Calls.LLM_API_Calls_Unified import chat_api_call_async
+            from tldw_Server_API.app.core.LLM_Calls import gateway as llm_gateway
+            from tldw_Server_API.app.core.LLM_Calls.provider_results import extract_response_content
 
             # Build conversation context
             session.get_context_messages(max_turns=5)
@@ -1157,15 +1157,17 @@ class VoiceCommandRouter:
 Avoid using markdown, code blocks, or special formatting.
 Respond conversationally and get straight to the point."""
 
-            response = await chat_api_call_async(
-                input_data=message,
-                custom_prompt=system_prompt,
+            llm_response = await llm_gateway.perform_chat_api_call_async(
+                messages_payload=[{"role": "user", "content": message}],
+                system_message=system_prompt,
                 api_endpoint="openai",
                 api_key=None,
                 temp=0.7,
                 max_tokens=150,
+                streaming=False,
                 llm_surface="voice.assistant",
             )
+            response = extract_response_content(llm_response)
 
             if not response:
                 response = "I'm not sure how to respond to that."
@@ -1185,12 +1187,12 @@ Respond conversationally and get straight to the point."""
                 error_message="LLM API not available",
             )
         except Exception as e:
-            logger.error(f"LLM chat failed: {e}")
+            logger.error("LLM chat failed ({})", type(e).__name__)
             return ActionResult(
                 success=False,
                 action_type=ActionType.LLM_CHAT,
                 response_text="I encountered an error generating a response.",
-                error_message=str(e),
+                error_message="LLM request failed",
             )
 
     # Built-in command handlers

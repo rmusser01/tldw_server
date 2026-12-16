@@ -267,6 +267,10 @@ async def run_storage_cleanup_cycle(
         stats["temp_deleted"] = temp_stats.get("files_deleted", 0)
         stats["temp_bytes_freed"] = temp_stats.get("bytes_freed", 0)
 
+        from tldw_Server_API.app.core.Audio_Studio.section_audio_storage import sweep_expired_section_audio_owners
+
+        await sweep_expired_section_audio_owners()
+
         stats["completed_at"] = datetime.now(timezone.utc).isoformat()
 
         if stats["expired_deleted"] > 0 or stats["trash_purged"] > 0:

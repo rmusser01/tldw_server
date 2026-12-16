@@ -19,7 +19,7 @@ from httpx import ASGITransport, AsyncClient
 from starlette.requests import Request
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
-from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
+from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.migrations import ensure_authnz_tables
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.repos.billing_repo import AuthnzBillingRepo
@@ -168,7 +168,6 @@ async def billing_api(tmp_path, monkeypatch, request):
         return pool
 
     monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.database.get_db_pool", _fake_get_db_pool)
-    app.dependency_overrides[get_db_pool] = _fake_get_db_pool  # the router's billing-schema check
     app.dependency_overrides[get_auth_principal] = _admin_principal_override
     reset_lifecycle_state(app)
     try:
@@ -194,6 +193,25 @@ async def test_unprovisioned_billing_returns_not_available(billing_api) -> None:
         assert response.json() == {"detail": "Billing is not available on this server."}, route
 
 
+@pytest.mark.parametrize("route", ["overview", "subscriptions", "events"])
+async def test_admin_billing_reuses_the_schema_checked_repository(billing_api, monkeypatch, route) -> None:
+    from tldw_Server_API.app.core.AuthNZ.repos import billing_repo
+
+    client, _conn = billing_api
+    repositories = []
+
+    def record_repository(*args, **kwargs):
+        repo = AuthnzBillingRepo(*args, **kwargs)
+        repositories.append(repo)
+        return repo
+
+    monkeypatch.setattr(billing_repo, "AuthnzBillingRepo", record_repository)
+    response = await client.get(f"/api/v1/admin/billing/{route}")
+
+    assert response.status_code == 200, response.text
+    assert len(repositories) == 1
+
+
 @pytest.mark.parametrize("billing_api", [False], indirect=True, ids=["public-schema"])
 async def test_unprovisioned_billing_checks_the_admin_role_first(billing_api) -> None:
     client, _conn = billing_api
@@ -213,6 +231,7 @@ async def test_partial_billing_schema_keeps_operational_errors_visible(billing_a
     overview = await client.get("/api/v1/admin/billing/overview")
     events = await client.get("/api/v1/admin/billing/events")
     assert overview.status_code == 500
+    assert "not available" not in overview.text.lower()
     assert overview.json()["error"]["code"] == "internal_server_error"
     assert events.status_code == 200
     assert events.json() == {"items": [], "total": 0}

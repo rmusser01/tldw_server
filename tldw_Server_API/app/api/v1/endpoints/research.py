@@ -100,6 +100,9 @@ def _get_phase1_fatal_error(phase1: dict[str, Any]) -> HTTPException | None:
     if not error_message:
         return None
 
+    if web_results.get("error_type") == "validation_error":
+        return HTTPException(status_code=422, detail=str(error_message))
+
     return HTTPException(status_code=502, detail="Websearch failed")
 
 #
@@ -405,6 +408,7 @@ async def websearch_endpoint(
             "searx_url": payload.searx_url,
             "searx_json_mode": payload.searx_json_mode,
             "google_domain": payload.google_domain,
+            "deepseek_need_content": payload.deepseek_need_content,
             "boards": payload.boards,
             "max_threads_per_board": payload.max_threads_per_board,
             "max_archived_threads_per_board": payload.max_archived_threads_per_board,

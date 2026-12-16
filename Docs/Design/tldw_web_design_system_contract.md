@@ -422,6 +422,11 @@ by reason, and syntax limitations. Findings carry surface, rule, path, one-based
 line/column, value, owner, classification, reason, and supported token suggestions.
 Inspect JSON for entries omitted from the summary.
 
+The `cross-surface-color-class` diagnostic identifies color tokens declared by
+another app theme that are missing from the current surface's static palette.
+The scan recognizes local utilities such as `shadow-card` before checking for
+a missing color token.
+
 `sourceCommit` identifies checked-out HEAD, not necessarily the analyzed bytes.
 `dirtySource` includes relevant tracked edits/deletions, included untracked source,
 and changes to reporter/token/configuration inputs or exceptions. A clean scan
