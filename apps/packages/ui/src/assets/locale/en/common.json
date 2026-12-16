@@ -103,6 +103,7 @@
     "downloadCsv": "Download CSV",
     "scrollForMore": "Scroll for more columns →",
     "label": "Table",
+    "unnamedColumn": "Column {{number}}",
     "labelWithColumns": "Table: {{columns}}"
   },
   "webSearch": "Searching the web",

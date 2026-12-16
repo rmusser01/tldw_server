@@ -33,7 +33,7 @@ const LABEL_COLUMN_LIMIT = 4
 function columnSummary(table: HTMLTableElement | null): string {
   if (!table) return ""
   const headers = Array.from(table.querySelectorAll("thead th"))
-    .map((cell) => (cell.textContent || "").trim())
+    .map((cell) => cell.textContent?.trim() || cell.getAttribute("aria-label")?.trim())
     .filter(Boolean)
   const shown = headers.slice(0, LABEL_COLUMN_LIMIT).join(", ")
   return headers.length > LABEL_COLUMN_LIMIT ? `${shown}, …` : shown
@@ -45,13 +45,15 @@ function tableRegionName(table: HTMLTableElement | null): string {
   return caption || columnSummary(table)
 }
 
-function syncStackedTable(table: HTMLTableElement): void {
+function syncStackedTable(table: HTMLTableElement, columnName: (number: number) => string) {
   const head = table.tHead
   const headerRow = head?.rows[0]
   const headers = Array.from(headerRow?.cells ?? [])
   const groups = Array.from(table.tBodies)
   const rows = groups.flatMap((group) => Array.from(group.rows))
-  const labels = headers.map((cell) => cell.textContent?.replace(/\s+/g, " ").trim() ?? "")
+  const labels = headers.map((cell) =>
+    cell.textContent?.replace(/\s+/g, " ").trim() || cell.getAttribute("aria-label")?.trim()
+  )
   const isUnmerged = (cell: HTMLTableCellElement) => cell.colSpan === 1 && cell.rowSpan === 1
 
   // Only ordinary text headings can become labels. Rich or interactive headers
@@ -63,18 +65,29 @@ function syncStackedTable(table: HTMLTableElement): void {
     headers.length > 0 &&
     headers.every((cell) =>
       cell.localName === "th" && isUnmerged(cell) && (!cell.scope || cell.scope === "col")) &&
-    labels.every(Boolean) &&
+    headers.every((cell, index) => labels[index] || !cell.hasAttribute("aria-labelledby")) &&
     rows.length > 0 &&
     rows.every((row) => row.cells.length === headers.length &&
       Array.from(row.cells).every((cell) => cell.localName === "td" && isUnmerged(cell)))
 
   table.toggleAttribute("data-stackable", canStack)
-  if (!canStack) return
+  if (!canStack) {
+    table.querySelectorAll("td[data-column-label]").forEach(cell => cell.removeAttribute("data-column-label"))
+    return
+  }
 
   // Explicit roles retain the native structure when the narrow CSS changes display.
   head.setAttribute("role", "rowgroup")
   headerRow.setAttribute("role", "row")
-  headers.forEach((cell) => {
+  const generated = new Map<HTMLTableCellElement, string>()
+  headers.forEach((cell, index) => {
+    if (!labels[index]) {
+      // Name blank columns without inserting text into CSV or artifact exports.
+      const label = columnName(index + 1)
+      labels[index] = label
+      cell.setAttribute("aria-label", label)
+      generated.set(cell, label)
+    }
     cell.setAttribute("role", "columnheader")
     cell.scope ||= "col"
   })
@@ -86,6 +99,11 @@ function syncStackedTable(table: HTMLTableElement): void {
       cell.dataset.columnLabel = labels[column]
     })
   })
+  return () => {
+    generated.forEach((label, cell) => {
+      if (cell.getAttribute("aria-label") === label) cell.removeAttribute("aria-label")
+    })
+  }
 }
 
 export const TableBlock: FC<TableProps> = ({ children, enableArtifactAction = true }) => {
@@ -97,8 +115,12 @@ export const TableBlock: FC<TableProps> = ({ children, enableArtifactAction = tr
   const ref = useRef<HTMLTableElement>(null)
   const scrollRegionRef = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
-    if (ref.current) syncStackedTable(ref.current)
-  }, [children])
+    if (ref.current) {
+      return syncStackedTable(ref.current, number =>
+        t("table.unnamedColumn", { defaultValue: "Column {{number}}", number })
+      )
+    }
+  }, [children, t])
   const { hasMoreRight } = useHorizontalOverflow(scrollRegionRef)
   // Several tables in one answer need distinct region names (AX-10, XS-14),
   // so the label uses the caption, or else the columns once they render.
@@ -362,7 +384,7 @@ export const TableBlock: FC<TableProps> = ({ children, enableArtifactAction = tr
               <table
                 ref={ref}
                 role="table"
-                className="markdown-table my-0 table-fixed text-sm w-full border-collapse [&_thead]:bg-surface2 [&_th]:px-6 [&_th]:py-4 [&_th]:text-left [&_th]:font-semibold [&_th]:text-text [&_th]:text-xs [&_th]:uppercase [&_th]:tracking-wider [&_th]:whitespace-nowrap [&_th:nth-child(1)]:w-1/2 [&_th:nth-child(2)]:w-1/2 [&_th:nth-child(3)]:w-1/3 [&_th]:border-b [&_th]:border-border [&_td]:px-6 [&_td]:py-4 [&_td]:text-text-muted [&_td]:text-sm [&_td]:text-left [&_td]:whitespace-nowrap [&_td]:border-b [&_td]:border-border [&_tr:last-child_td]:border-b-0">
+                className="markdown-table my-0 table-auto text-sm w-full border-collapse [&_thead]:bg-surface2 [&_th]:px-6 [&_th]:py-4 [&_th]:text-left [&_th]:font-semibold [&_th]:text-text [&_th]:text-xs [&_th]:uppercase [&_th]:tracking-wider [&_th]:whitespace-nowrap [&_th]:border-b [&_th]:border-border [&_td]:px-6 [&_td]:py-4 [&_td]:text-text-muted [&_td]:text-sm [&_td]:text-left [&_td]:whitespace-normal [&_td]:border-b [&_td]:border-border [&_tr:last-child_td]:border-b-0">
                 {children}
               </table>
             </div>
