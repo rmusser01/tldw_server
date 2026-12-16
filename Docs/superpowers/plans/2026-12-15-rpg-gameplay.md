@@ -31,14 +31,14 @@ Status: Complete
 
 ## Stage 4 — Rolls and checks (TASK-16464)
 
-Status: In Progress
+Status: Complete
 
-- [ ] Exercise seeded d20 and Fate rolls, conflicting keys, stale sequences and approval-required MCP actions. Verify an identical retry returns the same result.
-- [ ] Reuse `DiceRoller` and `resolve_check` in RPGService. Expose the service through the RPG REST router and MCP module and regenerate the shared API contract.
+- [x] Exercise seeded d20 and Fate rolls, conflicting keys, stale sequences and approval-required MCP actions. Verify an identical retry returns the same result.
+- [x] Reuse `DiceRoller` and `resolve_check` in RPGService. Expose the service through the RPG REST router and MCP module and regenerate the shared API contract.
 
 ## Stage 5 — Player experience
 
-Status: Not Started
+Status: In Progress
 
 Follow the remaining task dependencies, one tested increment per feature. Start with the workspace, then character sheets, GM turns and encounters. Continue through summaries, custom systems, multiplayer and tabletop. Each has its own acceptance tests in Backlog. Design the shared ownership boundary before implementing multiplayer. Verify the complete browser flow against the server with a mocked model and two users.
 

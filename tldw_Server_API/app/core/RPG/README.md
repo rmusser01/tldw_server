@@ -59,6 +59,21 @@ The bundled adapter registry currently includes:
 
 Adapters expose actor/check schemas and check resolution helpers. They do not bundle long-form rules prose. Built-in rules lookup is citation-first: it returns reference metadata and citation diagnostics, not copied rulebook text.
 
+## Roll dice and resolve checks
+
+Send a unique Idempotency-Key and the current event sequence with each command.
+For example, POST to `/api/v1/rpg/sessions/7/rolls` with
+`{"expected_last_event_sequence":0,"expression":"2d6+3"}`. Fate dice use
+`4dF` or `4dF+2`. For a d20 check POST to `/api/v1/rpg/sessions/7/checks`
+with `{"expected_last_event_sequence":1,"check_label":"Balance","modifier":2,"dc":14}`.
+A Fate session takes `ladder_target` and optional `skill_bonus` instead.
+
+A successful response contains a roll ID, result and either a committed event ID
+or a proposal ID. The ID and outcome persist on retry, including for a pending
+MCP proposal. Reusing a key with a different intent or using a stale sequence
+for a new command returns 409. MCP tools take the same input plus `session_id`
+and `idempotencyKey` and use the session's MCP authority settings.
+
 ## Rules-Pack References
 
 Campaigns and sessions can attach user-owned rules sources by reference. Supported source types are `media_item` and `media_collection`. The RPG tables store only normalized reference metadata such as `source_type`, `source_id`, `display_name`, `enabled`, timestamps, and caller metadata. Extracted rules prose stays in the existing Media/RAG stores and is checked through the user's normal media ownership/readability rules before retrieval.
@@ -126,6 +141,8 @@ The REST router is registered under `/api/v1/rpg`. Current endpoints:
 | PATCH | `/sessions/{session_id}` | `rpg.sessions.manage` | Update session title/status (CAS on `expected_version`) |
 | PUT | `/sessions/{session_id}/authority-settings` | `rpg.sessions.manage` | Replace authority settings wholesale (CAS on `expected_version`) |
 | POST | `/sessions/{session_id}/chat/proposals` | `rpg.sessions.manage` + `chat.conversations.messages` | Propose events for a saved RPG reply |
+| POST | `/sessions/{session_id}/rolls` | `rpg.sessions.manage` | Roll and record dice |
+| POST | `/sessions/{session_id}/checks` | `rpg.sessions.manage` | Resolve a check using the session adapter |
 | POST | `/sessions/{session_id}/events` | `rpg.sessions.manage` | Append events (auto-commit or proposal per authority rules) |
 | GET | `/sessions/{session_id}/events` | `rpg.sessions.read` | Event log with cursor pagination (`after_sequence`) and `source_type`/`event_type` filters |
 | POST | `/sessions/{session_id}/rules/lookup` | `rpg.rules.read` + `media.read` | Rules lookup over attached refs, optional answer mode |
@@ -159,6 +176,8 @@ Write-classified tools:
 
 - `rpg.campaigns.rules_packs.replace`
 - `rpg.sessions.rules_packs.replace`
+- `rpg.dice.roll`
+- `rpg.checks.resolve`
 - `rpg.events.record`
 - `rpg.proposals.apply`
 - `rpg.proposals.reject`
@@ -175,7 +194,6 @@ This runtime does not currently provide:
 
 - map, grid, token, wall, lighting, or shared tabletop rendering features
 - campaign, session, event, or proposal deletion (archive/status changes only)
-- a REST or MCP dice-roll endpoint (Phase 2)
 - MCP list/read/discovery tools matching the Phase-1 REST routes (Phase 3)
 - snapshot compaction or pruning of historical snapshot versions
 - a dedicated WebUI

@@ -1031,3 +1031,25 @@ def test_continue_session_from_specific_checkpoint() -> None:
     child = created.json()["id"]
     snapshot = client.get(f"/api/v1/rpg/sessions/{child}/snapshot", headers=_headers()).json()
     assert snapshot["snapshot"]["actors"]["leader"]["name"] == "Ari"
+
+
+def test_rpg_roll_and_check_routes() -> None:
+    """REST rolls return stable identities and reject invalid dice and wrong-system fields."""
+    client = TestClient(app)
+    _, sid = _create_campaign_and_session(client, "rolled")
+    base = f"/api/v1/rpg/sessions/{sid}"
+    headers = _headers(**{"Idempotency-Key": "a-fate-roll"})
+    body = {"expected_last_event_sequence": 0, "expression": "4dF+2"}
+    assert client.post(base + "/rolls", headers=headers, json=dict(body, expression="999d6")).status_code == 400
+    rolled = client.post(base + "/rolls", headers=headers, json=body)
+    assert rolled.status_code == 200, rolled.text
+    assert rolled.json()["result"]["total"] == sum(rolled.json()["result"]["values"]) + 2
+    assert client.post(base + "/rolls", headers=headers, json=body).json() == rolled.json()
+    check = {"expected_last_event_sequence": 1, "check_label": "Sneak", "ladder_target": 2}
+    headers = _headers(**{"Idempotency-Key": "a-fate-check"})
+    assert client.post(base + "/checks", headers=headers, json=dict(check, dc=12)).status_code == 400
+    resolved = client.post(base + "/checks", headers=headers, json=check)
+    assert resolved.status_code == 200, resolved.text
+    assert resolved.json()["result"]["mechanics"] == "fate"
+    assert client.post(base + "/checks", headers=headers, json=check).json() == resolved.json()
+    assert len(client.get(base + "/snapshot", headers=_headers()).json()["snapshot"]["rolls"]) == 2

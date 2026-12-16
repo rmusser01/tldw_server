@@ -960,3 +960,22 @@ async def test_server_does_not_register_rpg_module_when_flag_unset(
     registrations = await _capture_default_registrations(monkeypatch, tmp_path)
 
     assert "rpg" not in {item["module_id"] for item in registrations}  # nosec B101
+
+
+@pytest.mark.asyncio
+async def test_mcp_rolls_and_checks_are_governed_and_idempotent(tmp_path: Path) -> None:
+    """Validate arguments and require management access before rolling for review."""
+    module = RPGModule(ModuleConfig(name="rpg"))
+    session_id = _seed_session(_chacha_path(tmp_path))
+    tools = {tool["name"]: tool for tool in await module.get_tools()}
+    for name, command in (("rpg.dice.roll", {"expression": "1d6"}),
+                          ("rpg.checks.resolve", {"check_label": "Notice", "ladder_target": 1})):
+        assert module.is_write_tool_def(tools[name])
+        args = {"session_id": session_id, "expected_last_event_sequence": 0, "idempotencyKey": name, **command}
+        with pytest.raises(PermissionError):
+            await module.execute_tool(name, args, _context(tmp_path, permissions=[]))
+        first = await module.execute_tool(name, args, _context(tmp_path))
+        assert first["proposal_id"] and first["event_id"] is None
+        assert await module.execute_tool(name, args, _context(tmp_path)) == first
+    with pytest.raises(ValueError):
+        module.validate_tool_arguments("rpg.dice.roll", {**args, "expression": "2d6", "expected_last_event_sequence": -1})

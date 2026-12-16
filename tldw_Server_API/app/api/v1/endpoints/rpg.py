@@ -63,6 +63,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGD
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.DB_Management.RPG_DB import RPGRepository
 from tldw_Server_API.app.core.RPG.errors import RPGConflictError, RPGNotFoundError, RPGValidationError
+from tldw_Server_API.app.core.RPG.mechanics import CheckRequest, RollRequest, RollResponse
 from tldw_Server_API.app.core.RPG.rules.answering import ChatRulesAnswerGenerator, RulesAnswerOptions
 from tldw_Server_API.app.core.RPG.rules.lookup import RulesLookupService
 from tldw_Server_API.app.core.RPG.rules.retrieval import RulesRetrievalAdapter
@@ -880,5 +881,41 @@ def propose_chat_events(
             chat_reply=(request.chat_id, request.assistant_message_id),
         )
         return RPGRecordEventsResponse(committed_events=[], proposal=_proposal_payload(result.proposal))
+    except Exception as exc:
+        raise _map_error(exc) from exc
+
+
+@router.post(
+    "/sessions/{session_id}/rolls",
+    response_model=RollResponse,
+    dependencies=_write_dependencies(RPG_SESSIONS_MANAGE),
+)
+def resolve_rolls(
+    session_id: int,
+    request: RollRequest,
+    idempotency_key: str = Header(alias="Idempotency-Key", min_length=1, max_length=256),
+    service: RPGService = Depends(_service),
+) -> RollResponse:
+    """Resolve and persist session rolls with a durable retry receipt."""
+    try:
+        return RollResponse.model_validate(service.resolve_roll(session_id, request, "user", idempotency_key))
+    except Exception as exc:
+        raise _map_error(exc) from exc
+
+
+@router.post(
+    "/sessions/{session_id}/checks",
+    response_model=RollResponse,
+    dependencies=_write_dependencies(RPG_SESSIONS_MANAGE),
+)
+def resolve_checks(
+    session_id: int,
+    request: CheckRequest,
+    idempotency_key: str = Header(alias="Idempotency-Key", min_length=1, max_length=256),
+    service: RPGService = Depends(_service),
+) -> RollResponse:
+    """Resolve and persist session checks with a durable retry receipt."""
+    try:
+        return RollResponse.model_validate(service.resolve_roll(session_id, request, "user", idempotency_key))
     except Exception as exc:
         raise _map_error(exc) from exc

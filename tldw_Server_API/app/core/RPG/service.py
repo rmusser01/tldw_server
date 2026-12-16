@@ -4,6 +4,7 @@ import asyncio
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from typing import Any
+from uuid import uuid4
 
 from tldw_Server_API.app.core.DB_Management.RPG_DB import (
     CampaignUpdateResult,
@@ -14,8 +15,10 @@ from tldw_Server_API.app.core.DB_Management.RPG_DB import (
 from tldw_Server_API.app.core.RPG.authority import decide_authority
 from tldw_Server_API.app.core.RPG.constants import MAX_RPG_CONTEXT_CHARS
 from tldw_Server_API.app.core.RPG.context import SessionContext, SessionContextBuilder
+from tldw_Server_API.app.core.RPG.dice import DiceRoller
 from tldw_Server_API.app.core.RPG.errors import RPGConflictError, RPGValidationError
 from tldw_Server_API.app.core.RPG.events import SUPPORTED_EVENT_TYPES, canonical_request_hash, validate_event_envelope
+from tldw_Server_API.app.core.RPG.mechanics import CheckRequest, RollRequest, resolve_command
 from tldw_Server_API.app.core.RPG.models import (
     RPGCampaign,
     RPGSession,
@@ -253,6 +256,33 @@ class RPGService:
             idempotency_key=idempotency_key,
             request_payload_hash=request_hash,
             source_type=source_type,
+        )
+
+    def resolve_roll(
+        self, session_id: int, command: RollRequest | CheckRequest, source_type: str,
+        idempotency_key: str, *, roller: DiceRoller | None = None,
+    ) -> dict[str, Any]:
+        """Generate once, routing the result through the usual session authority policy."""
+        self._require_idempotency_key(idempotency_key)
+        intent = command.model_dump(exclude_none=True)
+
+        def resolve(session: RPGSession) -> dict[str, Any]:
+            result = resolve_command(command, self.adapter_registry.get(session.adapter_key), roller or DiceRoller())
+            roll_id = str(uuid4())
+            payload = {"roll_id": roll_id, "result": result}
+            recorded = self.record_events(
+                session_id, [{"event_type": "roll.recorded", "event_payload": payload}],
+                source_type, command.expected_last_event_sequence, f"roll:{roll_id}",
+            )
+            return {
+                **payload,
+                "event_id": recorded.committed_events[0].id if recorded.committed_events else None,
+                "proposal_id": recorded.proposal.id if recorded.proposal else None,
+            }
+
+        return self.repo.resolve_roll_once(
+            self.owner_user_id, session_id, source_type, idempotency_key,
+            canonical_request_hash(intent), command.expected_last_event_sequence, resolve,
         )
 
     def record_events(

@@ -1184,6 +1184,33 @@ class RPGRepository:
                 )
             return self._get_proposal_with_conn(conn, owner_user_id, proposal_id)
 
+    def resolve_roll_once(
+        self, owner_user_id: int, session_id: int, source_type: str, idempotency_key: str,
+        request_hash: str, expected_sequence: int, resolve: Callable[[RPGSession], dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Hold the write transaction from retry lookup through roll, event and receipt."""
+        self._validate_source_type(source_type)
+        scope = f"session:{session_id}:roll"
+        with self.db.transaction() as conn:
+            replay = self._find_idempotency_record(
+                conn, owner_user_id=owner_user_id, session_id=session_id,
+                source_type=source_type, operation_scope=scope, idempotency_key=idempotency_key,
+            )
+            if replay is not None:
+                self._ensure_replay_hash(replay, request_hash)
+                return self._from_json(self._row_value(replay, "response_json"))
+            session = self._get_session_with_conn(conn, owner_user_id, session_id)
+            if session.last_event_sequence != expected_sequence:
+                raise RPGConflictError("stale_event_sequence")
+            result = resolve(session)
+            self._insert_idempotency_record(
+                conn, owner_user_id=owner_user_id, session_id=session_id,
+                source_type=source_type, operation_scope=scope, idempotency_key=idempotency_key,
+                request_payload_hash=request_hash, response=result, created_at=self._now(),
+                event_ids=[result["event_id"]] if result["event_id"] is not None else [],
+            )
+            return result
+
     def commit_events_and_snapshot(
         self,
         owner_user_id: int,
