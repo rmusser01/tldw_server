@@ -62,7 +62,7 @@ export const AttachedFiles: React.FC<AttachedFilesProps> = ({
         <div className="flex items-center gap-1">
           <button
             onClick={onAdd}
-            className="p-1 text-text-muted hover:text-text transition-colors rounded hover:bg-surface3"
+            className="p-1 text-text-muted hover:text-text transition-colors rounded hover:bg-text/10"
             aria-label={t("sidepanel:rag.addFile", "Add file")}
             title={t("sidepanel:rag.addFile", "Add file")}
           >
@@ -71,7 +71,7 @@ export const AttachedFiles: React.FC<AttachedFilesProps> = ({
           {files.length > 0 && (
             <button
               onClick={onClear}
-              className="p-1 text-text-muted hover:text-danger transition-colors rounded hover:bg-surface3"
+              className="p-1 text-text-muted hover:text-danger transition-colors rounded hover:bg-text/10"
               aria-label={t("sidepanel:rag.clearFiles", "Clear all files")}
               title={t("sidepanel:rag.clearFiles", "Clear all files")}
             >
@@ -97,7 +97,7 @@ export const AttachedFiles: React.FC<AttachedFilesProps> = ({
                     <span className="text-xs text-text truncate block">
                       {file.filename}
                     </span>
-                    <span className="text-[10px] text-text-muted">
+                    <span className="text-caption text-text-muted">
                       {formatSize(file.size)}
                     </span>
                   </div>

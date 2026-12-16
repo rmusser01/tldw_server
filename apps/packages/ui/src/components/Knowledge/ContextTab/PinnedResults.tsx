@@ -55,7 +55,7 @@ export const PinnedResults: React.FC<PinnedResultsProps> = ({
         {results.length > 0 && (
           <button
             onClick={onClear}
-            className="p-1 text-text-muted hover:text-danger transition-colors rounded hover:bg-surface3"
+            className="p-1 text-text-muted hover:text-danger transition-colors rounded hover:bg-text/10"
             aria-label={t("sidepanel:rag.clearPins", "Clear all pinned")}
             title={t("sidepanel:rag.clearPins", "Clear all pinned")}
           >

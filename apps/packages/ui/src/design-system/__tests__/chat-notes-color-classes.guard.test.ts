@@ -41,7 +41,10 @@ const commonPrefixes = [
   "ManagedMarkdownImage", "MyChatIdentityMenu", "CodeCopyButton"
 ]
 
+const knowledgeFiles = filesUnder("packages/ui/src/components/Knowledge")
+
 const sharedFiles = [
+  ...knowledgeFiles,
   ...sharedRoots.flatMap(root => filesUnder("packages/ui/src/" + root)),
   ...readdirSync(path.join(srcRoot, "components/Common"))
     .filter(file => file.endsWith(".tsx") && commonPrefixes.some(prefix => file.startsWith(prefix)))
@@ -130,6 +133,17 @@ const scan = (files: string[]) => {
   }
   return locations
 }
+
+it("keeps Chat Knowledge on the shared type scale", () => {
+  expect(knowledgeFiles.length).toBeGreaterThan(0)
+  const violations = knowledgeFiles.flatMap(file => {
+    const source = readFileSync(path.join(appsRoot, file), "utf8")
+    return analyzeDriftSource({ path: "apps/" + file, source, authority }).findings
+      .filter(item => item.rule === "arbitrary-font-size")
+      .map(item => file + ":" + item.line + " " + item.value)
+  })
+  expect(violations).toEqual([])
+})
 
 describe("Chat and Notes colour classes", () => {
   let shared: ReturnType<typeof scan>

@@ -113,7 +113,7 @@ export const SourceChunksList: React.FC<SourceChunksListProps> = ({
         </h4>
         {headerAction}
         <div
-          className="inline-flex items-center rounded-md border border-border bg-surface2 p-0.5"
+          className="inline-flex max-w-full flex-wrap items-center rounded-lg border border-border bg-surface2 p-0.5"
           role="group"
           aria-label={t("sidepanel:qaSearch.sort.label", "Sort source chunks")}
         >
@@ -121,7 +121,7 @@ export const SourceChunksList: React.FC<SourceChunksListProps> = ({
             type="button"
             onClick={() => setSortMode("relevance")}
             aria-pressed={sortMode === "relevance"}
-            className={`rounded px-2 py-0.5 text-[11px] transition-colors ${
+            className={`min-h-7 rounded-lg px-2 py-0.5 text-caption [overflow-wrap:anywhere] transition-colors ${
               sortMode === "relevance"
                 ? "bg-accent text-white"
                 : "text-text-muted hover:text-text"
@@ -133,7 +133,7 @@ export const SourceChunksList: React.FC<SourceChunksListProps> = ({
             type="button"
             onClick={() => setSortMode("source")}
             aria-pressed={sortMode === "source"}
-            className={`rounded px-2 py-0.5 text-[11px] transition-colors ${
+            className={`min-h-7 rounded-lg px-2 py-0.5 text-caption [overflow-wrap:anywhere] transition-colors ${
               sortMode === "source"
                 ? "bg-accent text-white"
                 : "text-text-muted hover:text-text"

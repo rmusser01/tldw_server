@@ -325,7 +325,7 @@ const KnowledgePanelBase: React.FC<KnowledgePanelProps> = ({
             <h3 className="text-sm font-semibold text-text">
               {t("sidepanel:knowledge.title", "Search & Context")}
             </h3>
-            <p className="mt-0.5 text-[11px] leading-4 text-text-muted">
+            <p className="mt-0.5 text-caption leading-4 text-text-muted">
               {t(
                 "sidepanel:knowledge.scopeNote",
                 "Search and insert context for this chat. Open /knowledge for the full QA workspace."
@@ -468,7 +468,7 @@ const KnowledgePanelBase: React.FC<KnowledgePanelProps> = ({
             <button
               onClick={settings.applySettings}
               disabled={activeTab === "file-search"}
-              className="px-3 py-1.5 text-sm text-text bg-surface2 rounded hover:bg-surface3 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+              className="px-3 py-1.5 text-sm text-text bg-surface2 rounded hover:bg-text/10 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {t("sidepanel:rag.apply", "Apply")}
             </button>
@@ -517,7 +517,7 @@ const KnowledgePanelBase: React.FC<KnowledgePanelProps> = ({
                     askWithResolvedContext(previewItem)
                     setPreviewItem(null)
                   }}
-                  className="px-3 py-1.5 text-sm bg-surface2 text-text rounded hover:bg-surface3"
+                  className="px-3 py-1.5 text-sm bg-surface2 text-text rounded hover:bg-text/10"
                 >
                   {t("sidepanel:rag.actions.ask", "Ask")}
                 </button>

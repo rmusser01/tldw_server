@@ -75,7 +75,7 @@ export const SourceChunkItem: React.FC<SourceChunkItemProps> = React.memo(
         {/* Header */}
         <div className="flex flex-wrap items-start justify-between gap-2 mb-1 [overflow-wrap:anywhere]">
           <div className="flex items-center gap-2 flex-1 min-w-0">
-            <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded bg-surface3 px-1 text-caption font-mono text-text-muted flex-shrink-0">
+            <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded bg-surface2 px-1 text-caption font-mono text-text-muted flex-shrink-0">
               {index + 1}
             </span>
             {title && (

@@ -44,7 +44,7 @@ export const PinnedChips: React.FC<PinnedChipsProps> = ({
           type="link"
           size="small"
           onClick={onClearAll}
-          className="text-xs text-text-muted hover:text-error p-0 h-auto"
+          className="text-xs text-text-muted hover:text-danger p-0 h-auto"
         >
           {t("sidepanel:rag.clearAll", "Clear all")}
         </Button>
@@ -66,7 +66,7 @@ export const PinnedChips: React.FC<PinnedChipsProps> = ({
               <button
                 type="button"
                 onClick={() => onUnpin(pin.id)}
-                className="flex-shrink-0 text-text-muted hover:text-error transition-colors"
+                className="flex-shrink-0 text-text-muted hover:text-danger transition-colors"
                 aria-label={t("sidepanel:rag.unpin", "Unpin {{title}}", {
                   title: pin.title || "item"
                 })}

@@ -95,7 +95,7 @@ export const SearchEmptyState: React.FC<SearchEmptyStateProps> = ({
           "Connect to server to search knowledge base"
         )}
         icon={AlertCircle}
-        iconClassName="text-error"
+        iconClassName="text-danger"
         size="md"
         variant="inline"
         className="py-8"

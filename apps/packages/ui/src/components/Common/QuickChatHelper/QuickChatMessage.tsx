@@ -93,7 +93,7 @@ export const QuickChatMessage = React.memo(function QuickChatMessage({
               <span className="inline-block animate-pulse">▋</span>
             ) : null}
             {message.failure && (
-              <p className="mt-1 text-sm text-error [overflow-wrap:anywhere]">
+              <p className="mt-1 text-sm text-danger [overflow-wrap:anywhere]">
                 {message.failure}
               </p>
             )}
