@@ -489,14 +489,19 @@ async def test_permission_diagnostic_distinguishes_a_missing_subject_from_a_user
     async with aiosqlite.connect(":memory:") as db:
         await db.executescript("""
             CREATE TABLE users (id INTEGER PRIMARY KEY);
-            CREATE TABLE user_roles (user_id INTEGER, role_id INTEGER);
+            CREATE TABLE user_roles (user_id INTEGER, role_id INTEGER, expires_at TEXT);
             CREATE TABLE roles (id INTEGER, name TEXT);
-            INSERT INTO users VALUES (17), (18);
-            INSERT INTO roles VALUES (7, 'member');
-            INSERT INTO user_roles VALUES (17, 7);
+            INSERT INTO users VALUES (17), (18), (19);
+            INSERT INTO roles VALUES (7, 'member'), (8, 'former'), (9, 'temporary');
+            INSERT INTO user_roles VALUES
+                (17, 7, NULL), (17, 8, '2000-01-01'), (17, 9, '2999-01-01'),
+                (19, 8, '2000-01-01');
         """)
         monkeypatch.setattr(svc, "get_effective_permissions", lambda user_id: ["fixture.read"] if user_id == 17 else [])
-        assert (await svc.debug_resolve_permissions(17, db))["effective_permissions"] == ["fixture.read"]
+        result = await svc.debug_resolve_permissions(17, db)
+        assert result["roles"] == ["member", "temporary"]
+        assert result["effective_permissions"] == ["fixture.read"]
+        assert (await svc.debug_resolve_permissions(19, db))["roles"] == []
         assert (await svc.debug_resolve_permissions(18, db))["roles"] == []
         with pytest.raises(HTTPException) as missing:
             await svc.debug_resolve_permissions(77, db)
