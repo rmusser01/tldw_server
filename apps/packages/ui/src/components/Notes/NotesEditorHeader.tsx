@@ -1,3 +1,4 @@
+import { WorkspaceTitle } from '@/components/Common/WorkspaceTitle'
 import React, { useMemo } from 'react'
 import { Button, Tooltip, Typography, theme } from 'antd'
 import type { MenuProps } from 'antd'
@@ -29,6 +30,7 @@ import {
 
 interface NotesEditorHeaderProps {
   title: string
+  onEditTitle?: () => void
   selectedId: string | number | null
   backlinkConversationId: string | null
   backlinkConversationLabel: string | null
@@ -84,6 +86,7 @@ interface NotesEditorHeaderProps {
 
 const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
   title,
+  onEditTitle,
   selectedId,
   backlinkConversationId,
   backlinkConversationLabel,
@@ -509,7 +512,12 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
             className="!mb-0 max-w-full truncate !text-text"
             style={{ fontSize: token.fontSizeHeading5, lineHeight: token.lineHeightHeading5 }}
           >
-            {displayTitle}
+            <WorkspaceTitle
+              onEdit={editorDisabled ? undefined : onEditTitle}
+              editLabel={t('option:notesSearch.editNoteTitle', { defaultValue: 'Edit note title' })}
+            >
+              {displayTitle}
+            </WorkspaceTitle>
           </Typography.Title>
           {studioBadgeLabel ? (
             <span className="rounded-full border border-primary/30 bg-primary/10 px-2 py-0.5 text-caption font-medium text-primary">

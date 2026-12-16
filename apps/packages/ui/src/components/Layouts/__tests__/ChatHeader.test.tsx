@@ -592,10 +592,10 @@ describe("ChatHeader per-chat actions (CS-09)", () => {
   })
 })
 
-const trial = vi.hoisted(() => ({ enabled: false }))
+const trial = vi.hoisted(() => ({ enabled: false, title: false }))
 vi.mock("@plasmohq/storage/hook", () => ({
   useStorage: (key: string, fallback: unknown) => [
-    key === "ff_workspaceSaveDetails" ? trial.enabled : fallback, vi.fn()
+    key === "ff_workspaceSaveDetails" ? trial.enabled : key === "ff_workspaceTitle" ? trial.title : fallback, vi.fn()
   ]
 }))
 
@@ -616,5 +616,20 @@ it("lets keyboard users inspect the acknowledged save location in the workspace 
     expect(status).toHaveAttribute("aria-expanded", "false")
   } finally {
     trial.enabled = false
+  }
+})
+
+it("shows a keyboard edit affordance on the saved Chat workspace heading", async () => {
+  trial.title = true
+  try {
+    const props = createProps()
+    render(<ChatHeader {...props} />)
+    const button = screen.getByRole("button", { name: "Chat title" })
+    expect(button.querySelector("svg")).toHaveAttribute("aria-hidden", "true")
+    button.focus()
+    await userEvent.keyboard("{Enter}")
+    expect(props.onTitleEditStart).toHaveBeenCalledOnce()
+  } finally {
+    trial.title = false
   }
 })

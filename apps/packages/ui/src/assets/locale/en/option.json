@@ -1716,6 +1716,7 @@
     "showingRange": "Showing {{start}}-{{end}} of {{total}}",
     "expandSidebar": "Expand notes sidebar",
     "collapseSidebar": "Collapse notes sidebar",
+    "editNoteTitle": "Edit note title",
     "titlePlaceholder": "Title",
     "keywordsEditorPlaceholder": "Tags",
     "tagsHelp": "Tags help you organize and filter notes. Add tags in the editor, then filter here.",

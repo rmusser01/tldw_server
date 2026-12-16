@@ -1,3 +1,4 @@
+import { WorkspaceTitle } from "@/components/Common/WorkspaceTitle"
 import { WorkspaceSaveDetails } from "@/components/Common/WorkspaceSaveDetails"
 import React from "react"
 import type { TFunction } from "i18next"
@@ -772,15 +773,14 @@ export function ChatHeader({
                   onBlur={() => void onTitleCommit(chatTitle)}
                 />
               ) : (
-                <button
-                  type="button"
+                <WorkspaceTitle
                   ref={titleButtonRef}
-                  onClick={onTitleEditStart}
-                  className={`block w-full truncate rounded text-left ${focusRingClasses}`}
-                  title={renameLabel}
+                  editableByDefault
+                  onEdit={onTitleEditStart}
+                  editLabel={renameLabel}
                 >
                   {chatTitle || t("option:header.untitledChat", "Untitled")}
-                </button>
+                </WorkspaceTitle>
               )
             ) : temporaryChat ? (
               t(

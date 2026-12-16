@@ -129,3 +129,9 @@ it("keeps the shared save detail trial off by default", () => {
   const { result } = renderHook(() => useFeatureFlag(FEATURE_FLAGS.WORKSPACE_SAVE_DETAILS))
   expect(result.current[0]).toBe(false)
 })
+
+it("keeps the shared title trial off by default", () => {
+  useStorageMock.mockImplementation((_key: string, fallback: unknown) => [fallback, vi.fn()])
+  const { result } = renderHook(() => useFeatureFlag(FEATURE_FLAGS.WORKSPACE_TITLE))
+  expect(result.current[0]).toBe(false)
+})

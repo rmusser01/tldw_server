@@ -4,6 +4,13 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import NotesManagerPage from "../NotesManagerPage"
 
+const titleTrial = vi.hoisted(() => ({ enabled: false }))
+vi.mock("@plasmohq/storage/hook", () => ({
+  useStorage: (key: string, fallback: unknown) => [
+    key === "ff_workspaceTitle" ? titleTrial.enabled : fallback, vi.fn()
+  ]
+}))
+
 // Pin the notes authority scope like the other Notes stage suites. Without it,
 // whether the notes list loads depends on ambient connection state, so this
 // suite passed or failed depending on which test files ran beside it.
@@ -499,6 +506,25 @@ describe("NotesManagerPage stage 44 notes studio view", { timeout: 60_000 }, () 
       screen.getByPlaceholderText("Write your note here... (Markdown supported)")
     ).toBeInTheDocument()
     expect(screen.queryByTestId("notes-wysiwyg-editor")).not.toBeInTheDocument()
+  })
+
+  it("offers title editing only when Studio displays the title field", async () => {
+    titleTrial.enabled = true
+    try {
+      renderPage()
+      await screen.findByTestId("notes-studio-view")
+      const editor = within(screen.getByTestId("notes-editor-region"))
+      expect(editor.queryByTitle("Edit note title")).toBeNull()
+      fireEvent.click(screen.getByRole("button", { name: "Continue editing plain note" }))
+      const field = await screen.findByPlaceholderText("Title")
+      fireEvent.click(editor.getByRole("button", { name: "Studio note" }))
+      expect(field).toHaveFocus()
+      fireEvent.click(screen.getByRole("button", { name: "Preview" }))
+      await screen.findByTestId("notes-studio-view")
+      expect(editor.queryByTitle("Edit note title")).toBeNull()
+    } finally {
+      titleTrial.enabled = false
+    }
   })
 
   it("lets a non-stale Studio note reopen Markdown editing and marks preview stale after body edits", async () => {

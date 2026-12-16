@@ -268,7 +268,7 @@ export interface NotesEditorPaneProps {
   queuedOfflineDraftCount: number
 
   // Refs
-  titleInputRef: React.Ref<InputRef>
+  titleInputRef: React.RefObject<InputRef | null>
   contentTextareaRef: React.MutableRefObject<HTMLTextAreaElement | null>
   richEditorRef: React.RefObject<HTMLDivElement>
   attachmentInputRef: React.Ref<HTMLInputElement>
@@ -939,6 +939,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
     title.trim().length === 0 &&
     content.trim().length === 0 &&
     editorKeywords.length === 0
+  const studioPreview = editorMode === 'preview' ? selectedStudioState : null
   const hideBlankDraftChrome = showEmptyState || isBlankUnsavedDraft
   const notesUnavailableTitle = t('option:notesSearch.serverUnavailableTitle', {
     defaultValue: 'Notes server unavailable'
@@ -982,6 +983,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
         </div>
       )}
       <NotesEditorHeader
+        onEditTitle={studioPreview ? undefined : () => titleInputRef.current?.focus()}
         title={title}
         selectedId={selectedId}
         backlinkConversationId={backlinkConversationId}
@@ -1138,12 +1140,12 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
             </span>
           </div>
         )}
-        {selectedStudioState && editorMode === 'preview' ? (
+        {studioPreview ? (
           <NotesStudioView
-            note={selectedStudioState.note}
-            studioDocument={selectedStudioState.studio_document}
-            isStale={selectedStudioState.is_stale}
-            staleReason={selectedStudioState.stale_reason}
+            note={studioPreview.note}
+            studioDocument={studioPreview.studio_document}
+            isStale={studioPreview.is_stale}
+            staleReason={studioPreview.stale_reason}
             paperSize={studioPaperSize}
             onPaperSizeChange={onStudioPaperSizeChange}
             onRegenerate={onRegenerateStudioView}

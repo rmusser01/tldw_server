@@ -32,3 +32,11 @@ In the disposable WebUI profile, run `localStorage.setItem("ff_workspaceSaveDeta
 Ask the participant to identify where the current chat and note are saved. Try an acknowledged server save, a temporary chat and an offline note. Check whether participants discover the information button, can read its explanation by touch and keyboard, and distinguish inspecting the status from retrying a save. Verify that Escape closes the explanation without changing the draft. Check the same interactions at narrow widths and high zoom.
 
 Keep the trial off by default pending participant feedback.
+
+## Companion trial for editable titles
+
+TASK-16554 · #3132 S6. Run `localStorage.setItem("ff_workspaceTitle", "true")` in the disposable WebUI profile and reload. To restore the usual headings, run `localStorage.removeItem("ff_workspaceTitle")` and reload.
+
+Ask participants to rename a saved chat and a saved note by keyboard and touch. Check whether the pencil helps them find the action, whether they can cancel a chat rename and whether they notice focus moving to the existing note title field. Include long titles, high zoom and screen reader navigation by heading. Check that entering Notes Studio preview removes the action until the title field returns.
+
+Keep the trial off while participant feedback is pending. The existing Chat rename action remains available with the trial off.
