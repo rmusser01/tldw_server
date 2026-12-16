@@ -491,7 +491,10 @@ export const chatRagMethods = {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        ...scopeFields.headers
+        ...scopeFields.headers,
+        ...(body.tldw_history_selection_v1 && options?.requestScope &&
+          options.scope?.type !== "workspace" && options.visualOffer
+          ? { "X-Tldw-Visual-Offer": options.visualOffer } : {})
       },
       body,
       abortSignal: options?.signal,
