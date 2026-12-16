@@ -2164,6 +2164,15 @@
   "contextMenu_export": {
     "message": "Export"
   },
+  "contextMenu_renameTitle": {
+    "message": "Rename chat"
+  },
+  "contextMenu_chatTitle": {
+    "message": "Chat title"
+  },
+  "contextMenu_renamePlaceholder": {
+    "message": "Enter chat title"
+  },
   "contextMenu_openMenu": {
     "message": "Chat actions: {{title}}"
   },

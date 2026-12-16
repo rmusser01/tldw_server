@@ -206,8 +206,8 @@ const isClosing = (dialog: HTMLElement) => /-leave\b/.test(dialog.className)
 /** Open a tab's Rename dialog and wait until its title field is ready to edit. */
 const openRenameDialog = async (label: string) => {
   await chooseTabMenuItem(label, "Rename")
-  const dialog = await screen.findByRole("dialog", { name: "Rename conversation" })
-  const textbox = within(dialog).getByRole("textbox")
+  const dialog = await screen.findByRole("dialog", { name: "Rename chat" })
+  const textbox = within(dialog).getByRole("textbox", { name: "Chat title" })
   await waitFor(() => expect(textbox).toBeEnabled())
   return { dialog, textbox }
 }
@@ -762,7 +762,7 @@ describe("side-panel tab menu acts on the real conversation (XS-07)", () => {
     ))
     expect(io.renameTab).not.toHaveBeenCalled()
     expect(io.updateHistory).not.toHaveBeenCalled()
-    expect(isClosing(screen.getByRole("dialog", { name: "Rename conversation" }))).toBe(false)
+    expect(isClosing(screen.getByRole("dialog", { name: "Rename chat" }))).toBe(false)
     expect(textbox).toHaveValue("Q4 plan")
     expect(textbox).toBeEnabled()
   })
@@ -921,6 +921,46 @@ describe("side-panel tab menu: visible button and server export (CS-09)", () => 
     document.body.innerHTML = ""
   })
 
+  it.each(["right-click", "Shift+F10", "ContextMenu"])(
+    "opens the linked actions menu from the inactive row with %s",
+    async gesture => {
+      const { onSelectTab } = renderSidebar()
+      const row = screen.getByRole("button", { name: "Scratch notes" })
+      const trigger = screen.getByRole("button", { name: "Chat actions: Scratch notes" })
+      row.focus()
+      const handled = gesture === "right-click"
+        ? fireEvent.contextMenu(row)
+        : fireEvent.keyDown(row, gesture === "Shift+F10"
+            ? { key: "F10", shiftKey: true }
+            : { key: "ContextMenu" })
+      expect(handled).toBe(false)
+      expect(trigger).toHaveAttribute("aria-expanded", "true")
+      const rename = await screen.findByRole("menuitem", { name: "Rename" })
+      await waitFor(() => expect(rename).toHaveFocus())
+      expect(trigger).toHaveAttribute("aria-controls", screen.getByRole("menu").id)
+      // jsdom does not finish Ant's dropdown entrance animation.
+      const popup = rename.closest(".ant-dropdown")!
+      await waitFor(() => expect(popup.className).toMatch(/(?:appear|enter)-active/))
+      fireEvent(popup, new Event("webkitAnimationEnd", { bubbles: true }))
+      fireEvent.animationEnd(popup)
+      await waitFor(() => expect(screen.getByRole("menuitem", { name: "Close tab" })).toBeVisible())
+      fireEvent.keyDown(rename, { key: "Escape", keyCode: 27 })
+      expect(trigger).toHaveFocus()
+      expect(trigger).toHaveAttribute("aria-expanded", "false")
+      expect(onSelectTab).not.toHaveBeenCalled()
+    }
+  )
+
+  it("leaves ordinary F10 and bulk-selection rows alone", () => {
+    renderSidebar()
+    const tab = () => screen.getByRole("button", { name: "Scratch notes" })
+    expect(fireEvent.keyDown(tab(), { key: "F10" })).toBe(true)
+    fireEvent.click(screen.getByRole("button", { name: "Select chats" }))
+    expect(fireEvent.keyDown(tab(), { key: "ContextMenu" })).toBe(true)
+    expect(fireEvent.contextMenu(tab())).toBe(true)
+    expect(screen.queryByRole("menu")).toBeNull()
+  })
+
   it("opens the same menu from a visible button on the tab", async () => {
     renderSidebar()
     const button = screen.getByRole("button", { name: "Chat actions: Quarterly plan" })
@@ -928,7 +968,7 @@ describe("side-panel tab menu: visible button and server export (CS-09)", () => 
     fireEvent.click(button)
     await waitFor(() => expect(button).toHaveAttribute("aria-expanded", "true"))
     fireEvent.click(await screen.findByRole("menuitem", { name: "Rename" }))
-    expect(await screen.findByRole("dialog", { name: "Rename conversation" })).toBeInTheDocument()
+    expect(await screen.findByRole("dialog", { name: "Rename chat" })).toBeInTheDocument()
   })
 
   it("exports a chat saved only on the server, reading it from the server", async () => {

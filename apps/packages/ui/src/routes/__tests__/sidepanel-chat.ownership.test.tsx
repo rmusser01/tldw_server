@@ -1296,9 +1296,9 @@ describe.each([
     fireEvent.contextMenu(within(sidebar).getByRole("button", { name: "alice one" }))
     fireEvent.click(await screen.findByRole("menuitem", { name: "Rename" }))
     // rc-component reuses "test-id" for both titles in test mode; locate the real nested title.
-    const rename = (await screen.findByText("Rename conversation")).closest('[role="dialog"]')!
+    const rename = (await screen.findByText("Rename chat")).closest('[role="dialog"]')!
     fireEvent.keyDown(rename, { key: "Escape", code: "Escape" })
-    await waitFor(() => expect(screen.queryByText("Rename conversation")).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByText("Rename chat")).not.toBeInTheDocument())
     expect(screen.getByRole("dialog", { name: "Chats" })).toBeInTheDocument()
     expect(useSidepanelChatTabsStore.getState().activeTabId).toBe("alice-one")
     expect(io.submit).not.toHaveBeenCalled()

@@ -586,6 +586,9 @@
     "folderApplyPartialError": "Some chats could not be added to folders. Your selection is kept so you can try again."
   },
   "contextMenu": {
+    "renameTitle": "Rename chat",
+    "chatTitle": "Chat title",
+    "renamePlaceholder": "Enter chat title",
     "movedChatToTrash": "Moved \"{{title}}\" to Trash.",
     "moveToTrash": "Move to Trash",
     "status": "Status",

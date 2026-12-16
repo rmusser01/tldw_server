@@ -1,5 +1,5 @@
 import React from "react"
-import { Dropdown, Input, Modal } from "antd"
+import { Input, Modal } from "antd"
 import type { InputRef, MenuProps } from "antd"
 import {
   Pencil,
@@ -71,6 +71,7 @@ export const ConversationContextMenu: React.FC<
   currentStatus
 }) => {
   const { t } = useTranslation(["common", "sidepanel"])
+  const [menuOpen, setMenuOpen] = React.useState(false)
   const [renameModalOpen, setRenameModalOpen] = React.useState(false)
   const [renameValue, setRenameValue] = React.useState(tab.label)
   // The title the dialog started from; saving it unchanged renames nothing.
@@ -115,9 +116,11 @@ export const ConversationContextMenu: React.FC<
     setRenameModalOpen(false)
   }
 
-  React.useEffect(() => {
+  // The title may load before or after Ant moves focus into the open dialog.
+  const focusTitle = React.useCallback(() => {
     if (renameModalOpen && !renameTitleLoading) renameInputRef.current?.focus()
   }, [renameModalOpen, renameTitleLoading])
+  React.useEffect(focusTitle, [focusTitle])
 
   const handleRenameSubmit = async () => {
     if (renaming || renameTitleLoading) return
@@ -254,32 +257,25 @@ export const ConversationContextMenu: React.FC<
         }
   ]
 
-  // The tab's visible "⋯" button (ConversationMenuButton) opens this same menu.
-  const menuButton = React.useMemo(
-    () => ({
-      items: menuItems,
-      label: t("sidepanel:contextMenu.openMenu", {
-        defaultValue: "Chat actions: {{title}}",
-        title: tab.label
-      })
-    }),
-    [menuItems, t, tab.label]
-  )
+  const menuButton = {
+    items: menuItems,
+    open: menuOpen,
+    onOpenChange: setMenuOpen,
+    label: t("sidepanel:contextMenu.openMenu", {
+      defaultValue: "Chat actions: {{title}}",
+      title: tab.label
+    })
+  }
 
   return (
     <ConversationMenuContext.Provider value={menuButton}>
-      <Dropdown
-        menu={{ items: menuItems }}
-        trigger={["contextMenu"]}
-        destroyPopupOnHide
-      >
-        {children}
-      </Dropdown>
+      {children}
 
       {/* Rename Modal */}
       <Modal
         open={renameModalOpen}
-        title={t("sidepanel:contextMenu.renameTitle", "Rename conversation")}
+        afterOpenChange={open => { if (open) focusTitle() }}
+        title={t("sidepanel:contextMenu.renameTitle", "Rename chat")}
         onOk={() => void handleRenameSubmit()}
         onCancel={closeRenameDialog}
         okText={t("common:save", "Save")}
@@ -290,13 +286,14 @@ export const ConversationContextMenu: React.FC<
       >
         <Input
           ref={renameInputRef}
+          aria-label={t("sidepanel:contextMenu.chatTitle", "Chat title")}
           value={renameValue}
           onChange={(e) => setRenameValue(e.target.value)}
           onPressEnter={() => void handleRenameSubmit()}
           disabled={renameTitleLoading || renaming}
           placeholder={t(
             "sidepanel:contextMenu.renamePlaceholder",
-            "Enter conversation name"
+            "Enter chat title"
           )}
         />
       </Modal>

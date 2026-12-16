@@ -45,7 +45,7 @@ import { exportServerChat } from "@/services/chat-transcript-export"
 import { describeUnverifiedChatExport, runChatExport } from "@/components/Common/chat-export-action"
 import type { TranscriptFormat } from "@/utils/chat-transcript"
 import { toChatMatchPreview } from "@/utils/plain-text-preview"
-import { ConversationMenuButton } from "./ConversationMenuButton"
+import { ConversationMenuButton, ConversationMenuRow } from "./ConversationMenuButton"
 import { InlineUndoBanner, useInlineUndo, type UndoOutcome } from "@/components/Common/InlineUndo"
 import { describeChatDeleteRequestErrors, describeChatRestoreRequestErrors, describeChatTitleDeviceCopyFailure, describeChatTitleRequestError, UndoOutcomeError } from "@/utils/server-error-message"
 import {
@@ -866,7 +866,7 @@ export const SidepanelChatSidebar = ({
     (tab: SidepanelChatTab) => {
       const isSelected = selectedTabIds.includes(tab.id)
       const row = (
-        <div
+        <ConversationMenuRow
           key={tab.id}
           className={classNames(
             "flex items-center justify-between rounded-md",
@@ -935,7 +935,7 @@ export const SidepanelChatSidebar = ({
               </Tooltip>
             </div>
           )}
-        </div>
+        </ConversationMenuRow>
       )
 
       if (selectionMode) {
