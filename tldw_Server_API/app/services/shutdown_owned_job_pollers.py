@@ -10,6 +10,7 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager, suppress
 from typing import Any
 
+import anyio
 from fastapi import FastAPI
 from loguru import logger
 
@@ -288,7 +289,10 @@ async def quiesce_owned_job_pollers_for_shutdown(
         if remaining <= 0:
             return None
         try:
-            count = await asyncio.wait_for(asyncio.to_thread(count_active_processing), timeout=remaining)
+            count = await asyncio.wait_for(
+                anyio.to_thread.run_sync(count_active_processing, limiter=probe_capacity, abandon_on_cancel=True),
+                timeout=remaining,
+            )
             return max(int(count), 0)
         except asyncio.TimeoutError:
             logger.warning("App Shutdown: local Jobs lease read reached the shutdown deadline")
@@ -297,6 +301,9 @@ async def quiesce_owned_job_pollers_for_shutdown(
         return None
 
     if wait_for_leases_sec > 0 and handles:
+        # Request and Jobs workers may occupy both shared pools until we signal stop.
+        # Give this sequential probe one slot independent of either pool.
+        probe_capacity = anyio.CapacityLimiter(1)
         initial_active = await read_active()
         active = initial_active
         while active:

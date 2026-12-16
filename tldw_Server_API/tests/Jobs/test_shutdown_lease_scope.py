@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import anyio
 import pytest
 from fastapi import FastAPI
 
@@ -270,3 +272,60 @@ def test_release_reacquisition_and_final_cancellation_follow_the_exact_claim(man
         assert count_live_poller_claims([second]) == 0
     finally:
         current_poller_claims.reset(token)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("state", ["idle", "finished", "pending"])
+def test_shutdown_does_not_queue_behind_busy_executors(monkeypatch: pytest.MonkeyPatch, state: str) -> None:
+    """Unrelated executor work can itself be waiting for the poller stop signal."""
+    from tldw_Server_API.app.core.Jobs.poller_claims import current_poller_claims
+
+    monkeypatch.setenv("JOBS_SHUTDOWN_WAIT_FOR_LEASES_SEC", "1")
+    monkeypatch.setattr(JobManager, "_ACQUIRE_GATE_ENABLED", False)
+    app = FastAPI()
+    engine = LifecycleWorkerEngine()
+    context = WorkerLifecycleContext(app, {}, True, lambda *_: True, None, (), ())
+
+    async def poller(_ctx: WorkerLifecycleContext, stop: asyncio.Event) -> None:
+        if state != "idle":
+            claims = current_poller_claims.get()
+            assert claims is not None
+            claims.begin()
+            if state == "finished":
+                return
+        await stop.wait()
+
+    async def run() -> None:
+        spec = WorkerSpec("poller", "poller-task", "jobs", ShutdownPhase.JOB_POLLER_QUIESCE, factory=poller)
+        session = await engine.start(context, [spec])
+        release = threading.Event()
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+        busy = loop.run_in_executor(None, release.wait, 5)
+        # This private loop also models a fully occupied FastAPI thread pool.
+        limiter = anyio.to_thread.current_default_thread_limiter()
+        limiter.total_tokens = 1
+        await limiter.acquire()
+        try:
+            JobManager.set_acquire_gate(True)
+            await shutdown_job_poller_handoff(
+                app=app,
+                worker_lifecycle_session=session,
+                lifecycle_worker_engine=engine,
+                quiesce_owned_job_pollers_for_shutdown=quiesce_owned_job_pollers_for_shutdown,
+                startup_guard_exceptions=(ValueError,),
+                import_exceptions=(ImportError,),
+            )
+            task = session.handles_by_name["poller"].task
+            assert task is not None and task.done()
+        finally:
+            limiter.release()
+            release.set()
+            await busy
+            await engine.stop_phase(session, ShutdownPhase.JOB_POLLER_QUIESCE)
+
+    asyncio.run(run())
+    segment = app.state._tldw_shutdown_timing_segments[0]
+    assert segment["skipped"] is (state != "pending")
+    assert segment["initial_active"] == int(state == "pending")
+    assert segment["wait_for_leases_sec"] == 1.0
