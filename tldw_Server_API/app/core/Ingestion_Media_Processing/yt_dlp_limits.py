@@ -67,7 +67,7 @@ class DownloadBudget:
         """Inspect the actual ffmpeg input and output even when a downloader omitted progress."""
         info = event.get("info_dict") or {}
         files = info.get("__files_to_merge") or []
-        if files and event.get("status") == "started":
+        if files and event.get("status") == "started" and event.get("postprocessor") in {None, "Merger"}:
             self.check(sum(Path(path).stat().st_size for path in files))
         path = info.get("filepath")
         if path and Path(path).is_file():

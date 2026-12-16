@@ -278,3 +278,55 @@ def test_metadata_probe_does_not_expand_a_playlist(monkeypatch):
     for probe in (video.get_video_info, video.extract_video_info, video.extract_metadata):
         probe(WATCH + "1")
     assert all(opts["noplaylist"] and opts["playlist_items"] == "1" for opts in seen)
+
+
+def test_postprocess_ignores_stale_merge_inputs_during_move_files(tmp_path):
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.yt_dlp_limits import DownloadBudget
+
+    budget = DownloadBudget(limit=10)
+    a = tmp_path / "a.f137.mp4"
+    v = tmp_path / "v.f140.m4a"
+    merged = tmp_path / "final.mp4"
+    a.write_bytes(b"12345")
+    v.write_bytes(b"67890")
+    info = {"__files_to_merge": [str(a), str(v)], "filepath": str(merged)}
+    budget._postprocess({"status": "started", "postprocessor": "Merger", "info_dict": info})
+    a.unlink()
+    v.unlink()
+    merged.write_bytes(b"1234567890")
+    budget._postprocess({"status": "finished", "postprocessor": "Merger", "info_dict": info})
+    # MoveFilesAfterDownloadPP fires with stale __files_to_merge after Merger deleted inputs.
+    budget._postprocess({"status": "started", "postprocessor": "MoveFiles", "info_dict": info})
+    budget._postprocess({"status": "finished", "postprocessor": "MoveFiles", "info_dict": info})
+
+
+@pytest.mark.asyncio
+async def test_api_maps_yt_dlp_download_error_during_playlist_discovery_to_502(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from fastapi import HTTPException
+    from yt_dlp.utils import DownloadError
+
+    from tldw_Server_API.app.api.v1.schemas.media_request_models import ProcessVideosForm
+    from tldw_Server_API.app.core.Ingestion_Media_Processing import persistence
+
+    class FailingExtractor(Stub):
+        def extract_info(self, url, download):
+            raise DownloadError("upstream playlist unavailable")
+
+    monkeypatch.setattr(video.yt_dlp, "YoutubeDL", FailingExtractor)
+    slot = Mock(release=AsyncMock())
+    monkeypatch.setattr(persistence.concurrency_quota, "acquire_slot", AsyncMock(return_value=slot))
+    form = ProcessVideosForm(urls=[PLAYLIST + "a"], perform_analysis=False, perform_chunking=False)
+    with pytest.raises(HTTPException) as err:
+        await persistence.add_media_orchestrate(
+            background_tasks=Mock(),
+            form_data=form,
+            files=None,
+            db=Mock(client_id="acct"),
+            current_user=Mock(id=123),
+            usage_log=Mock(),
+        )
+    assert err.value.status_code == 502
+    assert err.value.detail == "Playlist discovery failed."
+    slot.release.assert_awaited_once()
