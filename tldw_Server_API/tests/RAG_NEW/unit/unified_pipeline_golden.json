@@ -7634,12 +7634,6 @@
               }
             ]
           },
-          "estimated_cost": 0.0,
-          "cost": {
-            "total": 0.0,
-            "input_tokens": 5,
-            "output_tokens": 9
-          },
           "provider": "fake",
           "model": "fake-model",
           "retrieval_plan": {
@@ -7652,6 +7646,12 @@
             "index_namespace": "user_0_media_embeddings"
           },
           "chunk_citations": [],
+          "estimated_cost": 0.0,
+          "cost": {
+            "total": 0.0,
+            "input_tokens": 5,
+            "output_tokens": 9
+          },
           "hard_citations": {
             "sentences": [
               {
@@ -7749,12 +7749,12 @@
           "sources_searched",
           "injection_filter",
           "why_these_sources",
-          "estimated_cost",
-          "cost",
           "provider",
           "model",
           "retrieval_plan",
           "chunk_citations",
+          "estimated_cost",
+          "cost",
           "hard_citations",
           "quote_citations",
           "claims",
