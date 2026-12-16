@@ -4247,7 +4247,7 @@ class NoteStore:
         if match == "all" and len(groups) > 1:
             for ids in groups:
                 clause += (
-                    " AND EXISTS (SELECT 1 FROM note_keywords nk2 WHERE nk2.note_id = n.id "
+                    " AND EXISTS (SELECT 1 FROM note_keywords nk2 WHERE nk2.note_id = n.id "  # nosec B608 - only placeholders vary, IDs are bound
                     f"AND nk2.keyword_id IN ({', '.join(['?'] * len(ids))}))"
                 )
                 params.extend(ids)
@@ -4256,7 +4256,7 @@ class NoteStore:
             if not ids:
                 return "1 = 0", []
             clause += (
-                " AND EXISTS (SELECT 1 FROM note_keywords nk3 WHERE nk3.note_id = n.id "
+                " AND EXISTS (SELECT 1 FROM note_keywords nk3 WHERE nk3.note_id = n.id "  # nosec B608 - only placeholders vary, IDs are bound
                 f"AND nk3.keyword_id IN ({', '.join(['?'] * len(ids))}))"
             )
             params.extend(ids)
