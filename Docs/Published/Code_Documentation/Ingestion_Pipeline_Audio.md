@@ -57,7 +57,7 @@ process_audio_files(
  Tip: To check if a model is ready/downloaded before processing, use `check_transcription_model_status(model_name)` from the same module. `process_audio_files` performs a preflight check for Whisper models and surfaces the status as a warning in each item result.
 
  Performance notes:
- - `convert_to_wav(...)` validates the time range before reuse. Only an untrimmed mono 16 kHz, 16-bit PCM WAV can pass through unchanged. Each transformation writes a unique WAV beside the input. Callers should clean up only the generated file. Video ingestion preserves the input during cleanup.
+ - `convert_to_wav(...)` validates the time range before reuse. Only an untrimmed mono 16 kHz, 16-bit PCM WAV can pass through unchanged. Each transformation writes a unique WAV beside the input. The converter checks that the last declared PCM frame exists before passing through a WAV or returning a conversion. Empty clips, including trims past the end of a recording, fail before transcription. Callers should clean up only the generated file. Video ingestion preserves the input and removes the generated WAV even on transcription failure unless intermediate audio was requested.
  - Before converting, `convert_to_wav(...)` performs a preflight validation using `ffprobe` by default (via `validate_audio_file(...)`) and then runs the actual `ffmpeg` conversion. In high-throughput deployments you can disable this pre-validation by setting either:
    - `[STT-Settings] skip_audio_prevalidation = true` in `config.txt`, or
    - `STT_SKIP_AUDIO_PREVALIDATION=1` in the environment.

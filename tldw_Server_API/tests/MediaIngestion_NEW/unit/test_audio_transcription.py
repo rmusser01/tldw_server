@@ -38,6 +38,13 @@ def test_coerce_float_supports_default_fallback():
     assert atlib._coerce_float("not-a-number") is None
 
 
+def _write_conversion_output(path: str) -> None:
+    """Simulate a complete FFmpeg conversion with one PCM16 frame."""
+    with wave.open(path, "wb") as stream:
+        stream.setparams((1, 2, 16000, 0, "NONE", ""))
+        stream.writeframes(bytes(2))
+
+
 @pytest.mark.unit
 def test_convert_to_wav_includes_duration(monkeypatch, tmp_path):
     input_file = tmp_path / "input.mp3"
@@ -59,8 +66,7 @@ def test_convert_to_wav_includes_duration(monkeypatch, tmp_path):
 
         # Simulate ffmpeg writing the output file during the conversion command
         if "-i" in cmd and cmd:
-            output_target = Path(cmd[-1])
-            output_target.write_bytes(b"RIFF")
+            _write_conversion_output(cmd[-1])
 
         return Result()
 
@@ -158,7 +164,7 @@ def test_convert_to_wav_respects_ffmpeg_path(monkeypatch, tmp_path):
             stderr = ""
 
         if "-i" in cmd:
-            Path(cmd[-1]).write_bytes(b"RIFF")
+            _write_conversion_output(cmd[-1])
         return Result()
 
     monkeypatch.setenv("FFMPEG_PATH", str(ffmpeg_path))
@@ -201,8 +207,7 @@ def test_convert_to_wav_avoids_redundant_version_checks(monkeypatch, tmp_path):
 
         # Simulate ffmpeg writing the output file during the conversion command
         if "-i" in cmd and cmd:
-            output_target = Path(cmd[-1])
-            output_target.write_bytes(b"RIFF")
+            _write_conversion_output(cmd[-1])
 
         return Result()
 
@@ -251,8 +256,7 @@ def test_convert_to_wav_can_skip_prevalidation(monkeypatch, tmp_path):
 
         # Simulate ffmpeg writing the output file during the conversion command
         if "-i" in cmd and cmd:
-            output_target = Path(cmd[-1])
-            output_target.write_bytes(b"RIFF")
+            _write_conversion_output(cmd[-1])
 
         return Result()
 

@@ -26,7 +26,7 @@ import os
 import queue
 import re
 import shutil
-import subprocess
+import subprocess  # nosec B404 - local FFmpeg and ffprobe only
 import tempfile
 import threading
 import time
@@ -4670,7 +4670,7 @@ def validate_audio_file(file_path: str, *, base_dir: Optional[Path] = None) -> t
             ffprobe_cmd = str(candidate) if candidate.exists() else "ffprobe"
 
         # Use ffprobe to check for audio streams
-        result = subprocess.run(
+        result = subprocess.run(  # nosec B603 - ffprobe receives separate arguments without a shell
             [ffprobe_cmd, "-v", "error", "-select_streams", "a:0",
              "-show_entries", "stream=codec_name,channels,sample_rate",
              "-of", "json", str(path)],
@@ -4727,13 +4727,18 @@ def _is_compatible_wav(source: Path) -> bool:
         return False
     try:
         with wave.open(str(source), "rb") as stream:
-            return (
-                stream.getcomptype() == "NONE"
-                and stream.getframerate() == 16000
-                and stream.getnchannels() == 1
-                and stream.getsampwidth() == 2
-                and stream.getnframes() > 0
-            )
+            frames = stream.getnframes()
+            if (
+                stream.getcomptype() != "NONE"
+                or stream.getframerate() != 16000
+                or stream.getnchannels() != 1
+                or stream.getsampwidth() != 2
+                or frames == 0
+            ):
+                return False
+            # The header can claim more PCM than the file actually contains.
+            stream.setpos(frames - 1)
+            return len(stream.readframes(1)) == stream.getsampwidth()
     except (wave.Error, EOFError, OSError):
         # Let ffmpeg handle formats unsupported by the standard library.
         return False
@@ -4828,7 +4833,7 @@ def convert_to_wav(
     global _FFMPEG_VERSION_CHECKED, _FFMPEG_CMD_FOR_VERSION
     try:
         if not _FFMPEG_VERSION_CHECKED or ffmpeg_cmd != _FFMPEG_CMD_FOR_VERSION:
-            subprocess.run(
+            subprocess.run(  # nosec B603 - fixed version probe on the resolved FFmpeg binary
                 [ffmpeg_cmd, "-version"],
                 check=True,
                 capture_output=True,
@@ -4866,7 +4871,7 @@ def convert_to_wav(
                     # Try to detect actual format using ffprobe
                     try:
                         ffprobe_cmd = ffmpeg_cmd.replace('ffmpeg', 'ffprobe') if 'ffmpeg' in ffmpeg_cmd else 'ffprobe'
-                        probe_result = subprocess.run(
+                        probe_result = subprocess.run(  # nosec B603 - fixed format probe with the input path as a separate argument
                             [ffprobe_cmd, "-v", "error", "-show_entries", "format=format_name",
                              "-of", "default=noprint_wrappers=1:nokey=1", str(input_path)],
                             capture_output=True,
@@ -4924,14 +4929,14 @@ def convert_to_wav(
 
     def _run_ffmpeg_command(cmd: list[str], *, label: str) -> subprocess.CompletedProcess:
         if cancel_check is None:
-            return subprocess.run(
+            return subprocess.run(  # nosec B603 - local conversion argument list built above, shell disabled
                 cmd,
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 check=False,
             )
-        proc = subprocess.Popen(
+        proc = subprocess.Popen(  # nosec B603 - same argument list with cancellable process ownership
             cmd,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
@@ -5009,8 +5014,9 @@ def convert_to_wav(
                 # Both attempts failed, use original error for reporting
                 error_details = result.stderr or result.stdout or "No output captured"
                 raise ConversionError(f"FFmpeg conversion failed (code {result.returncode}) for '{input_path.name}'. Error: {error_details.strip()}")
-        if not out_path.stat().st_size:
-            raise ConversionError("FFmpeg produced an empty WAV file.")
+        # FFmpeg exits successfully with only a WAV header for a trim past EOF.
+        if not _is_compatible_wav(out_path):
+            raise ConversionError("FFmpeg produced an empty or invalid WAV file.")
         logging.info(f"Conversion to WAV completed successfully: {out_path}")
         if result.stderr:
             logging.warning(f"FFmpeg potential warnings for '{input_path.name}': {result.stderr.strip()}")

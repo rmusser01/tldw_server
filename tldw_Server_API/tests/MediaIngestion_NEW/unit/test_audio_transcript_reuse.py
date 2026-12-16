@@ -9,6 +9,7 @@ import time
 import wave
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import Mock
 
 import pytest
@@ -97,13 +98,50 @@ def test_configuration_changes_and_corrupt_artifact(tmp_path, provider, monkeypa
     assert transcribe(tmp_path, source) == "5"  # nosec B101
 
 
-@pytest.mark.integration
-@pytest.mark.parametrize("diarize", [False, True])
-def test_video_cache_opt_out_and_original_survives(tmp_path, provider, monkeypatch, diarize):
+def ingest_video(
+    source: Path,
+    *,
+    diarize: bool = False,
+    language: str = "en",
+    end_seconds: int | None = None,
+    keep_intermediate_audio: bool = False,
+) -> dict[str, Any]:
+    """Exercise the real video path without analysis or chunking."""
     from tldw_Server_API.app.core.Ingestion_Media_Processing.Video.Video_DL_Ingestion_Lib import (
         process_single_video,
     )
 
+    return process_single_video(
+        video_input=str(source),
+        temp_dir=str(source.parent),
+        start_seconds=0,
+        end_seconds=end_seconds,
+        keep_intermediate_audio=keep_intermediate_audio,
+        diarize=diarize,
+        vad_use=False,
+        transcription_model="tiny",
+        transcription_language=language,
+        perform_analysis=False,
+        custom_prompt=None,
+        system_prompt=None,
+        perform_chunking=False,
+        chunk_method=None,
+        max_chunk_size=10,
+        chunk_overlap=0,
+        use_adaptive_chunking=False,
+        use_multi_level_chunking=False,
+        chunk_language=None,
+        summarize_recursively=False,
+        api_name=None,
+        use_cookies=False,
+        cookies=None,
+        timestamp_option=False,
+    )
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("diarize", [False, True])
+def test_video_cache_opt_out_and_original_survives(tmp_path, provider, monkeypatch, diarize):
     source = recording(tmp_path / "source.wav")
     original = source.read_bytes()
     assert transcribe(tmp_path, source, diarize=diarize) == "1"  # nosec B101
@@ -111,31 +149,7 @@ def test_video_cache_opt_out_and_original_survives(tmp_path, provider, monkeypat
     before = {p.name: p.read_bytes() for p in cache.iterdir()}
     monkeypatch.setattr(stt, "PERSIST_TRANSCRIPTS_DEFAULT", False)
     for n, lang in enumerate(("es", "en"), start=2):
-        result = process_single_video(
-            video_input=str(source),
-            temp_dir=str(tmp_path),
-            start_seconds=0,
-            end_seconds=None,
-            diarize=diarize,
-            vad_use=False,
-            transcription_model="tiny",
-            transcription_language=lang,
-            perform_analysis=False,
-            custom_prompt=None,
-            system_prompt=None,
-            perform_chunking=False,
-            chunk_method=None,
-            max_chunk_size=10,
-            chunk_overlap=0,
-            use_adaptive_chunking=False,
-            use_multi_level_chunking=False,
-            chunk_language=None,
-            summarize_recursively=False,
-            api_name=None,
-            use_cookies=False,
-            cookies=None,
-            timestamp_option=False,
-        )
+        result = ingest_video(source, diarize=diarize, language=lang)
         assert source.read_bytes() == original  # nosec B101
         assert result["segments"][0]["Text"] == str(n)  # nosec B101
     assert {p.name: p.read_bytes() for p in cache.iterdir()} == before  # nosec B101
@@ -316,13 +330,16 @@ def test_cancelled_transcription_releases_only_its_conversion(tmp_path, monkeypa
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("result", ["empty", "failed", "exception"])
+@pytest.mark.parametrize("result", ["empty", "truncated", "failed", "exception"])
 def test_conversion_errors_clean_reserved_wav(tmp_path, monkeypatch, result):
     source = recording(tmp_path / "input.wav")
 
     def fake_ffmpeg(command, **kwargs):
         if "-i" in command and result == "exception":
             raise stt.ConversionError("conversion error")
+        if "-i" in command and result == "truncated":
+            output = recording(Path(command[-1]))
+            output.write_bytes(output.read_bytes()[:-1])
         failed = "-i" in command and result == "failed"
         return SimpleNamespace(returncode=int(failed), stderr="failed" if failed else "", stdout="")
 
@@ -332,3 +349,43 @@ def test_conversion_errors_clean_reserved_wav(tmp_path, monkeypatch, result):
     with pytest.raises(stt.ConversionError):
         stt.convert_to_wav(str(source), end_time=1)
     assert list(tmp_path.glob("*.wav")) == [source]  # nosec B101
+
+
+@pytest.mark.integration
+@requires_ffmpeg
+def test_trim_past_end_never_transcribes_an_empty_wav(tmp_path, provider):
+    """FFmpeg can succeed and write a header even when the clip contains no samples."""
+    source = recording(tmp_path / "clip.wav")
+    original = source.read_bytes()
+    result = stt.perform_transcription(str(source), 3, "tiny", False, temp_dir=str(tmp_path))
+    provider.assert_not_called()
+    assert result == (None, None)  # nosec B101 - pytest conversion contract
+    assert list(tmp_path.iterdir()) == [source]  # nosec B101 - no conversion or cached transcript
+    assert source.read_bytes() == original  # nosec B101 - source integrity
+
+
+@pytest.mark.unit
+def test_truncated_source_is_not_passed_through(tmp_path, monkeypatch):
+    """The declared frame count alone cannot prove the last sample is present."""
+    source = recording(tmp_path / "clip.wav")
+    source.write_bytes(source.read_bytes()[:-1])
+    monkeypatch.setattr(stt, "_find_ffmpeg", Mock(side_effect=FileNotFoundError("conversion required")))
+    with pytest.raises(RuntimeError, match="conversion required"):
+        stt.convert_to_wav(str(source))
+
+
+@pytest.mark.integration
+@requires_ffmpeg
+@pytest.mark.parametrize("keep", [False, True])
+def test_video_transcription_failure_respects_intermediate_cleanup(tmp_path, provider, keep):
+    """An unsuccessful STT call can still return a request-owned WAV."""
+    source = recording(tmp_path / "source.wav")
+    original = source.read_bytes()
+    provider.side_effect = None
+    provider.return_value = {"segments": []}
+    result = ingest_video(source, end_seconds=1, keep_intermediate_audio=keep)
+    provider.assert_called_once()
+    converted = Path(provider.call_args.args[0])
+    assert result["status"] == "Error"  # nosec B101 - verify failure response
+    assert converted.exists() is keep  # nosec B101 - explicit retention policy
+    assert source.read_bytes() == original  # nosec B101 - preserve original
