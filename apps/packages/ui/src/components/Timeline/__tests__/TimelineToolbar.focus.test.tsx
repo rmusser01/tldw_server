@@ -51,9 +51,9 @@ vi.mock("antd", () => {
       {children}
     </button>
   )
-  Button.Group = ({ children }: { children: React.ReactNode }) => <div>{children}</div>
 
   const Space = ({ children }: { children: React.ReactNode }) => <div>{children}</div>
+  Space.Compact = Space
 
   return {
     Input: ({ prefix, suffix, className, allowClear: _allowClear, ...props }: any) => (

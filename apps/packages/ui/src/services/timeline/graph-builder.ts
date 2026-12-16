@@ -31,6 +31,7 @@ export type TimelineNode = {
   message_ids: string[]       // Original message IDs (can be multiple if merged)
   is_current: boolean         // Is this the currently viewed message
   sender_name?: string
+  model?: string
   has_swipes: boolean         // Does this node have alternative responses
   swipe_count: number         // Number of swipes/alternatives
   is_swipe: boolean           // Is this node itself a swipe (not primary path)
@@ -224,6 +225,7 @@ export class TimelineGraphBuilder {
         message_ids: [message.id],
         is_current: message.history_id === currentHistoryId,
         sender_name: message.name,
+        model: message.modelName || message.modelId,
         has_swipes: this.hasSwipes(message.id, swipeGroups),
         swipe_count: this.getSwipeCount(message.id, swipeGroups),
         is_swipe: isSwipe,

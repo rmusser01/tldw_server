@@ -12,6 +12,7 @@ import { translateRequestRecovery } from '@/utils/server-error-message'
 import { useTimelineStore } from '@/store/timeline'
 import { Alert } from '@/components/ui/primitives'
 import { GraphCanvas } from './GraphCanvas'
+import { TimelineTranscript } from './TimelineTranscript'
 import { TimelineToolbar } from './TimelineToolbar'
 import { NodeInfoPanel } from './NodeInfoPanel'
 
@@ -20,6 +21,7 @@ import { NodeInfoPanel } from './NodeInfoPanel'
 // ============================================================================
 
 export const TimelineModal: React.FC = () => {
+  const [reading, setReading] = React.useState(false)
   const { t } = useTranslation('common')
   const {
     isOpen,
@@ -39,7 +41,7 @@ export const TimelineModal: React.FC = () => {
 
       // Escape to close
       if (e.key === 'Escape') {
-        if (selectedNodeId) {
+        if (!reading && selectedNodeId) {
           // First escape clears selection
           selectNode(null)
         } else {
@@ -58,7 +60,7 @@ export const TimelineModal: React.FC = () => {
         e.preventDefault()
       }
     },
-    [isOpen, selectedNodeId, selectNode, closeTimeline]
+    [isOpen, reading, selectedNodeId, selectNode, closeTimeline]
   )
 
   useEffect(() => {
@@ -96,7 +98,13 @@ export const TimelineModal: React.FC = () => {
     >
       <div className="timeline-container">
         {/* Toolbar */}
-        <TimelineToolbar />
+        <TimelineToolbar
+          reading={reading}
+          onToggleReading={() => {
+            selectNode(null)
+            setReading(current => !current)
+          }}
+        />
 
         {/* Main content area */}
         <div className="timeline-content">
@@ -122,7 +130,7 @@ export const TimelineModal: React.FC = () => {
 
           {/* Graph canvas */}
           {graph && !isLoading && !error && (
-            <GraphCanvas />
+            reading ? <TimelineTranscript graph={graph} /> : <GraphCanvas />
           )}
 
           {/* Empty state */}
@@ -139,12 +147,12 @@ export const TimelineModal: React.FC = () => {
         </div>
 
         {/* Info panel (shown when node selected) */}
-        {graph && !error && !isLoading && selectedNodeId && (
+        {!reading && graph && !error && !isLoading && selectedNodeId && (
           <NodeInfoPanel />
         )}
 
         {/* Legend */}
-        {settings.showLegend && graph && !isLoading && !error && (
+        {!reading && settings.showLegend && graph && !isLoading && !error && (
           <div className="timeline-legend">
             <div className="legend-item">
               <span

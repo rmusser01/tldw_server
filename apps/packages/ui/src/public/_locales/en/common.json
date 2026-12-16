@@ -1310,6 +1310,18 @@
   "timeline_title": {
     "message": "Chat timeline"
   },
+  "timeline_messages": {
+    "message": "Messages"
+  },
+  "timeline_transcript": {
+    "message": "Timeline messages"
+  },
+  "timeline_alternative": {
+    "message": "Alternative reply"
+  },
+  "timeline_actions": {
+    "message": "Message actions"
+  },
   "timeline_loading": {
     "message": "Loading chat timeline…"
   },

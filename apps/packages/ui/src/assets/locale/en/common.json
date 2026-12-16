@@ -660,6 +660,10 @@
   "moveToFolder": "Move to folder",
   "timeline": {
     "title": "Chat timeline",
+    "messages": "Messages",
+    "transcript": "Timeline messages",
+    "alternative": "Alternative reply",
+    "actions": "Message actions",
     "loading": "Loading chat timeline…",
     "loadFailed": "Could not load the chat timeline",
     "emptyTitle": "No messages yet",

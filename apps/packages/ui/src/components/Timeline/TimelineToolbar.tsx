@@ -29,7 +29,10 @@ const TOOLBAR_FOCUS_RING_CLASS =
 // Component
 // ============================================================================
 
-export const TimelineToolbar: React.FC = () => {
+export const TimelineToolbar = ({ reading = false, onToggleReading }: {
+  reading?: boolean
+  onToggleReading?: () => void
+}) => {
   const { t } = useTranslation(['common'])
   const {
     graph,
@@ -185,134 +188,146 @@ export const TimelineToolbar: React.FC = () => {
       </div>
 
       {/* Right section - Actions */}
-      <div className="toolbar-right">
-        <Space wrap>
-          {/* Refresh */}
-          <Tooltip
-            title={translateMessage(t, 'common:timeline.refreshGraph', 'Refresh graph')}
+      <div className="toolbar-right flex-wrap gap-2">
+        {onToggleReading && (
+          <Button
+            aria-pressed={reading}
+            type={reading ? 'primary' : 'default'}
+            className={TOOLBAR_FOCUS_RING_CLASS}
+            onClick={onToggleReading}
           >
-            <Button
-              icon={<ReloadOutlined spin={isLoading} />}
-              onClick={() => void refreshGraph()}
-              disabled={isLoading}
-              className={TOOLBAR_FOCUS_RING_CLASS}
-              aria-label={translateMessage(t, "common:timeline.refreshGraph", "Refresh graph")}
-            />
-          </Tooltip>
+            {translateMessage(t, 'common:timeline.messages', 'Messages')}
+          </Button>
+        )}
+        {/* Refresh */}
+        <Tooltip
+          title={translateMessage(t, 'common:timeline.refreshGraph', 'Refresh graph')}
+        >
+          <Button
+            icon={<ReloadOutlined spin={isLoading} />}
+            onClick={() => void refreshGraph()}
+            disabled={isLoading}
+            className={TOOLBAR_FOCUS_RING_CLASS}
+            aria-label={translateMessage(t, "common:timeline.refreshGraph", "Refresh graph")}
+          />
+        </Tooltip>
 
-          {/* Toggle layout direction */}
-          <Tooltip
-            title={translateMessage(
-              t,
-              'common:timeline.switchLayout',
-              'Switch to {{layout}} layout',
-              { layout: nextLayoutDirectionLabel }
-            )}
-          >
-            <Button
-              icon={<RotateRightOutlined />}
-              onClick={toggleLayoutDirection}
-              className={TOOLBAR_FOCUS_RING_CLASS}
-              aria-label={translateMessage(
+        {!reading && (
+          <Space wrap>
+            {/* Toggle layout direction */}
+            <Tooltip
+              title={translateMessage(
                 t,
-                "common:timeline.switchLayout",
-                "Switch to {{layout}} layout",
+                'common:timeline.switchLayout',
+                'Switch to {{layout}} layout',
                 { layout: nextLayoutDirectionLabel }
               )}
-            />
-          </Tooltip>
-
-          {/* Expand/Collapse swipes */}
-          <Tooltip
-            title={translateMessage(
-              t,
-              'common:timeline.expandAllAlternatives',
-              'Expand all alternatives'
-            )}
-          >
-            <Button
-              icon={<ExpandOutlined />}
-              onClick={expandAllSwipes}
-              className={TOOLBAR_FOCUS_RING_CLASS}
-              aria-label={translateMessage(
-                t,
-                "common:timeline.expandAllAlternatives",
-                "Expand all alternatives"
-              )}
-            />
-          </Tooltip>
-          <Tooltip
-            title={translateMessage(
-              t,
-              'common:timeline.collapseAllAlternatives',
-              'Collapse all alternatives'
-            )}
-          >
-            <Button
-              icon={<CompressOutlined />}
-              onClick={collapseAllSwipes}
-              className={TOOLBAR_FOCUS_RING_CLASS}
-              aria-label={translateMessage(
-                t,
-                "common:timeline.collapseAllAlternatives",
-                "Collapse all alternatives"
-              )}
-            />
-          </Tooltip>
-
-          {/* Toggle legend */}
-          <Tooltip
-            title={
-              settings.showLegend
-                ? translateMessage(
-                    t,
-                    'common:timeline.hideLegend',
-                    'Hide legend'
-                  )
-                : translateMessage(
-                    t,
-                    'common:timeline.showLegend',
-                    'Show legend'
-                  )
-            }
-          >
-            <Button
-              icon={<UnorderedListOutlined />}
-              type={settings.showLegend ? 'primary' : 'default'}
-              onClick={() => updateSettings({ showLegend: !settings.showLegend })}
-              className={TOOLBAR_FOCUS_RING_CLASS}
-              aria-label={
-                settings.showLegend
-                  ? translateMessage(t, "common:timeline.hideLegend", "Hide legend")
-                  : translateMessage(t, "common:timeline.showLegend", "Show legend")
-              }
-            />
-          </Tooltip>
-
-          {/* Zoom controls */}
-          <Button.Group>
-            <Tooltip title={translateMessage(t, 'common:timeline.zoomIn', 'Zoom in')}>
+            >
               <Button
-                icon={<ZoomInOutlined />}
-                disabled={!graphReady}
-                onClick={() => zoomTo(settings.zoomLevel * 1.2)}
+                icon={<RotateRightOutlined />}
+                onClick={toggleLayoutDirection}
                 className={TOOLBAR_FOCUS_RING_CLASS}
-                aria-label={translateMessage(t, "common:timeline.zoomIn", "Zoom in")}
+                aria-label={translateMessage(
+                  t,
+                  "common:timeline.switchLayout",
+                  "Switch to {{layout}} layout",
+                  { layout: nextLayoutDirectionLabel }
+                )}
+              />
+            </Tooltip>
+
+            {/* Expand/Collapse swipes */}
+            <Tooltip
+              title={translateMessage(
+                t,
+                'common:timeline.expandAllAlternatives',
+                'Expand all alternatives'
+              )}
+            >
+              <Button
+                icon={<ExpandOutlined />}
+                onClick={expandAllSwipes}
+                className={TOOLBAR_FOCUS_RING_CLASS}
+                aria-label={translateMessage(
+                  t,
+                  "common:timeline.expandAllAlternatives",
+                  "Expand all alternatives"
+                )}
               />
             </Tooltip>
             <Tooltip
-              title={translateMessage(t, 'common:timeline.zoomOut', 'Zoom out')}
+              title={translateMessage(
+                t,
+                'common:timeline.collapseAllAlternatives',
+                'Collapse all alternatives'
+              )}
             >
               <Button
-                icon={<ZoomOutOutlined />}
-                disabled={!graphReady}
-                onClick={() => zoomTo(settings.zoomLevel / 1.2)}
+                icon={<CompressOutlined />}
+                onClick={collapseAllSwipes}
                 className={TOOLBAR_FOCUS_RING_CLASS}
-                aria-label={translateMessage(t, "common:timeline.zoomOut", "Zoom out")}
+                aria-label={translateMessage(
+                  t,
+                  "common:timeline.collapseAllAlternatives",
+                  "Collapse all alternatives"
+                )}
               />
             </Tooltip>
-          </Button.Group>
-        </Space>
+
+            {/* Toggle legend */}
+            <Tooltip
+              title={
+                settings.showLegend
+                  ? translateMessage(
+                      t,
+                      'common:timeline.hideLegend',
+                      'Hide legend'
+                    )
+                  : translateMessage(
+                      t,
+                      'common:timeline.showLegend',
+                      'Show legend'
+                    )
+              }
+            >
+              <Button
+                icon={<UnorderedListOutlined />}
+                type={settings.showLegend ? 'primary' : 'default'}
+                onClick={() => updateSettings({ showLegend: !settings.showLegend })}
+                className={TOOLBAR_FOCUS_RING_CLASS}
+                aria-label={
+                  settings.showLegend
+                    ? translateMessage(t, "common:timeline.hideLegend", "Hide legend")
+                    : translateMessage(t, "common:timeline.showLegend", "Show legend")
+                }
+              />
+            </Tooltip>
+
+            {/* Zoom controls */}
+            <Space.Compact>
+              <Tooltip title={translateMessage(t, 'common:timeline.zoomIn', 'Zoom in')}>
+                <Button
+                  icon={<ZoomInOutlined />}
+                  disabled={!graphReady}
+                  onClick={() => zoomTo(settings.zoomLevel * 1.2)}
+                  className={TOOLBAR_FOCUS_RING_CLASS}
+                  aria-label={translateMessage(t, "common:timeline.zoomIn", "Zoom in")}
+                />
+              </Tooltip>
+              <Tooltip
+                title={translateMessage(t, 'common:timeline.zoomOut', 'Zoom out')}
+              >
+                <Button
+                  icon={<ZoomOutOutlined />}
+                  disabled={!graphReady}
+                  onClick={() => zoomTo(settings.zoomLevel / 1.2)}
+                  className={TOOLBAR_FOCUS_RING_CLASS}
+                  aria-label={translateMessage(t, "common:timeline.zoomOut", "Zoom out")}
+                />
+              </Tooltip>
+            </Space.Compact>
+          </Space>
+        )}
       </div>
     </div>
   )
