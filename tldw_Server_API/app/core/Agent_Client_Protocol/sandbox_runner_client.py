@@ -32,9 +32,7 @@ from tldw_Server_API.app.core.Agent_Client_Protocol.runner_client import (
     SessionWebSocketRegistry,
     _call_session_close_with_fallback,
     _exact_tool_input_hash,
-    _merge_runtime_and_governance_permission_outcome,
     _publish_acp_bus_event,
-    _resolve_runtime_permission_outcome,
 )
 from tldw_Server_API.app.core.Agent_Client_Protocol.permission_tiers import determine_permission_tier
 from tldw_Server_API.app.core.Agent_Client_Protocol.prompt_utils import normalize_prompt_content
@@ -117,6 +115,7 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
         self._runtime_policy_log_label = "ACP sandbox runtime policy"
         self._runtime_policy_service = ACPRuntimePolicyService()
         self._runtime_policy_snapshots: dict[str, ACPRuntimePolicySnapshot] = {}
+        self._policy_deadlines: dict[str, float] = {}
         self._runtime_policy_refresh_tasks: dict[str, asyncio.Task[ACPRuntimePolicySnapshot | None]] = {}
         self._runtime_policy_refresh_lock = asyncio.Lock()
 
@@ -718,6 +717,7 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
     async def prompt(
         self, session_id: str, prompt: list[dict[str, Any]], *,
         on_native_text: Callable[[str], None] | None = None,
+        client_ip: str | None = None,
         attempt_id: str | None = None,
         command_id: str | None = None,
         generation: int | None = None,
@@ -733,6 +733,7 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
             generation=resolved_gen,
             command_id=command_id,
             on_native_text=on_native_text,
+            client_ip=client_ip,
         )
         self._active_prompts[session_id] = operation
         try:
@@ -1211,17 +1212,20 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
             session_id,
             force_refresh=self._should_force_runtime_policy_refresh(tier=tier),
         )
-        runtime_outcome = _resolve_runtime_permission_outcome(runtime_snapshot, tool_name)
         governance = await self.check_permission_governance(
             session_id,
             tool_name,
             tool_arguments,
             tier=tier,
         )
-        permission_outcome = _merge_runtime_and_governance_permission_outcome(
+        permission_outcome = await self._permission_outcome(
+            session_id=session_id,
+            owner=sess.user_id,
+            snapshot=runtime_snapshot,
+            tool_name=tool_name,
+            client_ip=operation.client_ip,
             tier=tier,
             batch_tier_approved=batch_tier_approved,
-            runtime_outcome=runtime_outcome,
             governance=governance,
             exact_input_approved=exact_input_approved,
         )

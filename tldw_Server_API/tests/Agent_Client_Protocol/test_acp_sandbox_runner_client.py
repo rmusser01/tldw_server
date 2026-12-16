@@ -35,13 +35,13 @@ def _standard_runner_config(**overrides: Any) -> ACPRunnerConfig:
     return ACPRunnerConfig(**config)
 
 
-def _bind_permission_source(manager, session_id):
+def _bind_permission_source(manager, session_id, *, owner=55):
     """Admit this policy unit test's real stream source before its request."""
     async def discard(_data):
         pass
     client = ACPStreamClient(send_bytes=discard)
     manager._sessions[session_id] = SandboxSessionHandle(
-        session_id, 55, "policy-test", "policy-test-run", client, asyncio.current_task(),
+        session_id, owner, "policy-test", "policy-test-run", client, asyncio.current_task(),
     )
     manager._active_prompts[session_id] = ActivePrompt(source_client=client, task=asyncio.current_task())
     return client
@@ -1068,7 +1068,7 @@ async def test_sandbox_permission_request_refreshes_runtime_snapshot_when_policy
         )
     )
     session_id = "sandbox-refresh-policy"
-    source = _bind_permission_source(manager, session_id)
+    source = _bind_permission_source(manager, session_id, owner=9)
     policy_state = {"allowed_tools": ["web.search"], "fingerprint": "sandbox-allow"}
     call_count = {"build_snapshot": 0}
 
@@ -1102,6 +1102,11 @@ async def test_sandbox_permission_request_refreshes_runtime_snapshot_when_policy
             for key, value in kwargs.items():
                 setattr(self.record, key, value)
             return self.record
+
+        def get_db(self):
+            db = MagicMock()
+            db.check_permission_decision.return_value = None
+            return db
 
     class _RuntimePolicyService:
         async def build_snapshot(self, **kwargs):
@@ -1191,7 +1196,7 @@ async def test_low_risk_permission_reuses_cached_runtime_snapshot(monkeypatch) -
         )
     )
     session_id = "sandbox-refresh-cache"
-    source = _bind_permission_source(manager, session_id)
+    source = _bind_permission_source(manager, session_id, owner=9)
     policy_state = {"allowed_tools": ["web.search"], "fingerprint": "sandbox-cache"}
     call_count = {"build_snapshot": 0}
 
@@ -1225,6 +1230,11 @@ async def test_low_risk_permission_reuses_cached_runtime_snapshot(monkeypatch) -
             for key, value in kwargs.items():
                 setattr(self.record, key, value)
             return self.record
+
+        def get_db(self):
+            db = MagicMock()
+            db.check_permission_decision.return_value = None
+            return db
 
     class _RuntimePolicyService:
         async def build_snapshot(self, **kwargs):
