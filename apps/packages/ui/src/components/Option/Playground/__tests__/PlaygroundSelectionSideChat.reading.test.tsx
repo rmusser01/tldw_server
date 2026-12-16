@@ -6,7 +6,9 @@ import { beforeAll, expect, it, vi } from "vitest"
 import { PlaygroundSelectionSideChat } from "../PlaygroundSelectionSideChat"
 
 vi.mock("@plasmohq/storage/hook", () => ({
-  useStorage: (_key: string, fallback: unknown) => [fallback]
+  useStorage: (key: string, fallback: unknown) => [
+    key === "chatUserTextSize" ? "lg" : key === "chatAssistantTextSize" ? "sm" : fallback
+  ]
 }))
 vi.mock("@/utils/resolve-api-provider", () => ({
   parseProviderQualifiedModelSelection: (modelId: string) => ({ modelId }),
@@ -63,6 +65,9 @@ it("navigates isolated turns, retains the original speaker and saves Markdown so
   expect(screen.getAllByRole("heading", { level: 2 })).toHaveLength(2)
   expect(screen.queryByRole("heading", { level: 1 })).toBeNull()
   const [first, last] = screen.getAllByRole("article")
+  expect(screen.getByText("# My question", { selector: "p" })).toHaveClass("text-xl")
+  expect(last.querySelector(".prose")).toHaveClass("text-body")
+  expect(last.querySelector(".prose")).not.toHaveClass("prose-sm")
   expect(first).toHaveAccessibleName(/You, .*1 of 2/)
   expect(last).toHaveAccessibleName(/Reply from original, .*2 of 2/)
   const up = { key: "ArrowUp", altKey: true }

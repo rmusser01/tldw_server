@@ -1,4 +1,5 @@
 import React from "react"
+import { useChatTurnSizes } from "@/hooks/useChatTurnSizes"
 import { useTranslation } from "react-i18next"
 import type { QuickChatMessage as Message } from "@/store/quick-chat"
 import { ChatTranscriptLog } from "../ChatTranscriptLog"
@@ -13,6 +14,7 @@ type Props = {
 
 export const QuickChatTranscript = ({ messages, isStreaming, className, children }: Props) => {
   const { t } = useTranslation("common")
+  const sizes = useChatTurnSizes()
   return (
     <ChatTranscriptLog
       messages={messages}
@@ -23,6 +25,7 @@ export const QuickChatTranscript = ({ messages, isStreaming, className, children
         <QuickChatMessage
           key={message.id}
           message={message}
+          textSizeClass={sizes[message.role]}
           position={index + 1}
           total={messages.length}
           isStreaming={isStreaming}

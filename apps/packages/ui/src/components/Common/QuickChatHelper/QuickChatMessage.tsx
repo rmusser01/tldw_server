@@ -11,6 +11,7 @@ type Props = {
   message: QuickChatMessageType
   isStreaming?: boolean
   isLast?: boolean
+  textSizeClass?: string
   position?: number
   total?: number
 }
@@ -18,6 +19,7 @@ type Props = {
 export const QuickChatMessage = React.memo(function QuickChatMessage({
   message,
   isStreaming = false,
+  textSizeClass = "text-message",
   position = 1,
   total = 1,
   isLast = false
@@ -45,11 +47,11 @@ export const QuickChatMessage = React.memo(function QuickChatMessage({
             : "bg-surface2 text-text"
         )}>
         {isUser ? (
-          <p className="text-sm whitespace-pre-wrap break-words">
+          <p className={classNames(textSizeClass, "whitespace-pre-wrap [overflow-wrap:anywhere]")}>
             {message.content}
           </p>
         ) : (
-          <div className="text-sm">
+          <div className={textSizeClass}>
             {message.content ? (
               <React.Suspense
                 fallback={
@@ -61,7 +63,7 @@ export const QuickChatMessage = React.memo(function QuickChatMessage({
                 <Markdown
                   message={assistantContent}
                   nestHeadings
-                  className="prose prose-sm dark:prose-invert prose-p:leading-relaxed prose-pre:p-0 max-w-none"
+                  className={classNames("prose dark:prose-invert prose-p:leading-relaxed prose-pre:p-0 max-w-none [overflow-wrap:anywhere]", textSizeClass)}
                   enableMermaidDiagrams={
                     message.role !== "user" &&
                     renderMermaidDiagrams !== false &&

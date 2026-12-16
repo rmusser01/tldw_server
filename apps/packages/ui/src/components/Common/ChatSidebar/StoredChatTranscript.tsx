@@ -1,4 +1,5 @@
 import React from "react";
+import { useChatTurnSizes } from "@/hooks/useChatTurnSizes";
 import { Image } from "antd";
 import { useTranslation } from "react-i18next";
 import type { Message } from "@/db/dexie/types";
@@ -8,6 +9,7 @@ import { MarkdownPreview } from "@/components/Common/MarkdownPreview";
 
 export function StoredChatTranscript({ messages }: { messages: readonly Message[] }) {
   const { t } = useTranslation("common");
+  const sizes = useChatTurnSizes();
   const alternatives = React.useMemo(() => {
     const replies = new Map<string, Message[]>();
     for (const row of messages) {
@@ -43,6 +45,7 @@ export function StoredChatTranscript({ messages }: { messages: readonly Message[
         </p>
       )}
       {messages.map((row, position) => {
+        const textSize = row.role === "user" || row.role === "assistant" ? sizes[row.role] : undefined;
         const comparison =
           row.messageType?.includes("compare") || !!row.clusterId;
         const siblings =
@@ -104,7 +107,12 @@ export function StoredChatTranscript({ messages }: { messages: readonly Message[
                     })}
               </p>
             )}
-            <MarkdownPreview content={row.content} nestHeadings />
+            <MarkdownPreview
+              content={row.content}
+              nestHeadings
+              size={textSize ? "base" : "sm"}
+              className={textSize}
+            />
             {images.map((src, index) => (
               <Image
                 preview={false}

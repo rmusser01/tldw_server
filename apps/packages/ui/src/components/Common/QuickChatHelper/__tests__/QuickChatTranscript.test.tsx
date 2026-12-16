@@ -6,8 +6,11 @@ import { beforeAll, expect, it, vi } from "vitest"
 import { QuickChatTranscript } from "../QuickChatTranscript"
 import type { QuickChatMessage } from "@/store/quick-chat"
 
+const storage = vi.hoisted(() => ({ loading: false }))
 vi.mock("@plasmohq/storage/hook", () => ({
-  useStorage: (_key: string, fallback: unknown) => [fallback]
+  useStorage: (key: string, fallback: unknown) => [
+    storage.loading ? fallback : key === "chatUserTextSize" ? "lg" : key === "chatAssistantTextSize" ? "sm" : fallback
+  ]
 }))
 
 const i18n = createInstance()
@@ -43,6 +46,9 @@ it("offers one log tab stop, both directions, explicit bounds and nested control
   expect(screen.getAllByRole("heading", { level: 2 })).toHaveLength(2)
   expect(screen.getByRole("heading", { name: /Reply from example,/ })).toBeInTheDocument()
   expect(await screen.findByRole("heading", { level: 3, name: "Answer" })).toBeVisible()
+  expect(screen.getByText("Question")).toHaveClass("text-xl")
+  expect(last.querySelector(".prose")).toHaveClass("text-body")
+  expect(last.querySelector(".prose")).not.toHaveClass("prose-sm")
   const link = screen.getByRole("link", { name: /Source/ })
   const up = { key: "ArrowUp", altKey: true }
   const down = { key: "ArrowDown", altKey: true }
@@ -63,6 +69,25 @@ it("offers one log tab stop, both directions, explicit bounds and nested control
   log.focus()
   fireEvent.keyDown(log, down)
   expect(first).toHaveFocus()
+})
+
+it("applies saved sizes without moving focus when preferences load", async () => {
+  storage.loading = true
+  try {
+    const { rerender } = render(view(turns))
+    const [user, assistant] = screen.getAllByRole("article")
+    await screen.findByRole("heading", { level: 3, name: "Answer" })
+    expect(screen.getByText("Question")).toHaveClass("text-message")
+    expect(assistant.querySelector(".prose")).toHaveClass("text-message")
+    user.focus()
+    storage.loading = false
+    rerender(view(turns))
+    expect(screen.getByText("Question")).toHaveClass("text-xl")
+    expect(assistant.querySelector(".prose")).toHaveClass("text-body")
+    expect(user).toHaveFocus()
+  } finally {
+    storage.loading = false
+  }
 })
 
 it("keeps reading focus and scroll position as a documentation reply streams", () => {

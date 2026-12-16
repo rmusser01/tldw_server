@@ -1,4 +1,5 @@
 import React from "react"
+import { useChatTurnSizes } from "@/hooks/useChatTurnSizes"
 import { ChatTranscriptLog, ChatTranscriptTurn } from "@/components/Common/ChatTranscriptLog"
 import { MarkdownPreview } from "@/components/Common/MarkdownPreview"
 import { useChatCopy } from "@/hooks/useChatCopy"
@@ -52,6 +53,7 @@ export const PlaygroundSelectionSideChat: React.FC<
   PlaygroundSelectionSideChatProps
 > = ({ seed, selectedModel, chatService, onSaveTurnToNote, onDiscard }) => {
   const { t } = useTranslation(["playground", "common"])
+  const sizes = useChatTurnSizes()
   const ownedServiceRef = React.useRef<TldwChatService | null>(null)
   const service = React.useMemo(() => {
     if (chatService) return chatService
@@ -390,10 +392,11 @@ export const PlaygroundSelectionSideChat: React.FC<
                     variant="compact"
                     nestHeadings
                     allowExternalImages={false}
-                    className="[overflow-wrap:anywhere]"
+                    size="base"
+                    className={`${sizes.assistant} [overflow-wrap:anywhere]`}
                   />
                 ) : (turn.content || (isStreaming && isLast && !turn.error)) && (
-                  <p className="whitespace-pre-wrap break-words leading-relaxed">
+                  <p className={`${sizes[turn.role]} whitespace-pre-wrap break-words leading-relaxed`}>
                     {turn.content || t("common:loading.title", "Loading…")}
                   </p>
                 )}
