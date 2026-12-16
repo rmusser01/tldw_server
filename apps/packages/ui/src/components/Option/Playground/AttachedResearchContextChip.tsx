@@ -121,7 +121,7 @@ export const AttachedResearchContextChip = ({
         )}
         <Link
           to={buildResearchLaunchPath({ run: context.run_id })}
-          className="rounded border border-primary/30 bg-surface px-2 py-0.5 text-caption font-medium text-primaryStrong hover:bg-primary/10"
+          className="rounded-lg border border-primary/30 bg-surface px-2 py-0.5 text-caption font-medium text-primaryStrong hover:bg-primary/10"
         >
           {t("playground:actions.openInResearch", "Open in Research")}
         </Link>

@@ -339,7 +339,7 @@ export const PlaygroundToolsPopover: React.FC<PlaygroundToolsPopoverProps> =
               "Open Model Playground"
             ) as string
           }
-          className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-text transition hover:bg-surface2">
+          className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-text transition hover:bg-surface2">
           <span className="min-w-0">
             {t("playground:actions.openModelPlayground", "Open Model Playground")} ↗
           </span>

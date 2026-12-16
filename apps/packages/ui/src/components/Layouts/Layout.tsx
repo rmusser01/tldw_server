@@ -378,7 +378,7 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
             before the sidebar and header it exists to skip (#2889). */}
         <a
           href="#main-content"
-          className="sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:z-50 focus:rounded-md focus:bg-surface focus:px-3 focus:py-2 focus:text-sm focus:text-text focus:shadow"
+          className="sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:z-50 focus:rounded-lg focus:bg-surface focus:px-3 focus:py-2 focus:text-sm focus:text-text focus:shadow"
         >
           Skip to main content
         </a>

@@ -355,7 +355,7 @@ function CharacterExpressionSetupNudge({
       <div className="flex items-center gap-2">
         <Link
           to={editExpressionsRoute}
-          className="rounded border border-primary/30 bg-surface px-2 py-0.5 text-caption font-medium text-primaryStrong hover:bg-primary/10"
+          className="rounded-lg border border-primary/30 bg-surface px-2 py-0.5 text-caption font-medium text-primaryStrong hover:bg-primary/10"
         >
           {t("playground:composer.expressionNudgeAction", "Edit expressions")}
         </Link>
@@ -774,7 +774,7 @@ export const PlaygroundComposerNotices = React.memo(function PlaygroundComposerN
                 if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
                 if (!requestSettingsNavigation("/settings/tldw")) event.preventDefault()
               }}
-              className="rounded border border-border bg-surface px-2 py-0.5 text-caption font-medium text-text-muted hover:bg-surface2 hover:text-text"
+              className="rounded-lg border border-border bg-surface px-2 py-0.5 text-caption font-medium text-text-muted hover:bg-surface2 hover:text-text"
             >
               {t(
                 "playground:composer.disconnectedOpenSettings",

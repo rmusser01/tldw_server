@@ -312,7 +312,7 @@ export const BuddyShellPopover: React.FC<BuddyShellPopoverProps> = ({
             <Link
               data-testid="persona-buddy-voice-link"
               to={liveRoute}
-              className="inline-flex w-full items-center justify-center gap-1.5 rounded-md border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-text hover:bg-surface2"
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-text hover:bg-surface2"
             >
               {isListening ? (
                 <MicOff aria-hidden="true" className="h-3.5 w-3.5" />
@@ -351,7 +351,7 @@ export const BuddyShellPopover: React.FC<BuddyShellPopoverProps> = ({
       <Link
         data-testid="persona-buddy-open-live-link"
         to={liveRoute}
-        className="mt-3 inline-flex items-center gap-1.5 rounded-md border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-text hover:bg-surface2"
+        className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-text hover:bg-surface2"
       >
         {t("personaBuddy.openLive", "Open Full Live View")}
       </Link>
@@ -359,7 +359,7 @@ export const BuddyShellPopover: React.FC<BuddyShellPopoverProps> = ({
         <Link
           data-testid="persona-buddy-open-visuals-link"
           to={visualsRoute}
-          className="mt-3 inline-flex items-center gap-1.5 rounded-md border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-text hover:bg-surface2"
+          className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-text hover:bg-surface2"
         >
           <Palette aria-hidden="true" className="h-3.5 w-3.5" />
           <span>{t("personaBuddy.openVisuals", "Choose/Change avatar")}</span>

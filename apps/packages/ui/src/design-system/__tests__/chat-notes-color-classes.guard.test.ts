@@ -391,6 +391,31 @@ it("reserves 11px labels for uppercase text in the same class list", () => {
   ])
 })
 
+it("checks navigation and disclosure controls without treating unrelated links as router controls", () => {
+  const source = [
+    'import { Link as Route } from "react-router-dom"',
+    'import * as Router from "react-router-dom"',
+    'import NextLink from "next/link"',
+    'import { Link } from "./custom"',
+    'const view = <>',
+    '<a href="/notes" className="rounded-sm" />',
+    '<summary className="h-9" />',
+    '<Route to="/chat" className="rounded" />',
+    '<Router.NavLink to="/chat" className="min-h-9" />',
+    '<NextLink href="/notes" className="rounded-md" />',
+    '<Link className="rounded-md" />',
+    '<summary className="min-h-10 rounded-lg" />',
+    '<a href="/chat" className="underline"><svg className="size-4" /></a>',
+    '</>',
+    'const custom = (Route, Router) => <><Route className="h-9" /><Router.Link className="rounded" /></>'
+  ].join("\n")
+  const file = "packages/ui/src/fixture.tsx"
+  expect(collectCandidates(source, file).scaleViolations.sort()).toEqual([
+    file + ":6 rounded-sm", file + ":7 h-9", file + ":8 rounded",
+    file + ":9 min-h-9", file + ":10 rounded-md"
+  ].sort())
+})
+
 it("checks imported Ant and shared icon controls without matching similarly named components", () => {
   const source = [
     'import { Button as Action, Input, Select, type InputNumber } from "antd"',

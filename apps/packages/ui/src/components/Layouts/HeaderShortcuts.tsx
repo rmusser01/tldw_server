@@ -594,7 +594,7 @@ export function HeaderShortcuts({
                             aria-selected={isSelected}
                             aria-current={isCurrentRoute ? "page" : undefined}
                             className={cn(
-                              "flex w-full items-center gap-1.5 rounded-md border px-2 py-1.5 text-xs transition-colors sm:w-auto sm:max-w-full sm:text-sm aria-selected:ring-2 aria-selected:ring-inset aria-selected:ring-focus",
+                              "flex w-full items-center gap-1.5 rounded-lg border px-2 py-1.5 text-xs transition-colors sm:w-auto sm:max-w-full sm:text-sm aria-selected:ring-2 aria-selected:ring-inset aria-selected:ring-focus",
                               isCurrentRoute
                                 ? "border-border bg-surface text-text"
                                 : isSelected

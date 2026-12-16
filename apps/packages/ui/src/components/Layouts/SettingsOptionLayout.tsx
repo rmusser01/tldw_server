@@ -308,7 +308,7 @@ export const SettingsLayout = ({ children }: { children: React.ReactNode }) => {
                                     isActive
                                       ? "border border-border bg-surface2 text-text"
                                       : "border border-transparent text-text-muted hover:text-text hover:bg-surface2",
-                                    "group flex items-center gap-x-3 rounded-md py-2 pl-2 pr-3 text-sm font-semibold",
+                                    "group flex items-center gap-x-3 rounded-lg py-2 pl-2 pr-3 text-sm font-semibold",
                                   )}
                                   aria-current={isActive ? "page" : undefined}
                                   data-testid={`settings-nav-link-${item.to.replace(

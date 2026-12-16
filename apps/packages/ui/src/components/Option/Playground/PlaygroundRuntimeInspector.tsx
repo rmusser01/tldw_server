@@ -409,7 +409,7 @@ export const PlaygroundRuntimeInspector = ({
         )}
         {defaults.length > 0 ? (
           <details className="mt-3 text-xs text-text-muted">
-            <summary className="cursor-pointer rounded py-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus">
+            <summary className="cursor-pointer rounded-lg py-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus">
               {t("cockpit.defaultSettings", "Default settings")}
             </summary>
             <dl className="mt-2 grid grid-cols-[minmax(0,1fr)_auto] gap-x-2 gap-y-2">

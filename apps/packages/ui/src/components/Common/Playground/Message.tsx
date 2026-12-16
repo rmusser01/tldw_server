@@ -3379,7 +3379,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                 {researchActions?.primaryLink && (
                   <a
                     href={researchActions.primaryLink.href}
-                    className="rounded-full border border-border/70 bg-surface px-3 py-1 text-sm font-medium text-primary transition hover:border-primary/50 hover:text-primary"
+                    className="rounded-lg border border-border/70 bg-surface px-3 py-1 text-sm font-medium text-primary transition hover:border-primary/50 hover:text-primary"
                   >
                     {researchActions.primaryLink.label}
                   </a>
