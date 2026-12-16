@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import secrets
 import zipfile
 
 import pytest
@@ -79,11 +80,20 @@ def library_clients(repo, monkeypatch, tmp_path):
     return client, job_id, archive
 
 
+@pytest.fixture
+def anonymous_client():
+    """Preview links without the signed-in clients' dependency overrides or IP quota."""
+    app = FastAPI()
+    app.include_router(sharing.router, prefix="/api/v1")
+    return TestClient(app, client=("192.0.2.16", 50000))
+
+
 @pytest.mark.parametrize("kind", ["workspace", "chatbook"])
-def test_protected_import_reopens_live_owner_content_and_revocation_closes_it(kind, library_clients, repo):
+def test_protected_import_reopens_live_owner_content_and_revocation_closes_it(kind, library_clients, anonymous_client):
     client, book, archive = library_clients
     owner, recipient, other = client(1), client(2), client(3)
     prefix = "/api/v1/sharing"
+    credentials = {"password": secrets.token_urlsafe(12)}
     issued = owner.post(
         prefix + "/tokens",
         json={
@@ -91,18 +101,25 @@ def test_protected_import_reopens_live_owner_content_and_revocation_closes_it(ki
             "resource_id": "reading-room" if kind == "workspace" else book,
             "max_uses": 1,
             "allow_clone": False,
-            "password": "example-only",
+            **credentials,
         },
     )
     assert issued.status_code == 200, issued.text
     token = issued.json()
-    url = prefix + "/public/" + token["raw_token"] + "/import"
+    public = prefix + "/public/" + token["raw_token"]
+    assert anonymous_client.get(public).json()["is_password_protected"] is True
+    verified = anonymous_client.post(public + "/verify", json=credentials)
+    assert verified.status_code == 200
+    assert verified.json()["verified"] is True
+
+    url = public + "/import"
+    assert recipient.post(url).status_code == 403
     assert recipient.post(url, json={"password": "wrong"}).status_code == 403
     assert recipient.post(url, json={}).status_code == 403
-    assert client(2, permissions=()).post(url, json={"password": "example-only"}).status_code == 403
-    assert recipient.post(url, json={"password": "example-only"}).status_code == 200
-    assert recipient.post(url, json={"password": "example-only"}).status_code == 200
-    assert other.post(url, json={"password": "example-only"}).status_code == 404
+    assert client(2, permissions=()).post(url, json=credentials).status_code == 403
+    assert recipient.post(url, json=credentials).status_code == 200
+    assert recipient.post(url, json=credentials).status_code == 200
+    assert other.post(url, json=credentials).status_code == 404
     assert other.post(url, json={}).status_code == 404
     if kind == "workspace":
         listing = prefix + "/shared-with-me"
@@ -128,7 +145,31 @@ def test_protected_import_reopens_live_owner_content_and_revocation_closes_it(ki
     assert owner.delete(prefix + "/tokens/" + str(token["id"])).status_code == 200
     assert recipient.get(listing).json()["items"] == []
     assert recipient.get(open_url).status_code == 404
-    assert recipient.post(url, json={"password": "example-only"}).status_code == 404
+    assert recipient.post(url, json=credentials).status_code == 404
+
+
+def test_verification_does_not_authorize_another_link_or_survive_expiry(library_clients, anonymous_client, sharing_db):
+    client, book, _ = library_clients
+    owner, recipient = client(1), client(2)
+    api = "/api/v1/sharing"
+    credentials = {"password": secrets.token_urlsafe(12)}
+    workspace = owner.post(
+        api + "/tokens", json={"resource_type": "workspace", "resource_id": "reading-room", **credentials}
+    ).json()
+    chatbook = owner.post(
+        api + "/tokens",
+        json={"resource_type": "chatbook", "resource_id": book, "password": secrets.token_urlsafe(12)},
+    ).json()
+    public = api + "/public/" + workspace["raw_token"]
+    assert anonymous_client.post(public + "/verify", json=credentials).status_code == 200
+    other = api + "/public/" + chatbook["raw_token"]
+    assert recipient.post(other + "/import", json=credentials).status_code == 403
+
+    sharing_db.execute("UPDATE share_tokens SET expires_at = ? WHERE id = ?", ("2020-01-01T00:00:00Z", workspace["id"]))
+    sharing_db.commit()
+    assert recipient.post(public + "/import", json=credentials).status_code == 404
+    tokens = owner.get(api + "/tokens").json()["tokens"]
+    assert {item["id"]: item["use_count"] for item in tokens} == {workspace["id"]: 0, chatbook["id"]: 0}
 
 
 def test_legacy_chatbook_filename_link_disappears_when_the_owner_removes_the_archive(library_clients):

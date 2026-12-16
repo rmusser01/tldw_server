@@ -181,7 +181,14 @@ Note: You always retain ownership of your content. Sharing changes who can view 
 
 ## Recipient Shared Research Workspaces
 
-Opening a public workspace or Chatbook link and choosing **Import** adds a link to **Shared With Me**. Sign in and enter the owner's password when requested. A successful first import uses one place in the link's limit. You can reopen the resource from your library after that limit fills. Importing the same link again leaves the count unchanged.
+Opening a public workspace or Chatbook link and choosing **Import** adds a link to **Shared With Me**. Sign in and enter the link password when requested. A successful first import uses one place in the link's limit. You can reopen the resource from your library after that limit fills. Importing the same link again leaves the count unchanged.
+
+API clients can preview a link with `GET /api/v1/sharing/public/{token}`. If
+`is_password_protected` is true, include `{"password": "<link password>"}` in the
+JSON body of the signed-in `POST /api/v1/sharing/public/{token}/import` request.
+The optional public `POST /api/v1/sharing/public/{token}/verify` checks the password
+without consuming a use. Even after it succeeds, send the password again on import.
+An unprotected link accepts an empty import body.
 
 The owner retains the resource. A workspace opens in the shared workspace view. A Chatbook opens a preview of the owner's archive with its description and content counts. Revoking the public link or reaching its expiry removes access through that link. If your team or organization also has a workspace grant, that grant continues under its own rules.
 
