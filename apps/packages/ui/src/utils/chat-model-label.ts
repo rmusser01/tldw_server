@@ -113,30 +113,52 @@ export const validReplyModelId = (value: unknown): string | undefined => {
     return model
 }
 
+export const usableReplyModel = (value: unknown) => {
+  const id = validReplyModelId(value)
+  if (!id) return
+  const label = formatChatMessageAuthorName(id).toLowerCase()
+  if (label && label !== "auto" && label !== "unknown") return id
+}
+
+const reportedModels = (value: unknown) => {
+  const info = value as Record<string, unknown> | undefined
+  const routing = info?.routing as Record<string, unknown> | undefined
+  return {
+    resolved: usableReplyModel(info?.resolved_model) ??
+      usableReplyModel(info?.resolvedModel) ??
+      usableReplyModel(routing?.resolved_model) ??
+      usableReplyModel(routing?.resolvedModel),
+    generic: usableReplyModel(info?.model) ??
+      usableReplyModel(info?.model_name) ??
+      usableReplyModel(routing?.model)
+  }
+}
+
 /** A router can record both the requested model and the one that answered. */
 export const resolveReplyModel = (
   savedModel: unknown,
   generationInfo: unknown,
   ...legacy: unknown[]
 ): string | undefined => {
-  const info = generationInfo as Record<string, unknown> | undefined
-  const routing = info?.routing as Record<string, unknown> | undefined
-  for (const candidate of [
-    savedModel,
-    info?.resolved_model,
-    info?.resolvedModel,
-    routing?.resolved_model,
-    routing?.resolvedModel,
-    info?.model,
-    info?.model_name,
-    routing?.model,
-    ...legacy
-  ]) {
-    const id = validReplyModelId(candidate)
-    if (!id) continue
-    const label = formatChatMessageAuthorName(id).toLowerCase()
-    if (!label || label === "auto" || label === "unknown") continue
-    return candidate === savedModel ? id : removeModelSuffix(id.replace(ACCOUNT_MODEL_PATH, ""))
+  const saved = usableReplyModel(savedModel)
+  if (saved) return saved
+  const info = reportedModels(generationInfo)
+  const id = info.resolved ?? info.generic ?? legacy.map(usableReplyModel).find(Boolean)
+  return id && removeModelSuffix(id.replace(ACCOUNT_MODEL_PATH, ""))
+}
+
+/** Late frames can repeat the request model after the router identified the reply. */
+export const observeReplyModel = (onChange: (model: string) => void) => {
+  let resolved: string | undefined
+  let last: string | undefined
+  return (frame: unknown) => {
+    const info = reportedModels(frame)
+    resolved = info.resolved ?? resolved
+    const model = resolved ?? info.generic
+    if (model && model !== last) {
+      last = model
+      onChange(model)
+    }
   }
 }
 

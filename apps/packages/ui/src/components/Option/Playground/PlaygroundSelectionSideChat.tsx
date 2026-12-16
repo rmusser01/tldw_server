@@ -19,6 +19,7 @@ import type { ChatMessage } from "@/services/tldw/TldwApiClient"
 import { watchChatAccountChanges } from "@/services/chat-account-boundary"
 import { isExplicitRequestCancellation } from "@/services/request-events"
 import { describeChatRequestError } from "@/utils/server-error-message"
+import { observeReplyModel } from "@/utils/chat-model-label"
 import { normalizeChatModelId } from "@/utils/chat-model-availability"
 import {
   parseProviderQualifiedModelSelection,
@@ -164,7 +165,13 @@ export const PlaygroundSelectionSideChat: React.FC<
         ]
 
         const chunks: string[] = []
-        for await (const chunk of service.streamMessage(chatHistory, options)) {
+        const onChunk = observeReplyModel(model => {
+          if (!isCurrent()) return
+          setTurns(prev => prev.map(turn =>
+            turn.id === assistantTurnId ? { ...turn, model } : turn
+          ))
+        })
+        for await (const chunk of service.streamMessage(chatHistory, options, onChunk)) {
           if (!isCurrent()) return
           chunks.push(chunk)
           const accumulated = chunks.join("")

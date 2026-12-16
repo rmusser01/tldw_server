@@ -34,10 +34,11 @@ it("navigates isolated turns, retains the original speaker and saves Markdown so
   const pending = new Promise<void>(resolve => { finish = resolve })
   const source = "## Details\n\n[Reference](https://example.org)"
   const service = {
-    streamMessage: async function* () {
+    streamMessage: async function* (_history: unknown, _options: unknown, observe?: (frame: { model: string }) => void) {
       yield source
       await pending
       yield "\n\nDone"
+      observe?.({ model: "tldw:responding" })
     },
     cancelStream: vi.fn()
   }
@@ -87,7 +88,8 @@ it("navigates isolated turns, retains the original speaker and saves Markdown so
   await waitFor(() => expect(log).not.toHaveAttribute("aria-busy"))
   expect(first).toHaveFocus()
   expect(log.scrollTo).not.toHaveBeenCalled()
-  expect(last).toHaveAccessibleName(/Reply from original/)
+  expect(last).toHaveAccessibleName(/Reply from responding, .*2 of 2/)
+  expect(screen.getByRole("heading", { level: 2, name: /Reply from responding/ })).toBeInTheDocument()
   fireEvent.click(screen.getByTestId("sidechat-save-note-button"))
   expect(save).toHaveBeenCalledWith(expect.objectContaining({ excerpt: source + "\n\nDone" }))
   fireEvent.change(input, { target: { value: "Unsent question" } })

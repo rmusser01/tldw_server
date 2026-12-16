@@ -31,6 +31,11 @@ const view = (messages: QuickChatMessage[], isStreaming = false) => (
   </I18nextProvider>
 )
 
+it.each(["tldw:auto", "unknown"])("omits the %s placeholder from reply labels", model => {
+  render(view([{ ...turns[1], model, content: "" }]))
+  expect(screen.getByRole("article")).toHaveAccessibleName(/Reply from Assistant, .*1 of 1/)
+})
+
 it("offers one log tab stop, both directions, explicit bounds and nested control ownership", async () => {
   const { rerender } = render(view([]))
   const log = screen.getByRole("log")

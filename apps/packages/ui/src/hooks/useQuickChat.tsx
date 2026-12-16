@@ -4,6 +4,7 @@ import { describeChatRequestError, formatServerRequestErrorToast } from "@/utils
 import { useStorage } from "@plasmohq/storage/hook"
 import { useSelectedModel } from "@/hooks/chat/useSelectedModel"
 import { watchChatAccountChanges } from "@/services/chat-account-boundary"
+import { observeReplyModel } from "@/utils/chat-model-label"
 import { normalizeChatModelId } from "@/utils/chat-model-availability"
 import {
   parseProviderQualifiedModelSelection,
@@ -158,7 +159,10 @@ export const useQuickChat = () => {
         // Stream the response
         for await (const chunk of quickChatService.streamMessage(
           chatHistory,
-          options
+          options,
+          observeReplyModel(model => {
+            if (isCurrent()) updateLastMessage(chunks.join(""), undefined, model)
+          })
         )) {
           if (!isCurrent()) return
           if (typeof chunk !== "string") continue

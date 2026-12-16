@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from "react"
 import { useTranslation } from "react-i18next"
-import { formatChatMessageAuthorName } from "@/utils/chat-model-label"
+import { formatChatMessageAuthorName, usableReplyModel } from "@/utils/chat-model-label"
 import { smoothScrollBehavior } from "@/utils/reduced-motion"
 
 type Props = {
@@ -83,7 +83,7 @@ export function ChatTranscriptTurn({ message, position, total, className, childr
   } else {
     const author = message.model === null
       ? t("option:quickChatHelper.mode.docs", "Docs Q&A")
-      : formatChatMessageAuthorName(message.model) || t("common:message.role.assistant", "Assistant")
+      : formatChatMessageAuthorName(usableReplyModel(message.model)) || t("common:message.role.assistant", "Assistant")
     speaker = t("playground:aria.replyFrom", "Reply from {{speaker}}", { speaker: author })
   }
   const date = new Date(message.timestamp)

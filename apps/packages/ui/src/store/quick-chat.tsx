@@ -21,7 +21,7 @@ type QuickChatStore = {
   // Chat messages (ephemeral, in-memory only)
   messages: QuickChatMessage[]
   addMessage: (role: "user" | "assistant", content: string, model?: string | null) => void
-  updateLastMessage: (content: string, failure?: string) => void
+  updateLastMessage: (content: string, failure?: string, model?: string) => void
   clearMessages: () => void
 
   // Streaming state
@@ -82,13 +82,14 @@ export const useQuickChatStore = createWithEqualityFn<QuickChatStore>((set, get)
     }))
   },
 
-  updateLastMessage: (content, failure) => {
+  updateLastMessage: (content, failure, model) => {
     set((state) => {
       const messages = [...state.messages]
       if (messages.length > 0) {
         const lastIndex = messages.length - 1
         messages[lastIndex] = {
           ...messages[lastIndex],
+          ...(model ? { model } : {}),
           content,
           failure
         }
