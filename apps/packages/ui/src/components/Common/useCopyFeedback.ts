@@ -15,34 +15,45 @@ export type CopyFeedbackStatus = "idle" | "copied" | "failed"
  * confirm the copy (check icon, "Copied") or say it failed. `copy` writes
  * plain text; `run` wraps any other write (for example formatted text).
  * Both resolve to whether the write succeeded. `attempt` changes on every
- * copy, so CopyStatus can announce a repeated result again.
+ * copy, so CopyStatus can announce a repeated result again. Pass a stable
+ * source when the same button can be reused for different content.
  */
-export const useCopyFeedback = (resetAfterMs: number = COPY_FEEDBACK_MS) => {
-  const [result, setResult] = useState<{ status: CopyFeedbackStatus; attempt: number }>({
+export const useCopyFeedback = (resetAfterMs: number = COPY_FEEDBACK_MS, source?: unknown) => {
+  const [result, setResult] = useState<{ status: CopyFeedbackStatus; attempt: number; source: unknown }>({
+    source,
     status: "idle",
     attempt: 0
   })
+  if (!Object.is(result.source, source)) {
+    setResult({ source, status: "idle", attempt: 0 })
+  }
   const resetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
-  useEffect(
-    () => () => {
-      if (resetTimerRef.current) {
-        clearTimeout(resetTimerRef.current)
-        resetTimerRef.current = null
-      }
-    },
-    []
-  )
+  const latest = useRef(0)
+  const clearResult = useCallback(() => {
+    setResult((current) => current.status === "idle" ? current : { ...current, status: "idle" })
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      latest.current += 1
+      if (resetTimerRef.current) clearTimeout(resetTimerRef.current)
+    }
+  }, [source])
 
   const run = useCallback(
     async (write: () => Promise<unknown>): Promise<boolean> => {
+      const request = ++latest.current
+      clearResult()
       let copied = true
       try {
         await write()
       } catch {
         copied = false
       }
+      if (request !== latest.current) return copied
       setResult((current) => ({
+        source,
         status: copied ? "copied" : "failed",
         attempt: current.attempt + 1
       }))
@@ -50,12 +61,12 @@ export const useCopyFeedback = (resetAfterMs: number = COPY_FEEDBACK_MS) => {
         clearTimeout(resetTimerRef.current)
       }
       resetTimerRef.current = setTimeout(() => {
-        setResult((current) => ({ ...current, status: "idle" }))
+        clearResult()
         resetTimerRef.current = null
       }, copied ? resetAfterMs : COPY_FAILURE_MS)
       return copied
     },
-    [resetAfterMs]
+    [clearResult, resetAfterMs, source]
   )
 
   const copy = useCallback(

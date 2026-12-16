@@ -1,6 +1,7 @@
 import React from "react"
+import { QACopyButton } from "./QACopyButton"
 import { Button, Tooltip } from "antd"
-import { Check, Clock, Copy, Plus, Zap } from "lucide-react"
+import { Clock, Plus, Zap } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
@@ -9,7 +10,7 @@ type GeneratedAnswerCardProps = {
   answer: string
   totalTime?: number
   cacheHit?: boolean
-  onCopy: () => void
+  onCopy: () => Promise<void>
   onInsert: () => void
   /** Focus lands here when a requested answer arrives (CC-10 review). */
   headingRef?: React.Ref<HTMLHeadingElement>
@@ -21,13 +22,6 @@ type GeneratedAnswerCardProps = {
 export const GeneratedAnswerCard: React.FC<GeneratedAnswerCardProps> =
   React.memo(({ answer, totalTime, cacheHit, onCopy, onInsert, headingRef }) => {
     const { t } = useTranslation(["sidepanel"])
-    const [copied, setCopied] = React.useState(false)
-
-    const handleCopy = () => {
-      onCopy()
-      setCopied(true)
-      setTimeout(() => setCopied(false), 2000)
-    }
 
     return (
       <div className="rounded-lg border border-accent/30 bg-accent/5 p-4">
@@ -63,28 +57,12 @@ export const GeneratedAnswerCard: React.FC<GeneratedAnswerCardProps> =
           </div>
         </div>
 
-        <div className="flex items-center gap-1 pt-2 border-t border-accent/20">
-          <Tooltip
-            title={t("sidepanel:qaSearch.copyAnswer", "Copy answer")}
-          >
-            <Button
-              type="text"
-              size="small"
-              onClick={handleCopy}
-              icon={
-                copied ? (
-                  <Check className="h-3.5 w-3.5 text-success" />
-                ) : (
-                  <Copy className="h-3.5 w-3.5" />
-                )
-              }
-              className="text-text-muted hover:text-accent"
-            >
-              {copied
-                ? t("sidepanel:qaSearch.copied", "Copied")
-                : t("sidepanel:qaSearch.copy", "Copy")}
-            </Button>
-          </Tooltip>
+        <div className="flex flex-wrap items-center gap-1 pt-2 border-t border-accent/20">
+          <QACopyButton
+            source={answer}
+            label={t("sidepanel:qaSearch.copyAnswer", "Copy answer")}
+            onCopy={onCopy}
+          />
 
           <Tooltip
             title={t(

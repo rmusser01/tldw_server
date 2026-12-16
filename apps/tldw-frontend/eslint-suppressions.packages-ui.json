@@ -492,11 +492,6 @@
       "count": 3
     }
   },
-  "packages/ui/src/components/Knowledge/QASearchTab/SourceChunksList.tsx": {
-    "react-hooks/rules-of-hooks": {
-      "count": 1
-    }
-  },
   "packages/ui/src/components/Knowledge/hooks/useKnowledgeSearch.ts": {
     "no-restricted-syntax": {
       "count": 1

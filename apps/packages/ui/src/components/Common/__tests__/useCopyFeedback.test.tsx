@@ -16,6 +16,26 @@ afterEach(() => {
 })
 
 describe("useCopyFeedback", () => {
+  it("ignores older completions and pending writes for replaced content", async () => {
+    let finish!: () => void
+    const held = new Promise<void>((resolve) => { finish = resolve })
+    const { result, rerender } = renderHook((source) => useCopyFeedback(2000, source), {
+      initialProps: "first"
+    })
+    let first!: Promise<boolean>
+    act(() => { first = result.current.run(() => held) })
+    await act(async () => { await result.current.run(() => Promise.reject(new Error("Denied"))) })
+    await act(async () => { finish(); await first })
+    expect(result.current.failed).toBe(true)
+
+    let pending!: Promise<boolean>
+    act(() => { pending = result.current.run(() => Promise.resolve()) })
+    expect(result.current.status).toBe("idle")
+    rerender("second")
+    await act(async () => { await pending })
+    expect(result.current.status).toBe("idle")
+  })
+
   it("keeps a failed copy visible for 4 s even where a success clears sooner", async () => {
     vi.useFakeTimers()
     const { result } = renderHook(() => useCopyFeedback(2000))

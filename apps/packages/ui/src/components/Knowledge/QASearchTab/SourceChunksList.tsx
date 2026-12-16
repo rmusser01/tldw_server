@@ -10,7 +10,7 @@ type SourceChunksListProps = {
   documents: QADocument[]
   query?: string
   pinnedResults: RagPinnedResult[]
-  onCopy: (doc: QADocument) => void
+  onCopy: (doc: QADocument) => Promise<void>
   onInsert: (doc: QADocument) => void
   onPin: (doc: QADocument) => void
   onPreview: (doc: QADocument) => void
@@ -54,8 +54,6 @@ export const SourceChunksList: React.FC<SourceChunksListProps> = ({
   const { t } = useTranslation(["sidepanel"])
   const [sortMode, setSortMode] = React.useState<ChunkSortMode>("relevance")
 
-  if (documents.length === 0) return null
-
   const sortedDocuments = React.useMemo(() => {
     const decorated = documents.map((doc, originalIndex) => ({
       doc,
@@ -82,8 +80,9 @@ export const SourceChunksList: React.FC<SourceChunksListProps> = ({
       return a.originalIndex - b.originalIndex
     })
 
-    return decorated.map((item) => item.doc)
+    return decorated
   }, [documents, sortMode])
+  if (documents.length === 0) return null
   const topScore = topChunkScore(documents)
 
   const isPinned = (doc: QADocument): boolean => {
@@ -152,8 +151,8 @@ export const SourceChunksList: React.FC<SourceChunksListProps> = ({
           "Retrieved source chunks"
         )}
       >
-        {sortedDocuments.map((doc, idx) => (
-          <div key={`chunk-${idx}`} role="listitem">
+        {sortedDocuments.map(({ doc, originalIndex }, idx) => (
+          <div key={originalIndex} role="listitem">
             <SourceChunkItem
               document={doc}
               index={idx}

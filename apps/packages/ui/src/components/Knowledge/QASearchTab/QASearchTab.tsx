@@ -45,9 +45,9 @@ type QASearchTabProps = {
   answerError?: string | null
 
   // Result actions
-  onCopyAnswer: () => void
+  onCopyAnswer: () => Promise<void>
   onInsertAnswer: () => void
-  onCopyChunk: (doc: QADocument) => void
+  onCopyChunk: (doc: QADocument) => Promise<void>
   onInsertChunk: (doc: QADocument) => void
   onPinChunk: (doc: QADocument) => void
   onPreviewChunk: (doc: QADocument) => void

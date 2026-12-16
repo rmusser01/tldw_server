@@ -1,4 +1,5 @@
 import React from "react"
+import { writeClipboardText } from "@/utils/write-clipboard-text"
 import { useTranslation } from "react-i18next"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import {
@@ -402,15 +403,8 @@ export function useQASearch({
   }, [draftSettings, t])
 
   const copyAnswer = React.useCallback(async () => {
-    if (!response?.generatedAnswer) return
-    if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
-      return
-    }
-    try {
-      await navigator.clipboard.writeText(response.generatedAnswer)
-    } catch (error) {
-      console.error("Failed to copy answer to clipboard:", error)
-    }
+    if (!response?.generatedAnswer) throw new Error("No answer to copy")
+    await writeClipboardText(response.generatedAnswer)
   }, [response])
 
   const insertAnswer = React.useCallback(() => {
@@ -431,14 +425,7 @@ export function useQASearch({
     async (doc: QADocument, format: RagCopyFormat = "markdown") => {
       const ragResult = qaDocumentToRagResult(doc)
       const pinned = toPinnedResult(ragResult)
-      if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
-        return
-      }
-      try {
-        await navigator.clipboard.writeText(formatRagResult(pinned, format))
-      } catch (error) {
-        console.error("Failed to copy chunk to clipboard:", error)
-      }
+      await writeClipboardText(formatRagResult(pinned, format))
     },
     []
   )

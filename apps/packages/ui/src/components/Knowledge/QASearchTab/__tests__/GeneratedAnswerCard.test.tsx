@@ -1,5 +1,5 @@
 import React from "react"
-import { render, screen } from "@testing-library/react"
+import { act, fireEvent, render, screen } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 import { GeneratedAnswerCard } from "../GeneratedAnswerCard"
 
@@ -10,6 +10,25 @@ vi.mock("react-i18next", () => ({
 }))
 
 describe("GeneratedAnswerCard", () => {
+  it("waits for a confirmed copy, exposes failure and clears feedback on replacement", async () => {
+    let complete!: () => void
+    const pending = new Promise<void>((resolve) => { complete = resolve })
+    const onCopy = vi.fn().mockReturnValueOnce(pending).mockRejectedValueOnce(new Error("private"))
+    const card = (answer: string) => <GeneratedAnswerCard answer={answer} onCopy={onCopy} onInsert={vi.fn()} />
+    const { rerender } = render(card("First"))
+    const copy = screen.getByRole("button", { name: /Copy/ })
+    fireEvent.click(copy)
+    expect(screen.queryByText("Copied")).toBeNull()
+    await act(async () => { complete(); await pending })
+    expect(screen.getByRole("status")).toHaveTextContent("Copied")
+    await act(async () => { fireEvent.click(copy) })
+    expect(screen.getByRole("status")).toHaveTextContent("Couldn't copy")
+    expect(screen.getByRole("status")).toHaveTextContent("Ctrl+C")
+    expect(screen.queryByText(/private/)).toBeNull()
+    rerender(card("Second"))
+    expect(screen.getByRole("status")).toBeEmptyDOMElement()
+  })
+
   it("renders markdown content instead of plain raw markdown text", () => {
     render(
       <GeneratedAnswerCard

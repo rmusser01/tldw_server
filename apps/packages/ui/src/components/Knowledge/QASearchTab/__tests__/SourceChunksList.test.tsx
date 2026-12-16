@@ -1,5 +1,5 @@
 import React from "react"
-import { fireEvent, render, screen, within } from "@testing-library/react"
+import { act, fireEvent, render, screen, within } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 import { SourceChunksList } from "../SourceChunksList"
 import type { QADocument } from "../../hooks/useQASearch"
@@ -31,6 +31,30 @@ describe("SourceChunksList", () => {
       metadata: { title: "Gamma Doc", source: "gamma.pdf", type: "pdf" }
     }
   ]
+
+  it("never reports a delayed write on the source now occupying the row", async () => {
+    let complete!: () => void
+    const pending = new Promise<void>((resolve) => { complete = resolve })
+    render(
+      <SourceChunksList
+        documents={documents}
+        pinnedResults={[]}
+        onCopy={() => pending}
+        onInsert={vi.fn()}
+        onPin={vi.fn()}
+        onPreview={vi.fn()}
+      />
+    )
+    const gamma = screen.getAllByRole("listitem")[1]
+    fireEvent.click(within(gamma).getByRole("button", { name: /Copy/ }))
+    expect(screen.queryByText("Copied")).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "Source" }))
+    await act(async () => { complete(); await pending })
+    const rows = screen.getAllByRole("listitem")
+    expect(rows[1]).toHaveTextContent("Beta Doc")
+    expect(rows[1]).not.toHaveTextContent("Copied")
+    expect(within(rows[2]).getByRole("status")).toHaveTextContent("Copied")
+  })
 
   it("sorts deterministically by relevance by default and supports source sorting", () => {
     render(
@@ -78,7 +102,7 @@ describe("SourceChunksList", () => {
 
     const firstItem = screen.getAllByRole("listitem")[0]
     const firstItemScope = within(firstItem)
-    fireEvent.click(firstItemScope.getByRole("button", { name: "Copy" }))
+    fireEvent.click(firstItemScope.getByRole("button", { name: "Copy chunk" }))
     fireEvent.click(firstItemScope.getByRole("button", { name: "Insert" }))
     fireEvent.click(firstItemScope.getByRole("button", { name: "Preview" }))
     fireEvent.click(firstItemScope.getByRole("button", { name: "Pin" }))

@@ -241,6 +241,28 @@ describe("useQASearch", () => {
     expect(result.current.loading).toBe(false)
   })
 
+  it("reports unsupported and rejected clipboard writes to the feedback control", async () => {
+    const doc = { content: "Source text" }
+    vi.mocked(tldwClient.ragSearch).mockResolvedValue({
+      generated_answer: "Answer", documents: [doc]
+    })
+    const { result } = createHook("question")
+    await act(async () => { await result.current.runQASearch() })
+    const previous = Object.getOwnPropertyDescriptor(navigator, "clipboard")
+    try {
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined })
+      await expect(result.current.copyAnswer()).rejects.toThrow("Clipboard access")
+      await expect(result.current.copyChunk(doc)).rejects.toThrow("Clipboard access")
+      const writeText = vi.fn().mockRejectedValue(new Error("Denied"))
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } })
+      await expect(result.current.copyAnswer()).rejects.toThrow("Denied")
+      await expect(result.current.copyChunk(doc)).rejects.toThrow("Denied")
+    } finally {
+      if (previous) Object.defineProperty(navigator, "clipboard", previous)
+      else Reflect.deleteProperty(navigator, "clipboard")
+    }
+  })
+
   it("supports answer and chunk actions (copy/insert/pin)", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined)
     Object.defineProperty(navigator, "clipboard", {
