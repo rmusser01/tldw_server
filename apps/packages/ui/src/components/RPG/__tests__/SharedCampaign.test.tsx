@@ -3,6 +3,7 @@ import React from "react"
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import { TabletopScene } from "../TabletopScene"
 import { PartyManager, SharedCampaign } from "../SharedCampaign"
 
 const request = vi.hoisted(() => vi.fn())
@@ -64,12 +65,16 @@ async function manage() {
   await screen.findByText("10/2")
 }
 
-async function join() {
+async function join(withBoard = false) {
   const client = mount(
     <SharedCampaign
-      renderBoard={(view, refresh) => (
-        <button onClick={refresh}>Board {view.last_event_sequence}</button>
-      )}
+      renderBoard={(view, refresh, action) =>
+        withBoard ? (
+          <TabletopScene view={view} refresh={refresh} action={action} />
+        ) : (
+          <button onClick={refresh}>Board {view.last_event_sequence}</button>
+        )
+      }
     />
   )
   fireEvent.click(screen.getByText("Join shared session"))
@@ -172,6 +177,74 @@ describe("GM party access", () => {
 })
 
 describe("Shared session", () => {
+  it.each(["pending", "committed", "rejected", "abandoned"])(
+    "coordinates movement with a %s action while the shared read is delayed",
+    async (state) => {
+      const board = {
+        board_id: "river",
+        name: "River",
+        width: 3,
+        height: 3,
+        terrain: ["...", "...", "..."],
+        tokens: [{ actor_id: "a", label: "Alba", x: 0, y: 0, hidden: false }]
+      }
+      request.mockResolvedValueOnce({ ...shared, current: "a", board })
+      await join(true)
+      let confirm!: () => void
+      const receipt = new Promise((resolve, reject) => {
+        confirm = () =>
+          state === "rejected"
+            ? reject({ status: 409 })
+            : resolve({ sequence_number: 18 })
+      })
+      request.mockImplementation(({ method, path }) => {
+        if (method === "GET") return new Promise(() => {})
+        if (path.endsWith("/actions")) return receipt
+        return Promise.resolve({ sequence_number: 19 })
+      })
+      change("Public action", "Cross the river.")
+      fireEvent.click(button("Send action"))
+      await waitFor(() => expect(posts()).toHaveLength(1))
+      if (state === "committed") {
+        await act(async () => confirm())
+        await waitFor(() =>
+          expect(screen.getByLabelText("Public action")).toHaveValue("")
+        )
+      }
+      fireEvent.click(button("Move Alba"))
+      fireEvent.click(screen.getByRole("gridcell", { name: /^B1/ }))
+      await act(async () => {})
+      if (state !== "committed") {
+        expect(posts()).toHaveLength(1)
+        if (state === "abandoned") fireEvent.click(button("Leave"))
+        await act(async () => confirm())
+        if (state === "abandoned") {
+          expect(posts()).toHaveLength(1)
+          expect(screen.queryByLabelText("Public action")).toBeNull()
+          return
+        }
+      }
+      if (state === "rejected") {
+        expect(
+          await screen.findByDisplayValue("Cross the river.")
+        ).toBeVisible()
+        expect(posts()).toHaveLength(1)
+        return
+      }
+      await waitFor(() => expect(posts()).toHaveLength(2))
+      expect(posts()[1]).toMatchObject({
+        path: path + "/moves",
+        body: {
+          actor_id: "a",
+          board_id: "river",
+          x: 1,
+          y: 0,
+          expected_last_event_sequence: 18
+        }
+      })
+    }
+  )
+
   it("rejects malformed codes and unsafe IDs before requesting a session", async () => {
     mount(<SharedCampaign />)
     fireEvent.click(screen.getByText("Join shared session"))

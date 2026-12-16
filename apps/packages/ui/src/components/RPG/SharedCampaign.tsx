@@ -225,7 +225,11 @@ function AccessEditor({
 }
 
 type SharedProps = {
-  renderBoard?: (view: PartyView, refresh: () => void) => React.ReactNode
+  renderBoard?: (
+    view: PartyView,
+    refresh: () => void,
+    action?: ReturnType<typeof rpg.action>
+  ) => React.ReactNode
 }
 
 export function SharedCampaign(props: SharedProps) {
@@ -283,6 +287,7 @@ function SharedView({
   renderBoard
 }: SharedProps & { owner: number; session: number }) {
   const [denied, setDenied] = useState(false)
+  const [action, setAction] = useState<ReturnType<typeof rpg.action>>()
   const query = useQuery({
     queryKey: ["rpg", getAuthConnectionRevision(), "shared", owner, session],
     queryFn: async ({ signal }) => {
@@ -320,7 +325,7 @@ function SharedView({
         {view.round !== null && " · Round " + view.round}
         {view.current && " · " + nameOf(view.current) + " to act"}
       </p>
-      {renderBoard?.(view, () => void query.refetch())}
+      {renderBoard?.(view, () => void query.refetch(), action)}
       <ol
         aria-label="Table messages"
         aria-live="polite"
@@ -342,8 +347,11 @@ function SharedView({
           actors={assigned.map((id) => ({ id, name: nameOf(id) }))}
           prepare={(text, actor) => async (key) => {
             try {
-              await rpg.action(key, view, actor, text)
+              const pending = rpg.action(key, view, actor, text)
+              setAction(pending)
+              await pending
             } catch (error) {
+              setAction(undefined)
               // A read-only account may still be a valid participant.
               if (record(error) && Number(error.status) === 403) {
                 void query.refetch()

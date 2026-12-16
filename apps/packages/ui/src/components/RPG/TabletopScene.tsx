@@ -14,6 +14,7 @@ import {
   type RpgSession,
   type SceneBoard
 } from "@/services/tldw/rpg"
+import { getAuthConnectionRevision } from "@/services/tldw/auth-connection-target"
 import { newUuid } from "@/utils/uuid"
 import { record } from "./Roll"
 import { field, heading, useRpgWrite } from "./workspace-data"
@@ -25,7 +26,11 @@ type Owner = {
   board: unknown
   readOnly: boolean
 }
-type Guest = { view: PartyView; refresh: () => void }
+type Guest = {
+  view: PartyView
+  refresh: () => void
+  action?: ReturnType<typeof rpg.action>
+}
 type Props = Owner | Guest
 
 const tiles = {
@@ -242,6 +247,13 @@ function Scene({ access, board, current }: SceneProps) {
   const write = useRpgWrite()
   const [editing, edit] = useState(false)
   const [selection, select] = useState("")
+  const mounted = useRef(true)
+  React.useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
   const owner = "session" in access && !access.readOnly ? access : null
   if (editing && owner)
     return (
@@ -276,10 +288,25 @@ function Scene({ access, board, current }: SceneProps) {
     select("")
     if (selected.x === x && selected.y === y) return
     const actor_id = selected.actor_id
+    const revision = getAuthConnectionRevision()
     write.save(async (key) => {
       if ("view" in access) {
+        // Wait for our own post, never rebase a move onto an unseen third-party edit.
+        let view = access.view
+        if (access.action) {
+          const receipt = await access.action.catch(() => null)
+          if (
+            !receipt ||
+            !mounted.current ||
+            revision !== getAuthConnectionRevision()
+          )
+            return
+          if (receipt.sequence_number > view.last_event_sequence) {
+            view = { ...view, last_event_sequence: receipt.sequence_number }
+          }
+        }
         try {
-          await rpg.move(key, access.view, actor_id, x, y)
+          await rpg.move(key, view, actor_id, x, y)
         } catch (error) {
           if (record(error) && [401, 403, 404].includes(Number(error.status)))
             access.refresh()

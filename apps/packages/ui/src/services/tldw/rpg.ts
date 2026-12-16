@@ -159,7 +159,7 @@ export const rpg = {
       }
     ),
   action: (key: string, view: PartyView, actorId: string, text: string) =>
-    write(
+    write<{ sequence_number: number }>(
       `/api/v1/rpg/shared/${view.owner_id}/sessions/${view.session_id}/actions`,
       key,
       {

@@ -89,8 +89,8 @@ function Campaigns() {
         </div>
       </header>
       <SharedCampaign
-        renderBoard={(view, refresh) => (
-          <TabletopScene view={view} refresh={refresh} />
+        renderBoard={(view, refresh, action) => (
+          <TabletopScene view={view} refresh={refresh} action={action} />
         )}
       />
       <ReadStatus query={campaigns} label="campaigns" />
