@@ -191,6 +191,14 @@ class HttpxWebFetchClient:
         )
 
 
+@dataclass(frozen=True, slots=True)
+class _CachedFetch:
+    """Keep the bounded request chain private to the cache."""
+
+    urls: tuple[str, ...]
+    result: dict[str, Any]
+
+
 class WebFetchModule(WebToolBase):
     """Single read-only ``web.fetch`` tool governed by outbound + domain policy."""
 
@@ -277,6 +285,26 @@ class WebFetchModule(WebToolBase):
         tool["inputSchema"]["additionalProperties"] = False
         return [tool]
 
+    async def _policy_denial(
+        self, url: str, respect_robots: bool, context: Any | None
+    ) -> dict[str, Any] | None:
+        """Apply the same per-hop policy to cached and fresh responses."""
+        decision = await decide_web_outbound_policy(
+            url,
+            respect_robots=respect_robots,
+            user_agent=_DEFAULT_USER_AGENT,
+            source="mcp.web_fetch",
+            stage="web.fetch",
+        )
+        if getattr(decision, "allowed", False):
+            return None
+        return self._structured_error(
+            _TOOL_FETCH,
+            "outbound_policy_denied",
+            f"Outbound policy denied the request ({getattr(decision, 'reason', 'denied')}).",
+            context=context,
+        )
+
     async def execute_tool(
         self,
         tool_name: str,
@@ -297,35 +325,23 @@ class WebFetchModule(WebToolBase):
         except WebToolError as exc:
             return self._structured_error(tool_name, exc.reason_code, exc.message, context=context)
 
-        # Cache lookup. A hit still re-applies the outbound policy to the requested
-        # URL (cheap; no body download) so a newly-denied domain or robots rule is
-        # honored, and the eval metadata is rebuilt from the current call context.
+        # A legacy result lacks the intermediate URLs needed to check current policy.
         cache_key = None
         if self._response_cache is not None:
             cache_key = make_cache_key(requested_url, fmt, max_bytes, respect_robots)
             cached = self._response_cache.get(cache_key)
-            if cached is not None:
-                decision = await decide_web_outbound_policy(
-                    requested_url,
-                    respect_robots=respect_robots,
-                    user_agent=_DEFAULT_USER_AGENT,
-                    source="mcp.web_fetch",
-                    stage="web.fetch",
-                )
-                if not getattr(decision, "allowed", False):
-                    return self._structured_error(
-                        tool_name,
-                        "outbound_policy_denied",
-                        f"Outbound policy denied the request ({getattr(decision, 'reason', 'denied')}).",
-                        context=context,
-                    )
+            if isinstance(cached, _CachedFetch):
+                for url in cached.urls:
+                    denial = await self._policy_denial(url, respect_robots, context)
+                    if denial is not None:
+                        return denial
                 return {
-                    **cached,
+                    **cached.result,
                     "cached": True,
                     "eval": self._eval_metadata(
                         _TOOL_FETCH,
                         reason_code=None,
-                        truncated=bool(cached.get("truncated")),
+                        truncated=bool(cached.result.get("truncated")),
                         context=context,
                     ),
                 }
@@ -333,21 +349,12 @@ class WebFetchModule(WebToolBase):
         # Follow redirects manually, re-applying the outbound policy to every hop
         # so a permitted URL cannot redirect into denied/private address space.
         current_url = requested_url
+        checked_urls: list[str] = []
         for _hop in range(_MAX_REDIRECTS + 1):
-            decision = await decide_web_outbound_policy(
-                current_url,
-                respect_robots=respect_robots,
-                user_agent=_DEFAULT_USER_AGENT,
-                source="mcp.web_fetch",
-                stage="web.fetch",
-            )
-            if not getattr(decision, "allowed", False):
-                return self._structured_error(
-                    tool_name,
-                    "outbound_policy_denied",
-                    f"Outbound policy denied the request ({getattr(decision, 'reason', 'denied')}).",
-                    context=context,
-                )
+            denial = await self._policy_denial(current_url, respect_robots, context)
+            if denial is not None:
+                return denial
+            checked_urls.append(current_url)
 
             host = _safe_host(current_url)
             if not self._rate_limiter.try_acquire(host):
@@ -453,7 +460,7 @@ class WebFetchModule(WebToolBase):
             ),
         }
         if self._response_cache is not None and cache_key is not None:
-            self._response_cache.put(cache_key, result)
+            self._response_cache.put(cache_key, _CachedFetch(tuple(checked_urls), result))
         return result
 
     # ---- validation ----------------------------------------------------

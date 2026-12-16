@@ -705,6 +705,9 @@ Recommended hardening steps for Internet-exposed deployments:
 - Demo auth (dev only)
   - `MCP_ENABLE_DEMO_AUTH` is for development/testing. If enabled in non-debug environments, the server logs a loud warning.
   - `MCP_DEMO_AUTH_SECRET` must be set to a strong value; the token endpoint also requires loopback/private clients and debug/test mode.
+  - Demo renewal requires the same configured `MCP_DEMO_AUTH_SUBJECT` and `MCP_DEMO_AUTH_USER` used at sign-in. After changing either setting, sign in again. Rotation uses the current demo grants.
+- Web fetch cache
+  - With caching enabled, `web.fetch` checks current outbound policy for every URL in the redirect chain before returning cached content. Robots checks follow the request's `respect_robots` setting.
 
 ### Security Knobs (Quick Reference)
 

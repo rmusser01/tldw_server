@@ -102,7 +102,9 @@ class _LoggerStub:
 class _FailingJwtManager:
     _refresh_tokens: dict[str, Any] = {}
 
-    def rotate_refresh_token(self, refresh_token: str, token_id: str) -> tuple[str, str, str]:
+    def rotate_refresh_token(
+        self, refresh_token: str, token_id: str, *, demo_principal: TokenData
+    ) -> tuple[str, str, str]:
         raise RuntimeError("refresh token backend leaked /private/mcp/tokens.db")
 
 
