@@ -265,3 +265,43 @@ async def test_interrupted_simulation_flushes_last_complete_progress_once(
     records = db.list_optimization_iterations(oid)["iterations"]
     assert [(row["iteration_number"], row["tokens_used"]) for row in records] == progress == [(1, 4), (2, 6)]
     assert _as_dict(records[-1]["prompt_variant"]) == _trace_for(db, result["iteration_history"][-1]["prompt_id"])
+
+
+@pytest.mark.parametrize(
+    ("threshold", "weak", "strong", "expected"),
+    [
+        (6, {"precision": 0.2, "aggregate_score": 0.95}, {"precision": 0.95, "aggregate_score": 0.1}, 0.2),
+        (9, {"aggregate_score": 0.85}, {"aggregate_score": 0.9}, 0.85),
+        (6, {"precision": 0}, {"grading_mode": "human_review", "aggregate_score": None}, 0),
+    ],
+)
+async def test_feedback_examples_follow_rollout_metric_and_threshold(
+    prompt_studio_dual_backend_db, monkeypatch, threshold, weak, strong, expected
+):
+    """A low rollout should refine exactly the cases below its own quality threshold."""
+    _, db = prompt_studio_dual_backend_db
+    base, cases = _seed_prompt_and_tests(db)
+    results = [
+        {"success": True, "scores": weak, "test_case_name": "weak"},
+        {"success": True, "scores": strong, "test_case_name": "strong"},
+    ]
+    runner = AsyncMock()
+    runner.run_single_test.side_effect = results
+    refine = AsyncMock(return_value=None)
+    monkeypatch.setattr(IterativeRefinementOptimizer, "_generate_refinement", refine)
+    await MCTSOptimizer(db, runner)._evaluate_with_feedback(
+        base_prompt=db.get_prompt(base),
+        system_text="candidate",
+        user_text="Respond {q}",
+        test_case_ids=cases,
+        model_config={"model": "first"},
+        target_metric=MetricType.PRECISION,
+        feedback_enabled=True,
+        feedback_threshold=threshold,
+        feedback_max_retries=1,
+    )
+    refine.assert_awaited_once()
+    errors = refine.await_args_list[0].args[1]
+    examples = [(error["test_case"], error["score"]) for error in errors]
+    assert examples == [("weak", expected)]  # nosec B101 - pytest regression check
+    assert runner.run_single_test.await_count == len(cases)  # nosec B101 - pytest regression check
