@@ -26,6 +26,13 @@ export const CHAT_PERSISTENCE_KINDS = [
 
 export type ChatPersistenceKind = (typeof CHAT_PERSISTENCE_KINDS)[number]
 
+export const temporaryChatCopy = {
+  startTitle: "Start a Temporary chat?",
+  startBody: "This will clear your current chat. Messages in the new Temporary chat can stay on this device across reloads until you close or clear the chat. They will not be added to server history.",
+  lockedTitle: "Temporary chat is still on",
+  lockedBody: "Start a new chat to save future messages in your chat history."
+}
+
 export type ChatPersistenceCopy = {
   /** Short status, e.g. for a badge or the first line of a tooltip. */
   pill: string

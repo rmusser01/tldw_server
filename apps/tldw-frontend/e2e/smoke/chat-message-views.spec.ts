@@ -158,6 +158,27 @@ test('message view options stay on screen with reduced motion', async ({ page })
   await expect(page.locator('[data-testid="chat-message"][data-role="assistant"]')).toHaveAttribute('data-message-view', 'conversation');
 });
 
+test('cancelling a Temporary chat discard keeps the messages and draft', async ({ page }) => {
+  await prepare(page, 'light');
+  await page.evaluate(() => {
+    const store = (window as unknown as { __tldw_useStoreMessageOption: typeof useStoreMessageOption }).__tldw_useStoreMessageOption;
+    store.getState().setTemporaryChat(true);
+  });
+  const input = page.getByTestId('chat-input');
+  await input.fill('Keep this temporary draft');
+  let confirmation = '';
+  page.once('dialog', async dialog => {
+    confirmation = dialog.message();
+    await dialog.dismiss();
+  });
+  await page.getByRole('button', { name: 'New saved chat', exact: true }).click();
+  expect(confirmation).toContain('Discard this Temporary chat?');
+  expect(confirmation).toContain('Cancel keeps it on this device');
+  await expect(page.getByText('Check the evidence first', { exact: true })).toBeVisible();
+  await expect(input).toHaveValue('Keep this temporary draft');
+  await expect(page.getByTestId('chat-header-persistence-badge')).toHaveAttribute('data-persistence-kind', 'temporary');
+});
+
 test('compatibility headings stay below the speaker across message views', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('chatRichTextMode', JSON.stringify('st_compat')));
   await prepare(page, 'light');

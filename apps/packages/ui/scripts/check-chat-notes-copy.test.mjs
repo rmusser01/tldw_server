@@ -93,6 +93,24 @@ test("reports changed and newly added English copy at the source key", (t) => {
   ]) assert.match(result.stderr, finding)
 })
 
+test("keeps Temporary chat consistent in confirmation titles and sentences", (t) => {
+  const { writeCatalog, lint } = setup(t)
+  writeCatalog("common", { temporaryChatDiscardConfirmation: "Discard this Temporary conversation?" })
+  writeCatalog("sidepanel", { composer: {
+    title: "Disable temporary mode?",
+    description: "This clears the temporary session.",
+    hint: "Start a Temporary chat.",
+    help: "Temporary mode was renamed."
+  } })
+  writeCatalog("playground", { composer: { notice: "Temporary threads are locked." } })
+  const result = lint()
+  assert.equal(result.status, 1, result.stderr)
+  for (const key of ["temporaryChatDiscardConfirmation", "composer.title", "composer.description", "composer.notice"]) {
+    assert.ok(result.stderr.includes(key + " — Use “Temporary chat”"), result.stderr)
+  }
+  assert.doesNotMatch(result.stderr, /composer\.(hint|help)/)
+})
+
 test("checks command palette labels and preserves technical help", (t) => {
   const { writeCatalog, lint } = setup(t)
   writeCatalog("common", {

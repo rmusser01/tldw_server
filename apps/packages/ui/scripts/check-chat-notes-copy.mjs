@@ -31,7 +31,7 @@ const supportCopy =
 const terminology = [
   [/^(?:(?:archive|clear|copy|delete|duplicate|export|find|load|move|new|open|recent|rename|restore|save|search|share|start|switch) (?:(?:a|all|another|character|for|in|more|new|the|this|to|your) )*)?(?:conversations?|sessions?|threads?)(?: insights| timeline)?$/i,
     "Use “chat” when naming a chat."],
-  [/^(?:temp(?: chats?)?|private chats?(?: is locked)?)$/i,
+  [/^(?:temp(?: chats?)?|private chats?(?: is locked)?)$|\btemporary (?:mode|conversations?|threads?|sessions?)\b/i,
     "Use “Temporary chat” for the history mode."],
   [/^(?:(?:change|choose|pick|select) (?:(?:a|the|your) )?)?(?:budd(?:y|ies)|personas?)$/i,
     "Use “character” for who replies."],

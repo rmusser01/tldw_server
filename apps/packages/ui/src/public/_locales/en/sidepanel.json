@@ -171,16 +171,16 @@
     "message": "Connect to your tldw server in Settings to send messages and view media."
   },
   "composer_tempChatConfirmTitle": {
-    "message": "Enable temporary mode?"
+    "message": "Start a Temporary chat?"
   },
   "composer_tempChatConfirmContent": {
-    "message": "This will clear your current conversation. New Temporary messages can remain on this device across reloads until you close or clear the chat. They will not be added to server history."
+    "message": "This will clear your current chat. Messages in the new Temporary chat can stay on this device across reloads until you close or clear the chat. They will not be added to server history."
   },
   "composer_tempChatDisableConfirmTitle": {
-    "message": "Disable temporary mode?"
+    "message": "Leave Temporary chat?"
   },
   "composer_tempChatDisableConfirmContent": {
-    "message": "This will clear your current Temporary conversation. New messages can be stored in chat history."
+    "message": "This will clear your current Temporary chat. New messages can be stored in chat history."
   },
   "composer_tempChatDisabledClearedMessages": {
     "message": "Temporary chat disabled. Previous messages cleared."

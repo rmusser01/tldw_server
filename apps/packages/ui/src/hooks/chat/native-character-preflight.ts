@@ -253,7 +253,7 @@ export const nativeCharacterPreflightMessage = (
       'The chat or setup changed while saving the opening. Your message has not been sent. Review retained drafts before starting again.',
 
     temporary_history_unavailable:
-      'Start a new saved chat before applying this character. Keep or copy your temporary conversation first.',
+      'Start a new saved chat before applying this character. Keep or copy your Temporary chat first.',
     native_history_assets_unsupported:
       'Image attachments are not supported in saved character chat. Keep the attachment in this chat or remove it before starting.',
     native_history_explicit_context_unsupported:

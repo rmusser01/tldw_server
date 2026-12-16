@@ -4260,16 +4260,16 @@
     "message": "Temporary messages can remain on this device across reloads until you close or clear the chat. They are not added to server history. Draft text may remain on this device."
   },
   "sidepanel_composer_tempChatConfirmContent": {
-    "message": "This will clear your current conversation. New Temporary messages can remain on this device across reloads until you close or clear the chat. They will not be added to server history."
+    "message": "This will clear your current chat. Messages in the new Temporary chat can stay on this device across reloads until you close or clear the chat. They will not be added to server history."
   },
   "sidepanel_composer_tempChatDisableConfirmContent": {
-    "message": "This will clear your current Temporary conversation. New messages can be stored in chat history."
+    "message": "This will clear your current Temporary chat. New messages can be stored in chat history."
   },
   "option_temporaryChat": {
     "message": "Temporary chat (on this device)"
   },
   "temporaryChatDiscardConfirmation": {
-    "message": "Discard this Temporary conversation?\n\nCancel keeps it on this device so you can copy messages before continuing. OK discards its messages."
+    "message": "Discard this Temporary chat?\n\nCancel keeps it on this device so you can copy messages before continuing. OK discards its messages."
   },
   "multiSelect_deleteAndCloseConfirmBody": {
     "message": "Saved chats go to Trash. Selected tabs close on this device. Closing a Temporary tab discards its messages."

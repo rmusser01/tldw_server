@@ -237,6 +237,10 @@ describe("usePlaygroundPersistence", () => {
       })
 
       act(() => { result.current.handleToggleTemporaryChat(true) })
+      expect(confirm.mock.calls[0][0]).toMatchObject({
+        title: "Start a Temporary chat?",
+        content: expect.stringMatching(/clear your current chat.*on this device.*reload.*server history/i)
+      })
       expect(setTemporaryChat).not.toHaveBeenCalled()
       expect(clearChat).not.toHaveBeenCalled()
       act(() => { confirm.mock.calls[0][0].onOk?.() })
