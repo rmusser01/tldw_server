@@ -1109,7 +1109,7 @@ async def create_optimization(
             return StandardResponse(success=True, data=data)
 
         prompt_row, project_id = authoritative_prompt_project(
-            db, optimization_data.initial_prompt_id, compatibility_project_id=optimization_data.project_id
+            db, optimization_data.initial_prompt_id, compatibility_project_id=optimization_data.project_id,
         )
         await _prompt_studio_deps.require_project_write_access(project_id, user_context=user_context, db=db)
         project_owner_user_id = _require_project_owner_user_id(
@@ -1961,7 +1961,7 @@ async def compare_strategies(
     """
     try:
         prompt_row, project_id = authoritative_prompt_project(
-            db, request.prompt_id, compatibility_project_id=request.project_id
+            db, request.prompt_id, compatibility_project_id=request.project_id,
         )
         await _prompt_studio_deps.require_project_write_access(project_id, user_context=user_context, db=db)
         project_owner_user_id = _require_project_owner_user_id(
