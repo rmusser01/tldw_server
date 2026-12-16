@@ -10,6 +10,10 @@ from tldw_Server_API.app.api.v1.endpoints import mcp_unified_endpoint as endpoin
 from tldw_Server_API.app.core.MCP_unified import config
 from tldw_Server_API.app.core.MCP_unified.auth import rate_limiter as rate
 from tldw_Server_API.app.core.MCP_unified.server import MCPServer
+from tldw_Server_API.app.core.MCP_unified.tests.test_rate_limit_categories import (
+    _assert_expected_failure,
+    _prepare_admission_call,
+)
 from tldw_Server_API.app.core.Resource_Governance import MemoryResourceGovernor
 from tldw_Server_API.app.core.Resource_Governance.policy_loader import PolicyLoader
 
@@ -131,3 +135,28 @@ async def test_unreadable_governor_switch_reports_unavailable(monkeypatch):
     limiter = rate.RateLimiter()
     assert limiter.status()["state"] == "unavailable"
     assert await limiter.check_rate_limit("user:12") == "unavailable"
+
+
+@pytest.mark.parametrize("fail_closed", [True, False])
+async def test_governor_outage_uses_tool_admission_policy(monkeypatch, fail_closed):
+    async def unavailable():
+        return None
+
+    protocol, module, prepared = await _prepare_admission_call(monkeypatch, fail_closed=fail_closed)
+    monkeypatch.setattr(rate, "_get_mcp_rg_governor", unavailable)
+    monkeypatch.setattr(rate, "_rg_mcp_enabled", lambda: True)
+    monkeypatch.setattr(rate, "_rg_mcp_fallback_logged", False)
+    limiter = rate.RateLimiter()
+    monkeypatch.setattr(limiter.config, "rate_limit_enabled", True)
+    protocol.rate_limiter = limiter
+    payload = await protocol.execute_prepared_tool_call(prepared)
+    if fail_closed:
+        _assert_expected_failure(
+            payload,
+            reason="rate_limit_unavailable",
+            message="Rate-limit admission is temporarily unavailable.",
+        )
+        assert module.execute_count == 0
+    else:
+        assert payload.get("isError") is not True
+        assert module.execute_count == 1
