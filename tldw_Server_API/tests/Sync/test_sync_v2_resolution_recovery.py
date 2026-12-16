@@ -566,3 +566,46 @@ def test_batch_resolves_a_predecessor_before_applying_the_next_write(database):
     )
     assert rejected == [] and [item.status for _, item in resolved] == ["dismissed", "resolved"]
     assert materializer.calls == 1
+
+
+def test_batch_skip_preceding_retry_preserves_existing_reservation_on_unprojected_failure(
+    database, tmp_path, monkeypatch
+):
+    srv, _, args = legacy_claim(database, "duplicate_rename")
+    cid = args["conflict_id"]
+    srv.store.release_conflict_resolution_claim(
+        cid, dataset_id="dataset-1", resolved_by_device_id="device-1", resolution_action="duplicate_rename"
+    )
+    notes_db = cases.CharactersRAGDB(db_path=str(tmp_path / "product.db"), client_id="user-1")
+    materializer = cases.NotesMaterializer(notes_db)
+    original = args["resolution_envelope"]
+
+    def crash(*_args, **_kwargs):
+        raise KeyboardInterrupt("process exit after product commit")
+
+    with monkeypatch.context() as fail:
+        fail.setattr(cases.SyncV2Store, "upsert_object_state", crash)
+        with pytest.raises(KeyboardInterrupt):
+            service(database, materializer).resolve_conflict(**{**args, "resolution_envelope": original})
+    digest = srv.store.resolution_attempt_digest(cid)
+    assert digest is not None
+
+    class ProductRollback:
+        def apply(self, *_args, **_kwargs):
+            return cases.MaterializationResult(status="failed", product_unchanged=True)
+
+    restarted = service(database, ProductRollback())
+    resolved, rejected, _ = restarted.resolve_conflicts_batch(
+        user_id="user-1",
+        dataset_id="dataset-1",
+        device_id="device-1",
+        resolutions=[
+            (cid, "skip", None, None, None, None),
+            (cid, "duplicate_rename", original, None, None, None),
+        ],
+    )
+    assert resolved == [] and rejected == [0, 1]
+    assert srv.store.resolution_attempt_digest(cid) == digest
+    assert database.execute(
+        "SELECT client_envelope_id FROM sync_conflict_resolution_keys WHERE conflict_id=?", (cid,)
+    ).rows

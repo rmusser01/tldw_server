@@ -7182,6 +7182,7 @@ class SyncV2Service:
         # Product stores can commit before Sync finalizes. Reserve each ordinary write
         # before any product call, under the same access/exchange checks as finalization.
         failed_admissions: set[int] = set()
+        freshly_admitted: set[int] = set()
         if any(envelope is not None for _, _, envelope, *_ in resolutions):
             with self.store.conflict_resolution_guard(dataset_id) as guarded:
                 _, selected, _ = self._select_conflict_resolution_batch(
@@ -7193,11 +7194,16 @@ class SyncV2Service:
                     if conflict is None or conflict.domain in PERSONAL_CONTEXT_SYNC_DOMAINS:
                         continue
                     if envelope is None:
-                        if action == "skip" and conflict.resolution_action in (None, "skip"):
+                        if (
+                            action == "skip"
+                            and conflict.resolution_action in (None, "skip")
+                            and guarded.resolution_attempt_digest(cid) is None
+                        ):
                             skipped.add(cid)
                         continue
                     if cid in skipped:
                         continue
+                    had_reservation = guarded.resolution_attempt_digest(cid) is not None
                     try:
                         with guarded.conflict_resolution_savepoint():
                             self.resolve_conflict(
@@ -7207,6 +7213,9 @@ class SyncV2Service:
                             )
                     except SyncStoreError:
                         failed_admissions.add(index)
+                    else:
+                        if not had_reservation and guarded.resolution_attempt_digest(cid) is not None:
+                            freshly_admitted.add(index)
         relay_profile_id = None
         with self.store.conflict_resolution_guard(dataset_id) as guarded_store:
             dataset, selected, verified_exchange = self._select_conflict_resolution_batch(
@@ -7282,7 +7291,7 @@ class SyncV2Service:
                                 _store=guarded_store,
                             )
                 except Exception as exc:  # noqa: BLE001 - preserve per-item API outcomes.
-                    if isinstance(exc, _UnprojectedResolution):
+                    if isinstance(exc, _UnprojectedResolution) and index in freshly_admitted:
                         guarded_store.release_unused_resolution_reservation(conflict_id, exc.attempt)
                     # Keep the per-item outcome contract, but do not discard the cause.
                     # Every failure mode inside resolve_batch_item collapsed to the same
