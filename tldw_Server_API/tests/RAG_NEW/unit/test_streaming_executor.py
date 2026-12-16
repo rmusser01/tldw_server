@@ -1250,3 +1250,38 @@ async def test_environment_citation_floor_closes_oversized_stream(
     assert events[-1]["code"] == "insufficient_evidence"
     assert not events[-1]["output_emitted"]
     assert not any(event["type"] in {"delta", "claims_overlay", "final_claims"} for event in events)
+
+
+@pytest.mark.asyncio
+async def test_hard_citations_suppress_stream_claims_verification() -> None:
+    request = _resolved_request()
+    request.payload["require_hard_citations"] = True
+    request.payload["enable_claims"] = True
+    seen_enable_claims: list[bool] = []
+
+    async def retrieve(**kwargs: Any) -> UnifiedSearchResult:
+        return UnifiedSearchResult(
+            query=kwargs["query"],
+            documents=[Document(id="doc-1", content="Project Juniper launches in October.", metadata={})],
+        )
+
+    async def generate(context: Any, **kwargs: Any) -> None:
+        seen_enable_claims.append(bool(kwargs.get("enable_claims")))
+
+        async def chunks():
+            yield "Project Juniper launches in October."
+
+        context.stream_generator = chunks()
+
+    events = [
+        event
+        async for event in stream_rag_events(
+            resolved_request=request,
+            retrieval_plan=_retrieval_plan(),
+            standard_pipeline=retrieve,
+            extra_context={"generate_streaming_response": generate},
+        )
+    ]
+    assert seen_enable_claims == [False]
+    assert any(event["type"] == "hard_citations" for event in events)
+    assert events[-1]["type"] == "complete"

@@ -718,6 +718,7 @@ async def _stream_generation_events(
     generation_streamer: GenerationCallable,
     credential_runtime: Any = None,
     claims_tasks: set[asyncio.Task] | None = None,
+    allow_claims: bool = True,
 ) -> AsyncIterator[RAGStreamEvent]:
     context = types.SimpleNamespace()
     context.documents = docs
@@ -733,7 +734,7 @@ async def _stream_generation_events(
 
     await generation_streamer(
         context,
-        enable_claims=bool(_value(payload, request_defaults, "enable_claims", False)),
+        enable_claims=allow_claims and bool(_value(payload, request_defaults, "enable_claims", False)),
         claim_extractor=_value(payload, request_defaults, "claim_extractor", "auto"),
         claim_verifier=_value(payload, request_defaults, "claim_verifier", "hybrid"),
         claims_conf_threshold=_value(payload, request_defaults, "claims_conf_threshold", 0.7),
@@ -900,19 +901,20 @@ async def stream_rag_events(
             yield rag_complete_event(output_emitted=False)
             return
 
-        generation_events = _stream_generation_events(
-            resolved_request=resolved_request,
-            docs=docs,
-            payload=payload,
-            request_defaults=request_defaults,
-            generation_streamer=generation_streamer,
-            claims_tasks=claims_tasks,
-            credential_runtime=context.get("credential_runtime"),
-        )
         if extractive or hard:
             if extractive:
                 candidate = extract_answer(resolved_request.query, docs)
             else:
+                generation_events = _stream_generation_events(
+                    resolved_request=resolved_request,
+                    docs=docs,
+                    payload=payload,
+                    request_defaults=request_defaults,
+                    generation_streamer=generation_streamer,
+                    claims_tasks=claims_tasks,
+                    credential_runtime=context.get("credential_runtime"),
+                    allow_claims=False,
+                )
                 try:
                     candidate = await _collect_citation_candidate(generation_events)
                 finally:
@@ -930,6 +932,15 @@ async def stream_rag_events(
             output_emitted = True
             yield {"type": "delta", "text": candidate}
         else:
+            generation_events = _stream_generation_events(
+                resolved_request=resolved_request,
+                docs=docs,
+                payload=payload,
+                request_defaults=request_defaults,
+                generation_streamer=generation_streamer,
+                claims_tasks=claims_tasks,
+                credential_runtime=context.get("credential_runtime"),
+            )
             try:
                 async for event in generation_events:
                     if event.get("type") == "delta" and bool(event.get("text")):
