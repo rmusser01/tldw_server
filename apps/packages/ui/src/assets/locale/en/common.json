@@ -442,6 +442,7 @@
     "reviewSyncCopies": "Check both copies before trying again.",
     "macroCancelUnconfirmed": "Could not confirm the cancellation.",
     "reviewMacroRun": "Check the run details before trying again.",
+    "lorebookExportFailed": "Could not export the lorebook log.",
     "macroLoadFailed": "Could not load the macro run.",
     "macroBranchFailed": "This branch did not finish.",
     "macroRunFailed": "The macro did not finish.",

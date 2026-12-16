@@ -1,6 +1,6 @@
 import React from "react"
 import { useTranslation } from "react-i18next"
-import { message } from "antd"
+import { useChatCopy } from "@/hooks/useChatCopy"
 import type { ActorSettings, ActorTarget } from "@/types/actor"
 import { buildActorDictionaryTokens } from "@/utils/actor"
 
@@ -10,7 +10,10 @@ type Props = {
 
 export const ActorTokens: React.FC<Props> = ({ settings }) => {
   const { t } = useTranslation(["playground"])
-  const [copying, setCopying] = React.useState<string | null>(null)
+  const { copiedId, handleCopy } = useChatCopy({
+    success: t("playground:actor.copySuccess", "Token copied to clipboard"),
+    error: t("playground:actor.copyError", "Failed to copy token")
+  })
 
   if (!settings) return null
 
@@ -35,24 +38,6 @@ export const ActorTokens: React.FC<Props> = ({ settings }) => {
       return t("playground:actor.char", "Character")
     }
     return t("playground:actor.world", "World")
-  }
-
-  const handleCopy = async (token: string) => {
-    try {
-      setCopying(token)
-      await navigator.clipboard.writeText(token)
-      message.success(
-        t("playground:actor.copySuccess", "Token copied to clipboard")
-      )
-    } catch {
-      message.error(
-        t("playground:actor.copyError", "Failed to copy token")
-      )
-    } finally {
-      setTimeout(() => {
-        setCopying((current) => (current === token ? null : current))
-      }, 800)
-    }
   }
 
   return (
@@ -91,9 +76,9 @@ export const ActorTokens: React.FC<Props> = ({ settings }) => {
                       </span>
                       <button
                         type="button"
-                        onClick={() => handleCopy(item.token)}
+                        onClick={() => void handleCopy(item.token, item.token)}
                         className="inline-flex min-h-8 shrink-0 items-center rounded-lg border border-border-strong px-2 py-1 text-control text-text-muted hover:bg-surface2">
-                        {copying === item.token
+                        {copiedId === item.token
                           ? t("playground:actor.copied", "Copied")
                           : t("playground:actor.copy", "Copy")}
                       </button>

@@ -1,8 +1,10 @@
 import React from "react";
 import { ChevronDown, ChevronUp, Download, RefreshCcw } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
+import { formatServerRequestErrorToast } from "@/utils/server-error-message";
 import { useTranslation } from "react-i18next";
-import { message } from "antd";
+import { message as staticMessage } from "antd";
+import { useAnnouncingMessage } from "@/hooks/useAntdMessage";
 import {
   tldwClient,
   type WorldBookProcessDiagnostic,
@@ -107,6 +109,7 @@ export const LorebookDebugPanel: React.FC<Props> = ({
   recursiveScanning,
 }) => {
   const { t } = useTranslation(["playground", "common"]);
+  const message = useAnnouncingMessage(staticMessage);
   const [open, setOpen] = React.useState(false);
   const [isExporting, setIsExporting] = React.useState(false);
 
@@ -498,19 +501,19 @@ export const LorebookDebugPanel: React.FC<Props> = ({
       });
       downloadBlob(blob, `lorebook-diagnostics-${serverChatId}.json`);
     } catch (err) {
-      const errorMessage =
-        err instanceof Error ? err.message : "Unknown error";
-      console.error(
-        "[handleExportDiagnostics] Failed during tldwClient.getChatLorebookDiagnostics / downloadBlob:",
-        err,
-      );
       message.error(
-        `Failed to export lorebook diagnostics: ${errorMessage}`,
+        formatServerRequestErrorToast(
+          err,
+          t("common:requestError.lorebookExportFailed", {
+            defaultValue: "Could not export the lorebook log.",
+          }),
+          t,
+        ),
       );
     } finally {
       setIsExporting(false);
     }
-  }, [isExporting, serverChatId]);
+  }, [isExporting, message, serverChatId, t]);
 
   return (
     <div className="min-w-0 rounded-lg border border-border/60 bg-surface2/40 [overflow-wrap:anywhere]">

@@ -4,7 +4,7 @@ import { useAnnounce } from "@/hooks/useAnnounce"
 import { useAnnouncingMessage } from "@/hooks/useAntdMessage"
 import { writeClipboardText } from "@/utils/write-clipboard-text"
 
-export function useChatCopy() {
+export function useChatCopy(toasts?: { success: string; error: string }) {
   const { t } = useTranslation(["playground", "common"])
   const announce = useAnnounce()
   const message = useAnnouncingMessage()
@@ -26,13 +26,14 @@ export function useChatCopy() {
       await writeClipboardText(text)
     } catch {
       if (current === attempt.current) {
-        message.error(t("playground:clipboardDenied", "Couldn't copy. Check clipboard permissions and try again."))
+        message.error(toasts?.error ?? t("playground:clipboardDenied", "Couldn't copy. Check clipboard permissions and try again."))
       }
       return
     }
     if (current !== attempt.current) return
     setCopiedId(id)
-    announce(t("common:codeCopied", "Copied"))
+    if (toasts) message.success(toasts.success)
+    else announce(t("common:codeCopied", "Copied"))
   }
 
   return { copiedId, handleCopy }

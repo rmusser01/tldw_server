@@ -710,6 +710,9 @@
   "requestError_reviewMacroRun": {
     "message": "Check the run details before trying again."
   },
+  "requestError_lorebookExportFailed": {
+    "message": "Could not export the lorebook log."
+  },
   "requestError_macroLoadFailed": {
     "message": "Could not load the macro run."
   },
