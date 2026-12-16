@@ -906,8 +906,8 @@ export function ConversationTab({
             </Button>
           </div>
           {selectedSystemPrompt && (
-            <div className="inline-flex items-center gap-2 rounded-full border border-primary/30 bg-primary/10 px-2 py-0.5 text-[11px] text-primary">
-              <span className="inline-block h-1.5 w-1.5 rounded-full bg-primary" />
+            <div className="inline-flex max-w-full items-center gap-2 rounded-lg border border-primary/30 bg-primary/10 px-2 py-0.5 text-caption text-primary">
+              <span className="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-primary" />
               <span>
                 {t(
                   "playground:composer.sceneTemplateActive",
@@ -975,7 +975,7 @@ export function ConversationTab({
                   type="button"
                   aria-label={`${t("common:removeFile", "Remove file")}: ${file.filename}`}
                   onClick={() => onRemoveFile(file.id)}
-                  className="rounded p-1 text-danger hover:bg-danger/10 hover:text-danger">
+                  className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg text-danger hover:bg-danger/10 hover:text-danger">
                   <X className="h-4 w-4" />
                 </button>
               </div>
@@ -1376,7 +1376,7 @@ export function ConversationTab({
             {t("common:modelSettings.conversation.resetNativePrimary", "Reset to primary character")}
           </Button>}
           {isAvailableCharactersError && (
-            <p className="text-[11px] text-danger">
+            <p className="text-body text-danger">
               {t("playground:composer.participants.loadError", {
                 defaultValue:
                   "Failed to load character list. Participant options may be incomplete."
@@ -1563,7 +1563,7 @@ export function ConversationTab({
                 key={entry.id}
                 className="rounded bg-surface px-2 py-1 text-xs text-text"
               >
-                <span className="mr-1 uppercase text-[10px] text-text-subtle">
+                <span className="mr-1 uppercase text-label text-text-subtle">
                   {entry.role}
                 </span>
                 <span>{entry.content.slice(0, 180)}</span>

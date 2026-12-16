@@ -228,14 +228,14 @@ export const DictionaryDebugPanel: React.FC<DictionaryDebugPanelProps> = ({
   return (
     <div
       data-testid="dictionary-debug-panel"
-      className="mt-3 rounded-lg border border-border bg-surface p-2.5 text-xs text-text"
+      className="mt-3 min-w-0 [overflow-wrap:anywhere] rounded-lg border border-border bg-surface p-2.5 text-xs text-text"
     >
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="font-semibold text-text">
           Dictionary Activations ({activeIds.length} linked)
         </span>
         {query.data && (
-          <span className="rounded bg-surface2 px-1.5 py-0.5 text-[11px] text-text-muted">
+          <span className="rounded bg-surface2 px-1.5 py-0.5 text-caption text-text-muted">
             {query.data.entries_applied} applied
           </span>
         )}
@@ -258,7 +258,7 @@ export const DictionaryDebugPanel: React.FC<DictionaryDebugPanelProps> = ({
       ) : query.data ? (
         <div className="mt-2 space-y-2">
           {query.data.token_budget_exceeded && (
-            <p className="rounded border border-warn/40 bg-warn/10 px-2 py-1 text-[11px] text-text">
+            <p className="rounded border border-warn/40 bg-warn/10 px-2 py-1 text-caption text-text">
               Dictionary token budget was exceeded during processing.
             </p>
           )}
@@ -271,18 +271,18 @@ export const DictionaryDebugPanel: React.FC<DictionaryDebugPanelProps> = ({
                   key={`${match.entry_id ?? match.dictionary_id ?? idx}-${match.key ?? match.pattern ?? idx}`}
                   className="rounded border border-border bg-surface2 px-2 py-1"
                 >
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-medium text-text">
                       {match.key || match.pattern || (match.entry_id ? `Entry #${match.entry_id}` : "Rule")}
                     </span>
                     {match.dictionary_name && (
-                      <span className="text-[11px] text-text-muted">
+                      <span className="text-caption text-text-muted">
                         {match.dictionary_name}
                       </span>
                     )}
                   </div>
                   {match.replacement && (
-                    <div className="mt-0.5 text-[11px] text-text-muted">
+                    <div className="mt-0.5 text-caption text-text-muted">
                       → {match.replacement}
                     </div>
                   )}
@@ -292,7 +292,7 @@ export const DictionaryDebugPanel: React.FC<DictionaryDebugPanelProps> = ({
           )}
           {query.data.processed_text !== query.data.original_text && (
             <div className="rounded border border-border bg-surface2 p-2">
-              <div className="text-[11px] font-medium text-text-muted">
+              <div className="text-caption font-medium text-text-muted">
                 Effective text after dictionary substitution
               </div>
               <p className="mt-1 whitespace-pre-wrap text-text">

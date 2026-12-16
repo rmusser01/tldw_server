@@ -49,7 +49,11 @@ const sharedFiles = [
   ...readdirSync(path.join(srcRoot, "components/Common"))
     .filter(file => file.endsWith(".tsx") && commonPrefixes.some(prefix => file.startsWith(prefix)))
     .map(file => "packages/ui/src/components/Common/" + file),
-  "packages/ui/src/components/Common/Settings/CurrentChatModelSettings.tsx",
+  ...filesUnder("packages/ui/src/components/Common/Settings/tabs"),
+  ...[
+    "CurrentChatModelSettings", "ActorEditor", "ActorTokens", "DictionaryDebugPanel",
+    "LorebookDebugPanel", "PromptAssemblyPreview", "LlamaCppAdvancedControls", "LlamaGrammarLibraryModal"
+  ].map(name => "packages/ui/src/components/Common/Settings/" + name + ".tsx"),
   "packages/ui/src/components/Option/Sidebar.tsx",
   "packages/ui/src/entries/shared/AppShell.tsx",
   ...["option-notes", "option-chat", "option-chat-workspace", "option-quick-chat-popout", "sidepanel-chat"]

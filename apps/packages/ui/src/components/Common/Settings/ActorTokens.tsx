@@ -56,12 +56,12 @@ export const ActorTokens: React.FC<Props> = ({ settings }) => {
   }
 
   return (
-    <div className="space-y-2">
-      <div className="flex items-center justify-between">
-        <span className="text-xs font-semibold uppercase text-text-subtle">
+    <div className="min-w-0 space-y-2 [overflow-wrap:anywhere]">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-label font-semibold uppercase text-text-subtle">
           {t("playground:actor.tokensTitle", "Actor dictionary tokens")}
         </span>
-        <span className="text-[11px] text-text-subtle">
+        <span className="text-caption text-text-subtle">
           {t(
             "playground:actor.tokensHelp",
             "Use these tokens in prompts and system messages."
@@ -74,25 +74,25 @@ export const ActorTokens: React.FC<Props> = ({ settings }) => {
           if (!items.length) return null
           return (
             <div key={target} className="space-y-1">
-              <div className="text-[11px] font-semibold uppercase text-text-subtle">
+              <div className="text-label font-semibold uppercase text-text-subtle">
                 {labelForTarget(target)}
               </div>
               <ul className="space-y-0.5">
                 {items.map((item) => (
                   <li
                     key={item.aspectId}
-                    className="flex items-center justify-between gap-2 text-[11px]">
-                    <span className="truncate text-text-muted">
+                    className="flex flex-wrap items-center justify-between gap-2 text-caption">
+                    <span className="text-text-muted">
                       {item.name}
                     </span>
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono text-[11px] text-text">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className="min-w-0 font-mono text-caption text-text">
                         {item.token}
                       </span>
                       <button
                         type="button"
                         onClick={() => handleCopy(item.token)}
-                        className="inline-flex items-center rounded border border-border-strong px-1.5 py-0.5 text-[10px] text-text-muted hover:bg-surface2">
+                        className="inline-flex min-h-8 shrink-0 items-center rounded-lg border border-border-strong px-2 py-1 text-control text-text-muted hover:bg-surface2">
                         {copying === item.token
                           ? t("playground:actor.copied", "Copied")
                           : t("playground:actor.copy", "Copy")}

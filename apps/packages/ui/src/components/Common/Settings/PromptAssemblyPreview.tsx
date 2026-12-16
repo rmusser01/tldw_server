@@ -234,7 +234,7 @@ export const PromptAssemblyPreview: React.FC<Props> = ({
   const preview = query.data
 
   return (
-    <div className="rounded-lg border border-border/60 bg-surface2/40">
+    <div className="min-w-0 rounded-lg border border-border/60 bg-surface2/40 [overflow-wrap:anywhere]">
       <button
         type="button"
         className="flex w-full items-center justify-between px-3 py-2 text-left"
@@ -246,7 +246,7 @@ export const PromptAssemblyPreview: React.FC<Props> = ({
         aria-expanded={open}
         aria-controls={panelId}
       >
-        <div className="flex items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <span className="text-sm font-medium text-text">
             {t("playground:composer.promptPreview.title", {
               defaultValue: "Prompt preview"
@@ -254,7 +254,7 @@ export const PromptAssemblyPreview: React.FC<Props> = ({
           </span>
           {preview && (
             <span
-              className={`rounded-full border px-2 py-0.5 text-[11px] ${getBudgetToneClass(
+              className={`rounded-full border px-2 py-0.5 text-caption ${getBudgetToneClass(
                 preview.budgetStatus
               )}`}
             >
@@ -266,9 +266,9 @@ export const PromptAssemblyPreview: React.FC<Props> = ({
           )}
         </div>
         {open ? (
-          <ChevronUp className="h-4 w-4 text-text-muted" />
+          <ChevronUp className="h-4 w-4 shrink-0 text-text-muted" />
         ) : (
-          <ChevronDown className="h-4 w-4 text-text-muted" />
+          <ChevronDown className="h-4 w-4 shrink-0 text-text-muted" />
         )}
       </button>
 
@@ -291,7 +291,7 @@ export const PromptAssemblyPreview: React.FC<Props> = ({
               <div className="mb-2 flex items-center justify-end">
                 <button
                   type="button"
-                  className="inline-flex items-center gap-1 rounded border border-border/60 px-2 py-1 text-[11px] text-text-muted hover:border-primary/50 hover:text-text disabled:cursor-not-allowed disabled:opacity-50"
+                  className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-border/60 px-2 py-1 text-control text-text-muted hover:border-primary/50 hover:text-text disabled:cursor-not-allowed disabled:opacity-50"
                   onClick={() => void query.refetch()}
                   disabled={query.isFetching}
                 >
@@ -374,7 +374,7 @@ export const PromptAssemblyPreview: React.FC<Props> = ({
 
                   {preview.warnings.length > 0 && (
                     <div className="rounded-md border border-warn/40 bg-warn/10 p-2 text-text">
-                      <div className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-warn">
+                      <div className="mb-1 text-label font-semibold uppercase tracking-wide text-warn">
                         {t("playground:composer.promptPreview.warnings", {
                           defaultValue: "Warnings"
                         })}
@@ -389,7 +389,7 @@ export const PromptAssemblyPreview: React.FC<Props> = ({
 
                   {preview.conflicts.length > 0 && (
                     <div className="rounded-md border border-danger/40 bg-danger/10 p-2 text-text">
-                      <div className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-danger">
+                      <div className="mb-1 text-label font-semibold uppercase tracking-wide text-danger">
                         {t("playground:composer.promptPreview.conflicts", {
                           defaultValue: "Potential conflicts"
                         })}
@@ -409,7 +409,7 @@ export const PromptAssemblyPreview: React.FC<Props> = ({
                         key={`${section.key}-preview`}
                         className="rounded-md border border-border/60 bg-surface2/70 p-2"
                       >
-                        <div className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-text-muted">
+                        <div className="mb-1 text-label font-semibold uppercase tracking-wide text-text-muted">
                           {SECTION_I18N_KEYS[section.key]
                             ? t(SECTION_I18N_KEYS[section.key], { defaultValue: section.label })
                             : section.label}
@@ -422,7 +422,7 @@ export const PromptAssemblyPreview: React.FC<Props> = ({
 
                   {preview.examples.length > 0 && (
                     <div className="rounded-md border border-border/60 bg-surface2/70 p-2 text-text">
-                      <div className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-text-muted">
+                      <div className="mb-1 text-label font-semibold uppercase tracking-wide text-text-muted">
                         {t("playground:composer.promptPreview.examples", {
                           defaultValue: "Conflict resolution examples"
                         })}
