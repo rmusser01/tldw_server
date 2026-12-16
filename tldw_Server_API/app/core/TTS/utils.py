@@ -13,6 +13,7 @@ import contextlib
 import functools
 import hashlib
 import hmac
+import inspect
 import json
 import math
 import os
@@ -141,22 +142,23 @@ async def open_tts_stream(
         source = stream if hasattr(stream, "__aiter__") else iter(stream)
         return source
 
-    def close() -> None:
-        # A cancelled start or next can still be using the iterator on its worker.
-        if source is not None and not hasattr(source, "__aiter__"):
+    async def close() -> None:
+        # A cancelled factory can still publish its iterator after the caller leaves.
+        if source is None:
+            return
+        if hasattr(source, "__aiter__"):
+            aclose = getattr(source, "aclose", None)
+            if callable(aclose):
+                await aclose()
+        else:
             closer = getattr(source, "close", None)
             if callable(closer):
-                closer()
+                await run_tts_blocking_call(closer)
 
     async with hold_tts_engine(lock, close=close) as run:
         stream = await run(start)
         if hasattr(stream, "__aiter__"):
-            try:
-                yield stream
-            finally:
-                aclose = getattr(stream, "aclose", None)
-                if callable(aclose):
-                    await aclose()
+            yield stream
             return
 
         async def pull() -> AsyncIterator[Any]:
@@ -169,7 +171,7 @@ async def open_tts_stream(
 
 @contextlib.asynccontextmanager
 async def hold_tts_engine(
-    lock: asyncio.Lock, *, close: Callable[[], None] | None = None
+    lock: asyncio.Lock, *, close: Callable[[], None | Awaitable[None]] | None = None
 ) -> AsyncIterator[Callable[..., Awaitable[Any]]]:
     """Hold a local TTS engine's lock, yielding ``run``, which makes one engine call on a worker thread.
 
@@ -177,7 +179,8 @@ async def hold_tts_engine(
     disconnect), the lock passes to the next caller only once that call returns. Waiting for the
     thread inside the cancelled holder does not work: anyio re-cancels the wait. A stream holds the
     lock across chunks by pulling each one with ``await run(next, iterator, sentinel)``.
-    An optional synchronous closer runs on a worker after the last call and before unlocking.
+    The engine owns cleanup through completion. Synchronous closers run on a worker and
+    async closers run on the owning event loop, even if the request is cancelled.
     """
     await lock.acquire()
     last_call: asyncio.Future | None = None
@@ -201,7 +204,9 @@ async def hold_tts_engine(
                     await asyncio.wait({previous})
                     if not previous.cancelled():
                         previous.exception()
-                await run_tts_blocking_call(close)
+                result = close() if inspect.iscoroutinefunction(close) else await run_tts_blocking_call(close)
+                if inspect.isawaitable(result):
+                    await result
 
             closer = asyncio.create_task(finish(last_call))
             closer.add_done_callback(functools.partial(_release_engine_lock, lock))

@@ -5,6 +5,7 @@ import sys
 import threading
 from types import SimpleNamespace
 
+import anyio
 import numpy as np
 import pytest
 
@@ -105,6 +106,86 @@ async def test_native_async_iterator_runs_and_closes_on_owner_loop() -> None:
     assert await stream.__anext__()
     await stream.aclose()
     assert closed.is_set()
+
+
+@pytest.mark.parametrize("cancel_during", ["open", "close"])
+@pytest.mark.parametrize("via_scope", [False, True], ids=["task-cancel", "anyio-scope"])
+async def test_cancelled_native_stream_keeps_engine_until_async_close(cancel_during: str, via_scope: bool) -> None:
+    """A late factory result and an interrupted close must both finish before reentry."""
+    from tldw_Server_API.app.core.TTS.utils import open_tts_stream
+
+    loop = asyncio.get_running_loop()
+    lock = asyncio.Lock()
+    opening = asyncio.Event()
+    finish_open = threading.Event()
+    closing = asyncio.Event()
+    finish_close = asyncio.Event()
+    events = []
+    scope = anyio.CancelScope()
+
+    class NativeStream:
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            raise StopAsyncIteration
+
+        async def aclose(self) -> None:
+            events.append(("closing", asyncio.get_running_loop()))
+            closing.set()
+            await finish_close.wait()
+            events.append(("closed", asyncio.get_running_loop()))
+
+    def create() -> NativeStream:
+        loop.call_soon_threadsafe(opening.set)
+        if not finish_open.wait(5):
+            raise TimeoutError("stream factory never released")
+        return NativeStream()
+
+    async def request() -> None:
+        with scope:
+            async with open_tts_stream(lock, create):
+                pass
+
+    async def following_request() -> None:
+        async with lock:
+            events.append(("next", asyncio.get_running_loop()))
+
+    first = asyncio.create_task(request())
+    await asyncio.wait_for(opening.wait(), 3)
+    second = asyncio.create_task(following_request())
+    try:
+        if cancel_during == "close":
+            finish_open.set()
+            await asyncio.wait_for(closing.wait(), 3)
+        if via_scope:
+            scope.cancel()
+            await asyncio.wait_for(first, 3)
+        else:
+            first.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(first, 3)
+    finally:
+        finish_open.set()
+        finish_close.set()
+        await asyncio.wait_for(second, 3)
+    assert events == [("closing", loop), ("closed", loop), ("next", loop)]  # nosec B101 - pytest assertion.
+
+
+async def test_worker_closer_can_return_native_cleanup() -> None:
+    """A callback wrapping an async closer still owns the engine until completion."""
+    from tldw_Server_API.app.core.TTS.utils import hold_tts_engine
+
+    loop = asyncio.get_running_loop()
+    lock = asyncio.Lock()
+    completed = []
+
+    async def cleanup() -> None:
+        completed.append((asyncio.get_running_loop(), lock.locked()))
+
+    async with hold_tts_engine(lock, close=lambda: cleanup()):
+        pass
+    assert completed == [(loop, True)]  # nosec B101 - pytest assertion.
 
 
 async def test_chatterbox_cold_load_keeps_loop_responsive(monkeypatch) -> None:
