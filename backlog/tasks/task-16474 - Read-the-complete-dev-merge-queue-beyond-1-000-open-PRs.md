@@ -1,7 +1,7 @@
 ---
 id: TASK-16474
 title: Read the complete dev merge queue beyond 1,000 open PRs
-status: In Progress
+status: Done
 labels:
 - ci
 - merge-queue
@@ -30,12 +30,13 @@ Ran python -m pytest -q tldw_Server_API/tests/CI/test_merge_queue*.py. All 789 r
 Published for review in https://github.com/rmusser01/tldw_server/pull/5818. Pre-commit and the complete local fast tier passed on 7fcb2883ff. The queue still runs the dev revision until this change is adopted.
 Queue integration review for #5818 reproduced a duplicate ID when combined with the older queued #5789. Renumbered this newer task to TASK-16474. The runtime change is still only the pagination bound. Updated the queue timeout test comment to distinguish the modeled ten pages from the actual read limit.
 All 790 queue tests passed under Bash 5.3.20, including the license dispatch case, final-page retrieval and overflow refusal. The pagination logic and tests from 48ec0f6d603 are unchanged. The task ID collision with #5789 is resolved. Standalone mypy reports the same 26 diagnostics as dev, and both Ruff warnings in test_merge_queue_actions.py also match dev.
+After #5821 landed, integrated dev 021cd350031. Review confirmed that only the page budget changes and the refusal on incomplete reads still prevents writes. All 790 queue tests including the Bash 5 dispatch case and 15 task checks passed together. GitHub runs the revised workflow once this PR lands in dev.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Raise the bounded GraphQL list budget to 80 pages of 25 open PRs, preserving the complete-list check, retries, REST bounds and candidate ordering. Pending review.
+The queue now reads up to 80 pages of 25 open PRs. It finds the last candidate at 1,024 and 2,000 PRs and refuses to act on a partial list at 2,001. Page size, retry handling, REST limits and ordering are unchanged.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
