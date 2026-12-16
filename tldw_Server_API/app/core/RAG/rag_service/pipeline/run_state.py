@@ -20,7 +20,7 @@ from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline as up
 from .run_config import RagRunConfig
 
 if TYPE_CHECKING:
-    from ..database_retrievers import MultiDatabaseRetriever, RetrievalConfig
+    from .. import database_retrievers
     from ..post_generation_verifier import VerificationOutcome
 
 # (group, name) of every parameter the pipeline body assigns; frozen by test_rag_pipeline_types.py.
@@ -70,8 +70,8 @@ class EarlyReturn(Exception):
 class PipelineState:
     """One call's mutable state; ``rcfg`` is the frozen configuration it started from."""
 
-    config: "RetrievalConfig | None"
-    retriever: "MultiDatabaseRetriever | None"
+    config: "database_retrievers.RetrievalConfig | None"
+    retriever: "database_retrievers.MultiDatabaseRetriever | None"
     vres: "VerificationOutcome"
     low_confidence: bool
     answer_declined: bool

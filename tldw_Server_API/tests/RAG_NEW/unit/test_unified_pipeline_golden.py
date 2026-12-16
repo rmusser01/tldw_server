@@ -14,6 +14,7 @@ the JSON instead of asserting.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import copy
 import dataclasses
@@ -303,6 +304,9 @@ class FakeReranker:
         for doc in ranked:
             doc.score = _RERANK_SCORES.get(doc.id, 0.0)
         return ranked
+
+
+_BASE_RERANK = FakeReranker.rerank
 
 
 def _install_base(monkeypatch: pytest.MonkeyPatch, rec: Recorder) -> None:
@@ -1047,6 +1051,22 @@ async def run_case(
         seed(monkeypatch)
     if case.entry == "batch":
         monkeypatch.setenv("RAG_BATCH_DISABLE_CLUSTERING", "1")  # clustering embeds; keep it off
+    if name == "G18_batch":
+        # Factory workers can finish in either order. Synchronize these two fakes so
+        # the trace still requires concurrent retrieval and exactly one rerank per query.
+        ready, recorded = asyncio.Event(), asyncio.Event()
+
+        async def ordered_rerank(self: FakeReranker, query: str, *args: Any, **kwargs: Any) -> list[Document]:
+            if query == "q1":
+                await asyncio.wait_for(ready.wait(), timeout=2)
+                result = await _BASE_RERANK(self, query, *args, **kwargs)
+                recorded.set()
+                return result
+            ready.set()
+            await asyncio.wait_for(recorded.wait(), timeout=2)
+            return await _BASE_RERANK(self, query, *args, **kwargs)
+
+        monkeypatch.setattr(FakeReranker, "rerank", ordered_rerank)
     results: list[dict[str, Any]] = []
     # A runtime that carries a user id also scopes the call, as the API layer does.
     user_id = getattr(case.kwargs.get("credential_runtime"), "_user_id", None)
