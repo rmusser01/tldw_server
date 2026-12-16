@@ -380,7 +380,7 @@ export const CurrentChatModelSettings = ({
     if (!source?.()) return
     modal.confirm({
       title: t("modelSettings.discardTitle", "Discard unsaved settings?"),
-      content: t("modelSettings.discardHelp", "Staged settings will be discarded. Model choices and conversation changes already applied remain in effect."),
+      content: t("modelSettings.discardHelp", "Staged settings will be discarded. Model choices and chat changes already applied remain in effect."),
       okText: t("discard", "Discard"),
       cancelText: t("keepEditing", "Keep editing"),
       onOk: close
@@ -1155,7 +1155,7 @@ export const CurrentChatModelSettings = ({
           {!sceneOnly ? (
             <div className="flex flex-wrap items-center gap-1.5 text-caption text-text-muted">
               <span className="rounded border border-border bg-surface2 px-2 py-0.5 font-medium text-text">
-                {t("modelSettings.scopePillConversation", "This conversation")}
+                {t("modelSettings.scopePillConversation", "This chat")}
               </span>
               <span className="rounded border border-border bg-surface2 px-2 py-0.5 font-medium text-text">
                 {t("modelSettings.scopePillModelDefault", "Provider:model default")}
@@ -1166,7 +1166,7 @@ export const CurrentChatModelSettings = ({
             </div>
           ) : null}
           <p className="text-xs text-text-subtle">
-            {sceneOnly ? t("modelSettings.localSceneHelp", "This scene is saved on this device. Verify your server account to edit model defaults.") : chatLevelSampling ? t("modelSettings.scopeHelpChat", "Temperature, top-p, top-k and penalties are saved with this chat; Style in Tools sets them too. Other Model and Advanced parameters are defaults for the selected model. Save applies staged defaults and scene edits to future turns. API/model choices apply immediately; conversation controls save separately to this chat.") : t("modelSettings.scopeHelp", "Model and Advanced parameters are defaults for the selected model. Save applies staged defaults and scene edits to future turns. API/model choices apply immediately; conversation controls save separately to this chat.")}
+            {sceneOnly ? t("modelSettings.localSceneHelp", "This scene is saved on this device. Verify your server account to edit model defaults.") : chatLevelSampling ? t("modelSettings.scopeHelpChat", "Temperature, top-p, top-k and penalties are saved with this chat. Style in Tools sets them too. Other Model and Advanced parameters are defaults for the selected model. Save applies staged defaults and scene edits to future turns. API/model choices apply immediately. Chat controls save separately to this chat.") : t("modelSettings.scopeHelp", "Model and Advanced parameters are defaults for the selected model. Save applies staged defaults and scene edits to future turns. API/model choices apply immediately. Chat controls save separately to this chat.")}
           </p>
         </div>
         {profileUnavailable && !sceneUnavailable ? (
@@ -1305,7 +1305,7 @@ export const CurrentChatModelSettings = ({
                 />
               </div>
               <div className="sticky bottom-0 z-20 mt-4 border-t border-border bg-surface py-3">
-                {conversationDirty && <p className="mb-2 text-xs text-text-muted">{t("modelSettings.conversationPendingHelp", "Apply or cancel conversation changes before saving model settings.")}</p>}
+                {conversationDirty && <p className="mb-2 text-xs text-text-muted">{t("modelSettings.conversationPendingHelp", "Apply or cancel chat changes before saving model settings.")}</p>}
                 <Button htmlType="button" disabled={saving || conversationPending} onClick={() => {
                   if (!conversationDraftRef.current.pending && isEditorCurrent()) setOpen(false)
                 }}>

@@ -540,7 +540,7 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
           <div className="text-xs text-primary">
             {backlinkConversationLabel
               ? `${t('option:notesSearch.linkedConversation', {
-                  defaultValue: 'Linked to conversation'
+                  defaultValue: 'Linked to chat'
                 })}: `
               : null}
             <Tooltip title={conversationDebugTooltip}>

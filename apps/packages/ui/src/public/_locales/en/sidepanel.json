@@ -2138,7 +2138,7 @@
     "message": "Saved chats go to Trash. Selected tabs close on this device. Closing a Temporary tab discards its messages."
   },
   "notification_webClipAnalyzeNewChatRequired": {
-    "message": "Start a new chat to analyze this clip. Your current conversation and saved clip are kept."
+    "message": "Start a new chat to analyze this clip. Your current chat and saved clip are kept."
   },
   "characterSelect_charactersLoadFailed": {
     "message": "Characters could not be loaded. Check your connection, then retry."

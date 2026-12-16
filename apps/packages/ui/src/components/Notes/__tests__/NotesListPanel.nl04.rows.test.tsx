@@ -115,7 +115,7 @@ describe("NotesListPanel NL-04 rows", () => {
     expect(container).not.toHaveTextContent(conversationId)
     expect(container).not.toHaveTextContent("9f1c2d3e")
     expect(container).not.toHaveTextContent("msg ")
-    expect(container).not.toHaveTextContent("Linked to conversation")
+    expect(container).not.toHaveTextContent("Linked to chat")
     // The link is not nested inside the row's open-note button.
     expect(screen.getByTestId("notes-open-button-n1")).not.toContainElement(link)
 

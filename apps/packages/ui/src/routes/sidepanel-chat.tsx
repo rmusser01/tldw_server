@@ -2479,7 +2479,7 @@ const SidepanelChatContent = ({
             error.message === "unsupported_history_action_context"
               ? t(
                   "sidepanel:notification.webClipAnalyzeNewChatRequired",
-                  "Start a new chat to analyze this clip. Your current conversation and saved clip are kept."
+                  "Start a new chat to analyze this clip. Your current chat and saved clip are kept."
                 )
               : error instanceof Error && error.message.trim()
               ? error.message

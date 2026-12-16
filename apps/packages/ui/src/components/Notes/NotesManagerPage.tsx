@@ -3165,12 +3165,12 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
   const openLinkedConversation = async (rowConversationId?: string) => {
     const conversationId = rowConversationId ?? ed.backlinkConversationId
     if (!conversationId) {
-      message.warning(t("option:notesSearch.noLinkedConversation", { defaultValue: "No linked conversation to open." }))
+      message.warning(t("option:notesSearch.noLinkedConversation", { defaultValue: "No linked chat to open." }))
       return
     }
     const chatState = useStoreMessageOption.getState()
     if (chatState.streaming || chatState.isProcessing || chatState.messages.some(hasUnsavedChatWork)) {
-      message.warning(t("option:notesSearch.finishChatBeforeOpening", { defaultValue: "Finish or save the current chat before opening the linked conversation." }))
+      message.warning(t("option:notesSearch.finishChatBeforeOpening", { defaultValue: "Finish or save the current chat before opening the linked chat." }))
       return
     }
     const source = captureChatDraftSource(captureSelectionFence?.())

@@ -463,14 +463,14 @@ export function usePlaygroundSubmit(deps: UsePlaygroundSubmitDeps) {
           "message",
           t(
             "playground:composer.roleplayResumeContext",
-            "This conversation uses its saved roleplay setup. Start a new chat to add extra context, tools or another mode. Your message is kept."
+            "This chat uses its saved roleplay setup. Start a new chat to add extra context, tools or another mode. Your message is kept."
           )
         )
         notificationApi.error({
           message: t("error"),
           description: t(
             "playground:composer.roleplayResumeContext",
-            "This conversation uses its saved roleplay setup. Start a new chat to add extra context, tools or another mode. Your message is kept."
+            "This chat uses its saved roleplay setup. Start a new chat to add extra context, tools or another mode. Your message is kept."
           )
         })
         return

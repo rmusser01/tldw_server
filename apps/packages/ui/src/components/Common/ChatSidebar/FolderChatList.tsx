@@ -265,9 +265,9 @@ export function FolderChatList({ className, onConversationSelected, owner,
         </button>
       </div>
       {readOnly || temporaryChat ? <p className="px-3 pb-2 text-xs text-text-subtle">{t("common:chatSidebar.folderReadOnly", "Temporary chat can preview history. Switch to History to organize it.")}</p> : null}
-      {titleQuery.isFetching ? <p role="status" className="px-3 pb-2 text-xs text-text-subtle">{t("common:chatSidebar.folderTitlesLoading", "Loading conversation details…")}</p> : null}
+      {titleQuery.isFetching ? <p role="status" className="px-3 pb-2 text-xs text-text-subtle">{t("common:chatSidebar.folderTitlesLoading", "Loading chat details…")}</p> : null}
       {titleQuery.isError || (currentTitles && currentTitles.unavailable.length > 0) ? <div className="space-y-2 px-3 pb-3">
-        <p role="status" className="text-xs text-text-subtle">{t("common:chatSidebar.folderTitlesPartial", "Some conversation details are unavailable. Folder links remain visible.")}</p>
+        <p role="status" className="text-xs text-text-subtle">{t("common:chatSidebar.folderTitlesPartial", "Some chat details are unavailable. Folder links remain visible.")}</p>
         <Button size="small" onClick={() => { if (hasFreshSnapshot()) void titleQuery.refetch() }}>{t("common:retry")}</Button>
       </div> : null}
       {folders.some(folder => !folder.deleted) ? <FolderTree operation={operation}

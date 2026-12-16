@@ -368,7 +368,7 @@ describe("actual Folders discovery retains its verified account and view", () =>
   it("partial title failure keeps folder links readable and explicit Retry usable", async () => {
     io.getChat.mockRejectedValueOnce(Object.assign(new Error("Unavailable"), { status: 503 }))
     renderView(list(owner()))
-    expect(await screen.findByText("Some conversation details are unavailable. Folder links remain visible.")).toBeVisible()
+    expect(await screen.findByText("Some chat details are unavailable. Folder links remain visible.")).toBeVisible()
     expect(screen.getByText("Adventure")).toBeVisible(); expect(screen.getByText("Chat owned-chat")).toBeVisible()
     await userEvent.click(screen.getByRole("button", { name: "Retry" }))
     expect(await screen.findByText("Owned chat")).toBeVisible(); expect(io.getChat).toHaveBeenCalledTimes(2)
@@ -377,7 +377,7 @@ describe("actual Folders discovery retains its verified account and view", () =>
     io.getChat.mockResolvedValue({ ...chat(), title: "Foreign workspace", scope_type: "workspace", workspace_id: "private-workspace" })
     const accepted = vi.fn(); renderView(list(owner(), { onConversationSelected: accepted }))
     const target = await screen.findByText("Chat owned-chat")
-    await waitFor(() => expect(screen.getByText("Some conversation details are unavailable. Folder links remain visible.")).toBeVisible())
+    await waitFor(() => expect(screen.getByText("Some chat details are unavailable. Folder links remain visible.")).toBeVisible())
     await userEvent.click(target)
     await waitFor(() => expect(message.error).toHaveBeenCalledTimes(1))
     expect(screen.queryByText("Foreign workspace")).not.toBeInTheDocument(); expect(io.select).not.toHaveBeenCalled(); expect(accepted).not.toHaveBeenCalled()

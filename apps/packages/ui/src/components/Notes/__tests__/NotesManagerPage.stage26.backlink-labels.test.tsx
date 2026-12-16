@@ -724,7 +724,7 @@ describe("NotesManagerPage stage 26 conversation backlink labels", () => {
     fireEvent.click(await screen.findByTestId("notes-overflow-menu-button"))
     fireEvent.click(await screen.findByText(/open linked chat/i))
     if (withDraft) {
-      expect(mockMessageWarning).toHaveBeenCalledWith("Finish or save the current chat before opening the linked conversation.")
+      expect(mockMessageWarning).toHaveBeenCalledWith("Finish or save the current chat before opening the linked chat.")
       expect(mockNavigate).not.toHaveBeenCalled()
       expect(mockListChatMessages).not.toHaveBeenCalled()
     } else {

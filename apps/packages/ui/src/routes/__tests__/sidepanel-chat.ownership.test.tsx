@@ -852,7 +852,7 @@ describe("current shared Clipper handoff consumer", () => {
     writePendingWebClipAnalyzeRequest(pending)
     const view = render(<SidepanelChat />)
     await waitFor(() => expect(io.notifyError).toHaveBeenCalledWith(expect.objectContaining({
-      description: "Start a new chat to analyze this clip. Your current conversation and saved clip are kept."
+      description: "Start a new chat to analyze this clip. Your current chat and saved clip are kept."
     })))
     expect(readPendingWebClipAnalyzeRequest()).toEqual(pending)
     expect(await screen.findByText("alice first")).toBeInTheDocument()

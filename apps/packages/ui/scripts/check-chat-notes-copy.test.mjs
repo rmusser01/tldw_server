@@ -256,6 +256,26 @@ test("names chat objects consistently without flagging voice conversation as an 
   assert.doesNotMatch(result.stderr, /tour\.voiceContent|empty\.voice/)
 })
 
+test("checks chat names in shared recovery, Notes links and side panel notices", (t) => {
+  const { writeCatalog, lint } = setup(t)
+  writeCatalog("common", {
+    editMessage: { failed: "Reload this conversation before saving again." },
+    "deleteMessage.changed": "Review the conversation.",
+    requestError: { retry: "Check the conversation for a reply." },
+    unrelated: { label: "Conversation history" }
+  })
+  writeCatalog("option", { notesSearch: { linked: "Linked to conversation" } })
+  writeCatalog("sidepanel", { notification: { clip: "Your current conversation is kept." } })
+  const result = lint()
+  assert.equal(result.status, 1, result.stderr)
+  assert.match(result.stderr, /editMessage\.failed .*Use “chat”/)
+  assert.match(result.stderr, /deleteMessage\.changed .*Use “chat”/)
+  assert.match(result.stderr, /requestError\.retry .*Use “chat”/)
+  assert.match(result.stderr, /notesSearch\.linked .*Use “chat”/)
+  assert.match(result.stderr, /notification\.clip .*Use “chat”/)
+  assert.doesNotMatch(result.stderr, /unrelated\.label/)
+})
+
 test("checks Chat timeline labels while allowing technical search help", (t) => {
   const { writeCatalog, lint } = setup(t)
   writeCatalog("common", {

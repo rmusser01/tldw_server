@@ -199,7 +199,7 @@ describe("Horizon 0D: Retire Casual/Pro on /chat (preserving Extension Sidepanel
   it("shows explicit scope badges in CurrentChatModelSettings", () => {
     const settingsSource = readSource("../../../Common/Settings/CurrentChatModelSettings.tsx")
 
-    expect(settingsSource).toContain("This conversation")
+    expect(settingsSource).toContain('t("modelSettings.scopePillConversation", "This chat")')
     expect(settingsSource).toContain("Provider:model default")
   })
 })

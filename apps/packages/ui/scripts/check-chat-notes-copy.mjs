@@ -66,15 +66,15 @@ function copyHint(value, namespace) {
     return "Use plain copy. Put technical identifiers, codes and URLs in Details."
   }
   const label = text.replace(/[.!…]+$/, "")
+  const hint = terminology.find(([pattern]) => pattern.test(label))?.[1]
+  if (hint) return hint
   // Voice conversation describes an activity. Check the rest of the same string for chat names.
-  if (namespace === "playground" &&
-      /\bconversations?\b/i.test(label.replace(/\b(?:hands-free|voice) conversation\b/gi, ""))) {
+  if (/\bconversations?\b/i.test(label.replace(/\b(?:hands-free|voice) conversation\b/gi, ""))) {
     return "Use “chat” when naming a chat."
   }
   if (namespace === "option" && noteTagLabel.test(label)) {
     return "Use “tag” for a note's label."
   }
-  return terminology.find(([pattern]) => pattern.test(label))?.[1]
 }
 
 const git = (args, cwd) => execFileSync("git", args, {

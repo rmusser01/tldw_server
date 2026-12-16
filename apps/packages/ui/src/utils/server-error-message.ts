@@ -994,7 +994,7 @@ export const describeChatRetryRefusal = (error: unknown, translate: RequestError
     case "history_recovery_not_retryable":
     case "invalid_history_retry":
       return translate("common:requestError.reviewLatestQuestion", {
-        defaultValue: "Review the saved question again in the latest conversation."
+        defaultValue: "Review the saved question again in the latest version of this chat."
       })
     case "retry_context_review_required":
       return translate("common:requestError.reviewRetryPrompt", {
@@ -1003,7 +1003,7 @@ export const describeChatRetryRefusal = (error: unknown, translate: RequestError
     case "history_recovery_retry_not_submitted":
     case "history_recovery_retry_failed":
       return translate("common:requestError.checkRetryReply", {
-        defaultValue: "Check the conversation for a reply before trying again."
+        defaultValue: "Check the chat for a reply before trying again."
       })
     default:
       return null

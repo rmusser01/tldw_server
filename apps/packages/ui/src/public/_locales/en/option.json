@@ -1476,7 +1476,7 @@
     "message": "Add a title to save."
   },
   "notesSearch_linkedConversation": {
-    "message": "Linked to conversation"
+    "message": "Linked to chat"
   },
   "notesSearch_linkedChatUnresolved": {
     "message": "Linked chat"
@@ -1599,7 +1599,7 @@
     "message": "Open the chat the focused note came from."
   },
   "notesSearch_linkedConversationIdLabel": {
-    "message": "Conversation ID"
+    "message": "Chat ID"
   },
   "notesSearch_linkedMessageIdLabel": {
     "message": "Message ID"
@@ -1608,13 +1608,13 @@
     "message": "Open linked chat"
   },
   "notesSearch_openConversationTooltip": {
-    "message": "Open linked conversation"
+    "message": "Open linked chat"
   },
   "notesSearch_openConversationError": {
     "message": "Could not open the linked chat."
   },
   "notesSearch_noLinkedConversation": {
-    "message": "No linked conversation to open."
+    "message": "No linked chat to open."
   },
   "notesSearch_exportMenuTrigger": {
     "message": "Export"
@@ -2775,7 +2775,7 @@
     "message": "Pop out"
   },
   "quickChatHelper_popOutDisabled": {
-    "message": "Pop-out is disabled when there are no messages. Start a conversation first."
+    "message": "Pop-out is disabled when there are no messages. Start a chat first."
   },
   "quickChatHelper_noModelWarning": {
     "message": "Select a model in the main chat or choose one here."

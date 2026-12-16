@@ -2185,7 +2185,7 @@ it("native persona limitations remain visible before any owner operation", async
   expect(h1.append).not.toHaveBeenCalled()
   expect(mocks.notification.error).toHaveBeenCalledWith(
     expect.objectContaining({
-      description: expect.stringContaining("Persona conversations are not supported")
+      description: expect.stringContaining("Persona chats are not supported")
     })
   )
 })
@@ -4426,7 +4426,7 @@ it("compact captured persona regeneration refuses before preparation and preserv
   expect(mocks.storeState.chatDraftAddress).toBe(originalAddress)
   expect(mocks.storeState.detachedHistoryResponse).toBeNull()
   expect(mocks.notification.error).toHaveBeenCalledWith(expect.objectContaining({
-    description: expect.stringContaining("Persona conversations are not supported")
+    description: expect.stringContaining("Persona chats are not supported")
   }))
   hook.unmount()
 })

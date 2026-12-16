@@ -150,31 +150,31 @@
     "message": "Delete failed"
   },
   "deleteMessage_failed": {
-    "message": "We could not confirm deletion. Reload this conversation to check the saved message before trying again."
+    "message": "We could not confirm deletion. Reload this chat to check the saved message before trying again."
   },
   "deleteMessage_descendants": {
     "message": "This message has replies. Delete those replies first, including any other branches, then try again."
   },
   "deleteMessage_changed": {
-    "message": "The saved message has changed. Reload this conversation and review the latest message before deleting it."
+    "message": "The saved message has changed. Reload this chat and review the latest message before deleting it."
   },
   "deleteMessage_busy": {
     "message": "A reply is still in progress. Wait for it to finish before deleting a saved message."
   },
   "deleteMessage_scope": {
-    "message": "The server or signed-in account changed. Return to the intended server and account, then reload this conversation."
+    "message": "The server or signed-in account changed. Return to the intended server and account, then reload this chat."
   },
   "deleteMessage_unsupported": {
-    "message": "This conversation does not support deleting saved messages from this view yet."
+    "message": "This chat does not support deleting saved messages from this view yet."
   },
   "deleteMessage_sync": {
     "message": "Your sync setup does not support deleting saved messages from this view yet."
   },
   "deleteMessage_unavailable": {
-    "message": "This saved message is unavailable. Reload the conversation to review its current messages."
+    "message": "This saved message is unavailable. Reload the chat to review its current messages."
   },
   "deleteMessage_refreshFailed": {
-    "message": "The message was deleted, but this view or its saved copy could not be refreshed. Reload the conversation before continuing."
+    "message": "The message was deleted, but this view or its saved copy could not be refreshed. Reload the chat before continuing."
   },
   "continue": {
     "message": "Continue Response"
@@ -189,19 +189,19 @@
     "message": "Edit message"
   },
   "editMessage_failed": {
-    "message": "We could not confirm whether your edit was saved. Your edited text is kept. Copy it, then cancel and reload this conversation to check the saved message before saving again."
+    "message": "We could not confirm whether your edit was saved. Your edited text is kept. Copy it, then cancel and reload this chat to check the saved message before saving again."
   },
   "editMessage_changed": {
-    "message": "The saved message has changed. Your edited text is kept. Copy it, then cancel and reload this conversation to review the latest version."
+    "message": "The saved message has changed. Your edited text is kept. Copy it, then cancel and reload this chat to review the latest version."
   },
   "editMessage_busy": {
     "message": "A reply is still in progress. Your edited text is kept. Wait for it to finish, then save your edit."
   },
   "editMessage_scope": {
-    "message": "The server or signed-in account changed. Your edited text is kept. Copy it, then return to the intended server and account and reload this conversation."
+    "message": "The server or signed-in account changed. Your edited text is kept. Copy it, then return to the intended server and account and reload this chat."
   },
   "editMessage_unsupported": {
-    "message": "This conversation does not support this edit action yet. Your edited text is kept. Copy it before cancelling."
+    "message": "This chat does not support this edit action yet. Your edited text is kept. Copy it before cancelling."
   },
   "editMessage_payload": {
     "message": "Only non-empty plain-text messages can be saved here. Your edited text is kept. Copy it before cancelling."
@@ -210,16 +210,16 @@
     "message": "Your sync setup does not support editing saved messages yet. Your edited text is kept. Copy it before cancelling."
   },
   "editMessage_retired": {
-    "message": "The conversation or edited text changed during this save. Your edited text is kept. Review the current message before saving again."
+    "message": "The chat or edited text changed during this save. Your edited text is kept. Review the current message before saving again."
   },
   "editMessage_setup": {
-    "message": "Your edited text is kept. Review the conversation setup, then try Save & Send again."
+    "message": "Your edited text is kept. Review the chat setup, then try Save & Send again."
   },
   "editMessage_unavailable": {
-    "message": "The saved message is unavailable in this conversation. Your edited text is kept. Copy it, then cancel and reload this conversation to review its current messages."
+    "message": "The saved message is unavailable in this chat. Your edited text is kept. Copy it, then cancel and reload this chat to review its current messages."
   },
   "editMessage_access": {
-    "message": "This account or connection cannot access the saved message. Your edited text is kept. Copy it, then check your server connection and sign-in and reload this conversation."
+    "message": "This account or connection cannot access the saved message. Your edited text is kept. Copy it, then check your server connection and sign-in and reload this chat."
   },
   "editMessage_copy": {
     "message": "Copy edit"
@@ -441,13 +441,13 @@
     "message": "Enter number of layers to send to GPU(s)"
   },
   "modelSettings_form_systemPrompt_label": {
-    "message": "Conversation System Prompt"
+    "message": "Chat system prompt"
   },
   "modelSettings_form_systemPrompt_placeholder": {
     "message": "Enter System Prompt"
   },
   "modelSettings_form_systemPrompt_help": {
-    "message": "Applies persistently to this conversation and overrides the selected system prompt template until you reset it."
+    "message": "Applies persistently to this chat and overrides the selected system prompt template until you reset it."
   },
   "modelSettings_form_historyMessageLimit_label": {
     "message": "History message limit"
@@ -1201,6 +1201,12 @@
   },
   "requestError_connection": {
     "message": "Check the server connection and try again."
+  },
+  "requestError_reviewLatestQuestion": {
+    "message": "Review the saved question again in the latest version of this chat."
+  },
+  "requestError_checkRetryReply": {
+    "message": "Check the chat for a reply before trying again."
   },
   "requestError_retry": {
     "message": "Try again."
@@ -2745,10 +2751,10 @@
     "message": "Temporary chat can preview history. Switch to History to organize it."
   },
   "chatSidebar_folderTitlesLoading": {
-    "message": "Loading conversation details…"
+    "message": "Loading chat details…"
   },
   "chatSidebar_folderTitlesPartial": {
-    "message": "Some conversation details are unavailable. Folder links remain visible."
+    "message": "Some chat details are unavailable. Folder links remain visible."
   },
   "chatSidebar_foldersEmpty": {
     "message": "No folders yet. Create a folder to organize your chats."
@@ -2763,11 +2769,11 @@
     "message": "Removed from server history. A cached copy remains on this device because it could not be removed."
   },
   "regenerateMessage": {
-    "settings": "Conversation settings could not be verified. No new reply was requested. Reload this saved chat or try again; your original exchange and draft are kept.",
+    "settings": "Chat settings could not be verified. No new reply was requested. Reload this saved chat or try again. Your original exchange and draft are kept.",
     "context": "The server refused regeneration because this saved chat uses unsupported context. Review the saved setup or start a compatible chat; your original exchange and draft are kept.",
-    "changed": "The saved message or conversation changed. Your original exchange and draft are kept. Reload the intended chat before regenerating again.",
+    "changed": "The saved message or chat changed. Your original exchange and draft are kept. Reload the intended chat before regenerating again.",
     "scope": "The server or signed-in account changed. Your original exchange and draft are kept. Return to the intended server and account and reload this chat.",
-    "unsupported": "This reply or its active setup does not support regeneration yet. Your original exchange and draft are kept. Review conversation and response settings or start a compatible saved chat.",
+    "unsupported": "This reply or its active setup does not support regeneration yet. Your original exchange and draft are kept. Review chat and response settings or start a compatible saved chat.",
     "failed": "We could not confirm the new reply. Your original exchange and draft are kept. Reload this chat and review recovery before regenerating again."
   },
   "chatSidebar_navigation": {
@@ -2919,13 +2925,13 @@
     "message": "Toggle chat with current page"
   },
   "continueMessage_settings": {
-    "message": "Conversation settings could not be verified, so the reply was not continued. Reload this saved chat or try again; your original exchange and draft are kept."
+    "message": "Chat settings could not be verified, so the reply was not continued. Reload this saved chat or try again. Your original exchange and draft are kept."
   },
   "continueMessage_context": {
     "message": "The server could not continue this reply because this saved chat uses unsupported context. Review the saved setup or start a compatible chat; your original exchange and draft are kept."
   },
   "continueMessage_changed": {
-    "message": "The saved message or conversation changed. Your original exchange and draft are kept. Reload the chat before continuing the reply."
+    "message": "The saved message or chat changed. Your original exchange and draft are kept. Reload the chat before continuing the reply."
   },
   "continueMessage_scope": {
     "message": "The server or signed-in account changed. Your original exchange and draft are kept. Return to the intended server and account and reload this chat."
@@ -2985,19 +2991,19 @@
     "message": "Artifact actions"
   },
   "regenerateMessage_settings": {
-    "message": "Conversation settings could not be verified. No new reply was requested. Reload this saved chat or try again; your original exchange and draft are kept."
+    "message": "Chat settings could not be verified. No new reply was requested. Reload this saved chat or try again. Your original exchange and draft are kept."
   },
   "regenerateMessage_context": {
     "message": "The server refused regeneration because this saved chat uses unsupported context. Review the saved setup or start a compatible chat; your original exchange and draft are kept."
   },
   "regenerateMessage_changed": {
-    "message": "The saved message or conversation changed. Your original exchange and draft are kept. Reload the intended chat before regenerating again."
+    "message": "The saved message or chat changed. Your original exchange and draft are kept. Reload the intended chat before regenerating again."
   },
   "regenerateMessage_scope": {
     "message": "The server or signed-in account changed. Your original exchange and draft are kept. Return to the intended server and account and reload this chat."
   },
   "regenerateMessage_unsupported": {
-    "message": "This reply or its active setup does not support regeneration yet. Your original exchange and draft are kept. Review conversation and response settings or start a compatible saved chat."
+    "message": "This reply or its active setup does not support regeneration yet. Your original exchange and draft are kept. Review chat and response settings or start a compatible saved chat."
   },
   "regenerateMessage_failed": {
     "message": "We could not confirm the new reply. Your original exchange and draft are kept. Reload this chat and review recovery before regenerating again."
@@ -3107,7 +3113,19 @@
   "modelSettings_conversation_editInInstructions": {
     "message": "Edit in Instructions"
   },
+  "modelSettings_scopePillConversation": {
+    "message": "This chat"
+  },
+  "modelSettings_discardHelp": {
+    "message": "Staged settings will be discarded. Model choices and chat changes already applied remain in effect."
+  },
+  "modelSettings_conversationPendingHelp": {
+    "message": "Apply or cancel chat changes before saving model settings."
+  },
+  "modelSettings_scopeHelp": {
+    "message": "Model and Advanced parameters are defaults for the selected model. Save applies staged defaults and scene edits to future turns. API/model choices apply immediately. Chat controls save separately to this chat."
+  },
   "modelSettings_scopeHelpChat": {
-    "message": "Temperature, top-p, top-k and penalties are saved with this chat; Style in Tools sets them too. Other Model and Advanced parameters are defaults for the selected model. Save applies staged defaults and scene edits to future turns. API/model choices apply immediately; conversation controls save separately to this chat."
+    "message": "Temperature, top-p, top-k and penalties are saved with this chat. Style in Tools sets them too. Other Model and Advanced parameters are defaults for the selected model. Save applies staged defaults and scene edits to future turns. API/model choices apply immediately. Chat controls save separately to this chat."
   }
 }

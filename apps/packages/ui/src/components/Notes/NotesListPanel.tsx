@@ -841,7 +841,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                                   {hasBacklink && (
                                     <Tooltip
                                       title={t('option:notesSearch.badgeHasBacklink', {
-                                        defaultValue: 'Linked conversation'
+                                        defaultValue: 'Linked chat'
                                       })}
                                     >
                                       <LinkIcon className="h-3.5 w-3.5" aria-hidden="true" />

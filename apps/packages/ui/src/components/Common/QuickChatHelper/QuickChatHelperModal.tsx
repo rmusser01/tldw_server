@@ -108,7 +108,7 @@ export const QuickChatHelperModal: React.FC<Props> = ({ open, onClose, getTutori
   const popOutLabel = t("option:quickChatHelper.popOutButton", "Pop out")
   const popOutDisabledTooltip = t(
     "option:quickChatHelper.popOutDisabled",
-    "Pop-out is disabled when there are no messages. Start a conversation first."
+    "Pop-out is disabled when there are no messages. Start a chat first."
   )
   const popoutAccountHint = t("option:quickChatHelper.popOutAccountUnavailable", "Reconnect to your account before opening a pop-out.")
   const connectionLabel = isConnectionReady
