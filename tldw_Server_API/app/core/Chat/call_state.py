@@ -10,6 +10,7 @@ Stdlib only. An unset slot raises ``UnboundLocalError``, as the local it replace
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 from collections.abc import Mapping
 from typing import Any
@@ -45,6 +46,9 @@ PARAMS: tuple[str, ...] = (
     "self_monitoring_service",
     "assistant_parent_message_id",
     "continuation_metadata",
+    "selected_durable_text_only",
+    "on_projection_rejected",
+    "normalize_string_response",
     "estimated_request_tokens",
 )
 
@@ -142,7 +146,9 @@ STREAM_PARAMS: tuple[str, ...] = (
     "provider_factory_timeout",
     "native_persistence",
     "forward_usage_chunk",
+    "on_usage_claimed",
     "estimated_request_tokens",
+    "visual_turn",
 )
 
 STREAM_LOCALS: tuple[str, ...] = (
@@ -184,6 +190,7 @@ STREAM_LOCALS: tuple[str, ...] = (
     "stream_metrics_recorded",
     "stream_mod_state",
     "stream_usage_recorded",
+    "stream_usage_done",
     "streaming_generator",
     "usage_credential_source",
 )
@@ -191,6 +198,8 @@ STREAM_LOCALS: tuple[str, ...] = (
 
 class StreamCall:
     """The state of one streaming chat call: one slot per name, no defaults."""
+
+    stream_usage_done: asyncio.Future[None] | None
 
     PARAMS = STREAM_PARAMS
     LOCALS = STREAM_LOCALS
@@ -295,6 +304,7 @@ CHAT_COMPLETION_LOCALS: tuple[str, ...] = (
     "provider_auth_is_resolved",
     "provider_manager",
     "provider_requires_api_key",
+    "raw_api_provider_input",
     "raw_model_input",
     "rebuild_call_params_for_provider",
     "refreshed_args",
@@ -304,8 +314,10 @@ CHAT_COMPLETION_LOCALS: tuple[str, ...] = (
     "request_model_was_explicit",
     "rg_finalized",
     "routing_decision",
+    "selected_durable",
     "selected_model",
     "selected_provider",
+    "selected_request_digest",
     "should_persist",
     "should_record_persona_telemetry",
     "stream_attempt_index",
@@ -348,6 +360,12 @@ class ChatCompletionCall:
     The handler reads and writes them as ``state.<name>``. ``ChatCompletionCall()`` starts empty; the handler's
     prologue builds it with ``from_call_locals(locals())``, which copies only parameters read by the pipeline.
     """
+
+    selected_durable: bool
+    selected_request_digest: str | None
+    allow_provider_fallback_for_request: bool
+    raw_api_provider_input: str | None
+    rg_finalized: bool
 
     PARAMS = CHAT_COMPLETION_PARAMS
     LOCALS = CHAT_COMPLETION_LOCALS
