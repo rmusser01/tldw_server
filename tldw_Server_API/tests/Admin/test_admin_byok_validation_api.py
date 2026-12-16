@@ -258,3 +258,72 @@ async def test_admin_byok_validation_create_fails_closed_when_worker_is_disabled
     assert response.status_code == 503, response.text
     assert response.json()["detail"] == "byok_validation_worker_unavailable"
     assert service.created_calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dispatched", [False, True])
+async def test_worker_recovers_interrupted_publication(
+    dispatched, byok_api_client, monkeypatch, tmp_path, fresh_services,
+) -> None:
+    """Restart with durable intent alone or a committed job whose response was lost."""
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from tldw_Server_API.app.api.v1.endpoints.admin import admin_byok
+    from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
+    from tldw_Server_API.app.core.Jobs.manager import JobManager
+    from tldw_Server_API.app.services import admin_byok_validation_jobs_worker as worker
+    from tldw_Server_API.app.services import admin_byok_validation_service as service
+
+    reset_settings()
+    monkeypatch.setattr(service, "is_byok_enabled", lambda: True)
+    monkeypatch.setenv("JOBS_DB_PATH", str(tmp_path / "jobs.db"))
+    monkeypatch.delenv("JOBS_DB_URL", raising=False)
+    url = "/api/v1/admin/byok/validation-runs"
+    run_ids: list[str] = []
+
+    async def interrupted_enqueue(run):
+        run_ids.append(run["id"])
+        if dispatched:
+            await worker.enqueue_byok_validation_run(run)
+        raise RuntimeError("publication interrupted")
+
+    app.dependency_overrides[admin_byok.get_byok_validation_job_enqueuer] = lambda: interrupted_enqueue
+    with _validation_worker_enabled():
+        response = await byok_api_client.post(url, json={})
+        assert response.status_code == 503
+        assert response.json()["detail"] == "byok_validation_enqueue_failed"
+        run_id, = run_ids
+        assert (await byok_api_client.get(f"{url}/{run_id}")).json()["status"] == "queued"
+        assert (await byok_api_client.post(url, json={})).status_code == 409
+        assert len(JobManager().list_jobs(domain="byok")) == int(dispatched)
+
+        stop = asyncio.Event()
+        validate = AsyncMock()
+        loader = AsyncMock(return_value=[{"provider": "openai", "api_key": "fixture"}])
+        handle = worker.handle_byok_validation_job
+
+        async def execute(job):
+            try:
+                return await handle(job, candidate_loader=loader, test_provider_credentials_fn=validate)
+            finally:
+                stop.set()
+
+        monkeypatch.setattr(worker, "handle_byok_validation_job", execute)
+        await asyncio.wait_for(worker.run_admin_byok_validation_jobs_worker(stop), timeout=8)
+        job, = JobManager().list_jobs(domain="byok")
+        assert job["status"] == "completed"
+        assert job["owner_user_id"] == "1"
+        assert job["idempotency_key"] == f"byok-validation:{run_id}"
+        completed = (await byok_api_client.get(f"{url}/{run_id}")).json()
+        assert completed["status"] == "complete"
+        assert completed["valid_count"] == 1
+        assert completed["job_id"] == str(job["id"])
+
+        # A redelivery after the run commits must only return the saved counts.
+        replay = await execute({"id": job["id"], "payload": {"run_id": run_id}})
+        assert replay == job["result"]
+        loader.assert_awaited_once()
+        validate.assert_awaited_once()
+        app.dependency_overrides.pop(admin_byok.get_byok_validation_job_enqueuer)
+        assert (await byok_api_client.post(url, json={})).status_code == 200
