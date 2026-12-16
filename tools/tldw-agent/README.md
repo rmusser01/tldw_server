@@ -152,7 +152,7 @@ agent:
 | Tool | Description |
 |------|-------------|
 | `fs.write` | Write content to file |
-| `fs.mkdir` | Create directory |
+| `fs.mkdir` | Create a directory and missing parents within the workspace |
 | `fs.delete` | Delete file/directory |
 | `git.add` | Stage files |
 | `git.commit` | Create commit |

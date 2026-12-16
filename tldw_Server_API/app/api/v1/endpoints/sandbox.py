@@ -7,12 +7,15 @@ import hmac
 import json
 import mimetypes
 import os
+import tarfile
 import tempfile
 import threading
 import time
+import zipfile
+import zlib
 from collections.abc import Mapping
 from functools import lru_cache
-from typing import Any
+from typing import IO, Any, BinaryIO
 
 from fastapi import (
     APIRouter,
@@ -33,11 +36,9 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.routing import APIRoute
 from loguru import logger
 
+import tldw_Server_API.app.core.Metrics as _Metrics
 from tldw_Server_API.app.api.v1.API_Deps.Audit_DB_Deps import get_audit_service_for_user
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import RequireRole, User, get_request_user
-from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
-from tldw_Server_API.app.core.Sandbox import default_service as _sandbox_default
-from tldw_Server_API.app.core.Sandbox import streams as sandbox_streams
 from tldw_Server_API.app.api.v1.schemas.sandbox_schemas import (
     ArtifactListResponse,
     CancelResponse,
@@ -71,6 +72,7 @@ from tldw_Server_API.app.api.v1.schemas.sandbox_schemas import (
     SnapshotRestoreRequest,
     SnapshotRestoreResponse,
 )
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.core.Audit.unified_audit_service import (
     AuditContext,
     AuditEventCategory,
@@ -85,6 +87,8 @@ from tldw_Server_API.app.core.AuthNZ.websocket_principal import (
 )
 from tldw_Server_API.app.core.config import settings as app_settings
 from tldw_Server_API.app.core.Metrics import observe_histogram
+from tldw_Server_API.app.core.Sandbox import default_service as _sandbox_default
+from tldw_Server_API.app.core.Sandbox import streams as sandbox_streams
 from tldw_Server_API.app.core.Sandbox.audit_metadata import build_run_completion_audit_metadata
 from tldw_Server_API.app.core.Sandbox.models import RunPhase, RunSpec, SessionSpec
 from tldw_Server_API.app.core.Sandbox.models import RuntimeType as CoreRuntimeType
@@ -105,13 +109,18 @@ from tldw_Server_API.app.core.Sandbox.service import (
     SandboxService,
 )
 from tldw_Server_API.app.core.Sandbox.streams import RunStreamHub, get_hub
+from tldw_Server_API.app.core.Sandbox.workspace_archives import (
+    ArchiveBudget,
+    ArchiveLimitError,
+    check_zip_directory,
+    checked_tar,
+)
 from tldw_Server_API.app.core.Streaming.streams import WebSocketStream
 from tldw_Server_API.app.core.testing import (
     is_test_mode,
     is_truthy,
 )
 from tldw_Server_API.app.core.Utils.path_utils import safe_join
-import tldw_Server_API.app.core.Metrics as _Metrics
 
 _SANDBOX_NONCRITICAL_EXCEPTIONS = (
     AttributeError,
@@ -449,6 +458,60 @@ def _stream_reader_to_target_sync(
     except Exception:
         _cleanup_temp_target_sync(fd, temp_path)
         raise
+
+
+def _upload_archive_sync(
+    source: BinaryIO,
+    *,
+    is_zip: bool,
+    ws_root: str,
+    budget: ArchiveBudget,
+    workspace_used: int,
+    cap_bytes: int,
+    chunk_size: int,
+) -> tuple[int, int, int]:
+    """Inspect a complete archive before publishing its members one file at a time."""
+    count = written = 0
+
+    def publish(target: str, reader: IO[bytes]) -> None:
+        nonlocal count, written, workspace_used
+        size, workspace_used = _stream_reader_to_target_sync(
+            target,
+            reader.read,
+            chunk_size=chunk_size,
+            workspace_used=workspace_used,
+            cap_bytes=cap_bytes,
+        )
+        count += 1
+        written += size
+
+    source.seek(0)
+    if is_zip:
+        check_zip_directory(source, budget)
+        with zipfile.ZipFile(source) as zf:
+            for entry in zf.infolist():
+                if entry.is_dir() or (entry.external_attr >> 16) & 0xF000 == 0xA000:
+                    continue
+                target = safe_join(ws_root, entry.filename)
+                if target is not None:
+                    with zf.open(entry) as reader:
+                        publish(target, reader)
+    else:
+        with checked_tar(source, budget, cap_bytes) as tf:
+            for member in tf:
+                if not (member.isdir() or member.isfile()):
+                    continue
+                target = safe_join(ws_root, member.name)
+                if target is None:
+                    continue
+                if member.isdir():
+                    _make_directory_sync(target)
+                    continue
+                extracted = tf.extractfile(member)
+                if extracted is not None:
+                    with contextlib.closing(extracted):
+                        publish(target, extracted)
+    return count, written, workspace_used
 
 
 async def _resolve_sandbox_ws_user_id(websocket: WebSocket, *, signed_url_token: bool = False) -> int:
@@ -984,8 +1047,7 @@ async def upload_files(
                 cap_mb = 256
             cap_bytes = cap_mb * 1024 * 1024
             chunk_size = 64 * 1024
-            import tarfile
-            import zipfile
+            budget = ArchiveBudget.configured()
 
             async def _stream_upload_to_target(
                 upload: UploadFile,
@@ -1015,69 +1077,31 @@ async def upload_files(
 
             for up in files:
                 lower = (up.filename or "").lower()
-                if lower.endswith((".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2")):
+                if lower.endswith((".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".zip")):
+                    worker = asyncio.create_task(
+                        asyncio.to_thread(
+                            _upload_archive_sync,
+                            up.file,
+                            is_zip=lower.endswith(".zip"),
+                            ws_root=ws_root,
+                            budget=budget,
+                            workspace_used=workspace_used,
+                            cap_bytes=cap_bytes,
+                            chunk_size=chunk_size,
+                        )
+                    )
                     try:
-                        with contextlib.suppress(_SANDBOX_NONCRITICAL_EXCEPTIONS):
-                            await up.seek(0)
-                        with tarfile.open(fileobj=up.file, mode="r:*") as tf:
-                            for member in tf.getmembers():
-                                if member.isdev() or member.issym() or member.islnk():
-                                    continue
-                                target = safe_join(ws_root, member.name)
-                                if target is None:
-                                    continue
-                                if member.isdir():
-                                    await asyncio.to_thread(_make_directory_sync, target)
-                                    continue
-                                fileobj = tf.extractfile(member)
-                                if fileobj is None:
-                                    continue
-                                try:
-                                    file_bytes, workspace_used = await asyncio.to_thread(
-                                        _stream_reader_to_target_sync,
-                                        target,
-                                        fileobj.read,
-                                        chunk_size=chunk_size,
-                                        workspace_used=workspace_used,
-                                        cap_bytes=cap_bytes,
-                                    )
-                                finally:
-                                    with contextlib.suppress(_SANDBOX_NONCRITICAL_EXCEPTIONS):
-                                        fileobj.close()
-                                written += file_bytes
-                                count += 1
-                    except HTTPException:
+                        added, size, workspace_used = await asyncio.shield(worker)
+                    except asyncio.CancelledError:
+                        # The worker must finish before we release the session lock.
+                        await asyncio.gather(worker, return_exceptions=True)
                         raise
-                    except _SANDBOX_NONCRITICAL_EXCEPTIONS as e:
-                        logger.warning(f"Failed to extract tar: {e}")
-                elif lower.endswith(".zip"):
-                    try:
-                        with contextlib.suppress(_SANDBOX_NONCRITICAL_EXCEPTIONS):
-                            await up.seek(0)
-                        with zipfile.ZipFile(up.file) as zf:
-                            for member in zf.infolist():
-                                if member.is_dir():
-                                    continue
-                                if (member.external_attr >> 16) & 0xF000 == 0xA000:
-                                    continue
-                                target = safe_join(ws_root, member.filename)
-                                if target is None:
-                                    continue
-                                with zf.open(member) as fileobj:
-                                    file_bytes, workspace_used = await asyncio.to_thread(
-                                        _stream_reader_to_target_sync,
-                                        target,
-                                        fileobj.read,
-                                        chunk_size=chunk_size,
-                                        workspace_used=workspace_used,
-                                        cap_bytes=cap_bytes,
-                                    )
-                                written += file_bytes
-                                count += 1
-                    except HTTPException:
-                        raise
-                    except _SANDBOX_NONCRITICAL_EXCEPTIONS as e:
-                        logger.warning(f"Failed to extract zip: {e}")
+                    except ArchiveLimitError as exc:
+                        raise HTTPException(status_code=413, detail=str(exc)) from exc
+                    except (tarfile.TarError, zipfile.BadZipFile, EOFError, zlib.error, ValueError) as exc:
+                        raise HTTPException(status_code=400, detail="invalid_archive") from exc
+                    count += added
+                    written += size
                 else:
                     target = safe_join(ws_root, up.filename or f"file_{count}")
                     if target is None:
