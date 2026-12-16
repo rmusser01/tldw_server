@@ -1540,15 +1540,15 @@ class ACPSessionsDB:
         """Stream one snapshot. Consume each session's messages before advancing.
 
         The outer rowid scan and indexed inner join keep messages together
-        without sorting the transcript. A user-only session still contributes
-        its status and setup evidence. Normalized text cannot contain reason
-        fields, so only the structured non-user payload is needed.
+        without sorting the transcript. Prompt-only sessions still contribute
+        status and setup evidence. Match the session store's raw_result mapping
+        so prompt metadata cannot count as a reported execution failure.
         """
         rows = self._get_conn().execute(
             "SELECT s.session_id, s.status, s.created_at, s.last_activity_at, "
             "s.workspace_id, s.workspace_group_id, s.scope_snapshot_id, s.mcp_servers, "
             "m.message_index, m.raw_data FROM sessions s "
-            "LEFT JOIN session_messages m ON m.session_id = s.session_id AND lower(m.role) <> 'user' "
+            "LEFT JOIN session_messages m ON m.session_id = s.session_id AND m.role = 'assistant' "
             "WHERE s.created_at >= ? OR s.last_activity_at >= ? "
             "ORDER BY s.rowid, m.message_index",
             (since_iso, since_iso),
