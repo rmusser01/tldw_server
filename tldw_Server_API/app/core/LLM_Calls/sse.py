@@ -29,8 +29,8 @@ class ProviderStreamDecoder:
     the next chunk. Plain text never goes through splitlines().
     """
 
-    def __init__(self, max_pending: int = 10 * 1024 * 1024) -> None:
-        self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+    def __init__(self, max_pending: int = 10 * 1024 * 1024, *, strict_utf8: bool = False) -> None:
+        self._decoder = codecs.getincrementaldecoder("utf-8")(errors="strict" if strict_utf8 else "replace")
         self._pending = ""
         self._framed = False
         self._max_pending = max_pending

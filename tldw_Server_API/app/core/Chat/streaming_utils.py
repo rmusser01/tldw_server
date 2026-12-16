@@ -1062,9 +1062,9 @@ class _TextTransformStopped(Exception):
     """Carry a synchronous clean-stop signal across a coroutine boundary."""
 
 
-async def _decoded_stream(source: AsyncIterable[Any]) -> AsyncIterator[tuple[Any, bool]]:
+async def _decoded_stream(source: AsyncIterable[Any], *, strict_utf8: bool) -> AsyncIterator[tuple[Any, bool]]:
     """Keep trusted local frames and structured adapter objects out of the wire decoder."""
-    decoder = ProviderStreamDecoder()
+    decoder = ProviderStreamDecoder(strict_utf8=strict_utf8)
     async for chunk in source:
         if is_trusted_local_stream_frame(chunk) or not isinstance(chunk, (str, bytes, bytearray)):
             for line in decoder.feed(b"", final=True):
@@ -2366,7 +2366,9 @@ class StreamingResponseHandler:
 
             if async_stream is not None:
                 # Async iterator (native or bridged from sync)
-                async for chunk, sse_framed in _decoded_stream(async_stream):
+                async for chunk, sse_framed in _decoded_stream(
+                    async_stream, strict_utf8=self.selected_text_event_is_supported is not None
+                ):
                     if self.is_cancelled:
                         logger.info(f"Stream processing cancelled for {self.conversation_id}")
                         break
