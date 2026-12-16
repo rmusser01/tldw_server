@@ -31,13 +31,6 @@ use which RBAC scopes, roles, and rate-limit resources.
 - `snapshots.py` and `trends.py` record point-in-time summaries for comparison.
 - `startup.py` wires collection into app startup when enabled.
 
-## How It Connects
-
-- AuthNZ owns privilege catalog definitions and role/permission data.
-- `privileges.py` exposes admin endpoints and can create Jobs for heavier
-  snapshot/export workflows.
-- Logging helpers add request IDs to privilege operations.
-
 ## Report size and freshness
 
 - Scoped requests select members before loading accounts, assigned roles and
@@ -47,6 +40,15 @@ use which RBAC scopes, roles, and rate-limit resources.
 - Detail totals count every matching user and route method. Only the requested
   window is expanded in user, scope, route and method order. The result window
   and stored snapshot details remain capped at 50,000 rows.
+
+The scoped reads and pagination tests live in `tests/Privileges/test_privilege_scoped_pages.py`.
+
+## How It Connects
+
+- AuthNZ owns privilege catalog definitions and role/permission data.
+- `privileges.py` exposes admin endpoints and can create Jobs for heavier
+  snapshot/export workflows.
+- Logging helpers add request IDs to privilege operations.
 
 ## Extension Points
 
@@ -63,7 +65,6 @@ use which RBAC scopes, roles, and rate-limit resources.
   `tests/Privileges/test_privilege_schema_aliases.py`.
 - Cache/snapshot behavior: `tests/Privileges/test_privilege_cache.py` and
   `tests/Privileges/test_privilege_snapshot_retention.py`.
-- Scoped reads and bounded detail generation: `tests/Privileges/test_privilege_scoped_pages.py`.
 
 ## Gotchas
 
