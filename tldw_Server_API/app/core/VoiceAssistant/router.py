@@ -125,6 +125,22 @@ async def _persist_session(
     return True
 
 
+async def _discard_stored_confirmation(db: Any, session: VoiceSessionContext, pending: VoiceIntent) -> None:
+    """Keep a rejected approval from returning on reconnect without saving the whole session."""
+    try:
+        await run_quiescent_operation(
+            asyncio.to_thread(
+                chacha_operation()(db.discard_voice_confirmation),
+                session.session_id,
+                session.user_id,
+                pending.model_dump(mode="json"),
+                list(session.conversation_history),
+            )
+        )
+    except Exception as exc:
+        logger.warning("Could not discard the stored voice confirmation ({})", type(exc).__name__)
+
+
 class VoiceCommandRouter:
     """
     Routes voice commands through the processing pipeline.
@@ -229,6 +245,7 @@ class VoiceCommandRouter:
 
         # Refresh registry from DB when available
         if db:
+            pending = session.pending_intent
             try:
                 self.registry.load_defaults()
                 commands = await asyncio.to_thread(
@@ -241,8 +258,10 @@ class VoiceCommandRouter:
                 self.registry.apply_user_commands(user_id, commands, persona_id=persona_id)
             except Exception as e:
                 logger.warning(f"Failed to refresh voice commands from DB: {e}")
-                if session.pending_intent is not None:
-                    await self.session_manager.set_pending_intent(session.session_id, None)
+                if pending is not None:
+                    if session.pending_intent is pending:
+                        await self.session_manager.set_pending_intent(session.session_id, None)
+                        await _discard_stored_confirmation(db, session, pending)
                     return ActionResult(
                         success=False,
                         action_type=ActionType.CUSTOM,
