@@ -25,6 +25,7 @@ export type CloneRowState = {
 }
 type ScheduledRow = CloneRowState & {
   retryCommand?: CloneRecoveryEntry
+  deferredDenial?: CloneRecoveryEntry
   admissionUncertain: boolean
   nextAt: number
   cooldownUntil: number
@@ -138,11 +139,14 @@ export class SharedCloneManager {
     const retryCommand = entry ? deniedRetry(entry) : undefined
     // Another tab's denial cannot cancel a still-pending admission.
     if (
+      entry &&
       retryCommand &&
       current?.pending &&
       sameCloneRecovery(current.entry, retryCommand)
-    )
+    ) {
+      current.deferredDenial = entry
       return
+    }
     current?.controller?.abort()
     if (!entry) {
       this.states.delete(shareId)
@@ -298,6 +302,16 @@ export class SharedCloneManager {
     else this.pump()
   }
 
+  private finishRequest(row: ScheduledRow): void {
+    row.controller = undefined
+    row.pending = false
+    // Only a receipt supersedes a denial observed during this admission.
+    const marker = row.deferredDenial
+    row.deferredDenial = undefined
+    if (marker && !row.entry.operation_id)
+      this.adopt(marker, row.entry.share_id)
+  }
+
   suspend(): void {
     this.visible = false
     this.activity.abort()
@@ -305,8 +319,7 @@ export class SharedCloneManager {
     if (this.timer) clearTimeout(this.timer)
     for (const row of this.states.values()) {
       row.controller?.abort()
-      row.controller = undefined
-      row.pending = false
+      this.finishRequest(row)
     }
   }
 
@@ -482,8 +495,7 @@ export class SharedCloneManager {
       controller.signal.removeEventListener("abort", aborted)
       this.inFlight--
       if (current()) {
-        row.pending = false
-        row.controller = undefined
+        this.finishRequest(row)
         this.changed()
       }
       this.pump()

@@ -415,44 +415,59 @@ describe("shared clone operation lifecycle", () => {
     }
   )
 
-  it("keeps a delayed acceptance across another tab's clone denial and sync", async () => {
-    let accept!: (operation: ReturnType<typeof receipt>) => void
-    api.clone.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          accept = resolve
-        })
-    )
-    api.clone.mockRejectedValueOnce(
-      new TldwApiError("Forbidden", 403, { code: "clone_not_allowed" })
-    )
-    await create().begin(42, "Research")
-    await flush()
-    const other = new SharedCloneManager(
-      scope,
-      window.localStorage,
-      api,
-      vi.fn()
-    )
-    try {
-      await other.resume()
-      await flush()
-      expect(api.clone.mock.calls[1].slice(0, 3)).toEqual(
-        api.clone.mock.calls[0].slice(0, 3)
+  it.each(["acceptance", "timeout"])(
+    "reconciles a delayed %s after another tab's clone denial and sync",
+    async (outcome) => {
+      let accept!: (operation: ReturnType<typeof receipt>) => void
+      api.clone.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            accept = resolve
+          })
       )
-      expect(other.rows()[0].issue).toBe("rejected")
-      await manager.sync()
-      accept(receipt())
+      api.clone.mockRejectedValueOnce(
+        new TldwApiError("Forbidden", 403, { code: "clone_not_allowed" })
+      )
+      await create().begin(42, "Research")
       await flush()
-      expect(manager.rows()[0]?.operation?.operation_id).toBe(operationId)
-      await other.begin(42, "Retry")
-      await flush()
-      expect(other.rows()[0].entry.operation_id).toBe(operationId)
-      expect(api.clone).toHaveBeenCalledTimes(2)
-    } finally {
-      other.dispose()
+      const other = new SharedCloneManager(
+        scope,
+        window.localStorage,
+        api,
+        vi.fn()
+      )
+      try {
+        await other.resume()
+        await flush()
+        expect(api.clone.mock.calls[1].slice(0, 3)).toEqual(
+          api.clone.mock.calls[0].slice(0, 3)
+        )
+        expect(other.rows()[0].issue).toBe("rejected")
+        await manager.sync()
+        if (outcome === "timeout") {
+          await vi.advanceTimersByTimeAsync(40_000)
+          expect(api.clone).toHaveBeenCalledTimes(2)
+          expect(manager.rows()[0].issue).toBe("rejected")
+          await manager.begin(42, "Retry")
+          await flush()
+          expect(api.clone.mock.calls[2].slice(0, 3)).toEqual(
+            api.clone.mock.calls[0].slice(0, 3)
+          )
+          expect(manager.rows()[0].entry.operation_id).toBe(operationId)
+          return
+        }
+        accept(receipt())
+        await flush()
+        expect(manager.rows()[0]?.operation?.operation_id).toBe(operationId)
+        await other.begin(42, "Retry")
+        await flush()
+        expect(other.rows()[0].entry.operation_id).toBe(operationId)
+        expect(api.clone).toHaveBeenCalledTimes(2)
+      } finally {
+        other.dispose()
+      }
     }
-  })
+  )
 
   it.each(["immediate retry", "reload", "cleanup timeout"])(
     "retries a denied command only on explicit request: %s",
