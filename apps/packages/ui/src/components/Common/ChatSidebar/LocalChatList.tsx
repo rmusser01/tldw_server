@@ -32,6 +32,7 @@ import {
 import { captureChatDraftLoad } from "@/hooks/chat/chat-draft-transition";
 import { requestSettingsNavigation } from "@/utils/settings-return";
 import { StoredChatTranscript } from "./StoredChatTranscript";
+import { toChatTurnPreview } from "@/utils/plain-text-preview";
 import { cn } from "@/libs/utils";
 
 export interface LocalChatListProps {
@@ -43,6 +44,19 @@ export interface LocalChatListProps {
   visibleServerChats?: VisibleServerChats | null;
   className?: string;
 }
+
+function selectExcerpts(
+  metadata: Awaited<ReturnType<typeof pageAssistDatabase.getHistoriesWithMetadata>>,
+) {
+  const excerpts = new Map<string, string>();
+  metadata.forEach(({ lastMessage }, id) => {
+    if (lastMessage) {
+      excerpts.set(id, toChatTurnPreview(lastMessage.content, lastMessage.role, 90));
+    }
+  });
+  return excerpts;
+}
+
 type PreviewData = NonNullable<
   Awaited<ReturnType<typeof pageAssistDatabase.getOnDeviceChatPreview>>
 >;
@@ -335,6 +349,7 @@ export function LocalChatList({
   }, [history.data, scope, readOptions, query]);
   const previewQueries = useQueries({
     queries: previewPages.map((ids) => ({
+      select: selectExcerpts,
       queryKey: ["historyMetadata", "on-device", profileId, ownerKey, includeCachedServerChats, ids],
       queryFn: async () => {
         if (!scope?.isCurrent())
@@ -354,9 +369,7 @@ export function LocalChatList({
   });
   const excerpts = new Map<string, string>();
   for (const page of previewQueries) {
-    page.data?.forEach(({ lastMessage }, id) => {
-      if (lastMessage) excerpts.set(id, lastMessage.content);
-    });
+    page.data?.forEach((excerpt, id) => excerpts.set(id, excerpt));
   }
   const failedPreviews = previewQueries.filter((page) => page.isError);
   const load = useLoadLocalConversation(
@@ -759,9 +772,7 @@ export function LocalChatList({
             {group.items.map((row) => {
               const title =
                 row.title || t("common:untitled", { defaultValue: "Untitled" });
-              const excerpt = excerpts.get(row.id)
-                ?.replace(/[#*_`~\[\]]/g, "")
-                .slice(0, 90);
+              const excerpt = excerpts.get(row.id);
               return (
                 <button
                   key={row.id}

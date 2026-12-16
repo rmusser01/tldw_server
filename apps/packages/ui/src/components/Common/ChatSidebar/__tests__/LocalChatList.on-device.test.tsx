@@ -400,6 +400,30 @@ it("deduplicates IDs across pages before grouping", async () => {
   ).toHaveLength(1);
 });
 
+it.each([
+  ["assistant", "<think>draft</think>## **See** [guide](https://example.org)\n`project_id`", "See guide project_id"],
+  ["assistant", "<think>unfinished draft", ""],
+  ["user", "<think>literal example</think> **C#** and project_id", "literal example C# and project_id"],
+  ["assistant", "x".repeat(89) + "😀long", "x".repeat(89) + "😀…"],
+])("shows a plain history excerpt for %s content %s", async (role, content, expected) => {
+  const lastMessage = Object.freeze({ role, content });
+  io.page.mockResolvedValue({
+    histories: [owned, { ...owned, id: "other", title: "Other chat" }],
+    hasMore: false,
+    totalCount: 2,
+  });
+  io.metadata.mockResolvedValue(new Map([
+    ["owned", { messageCount: 1, lastMessage }],
+    ["other", { messageCount: 1, lastMessage: { role: "user", content: "Loaded excerpt" } }],
+  ]));
+  mount();
+  const row = await screen.findByRole("button", { name: "Owned local chat" });
+  await screen.findByText("Loaded excerpt");
+  if (expected) expect(row).toHaveTextContent(expected);
+  expect(row).not.toHaveTextContent(/draft|https:|\*\*/);
+  expect(lastMessage.content).toBe(content);
+});
+
 it("keeps earlier excerpts visible while loading and retrying only the new page's previews", async () => {
   const second = { ...owned, id: "second", title: "Second chat" };
   io.page.mockImplementation(async (page: number) => ({

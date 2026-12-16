@@ -198,10 +198,10 @@ export const toPlainPreview = (markdown: string, options: PlainPreviewOptions = 
 }
 
 /** The inspector and history chooser display excerpts. The original turn stays available for copying. */
-export const toChatTurnPreview = (value: string | null | undefined, role?: string): string => {
+export const toChatTurnPreview = (value: string | null | undefined, role?: string, maxLength = 280): string => {
   const text = value ?? ''
   return toPlainPreview(role === 'assistant' ? removeReasoning(text) : text, {
-    maxLength: 280,
+    maxLength,
     multiline: true
   })
 }
