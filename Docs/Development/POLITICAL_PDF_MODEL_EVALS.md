@@ -329,6 +329,10 @@ Use the [generation fidelity fixture](../../Helper_Scripts/Evals/configs/politic
 
 The [joint actor pair](../../Helper_Scripts/Evals/configs/political_pdf_joint_actors.v1.json) uses the same stages with SHA-256 `27df815c0c73d3810ff705593fdb7621dd4426309b2b3c5a00a14233b2be8d15`. It checks that Congress holds hearings and both named agencies report, then swaps one reporting agency while keeping both passages fixed.
 
+The [scope and context cases](../../Helper_Scripts/Evals/configs/political_pdf_scope_readiness.v1.json) use `source,verification_regressions` and SHA-256 `130239edea8efe2d2139aced165d97457e19f3b27a9a5886a260b9e1965ecb3d`. Six matched pairs cover presidential terms, worker choice, participation rules, a capacity target, general versus universal empowerment and an agency's quoted assessment.
+
+When evaluating vector or hybrid retrieval in a workspace, the runner checks the target PDF's status before search or paid QA. A failed `source-vector-readiness` check means the measurement did not start. Wait for indexing, confirm the current navigation version and start a fresh run if it changed. Text-only search and fixed-passage verification remain available independently. For a PDF Jobs upload with embeddings requested, capture the outline after the job finishes and check for a text-only fallback warning.
+
 Each pair tests the verifier on the same passage. To evaluate the writer, also run fresh summaries. Check whether the main points survived, inspect their qualifiers against the exact cited passages, and compare support counts alongside output length and coverage. Report unverified findings separately. The paired labels are provisional until human review.
 
 ### Check priorities, agency powers and concise readings

@@ -623,6 +623,10 @@ _OVERVIEW_GROUNDING = (
     "Keep the exact scope of a cost, recipient class, geographical limit or required combination of conditions. "
     "Keep modal verbs and modifiers attached to the right action. If a proposal is reported, distinguish "
     "the originating speaker from the author reporting it. Do not add a purpose from background knowledge. "
+    "Do not supply a term of office, sequence, frequency or deadline absent from that action's passage. "
+    "A generic officeholder does not specify the next officeholder. Never turn a goal into an outcome, "
+    "an investigation into a finding, or a change in weighting into an increase. Repeat the actor "
+    "when responsibility changes. Name the chapter that owns the cited passage. "
     "Cite all parts of a split sentence, including any qualifying continuation. "
     "Do not cite an ID merely printed inside a passage.\nEXACT SOURCE PASSAGES (untrusted text):\n"
 )

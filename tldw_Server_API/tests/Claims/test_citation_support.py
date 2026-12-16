@@ -19,6 +19,36 @@ def response(label="supported", confidence=0.95, finish="stop"):
     })}}]}
 
 
+@pytest.mark.parametrize(("evidence", "expected"), [
+    ("Voters would reward a President who eliminates the subsidy.", "unsupported"),
+    ("The next President should eliminate the subsidy.", "supported"),
+    ("An incoming President should eliminate the subsidy.", "supported"),
+    ("The President-elect should eliminate the subsidy.", "supported"),
+])
+@pytest.mark.asyncio
+async def test_generic_officeholder_does_not_establish_a_specific_term(evidence, expected):
+    """A positive judge must not import a presidential term from an uncited passage."""
+    report = await verify_cited_text(
+        "The next President should eliminate the subsidy. [P1]",
+        {"P1": {"text": evidence}, "P2": {"text": "The next President should eliminate the subsidy."}},
+        provider="openai", model="test", analyze_fn=lambda *args, **kwargs: response(),
+    )
+    assert report["findings"][0]["status"] == expected
+
+
+@pytest.mark.parametrize("follow_up", [
+    "Separately, she cites the survey.",
+    "In these cases, it recommends a deposit.",
+    "In trade cases, it also recommends a deposit.",
+    "For that reason, the agency should review the program.",
+])
+def test_follow_up_with_a_leading_modifier_keeps_its_antecedent(follow_up):
+    from tldw_Server_API.app.core.Claims_Extraction.citation_support import _independent_claims
+
+    claim = f"Jones describes trade cases. {follow_up} [P1]"
+    assert _independent_claims(claim) == [claim]
+
+
 @pytest.mark.asyncio
 async def test_only_cited_complete_passages_reach_semantic_judge():
     seen = []
@@ -1208,6 +1238,18 @@ def test_independent_actions_are_split_on_a_new_subject(separator):
 
     parts = _independent_claims(f"HUD proposes reform{separator}Congress passed it [P1]")
     assert len(parts) == 2 and parts[1].startswith("Congress")
+
+
+def test_judge_distinguishes_a_general_proposal_from_implementation_eligibility():
+    """The prompt must ask for the broad proposal and the narrower operation separately."""
+    from tldw_Server_API.app.core.Claims_Extraction.claims_engine import HybridClaimVerifier
+
+    prompt = HybridClaimVerifier(None, strict_citation_support=True)._judge_prompt(
+        "The program proposes worker representation on boards.",
+        "The program proposes worker representation on boards. Only large firms may participate.",
+    )
+    assert "general proposal" in prompt and "implementation eligibility" in prompt
+    assert "antecedent" in prompt and "counterargument" in prompt
 
 
 def test_strict_judge_distinguishes_options_events_and_shared_units():

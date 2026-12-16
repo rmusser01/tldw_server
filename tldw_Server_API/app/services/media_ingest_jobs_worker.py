@@ -470,7 +470,8 @@ async def _schedule_embeddings(
     user_id: str,
     db,
     form_data: AddMediaForm,
-) -> None:
+) -> bool:
+    """Report whether storage and the media readiness update both succeeded."""
     try:
         from tldw_Server_API.app.core.Embeddings.media_embeddings import (
             generate_embeddings_for_media,
@@ -499,7 +500,7 @@ async def _schedule_embeddings(
         )
         allow_zero = bool(result.get("allow_zero_embeddings"))
         if result.get("status") == "success" or allow_zero:
-            await _mark_embeddings_complete_with_retry(
+            return await _mark_embeddings_complete_with_retry(
                 db=db,
                 media_id=media_id,
                 context="media_ingest_jobs_worker",
@@ -513,6 +514,7 @@ async def _schedule_embeddings(
         with contextlib.suppress(Exception):
             db.mark_embeddings_error(media_id, str(exc) or "Embedding generation failed")
         logger.warning("Embedding generation failed for media {}: {}", media_id, exc)
+    return False
 
 
 async def _handle_workspace_source_job(job: dict[str, Any], jm: JobManager, progress: _ProgressState) -> dict[str, Any]:
@@ -799,20 +801,26 @@ async def _handle_job_in_scope(job: dict[str, Any], jm: JobManager, progress: _P
         )
         skipped = _is_skipped_existing_result(result_item)
 
+        if media_id is not None and not skipped and form_data.generate_embeddings:
+            # PDF links are pinned to a media version. Publishing before the
+            # readiness write lets that write immediately stale the outline.
+            if is_pdf and not publish_progress(95, "embedding"):
+                raise _MediaIngestStopped()
+            with llm_call_context(**FRESH_ROOT):
+                indexing = _schedule_embeddings(
+                    media_id=int(media_id), user_id=user_id, db=db, form_data=form_data,
+                )
+                if not is_pdf:
+                    asyncio.create_task(indexing)
+                elif not await indexing:
+                    result_item["status"] = "Warning"
+                    result_item["warnings"] = [
+                        *(result_item.get("warnings") or []),
+                        "PDF saved. Semantic search is not ready. Use text search or retry indexing in My Media.",
+                    ]
+
         if not publish_progress(100, "completed") and is_pdf:
             raise _MediaIngestStopped()
-
-        if media_id is not None and not skipped and form_data.generate_embeddings:
-            # The task outlives the job: it keeps the owner, not the job's admission or key.
-            with llm_call_context(**FRESH_ROOT):
-                asyncio.create_task(
-                    _schedule_embeddings(
-                        media_id=int(media_id),
-                        user_id=user_id,
-                        db=db,
-                        form_data=form_data,
-                    )
-                )
 
         final_chunking_plan = chunking_plan
         result_metadata = result_item.get("metadata")

@@ -13,7 +13,12 @@ beforeEach(() => { vi.resetAllMocks(); sessionStorage.clear(); vi.stubGlobal("cr
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
 
 describe("workspace PDF Jobs uploads", () => {
-  it.each([["Extracting PDF pages", "Extracting PDF pages"], ["process", "Extracting and preparing PDF passages…"]])("waits beyond 60 seconds, retains originals and chunks, and explains phase %s", async (phase, displayed) => {
+  it.each([
+    ["Extracting PDF pages", "Extracting PDF pages"],
+    ["process", "Extracting and preparing PDF passages…"],
+    ["finalize", "Saving your PDF…"],
+    ["embedding", "PDF saved. Preparing search before you select chapters…"]
+  ])("waits beyond 60 seconds, retains originals and chunks, and explains phase %s", async (phase, displayed) => {
     vi.useFakeTimers()
     const start = Date.now()
     io.upload.mockResolvedValue({ batch_id: "batch", jobs: [{ id: 7 }] })
@@ -29,6 +34,18 @@ describe("workspace PDF Jobs uploads", () => {
     await vi.advanceTimersByTimeAsync(61000)
     await expect(result).resolves.toMatchObject({ mediaId: 92 })
     expect(io.upload.mock.calls[0][0]).toMatchObject({ path: "/api/v1/media/ingest/jobs", fields: { keep_original_file: true, perform_chunking: true, perform_analysis: false, overwrite: false } })
+  })
+
+  it("keeps the PDF and the text search fallback when indexing fails", async () => {
+    const warning = "Semantic search is not ready. Use text search."
+    io.upload.mockResolvedValue({ batch_id: "batch", jobs: [{ id: 7 }] })
+    io.request.mockResolvedValue({ status: "completed", result: {
+      status: "Warning", media_id: 92, warnings: ["Metadata incomplete", warning]
+    } })
+    const result = await ingestWorkspacePdf({ ...context(), file: file() })
+    expect(result.mediaId).toBe(92)
+    expect(result.warning).toContain(warning)
+    expect(result.receipt.status).toBe("completed")
   })
 
   it("reconnects after a failed status read without uploading again", async () => {

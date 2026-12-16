@@ -587,6 +587,22 @@ class Runner:
         nav = self.request("source-navigation", "source", "GET", f"/api/v1/media/{source['media_id']}/navigation", checks=navigation)
         return [original, nav]
 
+    def vector_readiness(self) -> dict:
+        """Require the target PDF's vector index before measuring workspace search."""
+        workspace = self.config["workspace_id"]
+        media_id = self.config["source"]["media_id"]
+
+        def check(body: dict) -> dict:
+            matches = [row for row in body.get("sources", []) if row.get("media_id") == media_id]
+            ready = body.get("workspace_id") == workspace and bool(matches) and all(
+                row.get("readiness", {}).get("vector_ready") is True and not row.get("stale")
+                for row in matches
+            )
+            return {"media_id": media_id, "vector_ready": ready, "passed": ready}
+
+        return self.request("source-vector-readiness", "source", "GET",
+                            f"/api/v1/workspaces/{quote(workspace, safe='')}/sources/status", checks=check)
+
     def retrieve(self, case: dict, mode: str) -> dict:
         """Freeze source-scoped retrieval with model-driven enhancements disabled."""
         body = {"query": case["question"], "sources": ["media_db"], "include_media_ids": [self.config["source"]["media_id"]],
@@ -890,6 +906,16 @@ class Runner:
         results = self.source() if set(stages) - {"pack"} else []
         if any(row["outcome"] != "completed" for row in results):
             return results
+        modes = self.config["retrieval"]["modes"]
+        qa = self.config["qa"]
+        needs_vectors = (
+            ("retrieval" in stages and any(mode != "text" for mode in modes))
+            or ("qa" in stages and "retrieved" in qa["contexts"] and qa.get("retrieval_mode", modes[0]) != "text")
+        )
+        if needs_vectors and self.config.get("workspace_id"):
+            results.append(self.vector_readiness())
+            if results[-1]["outcome"] != "completed":
+                return results
         if "retrieval" in stages:
             results.extend(self.retrieve(case, mode) for case in self.plan["cases"] for mode in self.config["retrieval"]["modes"])
         if "qa" in stages:

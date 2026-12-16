@@ -2321,6 +2321,8 @@ async def test_chapter_writer_sees_exact_qualifier_without_authorizing_source_te
     assert source in chapter
     assert "Omit inventories of sources" in chapter
     assert "preserving substantive endnote commentary" in chapter
+    assert "term of office" in chapter
+    assert "goal into an outcome" in chapter
     assert chapter.split("ALLOWED EVIDENCE IDS: ")[-1].startswith('["E1.1.1"]')
     assert chat.await_count == 3
 

@@ -24,7 +24,8 @@ const PHASE_MESSAGES: Record<string, string> = {
   chunking: "Preparing searchable passages…",
   persist: "Saving the PDF and its original file…",
   persisting: "Saving the PDF and its original file…",
-  embedding: "Preparing semantic search…",
+  finalize: "Saving your PDF…",
+  embedding: "PDF saved. Preparing search before you select chapters…",
   queued: "Queued for PDF extraction",
 }
 const prefixFor = (workspaceId: string) => `${PREFIX}${encodeURIComponent(workspaceId)}:`

@@ -270,10 +270,22 @@ def _priority_shift(claim: str, documents: list[Document]) -> bool:
     return bool(priorities) and all(target not in p for p in priorities)
 
 
+_SPECIFIC_TERM = re.compile(r"\b(?:next|incoming)\s+(?:president|administration)\b", re.I)
+_TERM_EVIDENCE = re.compile(
+    r"\b(?:(?:next|incoming|new|future|succeeding)\s+(?:[\w-]+\s+){0,2}(?:president|administration)|"
+    r"president[- ]elect|next\s+(?:presidential\s+)?term)\b", re.I,
+)
+
+
 def _qualification_failures(claim: str, documents: list[Document]) -> list[str]:
     """Catch narrow event and modality changes even when the judge approves a paraphrase."""
     if _priority_shift(claim, documents):
         return ["Keep the stated priority attached to its own object"]
+    if _SPECIFIC_TERM.search(claim):
+        passages = [_measure_text(doc.content) for doc in documents]
+        if (any(re.search(r"\ban? (?:president|administration)\b", text, re.I) for text in passages)
+                and not any(_TERM_EVIDENCE.search(text) for text in passages)):
+            return ["The passage names a generic officeholder. Cite evidence for the specific term"]
     deadlines = list(_DEADLINE.finditer(claim))
     mandates = list(_MANDATE.finditer(claim))
     directives = list(_DIRECTIVE.finditer(claim)) if not _LEGAL_LIMIT.search(claim) else []
@@ -547,7 +559,9 @@ _SHARED_CONDITION = re.compile(
     r"^(?:only\s+)?(?:if|unless|when|where|provided|subject to|to the extent|except|after|before|until)\b", re.I,
 )
 _DEPENDENT = re.compile(
-    r"^(?:it|they|he|she|these|that|this|those|such|also|however|otherwise|then|"
+    r"^(?:(?:separately|in [^,;.!?]{1,60}|in addition|instead|moreover),\s+)?"
+    r"(?:it|they|he|she|these|that|this|those|such|also|however|otherwise|then|"
+    r"for that reason|in (?:these|those|such) cases|"
     r"its|his|her|their|in that case|if so|but|which|and|or|yet)\b", re.IGNORECASE,
 )
 _ATTRIBUTION = re.compile(

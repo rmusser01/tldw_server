@@ -156,6 +156,47 @@ def test_concurrent_runner_cannot_duplicate_dispatch(runner_module, config_file,
                 pass
 
 
+@pytest.mark.parametrize(("stages", "mode", "ready", "can_search"), [
+    (["retrieval", "qa"], "hybrid", False, False),
+    (["qa"], "hybrid", False, False),
+    (["retrieval"], "vector", False, False),
+    (["retrieval"], "vector", True, True),
+    (["retrieval"], "text", False, True),
+])
+def test_eval_checks_target_index_before_search_or_paid_qa(
+    runner_module, config_file, tmp_path, stages, mode, ready, can_search,
+):
+    """Another ready document cannot satisfy a pending PDF's vector prerequisite."""
+    config = json.loads(config_file.read_text())
+    config["retrieval"]["modes"] = [mode]
+    config["qa"]["retrieval_mode"] = mode
+    config_file.write_text(json.dumps(config))
+    posts = []
+
+    def server(**kwargs):
+        path = urlsplit(kwargs["url"]).path
+        if path.endswith("/file"):
+            return httpx.Response(200, content=Path(config["source"]["path"]).read_bytes())
+        if path.endswith("/navigation"):
+            return httpx.Response(200, json={"media_id": 7, "available": True, "navigation_version": "v1",
+                                             "nodes": [{"id": "chapter"}]})
+        if path == "/api/v1/workspaces/ws/sources/status":
+            return httpx.Response(200, json={"workspace_id": "ws", "sources": [
+                {"media_id": 8, "readiness": {"vector_ready": True}},
+                {"media_id": 7, "readiness": {"vector_ready": ready}},
+            ]})
+        posts.append(path)
+        return httpx.Response(200, json={"results": []})
+
+    with runner_module.Runner(runner_module.load_plan(config_file), tmp_path / "run", fetch=server) as run:
+        results = run.execute(stages)
+    assert posts == (["/api/v1/rag/search"] if can_search else [])
+    if not can_search:
+        assert results[-1]["operation_id"] == "source-vector-readiness"
+        assert results[-1]["outcome"] == "failed"
+        assert results[-1]["checks"]["vector_ready"] is False
+
+
 def test_reference_and_retrieved_qa_preserve_public_responses(runner_module, config_file, tmp_path):
     config = json.loads(config_file.read_text())
     calls = []

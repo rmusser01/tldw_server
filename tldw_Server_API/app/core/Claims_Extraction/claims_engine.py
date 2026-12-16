@@ -1249,6 +1249,16 @@ class HybridClaimVerifier:
                 "label: supported if all propositions and checks pass, refuted only for explicit conflict, "
                 "otherwise nei. confidence: number from 0 to 1. Keep the explanation consistent with the label."
             )
+            prompt += (
+                "\nCompare a general proposal with the passage's own general statement first. A summary "
+                "can name a mechanism without specifying implementation eligibility. Enforce actual limits "
+                "when it says who qualifies, which powers apply or what must happen. Read a narrowing "
+                "modifier anywhere in the same coordinated statement with the action it governs. "
+                "Resolve each pronoun or backward reference to its antecedent before checking attribution. "
+                "Distinguish the position rejected from the author's ensuing counterargument. "
+                "Check any term of office, sequence or frequency against the same actor and action. "
+                "A generic officeholder does not establish a particular term. An aim is not an outcome."
+            )
             if re.search(r"\b(?:comparable|similar|equivalent|same|identical)\b", claim_text, re.IGNORECASE):
                 prompt += (
                     "\nCompare the strength of the stated relationship. Comparable can paraphrase similar, "
