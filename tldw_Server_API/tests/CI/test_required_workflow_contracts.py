@@ -1341,6 +1341,7 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
             "tldw_Server_API/tests/MediaIngestion_NEW/unit/test_file_validation.py",
             "tldw_Server_API/tests/MediaIngestion_NEW/unit/test_filename_and_mime_and_archive.py",
             "tldw_Server_API/tests/MediaIngestion_NEW/unit/test_ingest_jobs_batch_lookup.py",
+            "tldw_Server_API/tests/MediaIngestion_NEW/unit/test_ingestion_metrics.py",
             "tldw_Server_API/tests/MediaIngestion_NEW/unit/test_media_add_deps_error_mapping.py",
             "tldw_Server_API/tests/MediaIngestion_NEW/unit/test_media_canonical_helpers.py",
             "tldw_Server_API/tests/MediaIngestion_NEW/unit/test_media_ingest*.py",
