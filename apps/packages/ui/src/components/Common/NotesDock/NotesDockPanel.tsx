@@ -22,6 +22,7 @@ import type { ServicePromptTargetConfig } from "@/services/tldw/TldwApiClient"
 import type { ServicePromptRequestScope } from "@/services/tldw/domains/service-prompts"
 import { loadServicePromptSnapshot, type ServicePromptSnapshot } from "@/services/service-prompts"
 import type { AllowedPath } from "@/services/tldw/openapi-guard"
+import { formatServerRequestErrorToast } from "@/utils/server-error-message"
 import { useAntdMessage } from "@/hooks/useAntdMessage"
 import { classNames } from "@/libs/class-name"
 import { useNavigate } from "react-router-dom"
@@ -191,6 +192,14 @@ const ensurePortalRoot = () => {
   if (typeof document === "undefined") return null
   return document.getElementById("tldw-portal-root") || document.body
 }
+
+const formatNoteWriteError = (
+  error: unknown,
+  summary: string,
+  translate: Parameters<typeof formatServerRequestErrorToast>[2]
+) => formatServerRequestErrorToast(error, summary, translate, "reviewSavedReplyNote", {
+  connectionRecovery: "reviewSavedReplyNote"
+})
 
 export const NotesDockPanel: React.FC = () => {
   const { t } = useTranslation(["option", "common", "playground"])
@@ -501,7 +510,11 @@ export const NotesDockPanel: React.FC = () => {
       } catch (error) {
         if (requestId !== fetchRequestIdRef.current || !operation.isCurrent()) return
         setNotesList([])
-        message.error(t("option:notesDock.loadError", "Failed to load notes"))
+        message.error(formatServerRequestErrorToast(
+          error,
+          t("option:notesSearch.requestErrors.loadNotes", { defaultValue: "Could not load notes." }),
+          t
+        ))
       } finally {
         if (requestId === fetchRequestIdRef.current && mountedRef.current) {
           setLoadingList(false)
@@ -557,7 +570,13 @@ export const NotesDockPanel: React.FC = () => {
         originalNote: detail
       }))
     } catch (error) {
-      if (operation.isCurrent()) message.error(t("option:notesDock.loadDetailError", "Failed to open note"))
+      if (operation.isCurrent()) {
+        message.error(formatServerRequestErrorToast(
+          error,
+          t("option:notesSearch.requestErrors.openNote", { defaultValue: "Could not open this note." }),
+          t
+        ))
+      }
     } finally { operation.release() }
   }
 
@@ -722,7 +741,11 @@ export const NotesDockPanel: React.FC = () => {
       if (error?.status === 409 || error?.message?.includes("version")) {
         setConflictLocalId(note.localId)
       } else {
-        message.error(t("option:notesDock.saveError", "Failed to save note"))
+        message.error(formatNoteWriteError(
+          error,
+          t("option:notesSearch.requestErrors.noteSaveUnconfirmed", { defaultValue: "Could not confirm the note was saved." }),
+          t
+        ))
       }
       return false
     } finally {
@@ -808,7 +831,11 @@ export const NotesDockPanel: React.FC = () => {
             )
           )
         } else {
-          message.error(t("option:notesSearch.taskUpdateError", "Task update failed"))
+          message.error(formatNoteWriteError(
+            error,
+            t("option:notesSearch.requestErrors.taskUpdateUnconfirmed", { defaultValue: "Could not confirm the task update." }),
+            t
+          ))
         }
       } finally { operation.release() }
     },
@@ -842,8 +869,14 @@ export const NotesDockPanel: React.FC = () => {
         await markTaskActivityRead(eventId, { dismissed: true }, dockRequestOptions(snapshot))
         if (!isCurrent()) return
         setTaskActivityEvents((current) => current.filter((item) => item !== event))
-      } catch {
-        if (isCurrent()) message.error(t("option:notesSearch.taskActivityDismissError", "Failed to dismiss task activity"))
+      } catch (error) {
+        if (isCurrent()) {
+          message.error(formatNoteWriteError(
+            error,
+            t("option:notesSearch.requestErrors.dismissActivityUnconfirmed", { defaultValue: "Could not confirm that the activity was dismissed." }),
+            t
+          ))
+        }
       } finally {
         operation.release()
         if (dismissingTaskActivityOperationRef.current === operation) {
