@@ -299,7 +299,7 @@ export const PlaygroundSendControl: React.FC<PlaygroundSendControlProps> =
       : isHistorySelectionPending
         ? (t(
             "playground:composer.historySelectionPending",
-            "Conversation history isn't ready yet. Wait for it to load, or start a new chat."
+            "Chat history isn't ready yet. Wait for it to load, or start a new chat."
           ) as string)
       : shouldQueuePrimaryAction
         ? (t("playground:composer.queue.primaryWhileBusy", "Sends your message after the current reply finishes.") as string)

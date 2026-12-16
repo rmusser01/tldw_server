@@ -305,11 +305,11 @@ describe("CharacterChatSessionsPanel", () => {
       />,
     );
     expect(
-      screen.getByText("No conversations with this character yet."),
+      screen.getByText("No chats with this character yet."),
     ).toBeInTheDocument();
     expect(
       screen.getByText(
-        "Recent character conversations stay separate from saved setups.",
+        "Recent character chats stay separate from saved setups.",
       ),
     ).toBeInTheDocument();
 
@@ -437,7 +437,7 @@ describe("CharacterChatSessionsPanel", () => {
       screen.getByText("Character sessions could not be loaded."),
     ).toBeInTheDocument();
     expect(
-      screen.queryByText("No conversations with this character yet."),
+      screen.queryByText("No chats with this character yet."),
     ).not.toBeInTheDocument();
   });
 });

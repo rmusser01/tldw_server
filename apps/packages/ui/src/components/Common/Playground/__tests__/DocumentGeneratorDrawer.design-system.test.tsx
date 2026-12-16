@@ -178,7 +178,7 @@ describe("DocumentGeneratorDrawer design-system roles", () => {
     expect(screen.getByRole("button", { name: "Generate" })).toBeDisabled()
     expect(screen.getByRole("button", { name: "Refresh" })).toBeDisabled()
     expect(screen.getByText("Source")).toHaveClass("text-label")
-    expect(screen.getByText("No active conversation yet.").closest(".text-caption")).toBeInTheDocument()
+    expect(screen.getByText("No active chat yet.").closest(".text-caption")).toBeInTheDocument()
     expect(screen.getByText("No documents yet.").closest(".text-caption")).toBeInTheDocument()
   })
 

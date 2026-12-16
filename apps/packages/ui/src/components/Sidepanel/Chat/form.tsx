@@ -4210,7 +4210,7 @@ export const SidepanelForm = ({
                                           type: "group",
                                           label: t(
                                             "playground:composer.coreTools",
-                                            "Conversation options"
+                                            "Chat options"
                                           ),
                                           children: [
                                             menuCheckboxItem(

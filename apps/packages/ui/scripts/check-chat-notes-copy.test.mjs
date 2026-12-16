@@ -237,6 +237,25 @@ test("uses chat in history selection controls and recovery messages", (t) => {
   assert.doesNotMatch(result.stderr, /historySelection\.help/)
 })
 
+test("names chat objects consistently without flagging voice conversation as an activity", (t) => {
+  const { writeCatalog, lint } = setup(t)
+  writeCatalog("playground", {
+    search: { placeholder: "Search messages in this conversation" },
+    "regions.viewToolbar": "Conversation view",
+    characterChatSessions: { empty: "No character conversations yet." },
+    tour: { voiceContent: "Start a hands-free voice conversation." },
+    composer: { hint: "Start a voice conversation in this conversation." },
+    empty: { voice: "Hands-free conversation with audio responses" }
+  })
+  const result = lint()
+  assert.equal(result.status, 1, result.stderr)
+  assert.match(result.stderr, /search\.placeholder .*Use “chat”/)
+  assert.match(result.stderr, /regions\.viewToolbar .*Use “chat”/)
+  assert.match(result.stderr, /characterChatSessions\.empty .*Use “chat”/)
+  assert.match(result.stderr, /composer\.hint .*Use “chat”/)
+  assert.doesNotMatch(result.stderr, /tour\.voiceContent|empty\.voice/)
+})
+
 test("checks Chat timeline labels while allowing technical search help", (t) => {
   const { writeCatalog, lint } = setup(t)
   writeCatalog("common", {

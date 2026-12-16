@@ -536,11 +536,11 @@ export const CharacterChatSessionsPanel = ({
             : hasCharacter
               ? t(
                   "characterChatSessions.characterEmpty",
-                  "No conversations with this character yet.",
+                  "No chats with this character yet.",
                 )
               : t(
                   "characterChatSessions.empty",
-                  "No character conversations yet.",
+                  "No character chats yet.",
                 )}
       </p>
     );
@@ -556,7 +556,7 @@ export const CharacterChatSessionsPanel = ({
     >
       <PlaygroundRailSection
         label={t("characterChatSessions.label", "Character sessions")}
-        title={t("characterChatSessions.title", "Character conversations")}
+        title={t("characterChatSessions.title", "Character chats")}
       >
         <p className={cockpitRailStyles.value}>
           {t("characterChatSessions.resumeTitle", "Resume role-play")}
@@ -564,7 +564,7 @@ export const CharacterChatSessionsPanel = ({
         <p className={cockpitRailStyles.muted}>
           {t(
             "characterChatSessions.resumeDetail",
-            "Recent character conversations stay separate from saved setups.",
+            "Recent character chats stay separate from saved setups.",
           )}
         </p>
         {lastSession ? (

@@ -607,7 +607,7 @@ export const Header: React.FC<Props> = ({
       <Modal
         open={shareModalOpen}
         onCancel={closeShareModal}
-        title={t("playground:header.shareModalTitle", "Share conversation")}
+        title={t("playground:header.shareModalTitle", "Share chat")}
         destroyOnHidden
         footer={null}
       >

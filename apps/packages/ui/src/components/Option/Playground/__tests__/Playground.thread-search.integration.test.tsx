@@ -52,7 +52,7 @@ describe("Playground in-thread search (CS-11)", { timeout: 60_000 }, () => {
     expect(button.getAttribute("title")).toMatch(/Ctrl\+F|⌘F/)
     await view.user.click(button)
 
-    const input = await screen.findByPlaceholderText("Search messages in this conversation")
+    const input = await screen.findByPlaceholderText("Search messages in this chat")
     expect(input).toHaveClass("text-control", "min-h-11", "rounded-lg")
     expect(input.parentElement).toHaveClass("min-w-0")
     expect(screen.getByRole("button", { name: "Previous" })).toHaveClass("text-control")
@@ -65,7 +65,7 @@ describe("Playground in-thread search (CS-11)", { timeout: 60_000 }, () => {
     await view.user.click(screen.getByRole("button", { name: "Search this chat" }))
 
     await view.user.type(
-      await screen.findByPlaceholderText("Search messages in this conversation"),
+      await screen.findByPlaceholderText("Search messages in this chat"),
       "Part 17"
     )
 
@@ -77,18 +77,18 @@ describe("Playground in-thread search (CS-11)", { timeout: 60_000 }, () => {
     const view = await openPlanChat()
     await view.user.click(view.composer)
     await view.user.keyboard("{Control>}f{/Control}")
-    expect(screen.queryByPlaceholderText("Search messages in this conversation")).toBeNull()
+    expect(screen.queryByPlaceholderText("Search messages in this chat")).toBeNull()
     const opener = screen.getByRole("button", { name: "Search this chat" })
     opener.focus()
     await view.user.keyboard("{Control>}f{/Control}")
-    const input = await screen.findByPlaceholderText("Search messages in this conversation")
+    const input = await screen.findByPlaceholderText("Search messages in this chat")
     await view.user.type(input, "rollout")
     await waitFor(() => expect(marks()).toContain("rollout"), HARNESS_WAIT)
 
     await view.user.keyboard("{Escape}")
 
     await waitFor(() => {
-      expect(screen.queryByPlaceholderText("Search messages in this conversation")).toBeNull()
+      expect(screen.queryByPlaceholderText("Search messages in this chat")).toBeNull()
       expect(marks()).toEqual([])
     })
     await waitFor(() => expect(opener).toHaveFocus(), HARNESS_WAIT)

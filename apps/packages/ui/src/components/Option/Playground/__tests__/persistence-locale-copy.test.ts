@@ -43,7 +43,7 @@ const expectedCopy: Record<string, string> = {
   serverFailedPill: "Couldn't save to server",
   serverInlineTitle: "Saved on your server",
   serverInlineBody:
-    "This chat is saved on your tldw server and on this device, so you can reopen it from server history, keep a long-term record, and analyze it alongside other conversations."
+    "This chat is saved on your tldw server and on this device, so you can reopen it from server history, keep a long-term record, and analyze it alongside other chats."
 }
 
 describe("chat persistence English copy", () => {

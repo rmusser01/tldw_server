@@ -463,7 +463,7 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
               {": "}
               {t(
                 "playground:composer.persistence.serverInlineBody",
-                "This chat is stored both in this browser and on your tldw server, so you can reopen it from server history, keep a long-term record, and analyze it alongside other conversations.",
+                "This chat is stored both in this browser and on your tldw server, so you can reopen it from server history, keep a long-term record, and analyze it alongside other chats.",
               )}
               <button
                 type="button"

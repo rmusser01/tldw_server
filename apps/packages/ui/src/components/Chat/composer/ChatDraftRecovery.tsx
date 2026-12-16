@@ -303,7 +303,7 @@ export function ChatDraftRecovery({
         <p className="mb-3 text-sm text-text-muted">
           {text(
             "help",
-            "Opening a draft starts a fresh conversation in its original mode, using your current chat setup. Your current unsent text stays available. Review retained text before sending it again. Attachments and conversation messages are not included."
+            "Opening a draft starts a fresh chat in its original mode, using your current chat setup. Your current unsent text stays available. Review retained text before sending it again. Attachments and chat messages are not included."
           )}
         </p>
         {busy && <p role="status">{text("loading", "Loading drafts…")}</p>}

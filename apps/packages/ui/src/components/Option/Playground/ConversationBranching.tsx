@@ -78,12 +78,12 @@ export const ConversationBranching: React.FC<Props> = ({
   const renderBranchOptions = () => (
     <div className="space-y-3 text-xs">
       <div className="font-medium">
-        {t("playground:branching.title", "Branch Conversation")}
+        {t("playground:branching.title", "Branch chat")}
       </div>
       <p className="text-text-muted">
         {t(
           "playground:branching.description",
-          "Create a new conversation branch from any point in the chat history."
+          "Start a branch from any point in the chat history."
         )}
       </p>
       <div className="space-y-2">
@@ -126,7 +126,7 @@ export const ConversationBranching: React.FC<Props> = ({
         trigger="click"
         placement="bottomRight">
         <Tooltip
-          title={t("playground:branching.title", "Branch Conversation")}
+          title={t("playground:branching.title", "Branch chat")}
           placement="top">
           <button
             type="button"
@@ -143,7 +143,7 @@ export const ConversationBranching: React.FC<Props> = ({
       <Tooltip
         title={t(
           "playground:branching.hint",
-          "Create alternative conversation paths"
+          "Explore other paths in this chat"
         )}
         placement="top">
         <button
@@ -159,7 +159,7 @@ export const ConversationBranching: React.FC<Props> = ({
         title={
           <div className="flex items-center gap-2">
             <GitBranch className="h-5 w-5 text-primary" />
-            {t("playground:branching.modalTitle", "Branch Conversation")}
+            {t("playground:branching.modalTitle", "Branch chat")}
           </div>
         }
         open={branchModalOpen}
@@ -170,7 +170,7 @@ export const ConversationBranching: React.FC<Props> = ({
           <p className="text-sm text-text-muted">
             {t(
               "playground:branching.modalDescription",
-              "Select a message to create a new conversation branch. You can explore alternative responses or take the conversation in a different direction."
+              "Select a message to start a branch. You can explore other replies or take the chat in a different direction."
             )}
           </p>
 

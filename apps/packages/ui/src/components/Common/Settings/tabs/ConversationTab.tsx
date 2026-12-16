@@ -1012,7 +1012,7 @@ export function ConversationTab({
         label={t("playground:composer.conversationStatus", "Conversation status")}
         help={t(
           "playground:composer.stateHelp",
-          'Default state is "in-progress." Update it as the conversation progresses.'
+          "The default state is “in-progress.” Update it as the chat progresses."
         )}>
         <Select
           aria-label={t("playground:composer.conversationStatus", "Conversation status")}

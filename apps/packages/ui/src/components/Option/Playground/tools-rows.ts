@@ -65,5 +65,5 @@ export function interactiveRowState(i: { on: boolean; savedRoleplay: boolean; se
 export function thisChatHint(temporary: boolean, t: TFunction): string {
   return temporary
     ? t("playground:composer.tools.thisChatTemporaryHint", "Kept while this temporary chat is open")
-    : t("playground:composer.tools.thisChatHint", "Saved with this conversation")
+    : t("playground:composer.tools.thisChatHint", "Saved with this chat")
 }

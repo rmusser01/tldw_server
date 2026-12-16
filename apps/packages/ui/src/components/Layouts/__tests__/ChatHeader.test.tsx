@@ -419,7 +419,7 @@ describe("ChatHeader shortcut toggle", () => {
 
     fireEvent.click(
       screen.getByRole("button", {
-        name: "Share conversation (2 active link(s))"
+        name: "Share chat (2 active link(s))"
       })
     )
 

@@ -31,7 +31,7 @@ const PRESETS: ParameterPreset[] = [
   {
     key: "balanced",
     label: "Balanced",
-    description: "Default settings for general-purpose conversations",
+    description: "Default settings for general-purpose chats",
     icon: <Scale className="h-3.5 w-3.5" />,
     settings: { ...STYLE_PRESET_SETTINGS.balanced },
   },

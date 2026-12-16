@@ -590,7 +590,7 @@ const DocumentGeneratorSession: React.FC<DocumentGeneratorDrawerProps> = ({
                 )
               : t(
                   "playground:documentGenerator.sourceMissing",
-                  "No active conversation yet."
+                  "No active chat yet."
                 )}
           </div>
           {seedMessageId && (

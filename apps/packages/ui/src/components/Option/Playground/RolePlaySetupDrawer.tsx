@@ -1363,7 +1363,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
                 <h3 className="text-label font-semibold uppercase text-text">{t("playground:composer.avatar", "Avatar")}</h3>
                 <p className="min-w-0 break-words text-body text-text">{avatarName ?? t("playground:composer.avatarNone", "No avatar")}</p>
                 <p className="text-caption text-text-muted">
-                  {t("playground:composer.avatarDecoration", "Decoration only; doesn't change the conversation")}
+                  {t("playground:composer.avatarDecoration", "For display only. This does not change the chat.")}
                 </p>
               </div>
               {/* Opens over the sheet, so the draft here stays. */}

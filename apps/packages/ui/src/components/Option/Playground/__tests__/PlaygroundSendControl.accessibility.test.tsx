@@ -97,7 +97,7 @@ describe("PlaygroundSendControl accessibility", () => {
     expect(send).toBeDisabled()
     expect(send).toHaveAttribute(
       "title",
-      "Conversation history isn't ready yet. Wait for it to load, or start a new chat."
+      "Chat history isn't ready yet. Wait for it to load, or start a new chat."
     )
 
     rerender(<PlaygroundSendControl {...baseProps} isHistorySelectionPending={false} />)

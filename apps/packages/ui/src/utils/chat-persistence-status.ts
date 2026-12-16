@@ -117,7 +117,7 @@ export const getChatPersistenceCopy = (
         description: translate(
           t,
           "serverNotLoaded",
-          "This conversation couldn't be loaded. Your messages are safe on the server."
+          "This chat couldn't be loaded. Your messages are safe on the server."
         )
       }
     case "server":

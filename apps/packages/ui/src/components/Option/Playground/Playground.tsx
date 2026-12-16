@@ -4345,7 +4345,7 @@ const PlaygroundContent = () => {
               <div className="border-b border-border/60 px-2 py-1 sm:px-4 [@media(max-height:320px)]:py-0">
               <div
                 role="group"
-                aria-label={toText(t("playground:regions.viewToolbar", "Conversation view"))}
+                aria-label={toText(t("playground:regions.viewToolbar", "Chat view"))}
                 className={`mx-auto flex min-h-11 w-full ${chatContentWidthClassName} flex-wrap items-center justify-between gap-2 text-caption text-text-muted`}
               >
                 <div className="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -4614,7 +4614,7 @@ const PlaygroundContent = () => {
                       value={threadSearchQuery}
                       aria-label={t(
                         "playground:search.placeholder",
-                        "Search messages in this conversation",
+                        "Search messages in this chat",
                       ) as string}
                       onChange={(event) => {
                         setThreadSearchQuery(event.target.value);
@@ -4628,7 +4628,7 @@ const PlaygroundContent = () => {
                       }}
                       placeholder={t(
                         "playground:search.placeholder",
-                        "Search messages in this conversation",
+                        "Search messages in this chat",
                       )}
                       className="min-h-11 w-full rounded-lg border border-border bg-surface pl-7 pr-2 text-control text-text placeholder:text-text-subtle focus:outline-none focus-visible:ring-2 focus-visible:ring-focus sm:h-8 sm:min-h-8"
                     />

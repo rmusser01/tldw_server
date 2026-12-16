@@ -215,13 +215,13 @@ export function ChatHeader({
     ? toText(
         t(
           "playground:header.shareStatusAria",
-          "Share conversation ({{status}})",
+          "Share chat ({{status}})",
           {
             status: shareStatusLabel
           } as any
         )
       )
-    : toText(t("playground:header.shareConversation", "Share conversation"))
+    : toText(t("playground:header.shareConversation", "Share chat"))
   const focusRingClasses =
     "focus:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2 focus-visible:ring-offset-bg"
   const notificationCopy =

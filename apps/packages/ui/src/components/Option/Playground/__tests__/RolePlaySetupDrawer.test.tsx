@@ -983,7 +983,7 @@ describe("RolePlaySetupDrawer", () => {
     await screen.findByText(/\d+ tokens/)
     expect(screen.getByRole("heading", { name: "Avatar" })).toBeInTheDocument()
     expect(screen.getByText("Clockwork owl")).toBeInTheDocument()
-    expect(screen.getByText("Decoration only; doesn't change the conversation")).toBeInTheDocument()
+    expect(screen.getByText("For display only. This does not change the chat.")).toBeInTheDocument()
     fireEvent.change(screen.getByRole("textbox", { name: "Scene notes" }), {
       target: { value: "Edited scene" }
     })

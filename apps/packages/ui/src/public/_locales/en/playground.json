@@ -882,7 +882,7 @@
     "message": "Sending..."
   },
   "composer_coreTools": {
-    "message": "Conversation options"
+    "message": "Chat options"
   },
   "composer_captureTools": {
     "message": "Capture and assist tools"
@@ -1044,7 +1044,7 @@
     "message": "No avatar"
   },
   "composer_avatarDecoration": {
-    "message": "Decoration only; doesn't change the conversation"
+    "message": "For display only. This does not change the chat."
   },
   "composer_avatarChange": {
     "message": "Change"
@@ -1185,7 +1185,7 @@
     "message": "Future messages in this chat will sync to your tldw server."
   },
   "composer_persistence_serverBenefits": {
-    "message": "This keeps a durable record in server history so you can reopen the conversation later, access it from other browsers, and run server-side analytics over your chats."
+    "message": "This keeps a durable record in server history so you can reopen the chat later, access it from other browsers, and run server-side analytics over your chats."
   },
   "composer_persistence_serverCharacterRequired": {
     "message": "Unable to find or create a default assistant character on the server. Try again from the Characters page."
@@ -1203,13 +1203,13 @@
     "message": "Saved on your server"
   },
   "composer_persistence_serverInlineBody": {
-    "message": "This chat is saved on your tldw server and on this device, so you can reopen it from server history, keep a long-term record, and analyze it alongside other conversations."
+    "message": "This chat is saved on your tldw server and on this device, so you can reopen it from server history, keep a long-term record, and analyze it alongside other chats."
   },
   "composer_conversationTags": {
-    "message": "Conversation tags"
+    "message": "Chat tags"
   },
   "composer_stateHelp": {
-    "message": "Default state is “in-progress.” Update it as the conversation progresses."
+    "message": "The default state is “in-progress.” Update it as the chat progresses."
   },
   "characterChat_sessionFallbackTitle": {
     "message": "{{name}} role-play"
@@ -1248,7 +1248,7 @@
     "message": "Save snippet"
   },
   "composer_saveSnippetHelp": {
-    "message": "Store this message as a knowledge snippet with a backlink to this conversation."
+    "message": "Store this message as a knowledge snippet with a backlink to this chat."
   },
   "composer_tagsLabel": {
     "message": "Tags (comma separated)"
@@ -2001,7 +2001,7 @@
     "message": "Chat {{id}}"
   },
   "documentGenerator_sourceMissing": {
-    "message": "No active conversation yet."
+    "message": "No active chat yet."
   },
   "documentGenerator_sourceMessageId": {
     "message": "Message {{id}}"
@@ -2307,7 +2307,7 @@
     "message": "Balanced"
   },
   "presets_balanced_description": {
-    "message": "Default settings for general-purpose conversations"
+    "message": "Default settings for general-purpose chats"
   },
   "presets_precise_label": {
     "message": "Precise"
@@ -2427,16 +2427,16 @@
     "message": "Specialized"
   },
   "branching_title": {
-    "message": "Branch Conversation"
+    "message": "Branch chat"
   },
   "branching_button": {
     "message": "Branch"
   },
   "branching_hint": {
-    "message": "Create alternative conversation paths"
+    "message": "Explore other paths in this chat"
   },
   "branching_description": {
-    "message": "Create a new conversation branch from any point in the chat history."
+    "message": "Start a branch from any point in the chat history."
   },
   "branching_branchFrom": {
     "message": "Branch from"
@@ -2445,10 +2445,10 @@
     "message": "No messages to branch from"
   },
   "branching_modalTitle": {
-    "message": "Branch Conversation"
+    "message": "Branch chat"
   },
   "branching_modalDescription": {
-    "message": "Select a message to create a new conversation branch. You can explore alternative responses or take the conversation in a different direction."
+    "message": "Select a message to start a branch. You can explore other replies or take the chat in a different direction."
   },
   "branching_selectMessage": {
     "message": "Select a message"
@@ -2814,7 +2814,7 @@
     "message": "What are the main themes discussed in my notes?"
   },
   "empty_clickableExample3": {
-    "message": "Help me draft a summary of this conversation"
+    "message": "Help me draft a summary of this chat"
   },
   "empty_discoverFeatures": {
     "message": "Discover features"
@@ -3045,7 +3045,7 @@
     "message": "Chat runtime panel"
   },
   "cockpit_conversationContext": {
-    "message": "Conversation context"
+    "message": "Chat context"
   },
   "cockpit_contextActive": {
     "message": "Context active"
@@ -3141,7 +3141,7 @@
     "message": "Clear instructions"
   },
   "cockpit_conversationSession": {
-    "message": "Conversation session"
+    "message": "Chat details"
   },
   "cockpit_session": {
     "message": "Chat status"
@@ -3255,7 +3255,7 @@
     "message": "No character selected"
   },
   "cockpit_conversationVolume": {
-    "message": "Conversation volume"
+    "message": "Chat volume"
   },
   "cockpit_timeline": {
     "message": "Timeline"
@@ -4098,7 +4098,7 @@
     "message": "Retained drafts"
   },
   "draftRecovery_help": {
-    "message": "Opening a draft starts a fresh conversation in its original mode, using your current chat setup. Your current unsent text stays available. Review retained text before sending it again. Attachments and conversation messages are not included."
+    "message": "Opening a draft starts a fresh chat in its original mode, using your current chat setup. Your current unsent text stays available. Review retained text before sending it again. Attachments and chat messages are not included."
   },
   "draftRecovery_loading": {
     "message": "Loading drafts…"
@@ -4140,13 +4140,13 @@
     "message": "Character sessions"
   },
   "characterChatSessions_title": {
-    "message": "Character conversations"
+    "message": "Character chats"
   },
   "characterChatSessions_resumeTitle": {
     "message": "Resume role-play"
   },
   "characterChatSessions_resumeDetail": {
-    "message": "Recent character conversations stay separate from saved setups."
+    "message": "Recent character chats stay separate from saved setups."
   },
   "characterChatSessions_characterFallback": {
     "message": "Character {{id}}"
@@ -4227,10 +4227,10 @@
     "message": "No sessions on this page. Return to the previous page to see earlier results."
   },
   "characterChatSessions_characterEmpty": {
-    "message": "No conversations with this character yet."
+    "message": "No chats with this character yet."
   },
   "characterChatSessions_empty": {
-    "message": "No character conversations yet."
+    "message": "No character chats yet."
   },
   "characterChatSessions_unverified": {
     "message": "Some sessions in this page could not be verified for this character. Retry to refresh."
@@ -4377,7 +4377,7 @@
     "message": "Connect to your tldw server before sending. Your draft has not been queued."
   },
   "composer_queueRestoredRequest": {
-    "message": "This request was restored. Review the conversation for an existing response before running it."
+    "message": "This request was restored. Review the chat for an existing response before running it."
   },
   "composer_queueConnectionUnavailable": {
     "message": "Connection was interrupted. Review this request and run it after reconnecting."
@@ -4461,7 +4461,7 @@
     "message": "History was not transferred"
   },
   "sidepanelHandoff_chooseDestinationHistory": {
-    "message": "This copy does not identify the source account and server. Open the Chats sidebar and choose a conversation available here before continuing its history."
+    "message": "This copy does not identify the source account and server. Open the Chats sidebar and choose a chat available here before continuing its history."
   },
   "composer_persistence_serverSaving": {
     "message": "Saved on this device. Waiting for your tldw server to confirm the latest changes."
@@ -4479,7 +4479,7 @@
     "message": "Settings"
   },
   "sidepanelHandoff_skippedHistory": {
-    "message": "Conversation history"
+    "message": "Chat history"
   },
   "sidepanelHandoff_skippedAttachments": {
     "message": "Attachments and retrieval sources"
@@ -4578,7 +4578,7 @@
     "message": "Your draft or settings changed while the copy was checked. Review them, then choose again."
   },
   "sidepanelHandoff_settingsUnavailable": {
-    "message": "Wait for this conversation to finish loading, or uncheck settings to import text only."
+    "message": "Wait for this chat to finish loading, or uncheck settings to import text only."
   },
   "sidepanelHandoff_modelUnavailable": {
     "message": "The copied model and provider could not be verified. Choose them here, or uncheck settings to import text only."
@@ -4965,7 +4965,7 @@
     "message": "Not loaded"
   },
   "composer_persistence_serverNotLoaded": {
-    "message": "This conversation couldn't be loaded. Your messages are safe on the server."
+    "message": "This chat couldn't be loaded. Your messages are safe on the server."
   },
   "serverChatLoadFailure_title": {
     "message": "Could not load this chat."
@@ -4986,7 +4986,7 @@
     "message": "Search this chat ({{shortcut}})"
   },
   "search_placeholder": {
-    "message": "Search messages in this conversation"
+    "message": "Search messages in this chat"
   },
   "search_matchCount": {
     "message": "{{current}} / {{total}}"
@@ -5190,11 +5190,20 @@
   "cockpit_closeRuntimePanel": {
     "message": "Close Runtime panel"
   },
+  "header_shareConversation": {
+    "message": "Share chat"
+  },
+  "header_shareModalTitle": {
+    "message": "Share chat"
+  },
+  "header_shareStatusAria": {
+    "message": "Share chat ({{status}})"
+  },
   "header_shareShort": {
     "message": "Share"
   },
   "regions_viewToolbar": {
-    "message": "Conversation view"
+    "message": "Chat view"
   },
   "regions_noArtifactsYet": {
     "message": "No artifacts yet"
@@ -5593,7 +5602,7 @@
     "message": "This chat"
   },
   "composer_tools_thisChatHint": {
-    "message": "Saved with this conversation"
+    "message": "Saved with this chat"
   },
   "composer_tools_thisChatTemporaryHint": {
     "message": "Kept while this temporary chat is open"

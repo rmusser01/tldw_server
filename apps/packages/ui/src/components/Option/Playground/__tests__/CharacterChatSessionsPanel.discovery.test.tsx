@@ -243,7 +243,7 @@ describe("owned complete character-session discovery", () => {
       ),
     ).toBeInTheDocument();
     expect(
-      screen.queryByText("No conversations with this character yet."),
+      screen.queryByText("No chats with this character yet."),
     ).not.toBeInTheDocument();
     fireEvent.click(
       screen.getByRole("button", { name: "Previous sessions page" }),
@@ -355,7 +355,7 @@ describe("owned complete character-session discovery", () => {
       screen.queryByText("Session workspace-secret"),
     ).not.toBeInTheDocument();
     expect(
-      screen.queryByText("No conversations with this character yet."),
+      screen.queryByText("No chats with this character yet."),
     ).not.toBeInTheDocument();
   });
 
@@ -363,10 +363,10 @@ describe("owned complete character-session discovery", () => {
     rows = [];
     mount();
     expect(
-      await screen.findByText("No conversations with this character yet."),
+      await screen.findByText("No chats with this character yet."),
     ).toBeInTheDocument();
     expect(
-      screen.queryByText("No character conversations yet."),
+      screen.queryByText("No character chats yet."),
     ).not.toBeInTheDocument();
   });
 
@@ -378,7 +378,7 @@ describe("owned complete character-session discovery", () => {
     ).toBeInTheDocument();
     expect(screen.queryByText("None")).not.toBeInTheDocument();
     expect(
-      screen.queryByText("No conversations with this character yet."),
+      screen.queryByText("No chats with this character yet."),
     ).not.toBeInTheDocument();
   });
 
@@ -404,7 +404,7 @@ describe("owned complete character-session discovery", () => {
         { timeout: 4000 },
       );
       expect(
-        screen.queryByText("No conversations with this character yet."),
+        screen.queryByText("No chats with this character yet."),
       ).not.toBeInTheDocument();
       expect(
         screen.getByRole("button", { name: "Previous sessions page" }),
@@ -494,7 +494,7 @@ describe("owned complete character-session discovery", () => {
     ).toBeInTheDocument();
     expect(io.list).not.toHaveBeenCalled();
     expect(
-      screen.queryByText("No conversations with this character yet."),
+      screen.queryByText("No chats with this character yet."),
     ).not.toBeInTheDocument();
   });
 

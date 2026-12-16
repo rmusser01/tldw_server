@@ -60,13 +60,15 @@ function* changedStrings(current, previous, path = []) {
   }
 }
 
-function copyHint(value, namespace, section) {
+function copyHint(value, namespace) {
   const text = value.replace(/\{\{[^{}]*\}\}/g, "").replace(/\s+/g, " ").trim()
   if (technicalValues.some((pattern) => pattern.test(text))) {
     return "Use plain copy. Put technical identifiers, codes and URLs in Details."
   }
   const label = text.replace(/[.!…]+$/, "")
-  if (namespace === "playground" && section === "historySelection" && /\bconversations?\b/i.test(label)) {
+  // Voice conversation describes an activity. Check the rest of the same string for chat names.
+  if (namespace === "playground" &&
+      /\bconversations?\b/i.test(label.replace(/\b(?:hands-free|voice) conversation\b/gi, ""))) {
     return "Use “chat” when naming a chat."
   }
   if (namespace === "option" && noteTagLabel.test(label)) {
@@ -116,7 +118,7 @@ function checkCopy(baseRef) {
       if (!inScope || segments.some((segment, index) =>
         supportCopy.test(segment) || (segment.endsWith("Details") && index < segments.length - 1)
       )) continue
-      const hint = copyHint(value, namespace, section)
+      const hint = copyHint(value, namespace)
       if (!hint) continue
       console.error(path + ":" + keys.join(".") + " — " + hint)
       process.exitCode = 1
