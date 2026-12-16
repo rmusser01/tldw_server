@@ -78,7 +78,7 @@ export function ReasoningBlock({
             <>
               <React.Suspense
                 fallback={
-                  <p className={`text-body text-text-muted ${assistantTextClass}`}>
+                  <p className={`text-text-muted ${assistantTextClass}`}>
                     {t("reasoning.loading")}
                   </p>
                 }

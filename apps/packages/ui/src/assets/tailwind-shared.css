@@ -119,7 +119,7 @@
   /* Highlighted code follows the same monospace setting as inline code. */
   --font-mono: var(--font-family-mono);
   --font-size-body: 14px;
-  --font-size-message: 15px;
+  --font-size-message: 16px;
   --font-size-caption: 12px;
   --font-size-label: 11px;
   --radius-sm: 2px;

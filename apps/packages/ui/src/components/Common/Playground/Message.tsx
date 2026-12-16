@@ -36,7 +36,7 @@ import {
 import { formatChatErrorActionText } from "@/utils/chat-error-copy"
 import { useStorage } from "@plasmohq/storage/hook"
 import { PlaygroundUserMessageBubble } from "./PlaygroundUserMessage"
-import { resolveAssistantDisplayName, USER_TURN_TINT_STYLE } from "./turn-presentation"
+import { MARKDOWN_BASE_CLASSES, resolveAssistantDisplayName, USER_TURN_TINT_STYLE } from "./turn-presentation"
 import { DocumentProcessingTurn } from "./DocumentProcessingTurn"
 import { ChatProviderEndpoint } from "./ChatProviderEndpoint"
 import { copyToClipboard } from "@/utils/clipboard"
@@ -2404,8 +2404,6 @@ const PlaygroundMessageImpl = (props: Props) => {
     )
   }
 
-  const MARKDOWN_BASE_CLASSES =
-    "prose break-words text-message dark:prose-invert prose-p:leading-relaxed prose-pre:p-0 dark:prose-dark max-w-none"
   const hasSources = props.isBot && Boolean(props?.sources?.length)
   const messageSpacing = isWebChat
     ? `gap-2 px-4 pt-3 ${hasSources ? "pb-4" : "pb-2.5"}`
@@ -3064,7 +3062,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                 ) : shouldRenderStreamingPlainText && !isReasoningStarted(props.message) ? (
                   <p
                     data-testid="playground-streaming-plain-text"
-                    className={`text-body text-text-muted whitespace-pre-wrap ${assistantTextClass}`}
+                    className={`text-text-muted whitespace-pre-wrap ${assistantTextClass}`}
                   >
                     {props.message}
                   </p>
@@ -3104,7 +3102,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                   <React.Suspense
                     fallback={
                       <p
-                        className={`text-body text-text-muted ${assistantTextClass}`}>
+                        className={`text-text-muted ${assistantTextClass}`}>
                         {t("loading.content")}
                       </p>
                     }>
@@ -3167,7 +3165,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                           <p
                             key={`message-${i}`}
                             data-testid="playground-streaming-plain-text"
-                            className={`text-body text-text-muted whitespace-pre-wrap ${assistantTextClass}`}
+                            className={`text-text-muted whitespace-pre-wrap ${assistantTextClass}`}
                           >
                             {e.content}
                           </p>
@@ -3179,7 +3177,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                           key={`message-${i}`}
                           fallback={
                             <p
-                              className={`text-body text-text-muted ${assistantTextClass}`}>
+                              className={`text-text-muted ${assistantTextClass}`}>
                               {t("loading.content")}
                             </p>
                           }>
@@ -3203,7 +3201,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                 <p
                   className={`prose max-w-none dark:prose-invert whitespace-pre-line prose-p:leading-relaxed prose-pre:p-0 dark:prose-dark ${chatTextClass} ${
                     props.message_type &&
-                    "italic text-text-muted text-body"
+                    "italic text-text-muted"
                   }
                   `}>
                   {highlightedMessage}

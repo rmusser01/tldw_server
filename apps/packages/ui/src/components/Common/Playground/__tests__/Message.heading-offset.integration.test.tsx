@@ -38,6 +38,26 @@ describe.each(["safe_markdown", "st_compat"] as const)("Transcript heading propa
     settings.set("chatRichTextMode", mode)
   })
 
+  it("keeps user and assistant Markdown sizes independent", async () => {
+    settings.set("useMarkdownForUserMessage", true)
+    settings.set("chatShowCharacterPortraits", false)
+    settings.set("chatUserTextSize", "lg")
+    settings.set("chatAssistantTextSize", "sm")
+    render(
+      <App>
+        <PlaygroundMessage {...messageProps} isBot={false} role="user" name="You"
+          message="**Question**" totalMessages={2} />
+        <PlaygroundMessage {...messageProps} message="**Reply**" currentMessageIndex={1} totalMessages={2} />
+      </App>
+    )
+    await act(async () => { await import("../../Markdown") })
+    const question = await screen.findByText("Question", { selector: "strong" })
+    const reply = await screen.findByText("Reply", { selector: "strong" })
+    expect(question.closest(".prose")).toHaveClass("text-xl")
+    expect(reply.closest(".prose")).toHaveClass("text-body")
+    expect(reply.closest(".prose")).not.toHaveClass("text-message")
+  })
+
   it("keeps Workspace turn headings between the panel title and the authored outline", async () => {
     settings.set("chatShowCharacterPortraits", false)
     settings.set("useMarkdownForUserMessage", true)

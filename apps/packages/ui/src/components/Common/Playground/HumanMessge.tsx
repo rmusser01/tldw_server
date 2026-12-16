@@ -20,7 +20,7 @@ export const HumanMessage = ({ message, nestHeadings, headingOffset }: Props) =>
           message={message}
           nestHeadings={nestHeadings}
           headingOffset={headingOffset}
-          className="prose break-words dark:prose-invert prose-p:leading-relaxed prose-pre:p-0 dark:prose-dark max-w-none"
+          className="break-words prose-p:leading-relaxed prose-pre:p-0 max-w-none"
         />
       </React.Suspense>
     )

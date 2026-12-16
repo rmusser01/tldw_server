@@ -1,3 +1,4 @@
+import { MARKDOWN_BASE_CLASSES } from "./turn-presentation"
 import React from "react"
 import { Image } from "antd"
 import { RotateCcw, Trash2 } from "lucide-react"
@@ -22,9 +23,6 @@ const MarkdownHeadingScope = React.lazy(() =>
     default: module.MarkdownHeadingScope
   }))
 )
-
-const MARKDOWN_BASE_CLASSES =
-  "prose break-words text-message dark:prose-invert prose-p:leading-relaxed prose-pre:p-0 dark:prose-dark max-w-none"
 
 const ErrorBubble: React.FC<{
   payload: ChatErrorPayload
@@ -202,7 +200,7 @@ export const MessageContent = React.memo(function MessageContent(
             ) : shouldRenderStreamingPlainText ? (
               <p
                 data-testid="playground-streaming-plain-text"
-                className={`text-body text-text-muted whitespace-pre-wrap ${assistantTextClass}`}
+                className={`text-text-muted whitespace-pre-wrap ${assistantTextClass}`}
               >
                 {message}
               </p>
@@ -225,7 +223,7 @@ export const MessageContent = React.memo(function MessageContent(
               <React.Suspense
                 fallback={
                   <p
-                    className={`text-body text-text-muted ${assistantTextClass}`}>
+                    className={`text-text-muted ${assistantTextClass}`}>
                     {t("loading.content")}
                   </p>
                 }>
@@ -271,7 +269,7 @@ export const MessageContent = React.memo(function MessageContent(
                       key={`message-${i}`}
                       fallback={
                         <p
-                          className={`text-body text-text-muted ${assistantTextClass}`}>
+                          className={`text-text-muted ${assistantTextClass}`}>
                           {t("loading.content")}
                         </p>
                       }>
@@ -292,7 +290,7 @@ export const MessageContent = React.memo(function MessageContent(
             <p
               className={`prose max-w-none dark:prose-invert whitespace-pre-line prose-p:leading-relaxed prose-pre:p-0 dark:prose-dark ${chatTextClass} ${
                 message_type &&
-                "italic text-text-muted text-body"
+                "italic text-text-muted"
               }
               `}>
               {searchQuery
