@@ -1,6 +1,6 @@
 import React from "react"
+import { useLocation, useNavigate } from "react-router-dom"
 import { captureChatDraftSource, confirmTemporaryChatDiscard } from "./chat-draft-transition"
-import { useNavigate } from "react-router-dom"
 import { Modal } from "antd"
 import { shallow } from "zustand/shallow"
 import { useStorage } from "@plasmohq/storage/hook"
@@ -16,10 +16,13 @@ import { cleanupAntOverlays } from "@/utils/cleanup-ant-overlays"
 import { requestSettingsNavigation } from "@/utils/settings-return"
 import { updatePageTitle } from "@/utils/update-page-title"
 import { dispatchChatRouteReplacement } from "@/utils/character-chat-mode-intent"
+import { generateWorkspaceId, useWorkspaceStore } from "@/store/workspace"
+import { CHAT_WORKSPACE_PATH, RESEARCH_WORKSPACE_PATH } from "@/routes/route-paths"
 import { withoutNotePins } from "@/utils/note-pins"
 import { planServerChatNavigation } from "@/hooks/chat/server-chat-route"
 
 type UseClearChatOptions = {
+  fromAddress?: boolean
   textareaRef?: React.RefObject<HTMLTextAreaElement | null>
 }
 
@@ -36,8 +39,9 @@ type ResettableChatBase = {
   setStreaming: (streaming: boolean) => void
 }
 
-export const useClearChat = ({ textareaRef }: UseClearChatOptions = {}) => {
+export const useClearChat = ({ textareaRef, fromAddress = false }: UseClearChatOptions = {}) => {
   const navigate = useNavigate()
+  const { pathname } = useLocation()
   const historySelection = useHistorySelectionContext()
   const resetHistorySelection = historySelection?.reset
   const captureSelectionFence = historySelection?.fence
@@ -101,6 +105,10 @@ export const useClearChat = ({ textareaRef }: UseClearChatOptions = {}) => {
   return React.useCallback((options?: { discardTemporaryConfirmed: true } | React.SyntheticEvent) => {
     const source = captureChatDraftSource(captureSelectionFence?.())
     const destination = resolveClearChatPath()
+    const workspace = pathname === CHAT_WORKSPACE_PATH || pathname === RESEARCH_WORKSPACE_PATH
+      ? useWorkspaceStore.getState() : null
+    const workspaceId = workspace?.workspaceId
+    const referenceId = workspace?.workspaceChatReferenceId
     if (!requestSettingsNavigation(destination) || !source.isCurrent()) return false
     const confirmed = options &&
       "discardTemporaryConfirmed" in options &&
@@ -120,9 +128,15 @@ export const useClearChat = ({ textareaRef }: UseClearChatOptions = {}) => {
       cleanupAntOverlays()
     }
     // New chat is a navigation of its own: Back returns to the chat it left (#3119).
-    const target = destination === "/chat" ? planServerChatNavigation(null) : { to: destination, replace: false }
-    if (target.replace) navigate(target.to, { replace: true })
-    else navigate(target.to)
+    if (!fromAddress) {
+      const target = destination === "/chat" ? planServerChatNavigation(null) : { to: destination, replace: false }
+      if (target.replace) navigate(target.to, { replace: true })
+      else navigate(target.to)
+    }
+    if (workspaceId && referenceId) {
+      useWorkspaceStore.setState(state => state.workspaceId === workspaceId && state.workspaceChatReferenceId === referenceId
+        ? { workspaceChatReferenceId: generateWorkspaceId() } : state)
+    }
     const resetBaseState = (base: ResettableChatBase) => {
       base.setMessages([])
       base.setHistory([])
@@ -180,7 +194,9 @@ export const useClearChat = ({ textareaRef }: UseClearChatOptions = {}) => {
     captureSelectionFence,
     currentChatModelSettings,
     defaultInternetSearchOn,
+    fromAddress,
     navigate,
+    pathname,
     resetHistorySelection,
     resolveClearChatPath,
     setActionInfo,

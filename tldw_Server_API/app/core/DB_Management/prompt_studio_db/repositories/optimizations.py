@@ -9,7 +9,12 @@ from typing import Any, Optional
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.prompt_studio_db.repositories._common import DB_ERRORS, json_or_none
-from tldw_Server_API.app.core.DB_Management.prompt_studio_db.repositories.bootstrap import public_row, summary_metrics
+from tldw_Server_API.app.core.DB_Management.prompt_studio_db.repositories.bootstrap import (
+    compact_json,
+    public_row,
+    read_snapshot,
+    summary_metrics,
+)
 from tldw_Server_API.app.core.DB_Management.Prompts_DB import DatabaseError, InputError
 from tldw_Server_API.app.core.DB_Management.retry_policy import run_with_contention_retry
 
@@ -199,7 +204,18 @@ class OptimizationsRepository:
         for field, value in updates.items():
             if field in _JSON_FIELDS and value is not None:
                 set_clauses.append(f"{field} = ?{jsonb_cast}")
-                params.append(json.dumps(value))
+                if (
+                    field == "final_metrics"
+                    and isinstance(value, dict)
+                    and isinstance(value.get("held_out"), dict)
+                    and value["held_out"].get("protocol") == "studio_ablation_v1"
+                ):
+                    encoded = compact_json(value)
+                    if len(encoded.encode("utf-8")) > 1024**2:
+                        raise InputError("Experiment report exceeds the storage limit")
+                    params.append(encoded)
+                else:
+                    params.append(json.dumps(value))
             else:
                 set_clauses.append(f"{field} = ?")
                 params.append(value)
@@ -258,11 +274,32 @@ class OptimizationsRepository:
                             "Prompt Studio project access is unavailable": "access_revoked",
                             "Provider credentials are unavailable": "credentials_unavailable",
                         }.get(updates.get("error_message"), "execution_stopped")
-                    report = held_out_report(json.loads(record["holdout_snapshot"]), checkpoint["sides"],
-                                             candidate_id=checkpoint["candidate_id"], reason=reason)
+                    snapshot = read_snapshot(db, optimization_id, record["uuid"], record["holdout_snapshot"])
+                    if snapshot.get("protocol") == "studio_ablation_v1":
+                        from tldw_Server_API.app.core.Prompt_Management.prompt_studio.ablation_scores import (
+                            ablation_report,
+                        )
+
+                        if reason == "quota_exhausted":
+                            reason = "budget_exhausted"
+                        report = ablation_report(snapshot, checkpoint["sides"], checkpoint["variant_ids"], reason=reason)
+                        # Jobs may revoke completion after Studio published a winner.
+                        metrics = {}
+                        original = snapshot["sources"]["original"]["id"]
+                        record.update(optimized_prompt_id=original, initial_metrics=None, improvement_percentage=None)
+                        db._cursor_exec(
+                            conn,
+                            "UPDATE prompt_studio_optimizations SET optimized_prompt_id = ?, "
+                            "initial_metrics = NULL, improvement_percentage = NULL WHERE id = ?",
+                            (original, optimization_id),
+                        )
+                    else:
+                        report = held_out_report(
+                            snapshot, checkpoint["sides"], candidate_id=checkpoint["candidate_id"], reason=reason
+                        )
                     record["final_metrics"] = {**metrics, "held_out": report}
                     db._cursor_exec(conn, "UPDATE prompt_studio_optimizations SET final_metrics = ? WHERE id = ?",
-                                    (json.dumps(record["final_metrics"]), optimization_id))
+                                    (compact_json(record["final_metrics"]), optimization_id))
                 return public_row(record)
 
         try:
