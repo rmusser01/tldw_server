@@ -28,7 +28,17 @@ import { useServerCapabilities } from '@/hooks/useServerCapabilities'
 import { tldwClient } from '@/services/tldw/TldwApiClient'
 import { tldwAuth } from '@/services/tldw/TldwAuth'
 import { useAntdMessage } from '@/hooks/useAntdMessage'
-import { describeNotesBulkWriteError, describeNotesAttachmentUploadFailures, describeNoteTaskWriteError, describeNotesTrashError, describeUndoRequestError, formatServerRequestErrorToast, UndoOutcomeError } from '@/utils/server-error-message'
+import {
+  UndoOutcomeError,
+  describeEmptyTrashResult,
+  describeNotePurgeResult,
+  describeNoteTaskWriteError,
+  describeNotesAttachmentUploadFailures,
+  describeNotesBulkWriteError,
+  describeNotesTrashError,
+  describeUndoRequestError,
+  formatServerRequestErrorToast
+} from '@/utils/server-error-message'
 import { useAntdModal } from '@/hooks/useAntdModal'
 import { useUndoNotification } from '@/hooks/useUndoNotification'
 import { useStoreMessageOption, type Message as ChatMessage } from "@/store/option"
@@ -1636,13 +1646,11 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
       const ownedRequest = await operation.requestOptions()
       const res = await purgeDeletedNoteApi(target, expectedVersion, ownedRequest)
       operation.requireCurrent()
-      dismissNotesUndo(target)
+      const outcome = describeNotePurgeResult(res, target, t)
+      if (outcome.kind === 'success') dismissNotesUndo(target)
       await operation.refetch()
       operation.requireCurrent()
-      message.success(
-        res?.message ||
-          t('option:notesSearch.purgeNoteSuccess', { defaultValue: 'Note permanently deleted.' })
-      )
+      message[outcome.kind](outcome.text)
     } catch (error) {
       if (!operation.isCurrent()) return
       if (ed.isVersionConflictError(error)) {
@@ -1667,13 +1675,11 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
       const ownedRequest = await operation.requestOptions()
       const res = await emptyNotesTrashApi(ownedRequest)
       operation.requireCurrent()
-      list.clearBulkSelection()
+      const outcome = describeEmptyTrashResult(res, t)
+      if (outcome.kind === 'success') list.clearBulkSelection()
       await operation.refetch()
       operation.requireCurrent()
-      message.success(
-        res?.message ||
-          t('option:notesSearch.emptyTrashSuccess', { defaultValue: 'Trash emptied.' })
-      )
+      message[outcome.kind](outcome.text)
     } catch (error) {
       if (!operation.isCurrent()) return
       message.error(describeNotesTrashError(error, 'emptyTrash', t))

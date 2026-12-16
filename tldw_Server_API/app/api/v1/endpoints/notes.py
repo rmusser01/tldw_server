@@ -3252,6 +3252,7 @@ _SYNC_RETENTION_ACTIVE_DESCRIPTION = (
 
 class NotePurgeResponse(BaseModel):
     purged: bool
+    sync_tombstone_queued: bool = Field(False, description="The deletion is waiting for Sync to publish it.")
     note_id: str
     sync_retention_active: bool = Field(
         False,
@@ -3273,6 +3274,7 @@ class NotePurgeResponse(BaseModel):
 
 class NotesTrashEmptyResponse(BaseModel):
     purged_count: int
+    sync_queued_count: int = Field(0, ge=0, description="Purged notes whose deletions are waiting for Sync.")
     skipped_count: int = Field(
         0,
         description=(
@@ -3361,6 +3363,7 @@ async def empty_notes_trash(
         published = bool(result.published_ids)
         return NotesTrashEmptyResponse(
             purged_count=len(result.purged_ids),
+            sync_queued_count=len(result.queued_ids),
             skipped_count=len(result.skipped_ids),
             failed_count=len(result.failed_ids),
             sync_retention_active=sync_service is not None,
@@ -8300,6 +8303,7 @@ async def purge_note(
             note_id=note_id,
             sync_retention_active=sync_service is not None,
             sync_tombstone_published=result.tombstone_published,
+            sync_tombstone_queued=result.tombstone_queued,
             message=msg,
         )
     except _NOTES_NONCRITICAL_EXCEPTIONS as e:

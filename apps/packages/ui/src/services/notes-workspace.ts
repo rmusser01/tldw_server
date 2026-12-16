@@ -1,3 +1,4 @@
+import type { NotePurgeResult, NotesEmptyTrashResult } from "./notes-trash-types"
 import { bgRequest, type BgRequestInit } from "@/services/background-proxy"
 import type { AllowedPath } from "@/services/tldw/openapi-guard"
 import { appendPathQuery, toAllowedPath } from "@/services/tldw/path-utils"
@@ -18,15 +19,7 @@ export type NoteSearchOptionRow = {
   title: string
 }
 
-export type NotePurgeResult = {
-  purged?: boolean
-  message?: string
-}
-
-export type NotesEmptyTrashResult = {
-  purged_count?: number
-  message?: string
-}
+export type { NotePurgeResult, NotesEmptyTrashResult } from "./notes-trash-types"
 
 const encodeId = (value: string | number): string => encodeURIComponent(String(value))
 

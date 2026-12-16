@@ -43,6 +43,8 @@ const {
   mockGetSetting,
   mockClearSetting,
   mockMessageError,
+  mockSuccess,
+  mockWarning,
   mockMessageDestroy,
   responsiveState
 } = vi.hoisted(() => ({
@@ -52,6 +54,8 @@ const {
   mockGetSetting: vi.fn(),
   mockClearSetting: vi.fn(),
   mockMessageError: vi.fn(),
+  mockSuccess: vi.fn(),
+  mockWarning: vi.fn(),
   mockMessageDestroy: vi.fn(),
   responsiveState: { isMobile: false }
 }))
@@ -106,9 +110,9 @@ vi.mock("@/components/Common/confirm-danger", () => ({
 
 vi.mock("@/hooks/useAntdMessage", () => ({
   useAntdMessage: () => ({
-    success: vi.fn(),
+    success: mockSuccess,
     error: mockMessageError,
-    warning: vi.fn(),
+    warning: mockWarning,
     info: vi.fn(),
     open: vi.fn(),
     destroy: mockMessageDestroy
@@ -274,6 +278,38 @@ describe("NotesManagerPage NL-15 Trash polish", { timeout: 60_000 }, () => {
     fireEvent.click(screen.getByTestId(button))
     await waitFor(() => expect(mockMessageError).toHaveBeenCalled())
     expect(mockMessageError).toHaveBeenCalledWith(expected)
+  })
+
+  const reviewTrash = "Refresh Trash and check which notes remain before trying again."
+  it.each([
+    ["empty", { purged_count: 2, skipped_count: 1, failed_count: 3, sync_queued_count: 1 }, "warning",
+      "Permanently deleted 2 notes. 1 deletion is waiting to sync. Skipped 1 changed note. Could not delete 3 notes. " + reviewTrash],
+    ["empty", { purged_count: 0, skipped_count: 2 }, "warning",
+      "No notes were deleted. Skipped 2 changed notes. " + reviewTrash],
+    ["empty", { purged_count: 0 }, "success", "Trash is already empty."],
+    ["empty", { purged_count: 1, sync_tombstone_published: true }, "success",
+      "Permanently deleted 1 note. Synced devices will delete their copies."],
+    ["empty", { purged_count: 2, sync_queued_count: 2 }, "success",
+      "Permanently deleted 2 notes. 2 deletions are waiting to sync."],
+    ["empty", { purged_count: -1 }, "warning", emptySummary + " " + reviewTrash],
+    ["empty", { purged_count: 1, failed_count: "unknown" }, "warning", emptySummary + " " + reviewTrash],
+    ["purge", { purged: true, note_id: "n-trash", sync_tombstone_queued: true }, "success",
+      "Note permanently deleted. 1 deletion is waiting to sync."],
+    ["purge", { purged: true, note_id: "n-trash", sync_tombstone_queued: "false" }, "success",
+      "Note permanently deleted. Synced devices may take time to remove their copies."],
+    ["empty", { purged_count: 1, sync_queued_count: 2 }, "warning", emptySummary + " " + reviewTrash],
+    ["purge", { purged: false }, "warning", "Could not confirm permanent deletion of the note. " + reviewTrash],
+    ["purge", { purged: true, note_id: "other" }, "warning", "Could not confirm permanent deletion of the note. " + reviewTrash]
+  ] as const)("announces one %s result for %j", async (action, result, kind, expected) => {
+    const fallback = mockBgRequest.getMockImplementation()!
+    mockBgRequest.mockImplementation(async request => request.path.endsWith("/" + action)
+      ? { ...result, message: "internal request detail" } : fallback(request))
+    renderPage()
+    fireEvent.click(await screen.findByTestId("notes-mode-trash"))
+    fireEvent.click(await screen.findByTestId(action === "empty" ? "notes-trash-empty-button" : "notes-trash-purge-n-trash"))
+    await waitFor(() => expect(mockSuccess.mock.calls.length + mockWarning.mock.calls.length).toBe(1))
+    expect(kind === "success" ? mockSuccess : mockWarning).toHaveBeenCalledWith(expected)
+    expect(mockMessageError).not.toHaveBeenCalled()
   })
 
   it("says permanent delete also removes synced copies (R2-SAF-01)", async () => {

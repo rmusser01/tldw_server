@@ -1103,6 +1103,9 @@
   "requestError_reviewNoteTags": {
     "message": "Refresh Notes and check the tags before trying again."
   },
+  "requestError_reviewNotesTrash": {
+    "message": "Refresh Trash and check which notes remain before trying again."
+  },
   "requestError_reviewNoteCollectionChange": {
     "message": "Reload Collections and check what changed before trying again."
   },

@@ -1,3 +1,4 @@
+import type { NotePurgeResult, NotesEmptyTrashResult } from "@/services/notes-trash-types"
 import { classifyBackendUnreachableError } from "@/services/backend-unreachable"
 import type { DictationErrorClass } from "@/hooks/useDictationStrategy"
 import { getStructuredApiErrorCode, isNotesProvenancePolicyUnavailable } from "@/services/tldw/api-error"
@@ -578,6 +579,62 @@ export const describeNotesTrashError = (
   return formatServerRequestErrorToast(error, summary, translate, "reviewNotesTrash", {
     connectionRecovery: "reviewNotesTrash"
   })
+}
+
+const trashCounts = {
+  trashDeleted: ["Permanently deleted {{count}} note.", "Permanently deleted {{count}} notes."],
+  trashSkipped: ["Skipped {{count}} changed note.", "Skipped {{count}} changed notes."],
+  trashFailed: ["Could not delete {{count}} note.", "Could not delete {{count}} notes."],
+  trashWaiting: ["{{count}} deletion is waiting to sync.", "{{count}} deletions are waiting to sync."],
+} as const
+
+const trashCount = (key: keyof typeof trashCounts, count: number, t: RequestErrorTranslator) =>
+  t(`option:notesSearch.${key}`, { count, defaultValue: trashCounts[key][count === 1 ? 0 : 1] })
+
+const syncNotice = (published: boolean | undefined, queued: number | undefined, t: RequestErrorTranslator) => {
+  const parts: string[] = []
+  if (published === true) parts.push(t("option:notesSearch.trashPublished", { defaultValue: "Synced devices will delete their copies." }))
+  if (queued) parts.push(trashCount("trashWaiting", queued, t))
+  // Older servers only report queued deletions in free-form text.
+  if (queued === undefined && !published) {
+    parts.push(t("option:notesSearch.trashSyncUnknown", { defaultValue: "Synced devices may take time to remove their copies." }))
+  }
+  return parts
+}
+
+type TrashOutcome = { kind: "success" | "warning"; text: string }
+
+export const describeNotePurgeResult = (result: NotePurgeResult, id: string, t: RequestErrorTranslator): TrashOutcome => {
+  if (result?.purged !== true || result.note_id !== id) {
+    return { kind: "warning", text: describeNotesTrashError(undefined, "purgeNote", t) }
+  }
+  const queued = result.sync_tombstone_queued
+  const text = [
+    t("option:notesSearch.purgeNoteSuccess", { defaultValue: "Note permanently deleted." }),
+    ...syncNotice(result.sync_tombstone_published, typeof queued === "boolean" ? Number(queued) : undefined, t)
+  ].join(" ")
+  return { kind: "success", text }
+}
+
+const validCount = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+
+export const describeEmptyTrashResult = (result: NotesEmptyTrashResult, t: RequestErrorTranslator): TrashOutcome => {
+  const { purged_count: deleted, skipped_count: skipped = 0, failed_count: failed = 0, sync_queued_count: queued } = result ?? {}
+  if (!validCount(deleted) || !validCount(skipped) || !validCount(failed) ||
+      (queued !== undefined && (!validCount(queued) || queued > deleted))) {
+    return { kind: "warning", text: describeNotesTrashError(undefined, "emptyTrash", t) }
+  }
+  if (!deleted && !skipped && !failed) {
+    return { kind: "success", text: t("option:notesSearch.trashAlreadyEmpty", { defaultValue: "Trash is already empty." }) }
+  }
+  const parts = deleted
+    ? [trashCount("trashDeleted", deleted, t), ...syncNotice(result.sync_tombstone_published, queued, t)]
+    : [t("option:notesSearch.trashNoneDeleted", { defaultValue: "No notes were deleted." })]
+  if (skipped) parts.push(trashCount("trashSkipped", skipped, t))
+  if (failed) parts.push(trashCount("trashFailed", failed, t))
+  if (skipped || failed) parts.push(translateRequestRecovery("reviewNotesTrash", t))
+  return { kind: skipped || failed ? "warning" : "success", text: parts.join(" ") }
 }
 
 const collectionRefusals = new Set([400, 401, 403, 404, 409, 410, 413, 422, 429])
