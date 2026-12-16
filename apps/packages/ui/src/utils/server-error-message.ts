@@ -766,6 +766,35 @@ export const describeChatSyncConflictError = (error: unknown, translate: Request
   }), translate, "reviewSyncCopies", { connectionRecovery: "reviewSyncCopies" })
 }
 
+export const describeChatRetryRefusal = (error: unknown, translate: RequestErrorTranslator): string | null => {
+  if (isRequestConfigScopeChangedError(error)) return translateRequestRecovery("scopeChanged", translate)
+  const code = getStructuredApiErrorCode(error) ?? (error instanceof Error ? error.message : error)
+  switch (code) {
+    case "request_config_scope_changed":
+    case "owner_conversation_mismatch":
+      return translateRequestRecovery("scopeChanged", translate)
+    case "history_selection_not_ready":
+    case "history_selection_changed":
+    case "history_recovery_changed":
+    case "history_recovery_not_retryable":
+    case "invalid_history_retry":
+      return translate("common:requestError.reviewLatestQuestion", {
+        defaultValue: "Review the saved question again in the latest conversation."
+      })
+    case "retry_context_review_required":
+      return translate("common:requestError.reviewRetryPrompt", {
+        defaultValue: "Review the current model and instructions before trying again."
+      })
+    case "history_recovery_retry_not_submitted":
+    case "history_recovery_retry_failed":
+      return translate("common:requestError.checkRetryReply", {
+        defaultValue: "Check the conversation for a reply before trying again."
+      })
+    default:
+      return null
+  }
+}
+
 export const describeChatRequestError = (error: unknown, translate: RequestErrorTranslator): string =>
   formatServerRequestErrorToast(error, translate("common:requestError.chatRequestFailed", {
     defaultValue: "Could not complete the chat request."

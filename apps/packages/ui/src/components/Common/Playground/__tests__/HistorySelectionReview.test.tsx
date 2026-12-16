@@ -2259,7 +2259,7 @@ it("warns about latest unknown retry while retaining an earlier unsaved reply", 
   expect(screen.getByText(/including while an earlier request is still running/)).toBeVisible()
   expect(screen.getByRole('button', { name: 'Copy recovered text' })).toBeEnabled()
 })
-it.each(["history_retry_input_changed", "request_config_scope_changed", "provider detail with dummy-private-marker"])("Retry failure details expose only a known refusal (%s)", async reason => {
+it.each(["history_retry_input_changed", "request_config_scope_changed", "provider detail with dummy-private-marker"])("Retry failure details explain a known refusal (%s)", async reason => {
   const selection = recoveryController("client", "accepted_unsent")
   Object.assign(selection, { fence: () => () => true })
   const context = { model: "qwen", systemPrompts: [], isCurrent: () => true }
@@ -2277,10 +2277,12 @@ it.each(["history_retry_input_changed", "request_config_scope_changed", "provide
     return
   }
   fireEvent.click(screen.getByText("Retry details"))
-  expect(screen.getByText(reason)).toBeVisible()
+  expect(screen.queryByText(reason)).toBeNull()
+  expect(screen.getByText(reason === "history_retry_input_changed"
+    ? /The saved question changed/ : /The active server or account changed/)).toBeVisible()
   fireEvent.click(screen.getByRole("button", { name: "Review retry" }))
   await screen.findByText("No System/Prompt instruction is currently applied.")
-  expect(screen.queryByText(reason)).toBeNull()
+  expect(screen.queryByText("Retry details")).toBeNull()
 })
 
 
@@ -2337,7 +2339,7 @@ it.each([false, true])("B02 reviews a saved question before explicit retry (stal
   const close = openSavedChat("character")
   try {
     let current = true
-    const review = {id: "saved-user", revision: "r1", text: "My unanswered question", model: "llamacpp:qwen", isCurrent: () => current}
+    const review = {id: "saved-user", revision: "r1", text: "My unanswered question", model: "llamacpp:qwen", instructionsSupported: false, isCurrent: () => current}
     const retry = vi.fn(async () => ({status: "submitted" as const}))
     const getReview = vi.fn(async () => review)
     render(<HistorySelectionReview selection={savedQuestionSelection(null)} getSavedQuestionReview={getReview} onRetrySavedQuestion={retry} />)
@@ -2364,6 +2366,41 @@ describe("plain-chat saved-question review (8B)", () => {
     render(<HistorySelectionReview selection={selection} getSavedQuestionReview={vi.fn()} onRetrySavedQuestion={vi.fn()} />)
     return screen.queryByRole("button", {name: "Review saved question"}) !== null
   }
+
+  it("explains a structured scope change when review fails", async () => {
+    const failed = vi.fn().mockRejectedValue({
+      status: 412, details: { detail: { code: "request_config_scope_changed" } }
+    })
+    render(<HistorySelectionReview selection={selected()} getSavedQuestionReview={failed} onRetrySavedQuestion={vi.fn()} />)
+    fireEvent.click(screen.getByRole("button", { name: "Review saved question" }))
+    expect(await screen.findByRole("alert")).toHaveTextContent("The active server or account changed")
+  })
+
+  it.each(["review", "retry"])("retires a pending %s when the selection changes", async stage => {
+    let finish!: () => void
+    const pending = new Promise<void>(resolve => { finish = resolve })
+    const getReview = async () => {
+      if (stage === "review") await pending
+      return review({ instructions: ["Earlier private prompt"] })
+    }
+    const retry = async () => {
+      await pending
+      return { status: "failed" as const, errorMessage: "request_config_scope_changed" }
+    }
+    const panel = (session: string) => {
+      const selection = selected()
+      Object.assign(selection.view!, { view_session_id: session })
+      return <HistorySelectionReview selection={selection} getSavedQuestionReview={getReview} onRetrySavedQuestion={retry} />
+    }
+    const { rerender } = render(panel("first"))
+    fireEvent.click(screen.getByRole("button", { name: "Review saved question" }))
+    if (stage === "retry") fireEvent.click(await screen.findByRole("button", { name: "Retry saved question" }))
+    rerender(panel("second"))
+    expect(screen.getByRole("button", { name: "Review saved question" })).toBeEnabled()
+    await act(async () => { finish(); await pending })
+    expect(screen.queryByText("Earlier private prompt")).toBeNull()
+    expect(screen.queryByRole("alert")).toBeNull()
+  })
 
   it("shows the System/Prompt instructions the Retry carries as a labelled list, not the character wording", async () => {
     const retry = vi.fn(async () => ({status: "submitted" as const}))
