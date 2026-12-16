@@ -1462,7 +1462,7 @@ export const PlaygroundForm = ({
     removeDocument,
     clearSelectedDocuments,
     reloadTabs,
-    handleMentionsOpen,
+    tabNotice,
   } = useTabMentions(textareaRef);
 
   const { data: composerModels, isFetching: composerModelsFetching, isError: composerModelsFailed, refetch: retryComposerModels } = useChatModelCatalog(isConnectionReady);
@@ -6878,7 +6878,7 @@ export const PlaygroundForm = ({
                                     onMentionSelect={handleMentionSelect}
                                     onMentionsClose={closeMentions}
                                     onMentionRefetch={handleMentionRefetch}
-                                    onMentionsOpen={handleMentionsOpen}
+                                    tabNotice={tabNotice}
                                     draftSaved={draftSaved}
                                     onSetMessage={setMessageValue}
                                   />,

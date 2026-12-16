@@ -2191,6 +2191,12 @@
   "composer_commandCount_other": {
     "message": "{{count}} commands"
   },
+  "composer_loadingTabs": {
+    "message": "Loading browser tabs…"
+  },
+  "composer_tabsFailed": {
+    "message": "Could not load browser tabs. Try again."
+  },
   "composer_mentionCount": {
     "message": "{{count}} matches"
   },

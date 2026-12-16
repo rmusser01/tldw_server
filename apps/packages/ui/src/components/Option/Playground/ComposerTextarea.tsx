@@ -7,7 +7,7 @@ import {
 import { MentionsDropdown, type TabMentionGroup } from "./MentionsDropdown"
 import { isComposerComposing, useComposerCombobox } from "@/hooks/useComposerCombobox"
 import { useServerCapabilities } from "@/hooks/useServerCapabilities"
-import type { MentionPosition, TabInfo } from "@/hooks/useTabMentions"
+import type { MentionPosition, TabInfo, TabNotice } from "@/hooks/useTabMentions"
 import { useNoteMentions } from "./hooks/useNoteMentions"
 import { AttachedNoteChips, NoteMentionMenu } from "./NoteMentionMenu"
 
@@ -49,7 +49,7 @@ export type ComposerTextareaProps = {
   onMentionSelect: (tab: TabInfo) => void
   onMentionsClose: () => void
   onMentionRefetch: () => Promise<void>
-  onMentionsOpen: () => Promise<void>
+  tabNotice?: TabNotice
   // Draft
   draftSaved: boolean
   /** Replaces the draft. Turns on the note picker: "@" on the web, /note everywhere (decision [4]). */
@@ -105,7 +105,7 @@ export const ComposerTextarea = React.memo(function ComposerTextarea({
   onMentionSelect,
   onMentionsClose,
   onMentionRefetch,
-  onMentionsOpen,
+  tabNotice,
   draftSaved,
   onSetMessage
 }: ComposerTextareaProps) {
@@ -291,7 +291,7 @@ export const ComposerTextarea = React.memo(function ComposerTextarea({
         onActiveIndexChange={setSelectedTabIndex}
         onClose={closeTabMentions}
         refetchTabs={onMentionRefetch}
-        onMentionsOpen={onMentionsOpen}
+        tabNotice={tabNotice}
       />
       {/* Draft saved indicator */}
       {draftSaved && (

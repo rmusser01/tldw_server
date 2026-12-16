@@ -602,7 +602,7 @@ export const SidepanelForm = ({
     clearSelectedDocuments,
     clearSubmittedDocuments,
     reloadTabs,
-    handleMentionsOpen
+    tabNotice
   } = useTabMentions(textareaRef, { includeActive: true })
 
   const hasWarnedPrivateMode = React.useRef(false)
@@ -1919,18 +1919,6 @@ export const SidepanelForm = ({
       return Math.min(prev, mentionItems.length - 1)
     })
   }, [mentionItems.length, showMentionMenu])
-
-  React.useEffect(() => {
-    if (!showMentionMenu) return
-    let cancelled = false
-    void handleMentionsOpen().catch((error) => {
-      if (cancelled) return
-      console.error("Failed to open mentions menu:", error)
-    })
-    return () => {
-      cancelled = true
-    }
-  }, [handleMentionsOpen, showMentionMenu])
 
   const handleMentionSelect = React.useCallback(
     (item: MentionMenuItem) => {
@@ -3775,6 +3763,7 @@ export const SidepanelForm = ({
                           <MentionsMenu
                             open={showMentionMenu}
                             items={mentionItems}
+                            tabNotice={tabNotice}
                             activeIndex={mentionActiveIndex}
                             onActiveIndexChange={setMentionActiveIndex}
                             onSelect={handleMentionSelect}

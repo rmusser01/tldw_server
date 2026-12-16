@@ -81,7 +81,6 @@ const props = (overrides: Record<string, unknown> = {}) => ({
   onMentionSelect: vi.fn(),
   onMentionsClose: vi.fn(),
   onMentionRefetch: vi.fn(async () => undefined),
-  onMentionsOpen: vi.fn(async () => undefined),
   draftSaved: false,
   onSetMessage: vi.fn(),
   ...overrides

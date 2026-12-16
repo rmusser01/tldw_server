@@ -148,6 +148,8 @@
     "commandCount": "{{count}} commands",
     "commandCount_one": "{{count}} command",
     "commandCount_other": "{{count}} commands",
+    "loadingTabs": "Loading browser tabs…",
+    "tabsFailed": "Could not load browser tabs. Try again.",
     "mentionCount": "{{count}} matches",
     "mentionCount_one": "{{count}} match",
     "mentionCount_other": "{{count}} matches",

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from "react"
-import { fireEvent, render, screen, within } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 import { MentionsDropdown } from "../MentionsDropdown"
 
@@ -42,7 +42,6 @@ const renderDropdown = (
     onActiveIndexChange: vi.fn(),
     onClose: vi.fn(),
     refetchTabs: vi.fn().mockResolvedValue(undefined),
-    onMentionsOpen: vi.fn().mockResolvedValue(undefined),
     ...overrides
   }
   const view = render(<MentionsDropdown {...props} />)
@@ -75,4 +74,23 @@ describe("MentionsDropdown integration", () => {
     fireEvent.click(option)
     expect(props.onSelectTab).toHaveBeenCalledWith(groupedTabs[0].items[1])
   })
+})
+
+it("keeps the refresh button focused while loading and announces a failed tab query", async () => {
+  const { props, rerender } = renderDropdown({ groupedTabs: [] })
+  const refresh = screen.getByRole("button", { name: "Refresh tabs" })
+  refresh.focus()
+  rerender(<MentionsDropdown {...props} tabNotice={{ loading: true, text: "Loading browser tabs…" }} />)
+  expect(refresh).toHaveFocus()
+  expect(refresh).toHaveAttribute("aria-disabled", "true")
+  fireEvent.click(refresh)
+  expect(props.refetchTabs).not.toHaveBeenCalled()
+  const text = "Could not load browser tabs. Try again."
+  rerender(<MentionsDropdown {...props} tabNotice={{ loading: false, text }} />)
+  expect(refresh).toHaveFocus()
+  expect(screen.getByText(text)).toBeVisible()
+  expect(await screen.findByTestId("suggestion-count-status")).toHaveAttribute("aria-live", "polite")
+  await waitFor(() => expect(screen.getByTestId("suggestion-count-status")).toHaveTextContent(text))
+  fireEvent.click(refresh)
+  expect(props.refetchTabs).toHaveBeenCalledOnce()
 })

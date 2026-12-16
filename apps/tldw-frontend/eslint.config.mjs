@@ -111,7 +111,7 @@ const uiFolderRules = (folder, boundaries) => ({
 // the number and add a "bump: <reason>" comment on that line.
 export const frozenUiFiles = {
   "components/Option/Playground/PlaygroundForm.tsx": [7333, 6827],
-  "components/Sidepanel/Chat/form.tsx": [4755, 4507],
+  "components/Sidepanel/Chat/form.tsx": [4745, 4497],
   "hooks/chat/useChatActions.ts": [5796, 5309], // bump: #4240 guards saved replies and retries when the conversation changes.
   "hooks/useMessage.tsx": [3985, 3848],
   "routes/sidepanel-chat.tsx": [3241, 2729]
