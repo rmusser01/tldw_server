@@ -139,12 +139,18 @@ results remain attached under `preflight_analysis` only when
 `web_scraper_preflight_include_results` is enabled and the overall preflight
 result is successful.
 
-Phase 3 also preserves the legacy external-tool default until Phase 7. When
-`web_scraper_preflight_enable_external_tools` is absent, an installed
-`wafw00f` remains enabled and its first use emits one process-level
-compatibility warning and metric. Explicit true or false values are
-authoritative; malformed explicit values disable the tool and emit a sanitized
-warning.
+Preflight reserves one browser attempt per launch. Each approved HTTP
+dispatch (including redirects, frame navigations, subresources and reloads)
+and WebSocket connection consumes one request from the shared preflight
+allowance and any parent crawl allowance. A zero request limit blocks all
+such dispatches. The browser's native Fetch callback owns HTTP accounting
+so the overlapping context route never counts the same request twice.
+
+The server leaves the optional `wafw00f` subprocess unavailable, even when
+`web_scraper_preflight_enable_external_tools` is true. This CLI cannot apply
+the destination policy or request limit to each network operation. An
+explicit false setting still disables the analyzer. Other preflight analysis
+and extraction can continue.
 
 `scrape_article_blocking` provides the synchronous article result. The legacy
 `scrape_article_sync` entry point preserves its raw-browser HTML result shape.

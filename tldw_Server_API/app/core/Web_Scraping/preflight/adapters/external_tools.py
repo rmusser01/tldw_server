@@ -211,7 +211,7 @@ class GuardedExternalToolProbe:
         controls: PreflightRuntimeControls,
         egress_guard: ProbeEgressGuard,
         which: Callable[[str], str | None] = shutil.which,
-        process_factory: Callable[..., Any] = asyncio.create_subprocess_exec,
+        process_factory: Callable[..., Any] | None = None,
         legacy_default_observer: _LegacyExternalToolDefaultObserver = (_LEGACY_DEFAULT_OBSERVER),
     ) -> None:
         self._controls = controls
@@ -228,11 +228,14 @@ class GuardedExternalToolProbe:
         find_all: bool,
         timeout_s: float,
     ) -> Any:
+        factory = self._process_factory
+        if factory is None:
+            raise ProbeUnavailable()
         argv = (executable, url, *(("-a",) if find_all else ()))
         spawn_task: asyncio.Task[Any] | None = None
 
         async def spawn() -> Any:
-            return await self._process_factory(*argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            return await factory(*argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
 
         def reclaim() -> None:
             if spawn_task is None:
@@ -300,8 +303,9 @@ class GuardedExternalToolProbe:
                 "External tool probing is disabled.",
             )
 
-        # This subprocess API has no pinned DNS, credential isolation, or body bound.
-        if public_url_policy_active():
+        # The native CLI cannot mediate each redirect or debit each request.
+        # Only an injected runner can operate outside public or request-limited scans.
+        if self._process_factory is None or self._controls.limits.requests is not None or public_url_policy_active():
             raise ProbeUnavailable()
         try:
             executable = self._which("wafw00f")
