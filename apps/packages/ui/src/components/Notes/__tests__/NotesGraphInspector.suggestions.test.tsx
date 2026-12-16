@@ -16,6 +16,7 @@ vi.mock("react-i18next", () => ({
     t: (key: string, options?: Record<string, unknown>) => {
       const labels: Record<string, string> = {
         "notesSearch.graphDetails": "Details",
+        "notesSearch.graphEdgeType.manual": "Manual links",
         "notesSearch.graphSuggestions": "Suggestions",
         "notesSearch.graphGroundedSuggestions": "Grounded suggestions",
         "notesSearch.graphProvider": "Provider",
@@ -231,6 +232,33 @@ describe("NotesGraphInspector", () => {
     expect(screen.getAllByText("Target evidence")).toHaveLength(2)
   })
 
+  it("describes the inspector link with its related note and selects the requested edge", async () => {
+    const user = userEvent.setup()
+    const onSelectEdge = vi.fn()
+    const edge = {
+      id: "link", source: "note:source", target: "note:target",
+      type: "manual" as const, directed: false, weight: 1, label: null
+    }
+    render(
+      <NotesGraphInspector
+        graph={{ ...graph, edges: [edge] }}
+        selectedNodeId="note:source"
+        suggestionsAuthorized
+        isOnline
+        controller={controller() as never}
+        {...sharedCallbacks()}
+        onSelectNode={vi.fn()}
+        onSelectEdge={onSelectEdge}
+      />
+    )
+    const link = screen.getByRole("button", { name: "Manual links" })
+    expect(link).toHaveAccessibleDescription("Target")
+    expect(screen.getByRole("button", { name: "Target" })).toHaveAccessibleDescription("Manual links")
+    link.focus()
+    await user.keyboard("{Enter}")
+    expect(onSelectEdge).toHaveBeenCalledWith("link")
+  })
+
   it("moves and activates inspector tabs with roving keyboard focus", () => {
     render(
       <NotesGraphInspector
@@ -246,6 +274,9 @@ describe("NotesGraphInspector", () => {
     const details = screen.getByRole("tab", { name: "Details" })
     const suggestions = screen.getByRole("tab", { name: "Suggestions" })
 
+    for (const tab of [details, suggestions]) {
+      expect(tab).toHaveClass("text-control", "min-h-11", "sm:min-h-8", "[@media(pointer:coarse)]:min-h-11")
+    }
     expect(details).toHaveAttribute("tabindex", "0")
     expect(suggestions).toHaveAttribute("tabindex", "-1")
     details.focus()

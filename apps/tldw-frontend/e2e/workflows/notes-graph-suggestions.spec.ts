@@ -1471,6 +1471,39 @@ test.describe("Notes graph suggestions", () => {
     expect(await toolbar.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
   })
 
+  test("names repeated relationship controls in both views and preserves keyboard paging", async ({
+    authedPage: page
+  }) => {
+    await installFixture(page, new NotesGraphFixture())
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await openGraph(page)
+    await page.getByRole("button", { name: "Relationships", exact: true }).press("Enter")
+    const list = page.getByTestId("notes-graph-relationships-view")
+    const inspector = page.getByTestId("notes-graph-inspector-region")
+    const details = inspector.getByRole("tab", { name: "Details" })
+    await details.press("Enter")
+    const firstLink = (region: Locator) => region.getByRole("button", { name: "Manual links", exact: true }).first()
+    const next = list.getByRole("button", { name: "Next page" })
+    for (const region of [list, inspector]) {
+      await expect(firstLink(region)).toHaveAccessibleDescription(/^Relationship 001 /)
+      await expect(firstLink(region)).toHaveCSS("min-height", "32px")
+    }
+    expect(await firstLink(list).getAttribute("aria-describedby")).not.toBe(
+      await firstLink(inspector).getAttribute("aria-describedby")
+    )
+    await page.setViewportSize({ width: 320, height: 900 })
+    await closeMobileNotesList(page)
+    for (const control of [firstLink(list), firstLink(inspector), details, next]) {
+      await expect(control).toHaveCSS("min-height", "44px")
+    }
+    for (const region of [list, inspector]) {
+      expect(await region.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+    }
+    await next.press("Enter")
+    await expect(list.getByText("2 / 2", { exact: true })).toBeVisible()
+    await expect(list.getByTestId("notes-graph-relationship-row").first()).toBeFocused()
+  })
+
   test("recovers one run, reviews grounded suggestions, and keeps responsive canvas geometry", async ({
     authedPage: page
   }, testInfo) => {

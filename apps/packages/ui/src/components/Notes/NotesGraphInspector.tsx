@@ -1,8 +1,8 @@
+import { toolbar } from "@/styles/tokens/toolbar"
 import { MenuButton } from "@/components/a11y/MenuButton"
 import IconButton from "@/components/Common/IconButton"
 import { useConfirmDanger } from "@/components/Common/confirm-danger"
 import type {
-  NotesGraphEdge,
   NotesGraphEdgeType,
   NotesGraphResponse,
   NotesGraphSuggestion
@@ -21,13 +21,16 @@ import { useTranslation } from "react-i18next"
 import {
   type NotesGraphManualLinkHandler,
   type NotesGraphSuggestionDecisionHandler,
+  NotesGraphRelationshipControls,
+  graphAction,
   NotesGraphSuggestionReviewRow,
   NotesSemanticRelationshipDetails,
   buildNotesGraphRelationshipGroups
 } from "./NotesGraphRelationshipsView"
 import type { NotesGraphSuggestionsController } from "./hooks/useNotesGraphSuggestions"
 import type { NotesSemanticIndexController } from "./hooks/useNotesSemanticIndex"
-import { getNotesGraphEdgeLabel } from "./notes-manager-utils"
+
+const tabClass = `${toolbar.targetHeight} max-w-full border-b-2 border-transparent px-3 text-control [overflow-wrap:anywhere] aria-selected:border-primary aria-selected:font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus`
 
 type NotesGraphInspectorProps = {
   graph: NotesGraphResponse
@@ -519,7 +522,7 @@ const NotesGraphInspector: React.FC<NotesGraphInspectorProps> = ({
       className="min-w-0 bg-bg text-text"
       aria-label={t("notesSearch.graphInspector")}>
       <div
-        className="border-b border-border px-3 pt-3"
+        className="flex flex-wrap border-b border-border px-3 pt-3"
         role="tablist"
         aria-label={t("notesSearch.graphInspectorTabs")}>
         <button
@@ -530,7 +533,7 @@ const NotesGraphInspector: React.FC<NotesGraphInspectorProps> = ({
           tabIndex={tab === "details" ? 0 : -1}
           aria-selected={tab === "details"}
           aria-controls="notes-graph-details-panel"
-          className="min-h-11 border-b-2 border-transparent px-3 text-sm aria-selected:border-primary aria-selected:font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+          className={tabClass}
           onKeyDown={handleTabKeyDown}
           onClick={() => setTab("details")}>
           {t("notesSearch.graphDetails")}
@@ -544,7 +547,7 @@ const NotesGraphInspector: React.FC<NotesGraphInspectorProps> = ({
             tabIndex={tab === "suggestions" ? 0 : -1}
             aria-selected={tab === "suggestions"}
             aria-controls="notes-graph-suggestions-panel"
-            className="min-h-11 border-b-2 border-transparent px-3 text-sm aria-selected:border-primary aria-selected:font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+            className={tabClass}
             onKeyDown={handleTabKeyDown}
             onClick={() => setTab("suggestions")}>
             {t("notesSearch.graphSuggestions")}
@@ -559,7 +562,7 @@ const NotesGraphInspector: React.FC<NotesGraphInspectorProps> = ({
             tabIndex={tab === "semantic" ? 0 : -1}
             aria-selected={tab === "semantic"}
             aria-controls="notes-graph-semantic-panel"
-            className="min-h-11 border-b-2 border-transparent px-3 text-sm aria-selected:border-primary aria-selected:font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+            className={tabClass}
             onKeyDown={handleTabKeyDown}
             onClick={() => setTab("semantic")}>
             {t("notesSearch.graphSimilarContent")}
@@ -578,7 +581,7 @@ const NotesGraphInspector: React.FC<NotesGraphInspectorProps> = ({
               {onSelectEdge ? (
                 <button
                   type="button"
-                  className="mb-2 inline-flex min-h-8 items-center text-xs text-primary underline hover:no-underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+                  className={`mb-2 inline-flex ${toolbar.targetHeight} max-w-full text-control [overflow-wrap:anywhere] items-center text-primary underline hover:no-underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus`}
                   onClick={() => onSelectEdge(null)}
                   data-testid="notes-graph-edge-back">
                   {t("notesSearch.graphBackToNode", {
@@ -635,7 +638,7 @@ const NotesGraphInspector: React.FC<NotesGraphInspectorProps> = ({
                   </h3>
                   <button
                     type="button"
-                    className="mt-1 min-h-11 break-words text-left text-sm underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+                    className={`mt-1 ${toolbar.targetHeight} max-w-full text-control [overflow-wrap:anywhere] break-words text-left underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus`}
                     onClick={() => onSelectNode(source.id)}>
                     {source.label}
                   </button>
@@ -655,27 +658,11 @@ const NotesGraphInspector: React.FC<NotesGraphInspectorProps> = ({
                       </h4>
                       {group.rows.map((row) => (
                         <div key={row.id} className="border-b border-border/60">
-                          <button
-                            type="button"
-                            className="block min-h-11 w-full break-words text-left text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
-                            onClick={() => onSelectNode(row.counterpart.id)}>
-                            {row.counterpart.label}
-                          </button>
-                          <div className="flex min-w-0 flex-wrap gap-1 pb-2">
-                            {row.edges.map((edge: NotesGraphEdge) => (
-                              <button
-                                key={edge.id}
-                                type="button"
-                                className="min-h-9 border border-border bg-surface px-2 text-xs focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
-                                onClick={() => onSelectEdge?.(edge.id)}>
-                                {t(`notesSearch.graphEdgeType.${edge.type}`, {
-                                  defaultValue: getNotesGraphEdgeLabel(
-                                    edge.type
-                                  )
-                                })}
-                              </button>
-                            ))}
-                          </div>
+                          <NotesGraphRelationshipControls
+                            row={row}
+                            onSelectNode={onSelectNode}
+                            onSelectEdge={onSelectEdge}
+                          />
                         </div>
                       ))}
                     </div>
@@ -804,7 +791,7 @@ const NotesGraphInspector: React.FC<NotesGraphInspectorProps> = ({
                 </div>
               ) : null}
               <details className="mt-4 border-t border-border pt-3 text-sm">
-                <summary className="min-h-11 cursor-pointer py-2 font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus">
+                <summary className={`${toolbar.targetHeight} cursor-pointer py-1.5 text-control [overflow-wrap:anywhere] font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus`}>
                   {t("notesSearch.semanticTechnicalDetails")}
                 </summary>
                 <dl className="grid grid-cols-[auto,minmax(0,1fr)] gap-x-3 gap-y-2 pb-1 pt-2 text-sm">
@@ -887,7 +874,7 @@ const NotesGraphInspector: React.FC<NotesGraphInspectorProps> = ({
           ) : null}
 
           {semanticEdgesUsable ? (
-            <label className="mt-4 flex min-h-11 items-center gap-2 text-sm">
+            <label className={`mt-4 ${toolbar.toggle}`}>
               <input
                 type="checkbox"
                 checked={semanticEnabled}
@@ -920,7 +907,7 @@ const NotesGraphInspector: React.FC<NotesGraphInspectorProps> = ({
               {semanticActions.has("enable") ? (
                 <button
                   type="button"
-                  className="min-h-11 border border-border bg-primary px-3 text-sm text-primary-foreground disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+                  className={graphAction.primary}
                   disabled={
                     !isOnline || pending(semanticController.mutations.enable)
                   }
@@ -931,7 +918,7 @@ const NotesGraphInspector: React.FC<NotesGraphInspectorProps> = ({
               {semanticActions.has("renew") ? (
                 <button
                   type="button"
-                  className="min-h-11 border border-border bg-primary px-3 text-sm text-primary-foreground disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+                  className={graphAction.primary}
                   disabled={
                     !isOnline || pending(semanticController.mutations.enable)
                   }
@@ -942,7 +929,7 @@ const NotesGraphInspector: React.FC<NotesGraphInspectorProps> = ({
               {semanticActions.has("cancel") ? (
                 <button
                   type="button"
-                  className="min-h-11 border border-border bg-surface px-3 text-sm disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+                  className={graphAction.secondary}
                   disabled={
                     !isOnline || pending(semanticController.mutations.cancel)
                   }
@@ -953,7 +940,7 @@ const NotesGraphInspector: React.FC<NotesGraphInspectorProps> = ({
               {semanticActions.has("retry") ? (
                 <button
                   type="button"
-                  className="min-h-11 border border-border bg-primary px-3 text-sm text-primary-foreground disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+                  className={graphAction.primary}
                   disabled={
                     !isOnline || pending(semanticController.mutations.retry)
                   }
@@ -964,7 +951,7 @@ const NotesGraphInspector: React.FC<NotesGraphInspectorProps> = ({
               {semanticActions.has("rebuild") ? (
                 <button
                   type="button"
-                  className="min-h-11 border border-border bg-surface px-3 text-sm disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+                  className={graphAction.secondary}
                   disabled={
                     !isOnline || pending(semanticController.mutations.rebuild)
                   }
@@ -975,7 +962,7 @@ const NotesGraphInspector: React.FC<NotesGraphInspectorProps> = ({
               {semanticActions.has("deleteIndex") ? (
                 <button
                   type="button"
-                  className="min-h-11 border border-danger bg-surface px-3 text-sm text-danger disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+                  className={graphAction.danger}
                   disabled={
                     !isOnline ||
                     pending(semanticController.mutations.deleteIndex)
@@ -1010,7 +997,7 @@ const NotesGraphInspector: React.FC<NotesGraphInspectorProps> = ({
                         key: "reset_rejections",
                         label: t("notesSearch.graphResetDismissed"),
                         danger: true,
-                        className: "min-h-11",
+                        className: toolbar.targetHeight,
                         disabled: !isOnline || pending(controller.mutations?.reset)
                       }
                     ],
@@ -1019,6 +1006,7 @@ const NotesGraphInspector: React.FC<NotesGraphInspectorProps> = ({
                   {(triggerProps) => (
                     <IconButton
                       {...triggerProps}
+                      size="toolbar"
                       ariaLabel={t("notesSearch.graphSuggestionMenu")}>
                       <Ellipsis size={18} aria-hidden="true" />
                     </IconButton>
@@ -1099,7 +1087,7 @@ const NotesGraphInspector: React.FC<NotesGraphInspectorProps> = ({
             <div className="mt-4 flex flex-wrap gap-2">
               <button
                 type="button"
-                className="min-h-11 border border-border bg-primary px-3 text-sm text-primary-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus disabled:opacity-50"
+                className={graphAction.primary}
                 disabled={
                   !isOnline ||
                   !capabilities?.generation_available ||
@@ -1115,7 +1103,7 @@ const NotesGraphInspector: React.FC<NotesGraphInspectorProps> = ({
               {activeRun ? (
                 <button
                   type="button"
-                  className="min-h-11 border border-border bg-surface px-3 text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus disabled:opacity-50"
+                  className={graphAction.secondary}
                   disabled={
                     !isOnline ||
                     !allowedActions.has("cancel") ||
