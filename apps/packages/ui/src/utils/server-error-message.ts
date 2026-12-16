@@ -142,8 +142,22 @@ export const describeChatBranchFailure = (
   else if (uncertain) recovery = "reviewBranch"
   else if (failures.every(({ code }) => code === "native_comparison_fork_unsupported")) {
     recovery = "unsupportedComparisonBranch"
+  } else if (failures.length === 1) {
+    recovery = getRequestRecovery(failures[0].code, recovery)
   }
   return { message, description: translateRequestRecovery(recovery, translate) }
+}
+
+export const describeServerBranchFailure = (
+  stage: "source" | "create" | "copy",
+  error: unknown,
+  translate: RequestErrorTranslator
+) => {
+  // A lost create response or a failed copy can leave a branch in History.
+  const { status } = classifyBackendUnreachableError(error)
+  const rejected = status != null && status >= 400 && status < 500 && status !== 408
+  const state = stage === "copy" ? "partial" : stage === "create" && !rejected ? "unknown" : "rejected"
+  return describeChatBranchFailure([{ state, code: error }], translate)
 }
 
 const personalContextSummaries = {

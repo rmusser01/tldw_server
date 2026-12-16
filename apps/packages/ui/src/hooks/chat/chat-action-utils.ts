@@ -346,6 +346,11 @@ export const getLastThreadMessageId = (
   return lastThreadMessage?.id || getCompareUserMessageId(items, clusterId);
 };
 
+export const getBranchImagesBase64 = (images: Message["images"]) =>
+  (images ?? [])
+    .filter((image): image is string => typeof image === "string" && image.trim().length > 0)
+    .map(image => image.includes(",") ? image.slice(image.indexOf(",") + 1) : image);
+
 /** Capture a clicked stable boundary before asynchronous preparation; UI rows never certify ownership. */
 export const createSelectedForkAction =
   (

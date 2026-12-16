@@ -1610,6 +1610,38 @@ describe("useChatActions character integration", () => {
     } finally { view.unmount() }
   })
 
+  it.each([
+    ["source", 403, "Could not create a branch", "Your account does not have permission for this action."],
+    ["create", 429, "Could not create a branch", "Wait a moment and try again."],
+    ["create", 408, "Could not confirm the new branch", "Check History before creating another branch."],
+    ["create", 503, "Could not confirm the new branch", "Check History before creating another branch."],
+    ["copy", 403, "Could not confirm the new branch", "Check History before creating another branch."],
+    ["copy", 0, "Could not confirm the new branch", "The active server or account changed. Reopen the page and try again."]
+  ] as const)("explains Character Retry failure at %s (%s) without leaking the request", async (step, status, message, description) => {
+    const remote = step === "source" ? getChatMock : step === "create" ? createChatMock : addChatMessageMock
+    remote.mockRejectedValueOnce(status
+      ? Object.assign(new Error("private request detail"), { status })
+      : new Error("request_config_scope_changed"))
+    const options = {
+      ...createHookOptions(),
+      t: (_key: string, fallback: string | { defaultValue: string }) =>
+        typeof fallback === "string" ? fallback : fallback?.defaultValue ?? _key,
+      messages: [
+        { id: "user", isBot: false, message: "Question", sources: [] },
+        { id: "answer", isBot: true, message: "Answer", sources: [] }
+      ],
+      history: [{ role: "user", content: "Question" }, { role: "assistant", content: "Answer" }]
+    }
+    const view = renderHook(() => useChatActions(options as unknown as Parameters<typeof useChatActions>[0]))
+    try {
+      await expect(view.result.current.regenerateLastMessage()).rejects.toThrow("Failed to create branch for regeneration")
+      expect(remote).toHaveBeenCalledOnce()
+      expect(options.notification.error).toHaveBeenCalledExactlyOnceWith({ message, description })
+      expect(options.setServerChatId).not.toHaveBeenCalled()
+      expect(options.setMessages).not.toHaveBeenCalled()
+    } finally { view.unmount() }
+  })
+
   it.each([403, 404])("ordinary Character Retry cannot copy a retained source denied to the current owner (%s)", async status => {
     const release = vi.fn()
     const owner = {
