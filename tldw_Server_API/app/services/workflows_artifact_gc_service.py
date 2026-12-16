@@ -23,7 +23,7 @@ from tldw_Server_API.app.services import workflows_db_maintenance as maintenance
 
 _PAGE_SIZE = 100
 
-_GC_NONCRITICAL_EXCEPTIONS = (
+_GC_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
     BackendDatabaseError,
     *_PG_ERRORS,
     AttributeError,
