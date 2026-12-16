@@ -72,6 +72,14 @@ describe("RagSearchBar input ownership", () => {
     vi.unstubAllGlobals()
   })
 
+  it("lets readers dismiss the search hint without closing the panel", () => {
+    render(<RagSearchBar {...props} open />)
+    const hint = screen.getByText(/Search your knowledge base and insert results/)
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }))
+    expect(hint).not.toBeInTheDocument()
+    expect(screen.getByRole("textbox", { name: "Search query" })).toBeVisible()
+  })
+
   it("focuses the query input after opening and reopening the panel", () => {
     const { rerender } = render(<RagSearchBar {...props} open={false} />)
     rerender(<RagSearchBar {...props} open />)

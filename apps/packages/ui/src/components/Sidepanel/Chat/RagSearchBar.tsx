@@ -943,7 +943,7 @@ export const RagSearchBar: React.FC<Props> = ({
             </div>
           )}
           {!search.ragHintSeen && !search.hasAttemptedSearch && (
-            <div className="mb-2 flex items-start gap-2 rounded border-l-2 border-primary bg-surface2 p-2">
+            <div className="mb-2 flex items-start gap-2 rounded bg-surface2 p-2">
               <div className="flex-1">
                 <p className="text-xs text-text">{t("sidepanel:rag.hint.message", "Search your knowledge base and insert results into your message.")}</p>
               </div>
