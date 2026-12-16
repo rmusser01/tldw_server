@@ -1688,6 +1688,7 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
             "tldw_Server_API/tests/Workspaces/test_workspace_context_api.py",
             "tldw_Server_API/tests/Workspaces/test_workspace_job_status.py",
             "tldw_Server_API/tests/Workspaces/test_workspace_note_edits.py",
+            "tldw_Server_API/tests/Workspaces/test_workspace_mutation_retries.py",
             "tldw_Server_API/tests/Workspaces/test_workspace_migration_creation.py",
             "tldw_Server_API/tests/Workspaces/test_research_quick_note_links.py",
             "tldw_Server_API/tests/Workspaces/test_workspace_research_runs.py",
