@@ -725,3 +725,25 @@ async def test_postgres_share_endpoint_maps_duplicate_to_conflict(
             user,
         )
     assert exc_info.value.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_postgres_full_length_share_password(isolated_test_environment) -> None:
+    """The existing text column retains the complete encoded share password."""
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+    from tldw_Server_API.app.core.AuthNZ.initialize import setup_database
+    from tldw_Server_API.app.core.AuthNZ.repos.shared_workspace_repo import SharedWorkspaceRepo
+    from tldw_Server_API.app.core.Sharing.share_token_service import ShareTokenService
+
+    await setup_database()
+    pool = await get_db_pool()
+    owner = await _create_test_user(pool, username="share-owner", email="share-owner@example.test")
+    service = ShareTokenService(SharedWorkspaceRepo(pool))
+    value = "界" * 128
+    token = await service.generate_token(
+        resource_type="workspace", resource_id="workspace", owner_user_id=owner, password=value
+    )
+    saved = await service.validate_token(token["raw_token"])
+    assert saved is not None
+    assert await service.verify_password(saved, value)
+    assert not await service.verify_password(saved, value[:-1] + "x")
