@@ -2459,6 +2459,7 @@ def registration_invitation_role(
                 or invitation.get("email") != email.lower()
                 or expires.tzinfo is None
                 or expires <= datetime.now(timezone.utc)
+                or not isinstance(role, str)
                 or role not in _INVITATION_ROLES
             ):
                 return None
