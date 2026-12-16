@@ -77,3 +77,31 @@ it("uses the offset level for accessible ST headings with an explicit aria-level
   expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1)
   expect(screen.getByRole("heading", { name: "Raw title", level: 2 })).toHaveProperty("tagName", "H2")
 })
+
+it("keeps ARIA and native headings in one compatibility reply outline", () => {
+  const message = [
+    '<div role="heading" aria-level="1" id="summary">Reply <em>summary</em></div>',
+    "#### Evidence",
+    '<div role="heading" aria-level="6">Detail</div>',
+    '<div role="heading">Next</div>',
+    '<div role="list"><div role="listitem" aria-level="1">Item</div></div>'
+  ].join("\n\n")
+  render(<Markdown message={message} richTextModeOverride="st_compat" nestHeadings headingOffset={1} />)
+  const summary = screen.getByRole("heading", { name: "Reply summary", level: 4 })
+  expect(summary).toHaveAttribute("id", "summary")
+  expect(summary.querySelector("em")).toHaveTextContent("summary")
+  expect(screen.getByRole("heading", { name: "Evidence", level: 5 })).toBeVisible()
+  expect(screen.getByRole("heading", { name: "Detail", level: 6 })).toBeVisible()
+  expect(screen.getByRole("heading", { name: "Next", level: 5 })).toBeVisible()
+  expect(screen.getByRole("listitem")).toHaveAttribute("aria-level", "1")
+})
+
+it("applies standalone offsets to ARIA headings only when requested", () => {
+  const message = '<div role="heading" aria-level="1">Title</div><div role="heading" aria-level="9">Deep</div>'
+  const { rerender } = render(<Markdown message={message} richTextModeOverride="st_compat" />)
+  expect(screen.getByRole("heading", { name: "Title", level: 1 })).toBeVisible()
+  expect(screen.getByRole("heading", { name: "Deep" })).toHaveAttribute("aria-level", "9")
+  rerender(<Markdown message={message} richTextModeOverride="st_compat" headingOffset={1} />)
+  expect(screen.getByRole("heading", { name: "Title", level: 2 })).toBeVisible()
+  expect(screen.getByRole("heading", { name: "Deep", level: 6 })).toBeVisible()
+})

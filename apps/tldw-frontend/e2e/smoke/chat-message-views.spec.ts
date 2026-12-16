@@ -158,6 +158,31 @@ test('message view options stay on screen with reduced motion', async ({ page })
   await expect(page.locator('[data-testid="chat-message"][data-role="assistant"]')).toHaveAttribute('data-message-view', 'conversation');
 });
 
+test('compatibility headings stay below the speaker across message views', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('chatRichTextMode', JSON.stringify('st_compat')));
+  await prepare(page, 'light');
+  await page.evaluate(() => {
+    const store = (window as unknown as { __tldw_useStoreMessageOption: typeof useStoreMessageOption }).__tldw_useStoreMessageOption;
+    const [question, answer] = store.getState().messages;
+    store.getState().setMessages([question, {
+      ...answer,
+      message: '<div role="heading" aria-level="1">Reply summary</div>\n\n#### Supporting evidence',
+    }]);
+  });
+  const log = page.getByRole('log', { name: 'Chat messages' });
+  const reply = log.getByRole('article', { name: /^Assistant message 2 of 2/ });
+  for (const view of ['Transcript', 'Roleplay', 'Research']) {
+    if (view !== 'Transcript') await chooseView(page, view);
+    await page.getByRole('link', { name: 'Skip to messages' }).press('Enter');
+    await expect(log).toBeFocused();
+    await page.keyboard.press('Alt+ArrowUp');
+    await expect(reply).toBeFocused();
+    await expect(reply.getByRole('heading', { level: 2 })).toHaveCount(1);
+    await expect(reply.getByRole('heading', { name: 'Reply summary', level: 3 })).toBeVisible();
+    await expect(reply.getByRole('heading', { name: 'Supporting evidence', level: 4 })).toBeVisible();
+  }
+});
+
 test('keyboard readers can enter either end of a virtualized chat and follow its outline', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.setViewportSize({ width: 390, height: 844 });

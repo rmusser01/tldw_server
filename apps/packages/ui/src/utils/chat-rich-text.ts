@@ -152,18 +152,18 @@ export const sanitizeChatRichHtml = (html: string): string => {
 // when a reply starts at ## or jumps from, for example, # to ####.
 export const createChatHeadingOutline = () => {
   const ranks: number[] = []
-  return (tag: string) => {
-    const rank = Number(tag[1])
+  return (rank: number) => {
     while (ranks.length && ranks[ranks.length - 1] >= rank) ranks.pop()
     ranks.push(rank)
-    return `h${Math.min(6, 2 + ranks.length)}`
+    return Math.min(6, 2 + ranks.length)
   }
 }
 
 export const prepareChatRichHtmlForDisplay = (
   html: string,
   allowExternalImages: boolean,
-  nestHeadings = false
+  nestHeadings = false,
+  headingOffset = 0
 ): string => {
   const raw = String(html || "")
   if (typeof DOMParser === "undefined") return raw
@@ -210,19 +210,28 @@ export const prepareChatRichHtmlForDisplay = (
     img.classList.add("rounded-md", "border", "border-border")
   }
 
-  if (nestHeadings) {
-    const nextHeading = createChatHeadingOutline()
-    for (const heading of doc.querySelectorAll("h1, h2, h3, h4, h5, h6")) {
-      heading.removeAttribute("aria-level")
+  if (nestHeadings || headingOffset) {
+    const nextHeading = nestHeadings ? createChatHeadingOutline() : undefined
+    for (const heading of doc.querySelectorAll('h1,h2,h3,h4,h5,h6,[role="heading" i]')) {
       const tag = heading.localName
-      const nestedTag = nextHeading(tag)
-      if (nestedTag === tag) continue
+      const native = /^h[1-6]$/.test(tag)
+      const level = native ? Number(tag[1]) : Number(heading.getAttribute("aria-level"))
+      // ARIA headings default to level two when the author omits a valid level.
+      const rank = Number.isInteger(level) && level > 0 ? level : 2
+      const nestedRank = nextHeading?.(rank) ?? rank
+      const displayRank = Math.min(6, nestedRank + headingOffset)
+      if (!native) {
+        heading.setAttribute("aria-level", String(displayRank))
+        continue
+      }
 
-      const nested = doc.createElement(nestedTag)
+      heading.removeAttribute("aria-level")
+      if (displayRank === rank) continue
+      const nested = doc.createElement(`h${displayRank}`)
       for (const { name, value } of heading.attributes) {
         nested.setAttribute(name, value)
       }
-      nested.dataset.chatMarkdownHeading = tag
+      if (nestedRank !== rank) nested.dataset.chatMarkdownHeading = tag
       nested.append(...heading.childNodes)
       heading.replaceWith(nested)
     }
@@ -234,12 +243,13 @@ export const prepareChatRichHtmlForDisplay = (
 export const renderStCompatMarkdownToHtml = (
   markdown: string,
   allowExternalImages: boolean,
-  nestHeadings = false
+  nestHeadings = false,
+  headingOffset = 0
 ): string => {
   const preprocessed = preprocessStCompatMarkdown(String(markdown || ""))
   const rawRendered = stCompatMarked.parse(preprocessed)
   const renderedHtml =
     typeof rawRendered === "string" ? rawRendered : String(preprocessed)
   const safeHtml = sanitizeChatRichHtml(renderedHtml)
-  return prepareChatRichHtmlForDisplay(safeHtml, allowExternalImages, nestHeadings)
+  return prepareChatRichHtmlForDisplay(safeHtml, allowExternalImages, nestHeadings, headingOffset)
 }

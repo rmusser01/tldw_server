@@ -67,7 +67,7 @@ const rehypeChatHeadings = () => (tree: MarkdownParent) => {
       if (child.type !== "element") continue
       if (/^h[1-6]$/.test(child.tagName)) {
         const original = child.tagName
-        child.tagName = nextHeading(original)
+        child.tagName = `h${nextHeading(Number(original[1]))}`
         if (original !== child.tagName) {
           child.properties["data-chat-markdown-heading"] = original
         }
@@ -436,26 +436,12 @@ function MarkdownContent({
   const processedMessage = React.useMemo(() => preprocessLaTeX(message), [message])
   const stCompatHtml = React.useMemo(() => {
     if (richTextMode !== "st_compat") return ""
-    const html = renderStCompatMarkdownToHtml(
+    return renderStCompatMarkdownToHtml(
       processedMessage,
       resolvedAllowExternalImages,
-      nestHeadings
+      nestHeadings,
+      resolvedHeadingOffset
     )
-    if (!resolvedHeadingOffset || typeof DOMParser === "undefined") return html
-    const doc = new DOMParser().parseFromString(html, "text/html")
-    for (const heading of Array.from(doc.querySelectorAll("h1,h2,h3,h4,h5,h6"))) {
-      const level = Number(heading.tagName.slice(1))
-      const replacement = doc.createElement(
-        `h${Math.min(6, level + resolvedHeadingOffset)}`
-      )
-      for (const attribute of Array.from(heading.attributes)) {
-        if (attribute.name === "aria-level") continue
-        replacement.setAttribute(attribute.name, attribute.value)
-      }
-      replacement.append(...Array.from(heading.childNodes))
-      heading.replaceWith(replacement)
-    }
-    return doc.body.innerHTML
   }, [
     nestHeadings,
     processedMessage,
