@@ -10,7 +10,9 @@ All 109 component tests passed, including pending, accepted, rejected and abando
 
 ## 2. PostgreSQL (TASK-16480)
 
-In progress. Exercise two users and the RPG schema on an isolated live PostgreSQL database with the project fixture. Check event persistence, retries, membership, continuation and SQLite compatibility.
+Complete. PostgreSQL rejected the SQLite foreign-key pragma during initial schema creation. RPG now uses the backend catalog, identity columns, a text chat link, returned IDs, named count columns and the backend uniqueness exception. Concurrent first requests use a transaction-scoped advisory lock on PostgreSQL.
+
+The restricted PostgreSQL fixture covered an independent player, move and message receipts, chat linking, a pending proposal, revocation and a continued board. All 275 RPG tests passed including the SQLite cases. Ruff passed. Bandit reported no findings in the changed production code. TASK-16482 tracks a pool timeout during longer live polling.
 
 ## 3. AI GM playthrough (TASK-16481)
 

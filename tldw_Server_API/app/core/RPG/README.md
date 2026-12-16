@@ -6,7 +6,7 @@ The API stores campaigns, sessions, append-only events, snapshots and reviewable
 
 ## Storage Model
 
-RPG data lives in the authenticated user's ChaChaNotes database, alongside the rest of the user's local/self-hosted data. `RPGRepository.initialized(db)` ensures the RPG tables exist before use.
+RPG data lives in the authenticated user's ChaChaNotes database, alongside the rest of the user's local/self-hosted data. `RPGRepository.initialized(db)` ensures the RPG tables exist before use. SQLite uses the owner’s database file. PostgreSQL uses the configured ChaCha content database, with owner-scoped queries and transactional schema creation. The application role needs permission to create the tables on first use.
 
 The main tables are:
 
@@ -288,4 +288,4 @@ The owner records `board.set` and `board.moved` through the events endpoint. A b
 {"board_id":"harbor","actor_id":"pilot","x":2,"y":1,"expected_last_event_sequence":14}
 ```
 
-Refresh after a conflict and review the updated board before moving again. On a lost response, retry with the same key and body.
+When a player moves immediately after sending a public action, the workspace waits for the action receipt and uses its confirmed `sequence_number` if the shared view is still behind. If the post fails or the player leaves before confirmation, the queued move is discarded. Another writer can still advance the session. Refresh after a conflict and review the updated board before moving again. On a lost response, retry with the same key and body.
