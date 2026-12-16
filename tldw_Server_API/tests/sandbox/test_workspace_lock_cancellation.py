@@ -204,3 +204,51 @@ async def test_cancel_again_during_unlock_cannot_abandon_the_handle(
         await asyncio.wait_for(owner, 2)
     assert await asyncio.to_thread(released.wait, 2)
     assert await asyncio.wait_for(_probe(svc, "upload"), 2) == str(tmp_path)
+
+
+async def test_cancel_during_write_worker_does_not_close_fd_while_in_use(
+    svc: service.SandboxService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cancelling while a chunk write is active waits for the write before closing/unlinking."""
+    writing = threading.Event()
+    resume = threading.Event()
+    write_errors: list[BaseException] = []
+    prepared: list[tuple[int, str]] = []
+    orig_prepare = sandbox._prepare_temp_target_sync
+    orig_write = sandbox._write_fd_chunk_sync
+
+    def record_prepare(target: str) -> tuple[int, str, int]:
+        fd, temp_path, existing_size = orig_prepare(target)
+        prepared.append((fd, temp_path))
+        return fd, temp_path, existing_size
+
+    def slow_write(fd: int, chunk: bytes) -> None:
+        writing.set()
+        assert resume.wait(4)
+        try:
+            orig_write(fd, chunk)
+        except BaseException as exc:  # pragma: no cover
+            write_errors.append(exc)
+            raise
+
+    monkeypatch.setattr(sandbox, "_prepare_temp_target_sync", record_prepare)
+    monkeypatch.setattr(sandbox, "_write_fd_chunk_sync", slow_write)
+    upload = UploadFile(io.BytesIO(b"hello-world"), filename="in-flight.txt")
+    task = asyncio.create_task(_upload(upload))
+    try:
+        assert await asyncio.to_thread(writing.wait, 2)
+        task.cancel()
+        await asyncio.sleep(0.05)
+        assert not task.done()
+    finally:
+        resume.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, 2)
+    assert not write_errors
+    assert len(prepared) == 1
+    fd, temp_path = prepared[0]
+    with pytest.raises(OSError):
+        os.fstat(fd)
+    assert not Path(temp_path).exists()
+    assert not (tmp_path / "in-flight.txt").exists()
+    assert await asyncio.wait_for(_probe(svc, "upload"), 2) == str(tmp_path)
