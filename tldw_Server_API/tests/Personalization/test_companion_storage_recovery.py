@@ -224,3 +224,33 @@ def test_purge_blocks_recovery_from_offline_store_after_opt_in(legacy_id: str, t
     assert recovered.get_memory(fresh_id, OWNER) is not None  # nosec B101
     assert recovered.memory_counts(OWNER) == 1  # nosec B101
     assert recovered.get_or_create_profile(OWNER)["enabled"] == 1  # nosec B101
+
+
+@pytest.mark.parametrize(("purged_id", "offline_id"), [(HMAC32, SHA32), (SHA32, HMAC32)])
+def test_imported_pre_upgrade_purge_survives_opt_in_and_late_recovery(
+    purged_id: str, offline_id: str, tmp_path: Path
+) -> None:
+    """Old profiles recorded a purge only in purged_at, which opt-in clears."""
+    stale = PersonalizationDB.for_user(offline_id)
+    stale.add_semantic_memory(SemanticMemory(user_id=OWNER, content="before purge"))
+    folder = tmp_path / offline_id
+    offline = folder.rename(tmp_path / "offline")
+
+    legacy = PersonalizationDB.for_user(purged_id)
+    legacy.update_profile(OWNER, enabled=1)
+    legacy.purge_user(OWNER)
+    with legacy.transaction() as conn:
+        conn.execute("DROP TABLE personalization_legacy_imports")
+        conn.execute("DROP TABLE personalization_schema_migrations")
+
+    preferred = PersonalizationDB.for_user(resolve_companion_storage_user_id(OWNER))
+    recovered = get_personalization_db_for_user(USER)
+    assert recovered.db_path == preferred.db_path  # nosec B101  # pytest assertion
+    assert recovered.get_or_create_profile(OWNER)["purged_at"]  # nosec B101  # pytest assertion
+    recovered.update_profile(OWNER, enabled=1)
+    fresh = recovered.add_semantic_memory(SemanticMemory(user_id=OWNER, content="after opt-in"))
+
+    offline.rename(folder)
+    reopened = get_personalization_db_for_user(USER)
+    assert reopened.get_memory(fresh, OWNER) is not None  # nosec B101  # pytest assertion
+    assert reopened.memory_counts(OWNER) == 1  # nosec B101  # pytest assertion

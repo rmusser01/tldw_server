@@ -660,6 +660,15 @@ class PersonalizationDB:
                 )
                 conn.execute(statement.format(table=table, columns=columns), (user_id,))
 
+            # A read-only source may predate import receipts. Preserve the purge
+            # of the winning profile before a later opt-in clears purged_at.
+            conn.execute(
+                "INSERT INTO personalization_legacy_imports (user_id, storage_id) "
+                "SELECT user_id, '*' FROM profiles WHERE user_id = ? AND purged_at IS NOT NULL "
+                "ON CONFLICT DO NOTHING",
+                (user_id,),
+            )
+
     # Profiles
     def list_profile_user_ids(self) -> list[str]:
         with self._lock:
