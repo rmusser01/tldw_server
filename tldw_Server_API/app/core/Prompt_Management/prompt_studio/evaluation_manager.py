@@ -26,7 +26,7 @@ from ....core.Provider_Credentials.provider_credential_runtime import (
     is_runtime_issued_provider_call_credentials,
 )
 from ....core.testing import is_test_mode
-from .execution_selection import execution_selection
+from .execution_selection import execution_selection, stored_case_ids
 from .gateway_call import call_prompt_studio_llm
 from .test_runner import TestRunner
 
@@ -138,8 +138,11 @@ class EvaluationManager:
 
         if evaluation_record.get("prompt_id") != prompt_id:
             raise ValueError("Prompt does not match the persisted evaluation")
+        saved_ids = stored_case_ids(evaluation_record.get("test_case_ids"))
+        if saved_ids is None or saved_ids != stored_case_ids(test_case_ids):
+            raise ValueError("Requested test cases do not match the persisted evaluation")
         prompt, test_cases = execution_selection(
-            self.db, prompt_id, test_case_ids, project_id=evaluation_record.get("project_id")
+            self.db, prompt_id, saved_ids, project_id=evaluation_record.get("project_id")
         )
         eval_uuid = evaluation_record.get("uuid")
         _log = logger.bind(
@@ -353,7 +356,8 @@ class EvaluationManager:
         model_configs: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Create and run an evaluation asynchronously."""
-        prompt, _ = execution_selection(self.db, prompt_id, test_case_ids)
+        prompt, test_cases = execution_selection(self.db, prompt_id, test_case_ids)
+        test_case_ids = [int(case["id"]) for case in test_cases]
         evaluation_record = self.db.create_evaluation(
             prompt_id=prompt_id,
             project_id=prompt.get("project_id"),

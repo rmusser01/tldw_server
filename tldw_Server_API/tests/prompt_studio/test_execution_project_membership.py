@@ -80,6 +80,9 @@ async def test_existing_evaluation_cannot_switch_project_or_drop_cases(studio):
         (studio.other_prompt, [studio.foreign]),
         (studio.prompt, [studio.valid[0], studio.foreign]),
         (studio.prompt, [studio.valid[0], 999999]),
+        (studio.prompt, []),
+        (studio.prompt, studio.valid[:1]),
+        (studio.prompt, studio.valid[::-1]),
     ]:
         with pytest.raises(ValueError):
             await manager.run_evaluation_with_existing_record(
@@ -87,19 +90,55 @@ async def test_existing_evaluation_cannot_switch_project_or_drop_cases(studio):
                 prompt_id=prompt_id,
                 test_case_ids=ids,
             )
+    db.delete_test_case(studio.valid[1])
+    with pytest.raises(ValueError, match="test case"):
+        await manager.run_evaluation_with_existing_record(
+            evaluation_id=record["id"], prompt_id=studio.prompt, test_case_ids=studio.valid
+        )
     assert db.get_evaluation(record["id"]) == record
     studio.provider.assert_not_called()
 
 
-async def test_valid_selection_executes_and_persists_all_cases(studio):
+@pytest.mark.parametrize("stale", ["project", "prompt", "partial", "duplicate", "model"])
+async def test_stale_queue_cannot_run_or_mark_another_evaluation_failed(studio, monkeypatch, stale):
+    db = studio.db
+    record = db.create_evaluation(
+        project_id=studio.project,
+        prompt_id=studio.prompt,
+        test_case_ids=studio.valid,
+        model_configs=[{"provider": "ollama", "model": "test"}],
+    )
+    processor = JobProcessor(db)
+    runner = AsyncMock(side_effect=AssertionError("unexpected dispatch"))
+    monkeypatch.setattr(processor, "_execute_test_case", runner)
+    update = Mock(wraps=db.update_evaluation)
+    monkeypatch.setattr(db, "update_evaluation", update)
+    payload = {
+        "project": {"project_id": studio.other_project},
+        "prompt": {"prompt_id": studio.other_prompt},
+        "partial": {"test_case_ids": studio.valid[:1]},
+        "duplicate": {"test_case_ids": [studio.valid[0]] * 2},
+        "model": {"model_configs": [{"provider": "ollama", "model": "other"}]},
+    }[stale]
+    with pytest.raises(ValueError, match="persisted evaluation|queued test case"):
+        await processor.process_evaluation_job(payload, record["id"])
+    runner.assert_not_called()
+    update.assert_not_called()
+
+
+@pytest.mark.parametrize("repeat", [False, True])
+async def test_valid_selection_executes_and_persists_all_cases(studio, repeat):
+    first, second = studio.valid
+    requested = [second, first, second] if repeat else [second, first]
     result = await EvaluationManager(studio.db).run_evaluation_async(
         studio.prompt,
-        studio.valid,
+        requested,
         provider="ollama",
         model="test",
     )
     assert result["status"] == "completed"
-    assert {item["test_case_id"] for item in result["results"]} == set(studio.valid)
+    stored_ids = studio.db.get_evaluation(result["id"])["test_case_ids"]
+    assert [item["test_case_id"] for item in result["results"]] == stored_ids == [second, first]
     assert studio.db.list_test_runs(studio.project)["pagination"]["total"] == 2
     assert studio.db.list_test_runs(studio.other_project)["test_runs"] == []
     assert studio.provider.call_count == 2

@@ -5,8 +5,24 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
+from pydantic import PositiveInt, TypeAdapter, ValidationError
+
 if TYPE_CHECKING:
     from ...DB_Management.PromptStudioDatabase import PromptStudioDatabase
+
+
+_CASE_IDS = TypeAdapter(list[PositiveInt])
+
+
+def stored_case_ids(value: Any) -> list[int] | None:
+    """Keep legacy numeric IDs, without treating a scalar or a boolean as a case."""
+    if not isinstance(value, list) or any(isinstance(case_id, bool) for case_id in value):
+        return None
+    try:
+        identifiers: list[int] = _CASE_IDS.validate_python(value)
+        return identifiers
+    except ValidationError:
+        return None
 
 
 class ProjectSelectionError(ValueError):
