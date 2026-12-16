@@ -46,6 +46,8 @@ Keep the trial off while participant feedback is pending. The existing Chat rena
 
 TASK-16566 · #3132 S6. In a disposable WebUI profile, run `localStorage.setItem("ff_workspaceNewMenu", "true")` and reload. Use sample conversations and notes. Restore the default with `localStorage.removeItem("ff_workspaceNewMenu")` and reload.
 
+Before a session, run `./node_modules/.bin/playwright test e2e/smoke/workspace-trials.spec.ts --project=chromium --workers=1` from `apps/tldw-frontend`. This [keyboard check](../../../apps/tldw-frontend/e2e/smoke/workspace-trials.spec.ts) enables all five trials in an isolated profile. At 390px, the first item must keep focus inside the navigation drawer and Escape must return focus to **New…**. At both widths, check that the first action matches the current page and that the second opens the other workspace.
+
 Ask participants to start a note and a chat from each page using the expanded rail, collapsed rail and narrow drawer. Observe whether they find both actions, understand why the current page’s action comes first and can dismiss the menu by keyboard. Check that Notes keeps chat history out of the rail. Try starting a second note with a draft in progress and cancelling a temporary chat reset. Confirm that cancellation keeps the drawer open and preserves the chat.
 
 Keep the menu off by default pending participant feedback.
