@@ -12,6 +12,7 @@ from hypothesis import strategies as st
 
 from tldw_Server_API.app.api.v1.endpoints import chunking, chunking_templates
 from tldw_Server_API.app.core import Chunking
+from tldw_Server_API.app.core.Chunking.strategies.json_xml import JSONChunkingStrategy
 from tldw_Server_API.app.core.Chunking.templates import TemplateProcessor
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 from tldw_Server_API.app.core.LLM_Calls import Summarization_General_Lib
@@ -254,11 +255,12 @@ def test_apply_explicit_none_overrides_preserve_aliases_clamp_and_engine(catalog
             "config": {"max_size": 20, "overlap": 10, "chunkable_key": "items", "engine": "heuristic"},
         }
     )
+    source = json.dumps({"data": [0], "items": [1, 2, 3, 4]})
     response = client.post(
         APPLY,
         json={
             "template_name": NAME,
-            "text": json.dumps({"items": [1, 2, 3, 4]}),
+            "text": source,
             "override_options": {
                 "max_size": 3,
                 "overlap": None,
@@ -273,7 +275,11 @@ def test_apply_explicit_none_overrides_preserve_aliases_clamp_and_engine(catalog
     assert applied["max_size"] == 3
     assert applied["overlap"] == 2
     assert applied["proposition_engine"] == "llm"
-    assert [json.loads(row)["items"] for row in response.json()["chunks"]] == [[1, 2, 3], [2, 3, 4], [3, 4], [4]]
+    # The template must select the saved key and follow the strategy's window boundaries.
+    expected = JSONChunkingStrategy().chunk(source, max_size=3, overlap=2, chunkable_key="items")
+    chunks = [json.loads(row) for row in response.json()["chunks"]]
+    assert [row["items"] for row in chunks[:2]] == [[1, 2, 3], [2, 3, 4]]
+    assert chunks == [json.loads(row) for row in expected]
 
 
 @given(

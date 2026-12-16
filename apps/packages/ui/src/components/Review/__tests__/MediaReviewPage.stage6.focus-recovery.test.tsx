@@ -405,7 +405,7 @@ describe("MediaReviewPage stage6 focus recovery", () => {
   const getResultRowByTitle = (title: string): HTMLElement => {
     const list = screen.getByTestId("media-review-results-list")
     const text = within(list).getByText(title)
-    const row = text.closest('[role="button"]')
+    const row = text.closest('[data-testid="media-review-result-row"]')
     if (!row) throw new Error(`Missing row for title: ${title}`)
     return row as HTMLElement
   }
@@ -435,8 +435,7 @@ describe("MediaReviewPage stage6 focus recovery", () => {
       expect(screen.getByTestId('media-review-selection-count')).toHaveTextContent('0 selected')
     })
 
-    const row = getResultRowByTitle("Item 4")
-    row.focus()
+    within(screen.getByTestId("media-review-results-list")).getByRole("button", { name: "Item 4" }).focus()
     selectItemByCheckbox("Item 4")
 
     await waitFor(() => {
@@ -459,7 +458,9 @@ describe("MediaReviewPage stage6 focus recovery", () => {
 
     await waitFor(() => {
       expect(screen.getByTestId('media-review-selection-count')).toHaveTextContent('1 selected')
-      expect(getResultRowByTitle("Item 4")).toHaveFocus()
+      expect(
+        within(screen.getByTestId("media-review-results-list")).getByRole("button", { name: "Item 4" })
+      ).toHaveFocus()
     })
   })
 

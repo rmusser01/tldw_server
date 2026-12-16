@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import inspect
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
@@ -150,7 +151,7 @@ class _PostgresRoleDb:
         normalized = " ".join(concrete.split()).lower()
         if "source_tag" not in normalized:
             raise AssertionError(f"Unexpected PostgreSQL fetch: {query}")
-        if "for update" in normalized:
+        if re.search(r"for (no key )?update", normalized):
             self.events.append("lock-user")
         if not self.state.user_exists:
             return []

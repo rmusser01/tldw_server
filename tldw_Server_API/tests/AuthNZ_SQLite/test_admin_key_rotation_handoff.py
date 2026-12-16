@@ -10,6 +10,7 @@ from fastapi import FastAPI
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
 from tldw_Server_API.app.api.v1.endpoints.admin import admin_api_keys
+from tldw_Server_API.app.core.AuthNZ.api_key_manager import get_api_key_manager
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.migrations import ensure_authnz_tables
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
@@ -69,3 +70,25 @@ async def test_virtual_key_creation_persists_only_the_selected_llm_endpoints(adm
     rows = listed.json()
     assert {row["name"] for row in rows} == {"chat.completions", "embeddings"}
     assert all(row["scope"] and "last_used_at" in row and "key" not in row for row in rows)
+
+
+@pytest.mark.asyncio
+async def test_virtual_key_delete_revokes_the_key_of_the_named_user_only(admin_key_client):
+    """The admin delete revokes the virtual key, only under its owner's path (TASK-16070)."""
+    client, ids, db_path = admin_key_client
+    created = (await client.post(f"/admin/users/{ids[0]}/virtual-keys", json={"name": "v"})).json()
+    key_id, raw = created["id"], created["key"]
+    manager = await get_api_key_manager()
+    wrong_owner = await client.delete(f"/admin/users/{ids[1]}/virtual-keys/{key_id}")
+    valid_before = await manager.validate_api_key(raw, record_usage=False)
+    first = await client.delete(f"/admin/users/{ids[0]}/virtual-keys/{key_id}")
+    second = await client.delete(f"/admin/users/{ids[0]}/virtual-keys/{key_id}")
+    with sqlite3.connect(db_path) as db:
+        status = db.execute("SELECT status FROM api_keys WHERE id = ?", (key_id,)).fetchone()[0]
+
+    assert (wrong_owner.status_code, wrong_owner.json()) == (404, {"detail": "API key not found"})
+    assert valid_before is not None
+    assert (first.status_code, first.json()["message"]) == (200, f"Virtual key {key_id} revoked")
+    assert (second.status_code, second.json()) == (404, {"detail": "API key not found"})
+    assert status == "revoked"
+    assert await manager.validate_api_key(raw, record_usage=False) is None

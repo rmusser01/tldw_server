@@ -141,7 +141,7 @@ async def test_concurrent_public_submissions_return_the_persisted_id(pg_config, 
             return payload
 
         # Both callers saw a cache miss before either reservation committed.
-        async def miss(_key):
+        async def miss(_key, _owner):
             return None
 
         backend = scheduler.backend

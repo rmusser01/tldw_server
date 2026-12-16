@@ -22,6 +22,7 @@ const playgroundBasics: TutorialDefinition = {
   steps: [
     {
       target: '[data-testid="model-selector"], [data-testid="chat-input"]',
+      pointTarget: '[data-testid="model-selector"]',
       titleKey: "tutorials:playground.basics.modelTitle",
       titleFallback: "Choose a Model",
       contentKey: "tutorials:playground.basics.modelContent",
@@ -51,15 +52,19 @@ const playgroundBasics: TutorialDefinition = {
     {
       target:
         '[data-testid="composer-options-toggle"], [data-testid="chat-input"]',
+      pointTarget: '[data-testid="composer-options-toggle"]',
       titleKey: "tutorials:playground.basics.customizeTitle",
       titleFallback: "Customize Responses",
       contentKey: "tutorials:playground.basics.customizeContent",
       contentFallback:
-        "A system prompt guides how the assistant replies. Use chat customization controls to choose one or adjust the response; create reusable prompts in the Prompts workspace.",
+        "Tools holds what this chat uses: Sources, Web search, Instructions, Character, Style and Model tools, plus Interactive answer for your next message. Create reusable instructions in the Prompts workspace.",
       placement: "bottom"
     },
     {
       target: '[data-testid="chat-input"]',
+      pointTarget:
+        '[data-testid="new-chat-button"], [data-testid="chat-sidebar-new-chat"]',
+      pointHelp: { key: "common:shortcuts.newChat", fallback: "Start new chat" },
       titleKey: "tutorials:playground.basics.newChatTitle",
       titleFallback: "Start Fresh",
       contentKey: "tutorials:playground.basics.newChatContentV2",
@@ -89,10 +94,10 @@ const playgroundTools: TutorialDefinition = {
     {
       target: '[data-testid="tools-button"]',
       titleKey: "tutorials:playground.tools.toolsButtonTitle",
-      titleFallback: "Tools & Attachments",
+      titleFallback: "More tools",
       contentKey: "tutorials:playground.tools.toolsButtonContent",
       contentFallback:
-        "Open Search & Context, upload files, configure MCP tools, and more advanced features here.",
+        "More tools holds image generation, OCR for attached images, web search settings, voice settings and the raw chat view.",
       placement: "top",
       disableBeacon: true
     },
@@ -126,10 +131,10 @@ const playgroundTools: TutorialDefinition = {
     {
       target: '[data-testid="mcp-tools-toggle"]',
       titleKey: "tutorials:playground.tools.mcpTitle",
-      titleFallback: "MCP Tools",
+      titleFallback: "Model tools",
       contentKey: "tutorials:playground.tools.mcpContent",
       contentFallback:
-        "MCP (Model Context Protocol) tools let the AI interact with external services and execute actions on your behalf.",
+        "Model tools let the model call tools from your connected MCP servers. Choose Off, Auto or Always.",
       placement: "top"
     }
   ]

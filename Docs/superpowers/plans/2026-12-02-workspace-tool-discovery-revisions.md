@@ -211,6 +211,14 @@
 - The ordinary MCP permission reader and the preview snapshot keep separate adapters. The compatibility, middleware, migration-structure, and workflow selection passed 410 cases. A separate preview, Hub migration, and non-owner runtime selection passed 315 of 316 cases with disposable SQLite and PostgreSQL 18 fixtures, including the AuthNZ rerun with its own test database. The remaining document-store test reproduced the same 30-second checkout timeout on Dev: its two ChaCha handles occupy a two-slot pool before an independent third checkout.
 - The Docs and Backlog selection passed 226 checks. Three failures reproduced on Dev with identical diagnostics: two checks for stale published mirrors and one strict build with ten broken-link warnings. These failures were not changed or waived. Superpowers independently reviewed the replay. No serving deployment was contacted or qualified.
 
+### Post-Merge Verification (2026-12-10)
+
+[#4042](https://github.com/rmusser01/tldw_server/pull/4042) merged into dev as [`5dc32728de`](https://github.com/rmusser01/tldw_server/commit/5dc32728de8b5c2685ee5ec033b2e18a280712b0). The merge tree matched the reviewed head `250e7e3087`; its [Required Checks](https://github.com/rmusser01/tldw_server/actions/runs/48596588092) and [queue-started trusted license audit](https://github.com/rmusser01/tldw_server/actions/runs/48608604523) passed. This delivers the unmounted adapter, not a serving rollout.
+
+The non-owner document-store test reproduced its checkout timeout on that merge. The test now releases its two ChaCha checkouts before running the direct, empty-owner RLS checks, then tests owner deletion in a new operation. The fixture still owns the same two-slot pool and real non-owner role. All 14 focused PostgreSQL cases passed, including the independent preview reader and schema-drift cases. No production, migration, permission, or gate changes; ADR required: no. [ADR-080](../../ADR/080-chacha-postgres-checkouts-owned-by-entry-points.md) still governs checkout ownership and [ADR-121](../../ADR/121-workspace-tool-profile-admission.md) remains Proposed.
+
+The original five-suite selection covered the same 316 cases. In a three-worker run against one disposable PostgreSQL 18 cluster, 313 passed with teardown and three test bodies passed but hit PostgreSQL's shared lock-table limit during restricted-role teardown. Those exact three passed serially on a fresh disposable cluster without raising the lock limits. Across the runs all 316 cases passed; this is not a clean parallel verification or evidence about a serving pool.
+
 ## Before Exposing Preview
 
 - Plan the operator rollout for the actual AuthNZ database. Do not treat a historical database restore or a period without revision triggers as covered by a successful comparison.

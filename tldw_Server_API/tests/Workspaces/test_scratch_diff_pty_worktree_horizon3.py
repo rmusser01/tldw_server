@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import subprocess
+import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import FastAPI
@@ -16,6 +19,7 @@ from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_
 from tldw_Server_API.app.api.v1.endpoints.workspaces import router as workspaces_router
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.Orchestration_DB import OrchestrationDB
+from tldw_Server_API.app.core.Workspaces import pty_terminal_manager
 from tldw_Server_API.app.core.Workspaces.pty_terminal_manager import (
     PTYQuotaExceededError,
     PTYSessionManager,
@@ -33,6 +37,29 @@ from tldw_Server_API.app.core.Workspaces.turn_diff_service import (
     TurnDiffConflictError,
     TurnDiffService,
 )
+
+
+def test_host_pty_manager_imports_and_refuses_spawn_without_posix_modules() -> None:
+    script = """
+import asyncio
+import subprocess
+import sys
+
+sys.modules.update(dict.fromkeys(("fcntl", "pty", "termios")))
+from tldw_Server_API.app.core.Workspaces.pty_terminal_manager import PTYSessionManager, host_pty_supported
+
+assert not host_pty_supported()
+try:
+    PTYSessionManager().create_terminal(user_id=7, workspace_id="ws", cwd=".")
+except NotImplementedError:
+    pass
+else:
+    raise AssertionError("An unsupported host accepted a terminal spawn")
+"""
+    result = subprocess.run(  # nosec B603 - fixed local Python capability probe
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=15,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -166,6 +193,7 @@ def test_turn_diff_feedback_and_sha256_guarded_undo(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.skipif(os.name != "posix", reason="requires a real POSIX PTY")
 async def test_persistent_pty_detach_replay_resize_and_authority_isolation(tmp_path: Path) -> None:
     mgr = PTYSessionManager()
     meta = mgr.create_terminal(
@@ -347,12 +375,13 @@ def test_workspace_file_endpoints_and_adr050_close_fence(
     chacha_db.close_connection()
 
 
-def test_workspace_pty_security_gates_disabled_and_non_admin_rejected(
+def test_workspace_pty_security_gates_and_unsupported_platform(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from tldw_Server_API.app.core.AuthNZ import settings as auth_settings
 
+    monkeypatch.setattr(pty_terminal_manager, "pty", None)
     chacha_db = CharactersRAGDB(db_path=str(tmp_path / "chacha.db"), client_id="test_client")
     root_dir = tmp_path / "proj"
     root_dir.mkdir()
@@ -398,10 +427,39 @@ def test_workspace_pty_security_gates_disabled_and_non_admin_rejected(
     r_non_admin_close = client.delete(f"/api/v1/workspaces/{ws['id']}/terminals/pty_any")
     assert r_non_admin_close.status_code == 403
     assert r_non_admin_close.json()["detail"]["code"] == "workspace_pty_admin_required"
+
+    current_user_box[0] = SimpleNamespace(id=7, id_int=7, username="admin", roles=["admin"], is_admin=True)
+    rootless = chacha_db.workspace_store.upsert_workspace("ws-no-root", "Workspace without root")
+    no_root = client.post(f"/api/v1/workspaces/{rootless['id']}/terminals", json={})
+    assert no_root.status_code == 409
+    assert no_root.json()["detail"]["code"] == "workspace_no_root"
+
+    url = f"/api/v1/workspaces/{ws['id']}/terminals"
+    for response in (client.get(url), client.post(url, json={}), client.delete(f"{url}/pty_any")):
+        assert response.status_code == 501
+        assert response.json()["detail"]["code"] == "workspace_pty_unsupported_platform"
     chacha_db.close_connection()
 
 
 @pytest.mark.asyncio
+async def test_unsupported_platform_refuses_workspace_terminal_stream(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tldw_Server_API.app.api.v1.endpoints.workspaces import stream_workspace_terminal
+    from tldw_Server_API.app.core.AuthNZ import websocket_principal
+
+    monkeypatch.setenv("WORKSPACE_PTY_ENABLED", "1")
+    monkeypatch.setattr(pty_terminal_manager, "pty", None)
+    resolve = AsyncMock(return_value=SimpleNamespace(user_id=7, is_admin=True))
+    monkeypatch.setattr(websocket_principal, "resolve_ws_principal", resolve)
+    websocket = SimpleNamespace(close=AsyncMock())
+
+    await stream_workspace_terminal(websocket, "ws", "pty_any", from_seq=0)
+
+    resolve.assert_awaited_once_with(websocket, required_scope="write")
+    websocket.close.assert_awaited_once_with(code=1008, reason="workspace_pty_unsupported_platform")
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(os.name != "posix", reason="requires a real POSIX PTY")
 async def test_workspace_pty_minimal_env_strips_server_secrets_and_enforces_quota(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -533,13 +591,7 @@ def test_cross_workspace_idor_rejected_for_worktrees_and_terminals(
     app.dependency_overrides[get_chacha_db_for_user] = lambda: chacha_db
     client = TestClient(app)
 
-    term_a = isolated_pty_mgr.create_terminal(
-        user_id=7,
-        workspace_id=ws_a["id"],
-        cwd=repo_a,
-        authority_lane="user_cli",
-        shell="/bin/sh",
-    )
+    term_a = None
     try:
         # Cross-workspace worktree IDOR attempts from Workspace B against Workspace A's worktree MUST return 404
         r_diff = client.get(f"/api/v1/workspaces/{ws_b['id']}/worktrees/{wt_a['worktree_id']}/diff")
@@ -555,13 +607,27 @@ def test_cross_workspace_idor_rejected_for_worktrees_and_terminals(
         assert "not found" in str(r_discard.json()["detail"]).lower()
         assert Path(wt_a["worktree_path"]).is_dir()
 
+        if os.name != "posix":
+            unsupported = client.delete(f"/api/v1/workspaces/{ws_b['id']}/terminals/pty_any")
+            assert unsupported.status_code == 501
+            assert unsupported.json()["detail"]["code"] == "workspace_pty_unsupported_platform"
+            return
+
+        term_a = isolated_pty_mgr.create_terminal(
+            user_id=7,
+            workspace_id=ws_a["id"],
+            cwd=repo_a,
+            authority_lane="user_cli",
+            shell="/bin/sh",
+        )
         # Cross-workspace terminal IDOR attempt from Workspace B against Workspace A's terminal MUST return 404
         r_close = client.delete(f"/api/v1/workspaces/{ws_b['id']}/terminals/{term_a['terminal_id']}")
         assert r_close.status_code == 404
         assert "not found" in str(r_close.json()["detail"]).lower()
         assert len(isolated_pty_mgr.list_terminals(user_id=7, workspace_id=ws_a["id"])) == 1
     finally:
-        isolated_pty_mgr.close_terminal(terminal_id=term_a["terminal_id"], user_id=7, workspace_id=ws_a["id"])
+        if term_a is not None:
+            isolated_pty_mgr.close_terminal(terminal_id=term_a["terminal_id"], user_id=7, workspace_id=ws_a["id"])
         wt_svc.discard_worktree(worktree_id=wt_a["worktree_id"], repo_root=repo_a, workspace_id=ws_a["id"])
         orch_db.close()
         chacha_db.close_connection()

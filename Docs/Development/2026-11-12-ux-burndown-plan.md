@@ -273,6 +273,8 @@ parallel, because their files don't overlap.
   note.
 - **Wave 12c, after Wave 12:** the other chat and note writers, and the
   conversation-update routing [33].
+- **The scope of 12b and 12c** is in
+  `2026-11-12-ux-burndown/wave12b-12c-scope.md` [48–57].
 - **Waves 15 and 16, after the #3132 drafts:**
   - 15: Wave 10's frontend (10C–10E);
   - 16: #3609, export with images and XP-06 slice 2, Undo [43], AX-11,
@@ -425,6 +427,35 @@ every remaining item to be finished in this workstream:
 46. The extension composer's extra auth/me on multi-user is accepted and
     documented.
 47. Conversation pins (XP-18) are REST, mirroring note pins, after Wave 12.
+
+**Answered 2026-12-13** (Waves 12b and 12c, all as recommended; the
+evidence is in `2026-11-12-ux-burndown/wave12b-12c-scope.md`, which numbers
+them Q12b-1 to Q12c-7):
+
+48. Server-settled turns for Sync owners are published through the outbox
+    only. Applied capture at admission and settlement could refuse or slow
+    the save (Q8). This refines 37.
+49. An image in a server-settled turn is published as stored text, and the
+    image bytes stay on the server, as in 34. Image inputs aren't refused.
+50. Under Sync, the capture refusals for character chats and saved-question
+    Retry are lifted together with the completion refusal.
+51. Conversation updates (the PATCH, clustering and auto-tag) reach Sync
+    through a new outbox `update` kind with its own migration, not by
+    routing through the fenced capture. This refines 33's "routes".
+52. An update of a chat Sync never published is dropped. Publishing it
+    would enroll old chats as a side effect.
+53. Agent lessons publish their note creates and updates through the
+    outbox, and the apply becomes idempotent.
+54. The legacy regenerate re-parent stays server-local, recorded as a
+    known limit.
+55. Under Sync, single-tag link and unlink advance the note's revision when
+    the link set changes, after the synced-apply semantic fix.
+56. A data-subject erasure enqueues an id-only tombstone for each erased
+    message of a Sync owner. Content already in the append-only Sync log
+    isn't erased by this.
+57. Three bugs found while planning are fixed in 12c: the chat workflows
+    rows' `client_id`, the Workflows notes adapter's nested database path,
+    and the agent lessons apply's atomicity.
 
 The original questions:
 
@@ -1085,9 +1116,9 @@ existing drift.
 | 9 | Landed (#3953, 2026-12-04) |
 | 10 | Backend landed (#4529, 2026-12-11). Frontend (10C–10E) waits for the #3132 drafts [30]. Scope in `2026-11-12-ux-burndown/wave10-notes-scope.md` |
 | 11 | Planned: after Wave 12 and the side-panel drafts (see "Waves 12–17") |
-| 12 | In progress: #3182 outbox; scope in `2026-11-12-ux-burndown/wave12-outbox-scope.md` |
-| 12b, 12c | Planned: after Wave 12 [33, 37] |
-| 13 | In progress: frontend fixes (see "Waves 12–17") |
-| 14 | In progress: Graph and Notes data |
+| 12 | Landed (#5050, 2026-12-13). Log in `2026-11-12-ux-burndown/wave12-log.md`. A fix from the review after landing follows in its own PR |
+| 12b, 12c | Next: decisions 48–57 answered 2026-12-13; scope in `2026-11-12-ux-burndown/wave12b-12c-scope.md`. 12b lands first, after Wave 12's fix [37] |
+| 13 | Landed (#4765, 2026-12-12). Log in `2026-11-12-ux-burndown/wave13-log.md` |
+| 14 | Landed (#4812, 2026-12-13). Log in `2026-11-12-ux-burndown/wave14-log.md` |
 | 15, 16 | Planned: after the #3132 drafts [30, 38] |
 | 17 | Planned: the Sync v2 pin domain, after Wave 11 [36] |

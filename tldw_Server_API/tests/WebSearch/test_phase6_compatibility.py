@@ -28,6 +28,7 @@ def phase6_dns(monkeypatch):
     def resolve(host, **_kwargs):
         assert host in {
             "a.4cdn.org",
+            "api.deepseek.com",
             "api.exa.ai",
             "api.firecrawl.dev",
             "api.tavily.com",
@@ -218,7 +219,46 @@ def test_phase6_json_provider_requests(
     assert request["timeout"] == timeout
 
 
-@pytest.mark.parametrize("provider", ["tavily", "exa", "firecrawl"])
+def test_phase6_deepseek_request(monkeypatch, phase6_config, phase6_dns):
+    for env_key in (
+        "DEEPSEEK_SEARCH_API_KEY",
+        "SEARCH_ENGINE_API_KEY_DEEPSEEK",
+        "DEEPSEEK_API_KEY",
+        "DEEPSEEK_SEARCH_API_URL",
+        "SEARCH_ENGINE_API_URL_DEEPSEEK",
+        "DEEPSEEK_SEARCH_NEED_CONTENT",
+    ):
+        monkeypatch.delenv(env_key, raising=False)
+
+    phase6_config["search_engines"]["deepseek_search_api_key"] = "fixture-key"
+    raw = {"results": [{"url": ARTICLE_URL, "title": "Fixture", "summary": "Fixture excerpt"}]}
+    fixture = deepcopy(raw)
+    fake_resp = SimpleNamespace(
+        status_code=200,
+        headers={"content-type": "application/json"},
+        content=b'{"results": []}',
+        json=lambda: fixture,
+        close=Mock(),
+    )
+    fetch = Mock(return_value=fake_resp)
+    monkeypatch.setattr(http_client, "fetch", fetch)
+
+    result = websearch.search_web_deepseek("fixture", result_count=2)
+
+    assert result is fixture
+    assert result == raw
+    fetch.assert_called_once()
+    request = fetch.call_args.kwargs
+    assert request["method"] == "POST"
+    assert request["url"] == "https://api.deepseek.com/v1/tools/search"
+    assert request["json"] == {"query": "fixture", "count": 2, "need_content": False}
+    assert request["timeout"] == 20.0
+    assert request["max_response_bytes"] == 2 * 1024 * 1024
+    assert request["allow_redirects"] is False
+    fake_resp.close.assert_called_once()
+
+
+@pytest.mark.parametrize("provider", ["tavily", "exa", "firecrawl", "deepseek"])
 def test_phase6_json_provider_exports(provider):
     owner = import_module(f"{search_support.__package__}.search_providers.{provider}")
     for name in (f"search_web_{provider}", f"parse_{provider}_results"):

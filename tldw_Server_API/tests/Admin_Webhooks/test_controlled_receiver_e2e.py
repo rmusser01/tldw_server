@@ -70,10 +70,11 @@ from tldw_Server_API.tests.Admin_Webhooks.test_recovery_backend_matrix import (
     _reconciler,
     _seed_worker_delivery,
     _worker_handler,
+    blocked_owners_read_before_the_claim,  # noqa: F401 - pytest primes the owner cache before the first claim
     matrix_jobs_pg_dsn,  # noqa: F401 - imported fixture is registered by pytest
 )
 
-pytest_plugins = ("tldw_Server_API.tests.AuthNZ.conftest",)
+pytest_plugins = ("tldw_Server_API.tests._plugins.authnz_full_fixtures",)
 
 SIGNING_SECRET = "whsec_" + "a" * 64
 TARGET_URL = "https://receiver.example.test/admin-webhooks"

@@ -4,6 +4,7 @@ import { useFeatureFlag, FEATURE_FLAGS } from "@/hooks/useFeatureFlags"
 import { getCompareState, saveCompareState } from "@/db/dexie/helpers"
 import { trackCompareMetric } from "@/utils/compare-metrics"
 import { useStoreMessageOption } from "@/store/option"
+import { newChatArrival } from "@/utils/chat-tool-state"
 import { MAX_COMPARE_MODELS } from "@/hooks/chat/compare-constants"
 
 type UseCompareModeOptions = {
@@ -105,6 +106,7 @@ export const useCompareMode = ({ historyId, forceEnabled }: UseCompareModeOption
 
     let cancelled = false
     compareHydratingRef.current = true
+    const arrival = newChatArrival(useStoreMessageOption.getState(), historyId)
 
     const loadCompareState = async () => {
       try {
@@ -125,7 +127,22 @@ export const useCompareMode = ({ historyId, forceEnabled }: UseCompareModeOption
           if (saved.compareParent) {
             setCompareParentForHistory(historyId, saved.compareParent)
           }
-        } else if (!compareNewHistoryIdsRef.current.has(historyId)) {
+        } else if (compareNewHistoryIdsRef.current.has(historyId) || arrival === "created") {
+          // A chat just made from the draft keeps the draft's comparison; save it now.
+          const live = useStoreMessageOption.getState()
+          void saveCompareState({
+            history_id: historyId,
+            compareMode: live.compareMode,
+            compareSelectedModels: live.compareSelectedModels,
+            compareSelectionByCluster: live.compareSelectionByCluster,
+            compareCanonicalByCluster: live.compareCanonicalByCluster,
+            compareContinuationModeByCluster: live.compareContinuationModeByCluster,
+            compareSplitChats: live.compareSplitChats,
+            compareActiveModelsByCluster: live.compareActiveModelsByCluster,
+            compareParent: live.compareParentByHistory?.[historyId] ?? null,
+            updatedAt: Date.now()
+          })
+        } else {
           resetCompareState()
         }
       } finally {

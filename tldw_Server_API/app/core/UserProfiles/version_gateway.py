@@ -66,7 +66,8 @@ JOIN team_memberships AS tm ON tm.team_id = tco.team_id
 
 def _postgres_candidates_sql(*, lock_user: bool, placeholder: str = "$1") -> str:
     # This closed boolean choice cannot introduce user-controlled SQL.
-    lock_clause = " FOR UPDATE" if lock_user else ""
+    # NO KEY: the acting admin's own FK rows hold KEY SHARE on users rows; FOR UPDATE would deadlock (TASK-16076).
+    lock_clause = " FOR NO KEY UPDATE" if lock_user else ""
     query = f"""
 WITH locked_user AS (
     SELECT users.id, users.profile_version

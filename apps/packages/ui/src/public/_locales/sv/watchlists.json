@@ -7036,5 +7036,422 @@
   },
   "setupWizard_startModes_starterPack": {
     "message": "Börja från ett startpaket"
+  },
+  "setupWizard_dailyName": {
+    "message": "Daglig översikt"
+  },
+  "setupWizard_startDaily": {
+    "message": "Skapa en daglig översikt"
+  },
+  "overview_pipelineSetup_briefing_relevance": {
+    "message": "Valen ändrar texten. Begränsa ämnen under Bevakningar → Filter i avancerat läge."
+  },
+  "overview_pipelineSetup_test_manualReady": {
+    "message": "Test klart. Spara för manuell användning och välj Kör nu under Bevakningar."
+  },
+  "overview_pipelineSetup_test_manualReview": {
+    "message": "Inga automatiska kontroller vid sparande. Kör nu under Bevakningar skapar rapporten med vald leverans."
+  },
+  "overview_pipelineSetup_activate_saveFailed": {
+    "message": "Kunde inte spara bevakningen. {{message}}"
+  },
+  "overview_pipelineSetup_manualSaved": {
+    "message": "Sparat för manuell användning. Välj Kör nu under Bevakningar."
+  },
+  "overview_pipelineSetup_feedSearch": {
+    "message": "Sök flöden efter namn eller URL"
+  },
+  "overview_pipelineSetup_feedCount": {
+    "message": "{{visible}} / {{total}} visas · {{count}} valda"
+  },
+  "overview_pipelineSetup_processing_text": {
+    "message": "Mallen {{template}} hämtas efter namn. Ändringar kan påverka framtida rapporter. En språkmodell kanske inte behövs."
+  },
+  "overview_pipelineSetup_processing_audio": {
+    "message": "Taltjänst {{provider}} · Modell {{model}} · Prov upp till 60 s. Stäng av ljudet för enbart text."
+  },
+  "overview_pipelineSetup_processing_default": {
+    "message": "Serverns standard"
+  },
+  "overview_pipelineSetup_processing_noSpeech": {
+    "message": "Texttester använder inte talsyntes."
+  },
+  "overview_pipelineSetup_processing_unknown": {
+    "message": "Kostnad och minnesåtgång okända. Tillgänglighet och lokal bearbetning är obekräftade. Externa tjänster kan få källinnehåll."
+  },
+  "overview_pipelineSetup_manualSave": {
+    "message": "Spara för manuell användning"
+  },
+  "overview_manualSaved": {
+    "message": "Sparat för manuell användning utan automatiska kontroller. Välj Kör nu i Bevakare för att skapa en rapport."
+  },
+  "overview_scheduledNext": {
+    "message": "Sammanställningen är schemalagd. Nästa kontroll i lokal tid är {{date}}. Utgåvorna finns i Rapporter."
+  },
+  "overview_scheduledSaved": {
+    "message": "Sammanställningen är schemalagd. Se nästa körning i Bevakare och utgåvorna i Rapporter."
+  },
+  "overview_editFuture": {
+    "message": "Redigera kommande sammanställningar"
+  },
+  "overview_openMonitors": {
+    "message": "Öppna Bevakare"
+  },
+  "overview_dismissReceipt": {
+    "message": "Stäng"
+  },
+  "alerts_trial_action": {
+    "message": "Testa på senaste poster"
+  },
+  "alerts_trial_limit": {
+    "message": "Testar upp till 50 nyligen insamlade poster. Ingen regel, inkorgspost eller avisering skapas."
+  },
+  "alerts_trial_error": {
+    "message": "Kunde inte köra testet. Kontrollera mönstret, förenkla eventuella reguljära uttryck och försök igen."
+  },
+  "alerts_trial_counts": {
+    "message": "{{checked}} kontrollerade · {{eligible}} inom urvalet · {{matched}} träffar"
+  },
+  "alerts_trial_empty": {
+    "message": "Inga nya data. Kontrollera bevakarnas körningar i Aktivitet."
+  },
+  "alerts_trial_scope": {
+    "message": "Inga flöden i urvalet uppfyller kraven. Kontrollera taggar och flödes-id:n."
+  },
+  "alerts_trial_quiet": {
+    "message": "Inga träffar i urvalet. Prova en kortare fras eller Innehåller."
+  },
+  "alerts_feedIds": {
+    "message": "Flödes-id:n"
+  },
+  "alerts_feedTypes": {
+    "message": "Flödestyper"
+  },
+  "alerts_urlContains": {
+    "message": "Flödets webbadress innehåller"
+  },
+  "alerts_fixedScope": {
+    "message": "Flödesbegränsningar (skrivskyddade)"
+  },
+  "alerts_monitoringDescription": {
+    "message": "Regler kontrollerar nya poster när de samlas in. Allvarlighetsgraden anger hur viktigt något är och ändrar inte schemat. En träff i inkorgen bekräftar inte leverans. En paus stoppar nya träffar tills du aktiverar regeln igen."
+  },
+  "alerts_checkMonitors": {
+    "message": "Kontrollera bevakarnas scheman"
+  },
+  "alerts_checkActivity": {
+    "message": "Granska Aktivitet"
+  },
+  "alerts_matchHelp": {
+    "message": "Entitet och Klassificering är textetiketter. Regex i något av fälten aktiverar reguljära uttryck. Innehåller och Regex skiljer som standard inte på stora och små bokstäver. Matchningen kombinerar titel, sammanfattning, innehåll, webbadress och taggar med radbrytningar. Avgränsa flödestaggar med kommatecken för att godta träffar på minst en av dem."
+  },
+  "alerts_resume": {
+    "message": "Återuppta aviseringar"
+  },
+  "alerts_snooze": {
+    "message": "Tysta i 24 timmar"
+  },
+  "alerts_until": {
+    "message": "Aviseringar tystade till {{time}}"
+  },
+  "alerts_muteHint": {
+    "message": "Spara för att tillämpa. Träffar visas fortfarande i inkorgen under pausen."
+  },
+  "alerts_history": {
+    "message": "Träffhistorik"
+  },
+  "jobs_form_templateResolution": {
+    "message": "Schemalagda rapporter hämtar mallen efter namn. Ändringar i mallen påverkar framtida rapporter även om en version har sparats tidigare."
+  },
+  "jobs_scope_incomplete": {
+    "message": "Vissa flöden kunde inte läsas in. Listan kan vara ofullständig."
+  },
+  "jobs_cloneReview": {
+    "message": "En pausad kopia har skapats med samma omfattning, filter, schema och utdatainställningar. E-postmottagarna har tagits bort och leverans via e-post och Chatbook är avstängd. Granska innan du aktiverar."
+  },
+  "filters_conditionalSummary": {
+    "message": "{{ingestable}} att samla in, {{filtered}} bortfiltrerade, {{count}} beror på den ärvda inkluderingsprincipen."
+  },
+  "filters_noMatch": {
+    "message": "Ingen matchande regel"
+  },
+  "filters_dependent": {
+    "message": "{{count}} exempel beror på den ärvda inkluderingsprincipen. Välj en princip i Filter för att avgöra vilka som ingår."
+  },
+  "filters_includePolicy": {
+    "message": "När det finns inkluderingsregler"
+  },
+  "filters_inherit": {
+    "message": "Ärv organisationens eller serverns princip"
+  },
+  "filters_require": {
+    "message": "Kräv träff på en inkluderingsregel"
+  },
+  "filters_optional": {
+    "message": "Tillåt poster utan träff"
+  },
+  "filters_policyHelp": {
+    "message": "Första träffen i prioritetsordning gäller. En flagga räknas inte som inkludering. Även avstängda inkluderingsregler utlöser principen. Den lokala uppskattningen använder bara fält från urvalet. Serverns matchning av reguljära uttryck och datum kan skilja sig."
+  },
+  "items_batch_report": {
+    "message": "Rapport från {{count}}"
+  },
+  "items_batch_pageOnly": {
+    "message": "Om du byter sida eller filter rensas markeringarna. Rapportkön finns kvar."
+  },
+  "items_batch_singleRun": {
+    "message": "Välj uppdateringar från en enda körning för att skapa en rapport."
+  },
+  "items_reportIncluded": {
+    "message": "Tillagt i rapportkön."
+  },
+  "items_reportRemoved": {
+    "message": "Borttaget från rapportkön."
+  },
+  "items_reportQueueError": {
+    "message": "Kunde inte uppdatera rapportkön."
+  },
+  "items_reportQueue": {
+    "message": "Rapportkö"
+  },
+  "items_removeFromReportQueue": {
+    "message": "Ta bort från rapportkö"
+  },
+  "items_addToReportQueue": {
+    "message": "Lägg till i rapportkö"
+  },
+  "items_seedAlert": {
+    "message": "Skapa avisering från artikel"
+  },
+  "reports_builder_queuedCount": {
+    "message": "{{count}} köade uppdateringar"
+  },
+  "reports_builder_sourceCount": {
+    "message": "{{count}} källor"
+  },
+  "reports_builder_excludedCount": {
+    "message": "{{count}} uppdateringar utanför kön"
+  },
+  "reports_only": {
+    "message": "Spara bara i Rapporter. E-post, Chatbook och ljud är avstängda."
+  },
+  "reports_templateMissing": {
+    "message": "Mallen är inte tillgänglig. Välj en annan mall eller återställ den valda versionen."
+  },
+  "reports_uncertain": {
+    "message": "Det gick inte att bekräfta att rapporten skapades. Kontrollera Rapporter innan du försöker igen."
+  },
+  "reports_changed": {
+    "message": "Rapportunderlaget har ändrats eller kunde inte läsas in. Granska hela urvalet innan du skapar rapporten."
+  },
+  "reports_refreshInputs": {
+    "message": "Läs in uppdateringar igen"
+  },
+  "reports_sample": {
+    "message": "Visar {{shown}} av {{total}}"
+  },
+  "reports_less": {
+    "message": "Visa de första åtta"
+  },
+  "reports_all": {
+    "message": "Visa alla uppdateringar"
+  },
+  "reports_fixedCount": {
+    "message": "{{count}} valda uppdateringar"
+  },
+  "reports_coverage": {
+    "message": "Artikeltext tillgänglig {{text}} · Endast sammanfattning {{summaries}} · Ingen text {{missing}} · Webbadress saknas {{origin}}"
+  },
+  "reports_unverified": {
+    "message": "Kontrollera det sparade källunderlaget när rapporten skapats. Påståendena har inte verifierats."
+  },
+  "reports_basicChecks": {
+    "message": "Grundläggande kontroller godkända"
+  },
+  "reports_otherUpdates": {
+    "message": "{{count}} utanför urvalet"
+  },
+  "outputs_audioRetry": {
+    "message": "Öppna Aktivitet för att granska det ursprungliga ljudsteget och försöka igen när det är möjligt."
+  },
+  "outputs_openActivity": {
+    "message": "Öppna Aktivitet"
+  },
+  "outputs_loadingOriginals": {
+    "message": "Kontrollerar det ursprungliga underlaget…"
+  },
+  "outputs_missingOriginals": {
+    "message": "Det ursprungliga underlaget är inte tillgängligt. Välj uppdateringar igen för att skapa en ny rapport."
+  },
+  "outputs_reselect": {
+    "message": "Välj uppdateringar"
+  },
+  "outputs_sameInputs": {
+    "message": "{{count}} ursprungliga uppdateringar · Inget tillagt eller borttaget · {{format}} · Mallversion {{version}}"
+  },
+  "outputs_latest": {
+    "message": "senaste/standard"
+  },
+  "setup_scheduledSuccess": {
+    "message": "Sammanställningen är schemalagd. Redigera flöden, filter eller leverans i Bevakare."
+  },
+  "setup_savedSuccess": {
+    "message": "Bevakaren har sparats. Kör eller redigera den i Bevakare."
+  },
+  "items_descriptionRows": {
+    "message": "Beskrivningsrader"
+  },
+  "alerts_ruleSaved": {
+    "message": "Regel sparad · {{name}}"
+  },
+  "alerts_expired": {
+    "message": "Utgången · {{time}}"
+  },
+  "alerts_expires": {
+    "message": "Går ut · {{time}}"
+  },
+  "alerts_stopMatching": {
+    "message": "Sluta söka efter träffar (UTC)"
+  },
+  "alerts_stopHint": {
+    "message": "Lämna tomt om inget slutdatum ska gälla. När regeln går ut upphör både nya träffar i inkorgen och aviseringar."
+  },
+  "alerts_notifier_logged": {
+    "message": "Loggat lokalt"
+  },
+  "alerts_notifier_failed": {
+    "message": "Lokal loggning misslyckades"
+  },
+  "alerts_notifier_skipped": {
+    "message": "Hoppades över på grund av gränsen för allvarlighetsgrad"
+  },
+  "alerts_notifier_batched": {
+    "message": "I kö till sammanställning"
+  },
+  "alerts_notifier_error": {
+    "message": "Fel i aviseringstjänsten"
+  },
+  "alerts_notifier_snoozed": {
+    "message": "Aviseringarna var pausade vid träffen"
+  },
+  "alerts_notifier_unknown": {
+    "message": "Okänt resultat"
+  },
+  "alerts_notifier_label": {
+    "message": "Avisering"
+  },
+  "alerts_invalidExpiry": {
+    "message": "Välj en framtida tid i UTC eller rensa slutdatumet."
+  },
+  "items_batch_chooseScope": {
+    "message": "Välj en bevakningslista innan du kombinerar uppdateringar från flera körningar."
+  },
+  "reports_evidence_origin": {
+    "message": "{{source}} · Körning nr {{run}} · Bevakare nr {{job}}"
+  },
+  "reports_reviewSelection": {
+    "message": "Granska urvalet i Uppdateringar"
+  },
+  "reports_combined": {
+    "message": "{{count}} körningar ({{runs}}). Sparas under körning nr {{primary}}. Bara markerade artiklar ingår."
+  },
+  "reports_itemRun": {
+    "message": "Körning nr {{id}}"
+  },
+  "assist_loading": {
+    "message": "Kontrollerar konfigurerade modeller…"
+  },
+  "assist_unavailable": {
+    "message": "Ingen konfigurerad modell är tillgänglig. Ange en fras manuellt eller kontrollera modellinställningarna."
+  },
+  "assist_retry": {
+    "message": "Försök igen"
+  },
+  "assist_privacy": {
+    "message": "Bara frågan nedan skickas till den valda modellen. Leverantören kan vara extern och ta betalt för användningen. Utelämna privata uppgifter."
+  },
+  "assist_model": {
+    "message": "Leverantör och modell"
+  },
+  "assist_choose": {
+    "message": "Välj modell"
+  },
+  "assist_question": {
+    "message": "Vad vill du följa?"
+  },
+  "assist_send": {
+    "message": "Skicka fråga"
+  },
+  "assist_failed": {
+    "message": "Inget användbart förslag. Prova en enklare fråga eller skriv en fras själv."
+  },
+  "assist_review": {
+    "message": "Välj en fras för att ersätta mönstret med Nyckelord och Innehåller. Undantag, tidsstyrning och kombinerade villkor stöds inte. Testa innan du sparar."
+  },
+  "assist_phrase": {
+    "message": "Föreslagen fras {{number}}"
+  },
+  "assist_use": {
+    "message": "Använd fras"
+  },
+  "assist_remove": {
+    "message": "Ta bort"
+  },
+  "assist_close": {
+    "message": "Stäng förslag"
+  },
+  "assist_open": {
+    "message": "Få ett frasförslag från AI"
+  },
+  "draft_unavailable": {
+    "message": "Utkast kan inte sparas. Håll redigeraren öppen för att behålla ändringarna."
+  },
+  "draft_unsafe": {
+    "message": "Ta bort inloggningsuppgifter och privata länkar innan du sparar ett utkast."
+  },
+  "draft_invalid": {
+    "message": "Utkastet har gått ut eller är inte längre giltigt."
+  },
+  "draft_restored": {
+    "message": "Utkastet har återställts. Granska ändringarna innan du skickar in dem."
+  },
+  "draft_notice": {
+    "message": "Sparade utkast finns kvar i den här webbläsarfliken i upp till 24 timmar. Utelämna hemliga uppgifter."
+  },
+  "draft_save": {
+    "message": "Spara utkast i den här fliken"
+  },
+  "draft_resume": {
+    "message": "Fortsätt med utkast"
+  },
+  "draft_discard": {
+    "message": "Släng utkast"
+  },
+  "draft_saved": {
+    "message": "Utkast sparat {{date}}."
+  },
+  "draft_reportFields": {
+    "message": "Sparar titel och rapportinställningar. Öppna körningen igen eller markera samma artiklar för att fortsätta. Granska aktuellt underlag innan du skapar rapporten."
+  },
+  "draft_briefingFields": {
+    "message": "Spara valda flöden, schema och skrivinställningar. Granska flödena efter återställning. Webbadresser, leverans, röster, leverantörer och testresultat utelämnas. Leta efter tidigare testade utkast i Bevakare innan du skapar ett nytt."
+  },
+  "reports_combined_one": {
+    "message": "{{count}} körning ({{runs}}). Sparas under körning nr {{primary}}. Bara markerade artiklar ingår."
+  },
+  "reports_sourceChoice": {
+    "message": "Vilka uppdateringar ska rapporten innehålla?"
+  },
+  "alerts_exactHint": {
+    "message": "Hela den kombinerade texten, skiftlägeskänsligt"
+  },
+  "alerts_caseHint": {
+    "message": "Ignorerar skiftläge som standard."
+  },
+  "reports_fixedCount_one": {
+    "message": "{{count}} vald uppdatering"
+  },
+  "filters_policyUnknown": {
+    "message": "Depends on inherited policy"
   }
 }
