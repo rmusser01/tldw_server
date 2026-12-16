@@ -473,182 +473,86 @@ class SelfMonitoringService:
         return text[:max_len] + "..."
 
     def can_disable_rule(self, rule: SelfMonitoringRule) -> bool:
-        """Check if a rule can be disabled (cooldown protection).
-
-        The cooldown timer starts from when deactivation was requested
-        (``deactivation_requested_at``), NOT from when the rule was created.
-        If no deactivation has been requested yet, the rule cannot be
-        disabled until a request is made and the cooldown elapses.
-        """
-        if rule.cooldown_minutes <= 0:
-            return True
-        if rule.bypass_protection == "none":
-            return True
-        # If a pending_deactivation_at is set, check if it has elapsed
-        if rule.pending_deactivation_at:
-            try:
-                deactivation_at = datetime.fromisoformat(rule.pending_deactivation_at)
-                return datetime.now(timezone.utc) >= deactivation_at
-            except _SELFMON_NONCRITICAL_EXCEPTIONS:
-                return True
-        # If deactivation was requested, check requested_at + cooldown
-        if rule.deactivation_requested_at:
-            try:
-                requested = datetime.fromisoformat(rule.deactivation_requested_at)
-                cooldown_end = requested + timedelta(minutes=rule.cooldown_minutes)
-                return datetime.now(timezone.utc) >= cooldown_end
-            except _SELFMON_NONCRITICAL_EXCEPTIONS:
-                return True
-        # No deactivation requested yet — cannot disable
-        return False
+        """Report the same direct-deactivation decision used by rule mutations."""
+        return rule.can_disable()
 
     def request_deactivation(self, rule_id: str, user_id: str) -> dict[str, Any]:
-        """Request deactivation of a rule with bypass protection.
-
-        Handles all bypass modes:
-        - "none": disable immediately
-        - "cooldown": start cooldown from *now*, disable after cooldown_minutes
-        - "confirmation": generate token, require confirm_deactivation()
-        - "partner_approval": generate token, require approve_deactivation()
-        """
+        """Issue a fresh request only while the owner and rule state are unchanged."""
         rule = self._db.get_self_monitoring_rule(rule_id)
         if not rule:
             return {"ok": False, "error": "Rule not found"}
         if rule.user_id != str(user_id):
             return {"ok": False, "error": "Not your rule"}
-
-        bypass = rule.bypass_protection or "none"
-
-        # "none" — disable immediately regardless of cooldown
-        if bypass == "none":
-            self._db.update_self_monitoring_rule(rule_id, enabled=False)
-            self.invalidate_cache(str(user_id))
+        if not rule.enabled:
             return {"ok": True, "status": "disabled_immediately"}
 
-        # "cooldown" — cooldown timer starts from the deactivation request
-        if bypass == "cooldown":
-            # If a previous request is pending and cooldown has elapsed, disable
-            if self.can_disable_rule(rule):
-                self._db.update_self_monitoring_rule(
-                    rule_id,
-                    enabled=False,
-                    pending_deactivation_at=None,
-                    deactivation_requested_at=None,
-                )
-                self.invalidate_cache(str(user_id))
-                return {"ok": True, "status": "disabled_immediately"}
-            try:
+        try:
+            if rule.can_disable():
+                updates: dict[str, Any] = {"enabled": False}
+                result: dict[str, Any] = {"ok": True, "status": "disabled_immediately"}
+            elif rule.bypass_protection == "cooldown":
                 now = datetime.now(timezone.utc)
-                now_iso = now.isoformat()
-                deactivation_at = now + timedelta(minutes=rule.cooldown_minutes)
-                self._db.update_self_monitoring_rule(
-                    rule_id,
-                    pending_deactivation_at=deactivation_at.isoformat(),
-                    deactivation_requested_at=now_iso,
-                )
-                return {
+                deadline = now + timedelta(minutes=rule.cooldown_minutes)
+                updates = {"pending_deactivation_at": deadline.isoformat(), "deactivation_requested_at": now.isoformat()}
+                result = {
                     "ok": True,
                     "status": "pending_deactivation",
-                    "deactivation_at": deactivation_at.isoformat(),
+                    "deactivation_at": deadline.isoformat(),
                     "reason": (
                         f"This rule has a {rule.cooldown_minutes}-minute cooldown. "
-                        f"It will be disabled at {deactivation_at.isoformat()}."
+                        f"Request deactivation again at or after {deadline.isoformat()}."
                     ),
                 }
-            except _SELFMON_NONCRITICAL_EXCEPTIONS:
-                return {"ok": False, "error": "deactivation_request_failed"}
+            elif rule.bypass_protection in ("confirmation", "partner_approval"):
+                partner = rule.bypass_protection == "partner_approval"
+                token = uuid4().hex
+                if partner:
+                    # A routing hint only. The owner store verifies the entire token
+                    # against the pending request and the signed-in partner.
+                    token = f"{rule.user_id}.{token}"
+                updates = {
+                    "deactivation_confirmation_token": token,
+                    "deactivation_requested_at": datetime.now(timezone.utc).isoformat(),
+                }
+                result = {
+                    "ok": True,
+                    "status": "awaiting_partner_approval" if partner else "awaiting_confirmation",
+                    "confirmation_token": token,
+                }
+                if partner:
+                    result["partner_user_id"] = rule.bypass_partner_user_id
+            else:
+                return {"ok": False, "error": "Unknown bypass_protection mode"}
 
-        # "confirmation" — generate token, user must confirm
-        if bypass == "confirmation":
-            token = uuid4().hex[:16]
-            now_iso = datetime.now(timezone.utc).isoformat()
-            self._db.update_self_monitoring_rule(
-                rule_id,
-                deactivation_confirmation_token=token,
-                deactivation_requested_at=now_iso,
-            )
-            return {
-                "ok": True,
-                "status": "awaiting_confirmation",
-                "confirmation_token": token,
-            }
-
-        # "partner_approval" — generate token, partner must approve
-        if bypass == "partner_approval":
-            token = uuid4().hex[:16]
-            now_iso = datetime.now(timezone.utc).isoformat()
-            self._db.update_self_monitoring_rule(
-                rule_id,
-                deactivation_confirmation_token=token,
-                deactivation_requested_at=now_iso,
-            )
-            return {
-                "ok": True,
-                "status": "awaiting_partner_approval",
-                "confirmation_token": token,
-                "partner_user_id": rule.bypass_partner_user_id,
-            }
-
-        # Unknown bypass mode — fail safe
-        return {"ok": False, "error": f"Unknown bypass_protection mode: {bypass}"}
+            if not self._db.update_self_monitoring_rule(rule_id, expected_rule=rule, **updates):
+                return {"ok": False, "error": "Rule changed, request deactivation again"}
+        except (*_SELFMON_NONCRITICAL_EXCEPTIONS, OverflowError):
+            return {"ok": False, "error": "deactivation_request_failed"}
+        self.invalidate_cache(rule.user_id)
+        return result
 
     def confirm_deactivation(
         self, rule_id: str, user_id: str, token: str,
     ) -> dict[str, Any]:
-        """Confirm deactivation of a rule (confirmation bypass mode).
-
-        The user who owns the rule provides the token they received
-        from request_deactivation().
-        """
-        rule = self._db.get_self_monitoring_rule(rule_id)
-        if not rule:
-            return {"ok": False, "error": "Rule not found"}
-        if rule.user_id != str(user_id):
-            return {"ok": False, "error": "Not your rule"}
-        if rule.bypass_protection != "confirmation":
-            return {"ok": False, "error": "Rule does not use confirmation bypass"}
-        if not rule.deactivation_confirmation_token:
-            return {"ok": False, "error": "No pending deactivation request"}
-        if rule.deactivation_confirmation_token != token:
-            return {"ok": False, "error": "Invalid confirmation token"}
-
-        # Token matches — disable rule and clear token
-        self._db.update_self_monitoring_rule(
-            rule_id,
-            enabled=False,
-            deactivation_confirmation_token=None,
-            deactivation_requested_at=None,
-        )
-        self.invalidate_cache(str(user_id))
+        """Consume an owner's confirmation exactly once."""
+        try:
+            owner = self._db.consume_rule_deactivation(rule_id, str(user_id), token, partner=False)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        self.invalidate_cache(owner)
         return {"ok": True, "status": "disabled"}
 
     def approve_deactivation(
-        self, rule_id: str, approver_user_id: str, token: str,
+        self, rule_id: str, approver_user_id: str, token: str, *, owner_user_id: str | None = None,
     ) -> dict[str, Any]:
-        """Approve deactivation of a rule (partner_approval bypass mode).
-
-        The designated partner user provides the token to approve.
-        """
-        rule = self._db.get_self_monitoring_rule(rule_id)
-        if not rule:
-            return {"ok": False, "error": "Rule not found"}
-        if rule.bypass_protection != "partner_approval":
-            return {"ok": False, "error": "Rule does not use partner_approval bypass"}
-        if rule.bypass_partner_user_id != str(approver_user_id):
-            return {"ok": False, "error": "Not the designated partner"}
-        if not rule.deactivation_confirmation_token:
-            return {"ok": False, "error": "No pending deactivation request"}
-        if rule.deactivation_confirmation_token != token:
-            return {"ok": False, "error": "Invalid confirmation token"}
-
-        # Token matches — disable rule and clear token
-        self._db.update_self_monitoring_rule(
-            rule_id,
-            enabled=False,
-            deactivation_confirmation_token=None,
-            deactivation_requested_at=None,
-        )
-        self.invalidate_cache(rule.user_id)
+        """Consume a designated partner's approval in the owner's store."""
+        try:
+            owner = self._db.consume_rule_deactivation(
+                rule_id, str(approver_user_id), token, partner=True, owner_user_id=owner_user_id,
+            )
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        self.invalidate_cache(owner)
         return {"ok": True, "status": "disabled"}
 
     def get_crisis_resources(self) -> dict[str, Any]:
