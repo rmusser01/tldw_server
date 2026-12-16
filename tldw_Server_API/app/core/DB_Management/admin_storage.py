@@ -1,4 +1,4 @@
-"""AuthNZ storage for persisted admin settings and dependency health history."""
+"""AuthNZ storage for dependency health history."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -15,21 +15,12 @@ if TYPE_CHECKING:
 
 
 async def ensure_admin_storage_pg(pool: DatabasePool) -> bool:
-    """Install the PostgreSQL equivalents of SQLite migrations 081 and 082 atomically."""
+    """Install dependency history after core AuthNZ provisions admin settings."""
     try:
         async with pool.transaction() as conn:
             if not await conn.fetchval(POSTGRES_AUTH_MIGRATION_AUTHORITY_SQL):
                 return False
             await acquire_schema_lock(conn.execute, "authnz", "admin_storage")
-            await conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS public.admin_settings (
-                    setting_key TEXT PRIMARY KEY,
-                    value_json JSONB NOT NULL,
-                    updated_at TIMESTAMPTZ NOT NULL
-                )
-                """
-            )
             await conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS public.admin_dependency_health_history (
@@ -66,28 +57,6 @@ def _timestamp(pool: DatabasePool) -> datetime | str:
     """Bind aware UTC values to asyncpg and retain ISO text on SQLite."""
     now = datetime.now(timezone.utc)
     return now if _is_postgres(pool) else now.isoformat()
-
-
-async def read_setting(pool: DatabasePool, key: str) -> Any:
-    """Read a serialized setting or return None when absent."""
-    row = await pool.fetchone("SELECT value_json FROM admin_settings WHERE setting_key = ?", key)
-    return row["value_json"] if row else None
-
-
-async def write_setting(pool: DatabasePool, key: str, payload: str) -> None:
-    """Upsert one serialized JSON setting."""
-    await pool.execute(
-        """
-        INSERT INTO admin_settings (setting_key, value_json, updated_at)
-        VALUES (?, ?, ?)
-        ON CONFLICT(setting_key) DO UPDATE SET
-            value_json = excluded.value_json,
-            updated_at = excluded.updated_at
-        """,
-        key,
-        payload,
-        _timestamp(pool),
-    )
 
 
 async def insert_probe(
