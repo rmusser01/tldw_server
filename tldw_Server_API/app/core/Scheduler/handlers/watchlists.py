@@ -19,14 +19,16 @@ real scraping is implemented, this stub can be replaced with the actual pipeline
 
 from __future__ import annotations
 
+from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime, timezone
 from typing import Any
 
 from tldw_Server_API.app.core.AuthNZ import blocked_owners
+from tldw_Server_API.app.core.DB_Management.scope_context import get_scope, scoped_context
 from tldw_Server_API.app.core.Scheduler.base.registry import task
 from tldw_Server_API.app.core.Usage.llm_roots import llm_call_root
 from tldw_Server_API.app.core.Watchlists import briefing_delivery, output_enrichment_handler
-from tldw_Server_API.app.core.Watchlists.pipeline import run_watchlist_job
+from tldw_Server_API.app.core.Watchlists.pipeline import WatchlistScheduleGeneration, run_watchlist_job
 
 
 def _utcnow_iso() -> str:
@@ -69,11 +71,29 @@ async def watchlist_run(payload: dict[str, Any]) -> dict[str, Any]:
     tenant_id = payload.get("tenant_id")
     if tenant_id is not None:
         tenant_id = str(tenant_id)
+    options: dict[str, Any] = {}
+    if any(key in payload for key in ("watchlist_schedule_id", "watchlist_schedule_cron", "watchlist_job_revision")):
+        schedule_id = payload.get("watchlist_schedule_id")
+        cron = payload.get("watchlist_schedule_cron")
+        if not isinstance(schedule_id, str) or not schedule_id or not isinstance(cron, str) or not cron.strip():
+            raise ValueError("watchlist_run: invalid recurring schedule reference")
+        revision = None
+        if "watchlist_job_revision" in payload:
+            revision = payload["watchlist_job_revision"]
+            if not isinstance(revision, str) or not revision:
+                raise ValueError("watchlist_run: invalid recurring schedule revision")
+        options["expected_schedule"] = WatchlistScheduleGeneration(schedule_id, cron, revision)
 
     # Execute the real pipeline (handles run row creation, stats, and job history). Its LLM
     # extraction calls run for this user, whatever request started the Scheduler (TASK-13864).
-    with llm_call_root(uid_int):
-        result = await run_watchlist_job(uid_int, int(job_id), tenant_id=tenant_id)
+    scope = get_scope()
+    owner_scope: AbstractContextManager[Any]
+    if scope is not None and scope.user_id == uid_int:
+        owner_scope = nullcontext()
+    else:
+        owner_scope = scoped_context(user_id=uid_int)
+    with llm_call_root(uid_int), owner_scope:
+        result = await run_watchlist_job(uid_int, int(job_id), tenant_id=tenant_id, **options)
     status = str(result.get("status") or "succeeded")
     return {"run_id": result.get("run_id"), "status": status, "items_ingested": int(result.get("items_ingested", 0))}
 
@@ -94,9 +114,10 @@ async def watchlists_enrich_output(payload: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("watchlists_enrich_output: output_id and user_id must be int-like") from None
 
     if await blocked_owners.owner_blocked_async(user_id_int):
-        output_enrichment_handler.mark_enrichment_skipped(
-            output_id=output_id_int, user_id=user_id_int, reason=blocked_owners.OWNER_BLOCKED_REASON
-        )
+        with scoped_context(user_id=user_id_int, is_admin=False):
+            output_enrichment_handler.mark_enrichment_skipped(
+                output_id=output_id_int, user_id=user_id_int, reason=blocked_owners.OWNER_BLOCKED_REASON
+            )
         return {"status": "skipped", "reason": blocked_owners.OWNER_BLOCKED_REASON}
 
     grouping_config = payload.get("grouping_config")
@@ -106,7 +127,7 @@ async def watchlists_enrich_output(payload: dict[str, Any]) -> dict[str, Any]:
     if summary_config is not None and not isinstance(summary_config, dict):
         raise ValueError("watchlists_enrich_output: summary_config must be a dict when provided")
 
-    with llm_call_root(user_id_int):
+    with scoped_context(user_id=user_id_int, is_admin=False), llm_call_root(user_id_int):
         status = await output_enrichment_handler.enrich_output(
             output_id=output_id_int,
             user_id=user_id_int,

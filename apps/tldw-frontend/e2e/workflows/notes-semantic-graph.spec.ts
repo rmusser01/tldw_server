@@ -442,6 +442,8 @@ const openGraph = async (page: Page, fixture: SemanticGraphFixture) => {
     )
     .toContain('"visible":true');
   await noteButton.click();
+  // The views live in the View select (NL-12).
+  await page.getByTestId('notes-view-select').click();
   await page.getByTestId('notes-view-mode-graph').click();
   await expect(page.getByTestId('notes-graph-workspace')).toBeVisible();
 };

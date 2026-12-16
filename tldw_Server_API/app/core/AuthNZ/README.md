@@ -67,6 +67,17 @@ Note: This README follows the project-wide template to help contributors quickly
   - `BYOK_ENABLED`, `BYOK_ALLOWED_PROVIDERS`, `BYOK_ENCRYPTION_KEY`, `BYOK_SECONDARY_ENCRYPTION_KEY`.
   - Settings merge env, `.env` files, and project config via `load_comprehensive_config`.
 
+### PostgreSQL session timestamps
+
+Session expiry timestamps store UTC without an offset. Session listing, validation,
+refresh, and expiry cleanup compare them to the database's UTC clock.
+
+PostgreSQL records revocation and activity timestamps in the connection's time
+zone. The AuthNZ pools set `TimeZone` to UTC. External writers and cleanup
+workers should also use UTC.
+Previously written timestamps carry no offset, so their original time zone
+cannot be recovered from the row.
+
 ### Session Encryption Key
 
 - Purpose: Encrypts session tokens at rest using Fernet.

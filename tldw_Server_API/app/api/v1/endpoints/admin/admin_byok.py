@@ -42,7 +42,7 @@ from tldw_Server_API.app.core.Provider_Credentials.repos.byok_validation_runs_re
     AuthnzByokValidationRunsRepo,
 )
 from tldw_Server_API.app.services import admin_byok_service, admin_scope_service
-from tldw_Server_API.app.services.admin_guardrails_service import verify_privileged_action
+from tldw_Server_API.app.services.admin_guardrails_service import step_up_transaction, verify_privileged_action
 from tldw_Server_API.app.services.admin_byok_validation_service import (
     AdminByokValidationService,
 )
@@ -212,7 +212,7 @@ async def admin_delete_shared_byok_key(
     password_service=Depends(get_password_service_dep),
 ) -> Response:
     """Reauthenticate the operator and audit the shared credential revocation."""
-    async with pool.transaction() as connection:
+    async with step_up_transaction(pool) as connection:
         reason = await verify_privileged_action(
             principal, connection, password_service,
             reason=approval.reason,

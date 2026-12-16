@@ -261,6 +261,7 @@ TASK6_BACKGROUND_SPEC_NAMES = {
     "chatbooks_cleanup",
     "storage_cleanup_service",
     "notes_trash_purge_task",
+    "sync_outbox_drain_task",
     "embeddings_compactor_task",
     "websub_renewal_task",
     "claims_rebuild",

@@ -6,7 +6,6 @@ from types import SimpleNamespace
 
 import pytest
 
-
 pytestmark = pytest.mark.unit
 
 
@@ -41,7 +40,7 @@ def test_initialize_startup_telemetry_logs_otel_success_and_fastapi_instrumentat
     telemetry = _import_startup_telemetry()
     logger = _FakeLogger()
     app = object()
-    manager = SimpleNamespace(config=SimpleNamespace(service_name="tldw-server"))
+    manager = SimpleNamespace(initialized=True, config=SimpleNamespace(service_name="tldw-server"))
     observed: dict[str, object] = {}
 
     monkeypatch.setattr(telemetry, "_initialize_telemetry", lambda: manager)
@@ -81,7 +80,7 @@ def test_initialize_startup_telemetry_warns_when_otel_unavailable(
 ) -> None:
     telemetry = _import_startup_telemetry()
     logger = _FakeLogger()
-    manager = SimpleNamespace(config=SimpleNamespace(service_name="fallback"))
+    manager = SimpleNamespace(initialized=False, config=SimpleNamespace(service_name="fallback", sdk_disabled=False))
 
     monkeypatch.setattr(telemetry, "_initialize_telemetry", lambda: manager)
     monkeypatch.setattr(telemetry, "_otel_available", lambda: False)
@@ -100,12 +99,29 @@ def test_initialize_startup_telemetry_warns_when_otel_unavailable(
     assert logger.exception_messages == []
 
 
+@pytest.mark.parametrize("disabled", [True, False], ids=["sdk-disabled", "initialization-failed"])
+def test_uninitialized_manager_reports_fallback_without_instrumenting(monkeypatch, disabled):
+    telemetry = _import_startup_telemetry()
+    manager = SimpleNamespace(initialized=False, config=SimpleNamespace(service_name="fallback", sdk_disabled=disabled))
+    logger = _FakeLogger()
+    monkeypatch.setattr(telemetry, "_initialize_telemetry", lambda: manager)
+    monkeypatch.setattr(telemetry, "_otel_available", lambda: True)
+    monkeypatch.setattr(telemetry, "_instrument_fastapi_app", lambda *_: pytest.fail("instrumented a fallback manager"))
+
+    assert telemetry.initialize_startup_telemetry(app=object(), logger=logger, startup_guard_exceptions=()) is manager
+    assert all("OpenTelemetry initialized" not in line for line in logger.info_messages)
+    if disabled:
+        assert any("disabled" in line for line in logger.info_messages)
+    else:
+        assert any("initialization failed" in line for line in logger.warning_messages)
+
+
 def test_initialize_startup_telemetry_logs_debug_when_fastapi_instrumentation_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     telemetry = _import_startup_telemetry()
     logger = _FakeLogger()
-    manager = SimpleNamespace(config=SimpleNamespace(service_name="tldw-server"))
+    manager = SimpleNamespace(initialized=True, config=SimpleNamespace(service_name="tldw-server"))
 
     monkeypatch.setattr(telemetry, "_initialize_telemetry", lambda: manager)
     monkeypatch.setattr(telemetry, "_otel_available", lambda: True)

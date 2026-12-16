@@ -12,49 +12,20 @@ from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from hypothesis import given
 from hypothesis import strategies as st
-from sqlalchemy import event
+from sqlalchemy import MetaData, Text, create_engine, event
 from sqlalchemy.engine import Engine
 
 from tldw_Server_API.app.api.v1.endpoints.evaluations import evaluations_embeddings_abtest as endpoint
-from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.embeddings_abtest_schemas import EmbeddingsABTestConfig
-from tldw_Server_API.app.core.DB_Management.Evaluations_DB import (
-    EvaluationsDatabase,
-    _normalize_sqlalchemy_postgres_url,
-)
+from tldw_Server_API.app.core.DB_Management.Evaluations_DB import _normalize_sqlalchemy_postgres_url
 from tldw_Server_API.app.core.Evaluations import embeddings_abtest_service as service
 from tldw_Server_API.app.core.Evaluations import unified_evaluation_service
 from tldw_Server_API.app.core.Evaluations.embeddings_abtest_repository import (
+    Base,
     EmbeddingABTestRepository,
     EmbeddingsABTestStore,
     RepositoryConfig,
 )
-
-
-@pytest.fixture(
-    params=[
-        "sqlite-repo",
-        "sqlite-legacy",
-        pytest.param("postgres-repo", marks=pytest.mark.postgres),
-        pytest.param("postgres-legacy", marks=pytest.mark.postgres),
-    ]
-)
-def evaluation_db(request, tmp_path, monkeypatch):
-    engine, mode = request.param.split("-")
-    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
-    monkeypatch.setenv("EVALS_ABTEST_PERSISTENCE", mode)
-    backend = None
-    if engine == "postgres":
-        backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
-    db = EvaluationsDatabase(str(tmp_path / "evals.db"), backend=backend)
-    assert (db._abtest_store is not None) == (mode == "repo")  # nosec B101
-    try:
-        yield db
-    finally:
-        if db._abtest_store:
-            db._abtest_store._repo._engine.dispose()
-        if backend:
-            backend.get_pool().close_all()
 
 
 def _seed(db, *, result_prefix: str | None = None):
@@ -101,8 +72,8 @@ def _seed(db, *, result_prefix: str | None = None):
 
 
 @pytest.mark.integration
-def test_all_paired_metrics_skip_absent_values_and_calculate_each_pair_once(evaluation_db, monkeypatch):
-    test_id, (a, b, c) = _seed(evaluation_db)
+def test_all_paired_metrics_skip_absent_values_and_calculate_each_pair_once(abtest_database, monkeypatch):
+    test_id, (a, b, c) = _seed(abtest_database)
     monkeypatch.setattr(service, "_SIGNIFICANCE_BATCH_SIZE", 2, raising=False)
     calls = []
     original = service._sign_test_pvalue
@@ -113,19 +84,19 @@ def test_all_paired_metrics_skip_absent_values_and_calculate_each_pair_once(eval
 
     monkeypatch.setattr(service, "_sign_test_pvalue", counted)
     for metric, pair in (("ndcg", 0.125), ("hit_at_k", 0.125), ("recall_at_k", 1.0), ("mrr", 1.0)):
-        matrix = service.compute_significance(evaluation_db, test_id, metric)
+        matrix = service.compute_significance(abtest_database, test_id, metric)
         assert matrix == {a: {a: 1.0, b: pair, c: 1.0}, b: {a: pair, b: 1.0, c: 1.0}, c: {a: 1.0, b: 1.0, c: 1.0}}  # nosec B101
         assert len(calls) == 3  # nosec B101
         calls.clear()
     with pytest.raises(ValueError, match="metric"):
-        service.compute_significance(evaluation_db, test_id, "misspelled")
+        service.compute_significance(abtest_database, test_id, "misspelled")
 
 
 @contextmanager
-def _trace_sqlite_reads(evaluation_db, monkeypatch):
+def _trace_sqlite_reads(abtest_database, monkeypatch):
     seen: list[str] = []
     batch_sizes: list[int | None] = []
-    connect = evaluation_db.get_connection
+    connect = abtest_database.get_connection
 
     @contextmanager
     def traced():
@@ -142,7 +113,7 @@ def _trace_sqlite_reads(evaluation_db, monkeypatch):
         if "embedding_abtest_results" in statement:
             batch_sizes.append(context.execution_options.get("yield_per"))
 
-    monkeypatch.setattr(evaluation_db, "get_connection", traced)
+    monkeypatch.setattr(abtest_database, "get_connection", traced)
     event.listen(Engine, "before_cursor_execute", trace)
     try:
         yield seen, batch_sizes
@@ -151,12 +122,12 @@ def _trace_sqlite_reads(evaluation_db, monkeypatch):
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("evaluation_db", ["sqlite-repo", "sqlite-legacy"], indirect=True)
-def test_sqlite_significance_reads_only_the_metric_projection(evaluation_db, monkeypatch):
-    test_id, _ = _seed(evaluation_db)
+@pytest.mark.parametrize("abtest_database", ["sqlite-repo", "sqlite-legacy"], indirect=True)
+def test_sqlite_significance_reads_only_the_metric_projection(abtest_database, monkeypatch):
+    test_id, _ = _seed(abtest_database)
     monkeypatch.setattr(service, "_SIGNIFICANCE_BATCH_SIZE", 2, raising=False)
-    with _trace_sqlite_reads(evaluation_db, monkeypatch) as (seen, batch_sizes):
-        service.compute_significance(evaluation_db, test_id)
+    with _trace_sqlite_reads(abtest_database, monkeypatch) as (seen, batch_sizes):
+        service.compute_significance(abtest_database, test_id)
     metric_reads = [s.lower() for s in seen if "embedding_abtest_results" in s.lower()]
     assert metric_reads  # nosec B101
     assert batch_sizes and set(batch_sizes) == {2}  # nosec B101
@@ -165,8 +136,8 @@ def test_sqlite_significance_reads_only_the_metric_projection(evaluation_db, mon
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_run_abtest_full_persists_paired_significance(evaluation_db, monkeypatch):
-    db = evaluation_db
+async def test_run_abtest_full_persists_paired_significance(abtest_database, monkeypatch):
+    db = abtest_database
     execution_id = "paired-significance-run"
     test_id, (a, b, _) = _seed(db, result_prefix=service.abtest_result_prefix(execution_id))
     cfg = EmbeddingsABTestConfig.model_validate(
@@ -195,8 +166,8 @@ async def test_run_abtest_full_persists_paired_significance(evaluation_db, monke
 
 
 @pytest.mark.integration
-def test_mounted_significance_endpoint_honors_owner_and_metric(evaluation_db, monkeypatch):
-    db = evaluation_db
+def test_mounted_significance_endpoint_honors_owner_and_metric(abtest_database, monkeypatch):
+    db = abtest_database
     test_id, (a, b, _) = _seed(db)
     expected = service.compute_significance(db, test_id)
 
@@ -226,8 +197,8 @@ def test_mounted_significance_endpoint_honors_owner_and_metric(evaluation_db, mo
 
 
 @pytest.mark.integration
-def test_decisive_rows_beyond_100000_are_included(evaluation_db):
-    db = evaluation_db
+def test_decisive_rows_beyond_100000_are_included(abtest_database):
+    db = abtest_database
     test_id = db.create_abtest("large", {}, created_by="alice")
     a, b = [db.upsert_abtest_arm(test_id, i, "local", str(i)) for i in range(2)]
     with db.get_connection() as conn:
@@ -265,16 +236,47 @@ def test_decisive_rows_beyond_100000_are_included(evaluation_db):
 
 @pytest.mark.postgres
 def test_native_standalone_repository_keeps_historical_text_json(pg_temp_db):
-    # The standalone repository created TEXT tables before the shared JSONB bootstrap.
-    repo = EmbeddingABTestRepository.from_config(
-        RepositoryConfig(_normalize_sqlalchemy_postgres_url(pg_temp_db["dsn"]))
-    )
+    # Recreate the standalone layout (before JSONB), including a result pair
+    # written via the historical TEXT columns before the current repository opens.
+    url = _normalize_sqlalchemy_postgres_url(pg_temp_db["dsn"])
+    engine = create_engine(url)
+    historical = MetaData()
+    json_columns = {
+        "config_json", "stats_json", "metadata_json", "ground_truth_ids", "ranked_ids", "scores",
+        "metrics_json", "ranked_distances", "ranked_metadatas", "ranked_documents", "rerank_scores",
+    }
+    for table in Base.metadata.sorted_tables:
+        old_table = table.to_metadata(historical)
+        for column in old_table.columns:
+            if column.name in json_columns:
+                column.type = Text()
+    test_id, a, b = "historical", "a", "b"
+    try:
+        with engine.begin() as conn:
+            historical.create_all(conn)
+            conn.exec_driver_sql("""
+                INSERT INTO embedding_abtests (test_id,name,created_by,created_at,status,config_json)
+                VALUES ('historical','before upgrade','alice',now(),'completed','{}')
+            """)
+            conn.exec_driver_sql("""
+                INSERT INTO embedding_abtest_arms (arm_id,test_id,arm_index,provider,model_id,status)
+                VALUES ('a','historical',0,'local','a','ready'), ('b','historical',1,'local','b','ready')
+            """)
+            conn.exec_driver_sql("""
+                INSERT INTO embedding_abtest_queries (query_id,test_id,text,created_at)
+                VALUES ('old','historical','old query',now())
+            """)
+            conn.exec_driver_sql("""
+                INSERT INTO embedding_abtest_results (result_id,test_id,arm_id,query_id,ranked_ids,metrics_json,created_at)
+                VALUES ('old-a','historical','a','old','[]','{"ndcg":1}',now()),
+                       ('old-b','historical','b','old','[]','{"ndcg":0}',now())
+            """)
+    finally:
+        engine.dispose()
+    repo = EmbeddingABTestRepository.from_config(RepositoryConfig(url))
     store = EmbeddingsABTestStore(repo)
     try:
-        test_id = store.create_abtest("historical", {}, created_by="alice")
-        a, b = [
-            store.upsert_abtest_arm(test_id=test_id, arm_index=i, provider="local", model_id=str(i)) for i in range(2)
-        ]
+        assert store.get_abtest(test_id, created_by="alice")["name"] == "before upgrade"  # nosec B101
         for query in store.insert_abtest_queries(test_id, [{"text": str(i)} for i in range(3)]):
             for arm, score in ((a, 1), (b, 0)):
                 store.insert_abtest_result(test_id, arm, query, ["doc"], metrics={"ndcg": score})
@@ -283,7 +285,7 @@ def test_native_standalone_repository_keeps_historical_text_json(pg_temp_db):
                 "SELECT pg_typeof(metrics_json)::text FROM embedding_abtest_results LIMIT 1"
             ).scalar_one()
         assert stored_type == "text"  # nosec B101
-        assert service.compute_significance(store, test_id)[a][b] == 0.25  # nosec B101
+        assert service.compute_significance(store, test_id)[a][b] == 0.125  # nosec B101
     finally:
         repo._engine.dispose()
 

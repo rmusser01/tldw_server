@@ -9,6 +9,7 @@ from fastapi import HTTPException
 
 from tldw_Server_API.app.core import feature_flags
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, InputError
+from tldw_Server_API.app.core.DB_Management.chacha.conversation_resume_store import is_native_character_fork
 
 PersonaAdmissionCode = Literal[
     "persona_binding_invalid", "persona_not_found", "persona_unavailable", "persona_feature_disabled"
@@ -35,7 +36,12 @@ class PersonaAdmissionError(HTTPException):
 
 
 def require_current_persona(
-    db: CharactersRAGDB, *, owner_id: str, conversation: Mapping[str, Any], conn: Any = None
+    db: CharactersRAGDB,
+    *,
+    owner_id: str,
+    conversation: Mapping[str, Any],
+    conn: Any = None,
+    native_history: bool = False,
 ) -> dict[str, Any] | None:
     """Require the immutable owner's active Persona; only non-Persona bypasses lookup.
 
@@ -45,6 +51,13 @@ def require_current_persona(
     """
     if owner_id != db.owner_user_id:
         raise PersonaAdmissionError("persona_not_found")
+    # Native history validates the frozen character card after owner admission.
+    if (
+        native_history
+        and conversation.get("persona_memory_mode") is None
+        and is_native_character_fork(str(conversation.get("id") or ""), conversation)
+    ):
+        return None
     try:
         kind, identity, _, _ = db.conversation_store._normalize_conversation_assistant_identity(
             character_id=conversation.get("character_id"),

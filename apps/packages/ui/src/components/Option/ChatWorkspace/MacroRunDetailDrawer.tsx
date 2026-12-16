@@ -64,7 +64,7 @@ export const MacroRunDetailDrawer = ({
 
   return (
     <aside
-      className="fixed inset-y-0 right-0 z-50 flex w-full max-w-xl flex-col border-l border-border bg-background text-text shadow-xl"
+      className="fixed inset-y-0 right-0 z-50 flex w-full max-w-xl flex-col border-l border-border bg-surface text-text shadow-xl"
       role="dialog"
       aria-modal="true"
       aria-label="Macro run detail"
@@ -78,7 +78,7 @@ export const MacroRunDetailDrawer = ({
         </div>
         <button
           type="button"
-          className="inline-flex min-h-[32px] items-center rounded-md border border-border px-3 py-1.5 text-sm font-medium text-text transition-colors hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+          className="inline-flex min-h-[32px] items-center rounded-md border border-border px-3 py-1.5 text-sm font-medium text-text transition-colors hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
           onClick={onClose}
           aria-label="Close macro run detail"
         >

@@ -1040,6 +1040,15 @@ class InMemorySyncRedis:
         with self._lock:
             return self._core.xadd(name, fields)
 
+    def xadd_once(self, stream: str, fields: dict[str, Any], *, marker: str, ttl: int) -> str | None:
+        """Publish and set a deduplication marker under the same stub lock."""
+        with self._lock:
+            if self._core.get(marker) is not None:
+                return None
+            entry = self._core.xadd(stream, fields)
+            self._core.set(marker, entry, ex=ttl)
+            return entry
+
     def xrange(self, name: str, *args, **kwargs):
         with self._lock:
             return self._core.xrange(name, *args, **kwargs)

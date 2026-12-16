@@ -14,6 +14,7 @@ import type {
   WatchlistCreate,
   WatchlistJob,
   WatchlistJobCreate,
+  WatchlistJobUpdate,
   WatchlistSource,
   WatchlistSourceCreate,
   WatchlistSourceUpdate
@@ -31,7 +32,11 @@ import {
   type PipelineWizardSourceBinding,
   type PipelineWizardDraft
 } from "../OverviewTab/pipeline-wizard-state"
-import { syncPipelineWizardSources, testPipelineWizardSources } from "../OverviewTab/pipeline-wizard-sources"
+import {
+  syncPipelineWizardSources,
+  testPipelineWizardSources,
+  type RecordCreatedSource
+} from "../OverviewTab/pipeline-wizard-sources"
 import {
   toPipelineJobCreatePayload,
   toPipelineTestJobCreatePayload
@@ -62,10 +67,14 @@ export interface WatchlistSetupWizardProps {
   initialImportOpml?: boolean
   onCancel: () => void
   onCreateWatchlist: (payload: WatchlistCreate) => Promise<WatchlistContainer>
-  onCreateSources: (watchlistId: number, sources: WatchlistSourceCreate[]) => Promise<number[]>
+  onCreateSources: (
+    watchlistId: number,
+    sources: WatchlistSourceCreate[],
+    recordCreated: RecordCreatedSource
+  ) => Promise<number[]>
   onUpdateSource: (sourceId: number, source: WatchlistSourceUpdate) => Promise<WatchlistSource>
   onCreateJob: (watchlistId: number, job: WatchlistJobCreate) => Promise<WatchlistJob>
-  onUpdateJob: (jobId: number, job: WatchlistJobCreate | { active: true }) => Promise<WatchlistJob>
+  onUpdateJob: (jobId: number, job: WatchlistJobUpdate) => Promise<WatchlistJob>
   onComplete: (result: WatchlistSetupCompleteResult) => void
 }
 
@@ -208,8 +217,9 @@ export const WatchlistSetupWizard: React.FC<WatchlistSetupWizardProps> = ({
       watchlistId: watchlist.id,
       sessionKey: watchlist.id,
       binding: sourceBindingRef.current,
-      create: (payloads) => onCreateSources(watchlist.id, payloads),
-      update: onUpdateSource
+      create: (payloads, recordCreated) => onCreateSources(watchlist.id, payloads, recordCreated),
+      update: onUpdateSource,
+      savePartial: (partial) => { sourceBindingRef.current = partial }
     })
     sourceBindingRef.current = binding
     assertCurrentAccount(testOptions?.signal)
@@ -224,7 +234,7 @@ export const WatchlistSetupWizard: React.FC<WatchlistSetupWizardProps> = ({
     }
     const existingJobId = requestedJobId || jobRef.current?.id
     jobRef.current = existingJobId
-      ? await onUpdateJob(existingJobId, payload)
+      ? await onUpdateJob(existingJobId, { ...payload, schedule_expr: payload.schedule_expr ?? null })
       : await onCreateJob(watchlist.id, payload)
     return { job: jobRef.current, pipeline, watchlist }
   }
@@ -383,6 +393,13 @@ export const WatchlistSetupWizard: React.FC<WatchlistSetupWizardProps> = ({
             <p className="text-sm text-text-muted">
               {t("watchlists:setupWizard.containerHelp", "Name it, then choose feeds, schedule, format and delivery. Nothing is saved until you test or activate.")}
             </p>
+            <Button className="min-h-11" onClick={() => {
+              const name = values.name.trim() || t("watchlists:setupWizard.dailyName", "Daily briefing")
+              updateValue("name", name)
+              setPipelineDraft({ sourceMode: "new", monitorName: name, scheduleMode: "daily", templateName: "briefing_markdown" })
+            }}>
+              {t("watchlists:setupWizard.startDaily", "Start a daily briefing")}
+            </Button>
             <label className="block text-sm font-medium" htmlFor="watchlist-setup-name">
               {t("watchlists:setupWizard.fields.name", "Watchlist name")}
             </label>

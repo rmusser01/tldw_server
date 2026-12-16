@@ -10,7 +10,8 @@ import random
 import threading
 import unicodedata
 import weakref
-from typing import Any, Optional
+from collections.abc import Awaitable, Callable
+from typing import TYPE_CHECKING, Any, Optional
 
 from loguru import logger
 
@@ -24,6 +25,9 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
 )
 from tldw_Server_API.app.core.LLM_Calls.provider_results import extract_response_content  # noqa: F401 - re-exported
 from tldw_Server_API.app.core.Utils.image_validation import estimate_decoded_size, get_max_base64_bytes
+
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.Chat.sync_outbox_arming import SyncOutboxArming
 
 #######################################################################################################################
 #
@@ -454,6 +458,8 @@ async def get_or_create_conversation(
     client_id: str,
     loop,
     first_user_message: Optional[str] = None,
+    sync_outbox: Optional["SyncOutboxArming"] = None,
+    arm_created_conversation: Optional[Callable[[], Awaitable[Optional["SyncOutboxArming"]]]] = None,
 ) -> tuple[str, bool]:
     """
     Get existing conversation or create a new one with proper concurrency handling.
@@ -466,6 +472,11 @@ async def get_or_create_conversation(
         client_id: Client identifier
         loop: Event loop
         first_user_message: The user's first message, which names a new chat
+        sync_outbox: The completion save's Sync v2 outbox arming. A chat created here is then
+            recorded in the outbox in the transaction that creates it (#3182).
+        arm_created_conversation: For a save that was not armed because its chat is a workspace
+            chat: awaited before a new chat is created here (the workspace chat is forked into a
+            new global chat), it arms the save for that chat and returns the arming.
 
     Returns:
         Tuple of (conversation_id, was_created)
@@ -490,6 +501,8 @@ async def get_or_create_conversation(
 
     # Create new conversation if needed with retry logic for race conditions
     if not conversation_id:
+        if sync_outbox is None and arm_created_conversation is not None:
+            sync_outbox = await arm_created_conversation()
         title = format_new_conversation_title(character_name, first_user_message)
         conv_data = {
             'character_id': character_id,
@@ -511,8 +524,11 @@ async def get_or_create_conversation(
 
             try:
                 def _create_conversation_sync() -> Optional[str]:
-                    with db.transaction():
-                        return db.add_conversation(conv_data)
+                    with db.transaction() as conn:
+                        created_id = db.add_conversation(conv_data)
+                        if sync_outbox is not None and created_id:
+                            sync_outbox.enqueue_conversation(db, conn, created_id)
+                        return created_id
 
                 conversation_id = await asyncio.to_thread(_create_conversation_sync)
                 was_created = True

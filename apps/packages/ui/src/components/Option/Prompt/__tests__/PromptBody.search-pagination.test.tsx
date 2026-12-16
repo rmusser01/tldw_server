@@ -575,7 +575,16 @@ describe("PromptBody inventory search and pagination", () => {
     expect(screen.getByTestId("prompt-location-search")).toHaveTextContent("?tab=trash")
   })
 
-  it.each(["studio", "copilot"])(
+  it("opens the home library from the desktop workspace navigation", async () => {
+    state.isOnline = false
+    setViewportWidth(1300)
+    renderPromptBody()
+    fireEvent.click(screen.getByTestId("sidebar-ws-home"))
+    await waitFor(() => expect(screen.getByTestId("prompt-location-search")).toHaveTextContent("?tab=home"))
+    expect(screen.getByText(/Connect to your server and sign in/)).toBeInTheDocument()
+  })
+
+  it.each(["studio", "copilot", "home"])(
     "preserves the requested %s tab while connection verification is pending",
     async (tab) => {
       state.isOnline = false
@@ -2192,7 +2201,7 @@ describe("PromptBody inventory search and pagination", () => {
       expect(mocks.incrementPromptUsage).toHaveBeenCalledWith("local-quick")
     })
     expect(mocks.setSelectedQuickPrompt).toHaveBeenCalledWith("Quick insert content")
-    expect(mocks.setSelectedSystemPrompt).toHaveBeenCalledWith(undefined)
+    expect(mocks.setSelectedSystemPrompt).not.toHaveBeenCalled()
     expect(mocks.navigate).toHaveBeenCalledWith("/chat")
   })
 

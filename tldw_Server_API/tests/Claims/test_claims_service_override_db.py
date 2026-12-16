@@ -267,5 +267,5 @@ def test_list_claims_rebuild_media_ids_supports_stale_days_policy() -> None:
 
     assert result == [3, 9]
     assert len(calls) == 1
-    assert "julianday('now') - julianday(c.lastc) >= ?" in calls[0][0]
+    assert "julianday('now') - julianday(MAX(c.last_modified)) >= ?" in calls[0][0]
     assert calls[0][1] == (14, 25)
