@@ -279,9 +279,9 @@ async def run_numeric_fidelity(rcfg: RagRunConfig, state: "PipelineState") -> No
 
 async def verify_answer(rcfg: RagRunConfig, state: "PipelineState") -> None:
     """Run the post-generation verifier and record its outcome."""
-    from .claims import media_evidence
+    from .claims import _optional_state_attr, media_evidence
 
-    evidence = media_evidence(rcfg, state, getattr(state, "retriever", None))
+    evidence = media_evidence(rcfg, state, _optional_state_attr(state, "retriever"))
     verifier = up.PostGenerationVerifier(
         max_retries=rcfg.verification.adaptive_max_retries,
         unsupported_threshold=rcfg.verification.adaptive_unsupported_threshold,
