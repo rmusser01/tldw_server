@@ -152,6 +152,21 @@ describe("owned workspace rename", () => {
     expect(state().ownedWorkspaceRenameDraft).toBe(draft)
   })
 
+  it("lets an unnamed workspace be renamed without saving an empty name", () => {
+    useWorkspaceStore.setState({
+      ownedWorkspaceBundle: {
+        ...bundle,
+        workspace: { ...bundle.workspace, name: null }
+      }
+    })
+    const { result } = renderHook(useOwnedWorkspaceRename)
+    act(() => result.current.start())
+    expect(result.current.draft).toEqual({ name: "", baseVersion: 3 })
+    expect(result.current.canSave).toBe(false)
+    act(() => result.current.change("Research"))
+    expect(result.current.canSave).toBe(true)
+  })
+
   it("does not request metadata on mount or edit and persists the entered base version", () => {
     const { result } = renderHook(useOwnedWorkspaceRename)
     act(() => result.current.start())

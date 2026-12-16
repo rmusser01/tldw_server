@@ -144,11 +144,10 @@ export function useSharedWorkspaceClones() {
       }
       void verify()
     }
-    const extensionStorage = (
-      changes: Record<string, unknown>,
-      area: string
-    ) => {
+    const extensionStorage = (changes: unknown, area: unknown) => {
       if (
+        changes !== null &&
+        typeof changes === "object" &&
         (area === "local" || area === "session" || area === "sync") &&
         Object.keys(changes).some((key) => contextStorageKeys.has(key))
       )

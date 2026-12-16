@@ -95,7 +95,7 @@ export function useOwnedWorkspaceRename() {
     const state = useWorkspaceStore.getState()
     const workspace = state.ownedWorkspaceBundle?.workspace
     if (!state.ownedWorkspaceRenameDraft && workspace)
-      setDraft({ name: workspace.name, baseVersion: workspace.version })
+      setDraft({ name: workspace.name ?? "", baseVersion: workspace.version })
   }
   const change = (name: string) => {
     if (!editorCurrent()) return
