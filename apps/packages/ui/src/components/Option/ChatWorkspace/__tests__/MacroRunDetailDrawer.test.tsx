@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react"
+import { act, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 const mocks = vi.hoisted(() => ({
@@ -56,6 +56,19 @@ describe("MacroRunDetailDrawer", () => {
     expect(mocks.getChatMacroRun).not.toHaveBeenCalled()
   })
 
+  it("ignores late responses and refuses details from a different run", async () => {
+    let finish!: () => void
+    mocks.getChatMacroRun.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ ok: false, status: 403, error: "private response" })
+    }))
+    const { rerender } = render(<MacroRunDetailDrawer runId="previous" open onClose={vi.fn()} />)
+    rerender(<MacroRunDetailDrawer runId="new" open onClose={vi.fn()} />)
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not load the macro run.")
+    await act(async () => finish())
+    expect(screen.getByRole("alert")).not.toHaveTextContent("permission")
+    expect(screen.queryByText("Useful summary")).toBeNull()
+  })
+
   it("redacts API and branch errors before rendering", async () => {
     mocks.getChatMacroRun.mockResolvedValueOnce({
       ok: true,
@@ -65,13 +78,14 @@ describe("MacroRunDetailDrawer", () => {
           run_id: "run-1",
           macro_name: "wrapup",
           macro_command: "wrapup",
-          status: "failed"
+          status: "failed", error_code: "token_cap_exceeded"
         },
         branches: [
           {
             branch_id: "b1",
             step_id: "summary",
             status: "failed",
+            error_code: "private_branch_detail",
             error: "provider rejected api_key=sk-live-secret-value"
           }
         ]
@@ -80,9 +94,9 @@ describe("MacroRunDetailDrawer", () => {
 
     render(<MacroRunDetailDrawer runId="run-1" open onClose={vi.fn()} />)
 
-    expect(await screen.findByText(/provider rejected/)).toHaveTextContent(
-      "provider rejected api_key=[redacted-secret]"
-    )
+    expect(await screen.findByText(/shorter input/)).toBeVisible()
+    expect(screen.getByText(/This branch did not finish/)).toBeVisible()
+    expect(screen.queryByText(/private_branch_detail|provider rejected|token_cap_exceeded/)).toBeNull()
     expect(screen.queryByText(/sk-live-secret-value/)).not.toBeInTheDocument()
   })
 
@@ -96,7 +110,7 @@ describe("MacroRunDetailDrawer", () => {
     render(<MacroRunDetailDrawer runId="run-1" open onClose={vi.fn()} />)
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "[redacted bearer token]"
+      "Could not load the macro run."
     )
     expect(screen.queryByText(/secret-token-value/)).not.toBeInTheDocument()
   })

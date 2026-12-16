@@ -1000,7 +1000,7 @@ describe("WorkspaceChatPanel", () => {
       expect(macroServiceMocks.cancelChatMacroRun).toHaveBeenCalledWith("run-1")
     )
     expect(
-      screen.getByRole("article", { name: "/wrapup macro run cancel_requested" })
+      screen.getByRole("article", { name: "/wrapup macro run Cancellation requested" })
     ).toBeVisible()
     expect(screen.queryByRole("button", { name: "Cancel macro run" }))
       .not.toBeInTheDocument()
@@ -1034,8 +1034,9 @@ describe("WorkspaceChatPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Cancel macro run" }))
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Jobs manager unavailable"
+      "Could not confirm the cancellation."
     )
+    expect(screen.queryByText("Jobs manager unavailable")).toBeNull()
     expect(screen.getByRole("button", { name: "Cancel macro run" })).toBeVisible()
   })
 

@@ -248,9 +248,6 @@ export const WorkspaceChatPanel = ({
   const [modelsLoading, setModelsLoading] = React.useState(false)
   const [modelsError, setModelsError] = React.useState<string | null>(null)
   const [detailRunId, setDetailRunId] = React.useState<string | null>(null)
-  const [macroStatusOverrides, setMacroStatusOverrides] = React.useState<
-    Record<string, string>
-  >({})
   const normalizedWorkspaceId = React.useMemo(
     () => normalizeWorkspaceId(workspaceId),
     [workspaceId]
@@ -384,7 +381,6 @@ export const WorkspaceChatPanel = ({
   React.useLayoutEffect(() => {
     if (!checkpoint.active) setDraft("")
     setSendError(null)
-    setMacroStatusOverrides({})
     setFailedTurn(null)
     setSettledAttempt(null)
     setModelPickerOpen(false)
@@ -753,28 +749,6 @@ export const WorkspaceChatPanel = ({
     [submitMessage]
   )
 
-  const handleCancelMacroRun = React.useCallback(async (runId: string) => {
-    setSendError(null)
-    try {
-      const response = await cancelChatMacroRun(runId)
-      if (!response.ok || !response.data) {
-        setSendError(
-          sanitizeServerErrorMessage(
-            response.error,
-            `Unable to cancel macro run (${response.status})`
-          )
-        )
-        return
-      }
-      setMacroStatusOverrides((current) => ({
-        ...current,
-        [runId]: response.data.status
-      }))
-    } catch (error) {
-      setSendError(sanitizeServerErrorMessage(error, "Unable to cancel macro run"))
-    }
-  }, [])
-
   const handleOpenMacroRunDetail = React.useCallback((runId: string) => {
     setDetailRunId(runId)
   }, [])
@@ -801,24 +775,16 @@ export const WorkspaceChatPanel = ({
           className="flex flex-col gap-3 [&>*:focus-visible]:ring-2 [&>*:focus-visible]:ring-focus">
           {Array.isArray(messages) && messages.length > 0 ? (
             messages.map((message: WorkspacePanelMessage, index: number) => {
-              const rawMacroMetadata = getChatMacroMetadata(message?.metadataExtra)
-              const macroMetadata = rawMacroMetadata
-                ? {
-                    ...rawMacroMetadata,
-                    status:
-                      macroStatusOverrides[rawMacroMetadata.run_id] ||
-                      rawMacroMetadata.status
-                  }
-                : null
+              const macroMetadata = getChatMacroMetadata(message?.metadataExtra)
               if (macroMetadata && !isChatMacroStatusComplete(macroMetadata.status)) {
                 return (
                   <MacroStatusCard
-                    key={macroMetadata.run_id}
+                    key={JSON.stringify([conversationInstanceId, checkpoint.referenceId, macroMetadata.run_id])}
                     metadata={macroMetadata}
                     turnPosition={t("aria.chatTurnPosition", "Chat item {{current}} of {{total}}", {
                       current: index + 1, total: messages.length
                     })}
-                    onCancel={handleCancelMacroRun}
+                    onCancel={cancelChatMacroRun}
                     onOpenDetail={handleOpenMacroRunDetail}
                   />
                 )

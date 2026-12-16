@@ -26,6 +26,11 @@ const requestRecoveryCopy = {
   reviewSavedReplyFlashcard: "Check Flashcards and Notes before trying again.",
   reopenChatForSave: "Reopen this chat and try again.",
   reviewSyncCopies: "Check both copies before trying again.",
+  reviewMacroRun: "Check the run details before trying again.",
+  macroModelRecovery: "Check the model and provider before trying again.",
+  macroTokenRecovery: "Try again with a shorter input.",
+  macroSetupRecovery: "Check the steps in the macro before trying again.",
+  macroMergeRecovery: "Review the individual branch results.",
   reviewChatSave: "Check your chat history before trying again.",
   reviewFollowUpResearch: "Check linked research runs before starting another.",
   reviewWorkspaces: "Check your workspaces before trying again.",
@@ -895,6 +900,49 @@ export const describeChatRetryRefusal = (error: unknown, translate: RequestError
     default:
       return null
   }
+}
+
+export const describeMacroRequestError = (
+  action: "cancel" | "load",
+  error: unknown,
+  translate: RequestErrorTranslator
+): string => {
+  if (classifyBackendUnreachableError(error).status === 404 && !reportsScopeChange(error)) {
+    return translate("common:requestError.macroNotFound", { defaultValue: "This run is no longer available." })
+  }
+  if (action === "load") {
+    return formatServerRequestErrorToast(error, translate("common:requestError.macroLoadFailed", {
+      defaultValue: "Could not load the macro run."
+    }), translate)
+  }
+  return formatServerRequestErrorToast(error, translate("common:requestError.macroCancelUnconfirmed", {
+    defaultValue: "Could not confirm the cancellation."
+  }), translate, "reviewMacroRun", { connectionRecovery: "reviewMacroRun" })
+}
+
+export const describeMacroFailure = (
+  kind: "branch" | "run",
+  result: { status: string; error_code?: string | null; error?: string | null },
+  translate: RequestErrorTranslator
+): string | null => {
+  const code = result.error_code
+  if (result.status === "cancelled" || code === "cancelled") return null
+  if (result.status !== "failed" && !code && !result.error) return null
+  const summary = kind === "branch"
+    ? translate("common:requestError.macroBranchFailed", { defaultValue: "This branch did not finish." })
+    : translate("common:requestError.macroRunFailed", { defaultValue: "The macro did not finish." })
+  const recovery = (): RequestRecovery => {
+    switch (code) {
+      case "provider_error":
+      case "model_unavailable": return "macroModelRecovery"
+      case "token_cap_exceeded": return "macroTokenRecovery"
+      case "no_branches_planned":
+      case "branch_limit_exceeded": return "macroSetupRecovery"
+      case "merge_failed": return "macroMergeRecovery"
+      default: return "retry"
+    }
+  }
+  return formatServerRequestErrorToast(code || result.error, summary, translate, recovery())
 }
 
 export const describeChatRequestError = (error: unknown, translate: RequestErrorTranslator): string =>

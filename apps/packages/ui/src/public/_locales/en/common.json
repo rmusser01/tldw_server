@@ -704,6 +704,45 @@
   "requestError_scopeChanged": {
     "message": "The active server or account changed. Reopen the page and try again."
   },
+  "requestError_macroCancelUnconfirmed": {
+    "message": "Could not confirm the cancellation."
+  },
+  "requestError_reviewMacroRun": {
+    "message": "Check the run details before trying again."
+  },
+  "requestError_macroLoadFailed": {
+    "message": "Could not load the macro run."
+  },
+  "requestError_macroBranchFailed": {
+    "message": "This branch did not finish."
+  },
+  "requestError_macroRunFailed": {
+    "message": "The macro did not finish."
+  },
+  "requestError_macroModelRecovery": {
+    "message": "Check the model and provider before trying again."
+  },
+  "requestError_macroTokenRecovery": {
+    "message": "Try again with a shorter input."
+  },
+  "requestError_macroSetupRecovery": {
+    "message": "Check the steps in the macro before trying again."
+  },
+  "requestError_macroCancelRequested": {
+    "message": "Cancellation requested"
+  },
+  "requestError_macroCancelling": {
+    "message": "Requesting cancellation…"
+  },
+  "requestError_macroCancelled": {
+    "message": "Cancelled"
+  },
+  "requestError_macroNotFound": {
+    "message": "This run is no longer available."
+  },
+  "requestError_macroMergeRecovery": {
+    "message": "Review the individual branch results."
+  },
   "requestError_chatRequestFailed": {
     "message": "Could not complete the chat request."
   },
