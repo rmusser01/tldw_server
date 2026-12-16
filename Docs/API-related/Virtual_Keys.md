@@ -242,6 +242,14 @@ In addition to API keys, the server supports short-lived, scoped JWTs ("virtual 
         "not_before": "2025-01-01T00:00:00Z"
       }
       ```
+  - Omit `not_before` or send `null` to allow immediate use. Otherwise supply an
+    ISO 8601 timestamp with `Z` or an explicit UTC offset. For example,
+    `2025-01-01T01:00:00+01:00` represents the same instant as the example above.
+  - The server rounds activation up to a whole second. The token must become
+    valid before expiry. The TTL (1–1440 minutes, default 60) starts when the
+    request credential is checked, regardless of the activation time.
+  - Malformed or timezone-free timestamps, more than six fractional digits,
+    and activation at or after expiry return HTTP 422 without issuing a token.
   - Returns: `{ token, expires_at, scope, schedule_id }`
 
 Scope enforcement
