@@ -143,6 +143,7 @@ _RAG_NEW_UNIT = [
     "test_pipeline_two_tier_gate",
     "test_post_retrieval_coordinator",
     "test_post_verifier",
+    "test_postcheck_contract",
     "test_pre_retrieval_clarification_metrics",
     "test_pre_retrieval_clarification_pipeline",
     "test_query_classifier",
