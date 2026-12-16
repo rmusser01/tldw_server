@@ -338,3 +338,22 @@ def test_notification_prune_defers_deliveries_after_scan_started(collections_db,
             db.prune_user_notifications(now_iso="2026-01-01", retention_days_by_kind={"old": 1}, archive_grace_days=0)
             == expected
         )
+
+
+def test_notification_prune_minimum_write_budget(collections_db: CollectionsDatabase) -> None:
+    """Page reads must fit the same three bindings as a single archive update."""
+    import sqlite3
+
+    db = collections_db
+    db.backend.execute_many(
+        "INSERT INTO user_notifications (user_id, kind, title, message, severity, created_at) "
+        "VALUES (?, 'old', 'title', 'body', 'info', '2025-01-01')",
+        [(db.user_id,)] * 251,
+    )
+    conn = db.backend.get_pool().get_connection()
+    previous = conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 3)
+    try:
+        assert db.prune_user_notifications(now_iso="2026-01-01", retention_days_by_kind={"old": 1}) == (251, 0)
+        assert db.prune_user_notifications(now_iso="2026-02-01") == (0, 251)
+    finally:
+        conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, previous)

@@ -184,6 +184,7 @@ Patch body fields:
 
 Each flag defaults to enabled. Omitted fields and `null` leave the stored value unchanged.
 Concurrent requests can update different flags independently, including on the first write.
+If an earlier patch arrives at storage late, the row keeps the newer `updated_at` timestamp.
 
 ## Realtime Stream (SSE)
 
@@ -260,6 +261,8 @@ applicable deadline wins, including explicit expiry, per-kind retention and grac
 or dismissal. Each page commits its archives and deletions together. If a later page fails, the
 next run rechecks the inbox and retains the progress from committed pages. Newly archived
 notifications are eligible for deletion on a later pass once their archive grace has elapsed.
+A timestamp outside the supported UTC range is ignored. Other valid deadlines on the same
+notification still apply.
 
 - `NOTIFICATIONS_PRUNE_ENABLED` (default: disabled)
 - `NOTIFICATIONS_PRUNE_INTERVAL_SEC` (default: `3600`, minimum `60`)

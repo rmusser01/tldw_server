@@ -581,3 +581,37 @@ def test_notification_prune_bounds_work_and_preserves_deadlines(historical_backe
     assert {(r["kind"], r["archived_at"]) for r in remaining if r["user_id"] == "bob"} == {
         (row[0], row[-1]) for row in sample
     }
+
+
+@pytest.mark.parametrize("future", ["9999-12-31", "9999-12-31T23:59:59-01:00"])
+def test_extreme_retention_dates_do_not_stop_pruning(historical_backend, future: str) -> None:
+    """A legacy far-future value must not block a separate deadline or a later row."""
+    db = CollectionsDatabase.from_backend("alice", historical_backend)
+    historical_backend.execute_many(
+        "INSERT INTO user_notifications (user_id, kind, title, message, severity, created_at, read_at, "
+        "retention_until, archived_at) VALUES ('alice', 'job', 'title', 'body', 'info', ?, ?, ?, ?)",
+        [
+            (future, future, None, None),
+            (future, None, "2025-12-31", None),
+            ("2025-01-01", None, None, None),
+            ("2025-01-01", None, None, "2025-12-01"),
+        ],
+    )
+    assert db.prune_user_notifications(now_iso="2026-01-01", retention_days_by_kind={"job": 30}) == (2, 1)
+    assert db.count_user_notifications() == 1
+
+
+def test_delayed_preference_write_keeps_newer_timestamp(historical_backend, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An earlier request can reach the UPSERT after a later one has committed."""
+    from tldw_Server_API.app.core.DB_Management import Collections_DB
+
+    db = CollectionsDatabase.from_backend("alice", historical_backend)
+    early = "2026-01-01T00:00:00+00:00"
+    late = "2026-01-01T00:00:01+00:00"
+    monkeypatch.setattr(Collections_DB, "_utcnow_iso", lambda: late)
+    db.update_notification_preferences(reminder_enabled=False)
+    monkeypatch.setattr(Collections_DB, "_utcnow_iso", lambda: early)
+    result = db.update_notification_preferences(job_completed_enabled=False)
+
+    assert (result.reminder_enabled, result.job_completed_enabled, result.updated_at) == (False, False, late)
+    assert db.get_notification_preferences() == result
