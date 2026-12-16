@@ -1185,6 +1185,23 @@ def test_compound_checks_leave_dependent_context_intact(claim):
     assert _independent_claims(claim) == [claim]
 
 
+def test_qualified_joint_subject_after_a_prior_action_is_not_orphaned():
+    from tldw_Server_API.app.core.Claims_Extraction.citation_support import _independent_claims
+
+    text = "USDA should seek repeal; at minimum, the USDA and HHS should review the guidelines. [P1]"
+    assert _independent_claims(text) == [text]
+
+
+@pytest.mark.parametrize("joint_subject", ["the SEC and CFTC", "the SEC and the CFTC", "SEC and CFTC"])
+def test_handoff_to_joint_subject_keeps_both_agencies_with_their_action(joint_subject):
+    """Do not send an incomplete fragment for verification after an agency handoff."""
+    from tldw_Server_API.app.core.Claims_Extraction.citation_support import _independent_claims
+
+    first = "Congress should hold annual SRO oversight hearings"
+    second = f"{joint_subject} should publish a detailed annual report on SRO supervision. [P1] [P2]"
+    assert _independent_claims(f"{first}, and {second}") == [first, second]
+
+
 @pytest.mark.parametrize("separator", ["; ", ". ", ", and ", " and "])
 def test_independent_actions_are_split_on_a_new_subject(separator):
     from tldw_Server_API.app.core.Claims_Extraction.citation_support import _independent_claims

@@ -534,10 +534,13 @@ def _bounded_report(report: dict[str, Any], text: str) -> dict[str, Any]:
 # A single trailing citation run can cover several independent sentences. Keep
 # its exact offsets and IDs as the portable finding while testing each part.
 _ACTION = r"(?:approved|passed|adopted|proposes|proposed|recommends|argues|says|states|would|should|must|will)"
+# Look ahead to the whole subject so "and the SEC and CFTC should" splits
+# before both agencies. Splitting before CFTC leaves the SEC without a verb.
+_ACTOR = r"(?:the\s+)?[A-Z][\w-]+"
 _BOUNDARY = re.compile(
     r"(?<!\b[A-Z]\.)(?<!\bDr\.)(?<!\bMr\.)(?<!\bMs\.)(?<!\bMrs\.)(?<!\bNo\.)(?<!\bSt\.)"
     r"(?<!\bv\.)(?<!\bvs\.)"
-    rf"(?:(?<=[.!?;])\s+|,?\s+and\s+(?=[A-Z][\w-]+\s+{_ACTION}\b))(?=[A-Z])"
+    rf"(?:(?<=[.!?;])\s+(?=[A-Z])|,?\s+and\s+(?={_ACTOR}(?:\s+and\s+{_ACTOR})?\s+{_ACTION}\b))"
 )
 _LEFT_ACTION = re.compile(rf"\b{_ACTION}\s+(?!that\b|whether\b)\S+", re.I)
 _SHARED_CONDITION = re.compile(
@@ -567,7 +570,7 @@ def _independent_claims(text: str) -> list[str]:
             # (Office of Management and Budget should ...).
             if not _LEFT_ACTION.search(left) or _SHARED_CONDITION.match(left):
                 continue
-            if re.search(r"\b(?:of|for|on)\s+[A-Z][\w-]*$", left):
+            if re.search(rf"(?:\b(?:of|for|on)\s+|[,;:]\s*){_ACTOR}$", left):
                 continue
         parts.append(left)
         start = boundary.end()

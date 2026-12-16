@@ -327,6 +327,8 @@ Use these tests as the default CI check. A live CI run is an explicit separate j
 
 Use the [generation fidelity fixture](../../Helper_Scripts/Evals/configs/political_pdf_generation_fidelity.v1.json) with `source,verification_regressions` and SHA-256 `7e2438188684d06284649f67fc211c95d906df64477b6beeee70c1dc824893e8`. Seven pairs cover an existing extension, the location of communications, contract providers, the purpose of an injunction, conditional compliance savings, the scope of costs and the size of a commission.
 
+The [joint actor pair](../../Helper_Scripts/Evals/configs/political_pdf_joint_actors.v1.json) uses the same stages with SHA-256 `27df815c0c73d3810ff705593fdb7621dd4426309b2b3c5a00a14233b2be8d15`. It checks that Congress holds hearings and both named agencies report, then swaps one reporting agency while keeping both passages fixed.
+
 Each pair tests the verifier on the same passage. To evaluate the writer, also run fresh summaries. Check whether the main points survived, inspect their qualifiers against the exact cited passages, and compare support counts alongside output length and coverage. Report unverified findings separately. The paired labels are provisional until human review.
 
 ### Check priorities, agency powers and concise readings
