@@ -3597,7 +3597,7 @@
     "message": "Ignore when templates active"
   },
   "historySelection_region": {
-    "message": "Conversation history selection"
+    "message": "Chat history selection"
   },
   "historySelection_loading": {
     "message": "Loading selected history"
@@ -3612,7 +3612,7 @@
     "message": "Check original confirmation"
   },
   "historySelection_changed": {
-    "message": "Conversation history changed"
+    "message": "Chat history changed"
   },
   "historySelection_changedMessage": {
     "message": "Your choices are retained. Refresh the source, then review missing messages or choose a new boundary."
@@ -3627,13 +3627,13 @@
     "message": "Selected history unavailable"
   },
   "historySelection_unavailableMessage": {
-    "message": "You can still read this conversation. A supported, verified history owner is required to continue from a selection."
+    "message": "You can still read this chat. To continue from a selection, the app needs to verify who owns the chat."
   },
   "historySelection_bind": {
-    "message": "Connect this conversation"
+    "message": "Connect this chat"
   },
   "historySelection_review": {
-    "message": "Review conversation history"
+    "message": "Review chat history"
   },
   "historySelection_includedCount": {
     "message": "{{included}} of {{total}} messages included"
@@ -3744,7 +3744,7 @@
     "message": "Your message is kept. Nothing is sent again unless you choose to retry."
   },
   "historySelection_nativeRecoveryMessage": {
-    "message": "The server may have saved a reply. Any text that arrived is kept here. Reload this chat to check, and choose where to continue in Review conversation history before trying again. Nothing is sent again automatically."
+    "message": "The server may have saved a reply. Any text that arrived is kept here. Reload this chat to check, and choose where to continue in Review chat history before trying again. Nothing is sent again automatically."
   },
   "historySelection_nativeAnsweredRecoveryMessage": {
     "message": "Your question now has a reply. This earlier attempt may also have saved one on the server. Any text it received is kept here. Nothing is sent again automatically."
@@ -4794,7 +4794,7 @@
     "message": "Persona setup"
   },
   "historySelection_sendRefusedMessage": {
-    "message": "Your original input is kept here; copy it and review the conversation before trying again. It will not be sent again automatically."
+    "message": "Your original input is kept here. Copy it and review the chat before trying again. It will not be sent again automatically."
   },
   "historySelection_sendConflictTitle": {
     "message": "Updated in another window or tab"
@@ -4803,7 +4803,7 @@
     "message": "Your message was not added. Load the latest messages to continue, or branch from the point shown here. Your input is kept."
   },
   "historySelection_freshnessConflictMessage": {
-    "message": "This conversation changed. Your draft and the messages shown here are kept. Load the latest messages to continue, or branch from this point."
+    "message": "This chat changed. Your draft and the messages shown here are kept. Load the latest messages to continue, or branch from this point."
   },
   "historySelection_loadLatest": {
     "message": "Load latest messages"
@@ -4818,7 +4818,7 @@
     "message": "Download retained image"
   },
   "historySelection_branchPending": {
-    "message": "Your next message will branch from this point. The existing conversation is kept."
+    "message": "Your next message will branch from this point. The existing chat is kept."
   },
   "characterChatReadiness_character_description": {
     "message": "Choose an available model with a configured provider, then choose the character for your new chat."

@@ -734,7 +734,7 @@ export function HistorySelectionReview({
             : entry.turn.roleplay_resume.append ? text("roleplayReplyUnconfirmedTitle", "Reply save unconfirmed")
             : text("roleplayInputUnconfirmedTitle", "Message save unconfirmed")}</p>
           <p>{entry.turn.roleplay_resume.completion?.saved
-            ? text("savedRoleplayReplyMessage", "This reply is saved in the original conversation. Open it when you are ready.")
+            ? text("savedRoleplayReplyMessage", "This reply is saved in the original chat. Open it when you are ready.")
             : entry.turn.state === "refused" ? text("roleplayMessageRefused", "The server refused this request before adding your message. Your input is retained here.")
             : entry.turn.roleplay_resume.completion && entry.turn.state !== "unknown" ? text("roleplayReplyUnsaved", "Your message is saved. The reply was generated but could not be saved. Copy it or explicitly retry the original request; earlier replies will remain available.")
             : entry.turn.roleplay_resume.append
@@ -820,7 +820,7 @@ export function HistorySelectionReview({
           <p>
             {text(
               "sendRefusedMessage",
-              "Your original input is kept here; copy it and review the conversation before trying again. It will not be sent again automatically."
+              "Your original input is kept here. Copy it and review the chat before trying again. It will not be sent again automatically."
             )}
           </p>
         </>
@@ -866,7 +866,7 @@ export function HistorySelectionReview({
               : text(
                   entry.turn.persistence === 'server' ? 'nativeRecoveryMessage' : 'recoveryMessage',
                   entry.turn.persistence === 'server'
-                    ? 'The server may have saved a reply. Any text that arrived is kept here. Reload this chat to check, and choose where to continue in Review conversation history before trying again. Nothing is sent again automatically.'
+                    ? 'The server may have saved a reply. Any text that arrived is kept here. Reload this chat to check, and choose where to continue in Review chat history before trying again. Nothing is sent again automatically.'
                     : 'Your message is kept. Nothing is sent again unless you choose to retry.'
                 )}
           </p>
@@ -1085,11 +1085,11 @@ export function HistorySelectionReview({
   return (
     <section
       className="w-full min-w-0 px-3 py-2"
-      aria-label={text("region", "Conversation history selection")}>
+      aria-label={text("region", "Chat history selection")}>
       {savedSetup && savedChatId === selection.view?.conversation_id && (
         <p className="mb-2 text-sm text-text-muted">{text("savedRoleplaySetup", "Saved roleplay setup")}: {savedSetup.name}
           {savedSetup.provider && savedSetup.model ? ` · ${savedSetup.provider} / ${savedSetup.model}` : ""}.
-          {" "}{text("savedRoleplaySetupHelp", "This conversation keeps its saved character and settings.")}</p>
+          {" "}{text("savedRoleplaySetupHelp", "This chat keeps its saved character and settings.")}</p>
       )}
       {savedQuestionOffered && getSavedQuestionReview && onRetrySavedQuestion && (
         <SavedQuestionPanel
@@ -1194,7 +1194,7 @@ export function HistorySelectionReview({
           <p>
             {text(
               "branchPending",
-              "Your next message will branch from this point. The existing conversation is kept."
+              "Your next message will branch from this point. The existing chat is kept."
             )}
           </p>
           <Button
@@ -1221,7 +1221,7 @@ export function HistorySelectionReview({
               selection.freshnessConflict
                 ? text(
                     "freshnessConflictMessage",
-                    "This conversation changed. Your draft and the messages shown here are kept. Load the latest messages to continue, or branch from this point."
+                    "This chat changed. Your draft and the messages shown here are kept. Load the latest messages to continue, or branch from this point."
                   )
                 : text(
                     "sendConflictMessage",
@@ -1247,7 +1247,7 @@ export function HistorySelectionReview({
           <div ref={errorRegion} tabIndex={-1}>
             <RecoveryCallout
               state="blocked"
-              title={text("changed", "Conversation history changed")}
+              title={text("changed", "Chat history changed")}
               role="alert"
               message={text(
                 "changedMessage",
@@ -1270,9 +1270,9 @@ export function HistorySelectionReview({
         <RecoveryCallout
           state="unavailable"
           title={text("unavailable", "Selected history unavailable")}
-          message={selection.error === "unbound_local_history" ? text("localBindingMessage", "This imported local conversation has no trusted owner. Use it on this browser to connect it to this browser profile, then review its history before continuing.") : text(
+          message={selection.error === "unbound_local_history" ? text("localBindingMessage", "This imported local chat has no trusted owner. Use it on this browser to connect it to this browser profile, then review its history before continuing.") : text(
             "unavailableMessage",
-            "You can still read this conversation. A supported, verified history owner is required to continue from a selection."
+            "You can still read this chat. To continue from a selection, the app needs to verify who owns the chat."
           )}
           diagnostics={
             selection.error
@@ -1282,7 +1282,7 @@ export function HistorySelectionReview({
           primaryAction={
             (selection.error === "unbound_server_mirror" || selection.error === "unbound_local_history") && selection.canBindUnavailable && onBind
               ? {
-                  label: selection.error === "unbound_local_history" ? text("bindLocal", "Use this local conversation") : text("bind", "Connect this conversation"),
+                  label: selection.error === "unbound_local_history" ? text("bindLocal", "Use this local chat") : text("bind", "Connect this chat"),
                   onClick: onBind
                 }
               : undefined
@@ -1402,7 +1402,7 @@ export function HistorySelectionReview({
             variant="text"
             onClick={beginReview}
             disabled={pending}>
-            {text("review", "Review conversation history")}
+            {text("review", "Review chat history")}
           </Button>
         )}
         {onExpand && (
@@ -1414,7 +1414,7 @@ export function HistorySelectionReview({
       {expanded && (
         <div className="mt-2 border-t border-border pt-3">
           <h3 className="text-base font-semibold">
-            {text("review", "Review conversation history")}
+            {text("review", "Review chat history")}
           </h3>
           <p className="text-sm text-text-muted">
             {fill(text("includedCount", "{{included}} of {{total}} messages included"), {
@@ -1627,7 +1627,7 @@ function SavedQuestionPanel({
     const code = error instanceof Error ? error.message : error
     return describeChatRetryRefusal(error, t) ??
       (plain && typeof code === "string" ? plainSavedQuestionRefusalMessage(code, t, surface) : null) ??
-      text("savedQuestionRefused", "Could not retry. Review the saved question again after checking the model, connection and conversation.")
+      text("savedQuestionRefused", "Could not retry. Review the saved question again after checking the model, connection and chat.")
   }
   return (
     <div className="mb-3 rounded border p-3">

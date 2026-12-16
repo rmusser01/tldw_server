@@ -222,8 +222,8 @@ export async function readStore(page: Page, store: string) {
 export const historyUrl = (base: string, id = 'h1-source') => `${base}?historySelection=${encodeURIComponent(JSON.stringify({ profile_id: 'h1-profile', client_session_id: 'fixture-origin', owner_key: 'local-history-v1:h1-profile', conversation_id: id, owner_kind: 'local' }))}`
 
 export async function review(page: Page) {
-  await expect(page.getByRole('button', { name: 'Review conversation history', exact: true })).toBeVisible({ timeout: 20000 })
-  await page.getByRole('button', { name: 'Review conversation history', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Review chat history', exact: true })).toBeVisible({ timeout: 20000 })
+  await page.getByRole('button', { name: 'Review chat history', exact: true }).click()
   await expect(page.getByRole('list', { name: 'All messages in this chat' })).toBeVisible()
   await page.screenshot({ path: test.info().outputPath('selected-history-review.png') })
 }

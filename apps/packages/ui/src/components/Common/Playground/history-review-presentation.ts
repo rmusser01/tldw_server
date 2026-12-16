@@ -1,5 +1,5 @@
 /**
- * Presentation helpers for the "Review conversation history" controls
+ * Presentation helpers for the "Review chat history" controls
  * (HistorySelectionReview, CC-04 #3106). They only read a captured history
  * snapshot; choosing and confirming stay with the history-selection controller.
  */

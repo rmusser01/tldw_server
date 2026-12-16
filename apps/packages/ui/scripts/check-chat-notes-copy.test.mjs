@@ -224,6 +224,19 @@ test("checks context settings, Quick Chat, Notes Dock and side panel labels", (t
   assert.doesNotMatch(result.stderr, /numCtx.help/)
 })
 
+test("uses chat in history selection controls and recovery messages", (t) => {
+  const { writeCatalog, lint } = setup(t)
+  writeCatalog("playground", {
+    historySelection: { review: "Review conversation history", help: "Conversation history" },
+    "historySelection.changed": "This conversation changed. Reload to continue."
+  })
+  const result = lint()
+  assert.equal(result.status, 1, result.stderr)
+  assert.match(result.stderr, /historySelection\.review .*Use “chat”/)
+  assert.match(result.stderr, /historySelection\.changed .*Use “chat”/)
+  assert.doesNotMatch(result.stderr, /historySelection\.help/)
+})
+
 test("checks Chat timeline labels while allowing technical search help", (t) => {
   const { writeCatalog, lint } = setup(t)
   writeCatalog("common", {

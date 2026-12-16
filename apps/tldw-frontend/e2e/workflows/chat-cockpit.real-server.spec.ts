@@ -3415,7 +3415,7 @@ test.describe('/chat cockpit real-server parity', () => {
         .filter(row => row.conversation_id === originalChatId).flatMap(row => Object.values(row.pending_turns ?? {}));
       const stoppedInput = originalRecoveries.find(turn => turn.input_text === prompt);
       expect(stoppedInput).toBeDefined();
-      if (emptyResponse) await expect(page.getByText('The server may have saved a reply. Any text that arrived is kept here. Reload this chat to check, and choose where to continue in Review conversation history before trying again. Nothing is sent again automatically.', { exact: true })).toBeVisible();
+      if (emptyResponse) await expect(page.getByText('The server may have saved a reply. Any text that arrived is kept here. Reload this chat to check, and choose where to continue in Review chat history before trying again. Nothing is sent again automatically.', { exact: true })).toBeVisible();
       else expect(stoppedInput!.result_text.trim()).not.toBe('');
       const automaticTurnAttempts: string[] = [];
       const observeAutomaticTurn = (hit: Request) => {
@@ -3432,7 +3432,7 @@ test.describe('/chat cockpit real-server parity', () => {
           .filter(row => row.conversation_id === originalChatId).flatMap(row => Object.values(row.pending_turns ?? {}))
           .find(turn => turn.operation_id === stoppedInput!.operation_id);
         expect(coldRecovery).toEqual(stoppedInput);
-        await page.getByRole('button', { name: 'Review conversation history', exact: true }).click();
+        await page.getByRole('button', { name: 'Review chat history', exact: true }).click();
         const savedSource = page.getByRole('list', { name: 'All messages in this chat', exact: true });
         await expect(savedSource).toBeVisible();
         const reloaded = await apiGet<{ messages: ServerChatMessage[] }>(request, messagesPath);
@@ -3587,7 +3587,7 @@ test('refreshes a real empty native source after late settlement without replay 
   const refresh = page.getByRole('button', { name: 'Refresh history', exact: true });
   await expect(refresh).toBeVisible();
   await expect(page.getByText("Save status unconfirmed", { exact: true }).first()).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Review conversation history', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Review chat history', exact: true })).toHaveCount(0);
   const attempts: string[] = [];
   const observe = (hit: Request) => { const path = new URL(hit.url()).pathname; if (hit.method() === 'POST' && (path.endsWith('/messages') || path.endsWith('/completions') || path.endsWith('/complete-v2'))) attempts.push(path); };
   page.on('request', observe);
@@ -3602,9 +3602,9 @@ test('refreshes a real empty native source after late settlement without replay 
     const current = await (await refreshed).json();
     expect(current.snapshot.nodes).toHaveLength(2);
     expect(current.view.cursor).toEqual({ kind: 'empty' });
-    await expect(page.getByRole("button", { name: "Review conversation history", exact: true })).toBeFocused();
+    await expect(page.getByRole("button", { name: "Review chat history", exact: true })).toBeFocused();
     await expect(page.getByText("Save status unconfirmed", { exact: true }).first()).toBeVisible();
-    await page.getByRole('button', { name: 'Review conversation history', exact: true }).click();
+    await page.getByRole('button', { name: 'Review chat history', exact: true }).click();
     await expect(page.getByRole('list', { name: 'All messages in this chat', exact: true }).locator('[data-history-message-id]')).toHaveCount(2);
     const records = ((await readStore(page, 'historySelections')) as HistoryBookmark[]).filter(row => row.conversation_id === id);
     expect(records.flatMap(row => Object.values(row.pending_turns ?? {})).find(turn => turn.operation_id === recovery.operation_id)).toEqual(recovery);

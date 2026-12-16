@@ -853,14 +853,14 @@ it("retains a cold unbound mirror locator without publishing unverified rows and
     scopeKey: "current"
   })
   mount()
-  await screen.findByRole("button", { name: "Connect this conversation" })
+  await screen.findByRole("button", { name: "Connect this chat" })
   expect(screen.getByTestId("transcript")).toBeEmptyDOMElement()
   expect(useStoreMessageOption.getState().historyId).toBe("mirror")
   expect(useStoreMessageOption.getState().serverChatId).toBeNull()
   expect(mocks.capture).not.toHaveBeenCalled()
   expect(mocks.profile).not.toHaveBeenCalled()
   fireEvent.click(
-    screen.getByRole("button", { name: "Connect this conversation" })
+    screen.getByRole("button", { name: "Connect this chat" })
   )
   await waitFor(() => expect(mocks.link).toHaveBeenCalled())
   expect(mocks.link.mock.calls[0][0]).toMatchObject({
@@ -895,7 +895,7 @@ it("does not turn a verified mirror owner mismatch into the unbound read-only fa
   expect(screen.getByTestId("transcript")).toBeEmptyDOMElement()
   expect(useStoreMessageOption.getState().historyId).toBeNull()
   expect(
-    screen.queryByRole("button", { name: "Connect this conversation" })
+    screen.queryByRole("button", { name: "Connect this chat" })
   ).toBeNull()
   expect(mocks.link).not.toHaveBeenCalled()
   expect(mocks.recent).not.toHaveBeenCalled()
