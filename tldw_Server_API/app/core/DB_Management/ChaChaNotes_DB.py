@@ -960,6 +960,29 @@ class CharactersRAGDB:
 
         def add_message(self, msg_data: dict[str, Any], *, conn: Any | None = None) -> str | None: ...
 
+        def insert_or_validate_user_turn(
+            self,
+            conversation_id: str,
+            user_message_id: str,
+            content: str,
+            *,
+            owner_client_id: str,
+            conversation_context: dict[str, Any],
+            history_limit: int = 200,
+        ) -> list[dict[str, Any]]: ...
+
+        def read_history_recovery_messages(
+            self,
+            conversation_id: str,
+            *,
+            owner_client_id: str,
+            owner_key: str,
+            scope: Mapping[str, Any],
+            message_id: str | None = None,
+            limit: int = 50,
+            offset: int = 0,
+        ) -> tuple[list[dict[str, Any]], int]: ...
+
         def append_message_from_sync(
             self,
             *,
@@ -1308,12 +1331,14 @@ class CharactersRAGDB:
             semantic_dataset_id: str | None = None,
         ) -> bool: ...
 
-    _CURRENT_SCHEMA_VERSION = 102  # Preserve installed Sync outboxes across both published histories
-    _POSTGRES_SCHEMA_VERSION = 108
+    _CURRENT_SCHEMA_VERSION = 103  # Join the Chat catalog after preserving both Sync outbox histories
+    _POSTGRES_SCHEMA_VERSION = 109
     _SCHEMA_NAME = "rag_char_chat_schema"  # Used for the db_schema_version table
     runtime_schema_version: int | None = None  # the bootstrap writes it; a DB built without init reads None (R29)
     from tldw_Server_API.app.core.DB_Management.chacha.schema_sql import (  # noqa: F401
         _CHAT_MACROS_SCHEMA_SQL,
+        _CONVERSATION_CREATE_FINGERPRINT_SCHEMA_POSTGRES,
+        _CONVERSATION_CREATE_FINGERPRINT_SCHEMA_SQLITE,
         _FTS_CONFIG,
         _FULL_SCHEMA_SQL_V4,
         _HISTORY_PROJECTIONS_SCHEMA_SQL,
@@ -3135,7 +3160,7 @@ class CharactersRAGDB:
         return _execute(conn)
 
     def _initialize_schema(self):
-        from tldw_Server_API.app.core.DB_Management.chacha import feedback_schema
+        from tldw_Server_API.app.core.DB_Management.chacha import feedback_schema, manuscript_word_counts
         from tldw_Server_API.app.core.DB_Management.chacha.document_generator_schema import ensure_document_schema
         from tldw_Server_API.app.core.DB_Management.chacha.manuscript_version_schema import (
             ensure_manuscript_version_schema,
@@ -3161,6 +3186,7 @@ class CharactersRAGDB:
             raise NotImplementedError(
                 f"Schema initialization not implemented for backend {self.backend_type}"
             )
+        manuscript_word_counts.ensure_manuscript_word_counts(self)
         ensure_document_schema(self)
         ensure_manuscript_version_schema(self)
 
@@ -3242,6 +3268,8 @@ class CharactersRAGDB:
         compatibility helper and catalog check before the final transaction,
         including the shared conversation-table helpers used by PostgreSQL.
         """
+        from .chacha.migrations.flashcard_sessions import ensure_sqlite_review_session_scope
+
         conn = self.get_connection()
         target_version = self._CURRENT_SCHEMA_VERSION
         current_db_version = sqlite_schema._get_db_version(self.ctx, conn)
@@ -3298,6 +3326,9 @@ class CharactersRAGDB:
                                 conn, from_version=current_db_version, target_version=target_version,
                                 initial_version=initial_version,
                             )
+                        ensure_sqlite_review_session_scope(conn)
+                        if conn.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                            raise SchemaError("SQLite schema upgrade failed foreign-key verification.")
                 finally:
                     conn.execute("PRAGMA foreign_keys = ON")
         if target_version > 67 and current_db_version == target_version:
@@ -3324,6 +3355,7 @@ class CharactersRAGDB:
         if target_version >= 20:
             self._ensure_skill_registry_table(initialize_sqlite=True)
         self.ensure_chat_grammars_table()
+
         if legacy_target == target_version:
             if target_version >= 85:
                 from tldw_Server_API.app.core.DB_Management.chacha.persona_transcript_store import (
@@ -3331,10 +3363,10 @@ class CharactersRAGDB:
                 )
                 verify_persona_transcript_sqlite(conn)
             if target_version >= 86:
-                from .chacha.migrations.flashcard_sessions import ensure_sqlite_review_session_scope
-
                 with TransactionContextManager(self):
                     ensure_sqlite_review_session_scope(conn)
+            if target_version >= 87:
+                sqlite_steps.verify_sqlite_v87_catalog(conn)
             return
         linear_target = 87 if current_db_version < 88 <= target_version else target_version
         with TransactionContextManager(self):
@@ -3374,34 +3406,29 @@ class CharactersRAGDB:
                     target_version=linear_target,
                     initial_version=legacy_target,
                 )
+            if target_version >= 86 and linear_target == target_version:
+                ensure_sqlite_review_session_scope(conn)
         if linear_target < target_version:
             # SQLite's table-copy procedure must disable FK actions before BEGIN.
-            # Otherwise dropping the old packs table cascades into reviews and assets.
+            # Commit the copy only after the remaining steps have succeeded.
             conn.execute("PRAGMA foreign_keys = OFF")
             try:
                 with TransactionContextManager(self):
                     current_db_version = sqlite_schema._get_db_version(self.ctx, conn)
-                    if current_db_version == 87:
-                        current_db_version = self._run_sqlite_linear_migration_step(
-                            conn, from_version=87, target_version=88, initial_version=87,
-                        )
-            finally:
-                conn.execute("PRAGMA foreign_keys = ON")
-            if current_db_version < target_version:
-                with TransactionContextManager(self):
-                    current_db_version = sqlite_schema._get_db_version(self.ctx, conn)
                     while current_db_version < target_version:
                         current_db_version = self._run_sqlite_linear_migration_step(
-                            conn, from_version=current_db_version, target_version=target_version,
-                            initial_version=88,
+                            conn,
+                            from_version=current_db_version,
+                            target_version=target_version,
+                            initial_version=linear_target,
                         )
+                    ensure_sqlite_review_session_scope(conn)
+                    if conn.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                        raise SchemaError("SQLite schema upgrade failed foreign-key verification.")  # noqa: TRY003
+            finally:
+                conn.execute("PRAGMA foreign_keys = ON")
         if current_db_version != target_version:
             raise SchemaError("SQLite schema changed during initialization.")  # noqa: TRY003
-        if target_version >= 86:
-            from .chacha.migrations.flashcard_sessions import ensure_sqlite_review_session_scope
-
-            with TransactionContextManager(self):
-                ensure_sqlite_review_session_scope(conn)
         logger.info("Database schema '{}' migrated to version {}.", self._SCHEMA_NAME, target_version)
 
     def _initialize_schema_postgres(self):
@@ -12148,8 +12175,7 @@ for _character_store_method in (
 
 for _message_store_method in (
     "add_message",
-    "lock_message_for_edit",
-    "lock_message_metadata_for_edit",
+    "insert_or_validate_user_turn",
     "get_conversation_history_snapshot",
     "get_conversation_history_selected_content",
     "confirm_legacy_history_projection",
@@ -12159,6 +12185,7 @@ for _message_store_method in (
     "reuse_selected_history_admission",
     "validate_history_admission",
     "settle_history_admission",
+    "read_history_recovery_messages",
     "settle_selected_existing_input",
     "append_message_from_sync",
     "tombstone_message_from_sync",

@@ -1,6 +1,6 @@
 import React from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { isServicePromptRequestPath } from '@/services/tldw/service-prompt-scope-error'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import NotesManagerPage from '../NotesManagerPage'
@@ -393,6 +393,24 @@ describe('NotesManagerPage pasting images', () => {
     })
   })
 
+  it('retires the entire paste when the account changes during the first upload', async () => {
+    const gate = deferred()
+    uploadImpl = () => gate.promise
+    renderPage()
+    const textarea = await createSavedNote()
+    const before = noteUpdateCalls().length
+    pasteFiles(textarea, [png(), png()])
+    await waitFor(() => expect(uploadCalls()).toHaveLength(1))
+    const signal = uploadCalls()[0][0].upload.abortSignal
+    mockMessageSuccess.mockClear()
+    act(() => { window.dispatchEvent(new Event('tldw:auth-principal-changed')) })
+    expect(signal.aborted).toBe(true)
+    await act(async () => gate.resolve(uploadResult))
+    expect(uploadCalls()).toHaveLength(1)
+    expect(noteUpdateCalls()).toHaveLength(before)
+    expect(mockMessageSuccess).not.toHaveBeenCalled()
+  })
+
   it('pasting a screenshot into a saved note uploads it and inserts it at the cursor', async () => {
     renderPage()
     const textarea = await createSavedNote()
@@ -405,8 +423,12 @@ describe('NotesManagerPage pasting images', () => {
     expect(getTextarea().value).not.toMatch(PLACEHOLDER_PATTERN)
     const upload = uploadCalls()[0][0].upload
     expect(upload.fileFieldName).toBe('file')
-    expect(upload.file.name).toMatch(/^screenshot-\d{8}-\d{6}\.png$/)
-    expect(upload.file.type).toBe('image/png')
+    expect(upload.headers).toMatchObject({ 'X-TLDW-Expected-User-ID': '1' })
+    expect(upload.servicePromptConfig).toMatchObject({ expectedUserId: 1 })
+    expect(upload.abortSignal).toBeInstanceOf(AbortSignal)
+    expect(upload.directFile.name).toMatch(/^screenshot-\d{8}-\d{6}\.png$/)
+    expect(await upload.directFile.text()).toBe('image-bytes')
+    expect(upload.directFile.type).toBe('image/png')
     // An existing note stays the user's to save.
     await waitFor(() => expect(mockMessageSuccess).toHaveBeenCalledWith(expect.stringContaining('Uploaded')))
     expect(noteUpdateCalls()).toHaveLength(updatesBefore)
@@ -439,7 +461,7 @@ describe('NotesManagerPage pasting images', () => {
     expect(getTextarea().value).not.toMatch(PLACEHOLDER_PATTERN)
   })
 
-  it('removes the placeholder and shows the server detail on failure', async () => {
+  it('removes the placeholder and shows safe size guidance on failure', async () => {
     uploadImpl = async () => {
       throw Object.assign(new Error('Request failed (POST /api/v1/notes/22/attachments)'), {
         status: 413,
@@ -451,7 +473,7 @@ describe('NotesManagerPage pasting images', () => {
 
     pasteFiles(textarea, [png()])
 
-    await waitFor(() => expect(mockMessageError).toHaveBeenCalledWith('Attachment exceeds maximum size'))
+    await waitFor(() => expect(mockMessageError).toHaveBeenCalledWith('Could not upload one attachment. Choose a smaller file.'))
     expect(getTextarea().value).not.toMatch(PLACEHOLDER_PATTERN)
     expect(getTextarea().value).toBe('Body')
   })
@@ -480,12 +502,13 @@ describe('NotesManagerPage pasting images', () => {
       const textarea = await createSavedNote()
       fireEvent.change(textarea, { target: { value: 'Keep this' } })
       textarea.setSelectionRange(0, 4, 'backward')
+      fireEvent.click(screen.getByTestId('notes-toolbar-attachment'))
       fireEvent.change(screen.getByTestId('notes-attachment-input'), { target: { files: [png()] } })
       await waitFor(() => expect(uploadCalls()).toHaveLength(1))
       fireEvent.change(getTextarea(), { target: { value: getTextarea().value + ' too' } })
       gate.resolve(undefined)
 
-      await waitFor(() => expect(mockMessageError).toHaveBeenCalledWith('Attachment exceeds maximum size'))
+      await waitFor(() => expect(mockMessageError).toHaveBeenCalledWith('Could not upload one attachment. Choose a smaller file.'))
       expect(getTextarea().value).toBe('Keep this too')
     })
 
@@ -507,7 +530,7 @@ describe('NotesManagerPage pasting images', () => {
       expect(window.getSelection()?.toString()).toBe('Bo')
 
       pasteFiles(editor, [png()])
-      await waitFor(() => expect(mockMessageError).toHaveBeenCalledWith('Attachment exceeds maximum size'))
+      await waitFor(() => expect(mockMessageError).toHaveBeenCalledWith('Could not upload one attachment. Choose a smaller file.'))
       expect(editor.querySelector('strong')?.textContent).toBe('Body')
       expect(await markdownAfterLeavingWysiwyg()).toBe('**Body** text')
     })
@@ -619,6 +642,15 @@ describe('NotesManagerPage pasting images', () => {
     expect(mockBgRequest.mock.calls.some(([request]) => String(request?.method).toUpperCase() === 'POST')).toBe(false)
   })
 
+  it('saves a new draft before uploading a picked attachment for its owner', async () => {
+    renderPage()
+    fireEvent.click(screen.getByTestId('notes-toolbar-attachment'))
+    fireEvent.change(screen.getByTestId('notes-attachment-input'), { target: { files: [png()] } })
+    await waitFor(() => expect(getTextarea().value).toContain(UPLOAD_MARKDOWN))
+    expect(createCalls()).toHaveLength(1)
+    expect(uploadCalls()[0][0].upload.servicePromptConfig).toMatchObject({ expectedUserId: 1 })
+  })
+
   it('Attach on a new note says why before opening the file picker while saving is unavailable', async () => {
     authorityState.verified = false
     const pickerClick = vi.spyOn(HTMLInputElement.prototype, 'click')
@@ -665,7 +697,7 @@ describe('NotesManagerPage pasting images', () => {
 
     pasteFiles(getTextarea(), [png()])
 
-    await waitFor(() => expect(mockMessageError).toHaveBeenCalledWith('Attachment exceeds maximum size'))
+    await waitFor(() => expect(mockMessageError).toHaveBeenCalledWith('Could not upload one attachment. Choose a smaller file.'))
     await waitFor(() =>
       expect(noteUpdateCalls().some(([request]) => request?.body?.content === 'Body')).toBe(true)
     )
@@ -683,7 +715,7 @@ describe('NotesManagerPage pasting images', () => {
 
     pasteFiles(getTextarea(), [png()])
 
-    await waitFor(() => expect(mockMessageError).toHaveBeenCalledWith('Attachment exceeds maximum size'))
+    await waitFor(() => expect(mockMessageError).toHaveBeenCalledWith('Could not upload one attachment. Choose a smaller file.'))
     await waitFor(() => expect(noteDeleteCalls()).toHaveLength(1))
     expect(noteDeleteCalls()[0][0].path).toBe('/api/v1/notes/22?expected_version=1')
     await waitFor(() => expect(screen.getByLabelText('Note title')).toHaveValue(''))
@@ -709,7 +741,7 @@ describe('NotesManagerPage pasting images', () => {
 
       await waitFor(() => expect(noteDeleteCalls()).toHaveLength(2), { timeout: 4000 })
       await waitFor(() => expect(screen.getByLabelText('Note title')).toHaveValue(''))
-      expect(mockMessageError).toHaveBeenCalledWith('Attachment exceeds maximum size')
+      expect(mockMessageError).toHaveBeenCalledWith('Could not upload one attachment. Choose a smaller file.')
       expect(mockMessageError).not.toHaveBeenCalledWith(expect.stringContaining('could not be moved to Trash'))
     })
 
@@ -724,7 +756,7 @@ describe('NotesManagerPage pasting images', () => {
           'The new note made for this image could not be moved to Trash. Delete it, or add text to keep it.'
         ), { timeout: 4000 })
       expect(noteDeleteCalls().length).toBeGreaterThan(1)
-      expect(mockMessageError).toHaveBeenCalledWith('Attachment exceeds maximum size')
+      expect(mockMessageError).toHaveBeenCalledWith('Could not upload one attachment. Choose a smaller file.')
     })
   })
 
@@ -743,7 +775,7 @@ describe('NotesManagerPage pasting images', () => {
       gate.resolve(undefined)
 
       await waitFor(() => expect(noteDeleteCalls()).toHaveLength(1))
-      await waitFor(() => expect(mockMessageError).toHaveBeenCalledWith('Unsupported attachment type'))
+      await waitFor(() => expect(mockMessageError).toHaveBeenCalledWith('Could not upload one attachment. Check the file or choose a different one.'))
       expect(screen.getByLabelText('Note title')).toHaveValue('Typed title')
     })
 
@@ -758,7 +790,7 @@ describe('NotesManagerPage pasting images', () => {
       fireEvent.change(getTextarea(), { target: { value: 'Typed during trash' } })
       gate.resolve(undefined)
 
-      await waitFor(() => expect(mockMessageError).toHaveBeenCalledWith('Unsupported attachment type'))
+      await waitFor(() => expect(mockMessageError).toHaveBeenCalledWith('Could not upload one attachment. Check the file or choose a different one.'))
       expect(getTextarea().value).toBe('Typed during trash')
       expect(screen.getByLabelText('Note title')).toHaveValue('')
       // The text now belongs to a new note, not the one in Trash.
@@ -940,6 +972,7 @@ describe('NotesManagerPage pasting images', () => {
     const editor = await screen.findByTestId('notes-wysiwyg-editor')
     placeCaretAtEnd(editor)
 
+    fireEvent.click(screen.getByTestId('notes-toolbar-attachment'))
     fireEvent.change(screen.getByTestId('notes-attachment-input'), {
       target: { files: [new File(['a'], 'a.png', { type: 'image/png' }), new File(['b'], 'b.png', { type: 'image/png' })] }
     })
@@ -959,6 +992,7 @@ describe('NotesManagerPage pasting images', () => {
     await screen.findByTestId('notes-wysiwyg-editor')
     window.getSelection()?.removeAllRanges()
 
+    fireEvent.click(screen.getByTestId('notes-toolbar-attachment'))
     fireEvent.change(screen.getByTestId('notes-attachment-input'), { target: { files: [png()] } })
 
     await waitFor(() => expect(mockMessageSuccess).toHaveBeenCalled())
