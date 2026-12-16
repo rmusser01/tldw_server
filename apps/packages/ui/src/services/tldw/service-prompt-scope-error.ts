@@ -309,7 +309,9 @@ export const isServicePromptRequestPath = (
     /^\/api\/v1\/workspaces\/[^/]+\/(?:context|artifact-revisions|artifacts|notes)$/.test(pathname) ||
     /^\/api\/v1\/characters\/[^/]+\/?$/.test(pathname) ||
     /^\/api\/v1\/persona\/profiles\/[^/]+$/.test(pathname) ||
+    /^\/api\/v1\/persona\/profiles\/[^/]+\/visual-packs(?:\/[^/]+(?:\/assets\/[^/]+\/content)?)?$/.test(pathname) ||
     /^\/api\/v1\/characters(?:\/search)?\/?$/.test(pathname) ||
+    pathname === "/api/v1/persona/catalog" ||
     pathname === "/api/v1/chat/conversations" ||
     /^\/api\/v1\/chat\/conversations\/[^/]+\/messages-with-context$/.test(pathname) ||
     pathname === "/api/v1/notes/search/" ||

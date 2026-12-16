@@ -717,6 +717,7 @@ jobs:
               tldw_Server_API/tests/Writing/test_manuscript_annotations_db.py
               tldw_Server_API/tests/Writing/test_manuscript_characters_db.py
               tldw_Server_API/tests/Writing/test_manuscript_db.py
+              tldw_Server_API/tests/Writing/test_manuscript_hierarchy_counts.py
               tldw_Server_API/tests/Writing/test_manuscript_module_import.py
               tldw_Server_API/tests/Writing/test_manuscript_schema_contract.py
               tldw_Server_API/tests/Writing/test_manuscript_version_migration.py
@@ -2617,6 +2618,7 @@ jobs:
               tldw_Server_API/tests/Writing/test_manuscript_annotations_db.py
               tldw_Server_API/tests/Writing/test_manuscript_characters_db.py
               tldw_Server_API/tests/Writing/test_manuscript_db.py
+              tldw_Server_API/tests/Writing/test_manuscript_hierarchy_counts.py
               tldw_Server_API/tests/Writing/test_manuscript_module_import.py
               tldw_Server_API/tests/Writing/test_manuscript_schema_contract.py
               tldw_Server_API/tests/Writing/test_manuscript_version_migration.py

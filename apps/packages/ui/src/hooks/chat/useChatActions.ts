@@ -1,6 +1,6 @@
 import { updateImageEventSyncMetadataForPayload } from "./useImageEventSync"
 import { useGreetingHistorySync } from "./useGreetingHistorySync"
-import { isSavedRoleplayConversation } from "@/hooks/chat/roleplay-resume-source"
+import { captureRoleplayDraft, isSavedRoleplayConversation, shouldResumeRoleplay } from "@/hooks/chat/roleplay-resume-source"
 import type { NativeHistoryEditResend, NativeHistoryRegenerate, HistoryEditAndSendBoundary, HistoryRegenerateBoundary } from "@/types/chat-modes"
 import { isStoppedNativeSettingsRead, NativeHistoryRoleplaySendError, nativeCharacterPreflightMessage, nativeHistoryFailureSourceGuard, nativeSettingsDraftRestoreGuard } from "./native-character-preflight"
 import { createContinueSavedReply, reportContinueRequestFailure, savedReplyActionFeedback } from "./native-history-continue"
@@ -32,13 +32,8 @@ import {
   generateID,
   saveHistory,
   saveMessage,
-  updateHistory,
   updateMessage,
   updateMessageById,
-  formatToChatHistory,
-  formatToMessage,
-  getSessionFiles,
-  getPromptById,
   updateLastUsedModel,
   updateLastUsedPrompt,
   updateChatHistoryCreatedAt,
@@ -79,7 +74,7 @@ import {
 } from "@/hooks/handlers/messageHandlers"
 import { type UploadedFile } from "@/db/dexie/types"
 import type { HistoryTurnRecoveryEntry } from "@/services/history-turn-keep"
-import { buildAssistantErrorContent, decodeChatErrorPayload } from "@/utils/chat-error-message"
+import { decodeChatErrorPayload } from "@/utils/chat-error-message"
 import { dispatchChatRouteReplacement } from "@/utils/character-chat-mode-intent"
 import { buildCharacterChatAssistantErrorContent, formatCharacterChatFailureToast, formatNativeCharacterFailureToast } from "./useCharacterChatMode"
 import { detectCharacterMood } from "@/utils/character-mood"
@@ -134,7 +129,6 @@ import { syncChatSettingsForServerChat } from "@/services/chat-settings"
 import { buildChatSurfaceScopeKeyFromConfig } from "@/services/chat-surface-scope"
 import { usePlaygroundSessionStore } from "@/store/playground-session"
 import { validateCachedServerChatId } from "@/store/workspace-sync-contract"
-import { trackCompareMetric } from "@/utils/compare-metrics"
 import { MAX_COMPARE_MODELS } from "@/hooks/chat/compare-constants"
 import { useChatSettingsRecord } from "@/hooks/chat/useChatSettingsRecord"
 import { createCharacterEmoteStream } from "@/hooks/chat/character-emote-stream"
@@ -1867,7 +1861,6 @@ export const useChatActions = ({
       setServerChatTitle,
       setServerChatTopic,
       setServerChatVersion,
-      scope,
       temporaryChat
     ]
   )
@@ -3831,19 +3824,19 @@ export const useChatActions = ({
            String(serverChatCharacterId) !== String(selectedCharacter?.id ?? routingSelectedAssistant?.id)))
         throw new Error("native_history_saved_character_required")
       if (
-        !selectedDurableTurn && isSavedRoleplayConversation(historySelection) &&
+        !selectedDurableTurn && shouldResumeRoleplay(historySelection, "playground", {
+          model: effectiveSelectedModel,
+          currentModel: getEffectiveSelectedModel(),
+          apiProvider: currentChatModelSettings?.apiProvider
+        }) &&
         !greetingSeed &&
         !historyEditResend &&
         !historyRegenerate &&
         !historyServerExistingInput &&
         !isRegenerate
       ) {
-        const resumeSource = captureChatDraftSource(
-          () =>
-            commandSessionIsCurrent() &&
-            useStoreMessageOption.getState().chatDraftRevision ===
-              renderedDraftRevision
-        )
+        const resumeSource =
+          captureRoleplayDraft(commandSessionIsCurrent, renderedDraftRevision)
         // Saved roleplay owns its captured history, independent of the live scene.
         preparationSourceIsCurrent = () =>
           resumeSource.isCurrent() &&

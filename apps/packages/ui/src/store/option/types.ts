@@ -103,6 +103,8 @@ export type Message = {
   // Character turn metadata (multi-character + mood scaffolding)
   speakerCharacterId?: number | null
   speakerCharacterName?: string
+  // Native draft only. Null suppresses text inference until the saved row replaces it.
+  liveVisualState?: string | null
   moodLabel?: string
   moodConfidence?: number | null
   moodTopic?: string | null
