@@ -38,6 +38,7 @@ from tldw_Server_API.app.core.Claims_Extraction.budget_guard import (
     estimate_claims_tokens,
     resolve_claims_job_budget,
 )
+from tldw_Server_API.app.core.Claims_Extraction.citation_protocol import needs_scope_comparison
 from tldw_Server_API.app.core.Claims_Extraction.citation_syntax import CITATION_RUN
 from tldw_Server_API.app.core.Claims_Extraction.extractor_registry import (
     extract_heuristic_claims_texts,
@@ -1377,6 +1378,23 @@ class HybridClaimVerifier:
                     "\nCheck the final coordinated action separately. Does the claim say "
                     f"'{match[1]} {match[2].strip()}'? If so, compare that exact actor and action, "
                     "not just the author's recommendation. Do not invent an implicit change of actor."
+                )
+            if needs_scope_comparison(claim_text):
+                prompt += (
+                    "\nFor each proposition compare the two clauses in this order. First pin the "
+                    "speaker, executor, verb strength and object on each side independently. "
+                    "A passive delay does not identify who caused it. Asking for a study is not "
+                    "conducting it. An available opportunity alone is not a recommendation. "
+                    "Next compare the qualifying words on that specific object or action. Include "
+                    "the source restriction in evidence even if omitted from the claim. For a "
+                    "specific rule, benefit, measurement or authority, identify who would newly qualify "
+                    "or what would change under the claim. Reject a wider group, trigger or power, "
+                    "even if other details match. Do not import a missing restriction from context. "
+                    "For a topic or selective list of proposals, omitting a separate step, rationale, "
+                    "or implementation date is fine unless it changes the stated action or authority. "
+                    "A summary's editorial choice to refer to the chapter is not an assertion that "
+                    "all contributors endorse it. Check any factual byline separately. "
+                    "Give the decisive clause pair in the rationale."
                 )
             if self._attribution_context and re.search(r'\b[Ii]n [“"][^”"\n]{1,160}[”"]', claim_text):
                 prompt += (

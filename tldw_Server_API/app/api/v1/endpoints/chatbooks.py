@@ -1033,7 +1033,7 @@ async def import_chatbook(
                 )
             # Preserve recoverable writes without leaking private account restore data.
             if isinstance(result, dict) and result.get("id_maps") is not None:
-                receipt = {
+                receipt: dict[str, object] = {
                     key: result[key]
                     for key in (
                         "id_maps", "imported_items", "warnings", "total_items", "processed_items",

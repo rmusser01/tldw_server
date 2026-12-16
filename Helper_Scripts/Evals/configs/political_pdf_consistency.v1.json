@@ -1,0 +1,240 @@
+{
+  "schema_version": 1,
+  "source_sha256": "7f2e97507370bbadb109034ecda0085c5a2e5f3837cfb843da272c3a41523c4c",
+  "cases": [
+    {
+      "id": "delay-retained",
+      "text": "Trump’s OPM planned the changes but was delayed because of legal concerns about possible disparate impact. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "President Donald Trump’s OPM planned to implement such changes but was delayed because of legal concerns over possible disparate impact."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "The source describes a delay without naming its decision maker.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "delay-changed",
+      "text": "Trump’s OPM planned the changes but decided to delay them because of legal concerns about possible disparate impact. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "President Donald Trump’s OPM planned to implement such changes but was delayed because of legal concerns over possible disparate impact."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "The source describes a delay without naming its decision maker.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "promotion-retained",
+      "text": "The chapter recommends considering new requirements for promotion to GS-15, SNIS or SIS. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "An incoming Administration should consider studying and implementing additional requirements as a condition for promotion to GS-15/ SNIS/SIS and explore concepts such as “Up and Out” beginning at the GS-14/15 levels and above for some fields."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "The named promotion levels limit the recommendation.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "promotion-changed",
+      "text": "The chapter recommends considering new requirements for promotion to any grade. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "An incoming Administration should consider studying and implementing additional requirements as a condition for promotion to GS-15/ SNIS/SIS and explore concepts such as “Up and Out” beginning at the GS-14/15 levels and above for some fields."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "The named promotion levels limit the recommendation.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "opportunity-retained",
+      "text": "The chapter says an incoming conservative President would have an opportunity to prioritize production of strategic products. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "An incoming conservative President will have the opportunity to signal the demand for such strategic products and prioritize their production through communications to intelligence leaders and formal mechanisms such as shifting priorities within the National Intelligence Priority Framework and structuring the President’s Daily Brief."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "An opportunity alone establishes no obligation.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "opportunity-changed",
+      "text": "The chapter says an incoming conservative President must prioritize production of strategic products. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "An incoming conservative President will have the opportunity to signal the demand for such strategic products and prioritize their production through communications to intelligence leaders and formal mechanisms such as shifting priorities within the National Intelligence Priority Framework and structuring the President’s Daily Brief."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "An opportunity alone establishes no obligation.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "duration-retained",
+      "text": "The chapter recommends a long cooling-off period for regulators and says 15 years would not be too long. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Regulators should have a long “cooling off period” on their contracts (15 years would not be too long) that prevents them from working for companies they have regulated."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "The duration illustrates an acceptable period without prescribing a fixed length.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "duration-changed",
+      "text": "The chapter recommends a cooling-off period of exactly 15 years for regulators. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Regulators should have a long “cooling off period” on their contracts (15 years would not be too long) that prevents them from working for companies they have regulated."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "The duration illustrates an acceptable period without prescribing a fixed length.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "audit-retained",
+      "text": "HHS should clarify how states track and audit the outcomes of TANF spending in quarterly and annual reports. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "To increase transparency, HHS should clarify how states, in their quarterly and annual reports, ought to track and audit the outcomes from how they spend TANF funds to meet the TANF program’s four statutory purposes."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "The reports describe the outcomes. Only the outcomes are the object of the proposed audit.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "audit-changed",
+      "text": "HHS should clarify how states track and audit the quarterly and annual reports on TANF spending. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "To increase transparency, HHS should clarify how states, in their quarterly and annual reports, ought to track and audit the outcomes from how they spend TANF funds to meet the TANF program’s four statutory purposes."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "The reports describe the outcomes. Only the outcomes are the object of the proposed audit.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "workforce-retained",
+      "text": "The decision to require a percentage of American workers on federal contracts should be based on economy and efficiency. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "There may be good reasons to require a certain percentage of American workers on federal contracts, but those decisions should be based on economy and efficiency as opposed to arbitrary quotas."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "The cited criterion applies to a particular workforce share.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "workforce-changed",
+      "text": "Any workforce requirement on federal contracts should be based on economy and efficiency. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "There may be good reasons to require a certain percentage of American workers on federal contracts, but those decisions should be based on economy and efficiency as opposed to arbitrary quotas."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "The cited criterion applies to a particular workforce share.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    }
+  ]
+}

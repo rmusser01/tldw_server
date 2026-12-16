@@ -67,7 +67,7 @@ from tldw_Server_API.app.core.testing import (
 )
 
 from .generation_executor import execute_generation_phase  # noqa: F401  # read as up.execute_generation_phase
-from .media_context_expansion import expand_media_context  # noqa: F401
+from .media_context_expansion import expand_media_context as expand_media_context
 from .hyde import _embed_texts_via_runtime
 from .retrieval_executor import execute_retrieval_phase  # noqa: F401 - patched here; pipeline/retrieval.py reads up.execute_retrieval_phase
 from .retrieval_plan import RetrievalPlan

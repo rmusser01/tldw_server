@@ -664,6 +664,40 @@ def _strict_receipt(text, evidence, status="supported"):
         "evidence": {row["id"]: {"text_sha256": hashlib.sha256(row["quote"].encode()).hexdigest()} for row in evidence}, "limits": {}, "context": {}}
 
 
+def test_consistency_panel_has_distinct_paired_controls():
+    from pathlib import Path
+
+    panel = Path(__file__).parents[3] / "Helper_Scripts/Evals/configs/political_pdf_consistency.v1.json"
+    cases = json.loads(panel.read_text())["cases"]
+    assert len({row["id"] for row in cases}) == len(cases) == 12
+    for positive, negative in zip(cases[::2], cases[1::2]):
+        assert positive["text"] != negative["text"]
+        assert positive["evidence"] == negative["evidence"]
+        assert positive["expected_statuses"] == ["supported"]
+        assert negative["expected_statuses"] == ["unsupported", "contradicted"]
+
+
+def test_consistency_counts_approval_flips_separately_from_errors_and_label_changes():
+    from Helper_Scripts.Evals.claims_consistency import compare
+
+    left = {"a": ("one", "supported"), "b": ("two", "unsupported"),
+            "c": ("three", "contradicted"), "d": ("four", "supported"), "e": ("five", "supported")}
+    right = {"a": ("one", "unsupported"), "b": ("two", "supported"),
+             "c": ("three", "unsupported"), "d": ("four", "error"), "e": ("five", "supported")}
+    result = compare(left, right)
+    assert result["evaluated_pairs"] == 4
+    assert result["approval_flips"] == 2
+    assert result["became_approved"] == ["b"]
+    assert result["became_rejected"] == ["a"]
+    assert result["changed_rejection_label"] == ["c"]
+    assert result["incomplete"] == ["d"]
+    assert result["approval_agreement"] == 0.5
+    assert compare({"d": left["d"]}, {"d": right["d"]})["approval_agreement"] is None
+    for mismatched in ({}, {**right, "b": ("different", "supported")}, {"b": right["b"]}):
+        with pytest.raises(ValueError):
+            compare(left, mismatched)
+
+
 @pytest.mark.parametrize("status", ["supported", "unsupported", "contradicted", "uncited", "error"])
 def test_strict_qa_uses_canonical_owned_ranges_and_retains_real_verifier_receipts(runner_module, strict_config, tmp_path, status):
     config = json.loads(strict_config.read_text())
@@ -814,6 +848,16 @@ def test_fixed_source_audited_regression_uses_actual_verifier_without_generation
     from Helper_Scripts.Evals.political_pdf_eval_report import write_report
     observed = next(row for row in write_report(tmp_path / "run")["operations"] if row["stage"] == "verification_regression")
     assert observed["attempts"][0]["metrics"]["regression_expectation_met"] is (status == "unsupported")
+    from Helper_Scripts.Evals.claims_consistency import compare_runs
+
+    with pytest.raises(ValueError, match="duplicate ledger"):
+        compare_runs(tmp_path / "run", tmp_path / "run")
+    with runner_module.Runner(plan, tmp_path / "second", fetch=server) as run:
+        run.verification_regression(case, run.config["models"][0])
+    assert len(posts) == 2
+    comparison = compare_runs(tmp_path / "run", tmp_path / "second")
+    assert comparison["evaluated_pairs"] == int(status in {"supported", "unsupported", "contradicted"})
+    assert comparison["approval_flips"] == 0
     fixture.write_text(fixture.read_text() + " ")
     with pytest.raises(ValueError, match="fingerprint"):
         runner_module.load_plan(strict_config)

@@ -6,7 +6,6 @@ import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from uuid import uuid4
 
 import pytest
 
@@ -221,7 +220,7 @@ def acquire_after_enqueue(manager, settings=EXACT):
         ("resource_authority_uuid", "bad"),
         ("resource_settings_json", "{}"),
         ("resource_settings_fingerprint", "0" * 64),
-        ("uuid", str(uuid4())),
+        ("uuid", "0e66453a-7675-48a6-9e99-99433a267ca8"),
         ("worker_id", "other"),
         ("lease_id", "other"),
     ],

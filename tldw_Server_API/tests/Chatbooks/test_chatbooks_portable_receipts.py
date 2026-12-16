@@ -27,13 +27,13 @@ from tldw_Server_API.app.core.Chatbooks.chatbook_service import ChatbookService,
 from tldw_Server_API.app.core.Chatbooks.services import jobs_worker
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db.api import get_document_version
-from tldw_Server_API.tests.Chatbooks.test_chatbooks_retry_identity import stores  # noqa: F401
+from tldw_Server_API.tests.Chatbooks.test_chatbooks_retry_identity import stores  # noqa: F401 -- Register the shared stores fixture for this module.
 
 pytestmark = pytest.mark.integration
 
 
 @pytest.mark.parametrize("absolute_key", [False, True])
-async def test_uploaded_storage_original_is_bundled_and_restored_exactly(stores, tmp_path, monkeypatch, absolute_key):  # noqa: F811
+async def test_uploaded_storage_original_is_bundled_and_restored_exactly(stores, tmp_path, monkeypatch, absolute_key):  # noqa: F811 -- Pytest injects the imported fixture by argument name.
     from tldw_Server_API.app.core import Storage
 
     source, destination = stores
@@ -89,7 +89,7 @@ async def test_uploaded_storage_original_is_bundled_and_restored_exactly(stores,
 
 
 @pytest.mark.parametrize("path_kind", ["foreign_relative", "foreign_absolute", "traversal", "file_symlink", "owner_symlink"])
-async def test_blob_storage_lookup_refuses_other_account_bytes(stores, tmp_path, monkeypatch, path_kind):  # noqa: F811
+async def test_blob_storage_lookup_refuses_other_account_bytes(stores, tmp_path, monkeypatch, path_kind):  # noqa: F811 -- Pytest injects the imported fixture by argument name.
     from tldw_Server_API.app.core import Storage
     from tldw_Server_API.app.core.Storage.filesystem_storage import FileSystemStorage
 
@@ -116,7 +116,7 @@ async def test_blob_storage_lookup_refuses_other_account_bytes(stores, tmp_path,
 
 
 @pytest.mark.parametrize("valid_map", [True, False])
-async def test_real_media_note_roundtrip_returns_destination_ids_and_exact_page_map(stores, valid_map):  # noqa: F811
+async def test_real_media_note_roundtrip_returns_destination_ids_and_exact_page_map(stores, valid_map):  # noqa: F811 -- Pytest injects the imported fixture by argument name.
     source, destination = stores
     text = "\nFirst PDF page.\n\nSecond PDF page.\n"
     page_map = [
@@ -249,7 +249,7 @@ def test_partial_receipt_survives_terminal_job_projection(terminal):
 @pytest.mark.parametrize("lane", ["legacy", "jobs"])
 @pytest.mark.parametrize("cancelled", [False, True])
 async def test_async_import_persists_verified_maps_without_overwriting_cancellation(
-    stores,  # noqa: F811
+    stores,  # noqa: F811 -- Pytest injects the imported fixture by argument name.
     monkeypatch,
     lane,
     cancelled,
@@ -290,7 +290,7 @@ def test_alias_is_usable_only_when_all_restores_agree(destination_ids):
 
 
 @pytest.mark.parametrize("title_match", [True, False])
-def test_skip_does_not_map_previously_imported_but_edited_canonical_text(stores, tmp_path, title_match):  # noqa: F811
+def test_skip_does_not_map_previously_imported_but_edited_canonical_text(stores, tmp_path, title_match):  # noqa: F811 -- Pytest injects the imported fixture by argument name.
     _, service = stores
     service._get_media_db().add_media_with_keywords(
         url="https://example.test/edited",
@@ -332,7 +332,7 @@ def test_skip_does_not_map_previously_imported_but_edited_canonical_text(stores,
     assert (status.skipped_items, status.failed_items) == ((1, 0) if title_match else (0, 1))
 
 
-def test_failed_original_restore_never_yields_usable_mapping_even_after_skip_retry(stores, tmp_path, monkeypatch):  # noqa: F811
+def test_failed_original_restore_never_yields_usable_mapping_even_after_skip_retry(stores, tmp_path, monkeypatch):  # noqa: F811 -- Pytest injects the imported fixture by argument name.
     from tldw_Server_API.app.core import Storage
     from tldw_Server_API.app.core.Storage.filesystem_storage import FileSystemStorage
 

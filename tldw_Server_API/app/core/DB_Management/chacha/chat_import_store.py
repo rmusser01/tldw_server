@@ -160,7 +160,7 @@ class ChatImportStore:
                 not isinstance(workspace_id, str) or not workspace_id or workspace_id != workspace_id.strip()
             )
         ):
-            raise InputError("Choose global scope or an exact workspace ID.")  # noqa: TRY003
+            raise InputError("Choose global scope or an exact workspace ID.")
         try:
             authority = import_message_authority(request_fingerprint)
         except ValueError as error:

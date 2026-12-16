@@ -16,6 +16,7 @@ from tldw_Server_API.app.core.RAG.rag_service.types import Document, Verificatio
 from tldw_Server_API.app.core.Sync_Contracts.citation_support_types import MAX_CLAIM_VERIFICATION_BYTES
 
 from .analyze_types import ClaimsAnalyzeCallable
+from .citation_protocol import ASSIGNED_ACTION, NAMED_BODY, ORDERED_COUNTS
 from .citation_syntax import CITATION_RUN, extract_citation_ids
 from .claims_engine import (
     CITATION_CHECKS,
@@ -340,8 +341,72 @@ _PROHIBITION = re.compile(
 )
 
 
+def _role_conflict(claim: str, documents: list[Document]) -> str | None:
+    """Check near-identical names and assignments without treating absence as contradiction."""
+    names = list(NAMED_BODY.finditer(claim))
+    actions = list(ASSIGNED_ACTION.finditer(claim))
+    if not names and not actions:
+        return None
+    source = " ".join(_measure_text(doc.content) for doc in documents)
+    for name in names:
+        if name[0].casefold() in source.casefold():
+            continue
+        for other in NAMED_BODY.finditer(source):
+            if (name[1], name[3]) == (other[1], other[3]) and name[2] != other[2]:
+                return f"The cited name is {other[0]}. Check the organization name"
+
+    for action in actions:
+        verb = action[2] or action[3]
+        target = _action_terms(claim[action.end():])
+        if len(target) < 2:
+            continue
+        # Require the same actor, verb and target. A separate occurrence of
+        # the same action may be a recommendation in its own right.
+        matches = [m for m in re.finditer(rf"\b{re.escape(verb)}\b", source, re.I)
+                   if target <= _action_terms(source[m.end():])]
+        if not matches:
+            continue
+        actor = rf"\b{re.escape(action[1])}\s+"
+        weak = actor + r"(?:will have|has) (?:an|the) opportunity to $"
+        request = actor + r"(?:should|must) (?:ask for|request) an? (?:immediate )?$"
+        leads = [source[max(0, m.start() - 120):m.start()] for m in matches]
+        if all(re.search(weak, lead, re.I) for lead in leads):
+            return "An opportunity to act does not establish a recommendation or obligation"
+        if verb == "study" and all(re.search(request, lead, re.I) for lead in leads):
+            return "The cited actor is asked to request a study, not conduct it"
+    return None
+
+
+def _reversed_counts(pair: re.Match[str], documents: list[Document]) -> bool:
+    """Require both reverse bindings for the same measure and unit in separate source sentences."""
+    left, right, plural, first, second, unit = pair.groups()
+    metric = plural[:-3] + "y" if plural.endswith("ies") else plural[:-1]
+    first, second = first.replace(",", ""), second.replace(",", "")
+    if first == second or left == right:
+        return False
+    count = re.compile(
+        rf"\b{re.escape(metric)}s? of (?:an estimated |about |approximately )?([\d,]+) {re.escape(unit)}\b",
+        re.I,
+    )
+    amounts: dict[str, set[str]] = {left: set(), right: set()}
+    for passage in _measure_passages(documents):
+        for sentence in re.split(r"(?<=[.!?;])\s+", passage):
+            actors = amounts.keys() & set(re.findall(r"\b[A-Z]{2,12}\b", sentence))
+            if len(actors) != 1:
+                continue
+            actor = actors.pop()
+            for amount in count.finditer(sentence):
+                if actor in sentence[:amount.start()]:
+                    amounts[actor].add(amount[1].replace(",", ""))
+    return amounts[left] == {second} and amounts[right] == {first}
+
+
 def _qualification_failures(claim: str, documents: list[Document]) -> list[str]:
     """Catch narrow event and modality changes even when the judge approves a paraphrase."""
+    if any(_reversed_counts(pair, documents) for pair in ORDERED_COUNTS.finditer(claim)):
+        return ["The counts are reversed. Keep each figure with its cited organization"]
+    if conflict := _role_conflict(claim, documents):
+        return [conflict]
     if _priority_shift(claim, documents):
         return ["Keep the stated priority attached to its own object"]
     if _widens_review(claim, documents):
@@ -663,7 +728,9 @@ def _independent_claims(text: str) -> list[str]:
             # (Office of Management and Budget should ...).
             if not _LEFT_ACTION.search(left) or _SHARED_CONDITION.match(left):
                 continue
-            if re.search(rf"(?:\b(?:of|for|on)\s+|[,;:]\s*){_ACTOR}$", left):
+            if re.search(
+                rf"(?:\b(?:of|for|on|says|states|proposes|recommends|argues)\s+|[,;:]\s*){_ACTOR}$", left,
+            ):
                 continue
         parts.append(left)
         start = boundary.end()

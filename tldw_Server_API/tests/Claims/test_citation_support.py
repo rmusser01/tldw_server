@@ -1356,6 +1356,84 @@ def test_compound_checks_leave_dependent_context_intact(claim):
     assert _independent_claims(claim) == [claim]
 
 
+@pytest.mark.parametrize("verb", ["says", "states", "proposes", "recommends"])
+def test_attribution_does_not_split_a_joint_subject(verb):
+    from tldw_Server_API.app.core.Claims_Extraction.citation_support import _independent_claims
+
+    text = f"The author {verb} the Director and Council should report annually. [P1]"
+    assert _independent_claims(text) == [text]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("claim,source,expected", [
+    ("The Governor should signal demand for new schools.",
+     "The Governor will have the opportunity to signal demand for new schools.", "unsupported"),
+    ("The Governor should signal demand for new schools.",
+     "The Governor will have the opportunity to signal demand for new schools. "
+     "The Governor should signal demand for new schools.", "supported"),
+    ("The Governor should signal demand for new schools.",
+     "The Governor will have the opportunity to signal demand for housing. "
+     "We recommend a public request for new schools from the Governor.", "supported"),
+    ("The plan proposes that the Mayor study implementation of parking rules.",
+     "The Mayor should ask for an immediate study of the implementation of parking rules.", "unsupported"),
+    ("The Mayor should study implementation of parking rules.",
+     "The Mayor should request a study of bus routes. The Mayor should study implementation of parking rules.",
+     "supported"),
+    ("The Mayor should request a study of parking rules.",
+     "The Mayor should ask for an immediate study of parking rules.", "supported"),
+    ("Move the National Center for Library Services to City Hall.",
+     "Move the National Commission for Library Services (NCLS) to City Hall.", "unsupported"),
+    ("Move the National Center for Library Services to City Hall.",
+     "The National Commission for Library Services (NCLS) and the National Center for Library Services "
+     "should move to City Hall.", "supported"),
+])
+async def test_semantic_role_changes_override_a_positive_judge(claim, source, expected):
+    result = await verify_cited_text(
+        f"{claim} [P1]", {"P1": {"text": source}}, provider="openai", model="test",
+        analyze_fn=lambda *args, **kwargs: response(),
+    )
+    assert result["findings"][0]["status"] == expected
+
+
+@pytest.mark.parametrize("claim,expected", [
+    ("ABC and XYZ reported inventories of about 1,600 and 23,500 items respectively.", "supported"),
+    ("XYZ and ABC reported inventories of about 1,600 and 23,500 items respectively.", "unsupported"),
+    ("ABC and XYZ had backlogs of 23,500 and 1,600 cases, respectively.", "unsupported"),
+    ("XYZ and ABC had backlogs of 23,500 and 1,600 cases, respectively.", "supported"),
+])
+@pytest.mark.asyncio
+async def test_ordered_counts_require_matching_actors_and_metric(claim, expected):
+    evidence = {"P1": {"text": (
+        "The XYZ had a backlog of 23,500 cases. ABC faces a backlog of an estimated 1,600 cases. "
+        "ABC reported an inventory of 1,600 items. XYZ reported an inventory of 23,500 items."
+    )}}
+    answer = response()
+    message = answer["choices"][0]["message"]
+    parsed = json.loads(message["content"])
+    parsed["propositions"] = [{"claim": claim, "evidence": evidence["P1"]["text"], "supported": True}]
+    message["content"] = json.dumps(parsed)
+    result = await verify_cited_text(
+        f"{claim} [P1]", evidence, provider="openai", model="test",
+        analyze_fn=lambda *args, **kwargs: answer,
+    )
+    assert result["findings"][0]["status"] == expected
+    if expected == "unsupported":
+        assert "reversed" in result["findings"][0]["reason"]
+
+
+def test_scope_comparison_is_part_of_the_strict_prompt_only():
+    from tldw_Server_API.app.core.Claims_Extraction.claims_engine import HybridClaimVerifier
+
+    strict = HybridClaimVerifier(None, strict_citation_support=True)
+    simple = HybridClaimVerifier(None)
+    text = "The council recommends grants for training and defines who qualifies."
+    source = "Offer grants for paid training."
+    check = "who would newly qualify"
+    assert check in strict._judge_prompt(text, source)
+    assert check not in simple._judge_prompt(text, source)
+    assert check not in strict._judge_prompt("Offer grants.", source)
+
+
 def test_qualified_joint_subject_after_a_prior_action_is_not_orphaned():
     from tldw_Server_API.app.core.Claims_Extraction.citation_support import _independent_claims
 

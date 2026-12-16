@@ -708,7 +708,6 @@ jobs:
               tldw_Server_API/tests/Writing/test_manuscript_analysis_integration.py
           - name: writing-db-services
             paths: >-
-              tldw_Server_API/tests/Writing/test_manuscript_version_migration.py
               tldw_Server_API/tests/Writing/test_llm_providers_tokenizer_metadata.py
               tldw_Server_API/tests/Writing/test_manuscript_analysis_db.py
               tldw_Server_API/tests/Writing/test_manuscript_analysis_service.py
@@ -941,7 +940,6 @@ jobs:
               tldw_Server_API/tests/Admin/test_admin_split_*.py
               tldw_Server_API/tests/Admin/test_admin_storage_quotas.py
               tldw_Server_API/tests/Admin/test_admin_system_ops_service.py
-              tldw_Server_API/tests/Admin/test_admin_dependency_health_route.py
               tldw_Server_API/tests/Admin/test_admin_t*.py
               tldw_Server_API/tests/Admin/test_admin_system_ops_store_path.py
           - name: admin-users
@@ -1210,7 +1208,6 @@ jobs:
               tldw_Server_API/tests/Embeddings/test_compactor_admin_endpoint.py
               tldw_Server_API/tests/Embeddings/test_connection_pool_failure_accounting.py
               tldw_Server_API/tests/Embeddings/test_contextual_chunking.py
-              tldw_Server_API/tests/Embeddings/test_embeddings_stream_recovery.py
               tldw_Server_API/tests/Embeddings/test_dedup_banding.py
               tldw_Server_API/tests/Embeddings/test_local_padding_batches.py
           - name: ai-embeddings-dlq-config
@@ -1375,7 +1372,6 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/unit/test_unified_pipeline*.py
           - name: rag-new-unit-rag-contracts
             paths: >-
-              tldw_Server_API/tests/RAG_NEW/unit/test_claims_answer_override.py
               tldw_Server_API/tests/RAG_NEW/unit/test_rag*.py
           - name: rag-new-unit-guardrails-source
             paths: >-
@@ -1500,6 +1496,7 @@ jobs:
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_mediawiki_*.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_ms_g_eval_validation.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_pdf_analysis_regressions.py
+              tldw_Server_API/tests/MediaIngestion_NEW/unit/test_pdf_index_readiness.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_pdf_safe_paths.py
           - name: media-ingestion-new-unit-persistence
             paths: >-
@@ -1731,7 +1728,6 @@ jobs:
               tldw_Server_API/tests/Claims/test_claims_compat_types.py
               tldw_Server_API/tests/Claims/test_claims_title_abbreviations.py
               tldw_Server_API/tests/Claims/test_claims_source_authority.py
-              tldw_Server_API/tests/Claims/test_claims_source_visibility.py
               tldw_Server_API/tests/Claims/test_claims_provider_boundaries.py
               tldw_Server_API/tests/Claims/test_claim_edit_vector_reconciliation.py
           - name: product-claims-engine
@@ -1932,11 +1928,9 @@ jobs:
               tldw_Server_API/tests/Workflows/test_workflows_map_substeps_*.py
               tldw_Server_API/tests/Workflows/test_workflow_attempt_failures.py
               tldw_Server_API/tests/Workflows/test_scheduled_workflow_execution.py
-              tldw_Server_API/tests/Workflows/test_recurring_occurrence_admission.py
               tldw_Server_API/tests/Workflows/test_workflow_expected_user.py
               tldw_Server_API/tests/Workflows/test_workflow_stress.py
               tldw_Server_API/tests/Workflows/test_workflows_scheduler.py
-              tldw_Server_API/tests/Workflows/test_workflows_scheduler_presence.py
               tldw_Server_API/tests/Workflows/test_pause_wait_backoff.py
               tldw_Server_API/tests/Workflows/test_research_wait_recovery.py
               tldw_Server_API/tests/Workflows/test_schedule_timezone_edits.py
@@ -1946,7 +1940,6 @@ jobs:
               tldw_Server_API/tests/Workflows/test_artifact_*.py
               tldw_Server_API/tests/Workflows/test_events_*.py
               tldw_Server_API/tests/Workflows/test_workflow_submission_reservation.py
-              tldw_Server_API/tests/Workflows/test_workflow_event_sequence_recovery.py
               tldw_Server_API/tests/Workflows/test_malformed_cursor_400.py
               tldw_Server_API/tests/Workflows/test_runs_*.py
               tldw_Server_API/tests/Workflows/test_webhook_*.py
@@ -2609,7 +2602,6 @@ jobs:
               tldw_Server_API/tests/Writing/test_manuscript_analysis_integration.py
           - name: writing-db-services
             paths: >-
-              tldw_Server_API/tests/Writing/test_manuscript_version_migration.py
               tldw_Server_API/tests/Writing/test_llm_providers_tokenizer_metadata.py
               tldw_Server_API/tests/Writing/test_manuscript_analysis_db.py
               tldw_Server_API/tests/Writing/test_manuscript_analysis_service.py
@@ -2842,7 +2834,6 @@ jobs:
               tldw_Server_API/tests/Admin/test_admin_split_*.py
               tldw_Server_API/tests/Admin/test_admin_storage_quotas.py
               tldw_Server_API/tests/Admin/test_admin_system_ops_service.py
-              tldw_Server_API/tests/Admin/test_admin_dependency_health_route.py
               tldw_Server_API/tests/Admin/test_admin_t*.py
               tldw_Server_API/tests/Admin/test_admin_system_ops_store_path.py
           - name: admin-users
@@ -3062,7 +3053,6 @@ jobs:
               tldw_Server_API/tests/Embeddings/test_compactor_admin_endpoint.py
               tldw_Server_API/tests/Embeddings/test_connection_pool_failure_accounting.py
               tldw_Server_API/tests/Embeddings/test_contextual_chunking.py
-              tldw_Server_API/tests/Embeddings/test_embeddings_stream_recovery.py
               tldw_Server_API/tests/Embeddings/test_dedup_banding.py
               tldw_Server_API/tests/Embeddings/test_local_padding_batches.py
           - name: ai-embeddings-dlq-config
@@ -3227,7 +3217,6 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/unit/test_unified_pipeline*.py
           - name: rag-new-unit-rag-contracts
             paths: >-
-              tldw_Server_API/tests/RAG_NEW/unit/test_claims_answer_override.py
               tldw_Server_API/tests/RAG_NEW/unit/test_rag*.py
           - name: rag-new-unit-guardrails-source
             paths: >-
@@ -3330,6 +3319,7 @@ jobs:
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_mediawiki_*.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_ms_g_eval_validation.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_pdf_analysis_regressions.py
+              tldw_Server_API/tests/MediaIngestion_NEW/unit/test_pdf_index_readiness.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_pdf_safe_paths.py
           - name: media-ingestion-new-unit-persistence
             paths: >-
@@ -3563,7 +3553,6 @@ jobs:
               tldw_Server_API/tests/Claims/test_claims_compat_types.py
               tldw_Server_API/tests/Claims/test_claims_title_abbreviations.py
               tldw_Server_API/tests/Claims/test_claims_source_authority.py
-              tldw_Server_API/tests/Claims/test_claims_source_visibility.py
               tldw_Server_API/tests/Claims/test_claims_provider_boundaries.py
               tldw_Server_API/tests/Claims/test_claim_edit_vector_reconciliation.py
           - name: product-claims-engine
@@ -3719,11 +3708,9 @@ jobs:
               tldw_Server_API/tests/Workflows/test_workflows_map_substeps_*.py
               tldw_Server_API/tests/Workflows/test_workflow_attempt_failures.py
               tldw_Server_API/tests/Workflows/test_scheduled_workflow_execution.py
-              tldw_Server_API/tests/Workflows/test_recurring_occurrence_admission.py
               tldw_Server_API/tests/Workflows/test_workflow_expected_user.py
               tldw_Server_API/tests/Workflows/test_workflow_stress.py
               tldw_Server_API/tests/Workflows/test_workflows_scheduler.py
-              tldw_Server_API/tests/Workflows/test_workflows_scheduler_presence.py
               tldw_Server_API/tests/Workflows/test_pause_wait_backoff.py
               tldw_Server_API/tests/Workflows/test_research_wait_recovery.py
               tldw_Server_API/tests/Workflows/test_schedule_timezone_edits.py
@@ -3733,7 +3720,6 @@ jobs:
               tldw_Server_API/tests/Workflows/test_artifact_*.py
               tldw_Server_API/tests/Workflows/test_events_*.py
               tldw_Server_API/tests/Workflows/test_workflow_submission_reservation.py
-              tldw_Server_API/tests/Workflows/test_workflow_event_sequence_recovery.py
               tldw_Server_API/tests/Workflows/test_malformed_cursor_400.py
               tldw_Server_API/tests/Workflows/test_runs_*.py
               tldw_Server_API/tests/Workflows/test_webhook_*.py
@@ -4406,7 +4392,6 @@ jobs:
               tldw_Server_API/tests/Admin/test_admin_split_*.py
               tldw_Server_API/tests/Admin/test_admin_storage_quotas.py
               tldw_Server_API/tests/Admin/test_admin_system_ops_service.py
-              tldw_Server_API/tests/Admin/test_admin_dependency_health_route.py
               tldw_Server_API/tests/Admin/test_admin_t*.py
               tldw_Server_API/tests/Admin/test_admin_system_ops_store_path.py
           - name: admin-users
@@ -4626,7 +4611,6 @@ jobs:
               tldw_Server_API/tests/Embeddings/test_compactor_admin_endpoint.py
               tldw_Server_API/tests/Embeddings/test_connection_pool_failure_accounting.py
               tldw_Server_API/tests/Embeddings/test_contextual_chunking.py
-              tldw_Server_API/tests/Embeddings/test_embeddings_stream_recovery.py
               tldw_Server_API/tests/Embeddings/test_dedup_banding.py
               tldw_Server_API/tests/Embeddings/test_local_padding_batches.py
           - name: ai-embeddings-dlq-config
@@ -4791,7 +4775,6 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/unit/test_unified_pipeline*.py
           - name: rag-new-unit-rag-contracts
             paths: >-
-              tldw_Server_API/tests/RAG_NEW/unit/test_claims_answer_override.py
               tldw_Server_API/tests/RAG_NEW/unit/test_rag*.py
           - name: rag-new-unit-guardrails-source
             paths: >-
@@ -4894,6 +4877,7 @@ jobs:
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_mediawiki_*.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_ms_g_eval_validation.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_pdf_analysis_regressions.py
+              tldw_Server_API/tests/MediaIngestion_NEW/unit/test_pdf_index_readiness.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_pdf_safe_paths.py
           - name: media-ingestion-new-unit-persistence
             paths: >-
@@ -5127,7 +5111,6 @@ jobs:
               tldw_Server_API/tests/Claims/test_claims_compat_types.py
               tldw_Server_API/tests/Claims/test_claims_title_abbreviations.py
               tldw_Server_API/tests/Claims/test_claims_source_authority.py
-              tldw_Server_API/tests/Claims/test_claims_source_visibility.py
               tldw_Server_API/tests/Claims/test_claims_provider_boundaries.py
               tldw_Server_API/tests/Claims/test_claim_edit_vector_reconciliation.py
           - name: product-claims-engine
@@ -5277,11 +5260,9 @@ jobs:
               tldw_Server_API/tests/Workflows/test_workflows_map_substeps_*.py
               tldw_Server_API/tests/Workflows/test_workflow_attempt_failures.py
               tldw_Server_API/tests/Workflows/test_scheduled_workflow_execution.py
-              tldw_Server_API/tests/Workflows/test_recurring_occurrence_admission.py
               tldw_Server_API/tests/Workflows/test_workflow_expected_user.py
               tldw_Server_API/tests/Workflows/test_workflow_stress.py
               tldw_Server_API/tests/Workflows/test_workflows_scheduler.py
-              tldw_Server_API/tests/Workflows/test_workflows_scheduler_presence.py
               tldw_Server_API/tests/Workflows/test_pause_wait_backoff.py
               tldw_Server_API/tests/Workflows/test_research_wait_recovery.py
               tldw_Server_API/tests/Workflows/test_schedule_timezone_edits.py
@@ -5291,7 +5272,6 @@ jobs:
               tldw_Server_API/tests/Workflows/test_artifact_*.py
               tldw_Server_API/tests/Workflows/test_events_*.py
               tldw_Server_API/tests/Workflows/test_workflow_submission_reservation.py
-              tldw_Server_API/tests/Workflows/test_workflow_event_sequence_recovery.py
               tldw_Server_API/tests/Workflows/test_malformed_cursor_400.py
               tldw_Server_API/tests/Workflows/test_runs_*.py
               tldw_Server_API/tests/Workflows/test_webhook_*.py

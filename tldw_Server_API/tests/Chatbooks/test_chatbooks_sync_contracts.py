@@ -247,7 +247,7 @@ def test_sync_import_endpoint_propagates_wrapper_result(
     assert captured["import_embeddings"] is True
 
 
-def test_sync_partial_import_error_retains_receipt_without_private_account_payload(client_override, monkeypatch):  # noqa: F811
+def test_sync_partial_import_error_retains_receipt_without_private_account_payload(client_override, monkeypatch):  # noqa: F811 -- Pytest injects the imported fixture by argument name.
     async def partial(*_args, **_kwargs):
         return False, "One item failed", {
             "successful_items": 1, "failed_items": 1,

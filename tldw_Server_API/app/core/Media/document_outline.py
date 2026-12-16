@@ -13,7 +13,7 @@ MAX_OUTLINE_FILE_SIZE = 500 * 1024 * 1024
 def _check_pymupdf_available() -> bool:
     """Check if PyMuPDF is available for import."""
     try:
-        import pymupdf  # noqa: F401
+        import pymupdf  # noqa: F401 -- Probe whether the optional native binding loads.
 
         return True
     except ImportError:

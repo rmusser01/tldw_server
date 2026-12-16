@@ -7,6 +7,7 @@ import json
 import re
 from typing import Any
 
+from tldw_Server_API.app.core.Claims_Extraction.citation_protocol import SUPPORT_PROTOCOL, compatible_finding
 from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
     PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
 )
@@ -94,14 +95,6 @@ def evidence_digest(evidence: dict[str, Any]) -> str:
     return hashlib.sha256(serialized.encode()).hexdigest()
 
 
-_SUPPORT_PROTOCOL = "propositions-v21"
-
-# The only v21 verifier changes are conditional guards on priority and
-# prohibition language. Keep v20 checks outside both trigger sets, subject
-# to every normal identity, coverage and evidence check below.
-_V21_TRIGGERS = re.compile(r"prioriti|forbids|prohibits|bars|bans", re.I)
-
-
 def _matches_inputs(
     report: Any, text: str, evidence: dict[str, Any], *, provider: str | None, model: str | None,
 ) -> bool:
@@ -110,11 +103,8 @@ def _matches_inputs(
         validate_claim_verification(report)
     except ValueError:
         return False
-    protocol = report.get("context", {}).get("support_protocol")
-    compatible = protocol == "propositions-v20" and not _V21_TRIGGERS.search(text)
     if (
-        (protocol != _SUPPORT_PROTOCOL and not compatible)
-        or not report["findings"] or report["provider"] != provider or report["model"] != model
+        not report["findings"] or report["provider"] != provider or report["model"] != model
         or report["text_sha256"] != hashlib.sha256(text.encode()).hexdigest()
         or report.get("evidence_sha256") != evidence_digest(evidence)
     ):
@@ -138,24 +128,31 @@ def _terminal(finding: dict[str, Any]) -> bool:
     )
 
 
+def _compatible_report(report: dict[str, Any]) -> bool:
+    protocol = report.get("context", {}).get("support_protocol")
+    return all(compatible_finding(protocol, row["text"]) for row in report["findings"])
+
+
 def verification_is_current(
     report: Any, text: str, evidence: dict[str, Any], *, provider: str | None, model: str | None,
 ) -> bool:
     """Skip an entire receipt only if all findings are terminal for these inputs."""
-    return _matches_inputs(report, text, evidence, provider=provider, model=model) and all(
-        _terminal(finding) for finding in report["findings"]
+    return (
+        _matches_inputs(report, text, evidence, provider=provider, model=model)
+        and _compatible_report(report) and all(_terminal(finding) for finding in report["findings"])
     )
 
 
 def can_resume_verification(
     report: Any, text: str, evidence: dict[str, Any], *, provider: str | None, model: str | None,
+    allow_partial_upgrade: bool = False,
 ) -> bool:
     """Require unchanged parsed units, evidence receipts and settings for selective retry."""
     if not report or not _matches_inputs(report, text, evidence, provider=provider, model=model):
         return False
     from tldw_Server_API.app.core.Claims_Extraction.citation_support import matching_receipt_units
 
-    return matching_receipt_units(report, text, evidence)
+    return (allow_partial_upgrade or _compatible_report(report)) and matching_receipt_units(report, text, evidence)
 
 
 def unavailable_verification(text: str, *, provider: str | None, model: str | None) -> dict[str, Any]:
@@ -197,15 +194,21 @@ async def verify_section_text(
     retained = {}
     if previous_report and can_resume_verification(
         previous_report, text, evidence_by_id, provider=settings.provider, model=settings.model,
+        allow_partial_upgrade=True,
     ):
-        retained = {i: row for i, row in enumerate(previous_report["findings"]) if _terminal(row)}
+        protocol = previous_report.get("context", {}).get("support_protocol")
+        retained = {
+            i: row for i, row in enumerate(previous_report["findings"])
+            if _terminal(row) and compatible_finding(protocol, row["text"])
+        }
 
     result = await verify_cited_text(
         text, evidence_by_id, provider=settings.provider, model=settings.model, analyze_fn=analyze,
-        context={**(context or {}), "support_protocol": _SUPPORT_PROTOCOL},
+        context={**(context or {}), "support_protocol": SUPPORT_PROTOCOL},
         retained_findings=retained,
     )
-    if previous_report and retained and any(row["reason"] == "report_size_limit" for row in result["findings"]):
+    if (previous_report and retained and _compatible_report(previous_report)
+            and any(row["reason"] == "report_size_limit" for row in result["findings"])):
         return previous_report
     return result
 

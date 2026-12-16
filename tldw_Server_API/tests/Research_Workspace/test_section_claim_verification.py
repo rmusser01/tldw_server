@@ -290,6 +290,62 @@ def test_v20_receipts_recheck_both_v21_rule_families(claim: str, current: bool) 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("version,expected", [
+    ("propositions-v20", {2, 3, 4, 5}),
+    ("propositions-v21", {3, 4, 5}),
+    ("propositions-v22", {4, 5}),
+    ("propositions-v23", {4}),
+    ("propositions-v19", {0, 1, 2, 3, 4, 5}),
+])
+async def test_protocol_upgrade_rechecks_only_affected_or_pending_units(version, expected, monkeypatch):
+    from tldw_Server_API.app.core.Claims_Extraction import citation_support as support
+    from tldw_Server_API.app.core.Research_Workspace import section_verification as checks
+
+    text = "\n\n".join(f"{claim} [P1]" for claim in (
+        "Open the library.", "Reject funding.", "Prioritize grants.",
+        "The author says the Director and Council should report annually.", "Extend hours.",
+        "ABC and XYZ had backlogs of 20 and 30 cases respectively.",
+    ))
+    evidence = {"P1": {"text": "Library plans."}}
+    calls = []
+
+    async def verify(unit, *args, **kwargs):
+        calls.append(unit["text"])
+        status = "unsupported" if "Reject" in unit["text"] else "supported"
+        return {**unit, "status": status, "reason": f"Decision {len(calls)}"}
+
+    monkeypatch.setattr(support, "_verify_unit", verify)
+    saved = await support.verify_cited_text(
+        text, evidence, provider="openai", model="test", analyze_fn=verify, context={"support_protocol": version},
+    )
+    saved["evidence_sha256"] = checks.evidence_digest(evidence)
+    rows = saved["findings"]
+    assert len(rows) == 6
+    identity = {"provider": "openai", "model": "test"}
+    assert checks.verification_is_current(saved, text, evidence, **identity) is (version == "propositions-v23")
+    rows[4].update(status="error", reason="judge_timeout")
+    saved["coverage"].update(evaluated=5, supported=4, uncovered=1, complete=False)
+    calls.clear()
+    from types import SimpleNamespace
+
+    async def resume():
+        return await checks.verify_section_text(
+            text, evidence, settings=SimpleNamespace(**identity), provider_credentials=None,
+            chat_fn=None, previous_report=saved,
+        )
+
+    result = await resume()
+    assert sorted(calls) == sorted(rows[i]["text"] for i in expected)
+    assert result["context"]["support_protocol"] == "propositions-v23"
+    for i in set(range(6)) - expected:
+        assert result["findings"][i] == rows[i]
+    calls.clear()
+    saved["evidence"]["P1"]["text_sha256"] = "0" * 64
+    await resume()
+    assert len(calls) == 6
+
+
+@pytest.mark.asyncio
 async def test_resumed_passage_labels_are_repaired_in_rendered_evidence() -> None:
     from unittest.mock import AsyncMock
 

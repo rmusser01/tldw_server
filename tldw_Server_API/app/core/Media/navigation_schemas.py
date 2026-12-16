@@ -28,7 +28,7 @@ def coerce_media_navigation_format(
     if normalized not in MEDIA_NAVIGATION_FORMAT_VALUES:
         raise ValueError(
             f"Unsupported media navigation format '{value}'. " f"Expected one of {MEDIA_NAVIGATION_FORMAT_VALUES}."
-        )  # noqa: TRY003
+        )
     return cast(MediaNavigationFormat, normalized)
 
 
@@ -40,7 +40,7 @@ def coerce_media_navigation_target_type(value: Any) -> MediaNavigationTargetType
         raise ValueError(
             f"Unsupported media navigation target_type '{value}'. "
             f"Expected one of {MEDIA_NAVIGATION_TARGET_TYPE_VALUES}."
-        )  # noqa: TRY003
+        )
     return cast(MediaNavigationTargetType, normalized)
 
 
@@ -127,43 +127,43 @@ class MediaNavigationNode(BaseModel):
     def _validate_target_shape(self) -> MediaNavigationNode:
         if self.target_type == "char_range":
             if self.target_start is None or self.target_end is None:
-                raise ValueError("char_range nodes require target_start and target_end")  # noqa: TRY003
+                raise ValueError("char_range nodes require target_start and target_end")
             if not float(self.target_start).is_integer() or not float(self.target_end).is_integer():
-                raise ValueError("char_range coordinates must be integers")  # noqa: TRY003
+                raise ValueError("char_range coordinates must be integers")
             if int(self.target_start) < 0 or int(self.target_end) <= int(self.target_start):
-                raise ValueError("char_range requires 0 <= start < end")  # noqa: TRY003
+                raise ValueError("char_range requires 0 <= start < end")
             if self.target_href is not None:
-                raise ValueError("char_range nodes must not include target_href")  # noqa: TRY003
+                raise ValueError("char_range nodes must not include target_href")
             return self
 
         if self.target_type == "page":
             if self.target_start is None:
-                raise ValueError("page nodes require target_start")  # noqa: TRY003
+                raise ValueError("page nodes require target_start")
             if not float(self.target_start).is_integer() or int(self.target_start) < 1:
-                raise ValueError("page target_start must be a 1-indexed integer >= 1")  # noqa: TRY003
+                raise ValueError("page target_start must be a 1-indexed integer >= 1")
             if self.target_end is not None:
-                raise ValueError("page nodes must not include target_end")  # noqa: TRY003
+                raise ValueError("page nodes must not include target_end")
             if self.target_href is not None:
-                raise ValueError("page nodes must not include target_href")  # noqa: TRY003
+                raise ValueError("page nodes must not include target_href")
             return self
 
         if self.target_type == "time_range":
             if self.target_start is None:
-                raise ValueError("time_range nodes require target_start")  # noqa: TRY003
+                raise ValueError("time_range nodes require target_start")
             if self.target_start < 0:
-                raise ValueError("time_range target_start must be >= 0")  # noqa: TRY003
+                raise ValueError("time_range target_start must be >= 0")
             if self.target_end is not None and self.target_end <= self.target_start:
-                raise ValueError("time_range requires target_end > target_start when provided")  # noqa: TRY003
+                raise ValueError("time_range requires target_end > target_start when provided")
             if self.target_href is not None:
-                raise ValueError("time_range nodes must not include target_href")  # noqa: TRY003
+                raise ValueError("time_range nodes must not include target_href")
             return self
 
         if not self.target_href:
-            raise ValueError("href nodes require target_href")  # noqa: TRY003
+            raise ValueError("href nodes require target_href")
         if not str(self.target_href).startswith("#"):
-            raise ValueError("href nodes only allow internal anchors")  # noqa: TRY003
+            raise ValueError("href nodes only allow internal anchors")
         if self.target_start is not None or self.target_end is not None:
-            raise ValueError("href nodes must not include target_start/target_end")  # noqa: TRY003
+            raise ValueError("href nodes must not include target_start/target_end")
         return self
 
 
@@ -224,7 +224,7 @@ class MediaNavigationContentResponse(BaseModel):
         if value is None:
             return []
         if not isinstance(value, list):
-            raise ValueError("available_formats must be a list")  # noqa: TRY003
+            raise ValueError("available_formats must be a list")
         normalized: list[MediaNavigationFormat] = []
         for item in value:
             parsed = coerce_media_navigation_format(item)

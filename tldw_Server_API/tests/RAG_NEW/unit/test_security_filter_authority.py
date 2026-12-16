@@ -182,7 +182,11 @@ async def test_public_search_endpoint_preserves_accountability_evidence_with_int
         assert "accountable to the Attorney General" in payload["documents"][0]["content"]
         assert payload["documents"][0]["metadata"]["page_spans"][0]["printed_page_label"] == "5"
         assert payload["timings"]["reranking"] >= 0
-    assert not payload["errors"]
+    # This hybrid request deliberately has no vector provider. The lexical
+    # match and the exact degradation warning must both survive filtering.
+    assert payload["errors"] == [
+        "Vector search unavailable. Use text search while you check the embedding model and rebuild the source index."
+    ]
     assert len(closed_runtimes) == 1
     assert await ResourceDailyLedger().total_for_day("user", "1", "rag_queries") == 1
 

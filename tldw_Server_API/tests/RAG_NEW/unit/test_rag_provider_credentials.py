@@ -1009,10 +1009,10 @@ async def test_standard_request_deadline_returns_detached_timeout_and_closes_run
     _install_runtime(monkeypatch)
     _install_common_endpoint_fakes(monkeypatch, bundle=_bundle())
 
-    async def timed_out(**_kwargs: Any) -> UnifiedSearchResult:
+    async def timed_out(_config: Any) -> UnifiedSearchResult:
         raise TimeoutError(_SENTINEL_SECRET)
 
-    monkeypatch.setattr(unified_pipeline_module, "unified_rag_pipeline", timed_out)
+    monkeypatch.setattr(unified_pipeline_module, "run_rag_pipeline", timed_out)
     with pytest.raises(HTTPException) as exc_info:
         await rag_endpoint.unified_search_endpoint(
             request_raw=_request(),
