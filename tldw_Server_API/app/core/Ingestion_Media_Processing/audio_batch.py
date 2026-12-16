@@ -154,6 +154,7 @@ async def run_audio_batch(
         "custom_title": form_data.title,
         "author": form_data.author,
         "temp_dir": temp_dir,
+        "event_loop": loop,
     }
 
     processing_output: Any = None

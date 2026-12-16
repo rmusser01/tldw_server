@@ -380,3 +380,69 @@ def test_remote_audio_checks_owner_quota_before_transcription(context, monkeypat
         assert body["results"][0]["status"] == "Error"
         assert "Storage quota exceeded" in body["results"][0]["error"]
         assert len(body["errors"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_remote_audio_quota_check_runs_on_caller_event_loop(monkeypatch, tmp_path):
+    """Download quota checks execute on the caller's event loop instead of an ephemeral worker loop."""
+    import asyncio
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.audio_batch import run_audio_batch
+    from tldw_Server_API.app.services import storage_quota_service
+
+    caller_loop = asyncio.get_running_loop()
+    observed_loops = []
+    payload = b"ID3" + b"\x00" * 64
+    url = "https://example.org/remote.mp3"
+
+    def download(*, target_temp_dir, **kwargs):
+        path = Path(target_temp_dir) / "remote.mp3"
+        path.write_bytes(payload)
+        return str(path)
+
+    async def check(owner, size, *, raise_on_exceed):
+        observed_loops.append((asyncio.get_running_loop(), owner, size, raise_on_exceed))
+        return False, {"current_usage_mb": 1, "new_size_mb": 1, "quota_mb": 1, "available_mb": 0}
+
+    conversions = []
+    monkeypatch.setattr(audio, "download_audio_file", download)
+    monkeypatch.setattr(audio, "convert_to_wav", lambda *args, **kwargs: conversions.append(args))
+    monkeypatch.setattr(storage_quota_service, "get_storage_quota_service", lambda: SimpleNamespace(check_quota=check))
+
+    form_data = SimpleNamespace(
+        transcription_model="whisper-1",
+        transcription_language="en",
+        hotwords=None,
+        perform_chunking=False,
+        chunk_method=None,
+        chunk_size=500,
+        chunk_overlap=200,
+        use_adaptive_chunking=False,
+        use_multi_level_chunking=False,
+        chunk_language=None,
+        diarize=False,
+        vad_use=False,
+        timestamp_option=True,
+        perform_analysis=False,
+        api_name=None,
+        custom_prompt=None,
+        system_prompt=None,
+        summarize_recursively=False,
+        use_cookies=False,
+        cookies=None,
+        title=None,
+        author=None,
+    )
+
+    result = await run_audio_batch(
+        form_data=form_data,
+        all_inputs=[url],
+        saved_files=[],
+        file_errors_raw=[],
+        temp_path_to_original_name={},
+        temp_dir=str(tmp_path),
+        user_id=2,
+    )
+    assert observed_loops == [(caller_loop, 2, len(payload), False)]
+    assert not conversions
+    assert result["errors_count"] == 1
+    assert "Storage quota exceeded" in result["results"][0]["error"]
