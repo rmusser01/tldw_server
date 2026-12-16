@@ -1,5 +1,5 @@
 import React from "react"
-import { fireEvent, render, screen } from "@testing-library/react"
+import { fireEvent, render, screen, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { MemoryRouter } from "react-router-dom"
 
@@ -138,6 +138,22 @@ describe("PlaygroundComposerNotices first-run banner", () => {
     mockNoFirstRunBanner()
     renderNotices({ isProMode: true })
     expect(screen.getByRole("combobox", { name: "Launch saved template" })).toBeVisible()
+  })
+
+  it("uses shared type tokens for Compare notices and context updates", () => {
+    mockNoFirstRunBanner()
+    renderNotices({
+      compareModeActive: true,
+      compareSelectedModels: ["research", "fast"],
+      compareSelectedModelLabels: ["Research model", "Fast model"],
+      contextDeltaLabels: ["Files added"]
+    })
+
+    const compare = within(screen.getByTestId("compare-activation-contract"))
+    expect(compare.getByText("Compare contract")).toHaveClass("text-label")
+    expect(compare.getByText("Research model")).toHaveClass("text-caption")
+    expect(compare.getByRole("button", { name: "Review models" })).toHaveClass("text-caption")
+    expect(screen.getByText("Files added")).toHaveClass("text-caption")
   })
 
   beforeEach(() => {

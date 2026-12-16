@@ -5,10 +5,11 @@ const Markdown = React.lazy(() => import("../Markdown"))
 
 type Props = {
   message: string
+  nestHeadings?: boolean
   isNormalMessage?: boolean
 }
 
-export const HumanMessage = ({ message }: Props) => {
+export const HumanMessage = ({ message, nestHeadings }: Props) => {
    const [useMarkdownForUserMessage] = useStorage("useMarkdownForUserMessage", false)
 
    if(useMarkdownForUserMessage) {
@@ -16,6 +17,7 @@ export const HumanMessage = ({ message }: Props) => {
       <React.Suspense fallback={<span className="whitespace-pre-wrap">{message}</span>}>
         <Markdown
           message={message}
+          nestHeadings={nestHeadings}
           className="prose break-words dark:prose-invert prose-p:leading-relaxed prose-pre:p-0 dark:prose-dark max-w-none"
         />
       </React.Suspense>
