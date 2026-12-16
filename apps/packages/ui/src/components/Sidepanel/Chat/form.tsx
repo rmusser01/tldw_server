@@ -35,9 +35,9 @@ import {
   Select,
   Space,
   Switch,
-  Tooltip,
-  message
+  Tooltip
 } from "antd"
+import { useAnnouncingMessage } from "@/hooks/useAntdMessage"
 import { MenuButton } from "@/components/a11y/MenuButton"
 import { menuCheckboxItem } from "@/components/a11y/menu-checkbox-item"
 import { SidepanelPersistenceSwitch } from "./SidepanelPersistenceSwitch"
@@ -1388,6 +1388,14 @@ export const SidepanelForm = ({
   // form; non-images trigger a toast. The shared primitive centralizes
   // the decision tree (unsupported-type check, image vs non-image branch,
   // base64 encoding); we supply Sidepanel-specific toast callbacks.
+  const message = useAnnouncingMessage()
+  const rejectImage = () => message.error({
+    content: t(
+      "sidepanel:composer.imageTypeError",
+      "Please select an image file"
+    ),
+    duration: 3
+  })
   const attachmentHandler = useComposerAttachments({
     chatMode: "normal",
     captureImageOwnership: () => captureDraftOwnership().isImageCurrent,
@@ -1397,23 +1405,15 @@ export const SidepanelForm = ({
       message.success({
         content: t("sidepanel:composer.imageUploaded", {
           defaultValue: "Image added: {{name}}",
-          name:
-            file.name.length > 20
-              ? `${file.name.slice(0, 17)}...`
-              : file.name
+          name: file.name.length > 20
+            ? `${file.name.slice(0, 17)}...`
+            : file.name
         }),
         duration: 2
       })
     },
-    onNonImageRejected: () => {
-      message.error({
-        content: t(
-          "sidepanel:composer.imageTypeError",
-          "Please select an image file"
-        ),
-        duration: 3
-      })
-    },
+    onNonImageRejected: rejectImage,
+    onUnsupportedType: rejectImage,
     onImageReadError: () => {
       message.error({
         content: t(

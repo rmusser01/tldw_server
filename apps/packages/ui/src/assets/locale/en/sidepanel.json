@@ -119,6 +119,9 @@
     "knowledgeSearch": "Search & Context"
   },
   "composer": {
+    "imageTypeError": "Please select an image file",
+    "imageUploadError": "This image could not be opened. Choose a valid image file.",
+    "imageUploaded": "Image added: {{name}}",
     "connectHint": "Connect to your tldw server in Settings to send messages.",
     "connectingPlaceholder": "Connecting...",
     "disconnectedPlaceholder": "Connect to your tldw server in Settings to send messages and view media.",

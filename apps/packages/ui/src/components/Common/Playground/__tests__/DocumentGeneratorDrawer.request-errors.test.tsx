@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import React from "react"
-import { render, waitFor } from "@testing-library/react"
+import { LiveAnnouncer } from "@/components/a11y/LiveAnnouncer"
+import { render, screen, waitFor } from "@testing-library/react"
 import { ConfigProvider, message } from "antd"
 import { expect, it, vi } from "vitest"
 
@@ -47,9 +48,11 @@ it("shows plain recovery copy when Chat document listing is rate limited", async
     <ConfigProvider theme={{ token: { motion: false } }}>
       <DocumentGeneratorDrawer open onClose={() => undefined} conversationId="chat-1" />
     </ConfigProvider>,
+    { wrapper: LiveAnnouncer }
   )
 
   await waitFor(() => expect(message.error).toHaveBeenCalledWith(
     "Could not load documents. Wait a moment and try again.",
   ))
+  expect(screen.getByTestId("live-announcer-assertive")).toHaveTextContent("Could not load documents. Wait a moment and try again.")
 })

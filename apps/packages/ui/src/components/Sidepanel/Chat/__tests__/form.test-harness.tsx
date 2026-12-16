@@ -329,11 +329,13 @@ export const mountReady = async ({
   model = "tldw:ready-model",
   mode = "casual",
   catalog = readyCatalog,
+  wrapper,
 }: {
   model?: string | null;
   mode?: UiMode;
   /** The server's chat models. The side panel picks one when none is chosen (XS-02). */
   catalog?: typeof readyCatalog;
+  wrapper?: React.ComponentType<React.PropsWithChildren>;
 } = {}) => {
   ready.account = "alice";
   ready.submissions.length = 0;
@@ -480,7 +482,7 @@ export const mountReady = async ({
     });
     expect(useConnectionStore.getState().state.isConnected).toBe(true);
     expect(useConnectionStore.getState().state.offlineBypass).toBe(false);
-    view = render(formElement());
+    view = render(formElement(), { wrapper });
     await waitFor(() =>
       expect(
         screen.getByRole("button", { name: "Send message" }),

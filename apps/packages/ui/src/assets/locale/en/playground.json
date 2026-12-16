@@ -379,6 +379,7 @@
       "load": "Could not load documents.",
       "loadPrompt": "Could not load the prompt preset.",
       "generate": "Could not generate the document.",
+      "jobStatus": "Could not check document generation.",
       "delete": "Could not delete the document.",
       "cancel": "Could not cancel document generation.",
       "savePrompt": "Could not save the prompt preset."
