@@ -1,4 +1,5 @@
 import React from "react"
+import userEvent from "@testing-library/user-event"
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -470,6 +471,14 @@ describe("Sync v2 H4 Browser Client Engine (F04, F06, F07)", () => {
     })
     fireEvent.click(screen.getByTestId("sync-conflicts-trigger"))
 
+    const user = userEvent.setup()
+    const close = screen.getByRole("button", { name: "Close" })
+    const keepServer = screen.getByRole("button", { name: "Keep Server" })
+    expect(document.activeElement).toBe(close)
+    await user.tab({ shift: true })
+    expect(document.activeElement).toBe(keepServer)
+    await user.tab()
+    expect(document.activeElement).toBe(close)
     const dialog = screen.getByRole("dialog")
     expect(dialog.getAttribute("aria-modal")).toBe("true")
     expect(screen.getByText("Alice secret local text")).toBeTruthy()
@@ -486,8 +495,10 @@ describe("Sync v2 H4 Browser Client Engine (F04, F06, F07)", () => {
     })
 
     // Escape closes the drawer
-    fireEvent.keyDown(window, { key: "Escape" })
+    fireEvent(dialog, new Event("cancel", { cancelable: true }))
     expect(screen.queryByRole("dialog")).toBeNull()
+
+    expect(document.activeElement).toBe(screen.getByTestId("sync-conflicts-trigger"))
 
     // Reopen and verify backdrop click dismisses it
     fireEvent.click(screen.getByTestId("sync-conflicts-trigger"))
@@ -499,7 +510,10 @@ describe("Sync v2 H4 Browser Client Engine (F04, F06, F07)", () => {
     const delayed = new Promise<never>((_, reject) => { rejectResolution = reject })
     const resolve = vi.spyOn(ChatSyncV2Client.prototype, "resolveConflict").mockReturnValueOnce(delayed)
     fireEvent.click(screen.getByTestId("sync-conflicts-trigger"))
-    fireEvent.click(screen.getByRole("button", { name: "Keep Both" }))
+    await user.click(screen.getByRole("button", { name: "Keep Both" }))
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Close" }))
+    await user.tab()
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Close" }))
     expect(resolve).toHaveBeenCalledWith("c-alice", "duplicate_rename")
 
     // Account switch resets local state and shows only Bob's conflict
