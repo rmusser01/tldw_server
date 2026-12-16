@@ -24,6 +24,8 @@ import {
   personaToAssistantSelection,
   type AssistantSelection
 } from "@/types/assistant-selection"
+import { handlePickerNavigation, handlePickerResultKeyDown, handlePickerTab } from "@/utils/menu-keyboard"
+import { toolbar } from "@/styles/tokens/toolbar"
 import { focusFirstVisibleElement } from "@/utils/focus-return"
 import {
   buildAssistantOverlaySnapshotFromSelection,
@@ -166,6 +168,7 @@ export const AssistantSelect: React.FC<Props> = ({
   const historySelection = useHistorySelectionContext()
   const personaGuidanceId = React.useId()
   const noteIdBase = React.useId()
+  const pickerId = React.useId()
   const [storedAssistant, setSelectedAssistant, assistantMeta] =
     useSelectedAssistant(null)
   const selectedAssistant =
@@ -821,6 +824,14 @@ export const AssistantSelect: React.FC<Props> = ({
       showFavorites: false
     }
   ]
+  const activateTab = (key: AssistantSelectTab) => {
+    if (allowPersonaOverlay && key === "character") {
+      pendingSelectionModeIntentRef.current = null
+      publishSelectionModeIntent(selectionModePreference)
+    }
+    setActiveTab(key)
+  }
+
   const activeTabDefinition =
     tabs.find((tab) => tab.key === activeTab) ?? tabs[0]
   const activeTabEntries = activeTabDefinition?.entries ?? []
@@ -954,6 +965,7 @@ export const AssistantSelect: React.FC<Props> = ({
               className="flex items-center gap-2">
               <button
                 type="button"
+                data-picker-result=""
                 aria-label={entry.name}
                 disabled={selectionPending || waitingForTrackedModels || (entry.kind === "persona" && trackedPersonaUnavailable)}
                 aria-describedby={[personaGuidance, noteId].filter(Boolean).join(" ") || undefined}
@@ -1001,7 +1013,7 @@ export const AssistantSelect: React.FC<Props> = ({
                 <Tooltip title={favoriteLabel}>
                   <button
                     type="button"
-                    className="rounded-md p-1.5 text-text-subtle transition hover:bg-surface2"
+                    className={`${toolbar.iconButton} text-text-subtle transition hover:bg-surface2 focus-visible:ring-2 focus-visible:ring-focus`}
                     aria-label={favoriteLabel}
                     onMouseDown={(event) => {
                       event.preventDefault()
@@ -1027,11 +1039,77 @@ export const AssistantSelect: React.FC<Props> = ({
     </div>
   )
 
+  const panelContent = (
+    <>
+      {noneOption ? (
+        <div className="px-2 pt-2">
+          <button
+            type="button"
+            aria-label={noneOption.label}
+            aria-describedby={noneOption.note && !noneOption.selected ? `${noteIdBase}-none` : undefined}
+            aria-current={markSelected && noneOption.selected ? "true" : undefined}
+            disabled={selectionPending || waitingForTrackedModels}
+            className={`flex w-full items-center gap-2 rounded-md border px-3 py-2 text-left text-sm transition ${
+              noneOption.selected
+                ? "border-primary bg-primary/10 text-text"
+                : "border-border bg-bg text-text hover:bg-surface2"
+            }`}
+            onPointerDown={(event) => {
+              event.stopPropagation()
+            }}
+            onMouseDown={(event) => {
+              event.preventDefault()
+              event.stopPropagation()
+            }}
+            onClick={() => {
+              setOpen(false)
+              setSearchText("")
+              publishSelectionModeIntent(selectionModePreference)
+              pendingSelectionModeIntentRef.current = null
+              restoreReturnFocus()
+              noneOption.onSelect()
+            }}>
+            <X className="h-5 w-5 flex-shrink-0 text-text-subtle" />
+            <span className="min-w-0 flex-1 truncate font-medium">
+              {noneOption.label}
+            </span>
+            {noneOption.note && !noneOption.selected ? (
+              <span id={`${noteIdBase}-none`} className="text-xs text-text-subtle">
+                {noneOption.note}
+              </span>
+            ) : null}
+            {markSelected && noneOption.selected ? (
+              <Check aria-hidden="true" data-testid="assistant-select-check" className="h-4 w-4 flex-shrink-0 text-primary" />
+            ) : null}
+          </button>
+        </div>
+      ) : null}
+      {activeTabContent}
+    </>
+  )
+
   const content = (
     <div
       ref={popupRef}
+      id={pickerId}
+      role={variant === "dropdown" ? "dialog" : undefined}
+      aria-label={variant === "dropdown" ? buttonLabel : undefined}
+      onKeyDownCapture={(event) => {
+        if (variant === "dropdown") {
+          handlePickerTab(event, triggerButtonRef.current, () => handleOpenChange(false))
+        }
+        handlePickerNavigation(event, "[data-picker-result]:enabled")
+      }}
       data-testid="assistant-select-panel"
+      onBlur={(event) => {
+        const next = event.relatedTarget
+        if (variant === "dropdown" && next instanceof Node && next !== triggerButtonRef.current &&
+            !event.currentTarget.contains(next)) handleOpenChange(false)
+      }}
       onKeyDown={(event) => {
+        // Keep Tab within the picker controls until focus leaves the popup.
+        if (variant === "dropdown" && event.key === "Tab") event.stopPropagation()
+        handlePickerResultKeyDown(event)
         if (
           variant !== "dropdown" ||
           event.key !== "Escape" ||
@@ -1044,7 +1122,7 @@ export const AssistantSelect: React.FC<Props> = ({
         setOpen(false)
         restoreReturnFocus()
       }}
-      className="w-[320px] max-w-[calc(100vw-2rem)] rounded-lg border border-border bg-surface text-text shadow-lg">
+      className="w-[320px] max-w-[calc(100vw-2rem)] max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-lg border border-border bg-surface text-text shadow-lg">
       <div className="border-b border-border p-2">
         <Input
           ref={searchInputRef}
@@ -1067,6 +1145,22 @@ export const AssistantSelect: React.FC<Props> = ({
       </div>
       <div
         role="tablist"
+        onKeyDown={(event) => {
+          if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.nativeEvent.isComposing) return
+          const current = tabs.findIndex(tab => tab.key === activeTab)
+          let next: number
+          switch (event.key) {
+            case "ArrowLeft": next = (current + tabs.length - 1) % tabs.length; break
+            case "ArrowRight": next = (current + 1) % tabs.length; break
+            case "Home": next = 0; break
+            case "End": next = tabs.length - 1; break
+            default: return
+          }
+          event.preventDefault()
+          event.stopPropagation()
+          activateTab(tabs[next].key)
+          event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus()
+        }}
         aria-label={t("option:assistant.tabList", "Character or persona")}
         className="flex items-center gap-1 border-b border-border px-2 pt-2">
         {tabs.map((tab) => {
@@ -1074,77 +1168,33 @@ export const AssistantSelect: React.FC<Props> = ({
           return (
             <button
               key={tab.key}
-              id={`assistant-tab-${tab.key}`}
+              id={`${pickerId}-tab-${tab.key}`}
+              tabIndex={isActive ? 0 : -1}
               type="button"
               role="tab"
               aria-selected={isActive}
-              aria-controls={`assistant-tabpanel-${tab.key}`}
+              aria-controls={`${pickerId}-panel-${tab.key}`}
               className={`rounded-t-md px-3 py-2 text-sm transition ${
                 isActive
                   ? "bg-surface2 font-medium text-text"
                   : "text-text-subtle hover:text-text"
               }`}
-              onClick={() => {
-                if (allowPersonaOverlay && tab.key === "character") {
-                  pendingSelectionModeIntentRef.current = null
-                  publishSelectionModeIntent(selectionModePreference)
-                }
-                setActiveTab(tab.key)
-              }}>
+              onClick={() => activateTab(tab.key)}>
               {tab.label}
             </button>
           )
         })}
       </div>
-      <div
-        id={`assistant-tabpanel-${activeTab}`}
-        role="tabpanel"
-        aria-labelledby={`assistant-tab-${activeTab}`}>
-        {noneOption ? (
-          <div className="px-2 pt-2">
-            <button
-              type="button"
-              aria-label={noneOption.label}
-              aria-describedby={noneOption.note && !noneOption.selected ? `${noteIdBase}-none` : undefined}
-              aria-current={markSelected && noneOption.selected ? "true" : undefined}
-              disabled={selectionPending || waitingForTrackedModels}
-              className={`flex w-full items-center gap-2 rounded-md border px-3 py-2 text-left text-sm transition ${
-                noneOption.selected
-                  ? "border-primary bg-primary/10 text-text"
-                  : "border-border bg-bg text-text hover:bg-surface2"
-              }`}
-              onPointerDown={(event) => {
-                event.stopPropagation()
-              }}
-              onMouseDown={(event) => {
-                event.preventDefault()
-                event.stopPropagation()
-              }}
-              onClick={() => {
-                setOpen(false)
-                setSearchText("")
-                publishSelectionModeIntent(selectionModePreference)
-                pendingSelectionModeIntentRef.current = null
-                restoreReturnFocus()
-                noneOption.onSelect()
-              }}>
-              <X className="h-5 w-5 flex-shrink-0 text-text-subtle" />
-              <span className="min-w-0 flex-1 truncate font-medium">
-                {noneOption.label}
-              </span>
-              {noneOption.note && !noneOption.selected ? (
-                <span id={`${noteIdBase}-none`} className="text-xs text-text-subtle">
-                  {noneOption.note}
-                </span>
-              ) : null}
-              {markSelected && noneOption.selected ? (
-                <Check aria-hidden="true" data-testid="assistant-select-check" className="h-4 w-4 flex-shrink-0 text-primary" />
-              ) : null}
-            </button>
-          </div>
-        ) : null}
-        {activeTabContent}
-      </div>
+      {tabs.map(tab => (
+        <div
+          key={tab.key}
+          id={`${pickerId}-panel-${tab.key}`}
+          role="tabpanel"
+          hidden={tab.key !== activeTab}
+          aria-labelledby={`${pickerId}-tab-${tab.key}`}>
+          {tab.key === activeTab && panelContent}
+        </div>
+      ))}
       {hideActorSettings ? null : (
         <div className="border-t border-border p-2">
           <button
@@ -1181,6 +1231,8 @@ export const AssistantSelect: React.FC<Props> = ({
           data-testid="character-select"
           className={`inline-flex items-center gap-2 ${className}`.trim()}
           aria-label={buttonLabel}
+          aria-haspopup="dialog"
+          aria-controls={open ? pickerId : undefined}
           aria-expanded={open}
           onClick={() => {
             pendingSelectionModeIntentRef.current = null

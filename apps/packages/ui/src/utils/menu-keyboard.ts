@@ -107,3 +107,33 @@ export function focusPickerSearchOnOpen(popupRef: { readonly current: HTMLElemen
     window.cancelAnimationFrame(frame)
   }
 }
+
+/** Native result buttons use the same movement keys as menu rows, skipping secondary actions. */
+export function handlePickerResultKeyDown(event: KeyboardEvent<HTMLElement>): void {
+  if (
+    event.defaultPrevented || event.nativeEvent.isComposing ||
+    event.shiftKey || event.altKey || event.ctrlKey || event.metaKey ||
+    !(event.target instanceof HTMLButtonElement) || !event.target.hasAttribute("data-picker-result")
+  ) return
+  if (moveMenuFocus(event.currentTarget, event.key, "button[data-picker-result]:enabled")) {
+    event.preventDefault()
+    event.stopPropagation()
+  }
+}
+
+/** Continue native Tab from the trigger when leaving a picker portaled at the end of the page. */
+export function handlePickerTab(
+  event: KeyboardEvent<HTMLElement>,
+  trigger: HTMLButtonElement | null,
+  close: () => void
+): void {
+  if (event.key !== "Tab" || event.defaultPrevented || !trigger) return
+  const controls = event.currentTarget.querySelectorAll<HTMLElement>(
+    'input:enabled:not([tabindex="-1"]), button:enabled:not([tabindex="-1"]), a[href], [tabindex="0"]:not(:disabled)'
+  )
+  const boundary = event.shiftKey ? controls[0] : controls[controls.length - 1]
+  if (event.target !== boundary) return
+  event.stopPropagation()
+  trigger.focus({ preventScroll: true })
+  close()
+}

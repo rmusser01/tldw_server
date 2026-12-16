@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query"
 import { Avatar, Dropdown, Empty, Input, Select, Tooltip } from "antd"
 import { useSearchablePicker } from "@/hooks/playground/useSearchablePicker"
 import { usePickerFavoriteButton } from "@/hooks/playground/usePickerFavoriteButton"
-import { moveMenuFocus } from "@/utils/menu-keyboard"
+import { handlePickerResultKeyDown } from "@/utils/menu-keyboard"
 import type { ItemType, MenuItemType } from "antd/es/menu/interface"
 import { User2, Search, X } from "lucide-react"
 import { useTranslation } from "react-i18next"
@@ -193,7 +193,7 @@ export const CharacterSelect: React.FC<Props> = ({
     onSearchKeyDown,
     onSortKeyDown,
     close: closePicker
-  } = useSearchablePicker(dropdownOpen, setDropdownOpen, setSearchText, "[data-assistant-result]")
+  } = useSearchablePicker(dropdownOpen, setDropdownOpen, setSearchText, "[data-picker-result]")
   const renderFavorite = usePickerFavoriteButton(dropdownOpen)
   const importInputRef = useRef<HTMLInputElement | null>(null)
   const personaImageInputRef = useRef<HTMLInputElement | null>(null)
@@ -1286,7 +1286,7 @@ export const CharacterSelect: React.FC<Props> = ({
       return {
         key: String(char.id),
         label: (
-          <div data-assistant-result="" className="w-56 max-w-full py-0.5 flex items-center gap-2">
+          <div data-picker-result="" className="w-56 max-w-full py-0.5 flex items-center gap-2">
             {char.avatar_url ? (
               <Avatar src={char.avatar_url} size="small" />
             ) : (
@@ -1554,13 +1554,7 @@ export const CharacterSelect: React.FC<Props> = ({
           role="group"
           aria-label={t("sidepanel:characterSelect.personasTab", "Personas")}
           className="flex flex-col gap-1"
-          onKeyDown={(event) => {
-            if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing) return
-            if (moveMenuFocus(event.currentTarget, event.key, "button")) {
-              event.preventDefault()
-              event.stopPropagation()
-            }
-          }}
+          onKeyDown={handlePickerResultKeyDown}
         >
           {filteredPersonas.map((persona) => {
             const personaId = String(persona.id ?? "")
@@ -1570,7 +1564,7 @@ export const CharacterSelect: React.FC<Props> = ({
             return (
               <button
                 key={personaId}
-                data-assistant-result=""
+                data-picker-result=""
                 aria-pressed={isActive}
                 type="button"
                 className={`w-full rounded-md border px-3 py-2 text-left text-sm transition ${

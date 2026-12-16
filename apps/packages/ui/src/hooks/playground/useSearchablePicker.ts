@@ -1,5 +1,5 @@
 import React from "react"
-import { focusPickerSearchOnOpen, handlePickerNavigation } from "@/utils/menu-keyboard"
+import { focusPickerSearchOnOpen, handlePickerNavigation, handlePickerTab } from "@/utils/menu-keyboard"
 
 /** Keep focus within the dropdown portal until dismissal or a deliberate exit. */
 export function useSearchablePicker(
@@ -36,8 +36,10 @@ export function useSearchablePicker(
     },
     popupProps: {
       ref: popupRef,
-      onKeyDownCapture: (event: React.KeyboardEvent<HTMLDivElement>) =>
-        handlePickerNavigation(event, resultSelector),
+      onKeyDownCapture: (event: React.KeyboardEvent<HTMLDivElement>) => {
+        if (!event.shiftKey) handlePickerTab(event, triggerRef.current, () => close(false))
+        handlePickerNavigation(event, resultSelector)
+      },
       onKeyDown: (event: React.KeyboardEvent<HTMLDivElement>) => {
         // Enter selects on keydown. Avoid a native click on the refocused trigger.
         if (event.key === "Enter" && event.target instanceof HTMLElement &&
