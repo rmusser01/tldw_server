@@ -95,6 +95,10 @@ type TimelineMessageShape = {
   clusterId?: string
 }
 
+const CharacterReactionSettings = React.lazy(() =>
+  import("@/components/Common/PersonaBuddy/CharacterReactionSettings")
+)
+
 const LazyPlaygroundCompareCluster = React.lazy(() =>
   import("./PlaygroundCompareCluster").then((module) => ({
     default: module.PlaygroundCompareCluster
@@ -213,8 +217,11 @@ export const PlaygroundChat = ({
     temporaryChat,
     serverChatId,
     serverChatCharacterId,
+    serverChatAssistantId,
+    serverChatAssistantKind,
     serverChatLoadState,
     serverChatLoadError,
+    serverChatLoadRecovery,
     stopStreamingRequest,
     isEmbedding,
     compareMode,
@@ -244,6 +251,9 @@ export const PlaygroundChat = ({
     visualIdentityManualExpressionOverride: visualManualExpressionKey,
     setVisualIdentityManualExpressionOverride: setVisualManualExpressionKey
   })
+  const reactionActorId = serverChatAssistantKind === "character"
+    ? serverChatAssistantId ?? serverChatCharacterId
+    : serverChatAssistantKind == null ? serverChatCharacterId : null
   const regenerateDisabledReason = isProtectedTrackedPersonaUnavailable(
     Boolean(historySelection), effectiveAssistantState?.kind,
     effectiveAssistantState?.mode === "overlay" ? "overlay" : "tracked"
@@ -1110,6 +1120,7 @@ export const PlaygroundChat = ({
   const latestAssistantMood = React.useMemo(() => {
     for (let index = messages.length - 1; index >= 0; index -= 1) {
       const message = messages[index]
+      if (message?.isBot && message.liveVisualState !== undefined) return message.liveVisualState
       if (message?.isBot && typeof message.moodLabel === "string") {
         const mood = message.moodLabel.trim()
         if (mood) return mood
@@ -1446,7 +1457,11 @@ export const PlaygroundChat = ({
     <>
       <div className="relative flex w-full flex-col items-center pt-1 pb-4 sm:pt-8">
         {showSelectedServerChatLoadFailure ? (
-          <ServerChatLoadFailurePanel serverChatId={serverChatId as string} technicalDetail={serverChatLoadError} />
+          <ServerChatLoadFailurePanel
+            serverChatId={serverChatId as string}
+            technicalDetail={serverChatLoadError}
+            recovery={serverChatLoadRecovery}
+          />
         ) : showEmptyStarterRegion && (
           <div className="mt-1 w-full sm:mt-4">
             {chatModelsFailed && (
@@ -1502,6 +1517,15 @@ export const PlaygroundChat = ({
             {showStarterDeck && !showSetupRecoveryNotice && !(selectedCharacter && getAssistantSelectionMode(selectedAssistant) === "tracked" && !historyId && !serverChatId) && <PlaygroundEmpty />}
           </div>
         )}
+        {historySelection?.owner?.kind === "native" &&
+          serverChatId && reactionActorId != null && !temporaryChat && !compareModeActive && (
+            <React.Suspense fallback={null}>
+              <CharacterReactionSettings
+                conversationId={serverChatId}
+                characterId={String(reactionActorId)}
+              />
+            </React.Suspense>
+          )}
         {shouldShowVisualIdentityControls && visualStageActor ? (
           <div className="mb-4 w-full max-w-5xl px-4">
             <VisualIdentityStage
@@ -1655,7 +1679,8 @@ export const PlaygroundChat = ({
             const rowIsBot = message.isBot
             const emotePortrait =
               rowIsBot && rowIndex === messages.length - 1 && !message.visualAssetUrl &&
-              message.moodLabel && Array.isArray(message.metadataExtra?.emote_events)
+              (message.liveVisualState !== undefined ||
+                (message.moodLabel && Array.isArray(message.metadataExtra?.emote_events)))
                 ? currentPortrait
                 : null
             const previousUserMessage = previousUserMessageByIndex.get(block.index) ?? null
@@ -1777,7 +1802,8 @@ export const PlaygroundChat = ({
                 characterIdentityEnabled={characterIdentityEnabled}
                 speakerCharacterId={message.speakerCharacterId ?? null}
                 speakerCharacterName={message.speakerCharacterName}
-                moodLabel={message.moodLabel ?? null}
+                visualToolActive={message.liveVisualState !== undefined}
+                moodLabel={message.liveVisualState === undefined ? message.moodLabel ?? null : message.liveVisualState}
                 moodConfidence={message.moodConfidence ?? null}
                 moodTopic={message.moodTopic ?? null}
                 visualActorKind={message.visualActorKind ?? null}
