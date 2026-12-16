@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from tldw_Server_API.app.core.DB_Management.prompt_studio_db.repositories.test_runs import AblationRunParams
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.evaluation_reports import ReportManager
 
 
@@ -95,8 +96,15 @@ def test_report_recognizes_runner_errors_and_ungraded_scores(isolated_db):
 
 
 @pytest.mark.integration
-def test_reports_accept_previously_serialized_values(isolated_db):
-    eid = _evaluation(isolated_db, [{"model_name": "legacy", "scores": json.dumps({"quality": 0.75})}])
+def test_reports_accept_previously_serialized_values(isolated_db, monkeypatch):
+    # The current writer requires a mapping. Replay the older serialized form at the read boundary.
+    eid = _evaluation(isolated_db, [{"model_name": "legacy", "scores": {"quality": 0.75}}])
+    read_runs = isolated_db.get_report_runs
+
+    def legacy_runs(project_id, run_ids):
+        return [dict(run, scores=json.dumps(run["scores"])) for run in read_runs(project_id, run_ids)]
+
+    monkeypatch.setattr(isolated_db, "get_report_runs", legacy_runs)
     db = isolated_db
     ids = db.get_evaluation(eid)["test_run_ids"]
     db.update_evaluation(
@@ -163,3 +171,20 @@ def test_report_run_batches_preserve_order_and_project(prompt_studio_dual_backen
     ids = [second, *range(-500, 0), first, second]
     assert [r["id"] for r in db.get_report_runs(project_id, ids)] == [second, first]
     assert db.get_report_runs(project_id + 1, ids) == []
+
+
+@pytest.mark.integration
+def test_evaluation_report_keeps_experiment_runs_out_of_ordinary_history(prompt_studio_dual_backend_db):
+    """Use the same ordinary run selection for a report and a project history page."""
+    _, db = prompt_studio_dual_backend_db
+    eid = _evaluation(db, [
+        {"model_name": "ordinary"},
+        {"model_name": "experiment", "model_params": AblationRunParams(ablation={"revision": 1})},
+        {"model_name": "grade-only", "model_params": AblationRunParams()},
+    ])
+    saved = db.get_evaluation(eid)
+    ids = saved["test_run_ids"]
+    history = db.list_test_runs(saved["project_id"])["test_runs"]
+    assert [row["id"] for row in history] == ids[:1]
+    rows = db.get_report_runs(saved["project_id"], ids)
+    assert [row["id"] for row in rows] == ids[:1]
