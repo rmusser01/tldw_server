@@ -1,4 +1,6 @@
 import React from "react"
+import { ChatTranscriptLog, ChatTranscriptTurn } from "@/components/Common/ChatTranscriptLog"
+import { MarkdownPreview } from "@/components/Common/MarkdownPreview"
 import { useChatCopy } from "@/hooks/useChatCopy"
 import { useTranslation } from "react-i18next"
 import {
@@ -27,6 +29,8 @@ interface SideChatTurn {
   id: string
   role: "user" | "assistant"
   content: string
+  timestamp: number
+  model?: string
   error?: string | null
 }
 
@@ -81,6 +85,7 @@ export const PlaygroundSelectionSideChat: React.FC<
       generationRef.current += 1
       service.cancelStream()
       setTurns([])
+      setDraft("")
       setIsStreaming(false)
       onDiscard()
     })
@@ -99,42 +104,28 @@ export const PlaygroundSelectionSideChat: React.FC<
       const trimmed = questionText.trim()
       if (!trimmed || !seed || isStreaming) return
       const modelId = String(selectedModel || "").trim()
-      if (!modelId) {
-        setTurns([
-          ...baseTurns,
-          {
-            id: `u-${Date.now()}`,
-            role: "user",
-            content: trimmed
-          },
-          {
-            id: `a-${Date.now() + 1}`,
-            role: "assistant",
-            content: "",
-            error: t(
-              "playground:sideChat.noModelError",
-              "Select a model in the main chat before asking a side-chat question."
-            )
-          }
-        ])
-        return
-      }
+      const timestamp = Date.now()
+      const assistantTurnId = `a-${timestamp}`
+      const nextTurns: SideChatTurn[] = [
+        ...baseTurns,
+        { id: `u-${timestamp}`, role: "user", content: trimmed, timestamp },
+        {
+          id: assistantTurnId,
+          role: "assistant",
+          content: "",
+          timestamp,
+          model: modelId || undefined,
+          error: modelId ? null : t(
+            "playground:sideChat.noModelError",
+            "Select a model in the main chat before asking a side-chat question."
+          )
+        }
+      ]
+      setTurns(nextTurns)
+      if (!modelId) return
 
       const generation = ++generationRef.current
       const isCurrent = () => generationRef.current === generation
-
-      const userTurn: SideChatTurn = {
-        id: `u-${Date.now()}`,
-        role: "user",
-        content: trimmed
-      }
-      const assistantTurnId = `a-${Date.now() + 1}`
-      const nextTurns: SideChatTurn[] = [
-        ...baseTurns,
-        userTurn,
-        { id: assistantTurnId, role: "assistant", content: "" }
-      ]
-      setTurns(nextTurns)
       setIsStreaming(true)
 
       try {
@@ -283,7 +274,11 @@ export const PlaygroundSelectionSideChat: React.FC<
         </blockquote>
       </div>
 
-      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-3 py-3">
+      <ChatTranscriptLog
+        messages={turns}
+        label={t("playground:sideChat.emptyTitle", "Selection Side-Chat")}
+        isStreaming={isStreaming}
+        className="min-h-0 flex-1 space-y-3 overflow-y-auto px-3 py-3">
         {turns.length === 0 ? (
           <div className="space-y-2 text-text-muted">
             <p>
@@ -318,8 +313,11 @@ export const PlaygroundSelectionSideChat: React.FC<
           turns.map((turn, index) => {
             const isLast = index === turns.length - 1
             return (
-              <div
+              <ChatTranscriptTurn
                 key={turn.id}
+                message={turn}
+                position={index + 1}
+                total={turns.length}
                 data-testid={`sidechat-turn-${turn.role}`}
                 className={`rounded-lg border px-3 py-2 ${
                   turn.role === "user"
@@ -386,7 +384,15 @@ export const PlaygroundSelectionSideChat: React.FC<
                     </div>
                   )}
                 </div>
-                {(turn.content || (isStreaming && isLast && !turn.error)) && (
+                {turn.role === "assistant" && turn.content ? (
+                  <MarkdownPreview
+                    content={turn.content}
+                    variant="compact"
+                    nestHeadings
+                    allowExternalImages={false}
+                    className="[overflow-wrap:anywhere]"
+                  />
+                ) : (turn.content || (isStreaming && isLast && !turn.error)) && (
                   <p className="whitespace-pre-wrap break-words leading-relaxed">
                     {turn.content || t("common:loading.title", "Loading…")}
                   </p>
@@ -396,11 +402,11 @@ export const PlaygroundSelectionSideChat: React.FC<
                     {turn.error}
                   </p>
                 )}
-              </div>
+              </ChatTranscriptTurn>
             )
           })
         )}
-      </div>
+      </ChatTranscriptLog>
 
       <form
         onSubmit={handleSubmit}

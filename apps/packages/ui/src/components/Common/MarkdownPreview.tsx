@@ -10,6 +10,7 @@ export interface MarkdownPreviewProps {
   size?: "xs" | "sm" | "base"
   variant?: MarkdownVariant
   headingOffset?: number
+  nestHeadings?: boolean
   allowExternalImages?: boolean
 }
 
@@ -19,6 +20,7 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
   size = "sm",
   variant,
   headingOffset,
+  nestHeadings,
   allowExternalImages
 }) => {
   const sizeClass = size === "xs" ? "prose-xs" : size === "sm" ? "prose-sm" : ""
@@ -31,6 +33,7 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
           message={content}
           variant={variant}
           headingOffset={headingOffset}
+          nestHeadings={nestHeadings}
           allowExternalImages={allowExternalImages}
           enableCodeArtifactActions={false}
           enableTableArtifactActions={false}
