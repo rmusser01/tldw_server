@@ -10,7 +10,7 @@
 
 ## Module lifecycle and catalogue changes
 
-Registration reserves a module ID until shutdown finishes. Initialization, discovery, health checks and shutdown can run alongside requests to unrelated modules. Only active or degraded providers can serve a capability. A health check that finishes after replacement describes the previous instance and cannot change the replacement's status.
+Registration reserves a module ID until shutdown finishes. Initialization, discovery, health checks and shutdown can run alongside requests to unrelated modules. Only active or degraded providers can serve a capability. If a provider becomes unhealthy after initialization, the registry keeps checking it for recovery without replacing a working provider’s catalogue entries. A health check that finishes after replacement describes the previous instance and cannot change the replacement's status.
 
 After changing tool, resource or prompt definitions, call `invalidate_capability_caches()` before the next lookup. Call `await registry.refresh_module_registries(module_id)` to update the registry's advertised names immediately. Exact lookups reuse the first matching descriptor in the current catalogue. If a catalogue changes during discovery, the registry retries once and discards an unstable result.
 
