@@ -1744,6 +1744,7 @@
     "notesStudioDiagramHeading": "Diagram",
     "notesStudioRegenerateError": "Failed to regenerate Notes Studio view.",
     "notesStudioUntitledPrintNote": "Untitled note",
+    "notesStudioPreview": "Studio preview",
     "notesStudioPrintTitleSuffix": "Notes Studio Print",
     "notesStudioExportedLabel": "Exported",
     "notesStudioTemplateMetaLabel": "Template",
