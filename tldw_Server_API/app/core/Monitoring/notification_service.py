@@ -29,13 +29,11 @@ import json
 import os
 import queue
 import smtplib
-import sqlite3
 import tempfile
 import threading
 from datetime import datetime, timezone
 from email.mime.text import MIMEText
 from pathlib import Path
-from time import time
 from typing import Any
 
 from loguru import logger
@@ -177,6 +175,11 @@ def _find_project_root(start: Path) -> Path | None:
         if candidate.name != "tldw_Server_API" and (candidate / "tldw_Server_API").is_dir():
             return candidate
     return None
+
+
+def digest_time() -> float:
+    """Common UTC clock for scheduling, claiming and retrying digests."""
+    return datetime.now(timezone.utc).timestamp()
 
 
 class NotificationService:
@@ -563,6 +566,8 @@ class NotificationService:
         if not self._meets_threshold(severity):
             return "skipped"
         if self.digest_mode in ("hourly", "daily"):
+            import sqlite3
+
             target = payload.get("user_id")
             if payload.get("type") == "guardian_alert":
                 if payload.get("guardian_user_id") is not None:
@@ -571,7 +576,7 @@ class NotificationService:
                     target = f"dependent:{payload['dependent_user_id']}"
             recipient = self._digest_recipient_key(target)
             period = 3600 if self.digest_mode == "hourly" else 86400
-            due_at = (int(time()) // period + 1) * period
+            due_at = (int(digest_time()) // period + 1) * period
             try:
                 self._digest_store().enqueue_digest(
                     recipient, _sanitize_notification_payload(payload), due_at, self.max_digest_items_per_recipient
@@ -624,7 +629,7 @@ class NotificationService:
         start = ""
         key = self._digest_recipient_key(recipient) if recipient is not None else None
         while True:
-            batch = store.claim_digest(recipient=key, start=start, now=time(), due_only=due_only)
+            batch = store.claim_digest(recipient=key, start=start, now=digest_time(), due_only=due_only)
             if batch is None:
                 break
             owner, claim, items = batch

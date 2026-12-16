@@ -69,6 +69,29 @@ def provide_notifications_abtest_worker_specs(
     )
 
 
+def _jobs_notifications_bridge_spec_enabled(context: WorkerLifecycleContext) -> bool:
+    return not context.sidecar_mode and _jobs_notifications_bridge_enabled()
+
+
+def _evals_abtest_jobs_spec_enabled(context: WorkerLifecycleContext) -> bool:
+    return not context.sidecar_mode and _evals_abtest_jobs_worker_enabled()
+
+
+def _jobs_notifications_bridge_enabled() -> bool:
+    bridge_enabled = os.getenv("JOBS_NOTIFICATIONS_BRIDGE_ENABLED")
+    bridge_disabled = os.getenv("JOBS_NOTIFICATIONS_BRIDGE_DISABLED", "").lower() in _TRUTHY_ENV_VALUES
+    if bridge_disabled:
+        return False
+    return not (bridge_enabled is not None and bridge_enabled.lower() not in _TRUTHY_ENV_VALUES)
+
+
+def _evals_abtest_jobs_worker_enabled() -> bool:
+    return (
+        os.getenv("EVALUATIONS_ABTEST_JOBS_WORKER_ENABLED", "false").lower() in _TRUTHY_ENV_VALUES
+        or os.getenv("EVALS_ABTEST_JOBS_WORKER_ENABLED", "false").lower() in _TRUTHY_ENV_VALUES
+    )
+
+
 def _monitoring_digest_enabled(context: WorkerLifecycleContext) -> bool:
     from tldw_Server_API.app.core.Monitoring.notification_service import get_notification_service
 
@@ -93,30 +116,7 @@ async def _run_monitoring_digest_worker(stop_event: asyncio.Event) -> None:
                 await asyncio.to_thread(service.flush_digest, due_only=True)
             except (sqlite3.Error, OSError, RuntimeError, ValueError) as exc:
                 logger.warning("Monitoring digest flush failed ({})", type(exc).__name__)
-        await _wait_for_digest_tick(stop_event, 60 - notification_service.time() % 60)
-
-
-def _jobs_notifications_bridge_spec_enabled(context: WorkerLifecycleContext) -> bool:
-    return not context.sidecar_mode and _jobs_notifications_bridge_enabled()
-
-
-def _evals_abtest_jobs_spec_enabled(context: WorkerLifecycleContext) -> bool:
-    return not context.sidecar_mode and _evals_abtest_jobs_worker_enabled()
-
-
-def _jobs_notifications_bridge_enabled() -> bool:
-    bridge_enabled = os.getenv("JOBS_NOTIFICATIONS_BRIDGE_ENABLED")
-    bridge_disabled = os.getenv("JOBS_NOTIFICATIONS_BRIDGE_DISABLED", "").lower() in _TRUTHY_ENV_VALUES
-    if bridge_disabled:
-        return False
-    return not (bridge_enabled is not None and bridge_enabled.lower() not in _TRUTHY_ENV_VALUES)
-
-
-def _evals_abtest_jobs_worker_enabled() -> bool:
-    return (
-        os.getenv("EVALUATIONS_ABTEST_JOBS_WORKER_ENABLED", "false").lower() in _TRUTHY_ENV_VALUES
-        or os.getenv("EVALS_ABTEST_JOBS_WORKER_ENABLED", "false").lower() in _TRUTHY_ENV_VALUES
-    )
+        await _wait_for_digest_tick(stop_event, 60 - notification_service.digest_time() % 60)
 
 
 async def _run_jobs_notifications_bridge_worker_service(stop_event: Any) -> None:

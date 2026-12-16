@@ -174,7 +174,7 @@ def test_scheduled_retry_preserves_next_intervals_items(monkeypatch):
     from tldw_Server_API.app.core.Monitoring import notification_service
 
     now = 1
-    monkeypatch.setattr(notification_service, "time", lambda: now)
+    monkeypatch.setattr(notification_service, "digest_time", lambda: now)
     service = _make_service(digest_mode="hourly")
     alert = {"severity": "critical", "user_id": "owner"}
     service.notify_or_batch({**alert, "idx": 1})

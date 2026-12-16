@@ -521,7 +521,7 @@ async def test_digest_worker_delivers_at_utc_boundaries_after_restart(
     monkeypatch.setenv("MONITORING_NOTIFY_WEBHOOK_URL", "")
     monkeypatch.setenv("MONITORING_NOTIFY_DIGEST_MODE", mode)
     now = period - 3
-    monkeypatch.setattr(notification_service, "time", lambda: now, raising=False)
+    monkeypatch.setattr(notification_service, "digest_time", lambda: now)
     monkeypatch.setattr(notification_service, "_notify_singleton", None)
     result = SupervisedCheckResult(action="block", severity="critical", notify_guardian=True)
     for owner in ("one", "two"):

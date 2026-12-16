@@ -53,8 +53,8 @@
     - `MONITORING_NOTIFY_MIN_SEVERITY`: `info|warning|critical` (default `critical`).
     - `MONITORING_NOTIFY_FILE`: JSONL sink path (default `Databases/monitoring_notifications.log`).
     - `MONITORING_NOTIFY_WEBHOOK_URL`: optional webhook URL.
-    - `MONITORING_NOTIFY_MAX_DIGEST_ITEMS_PER_RECIPIENT` keeps the newest waiting items per recipient (default 1000).
     - `MONITORING_NOTIFY_DIGEST_MODE`: `immediate|hourly|daily` (default `immediate`).
+    - `MONITORING_NOTIFY_MAX_DIGEST_ITEMS_PER_RECIPIENT` keeps the newest waiting items per recipient (default 1000).
     - Optional email (Phase 1 best‑effort): `MONITORING_NOTIFY_SMTP_HOST`, `MONITORING_NOTIFY_SMTP_PORT`, `MONITORING_NOTIFY_SMTP_STARTTLS`, `MONITORING_NOTIFY_SMTP_USER`, `MONITORING_NOTIFY_SMTP_PASSWORD`, `MONITORING_NOTIFY_EMAIL_TO`, `MONITORING_NOTIFY_EMAIL_FROM`.
 
 - Concurrency & Performance
