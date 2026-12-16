@@ -222,7 +222,7 @@ const ModelSelectBase = (
                 </span>
               </span>
               {(hasVision || hasTools || hasFast) && (
-                <div className="mt-0.5 flex flex-wrap gap-1 text-[10px]">
+                <div className="mt-0.5 flex flex-wrap gap-1 text-caption">
                   {hasVision && (
                     <span className="rounded-full bg-primary/10 px-1.5 py-0.5 text-primary">
                       {t("modelSelect.capability.vision", "Vision")}
@@ -243,7 +243,7 @@ const ModelSelectBase = (
             </div>
             <button
               type="button"
-              className="mt-0.5 rounded p-0.5 text-text-subtle transition hover:bg-surface2"
+              className="inline-flex min-h-7 min-w-7 items-center justify-center rounded-lg text-text-subtle transition hover:bg-surface2 focus-visible:ring-2 focus-visible:ring-focus [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
               onMouseDown={(event) => {
                 event.preventDefault()
                 event.stopPropagation()
