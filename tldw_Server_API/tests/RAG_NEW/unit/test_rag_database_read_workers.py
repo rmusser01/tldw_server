@@ -37,6 +37,7 @@ class DelayedRead:
 def make_read(kind, delay, monkeypatch):
     cfg = dr.RetrievalConfig(use_vector=False)
     if kind == "media":
+
         def search(*args, **kwargs):
             delay()
             return [{"id": 7, "content": "elm", "rank": 2}], 1
