@@ -866,7 +866,7 @@ class NextTokenCapture:
             Dict with parsed token probabilities and analysis
         """
         result = {
-            "generated_token": "",
+            "generated_token": "",  # nosec B105 - Empty model output before logprob parsing.
             "generated_text": "",
             "top_tokens": [],
             "probability_distribution": {},
@@ -960,7 +960,7 @@ class NextTokenCapture:
             return {
                 "status": "unavailable",
                 "entropy": None,
-                "top_token": None,
+                "top_token": None,  # nosec B105 - No vocabulary item was observed.
                 "top_probability": None,
                 "concentration": None,
                 "alternative_count": 0,
