@@ -214,10 +214,19 @@ def create_and_prepare_chacha_db(user_id: int, client_id: str) -> CharactersRAGD
 def _schedule_default_character_ensure(db_instance: CharactersRAGDB, user_id: int) -> None:
     """Submit at most one seed worker per cached facade, including concurrent request loops."""
     runtime = get_chacha_runtime()
-    state = db_instance.default_character_state
-    worker = state.start(
-        DEFAULT_CHARACTER_NAME, lambda: runtime.executor().submit(_ensure_default_character_owned, db_instance)
-    )
+    state = getattr(db_instance, "default_character_state", None)
+    if state is None:
+        task = asyncio.create_task(_ensure_default_character_async(db_instance, user_id))
+        runtime.track(task)
+        return
+    try:
+        worker = state.start(
+            DEFAULT_CHARACTER_NAME, lambda: runtime.executor().submit(_ensure_default_character_owned, db_instance)
+        )
+    except RuntimeError as e:
+        runtime.count("default_char_failures")
+        logger.warning("Error ensuring default character ({}); will retry.", type(e).__name__)
+        return
     if worker is None:
         return
 
@@ -226,7 +235,11 @@ def _schedule_default_character_ensure(db_instance: CharactersRAGDB, user_id: in
         if observer.cancelled():
             state.finish(worker, None)
 
-    task = asyncio.create_task(_ensure_default_character_async(db_instance, user_id, worker=worker))
+    try:
+        task = asyncio.create_task(_ensure_default_character_async(db_instance, user_id, worker=worker))
+    except Exception:
+        state.finish(worker, None)
+        raise
     task.add_done_callback(on_cancel)
     runtime.track(task)
 

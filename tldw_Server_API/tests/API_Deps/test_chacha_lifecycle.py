@@ -283,3 +283,39 @@ async def test_periodic_probe_detects_replaced_character_table(runtime, tmp_path
         assert not runtime._probe(db)
     finally:
         db.close_all_connections()
+
+
+@pytest.mark.asyncio
+async def test_schedule_default_character_handles_executor_shutdown_and_create_task_errors(
+    runtime, monkeypatch
+):
+    """Executor shutdown does not crash callers; failed create_task releases the seed slot."""
+    db = _SlowDatabase()
+    try:
+        # 1. Executor shutdown RuntimeError is counted and swallowed.
+        class _ShutdownExecutor:
+            def submit(self, *_args, **_kwargs):
+                raise RuntimeError("cannot schedule new futures after shutdown")
+
+        monkeypatch.setattr(runtime, "executor", lambda: _ShutdownExecutor())
+        provider._schedule_default_character_ensure(db, 11)
+        assert runtime.health_snapshot()["default_char_failures"] == 1
+        assert db.default_character_state._worker is None
+    finally:
+        db.release.set()
+
+    # 2. Failed asyncio.create_task releases state._worker so a subsequent attempt can proceed.
+    monkeypatch.undo()
+    db2 = _SlowDatabase()
+    try:
+        def fail_create_task(coro):
+            coro.close()
+            raise RuntimeError("loop closing")
+
+        monkeypatch.setattr(provider.asyncio, "create_task", fail_create_task)
+        with pytest.raises(RuntimeError, match="loop closing"):
+            provider._schedule_default_character_ensure(db2, 11)
+        assert db2.default_character_state._worker is None
+    finally:
+        db2.release.set()
+        await runtime._drain_futures()
