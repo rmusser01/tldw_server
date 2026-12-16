@@ -40,7 +40,7 @@ const colorUtility = /^(text|bg|border(?:-[trblxyse])?|ring(?:-offset)?|outline|
 const layoutUtility = /^(?:-)?(?:[mp][trblxyse]?|space-[xy]|gap(?:-[xy])?|(?:min-|max-)?[wh]|size|inset(?:-[xy])?|top|right|bottom|left|start|end|z|grid-cols|grid-rows|auto-cols|auto-rows)-\[/
 const pixelFontSize = /^\[(?:length:)?(?:\d*\.)?\d+px\]$/i
 // Default controls are 28/32/40px. Preserve the 44px touch target (AX-16).
-const controlSteps = new Set(["7", "8", "10", "11"])
+const controlHeights = new Set([28, 32, 40, 44])
 const inputTypes = new Set(["text", "search", "email", "password", "tel", "url", "number", "submit", "reset", "button"])
 const isControl = (tag, type) =>
   tag === "button" || tag === "select" || (tag === "input" && inputTypes.has(type?.toLowerCase()))
@@ -72,6 +72,17 @@ function split(value, separators = /\s/) {
     }
   }
   return parts
+}
+
+/** Compare Tailwind spacing and rem at the design scale's 16px root. */
+export function controlHeightPx(utility) {
+  const base = split(utility, /:/).at(-1)?.value.replace(/^!|!$/g, "") ?? ""
+  const step = /^(?:h|min-h|size)-(\d+(?:\.\d+)?)$/.exec(base)?.[1]
+  if (step && Object.hasOwn(defaultTheme.spacing, step)) return Number(step) * 4
+
+  const fixed = /^(?:(?:h|min-h|size)-\[(?:length:)?|\[(?:min-)?height:)((?:\d*\.)?\d+)(px|rem)\]$/i.exec(base)
+  if (!fixed) return undefined
+  return Number(fixed[1]) * (fixed[2].toLowerCase() === "rem" ? 16 : 1)
 }
 
 function isNamedColor(value) {
@@ -272,8 +283,8 @@ export function analyzeDriftSource({ path, source, authority, onUtility }) {
         !variants.slice(0, -1).some(part => /^(?:\[|\*|before$|after$|file$)/.test(part.value))
       onUtility?.(base, location(offset).line, control)
       if (control) {
-        const step = /^(?:h|min-h|size)-(\d+(?:\.\d+)?)$/.exec(base)?.[1]
-        if (step && step !== "0" && Object.hasOwn(defaultTheme.spacing, step) && !controlSteps.has(step)) {
+        const height = controlHeightPx(base)
+        if (height && !controlHeights.has(height)) {
           finding("control-height", raw, offset, owner)
         }
       }

@@ -3971,7 +3971,7 @@ const PlaygroundContent = () => {
       promptSelectControl={
         <button
           type="button"
-          className="inline-flex min-h-[30px] items-center rounded-lg border border-border bg-surface2 px-2.5 py-1 text-xs font-medium text-text hover:bg-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+          className="inline-flex min-h-11 sm:min-h-8 sm:[@media(pointer:coarse)]:min-h-11 items-center rounded-lg border border-border bg-surface2 px-2.5 py-1 text-xs font-medium text-text hover:bg-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
           data-cockpit-prompt-select-trigger
           aria-label={toText(
             t("playground:cockpit.selectPrompt", "Edit instructions"),
@@ -4252,7 +4252,7 @@ const PlaygroundContent = () => {
           aria-pressed={focusModeActive}
           title={exitFocusLabel}
           onClick={() => handleChatLayoutModeChange("cockpit")}
-          className="fixed right-3 top-3 z-50 inline-flex min-h-[34px] items-center gap-2 rounded-lg border border-border bg-surface/95 px-3 py-1.5 text-xs font-semibold text-text shadow-lg backdrop-blur transition hover:bg-surface2 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus sm:right-4 sm:top-4"
+          className="fixed right-3 top-3 z-50 inline-flex min-h-11 sm:min-h-10 sm:[@media(pointer:coarse)]:min-h-11 items-center gap-2 rounded-lg border border-border bg-surface/95 px-3 py-1.5 text-xs font-semibold text-text shadow-lg backdrop-blur transition hover:bg-surface2 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus sm:right-4 sm:top-4"
         >
           <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
           <span>{exitFocusLabel}</span>

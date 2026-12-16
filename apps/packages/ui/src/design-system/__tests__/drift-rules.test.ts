@@ -59,6 +59,7 @@ describe("syntax-aware drift rules", () => {
     expect(analyze(html, "apps/extension/index.html").findings.map(f => [f.rule, f.value, f.owner])).toEqual([
       ["control-height", "h-9", "input"],
       ["control-height", "size-6", "button"],
+      ["control-height", "h-[30px]", "select"],
       ["layout-value", "h-[30px]", "select"]
     ])
   })

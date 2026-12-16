@@ -13,7 +13,7 @@ import postcss from "postcss"
 import tailwindcss from "tailwindcss"
 import { beforeAll, describe, expect, it } from "vitest"
 
-import { analyzeDriftSource } from "../../../scripts/design-system-drift-rules.mjs"
+import { analyzeDriftSource, controlHeightPx } from "../../../scripts/design-system-drift-rules.mjs"
 import { buildTokenAuthority, TOKEN_SOURCE_PATHS } from "../../../scripts/design-system-drift-tokens.mjs"
 
 const require = createRequire(import.meta.url)
@@ -113,8 +113,8 @@ const collectCandidates = (source: string, file = "packages/ui/src/fixture.tsx")
       if (item.rule === "arbitrary-font-size") return true
       // Larger targets include avatar previews and artwork. Keep those in the advisory report.
       if (item.rule !== "control-height") return false
-      const step = /-([0-9.]+)!?$/.exec(item.value)?.[1]
-      return step !== undefined && Number(step) < 11
+      const height = controlHeightPx(item.value)
+      return height !== undefined && height < 44
     })
     .map(item => file + ":" + item.line + " " + item.value)
   return { candidates, scaleViolations: [...scaleViolations, ...corners] }
@@ -266,5 +266,27 @@ it("checks native control corners without changing status pills or joined edges"
     "packages/ui/src/fixture.tsx:5 rounded-[5px]",
     "packages/ui/src/fixture.tsx:7 rounded-full",
     "packages/ui/src/fixture.tsx:9 rounded-none"
+  ])
+})
+
+it("checks explicit compact heights against the same scale as spacing utilities", () => {
+  const source = [
+    'const action = "min-h-[26px]"',
+    'const view = <>',
+    '<button className={action} />',
+    '<select className="sm:!h-[2.25rem] lg:min-h-[40px]" />',
+    '<input className="focus:[min-height:30px] [height:2rem]" />',
+    '<button className="size-[36px] md:size-[44px] xl:size-[80px]" />',
+    '<button className="h-[28px] min-h-[1.75rem] h-[2.5rem] [&>svg]:size-[16px]" />',
+    '<button className="h-[var(--height)] min-h-[50%] max-h-[24px] h-[0px]" />',
+    '<span className="min-h-[24px]"><svg className="size-[14px]" /></span>',
+    '<input type="checkbox" className="size-[16px]" />',
+    '</>'
+  ].join("\n")
+  expect(collectCandidates(source).scaleViolations).toEqual([
+    "packages/ui/src/fixture.tsx:1 min-h-[26px]",
+    "packages/ui/src/fixture.tsx:4 sm:!h-[2.25rem]",
+    "packages/ui/src/fixture.tsx:5 focus:[min-height:30px]",
+    "packages/ui/src/fixture.tsx:6 size-[36px]"
   ])
 })
