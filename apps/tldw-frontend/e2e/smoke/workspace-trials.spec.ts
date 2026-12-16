@@ -36,6 +36,36 @@ async function setup(page: Page, content = 'Recall the evidence') {
   }, trials);
 }
 
+test('mobile Notes searches only the committed composition and keeps Escape local', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 900 });
+  await setup(page);
+  const queries: string[] = [];
+  page.on('request', request => {
+    const url = new URL(request.url());
+    if (url.pathname.startsWith('/api/v1/notes/search') && request.method() === 'GET') {
+      queries.push(url.searchParams.get('query') ?? '');
+    }
+  });
+  await page.goto('/notes', { waitUntil: 'domcontentloaded' });
+  const browse = page.getByRole('button', { name: 'Browse notes' });
+  await browse.click();
+  const search = page.getByRole('textbox', { name: 'Search notes', exact: true });
+  await expect(search).toBeFocused();
+  const session = await page.context().newCDPSession(page);
+  await session.send('Input.imeSetComposition', { text: 'とう', selectionStart: 2, selectionEnd: 2 });
+  await expect(search).toHaveValue('とう');
+  // Hold the candidate past the 350 ms search debounce.
+  await page.waitForTimeout(500);
+  expect(queries).toEqual([]);
+  await session.send('Input.insertText', { text: '東京' });
+  await expect.poll(() => queries).toEqual(['東京']);
+  await search.press('Escape');
+  await expect(search).toHaveValue('');
+  await expect(search).toBeFocused();
+  await search.press('Escape');
+  await expect(browse).toBeFocused();
+});
+
 test('Notes preview keeps long lines inside the highlighted code block', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await setup(page, ['Use `sample`.', '', '```js', 'const sample = "' + 'abcdef'.repeat(64) + '";', '```'].join('\n'));

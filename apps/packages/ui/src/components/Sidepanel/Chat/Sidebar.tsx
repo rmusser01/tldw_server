@@ -1,6 +1,7 @@
 import React from "react"
 import { message as staticMessage, Tooltip, Modal } from "antd"
 import { useAnnouncingMessage } from "@/hooks/useAntdMessage"
+import { useWorkspaceSearchInput } from "@/hooks/useWorkspaceSearchInput"
 import { useQueryClient } from "@tanstack/react-query"
 import { useAnnounce } from "@/components/a11y/LiveAnnouncer"
 import {
@@ -614,6 +615,7 @@ export const SidepanelChatSidebar = ({
     setOrganizationPicker(null)
   }, [])
 
+  const searchInput = useWorkspaceSearchInput(searchQuery, onSearchQueryChange)
   const debouncedSearchQuery = useDebounce(searchQuery, 250)
   const normalizedQuery = searchQuery.trim().toLowerCase()
   const hasSearch = normalizedQuery.length > 0
@@ -1396,8 +1398,7 @@ export const SidepanelChatSidebar = ({
           <Search className="size-4 text-text-subtle" aria-hidden="true" />
           <input
             type="text"
-            value={searchQuery}
-            onChange={(event) => onSearchQueryChange(event.target.value)}
+            {...searchInput}
             placeholder={t('common:chatSidebar.search', 'Search chats...')}
             aria-label={t('common:chatSidebar.searchLabel', 'Search chats')}
             data-testid="sidepanel-sidebar-search"

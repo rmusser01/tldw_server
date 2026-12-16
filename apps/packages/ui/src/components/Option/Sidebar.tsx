@@ -1,4 +1,5 @@
 import { useAnnouncingMessage } from "@/hooks/useAntdMessage"
+import { useWorkspaceSearchInput } from "@/hooks/useWorkspaceSearchInput"
 import { ChatStateBadge } from "@/components/Common/ChatSidebar/ChatStateBadge"
 import { toChatMatchPreview } from "@/utils/plain-text-preview"
 import { describeChatFolderOpenRequestError, describeChatOrganizationRequestErrors, formatServerRequestErrorToast } from "@/utils/server-error-message"
@@ -88,6 +89,7 @@ export const Sidebar = ({ onClose, isOpen }: Props) => {
   const navigate = useNavigate()
   const searchRef = React.useRef<InputRef>(null)
   const [searchQuery, setSearchQuery] = useState("")
+  const searchInput = useWorkspaceSearchInput(searchQuery, setSearchQuery)
   const debouncedSearchQuery = useDebounce(searchQuery, 300)
   const [deleteGroup, setDeleteGroup] = useState<string | null>(null)
   const [dexiePrivateWindowError, setDexiePrivateWindowError] = useState(false)
@@ -422,10 +424,6 @@ export const Sidebar = ({ onClose, isOpen }: Props) => {
       })
     }
   })
-
-  const handleSearchChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    setSearchQuery(e.target.value)
-  }
 
   const clearSearch = () => {
     searchRef.current?.focus()
@@ -796,8 +794,7 @@ export const Sidebar = ({ onClose, isOpen }: Props) => {
               ref={searchRef}
               aria-label={t("common:chatSidebar.findConversations", "Find chats")}
               placeholder={t("common:search")}
-              value={searchQuery}
-              onChange={handleSearchChange}
+              {...searchInput}
               prefix={<SearchIcon className="w-4 h-4 text-text-subtle" />}
               suffix={
                 <button

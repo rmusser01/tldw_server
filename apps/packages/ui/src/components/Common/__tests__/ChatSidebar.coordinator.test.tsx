@@ -331,6 +331,23 @@ describe("ChatSidebar coordinator integration", () => {
     )
   })
 
+  it("waits for committed search text before expanding collapsed chat history", () => {
+    render(
+      <MemoryRouter initialEntries={["/chat"]}>
+        <ChatSidebar collapsed={false} />
+      </MemoryRouter>
+    )
+    const input = screen.getByTestId("chat-sidebar-search")
+    expect(screen.queryByTestId("server-chat-list")).toBeNull()
+    fireEvent.compositionStart(input)
+    fireEvent.change(input, { target: { value: "とう" } })
+    expect(input).toHaveValue("とう")
+    expect(screen.queryByTestId("server-chat-list")).toBeNull()
+    fireEvent.change(input, { target: { value: "東京" } })
+    fireEvent.compositionEnd(input)
+    expect(screen.getByTestId("server-chat-list")).toBeInTheDocument()
+  })
+
   it("shows the chat list on the chat route", () => {
     render(
       <MemoryRouter initialEntries={["/chat"]}>

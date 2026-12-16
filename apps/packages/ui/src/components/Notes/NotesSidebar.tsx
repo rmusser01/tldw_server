@@ -40,7 +40,8 @@ import {
   NOTES_SEARCH_INPUT_ATTR,
   useNotesOffCanvasList,
 } from './hooks/useNotesOffCanvasList'
-import { focusActiveNotesListRow, isImeComposing } from './notes-list-keyboard'
+import { focusActiveNotesListRow } from './notes-list-keyboard'
+import { useWorkspaceSearchInput } from '@/hooks/useWorkspaceSearchInput'
 import { CAPTURED_NOTE_KEYWORD } from '@/services/note-capture'
 import { NOTES_MAX_FILTER_TOKENS, limitNotesFilterTokens } from '@/services/notes-filter-tokens'
 
@@ -392,6 +393,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
 }) => {
   const { t } = useTranslation(['option', 'common'])
   const controlsRef = React.useRef<HTMLDivElement>(null)
+  const searchInput = useWorkspaceSearchInput(queryInput, setQueryInput)
   const { overflows: controlsOverflow, moreBelow: controlsHaveMoreBelow } = useHasContentBelow(controlsRef)
   const showMoreControls = React.useCallback(() => {
     const controls = controlsRef.current
@@ -640,21 +642,18 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                         defaultValue: 'Search notes... (use quotes for exact match)'
                       })}
                       prefix={(<SearchIcon className="w-4 h-4 text-text-subtle" aria-hidden="true" />)}
-                      value={queryInput}
+                      {...searchInput}
                       aria-label={t('option:notesSearch.searchInputAriaLabel', {
                         defaultValue: 'Search notes'
                       })}
-                      onChange={(e) => {
-                        setQueryInput(e.target.value)
-                      }}
                       onPressEnter={() => {
                         clearSearchQueryTimeout()
                         setQuery(queryInput)
                         setPage(1)
                       }}
                       onKeyDown={(event) => {
-                        // ArrowDown moves to the results, as the list hint says (R2-ORG-05). An IME keeps its arrows.
-                        if (event.key === 'ArrowDown' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && !isImeComposing(event.nativeEvent)) {
+                        // ArrowDown moves to the results, as the list hint says (R2-ORG-05).
+                        if (event.key === 'ArrowDown' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
                           if (focusActiveNotesListRow(offCanvas.asideRef.current)) event.preventDefault()
                           return
                         }

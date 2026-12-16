@@ -1,5 +1,5 @@
 import React from "react"
-import { render, screen, waitFor } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { MemoryRouter } from "react-router-dom"
@@ -78,6 +78,18 @@ it("opens and selects a server chat without reading hidden local histories or ex
   expect(screen.queryByText("Local chat")).toBeNull()
   expect(localPage).not.toHaveBeenCalled()
   expect(getHistoriesWithMetadata).not.toHaveBeenCalled()
+})
+
+it("keeps the current history while the user composes a search", async () => {
+  renderHistory()
+  const input = screen.getByRole("textbox", { name: "Find chats" })
+  fireEvent.compositionStart(input)
+  fireEvent.change(input, { target: { value: "とう" } })
+  expect(input).toHaveValue("とう")
+  expect(screen.queryByRole("button", { name: "Clear search" })).toBeNull()
+  fireEvent.change(input, { target: { value: "東京" } })
+  fireEvent.compositionEnd(input)
+  await waitFor(() => expect(state.history).toHaveBeenLastCalledWith("東京", expect.objectContaining({ mode: "search" })))
 })
 
 it("searches message text on the server and explains a match under an untitled chat", async () => {

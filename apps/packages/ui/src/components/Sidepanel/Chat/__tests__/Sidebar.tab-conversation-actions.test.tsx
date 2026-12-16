@@ -213,6 +213,18 @@ const openRenameDialog = async (label: string) => {
 }
 
 describe("side-panel tab menu acts on the real conversation (XS-07)", () => {
+  it("filters tabs only after a search composition is committed", () => {
+    const { onSearchQueryChange } = renderSidebar()
+    const input = screen.getByTestId("sidepanel-sidebar-search")
+    fireEvent.compositionStart(input)
+    fireEvent.change(input, { target: { value: "とう" } })
+    expect(input).toHaveValue("とう")
+    expect(onSearchQueryChange).not.toHaveBeenCalled()
+    fireEvent.change(input, { target: { value: "東京" } })
+    fireEvent.compositionEnd(input)
+    expect(onSearchQueryChange).toHaveBeenCalledExactlyOnceWith("東京")
+  })
+
   beforeEach(() => {
     io.folderApiAvailable = false
     io.deleteChat.mockReset().mockResolvedValue(undefined)

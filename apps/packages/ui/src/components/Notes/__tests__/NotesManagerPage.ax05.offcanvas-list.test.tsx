@@ -224,7 +224,23 @@ describe("NotesManagerPage AX-05 off-canvas notes list", { timeout: 60_000 }, ()
       expect(screen.getByLabelText("Search notes")).toHaveFocus()
     })
 
-    fireEvent.keyDown(screen.getByLabelText("Search notes"), { key: "Escape" })
+    const search = screen.getByLabelText("Search notes")
+    for (const flags of [{ isComposing: true }, { keyCode: 229 }]) {
+      expect(fireEvent.keyDown(search, { key: "Escape", ...flags })).toBe(true)
+      expect(search).toHaveFocus()
+    }
+    fireEvent.compositionStart(search)
+    fireEvent.change(search, { target: { value: "とう" } })
+    for (const key of ["ArrowDown", "Enter", "Escape"]) {
+      expect(fireEvent.keyDown(search, { key })).toBe(true)
+      expect(search).toHaveFocus()
+      expect(search).toHaveValue("とう")
+    }
+    fireEvent.compositionEnd(search)
+    fireEvent.keyDown(search, { key: "Escape" })
+    expect(search).toHaveValue("")
+    expect(search).toHaveFocus()
+    fireEvent.keyDown(search, { key: "Escape" })
 
     await waitFor(() => {
       expect(region).toHaveAttribute("inert")

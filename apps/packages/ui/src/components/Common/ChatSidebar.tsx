@@ -1,4 +1,5 @@
 import React, { useState, useMemo } from "react"
+import { useWorkspaceSearchInput } from "@/hooks/useWorkspaceSearchInput"
 import { useNavigate, useLocation } from "react-router-dom"
 import { useTranslation } from "react-i18next"
 import { Input, Tooltip, Radio, type InputRef } from "antd"
@@ -442,13 +443,12 @@ export function ChatSidebar({
     )
   }
 
-  const handleSearchChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const nextValue = e.target.value
+  const searchField = useWorkspaceSearchInput(searchQuery, nextValue => {
     if (currentTab !== "local" && nextValue.trim().length > 0) {
       markPanelEngaged("server-history")
     }
     setSearchQuery(nextValue)
-  }
+  })
 
   const handleNewChat = () => {
     clearChat()
@@ -804,8 +804,7 @@ export function ChatSidebar({
             placeholder={currentTab === "local" ? t("common:chatSidebar.local.search", "Search on-device chats…") : t("common:chatSidebar.search", "Search chats...")}
             aria-label={t("common:chatSidebar.findConversations", "Find chats")}
             aria-describedby="chat-sidebar-search-scope"
-            value={searchQuery}
-            onChange={handleSearchChange}
+            {...searchField}
             size="middle"
             className="bg-surface"
             allowClear

@@ -3,6 +3,7 @@ import { Input } from 'antd'
 import { Search as SearchIcon } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { NOTE_SEARCH_DEBOUNCE_MS } from './notes-manager-utils'
+import { useWorkspaceSearchInput } from '@/hooks/useWorkspaceSearchInput'
 
 /** GET /api/v1/notes/trash accepts a query of at most 200 characters. */
 const TRASH_SEARCH_MAX_LENGTH = 200
@@ -21,6 +22,7 @@ type NotesTrashSearchProps = {
 export const NotesTrashSearch: React.FC<NotesTrashSearchProps> = ({ value, onSearch }) => {
   const { t } = useTranslation(['option'])
   const [input, setInput] = React.useState(value)
+  const searchInput = useWorkspaceSearchInput(input, setInput)
   const onSearchRef = React.useRef(onSearch)
   onSearchRef.current = onSearch
 
@@ -43,10 +45,9 @@ export const NotesTrashSearch: React.FC<NotesTrashSearchProps> = ({ value, onSea
       placeholder={t('option:notesSearch.trashSearchPlaceholder', { defaultValue: 'Search Trash' })}
       aria-label={t('option:notesSearch.trashSearchAria', { defaultValue: 'Search Trash' })}
       prefix={<SearchIcon className="h-4 w-4 text-text-subtle" aria-hidden="true" />}
-      value={input}
+      {...searchInput}
       maxLength={TRASH_SEARCH_MAX_LENGTH}
       data-testid="notes-trash-search"
-      onChange={(event) => setInput(event.target.value)}
       onPressEnter={() => onSearch(input.trim())}
       onKeyDown={(event) => {
         if (event.key === 'Escape' && input) {
