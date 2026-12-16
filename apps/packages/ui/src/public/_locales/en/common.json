@@ -761,6 +761,12 @@
   "requestError_workspaceLoadingModels": {
     "message": "Loading models"
   },
+  "requestError_workspaceReviewHistory": {
+    "message": "Review the chat history above before sending."
+  },
+  "requestError_workspaceHistoryLoading": {
+    "message": "Wait for chat history to load before sending."
+  },
   "requestError_chatRequestFailed": {
     "message": "Could not complete the chat request."
   },

@@ -46,9 +46,7 @@ const getRuntimeRecoveryCopy = ({
   }
 
   if (historyLoading) return "Wait for chat history before sending."
-  if (historyLoadError) {
-    return "Reopen the conversation to load its history before sending."
-  }
+  if (historyLoadError) return historyLoadError
 
   if (sendError) {
     return "Draft and staged context were preserved for retry."

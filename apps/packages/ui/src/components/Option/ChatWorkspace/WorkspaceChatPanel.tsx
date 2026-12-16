@@ -33,7 +33,7 @@ import type {
   EffectiveWorkspaceAssistantDefault,
   WorkspacePersonaMemoryMode
 } from "@/types/workspace"
-import { describeWorkspaceChatError } from "@/utils/server-error-message"
+import { describeChatHistoryLoadError, describeWorkspaceChatError } from "@/utils/server-error-message"
 import { isGreetingMessageType } from "@/utils/character-greetings"
 
 import { ContextStagingCard } from "./ContextStagingCard"
@@ -216,6 +216,7 @@ export const WorkspaceChatPanel = ({
   const reloadModelsRef = React.useRef<HTMLButtonElement>(null)
   const retryModelRef = React.useRef<HTMLSelectElement>(null)
   const retryModelId = React.useId()
+  const composerHintId = React.useId()
   const requestInFlight = React.useRef(false)
   const activeTurnRef = React.useRef<FailedWorkspaceTurn | null>(null)
   const [draft, setDraftState] = React.useState("")
@@ -305,7 +306,8 @@ export const WorkspaceChatPanel = ({
     serverChatAssistantId,
     serverChatId,
     serverChatLoadState,
-    serverChatLoadError
+    serverChatLoadError,
+    serverChatLoadRecovery
   } = chat
   const checkpoint = useWorkspaceChatCheckpoint({
     workspaceId: normalizedWorkspaceId, workspaceReady, draft, setDraft: writeDraft, chat
@@ -331,16 +333,22 @@ export const WorkspaceChatPanel = ({
   const checkpointStatus = checkpointSelection?.status
   const checkpointPending = checkpointStatus === "loading" ||
     checkpointStatus === "pending" || checkpointStatus === "pending_unknown"
-  const checkpointLoadError = checkpointStatus &&
+  const checkpointBlocked = checkpointStatus &&
     checkpointStatus !== "idle" && checkpointStatus !== "ready" && !checkpointPending
-    ? checkpointSelection?.error || checkpointStatus
-    : null
   const historyLoading = serverChatLoadState === "loading" || checkpoint.restoring || checkpointPending
-  const historyLoadError =
-    serverChatLoadError ||
-    (serverChatLoadState === "failed" ? "Chat history unavailable" : null) ||
-    (checkpoint.active ? checkpoint.restoreError : null) ||
-    checkpointLoadError
+  let historyLoadError: string | null = null
+  if (serverChatLoadError || serverChatLoadState === "failed") {
+    historyLoadError = serverChatLoadRecovery?.trim() || describeChatHistoryLoadError(serverChatLoadError, t).description
+  } else if (checkpoint.active && checkpoint.restoreError) {
+    historyLoadError = describeChatHistoryLoadError(checkpoint.restoreError, t).description
+  } else if (checkpointBlocked) {
+    historyLoadError = t("common:requestError.workspaceReviewHistory", {
+      defaultValue: "Review the chat history above before sending."
+    })
+  }
+  const historyHint = historyLoading
+    ? t("common:requestError.workspaceHistoryLoading", { defaultValue: "Wait for chat history to load before sending." })
+    : historyLoadError
   const sending = isLoading || isProcessing || preparationPending || recoveryPending
   const isSending = streaming || sending
   const historyReady = !historyLoading && !historyLoadError
@@ -951,7 +959,7 @@ export const WorkspaceChatPanel = ({
             ))}
           </div>
         ) : null}
-        {hasStagedContext || sendError || !workspaceReady ? (
+        {hasStagedContext || historyHint || sendError || !workspaceReady ? (
           <div className="min-h-20 overflow-y-auto p-1">
             {hasStagedContext ? (
               <ContextStagingCard
@@ -975,8 +983,10 @@ export const WorkspaceChatPanel = ({
               />
             ) : null}
 
-            {sendError ? (
-              <p className="text-sm font-medium text-text" role="alert">
+            {historyHint ? (
+              <p id={composerHintId} className="break-words text-sm text-text">{historyHint}</p>
+            ) : sendError ? (
+              <p id={composerHintId} className="break-words text-sm font-medium text-text" role="alert">
                 {sendError}
               </p>
             ) : null}
@@ -1016,6 +1026,7 @@ export const WorkspaceChatPanel = ({
           <textarea
             ref={composerRef}
             aria-label="Chat workspace message"
+            aria-describedby={historyHint || sendError ? composerHintId : undefined}
             className="h-[88px] min-h-[64px] max-h-[25dvh] resize-y rounded-md border border-border bg-bg px-3 py-2 text-sm text-text outline-none transition-colors placeholder:text-text-muted focus:border-primary focus:ring-2 focus:ring-focus"
             value={draft}
             onChange={(event) => {

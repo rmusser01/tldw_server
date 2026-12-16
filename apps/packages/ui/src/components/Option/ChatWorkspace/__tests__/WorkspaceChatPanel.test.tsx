@@ -217,6 +217,7 @@ describe("WorkspaceChatPanel", () => {
     chatHookState.value.serverChatMetaLoaded = false
     chatHookState.value.serverChatLoadState = "idle"
     chatHookState.value.serverChatLoadError = null
+    chatHookState.value.serverChatLoadRecovery = null
     themeSettings.themeId = "default"
     themeSettings.mode = "light"
     chatHookState.value.temporaryChat = false
@@ -450,8 +451,8 @@ describe("WorkspaceChatPanel", () => {
 
   it.each([
     { state: "loading" as const, error: null, loading: true, expectedError: null },
-    { state: "failed" as const, error: "History unavailable", loading: false, expectedError: "History unavailable" },
-    { state: "failed" as const, error: null, loading: false, expectedError: "Chat history unavailable" }
+    { state: "failed" as const, error: "server_chat_not_found", loading: false, expectedError: "Check whether the chat is still in History." },
+    { state: "failed" as const, error: null, loading: false, expectedError: "Reopen this chat and try again." }
   ])("publishes and blocks incomplete history (%j)", ({ state, error, loading, expectedError }) => {
     chatHookState.value.serverChatLoadState = state
     chatHookState.value.serverChatLoadError = error
@@ -461,8 +462,34 @@ describe("WorkspaceChatPanel", () => {
     expect(onRuntimeStateChange).toHaveBeenLastCalledWith(expect.objectContaining({
       historyLoading: loading, historyLoadError: expectedError
     }))
+    expect(screen.getByRole("textbox")).toHaveAccessibleDescription(expectedError ?? "Wait for chat history to load before sending.")
     expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled()
     expect(screen.getByRole("button", { name: "Send with staged context" })).toBeDisabled()
+  })
+
+  it("uses the loader's recovery without exposing diagnostics and clears it when ready", () => {
+    const onRuntimeStateChange = vi.fn()
+    const panel = () => <WorkspaceChatPanel workspaceId="workspace-1" stagedSources={[]}
+      backendAvailable onClearStagedSources={vi.fn()} onRuntimeStateChange={onRuntimeStateChange} />
+    const surface = render(panel())
+    const field = screen.getByRole("textbox")
+    fireEvent.change(field, { target: { value: "Keep this" } })
+    chatHookState.value.serverChatLoadError = "private server detail"
+    chatHookState.value.serverChatLoadState = "failed"
+    chatHookState.value.serverChatLoadRecovery = "Sign in again."
+    surface.rerender(panel())
+    expect(field).toHaveAccessibleDescription("Sign in again.")
+    expect(screen.getByText("Sign in again.")).toBeVisible()
+    expect(screen.queryByText(/private server detail/)).not.toBeInTheDocument()
+    expect(onRuntimeStateChange).toHaveBeenLastCalledWith(expect.objectContaining({ historyLoadError: "Sign in again." }))
+    expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled()
+    chatHookState.value.serverChatLoadError = null
+    chatHookState.value.serverChatLoadState = "loaded"
+    surface.rerender(panel())
+    expect(field).not.toHaveAttribute("aria-describedby")
+    expect(field).toHaveValue("Keep this")
+    expect(screen.queryByText("Sign in again.")).not.toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled()
   })
 
   it("does not hydrate or send for an unhydrated workspace with an identity", () => {
@@ -773,6 +800,7 @@ describe("WorkspaceChatPanel", () => {
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "Keep this" } })
     fireEvent.click(screen.getByRole("button", { name: "Send message" }))
     expect(await screen.findByRole("alert")).toHaveTextContent("Review the saved question.")
+    expect(screen.getByRole("textbox")).toHaveAccessibleDescription("Review the saved question.")
     expect(onRuntimeStateChange).toHaveBeenCalledWith(expect.objectContaining({ sendError: "Review the saved question." }))
     expect(JSON.stringify(onRuntimeStateChange.mock.calls)).not.toContain("private diagnostic")
   })

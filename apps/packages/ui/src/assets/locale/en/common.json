@@ -459,6 +459,8 @@
     "workspaceReloadModels": "Reload models",
     "workspaceNoModels": "No models available.",
     "workspaceLoadingModels": "Loading models",
+    "workspaceReviewHistory": "Review the chat history above before sending.",
+    "workspaceHistoryLoading": "Wait for chat history to load before sending.",
     "chatRequestFailed": "Could not complete the chat request.",
     "continueFailed": "Could not confirm the continued reply.",
     "characterImportFailed": "Could not confirm the character import.",
