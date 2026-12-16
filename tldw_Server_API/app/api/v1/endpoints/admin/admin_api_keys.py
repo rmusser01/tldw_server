@@ -17,6 +17,7 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
 )
 from tldw_Server_API.app.api.v1.schemas.admin_schemas import (
     ApiKeyUsageSummary,
+    ApiKeyUsageTopItem,
     ApiKeyUsageTopResponse,
 )
 from tldw_Server_API.app.api.v1.schemas.api_key_schemas import (
@@ -212,7 +213,7 @@ async def admin_get_top_api_key_usage(
         items = await api_key_inventory_repo.top_key_usage(db, is_postgres=await _get_is_pg_fn()(), limit=limit)
     except _USAGE_READ_ERRORS as exc:
         raise HTTPException(status_code=503, detail="API key usage unavailable") from exc
-    return ApiKeyUsageTopResponse.model_validate({"items": items})
+    return ApiKeyUsageTopResponse(items=[ApiKeyUsageTopItem(**row) for row in items])
 
 
 @router.get(
