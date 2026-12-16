@@ -211,3 +211,30 @@ async def test_unavailable_replacement_does_not_save_original(stream: SimpleName
     stream.dispatch.assert_not_awaited()
     stream.save_message_fn.assert_not_awaited()
     stream.on_stream_full_reply.assert_not_awaited()
+
+
+@pytest.mark.parametrize("audit_available", [True, False])
+async def test_selected_redaction_requires_audit_before_save(stream: SimpleNamespace, audit_available: bool) -> None:
+    stream.native_persistence = "selected_durable_text"
+    stream.stream_usage_recorded = True
+    stream.stream_usage_done = None
+    stream.mandatory_moderation_audit_tasks = []
+    stream.moderation_getter = lambda: _moderator("redact")
+    if not audit_available:
+        stream.audit_service.flush.side_effect = OSError("unavailable")
+    completion = streaming_pipeline.save_callback(
+        stream, "answer", None, None, generation={"generation_status": "complete", "finish_reason": "stop"}
+    )
+    if audit_available:
+        await completion
+        stream.on_stream_full_reply.assert_awaited_once_with("reviewed")
+        stream.save_message_fn.assert_awaited_once()
+        assert stream.save_message_fn.await_args.args[2]["content"] == "reviewed"
+    else:
+        with pytest.raises(streaming_pipeline.StopStreamWithError) as error:
+            await completion
+        assert error.value.error_type == "audit_persistence_failure"
+        stream.save_message_fn.assert_not_awaited()
+        stream.on_stream_full_reply.assert_not_awaited()
+    stream.audit_service.flush.assert_awaited_once_with(raise_on_failure=True)
+    stream.capture.assert_awaited_once()

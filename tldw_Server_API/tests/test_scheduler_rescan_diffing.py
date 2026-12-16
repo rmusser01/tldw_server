@@ -100,7 +100,7 @@ def workflows_scheduler(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Simp
     scheduler = ws._WFRecurringScheduler.__new__(ws._WFRecurringScheduler)
     scheduler._db = SimpleNamespace(backend=SimpleNamespace(config=SimpleNamespace(backend_type=BackendType.SQLITE)))
     monkeypatch.setattr(ws.DatabasePaths, "get_single_user_id", lambda: 7)
-    monkeypatch.setattr(ws.DatabasePaths, "get_user_db_base_dir", lambda: tmp_path)
+    monkeypatch.setattr(ws.DatabasePaths, "resolve_user_db_base_dir", lambda: tmp_path)
     for uid in (5, 9):
         (tmp_path / str(uid)).mkdir()
     return scheduler
