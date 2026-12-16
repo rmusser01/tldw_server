@@ -665,6 +665,45 @@ describe("Rich bridge round trip (TASK-16452)", () => {
     expect(saved).toBe("| a | b |\n| --- | --- |\n| x\\|y z | 2 |")
   })
 
+  it.each(["th", "td"])("preserves an unpadded %s ending in a backslash", (selector) => {
+    const saved = editAndSave("|a|b|\n|---|---|\n|1|2|", (editor) => {
+      firstText(editor.querySelector(selector)).appendData("\\")
+    })
+    const reopened = mountEditor(markdownToWysiwygHtml(saved))
+    expect(Array.from(reopened.querySelectorAll(selector), cell => cell.textContent))
+      .toEqual(selector === "th" ? ["a\\", "b"] : ["1\\", "2"])
+    reopened.remove()
+    expect(richRoundTrip(saved)).toBe(saved)
+  })
+
+  it.each([0, 1, 2, 3])("keeps a typed pipe inside a cell after %i backslashes", (count) => {
+    const saved = editAndSave("a|b\n---|---\n1|2", (editor) => {
+      firstText(editor.querySelector("td")).appendData("\\".repeat(count) + "|x")
+    })
+    expect(saved).toBe("a|b\n---|---\n1" + "\\".repeat(count % 2 ? count : count + 1) + "|x|2")
+    expect(richRoundTrip(saved)).toBe(saved)
+  })
+
+  it.each(["td:first-child", "td:last-child"])("retains an emptied %s without outer pipes", (selector) => {
+    const saved = editAndSave("a|b\n---|---\n1|2", (editor) => {
+      firstText(editor.querySelector(selector)).data = ""
+    })
+    const reopened = mountEditor(markdownToWysiwygHtml(saved))
+    expect(Array.from(reopened.querySelectorAll("td"), cell => cell.textContent))
+      .toEqual(selector === "td:first-child" ? ["", "2"] : ["1", ""])
+    reopened.remove()
+    expect(richRoundTrip(saved)).toBe(saved)
+  })
+
+  it.each(["~~~", "```"])("keeps a typed %s closing line inside the code", (marker) => {
+    const saved = editAndSave("  " + marker + "md\nx\nnext\n " + marker + "  \n\nafter", (editor) => {
+      firstText(editor.querySelector("pre")).replaceData(0, 1, " " + marker + marker + " ")
+    })
+    const longer = marker.repeat(2) + marker[0]
+    expect(saved).toBe("  " + longer + "md\n " + marker + marker + " \nnext\n " + longer + "  \n\nafter")
+    expect(richRoundTrip(saved)).toBe(saved)
+  })
+
   it("reads a line break the browser put inside a code block as a newline", () => {
     const saved = editAndSave("```\nab\n```", (editor) => {
       const code = editor.querySelector("pre code") as HTMLElement

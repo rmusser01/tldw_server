@@ -1897,19 +1897,51 @@ const preformattedText = (node: Node): string => {
   return Array.from(node.childNodes).map(preformattedText).join('')
 }
 
+/** A pipe is escaped only after an odd run of backslashes. */
+const endsInEscape = (text: string): boolean => {
+  let index = text.length
+  while (index > 0 && text[index - 1] === '\\') index--
+  return (text.length - index) % 2 === 1
+}
+
 const tableRowToMarkdown = (row: Element): string => {
-  const cells = Array.from(row.children)
-    .filter((cell) => cell.tagName === 'TD' || cell.tagName === 'TH')
-    .map((cell) => {
-      // A row is one line, and an unescaped pipe would start a new cell.
-      const text = Array.from(cell.childNodes).map(inlineNodeToMarkdown).join('')
-        .replace(/\s*\n\s*/g, ' ').trim()
-        .replace(/\\?\|/g, (pipe) => (pipe.length === 2 ? pipe : '\\|'))
-      return `${cell.getAttribute('data-md-pl') ?? ' '}${text}${cell.getAttribute('data-md-pr') ?? ' '}`
-    })
   const lead = row.getAttribute('data-md-lead')
   const trail = row.getAttribute('data-md-trail')
-  return `${lead == null ? '' : `${lead}|`}${cells.join('|')}${trail == null ? '' : `|${trail}`}`
+  const cells = Array.from(row.children)
+    .filter((cell) => cell.tagName === 'TD' || cell.tagName === 'TH')
+    .map((cell, index, columns) => {
+      const text = Array.from(cell.childNodes).map(inlineNodeToMarkdown).join('')
+        .replace(/\s*\n\s*/g, ' ').trim()
+      const escaped = text.split('|').map((part, i, parts) =>
+        i === parts.length - 1 || endsInEscape(part) ? part : part + '\\'
+      ).join('|')
+      const padded = `${cell.getAttribute('data-md-pl') ?? ' '}${escaped}${cell.getAttribute('data-md-pr') ?? ' '}`
+      // Keep the separator distinct from a backslash typed at the end of a cell.
+      const followedByPipe = index < columns.length - 1 || trail != null
+      return followedByPipe && endsInEscape(padded) ? padded + ' ' : padded
+    })
+  // Empty outer cells need an explicit edge or the parser treats them as padding.
+  const left = lead != null ? lead + '|' : cells[0]?.trim() === '' ? '|' : ''
+  const right = trail != null ? '|' + trail : cells[cells.length - 1]?.trim() === '' ? '|' : ''
+  return left + cells.join('|') + right
+}
+
+/** Widen a fence only if an edited line would otherwise close it early. */
+const fencedCodeToMarkdown = (open: string, code: string, close: string): string => {
+  const marker = open.match(MD_FENCE_OPEN)?.[1]
+  if (marker) {
+    let width = marker.length
+    for (const line of code.split('\n')) {
+      const run = line.match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/)?.[1]
+      if (run && run[0] === marker[0]) width = Math.max(width, run.length + 1)
+    }
+    if (width > marker.length) {
+      const wider = marker[0].repeat(width)
+      open = open.replace(marker, wider)
+      close = close.replace(/`+|~+/, (run) => run.length < width ? wider : run)
+    }
+  }
+  return open + '\n' + code + (code && !code.endsWith('\n') ? '\n' : '') + close
 }
 
 export const blockNodeToMarkdown = (node: Node): string => {
@@ -1928,8 +1960,7 @@ export const blockNodeToMarkdown = (node: Node): string => {
       const text = String(node.textContent || '').replace(/\u00A0/g, ' ').trim()
       return text ? `\`\`\`\n${text}\n\`\`\`` : ''
     }
-    const code = preformattedText(node)
-    return `${open}\n${code && !code.endsWith('\n') ? `${code}\n` : code}${close}`
+    return fencedCodeToMarkdown(open, preformattedText(node), close)
   }
   if (tag === 'table') {
     const rows = Array.from(node.querySelectorAll('tr')).map(tableRowToMarkdown)
@@ -1989,9 +2020,8 @@ export const wysiwygHtmlToMarkdown = (html: string): string => {
 
 /**
  * A Rich edit re-serializes the whole note through wysiwygHtmlToMarkdown, so it is
- * only lossless (ADR-031) when that round trip reproduces the Markdown. Tables, code
- * fences and hard line breaks don't survive it yet. Outer blank lines and harmless
- * spacing (see withoutHarmlessRichSpacing) are ignored.
+ * only lossless (ADR-031) when that round trip reproduces the Markdown. Outer blank lines
+ * and harmless spacing (see withoutHarmlessRichSpacing) are ignored.
  */
 export const richEditKeepsMarkdown = (markdown: string): boolean => {
   // Indentation on the first content line can mark a code block.

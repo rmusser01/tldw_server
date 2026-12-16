@@ -41,6 +41,7 @@ Verification (2026-12-16):
 - Contrast of Rich table/code text 11.9-16.2:1 in light and dark.
 - ESLint (project config + suppressions): 0 errors on touched files; 11 pre-existing exhaustive-deps warnings in untouched NotesManagerPage lines.
 Type check (tsc, 12 GB heap): 0 errors in touched files; 69 errors all in untouched test files. Bandit: skipped, no Python touched.
+PR #5824 review on December 16. Seven regression cases failed before the change. Keep table separators distinct from trailing escapes, preserve empty edge cells and widen code fences when a typed line would close them. This enforces ADR-031 inside the existing bridge. Chromium with the PR converter and a contentEditable element reproduced and verified table header, body, pipe and code edits plus plain edits and hard breaks. All 419 tests in 28 Rich and graph modules passed serially at default timeouts after one graph pagination timeout during the parallel run. ESLint passed on both changed files. Bandit has no Python to inspect in this TypeScript change.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
