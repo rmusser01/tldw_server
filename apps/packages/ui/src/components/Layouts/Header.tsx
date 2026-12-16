@@ -30,6 +30,7 @@ import {
 import {
   buildConversationShareUrl,
   getActiveShareLinkCount,
+  getShareLinkNames,
   isShareLinkActive,
   isShareLinkRevoked,
   sortShareLinksByCreatedDesc,
@@ -349,6 +350,7 @@ export const Header: React.FC<Props> = ({
     void refreshShareLinks()
   }, [refreshShareLinks])
 
+  const shareLinkNames = React.useMemo(() => getShareLinkNames(shareLinks), [shareLinks])
   const activeShareCount = React.useMemo(
     () => getActiveShareLinkCount(shareLinks),
     [shareLinks]
@@ -426,6 +428,7 @@ export const Header: React.FC<Props> = ({
     if (!shareContextIsCurrent() || shareCreateLoading) return
     const modal = shareModalRevision.current
     const modalIsCurrent = () => shareContextIsCurrent() && shareModalRevision.current === modal
+    const label = shareLabel.trim() || undefined
     const ttlSeconds = Math.max(300, Math.round((shareTtlHours || 1) * 3600))
     setShareCreateLoading(true)
     setShareError(null)
@@ -434,12 +437,12 @@ export const Header: React.FC<Props> = ({
       const created = await runShareRequest((chatId, options) => tldwClient.createConversationShareLink(chatId, {
         permission: "view",
         ttl_seconds: ttlSeconds,
-        label: shareLabel.trim() || undefined
+        label
       }, options))
       if (created === null || !shareContextIsCurrent()) return
       if (!created?.share_id?.trim()) throw new Error("The share creation was not acknowledged")
       const { share_id: id, ...fields } = created
-      const link = { id, ...fields }
+      const link = { id, label, ...fields }
       setShareLinks((current) => sortShareLinksByCreatedDesc([link, ...current.filter((item) => item.id !== id)]))
       void refreshShareLinks()
       if (modalIsCurrent()) void handleCopyShareLink(link, true)
@@ -735,7 +738,12 @@ export const Header: React.FC<Props> = ({
               </p>
             ) : (
               <div className="space-y-2">
-                {shareLinks.map((link) => {
+                {shareLinks.map((link, index) => {
+                  const name = shareLinkNames[index]
+                  const copyText = copiedShareId === link.id
+                    ? t("common:copied", "Copied")
+                    : t("common:copy", "Copy")
+                  const revokeText = t("playground:header.shareRevoke", "Revoke")
                   const active = isShareLinkActive(link)
                   const revoked = isShareLinkRevoked(link)
                   const statusText = revoked
@@ -750,7 +758,7 @@ export const Header: React.FC<Props> = ({
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2 text-caption">
                         <span className="font-medium text-text">
-                          {link.id.slice(0, 8)}
+                          {name}
                         </span>
                         <span
                           className={`rounded-full border px-2 py-0.5 text-caption ${
@@ -781,25 +789,25 @@ export const Header: React.FC<Props> = ({
                           <Button
                             size="small"
                             className={compactShareActionClass}
+                            aria-label={`${copyText} ${name}`}
                             onClick={() => void handleCopyShareLink(link)}
                             disabled={!active || shareRevokeLoadingId === link.id}
                             data-testid={`chat-share-copy-${link.id}`}
                           >
-                            {copiedShareId === link.id
-                              ? t("common:copied", "Copied")
-                              : t("common:copy", "Copy")}
+                            {copyText}
                           </Button>
                         </Tooltip>
                         <Button
                           size="small"
                           className={compactShareActionClass}
                           danger
+                          aria-label={`${revokeText} ${name}`}
                           onClick={() => void handleRevokeShareLink(link.id)}
                           disabled={!active || shareRevokeLoadingId !== null}
                           loading={shareRevokeLoadingId === link.id}
                           data-testid={`chat-share-revoke-${link.id}`}
                         >
-                          {t("playground:header.shareRevoke", "Revoke")}
+                          {revokeText}
                         </Button>
                       </div>
                     </div>

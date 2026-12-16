@@ -341,6 +341,31 @@ describe("Header share links integration", () => {
   }
   const link = { ...created, id: created.share_id, revoked_at: null }
 
+  it("identifies each action by label and distinguishes matching IDs without exposing link contents", async () => {
+    listConversationShareLinksMock.mockResolvedValue({
+      conversation_id: "server-chat-1",
+      links: [
+        { ...link, id: "aaaaaaaa-1", label: " Review " },
+        { ...link, id: "aaaaaaaa-2", label: "Review", share_path: "/knowledge/shared/second" },
+        { ...link, id: "bbbbbbbb-3", label: "   " },
+        { ...link, id: "cccccccc-4", label: "Team", revoked_at: "2000-01-01T00:00:00Z" }
+      ]
+    })
+    render(<Header />)
+    fireEvent.click(screen.getByRole("button", { name: "Open share modal" }))
+    await screen.findByTestId("chat-share-copy-aaaaaaaa-2")
+    for (const name of ["Review · aaaaaaaa-1", "Review · aaaaaaaa-2", "bbbbbbbb", "Team · cccccccc"]) {
+      expect(screen.getByText(name)).toBeVisible()
+      expect(screen.getByRole("button", { name: "Copy " + name })).toBeInTheDocument()
+      expect(screen.getByRole("button", { name: "Revoke " + name })).toBeInTheDocument()
+    }
+    expect(screen.getByRole("button", { name: "Revoke Team · cccccccc" })).toBeDisabled()
+    fireEvent.click(screen.getByRole("button", { name: "Copy Review · aaaaaaaa-2" }))
+    expect(await screen.findByRole("button", { name: "Copied Review · aaaaaaaa-2" })).toBeEnabled()
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(window.location.origin + "/knowledge/shared/second")
+    expect(screen.getByTestId("live-announcer-polite").textContent).toBe("Share link copied to clipboard.")
+  })
+
   it("announces each completed copy only in the dialog that requested it", async () => {
     listConversationShareLinksMock.mockResolvedValue({ conversation_id: "server-chat-1", links: [link] })
     render(<Header />)
@@ -377,11 +402,12 @@ describe("Header share links integration", () => {
 
     render(<Header />)
     fireEvent.click(screen.getByRole("button", { name: "Open share modal" }))
+    fireEvent.change(screen.getByRole("textbox", { name: "Label" }), { target: { value: " Planning " } })
     fireEvent.click(screen.getByTestId("chat-share-create-button"))
 
     expect(await screen.findByText("Share link created. Select the link below to copy it manually.")).toBeInTheDocument()
     expect(screen.getByRole("textbox", { name: "Share link to copy" })).toHaveValue(`${window.location.origin}${created.share_path}`)
-    expect(screen.getByTestId("chat-share-copy-confirmed-link")).toBeEnabled()
+    expect(screen.getByRole("button", { name: "Copy Planning · confirme" })).toBeEnabled()
     expect(screen.getByTestId("live-announcer-polite")).toBeEmptyDOMElement()
     expect(screen.queryByText("Unable to create a share link.")).not.toBeInTheDocument()
   })
