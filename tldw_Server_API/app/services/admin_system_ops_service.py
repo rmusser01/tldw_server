@@ -11,7 +11,7 @@ import secrets
 import stat
 import tempfile
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager, contextmanager, suppress
+from contextlib import ExitStack, asynccontextmanager, contextmanager, suppress
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -47,7 +47,7 @@ from tldw_Server_API.app.core.Admin_Webhooks.producer import (
     build_incident_updated_data,
 )
 from tldw_Server_API.app.core.exceptions import SystemOpsStoreUnavailable
-from tldw_Server_API.app.core.Infrastructure.distributed_lock import exclusive_file_lock
+from tldw_Server_API.app.core.Infrastructure.distributed_lock import LockAcquisitionError, exclusive_file_lock
 from tldw_Server_API.app.core.Utils.Utils import get_database_dir
 
 if TYPE_CHECKING:
@@ -104,7 +104,12 @@ def _locked_store(
     should_write: Callable[[], bool] | None = None,
 ):
     """Load the same validated snapshot for reads and read-modify-write operations."""
-    with _STORE_LOCK, _store_file_lock():
+    with _STORE_LOCK, ExitStack() as locks:
+        # Only acquisition errors are safe to retry. A later sync error can follow replacement.
+        try:
+            locks.enter_context(_store_file_lock())
+        except (OSError, LockAcquisitionError):
+            raise SystemOpsStoreUnavailable("System ops store unavailable") from None
         store = _load_store()
         yield store
         if write and (should_write is None or should_write()):

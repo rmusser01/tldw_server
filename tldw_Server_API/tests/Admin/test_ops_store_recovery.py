@@ -10,6 +10,7 @@ import stat
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -87,6 +88,18 @@ def test_missing_store_is_distinct_from_unreadable_store(store: Path, monkeypatc
         with pytest.raises(ops.SystemOpsStoreUnavailable, match="System ops store unavailable"):
             operation()
     assert store.read_bytes() == before
+
+
+def test_lock_timeout_reports_unavailability_and_allows_retry(store: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A busy sidecar blocks updates until its current owner releases it."""
+    _publish()
+    with ops._store_file_lock():
+        monkeypatch.setattr(ops, "_store_file_lock", partial(ops._store_file_lock, timeout=0))
+        with pytest.raises(ops.SystemOpsStoreUnavailable, match="System ops store unavailable"):
+            ops.list_feature_flags()
+        with pytest.raises(ops.SystemOpsStoreUnavailable, match="System ops store unavailable"):
+            _publish(False)
+    _publish(False)
 
 
 def test_failed_publication_keeps_every_legacy_section(store: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -303,9 +316,16 @@ def test_crashed_holder_releases_and_independent_updates_survive(store: Path) ->
     assert sorted(i["id"] for i in json.loads(store.read_bytes())["incidents"]) == ["0", "1"]
 
 
-@pytest.mark.parametrize("payload", ['{"secret":"sensitive"', '{"secret":"sensitive","value":1e999}'])
+@pytest.mark.parametrize(
+    ("payload", "block_sidecar"),
+    [
+        ('{"secret":"sensitive"', False),
+        ('{"secret":"sensitive","value":1e999}', False),
+        ('{"secret":"sensitive","maintenance":{"enabled":true}}', True),
+    ],
+)
 def test_admin_reads_and_writes_return_recoverable_error(
-    store: Path, monkeypatch: pytest.MonkeyPatch, payload: str
+    store: Path, monkeypatch: pytest.MonkeyPatch, payload: str, block_sidecar: bool
 ) -> None:
     from fastapi.testclient import TestClient
 
@@ -314,6 +334,8 @@ def test_admin_reads_and_writes_return_recoverable_error(
     user = AuthPrincipal(kind="user", user_id=42, roles=["admin"], permissions=["*"])
     monkeypatch.setitem(app.dependency_overrides, auth_deps.get_auth_principal, lambda: user)
     store.write_text(payload)
+    if block_sidecar:
+        store.with_suffix(".json.lock").mkdir()
     with TestClient(app, raise_server_exceptions=False) as client:
         for method, path, body in (
             ("GET", "maintenance", None),
@@ -321,8 +343,11 @@ def test_admin_reads_and_writes_return_recoverable_error(
             ("GET", "feature-flags", None),
             ("GET", "compliance/report-schedules", None),
         ):
+            # The maintenance projection reads the snapshot without a sidecar.
+            expected = 200 if block_sidecar and (method, path) == ("GET", "maintenance") else 503
             response = client.request(method, f"/api/v1/admin/{path}", json=body)
-            assert response.status_code == 503, response.text
+            assert response.status_code == expected, response.text
             assert "sensitive" not in response.text
-            assert "system_ops_store_unavailable" in response.text
+            if expected == 503:
+                assert "system_ops_store_unavailable" in response.text
     assert store.read_text() == payload
