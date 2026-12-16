@@ -29,7 +29,7 @@ from tldw_Server_API.app.core.Slides.standalone_html_validation_pool import (
 )
 from tldw_Server_API.app.core.Utils.app_services import app_services
 
-from .auth.rate_limiter import RateLimitExceeded
+from .auth.rate_limiter import RateLimiter, RateLimitExceeded
 from .auth_scope import project_authenticated_execution_scope
 from .config import get_config, get_config_warnings, validate_config
 from .interfaces.runtime import MCPRuntimeDependencies, WebSocketStream
@@ -2312,6 +2312,7 @@ class MCPServer:
             "surface": module_surface,
             "problem_modules": problem_modules,
             "config_warnings": config_warnings,
+            "rate_limit": self.rate_limiter.status() if isinstance(self.rate_limiter, RateLimiter) else None,
         }
 
     async def get_metrics(self) -> dict[str, Any]:

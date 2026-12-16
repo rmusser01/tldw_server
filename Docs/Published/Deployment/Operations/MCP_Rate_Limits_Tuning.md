@@ -2,61 +2,49 @@
 
 This guide explains how to tune MCP Unified rate limits in production.
 
-## Overview
+## Effective settings
 
-MCP provides:
-- A global rate limiter (RPM + burst) for all requests
-- Per-category limiters (e.g., `ingestion`, `read`) applied per tool
-- Config-driven tool→category mapping via JSON env or YAML file
-- Optional RG Redis backend for multi-node deployments
+1. Enable both `RG_ENABLED` and `MCP_RATE_LIMIT_ENABLED` for MCP admission. Disabling either skips the protocol and tool checks. The MCP switch leaves HTTP ingress and the WebSocket session cap unchanged.
+2. Edit the existing `policies` entries in the YAML file selected by `RG_POLICY_PATH`. The embedded MCP limiter loads this file on first use, including when a separate ingress governor uses a database. Restart workers after changes.
+3. Use `RG_BACKEND=memory` for a per-process budget or `RG_BACKEND=redis` with a shared `REDIS_URL` across workers.
 
-## Key Environment Variables
+This example shows the relevant fragment of the policy file. Keep the remaining policies, scopes and route map.
 
-Global:
-- `MCP_RATE_LIMIT_ENABLED` - Enable/disable limiter (default on)
-- `MCP_RATE_LIMIT_RPM` - Global requests per minute
-- `MCP_RATE_LIMIT_BURST` - Allowed burst tokens
+```yaml
+policies:
+  mcp.default:
+    requests: {rpm: 60, burst: 1}
+    scopes: [user, client]
+  mcp.ingestion:
+    requests: {rpm: 10, burst: 1}
+    scopes: [user, client]
+  mcp.read:
+    requests: {rpm: 120, burst: 2}
+    scopes: [user, client]
+```
 
-Distributed (multi-node):
-- `RG_BACKEND=redis`
-- `REDIS_URL=redis://host:6379/0`
+Each check consumes one request. A bucket starts with capacity equal to RPM times the burst multiplier (minimum multiplier 1) and refills at RPM divided by 60 per second. In this example an ingestion bucket admits ten immediate requests and replenishes one request every six seconds.
 
-Category-specific (optional):
-- `MCP_RATE_LIMIT_RPM_INGESTION` / `MCP_RATE_LIMIT_BURST_INGESTION`
-- `MCP_RATE_LIMIT_RPM_READ` (burst falls back to global burst)
+`MCP_RATE_LIMIT_RPM`, `MCP_RATE_LIMIT_BURST` and their category variants such as `MCP_RATE_LIMIT_RPM_READ` and `MCP_RATE_LIMIT_BURST_INGESTION` are deprecated and ignored. Move the intended values into the corresponding policy, converting absolute burst counts to multipliers. Remove the old settings after migration.
 
-Tool→category mapping (choose one):
-- JSON env: `MCP_TOOL_CATEGORY_MAP='{"ingest_media":"ingestion","media.search":"read"}'`
-- YAML file: `MCP_TOOL_CATEGORY_MAP_FILE=tldw_Server_API/Config_Files/mcp_tool_categories.yaml`
+## Policy selection
 
-Sample YAML (checked in):
-- `tldw_Server_API/Config_Files/mcp_tool_categories.yaml`
+The protocol checks `mcp.default` for a user or client unless the request already passed ingress admission. Tools have a separate key per caller, tool and category. Network use and recognized tool categories take precedence over the tool mapping. Then `MCP_TOOL_CATEGORY_MAP_FILE` overrides matching entries in `MCP_TOOL_CATEGORY_MAP`. Without a mapping, the built-in ingestion tools use `ingestion` and others use `read`.
 
-## Recommended Defaults
+A missing category policy falls back to `mcp.default`. The governor supplies its standard request defaults when the selected policy lacks a usable request limit.
 
-- Ingestion: RPM 20-60, burst 3-10 (depending on workload and backend capacity)
-- Read: RPM 120-600, burst 10-50 (depending on client needs)
-- Redis: enable in any horizontally-scaled environment
+## Verification
 
-## Change Management
+Check `GET /api/v1/mcp/status`. The `rate_limit` object identifies the source and default policy. Its state describes switch settings and the most recent local decision. It does not probe Redis or report per-user capacity.
 
-1. Update environment variables
-   - For docker/k8s: edit Deployment/ConfigMap/Secret as appropriate
-2. Reload or rolling restart
-   - Changes to env vars require an application restart to take effect
-3. Verify
-   - Check Prometheus metrics: `mcp_rate_limit_hits_total{key_type="user|client|anonymous"}`
-   - Watch p95 latency: `histogram_quantile(0.95, sum(rate(mcp_request_duration_seconds_bucket[5m])) by (le, method))`
-   - Observe module operation counts and errors per module
+| State | Meaning |
+| --- | --- |
+| `disabled` | A switch skips MCP checks. |
+| `not_started` | No admission has been attempted by this limiter. |
+| `ready` | The governor returned a decision, including a possible denial. Backend fail modes still apply. |
+| `unavailable` | The limiter could not obtain a governor decision. Ordinary requests continue. Tools with trusted `rate_limit_fail_closed: true` return `rate_limit_unavailable` before dispatch. |
 
-## Troubleshooting
-
-- Too many 429 responses
-  - Increase `MCP_RATE_LIMIT_RPM_INGESTION` or refine tool mapping to classify hot tools as `read` (if safe)
-- Inconsistent rates across nodes
-  - Ensure `RG_BACKEND=redis` and a shared `REDIS_URL` are set for all instances
-- Unexpected tool classification
-  - Confirm `MCP_TOOL_CATEGORY_MAP` or `MCP_TOOL_CATEGORY_MAP_FILE` entries and that the tool names match module definitions exactly
+Check `config_warnings` for `deprecated_mcp_rate_limits`. If a tool uses an unexpected bucket, verify its metadata, exact name and category mapping before changing the policy.
 
 ## Security Notes
 

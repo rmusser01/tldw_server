@@ -287,9 +287,8 @@ ws.onopen = () => {
 | `MCP_API_KEY_SALT` | auto-generated if missing | API key hashing salt |
 | `MCP_DATABASE_URL` | `sqlite+aiosqlite:///./Databases/mcp_unified.db` | MCP metadata storage |
 | `MCP_LOG_LEVEL` | `INFO` | MCP logging level |
-| `MCP_RATE_LIMIT_ENABLED` | `true` | Enables MCP rate limiting |
-| `MCP_RATE_LIMIT_RPM` | `60` | Requests/minute baseline |
-| `MCP_RATE_LIMIT_BURST` | `10` | Burst capacity |
+| `MCP_RATE_LIMIT_ENABLED` | `true` | Enables protocol and tool checks when the Resource Governor is enabled |
+| `RG_POLICY_PATH` | Server policy file | Use the [governor settings](../../Deployment/Operations/MCP_Rate_Limits_Tuning.md) for default and category request rates |
 | `MCP_HTTP_MAX_BODY_BYTES` | `524288` | HTTP payload size guard |
 | `MCP_VALIDATE_INPUT_SCHEMA` | `true` | Schema validation for tool arguments |
 | `MCP_DISABLE_WRITE_TOOLS` | `false` | Global write-tool kill switch |

@@ -240,11 +240,8 @@ def _assert_expected_failure(payload: dict[str, Any], *, reason: str, message: s
 
 @pytest.mark.asyncio
 async def test_category_limits_ingestion_vs_read(monkeypatch):
-    # Configure mapping and strict ingestion RPM
+    # Verify category routing with the stub below. Real limits use the governor policy.
     monkeypatch.setenv("MCP_TOOL_CATEGORY_MAP", '{"mock_ingest":"ingestion","mock_read":"read"}')
-    monkeypatch.setenv("MCP_RATE_LIMIT_RPM_INGESTION", "1")
-    monkeypatch.setenv("MCP_RATE_LIMIT_RPM_READ", "999")
-    monkeypatch.setenv("MCP_RATE_LIMIT_BURST_INGESTION", "1")
     # Reset config cache to pick up env
     try:
         get_config.cache_clear()  # type: ignore[attr-defined]
@@ -284,7 +281,7 @@ async def test_category_limits_ingestion_vs_read(monkeypatch):
     # First ingest call should pass
     r1 = await call_tool("mock_ingest")
     assert r1.error is None
-    # Token-bucket priming allows one additional burst request; third should rate limit
+    # The stub admits two ingestion calls and declines the third.
     r2 = await call_tool("mock_ingest")
     assert r2.error is None
     with pytest.raises(HTTPException) as ei:
@@ -448,3 +445,31 @@ def test_runtime_admission_has_no_domain_or_concrete_tool_name_branch() -> None:
             concrete_tool_branches.append(node)
 
     assert concrete_tool_branches == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fail_closed", [True, False])
+async def test_governor_outage_uses_tool_admission_policy(monkeypatch, fail_closed):
+    from tldw_Server_API.app.core.MCP_unified.auth import rate_limiter as rate
+
+    async def unavailable():
+        return None
+
+    protocol, module, prepared = await _prepare_admission_call(monkeypatch, fail_closed=fail_closed)
+    monkeypatch.setattr(rate, "_get_mcp_rg_governor", unavailable)
+    monkeypatch.setattr(rate, "_rg_mcp_enabled", lambda: True)
+    monkeypatch.setattr(rate, "_rg_mcp_fallback_logged", False)
+    limiter = rate.RateLimiter()
+    monkeypatch.setattr(limiter.config, "rate_limit_enabled", True)
+    protocol.rate_limiter = limiter
+    payload = await protocol.execute_prepared_tool_call(prepared)
+    if fail_closed:
+        _assert_expected_failure(
+            payload,
+            reason="rate_limit_unavailable",
+            message="Rate-limit admission is temporarily unavailable.",
+        )
+        assert module.execute_count == 0
+    else:
+        assert payload.get("isError") is not True
+        assert module.execute_count == 1

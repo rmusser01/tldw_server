@@ -118,8 +118,8 @@ MCP_REDIS_POOL_SIZE=10
 
 # Rate Limiting
 MCP_RATE_LIMIT_ENABLED=true
-MCP_RATE_LIMIT_RPM=60
-MCP_RATE_LIMIT_BURST=100
+RG_ENABLED=true
+RG_POLICY_PATH=tldw_Server_API/Config_Files/resource_governor_policies.yaml
 RG_BACKEND=redis  # or memory
 REDIS_URL=redis://localhost:6379/0
 

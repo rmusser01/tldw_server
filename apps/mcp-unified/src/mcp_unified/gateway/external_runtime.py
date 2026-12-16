@@ -761,7 +761,7 @@ class GatewayExternalRuntimeManager:
                 profile_id=self._policy_profile_id(effective_policy),
                 extra_payload={
                     "error_type": type(exc).__name__,
-                    "error_message": str(exc),
+                    "error_message": "external_tool_call_failed",
                 },
             )
             raise GatewayExternalRuntimeError(
@@ -818,8 +818,8 @@ class GatewayExternalRuntimeManager:
             with suppress(Exception):
                 await asyncio.shield(close_task)
             raise
-        except Exception as exc:  # noqa: BLE001 - stop must still clear state.
-            close_error = self._exception_summary(exc)
+        except Exception:  # noqa: BLE001 - stop must still clear state.
+            close_error = "external_server_close_failed"
         payload: dict[str, Any] = {
             "reason_code": "external_server_stopped",
             "server_id": server_id,
@@ -853,7 +853,7 @@ class GatewayExternalRuntimeManager:
                     "reason_code": "external_server_start_failed",
                     "server_id": server.id,
                     "error_type": type(exc).__name__,
-                    "error_message": str(exc),
+                    "error_message": "external_server_start_failed",
                 },
                 target_type="external_server",
                 target_id=server.id,
@@ -898,7 +898,7 @@ class GatewayExternalRuntimeManager:
                     "reason_code": "external_server_discovery_failed",
                     "server_id": server_id,
                     "error_type": type(exc).__name__,
-                    "error_message": str(exc),
+                    "error_message": "external_server_discovery_failed",
                 },
                 target_type="external_server",
                 target_id=server_id,

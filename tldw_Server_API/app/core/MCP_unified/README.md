@@ -59,6 +59,10 @@
 ## Overview
 A secure, production-ready Model Context Protocol implementation that consolidates MCP v1 and v2 with enterprise-grade features.
 
+Adapter audit events use the public reason code in `error_message` for tool,
+startup and discovery failures. A failed close records `external_server_close_failed`
+in `close_error`. Existing stored records remain unchanged.
+
 ## Tool Execution Failure And Replay Contract
 
 Expected tool failures use the MCP `tools/call` result envelope. The result sets
@@ -253,7 +257,7 @@ Current enterprise support matrix for this path:
 ### Security Layer (All vulnerabilities fixed!)
 - **JWT Authentication** (`auth/jwt_manager.py`) - No hardcoded secrets, token rotation
 - **RBAC** (`auth/rbac.py`) - Fine-grained permissions with role inheritance
-- **Rate Limiting** (`auth/rate_limiter.py`) - Token bucket and sliding window algorithms
+- **Rate Limiting** (`auth/rate_limiter.py`) - Resource Governor request policies
 
 ### Production Features
 - **Health Monitoring** - Automatic health checks with circuit breakers
@@ -274,7 +278,7 @@ export MCP_API_KEY_SALT=$(openssl rand -base64 32)
 
 # Optional configuration
 export MCP_LOG_LEVEL=INFO
-export MCP_RATE_LIMIT_RPM=60
+export MCP_RATE_LIMIT_ENABLED=true
 export MCP_DATABASE_URL=sqlite+aiosqlite:///./Databases/mcp_unified.db
 ```
 
@@ -352,7 +356,7 @@ Note: In test mode (`TEST_MODE=true`) the harness peer is treated as trusted for
 - Multiple algorithms (Token Bucket, Sliding Window)
 - Per-user and per-endpoint limits
 - Redis support for distributed deployments
-- Automatic cleanup of old entries
+- Category policies and a shared default for unconfigured categories
 
 ### Input Validation
 - Pydantic models for all inputs
@@ -669,9 +673,8 @@ MCP_DATABASE_URL=postgresql+asyncpg://user:pass@localhost/mcp
 RG_BACKEND=redis
 REDIS_URL=redis://localhost:6379/0
 MCP_RATE_LIMIT_ENABLED=true
-MCP_RATE_LIMIT_RPM_INGESTION=30         # Optional per-category rate; default = RPM
-MCP_RATE_LIMIT_BURST_INGESTION=5
-MCP_RATE_LIMIT_RPM_READ=120
+RG_ENABLED=true
+RG_POLICY_PATH=tldw_Server_API/Config_Files/resource_governor_policies.yaml
 MCP_METRICS_ENABLED=true
 MCP_LOG_LEVEL=INFO
 MCP_WS_AUTH_REQUIRED=1                  # Require authenticated WS (prod hardening)
@@ -692,7 +695,7 @@ Recommended hardening steps for Internet-exposed deployments:
   - `MCP_WS_ALLOW_QUERY_AUTH=0` (default). If a client passes `?token=` or `?api_key=`, the server ignores it and logs a warning.
 - Rate limiting
   - For multi-node rate-limit consistency, use RG Redis backend: `RG_BACKEND=redis` and shared `REDIS_URL=redis://...`
-  - Keep `MCP_RATE_LIMIT_ENABLED=1` to enforce MCP route-map policies.
+  - Keep `MCP_RATE_LIMIT_ENABLED=1` and `RG_ENABLED=1` for MCP protocol and tool admission.
 - Restrict module autoloads
   - Only classes under `tldw_Server_API.app.core.MCP_unified.modules.implementations` are allowed when auto-loading.
 - Write tools safety & validation (Security knobs)
@@ -737,18 +740,18 @@ Notes
 
 ## 🔧 Rate Limits
 
-MCP supports global and per-category (tool-driven) rate limits.
+The Resource Governor handles MCP protocol and tool checks when both
+`RG_ENABLED` and `MCP_RATE_LIMIT_ENABLED` are enabled. The protocol checks
+`mcp.default` unless ingress already enforced the request. A tool checks
+`mcp.<category>` separately and falls back to `mcp.default` for an unknown
+category. Tool checks use the caller, tool name and category as the bucket key.
+HTTP ingress and WebSocket session caps have their own controls.
 
-- Global limiter: configured via MCP_RATE_LIMIT_ENABLED, MCP_RATE_LIMIT_RPM, MCP_RATE_LIMIT_BURST.
-- Distributed deployments: use shared RG Redis backend via `RG_BACKEND=redis` + `REDIS_URL`.
-- Per-category limiters:
-  - Categories: free-form labels; project recognizes at least ‘ingestion’ and ‘read’.
-  - Category RPM/bursts via env:
-    - MCP_RATE_LIMIT_RPM_INGESTION, MCP_RATE_LIMIT_BURST_INGESTION
-    - MCP_RATE_LIMIT_RPM_READ (burst falls back to global burst)
-  - Tool → category mapping:
-    - JSON env (MCP_TOOL_CATEGORY_MAP)
-    - YAML file (MCP_TOOL_CATEGORY_MAP_FILE)
+Edit `requests.rpm` and `requests.burst` in the governor policy file selected
+by `RG_POLICY_PATH`. A burst of 1 means one minute of capacity. Legacy
+`MCP_RATE_LIMIT_RPM`, `MCP_RATE_LIMIT_BURST` and their category suffixes
+are deprecated and ignored. The status endpoint reports `rate_limit.source`,
+`rate_limit.state` and migration guidance in `config_warnings`.
 
 Examples
 
@@ -774,7 +777,7 @@ export MCP_TOOL_CATEGORY_MAP_FILE=tldw_Server_API/Config_Files/mcp_tool_categori
 ```
 
 Notes
-- Config mapping takes precedence over the heuristic fallback (which classifies ingest_media/update_media/delete_media as ‘ingestion’).
+- Network use and recognized tool metadata take precedence. For other tools the YAML file overrides matching JSON entries, then the built-in ingestion and read defaults apply.
 - If Redis is enabled, per-category limiters also use Redis; otherwise in-memory token buckets are used.
 
 See also: Ops tuning guide at Docs/Deployment/Operations/MCP_Rate_Limits_Tuning.md

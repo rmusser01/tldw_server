@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import os
 import time
+from typing import Literal
 
 from loguru import logger
 
@@ -49,8 +50,19 @@ class RateLimiter:
 
     def __init__(self) -> None:
         self.config = get_config()
+        self._last_state = "not_started"
 
-    async def check_rate_limit(self, key: str, *, category: str = "default") -> None:
+    def status(self) -> dict[str, str]:
+        """Report switch state and last admission availability without probing a backend."""
+        state = self._last_state
+        enabled = _rg_mcp_enabled()
+        if not self.config.rate_limit_enabled or enabled is False:
+            state = "disabled"
+        elif enabled is None or RGRequest is None or PolicyLoader is None:
+            state = "unavailable"
+        return {"source": "resource_governor", "state": state, "default_policy_id": "mcp.default"}
+
+    async def check_rate_limit(self, key: str, *, category: str = "default") -> Literal["unavailable"] | None:
         """
         Enforce MCP rate limits via Resource Governor when enabled.
 
@@ -58,22 +70,26 @@ class RateLimiter:
             key: Unique identifier for rate limiting
             category: Category label (default, ingestion, read)
 
+        Returns:
+            "unavailable" when an enabled governor cannot decide. Only tools
+            explicitly marked fail-closed refuse execution in this case.
+
         Raises:
             RateLimitExceeded: If Resource Governor denies the request
         """
-        if not getattr(self.config, "rate_limit_enabled", True):
-            return
-
-        if not _rg_mcp_enabled():
-            return
+        if not self.config.rate_limit_enabled or _rg_mcp_enabled() is False:
+            return None
 
         rg_decision = await _maybe_enforce_with_rg_mcp(key=key, category=category)
         if rg_decision is None:
+            self._last_state = "unavailable"
             _log_rg_mcp_fallback("rg_decision_unavailable")
-            return
+            return "unavailable"
 
+        self._last_state = "ready"
         if not rg_decision.get("allowed"):
             raise RateLimitExceeded(int(rg_decision.get("retry_after") or 1))
+        return None
 
     async def get_usage(self, key: str) -> dict[str, object]:
         """Return best-effort usage info (RG does not currently expose per-key usage here)."""
@@ -177,13 +193,13 @@ def _rg_mcp_entity_from_key(key: str) -> str:
     return f"client:{key}"
 
 
-def _rg_mcp_enabled() -> bool:
+def _rg_mcp_enabled() -> bool | None:
     if rg_enabled:
         try:
             return bool(rg_enabled(True))  # type: ignore[func-returns-value]
         except Exception:
-            return False
-    return False
+            return None
+    return None
 
 
 async def _get_mcp_rg_governor():
