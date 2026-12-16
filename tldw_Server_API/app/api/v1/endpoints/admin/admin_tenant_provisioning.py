@@ -95,7 +95,7 @@ async def provision_tenant(
 
         pool = await get_db_pool()
 
-        from tldw_Server_API.app.core.AuthNZ.password_service import get_password_service
+        from tldw_Server_API.app.core.AuthNZ.password_service import get_password_service, run_password_work
 
         try:
             user_id, org_id = await create_tenant_records(
@@ -103,7 +103,7 @@ async def provision_tenant(
                 actor_user_id=principal.user_id,
                 username=payload.username,
                 email=payload.email,
-                password_hash=get_password_service().hash_password(payload.password),
+                password_hash=await run_password_work(get_password_service().hash_password, payload.password),
                 org_name=payload.org_name,
                 role=payload.role,
             )

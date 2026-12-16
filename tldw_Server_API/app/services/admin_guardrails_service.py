@@ -12,7 +12,7 @@ from tldw_Server_API.app.api.v1.schemas.admin_schemas import unwrap_optional_sec
 from tldw_Server_API.app.core.AuthNZ import identity_write_limits
 from tldw_Server_API.app.core.AuthNZ.jwt_service import get_jwt_service
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal, is_single_user_principal
-from tldw_Server_API.app.core.AuthNZ.password_service import PasswordService
+from tldw_Server_API.app.core.AuthNZ.password_service import PasswordService, run_password_work
 from tldw_Server_API.app.core.AuthNZ.token_blacklist import get_token_blacklist
 from tldw_Server_API.app.services.auth_service import fetch_active_user_by_id
 
@@ -83,7 +83,7 @@ async def _verify_admin_reauth_token(
     conn: Any,
 ) -> bool:
     jwt_service = get_jwt_service()
-    payload = await jwt_service.verify_token_async(admin_reauth_token, token_type="admin_reauth")
+    payload = await jwt_service.verify_token_async(admin_reauth_token, token_type="admin_reauth")  # nosec B106 - JWT purpose label
     purpose = str(payload.get("purpose") or "").strip().lower()
     if purpose != "admin_reauth":
         raise HTTPException(
@@ -118,7 +118,7 @@ async def _verify_admin_reauth_token(
         jti=jti,
         expires_at=exp_dt,
         user_id=actor_id,
-        token_type="admin_reauth",
+        token_type="admin_reauth",  # nosec B106 - JWT purpose label
         reason="admin_reauth_used",
         revoked_by=actor_id,
         conn=conn,
@@ -194,7 +194,9 @@ async def verify_privileged_action(
                 detail="Too many wrong passwords. Try again later.",
                 headers={"Retry-After": str(wait)},
             )
-        verified, _needs_rehash = password_service.verify_password(normalized_password, password_hash)
+        verified, _needs_rehash = await run_password_work(
+            password_service.verify_password, normalized_password, password_hash
+        )
         if not verified:
             await identity_write_limits.count(db, user_id, identity_write_limits.WRONG_PASSWORD)
             raise StepUpPasswordRefused()
