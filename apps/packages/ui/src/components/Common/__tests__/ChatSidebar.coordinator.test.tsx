@@ -1,11 +1,22 @@
 // @vitest-environment jsdom
 import React from "react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { fireEvent, render, screen } from "@testing-library/react"
-import { MemoryRouter } from "react-router-dom"
+import { createEvent, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { MemoryRouter, useLocation } from "react-router-dom"
 
 import { ChatSidebar } from "../ChatSidebar"
 import { useChatSurfaceCoordinatorStore } from "@/store/chat-surface-coordinator"
+
+const trial = vi.hoisted(() => ({ enabled: false, clear: vi.fn(() => true) }))
+vi.mock("@plasmohq/storage/hook", () => ({
+  useStorage: (key: string, fallback: unknown) => [key === "ff_workspaceNewMenu" ? trial.enabled : fallback, vi.fn()]
+}))
+
+function Address() {
+  const { pathname, search } = useLocation()
+  return <output>{pathname + search}</output>
+}
 
 const useSettingMock = vi.hoisted(() => vi.fn())
 const useServerChatHistoryMock = vi.hoisted(() => vi.fn(() => ({ data: [], total: 0 })))
@@ -46,7 +57,7 @@ vi.mock("@/hooks/useServerChatHistory", () => ({
 }))
 
 vi.mock("@/hooks/chat/useClearChat", () => ({
-  useClearChat: () => vi.fn()
+  useClearChat: () => trial.clear
 }))
 
 vi.mock("@/store/option", () => ({
@@ -92,6 +103,8 @@ vi.mock("@/components/Sidepanel/Chat/ModeToggle", () => ({
 
 describe("ChatSidebar coordinator integration", () => {
   beforeEach(() => {
+    trial.enabled = false
+    trial.clear.mockClear()
     useSettingMock.mockReset()
     const setCurrentTab = vi.fn()
     const setShortcutsCollapsed = vi.fn()
@@ -127,6 +140,92 @@ describe("ChatSidebar coordinator integration", () => {
         "model-catalog": false
       }
     })
+  })
+
+  it.each([true, false])("offers Notes first without opening Chat history when collapsed=%s", async collapsed => {
+    trial.enabled = true
+    const close = vi.fn()
+    render(
+      <MemoryRouter initialEntries={["/notes?note=42"]}>
+        <ChatSidebar collapsed={collapsed} onConversationSelected={close} />
+        <Address />
+      </MemoryRouter>
+    )
+    const trigger = screen.getByRole("button", { name: "New…" })
+    expect(screen.queryByTestId("chat-sidebar-new-chat")).toBeNull()
+    expect(screen.queryByTestId("chat-sidebar-search")).toBeNull()
+    trigger.focus()
+    fireEvent.keyDown(trigger, { key: "ArrowDown" })
+    const note = await screen.findByRole("menuitem", { name: "New note" })
+    await waitFor(() => expect(note).toHaveFocus())
+    fireEvent.click(note)
+    const address = screen.getByRole("status")
+    expect(address.textContent).toMatch(/^\/notes\?new=\w+$/)
+    const first = address.textContent
+    fireEvent.click(trigger)
+    fireEvent.click(await screen.findByRole("menuitem", { name: "New note" }))
+    expect(address.textContent).not.toBe(first)
+    expect(close).toHaveBeenCalledTimes(2)
+    expect(trial.clear).not.toHaveBeenCalled()
+  })
+
+  it("offers Chat first and keeps the drawer open on cancel", async () => {
+    trial.enabled = true
+    const close = vi.fn()
+    trial.clear.mockReturnValueOnce(false)
+    render(
+      <MemoryRouter initialEntries={["/chat"]}>
+        <ChatSidebar onConversationSelected={close} />
+      </MemoryRouter>
+    )
+    const trigger = screen.getByRole("button", { name: "New…" })
+    expect(screen.queryByTestId("chat-sidebar-new-chat")).toBeNull()
+    trigger.focus()
+    fireEvent.keyDown(trigger, { key: "ArrowDown" })
+    const chat = await screen.findByRole("menuitem", { name: "New Chat" })
+    await waitFor(() => expect(chat).toHaveFocus())
+    fireEvent.click(chat)
+    expect(close).not.toHaveBeenCalled()
+    fireEvent.click(trigger)
+    fireEvent.click(await screen.findByRole("menuitem", { name: "New Chat" }))
+    expect(trial.clear).toHaveBeenCalledTimes(2)
+    expect(close).toHaveBeenCalledOnce()
+  })
+
+  it("returns focus on Escape and starts a note from Chat by keyboard", async () => {
+    trial.enabled = true
+    const user = userEvent.setup()
+    const close = vi.fn()
+    render(
+      <MemoryRouter initialEntries={["/chat"]}>
+        <ChatSidebar onConversationSelected={close} />
+        <Address />
+      </MemoryRouter>
+    )
+    const trigger = screen.getByRole("button", { name: "New…" })
+    trigger.focus()
+    await user.keyboard("{ArrowUp}")
+    const note = await screen.findByRole("menuitem", { name: "New note" })
+    await waitFor(() => expect(note).toHaveFocus())
+    await user.keyboard("{Escape}")
+    await waitFor(() => expect(trigger).toHaveFocus())
+    expect(close).not.toHaveBeenCalled()
+    await user.keyboard("{ArrowUp}")
+    await waitFor(() => expect(screen.getByRole("menuitem", { name: "New note" })).toHaveFocus())
+    // rc-menu checks the legacy KeyboardEvent.which value on Enter.
+    const focusedNote = screen.getByRole("menuitem", { name: "New note" })
+    const enter = createEvent.keyDown(focusedNote, { key: "Enter" })
+    Object.defineProperty(enter, "keyCode", { value: 13 })
+    fireEvent(focusedNote, enter)
+    expect(screen.getByRole("status").textContent).toMatch(/^\/notes\?new=\w+$/)
+    expect(close).toHaveBeenCalledOnce()
+    expect(trial.clear).not.toHaveBeenCalled()
+  })
+
+  it.each(["/settings", "/chat?mode=workspace&workspace=ws"])("leaves %s unchanged during the trial", path => {
+    trial.enabled = true
+    render(<MemoryRouter initialEntries={[path]}><ChatSidebar /></MemoryRouter>)
+    expect(screen.queryByRole("button", { name: "New…" })).toBeNull()
   })
 
   it("marks server history visible only when recent conversations are expanded", () => {

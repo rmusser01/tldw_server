@@ -135,3 +135,9 @@ it("keeps the shared title trial off by default", () => {
   const { result } = renderHook(() => useFeatureFlag(FEATURE_FLAGS.WORKSPACE_TITLE))
   expect(result.current[0]).toBe(false)
 })
+
+it("keeps the shared New menu trial off by default", () => {
+  useStorageMock.mockImplementation((_key: string, fallback: unknown) => [fallback, vi.fn()])
+  const { result } = renderHook(() => useFeatureFlag(FEATURE_FLAGS.WORKSPACE_NEW_MENU))
+  expect(result.current[0]).toBe(false)
+})

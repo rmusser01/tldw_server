@@ -1496,6 +1496,9 @@
   "chatSidebar_menuTitle": {
     "message": "Menu"
   },
+  "chatSidebar_newMenu": {
+    "message": "New…"
+  },
   "chatSidebar_newChat": {
     "message": "New Chat"
   },

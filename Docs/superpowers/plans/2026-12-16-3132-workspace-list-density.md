@@ -40,3 +40,11 @@ TASK-16554 · #3132 S6. Run `localStorage.setItem("ff_workspaceTitle", "true")` 
 Ask participants to rename a saved chat and a saved note by keyboard and touch. Check whether the pencil helps them find the action, whether they can cancel a chat rename and whether they notice focus moving to the existing note title field. Include long titles, high zoom and screen reader navigation by heading. Check that entering Notes Studio preview removes the action until the title field returns.
 
 Keep the trial off while participant feedback is pending. The existing Chat rename action remains available with the trial off.
+
+## Companion trial for the New menu
+
+TASK-16566 · #3132 S6. In a disposable WebUI profile, run `localStorage.setItem("ff_workspaceNewMenu", "true")` and reload. Use sample conversations and notes. Restore the default with `localStorage.removeItem("ff_workspaceNewMenu")` and reload.
+
+Ask participants to start a note and a chat from each page using the expanded rail, collapsed rail and narrow drawer. Observe whether they find both actions, understand why the current page’s action comes first and can dismiss the menu by keyboard. Check that Notes keeps chat history out of the rail. Try starting a second note with a draft in progress and cancelling a temporary chat reset. Confirm that cancellation keeps the drawer open and preserves the chat.
+
+Keep the menu off by default pending participant feedback.
