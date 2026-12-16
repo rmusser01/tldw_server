@@ -1095,3 +1095,26 @@ def test_sheet_check_uses_persisted_skill():
     result = client.post(base + "/checks", headers=headers, json=check)
     assert result.status_code == 200, result.text
     assert result.json()["result"]["roll"]["modifier"] == 3
+
+
+def test_encounter_commands_are_reviewable_and_replay_safe():
+    """An active encounter is visible to clients and linked game context."""
+    client = TestClient(app)
+    _, sid = _create_campaign_and_session(client, "turn-order")
+    base = f"/api/v1/rpg/sessions/{sid}"
+    opening = {"expected_last_event_sequence": 0, "events": [
+        {"event_type": "actor.upserted", "event_payload": {"actor_id": "ari", "name": "Ari"}},
+        {"event_type": "encounter.started", "event_payload": {"encounter_id": "wave", "order": ["ari"]}},
+    ]}
+    headers = _headers(**{"Idempotency-Key": "open-encounter"})
+    started = client.post(base + "/events", headers=headers, json=opening)
+    assert started.status_code == 200, started.text
+    assert client.post(base + "/events", headers=headers, json=opening).json() == started.json()
+    context = client.post(base + "/context", headers=_headers(), json={"max_chars": 1000})
+    assert "wave" in context.json()["text"]
+    invalid = client.post(base + "/events", headers=_headers(**{"Idempotency-Key": "advance"}), json={
+        "expected_last_event_sequence": 2,
+        "events": [{"event_type": "encounter.advanced", "event_payload": {"encounter_id": "not-wave"}}],
+    })
+    assert invalid.status_code == 400, invalid.text
+    assert client.get(base + "/snapshot", headers=_headers()).json()["snapshot"]["encounter"]["round"] == 1

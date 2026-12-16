@@ -69,6 +69,12 @@ def test_supported_event_registry_exposes_v1_core_event_types():
     assert frozenset(  # nosec B101
         {
             "actor.upserted",
+            "encounter.started",
+            "encounter.advanced",
+            "encounter.ended",
+            "encounter.availability",
+            "encounter.condition",
+            "encounter.spend",
             "clock.updated",
             "faction.upserted",
             "inventory.item.upserted",

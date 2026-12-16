@@ -123,6 +123,7 @@ class RPGSessionEvent:
 @dataclass(frozen=True, slots=True)
 class RPGSnapshotState:
     scene: dict[str, Any] = field(default_factory=dict)
+    encounter: dict[str, Any] = field(default_factory=dict)
     actors: dict[str, dict[str, Any]] = field(default_factory=dict)
     resources: dict[str, dict[str, Any]] = field(default_factory=dict)
     clocks: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -140,6 +141,7 @@ class RPGSnapshotState:
     def for_continuation(self) -> RPGSnapshotState:
         """Project durable party and world data for serialization into a new session."""
         return RPGSnapshotState(
+            encounter=self.encounter if self.encounter.get("active") else {},
             scene=self.scene, actors=self.actors, resources=self.resources,
             clocks=self.clocks, quests=self.quests, npcs=self.npcs,
             inventory=self.inventory, locations=self.locations, factions=self.factions,

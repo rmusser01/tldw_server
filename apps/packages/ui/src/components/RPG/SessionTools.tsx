@@ -1,3 +1,4 @@
+import { EncounterTracker } from "./EncounterTracker"
 import { CharacterSheets } from "./CharacterSheets"
 import { record, Roll } from "./Roll"
 import React, { useState } from "react"
@@ -84,7 +85,7 @@ function State({
   const data = snapshot.data?.snapshot ?? {}
   const sections = Object.entries(data).filter(
     ([key, value]) =>
-      !["scene", "notes", "rolls", "actors"].includes(key) &&
+      !["scene", "notes", "rolls", "actors", "encounter"].includes(key) &&
       value &&
       Object.keys(value).length > 0
   )
@@ -102,6 +103,12 @@ function State({
           <CharacterSheets
             session={session}
             actors={data.actors}
+            readOnly={readOnly}
+          />
+          <EncounterTracker
+            session={session}
+            actors={data.actors}
+            encounter={data.encounter}
             readOnly={readOnly}
           />
         </fieldset>

@@ -337,6 +337,8 @@ class RPGService:
                 owner_user_id=self.owner_user_id,
                 session_id=session_id,
             )
+            if expected_last_event_sequence == current.last_event_sequence:
+                reduce_events(RPGSnapshotState(**current.snapshot_json), normalized)
             proposal = self.repo.create_proposal(
                 owner_user_id=self.owner_user_id,
                 session_id=session_id,
@@ -760,14 +762,17 @@ class RPGService:
             owner_user_id=self.owner_user_id,
             session_id=session.id,
         )
-        next_snapshot = reduce_events(RPGSnapshotState(**current.snapshot_json), normalized)
+
+        def next_snapshot() -> dict[str, Any]:
+            return asdict(reduce_events(RPGSnapshotState(**current.snapshot_json), normalized))
+
         committed = self.repo.commit_events_and_snapshot(
             owner_user_id=self.owner_user_id,
             session_id=session.id,
             expected_last_event_sequence=expected_last_event_sequence,
             base_snapshot_version=current.snapshot_version,
             events=normalized,
-            snapshot=asdict(next_snapshot),
+            snapshot=next_snapshot,
             diagnostics={"applied_event_count": len(normalized)},
             idempotency_key=idempotency_key,
             request_payload_hash=request_hash,

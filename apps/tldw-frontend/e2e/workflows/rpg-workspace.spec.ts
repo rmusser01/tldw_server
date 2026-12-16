@@ -96,7 +96,7 @@ test('create and resume a campaign with a keyboard at phone width', async ({ pag
   const sessionTitle = page.getByLabel('Session title');
   await sessionTitle.fill(session.title);
   await sessionTitle.press('Enter');
-  await expect(page.getByText('Mira', { exact: true })).toBeVisible();
+  await expect(page.locator('summary').getByText('Mira', { exact: true })).toBeVisible();
   await page.getByLabel('Session note').fill('Meet at the lighthouse');
   await page.getByRole('button', { name: 'Save note' }).press('Enter');
   await expect.poll(() => events.length).toBe(1);

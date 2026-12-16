@@ -349,7 +349,7 @@ describe("RPG session workspace", () => {
   it("records dice, shows state and searches without trusting returned citation links", async () => {
     const { mount, user, writes } = setup()
     mount()
-    await screen.findByText("Morgan")
+    await screen.findByText("Morgan", { selector: "summary span" })
     await user.click(await button("Roll"))
     await waitFor(() =>
       expect(writes[0]?.body).toEqual({

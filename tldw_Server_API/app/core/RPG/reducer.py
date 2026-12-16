@@ -4,6 +4,7 @@ from copy import deepcopy
 from dataclasses import replace
 from typing import Any
 
+from tldw_Server_API.app.core.RPG.encounters import ENCOUNTER_FIELDS, reduce_encounter
 from tldw_Server_API.app.core.RPG.events import validate_event_envelope
 from tldw_Server_API.app.core.RPG.models import RPGSnapshotState
 
@@ -34,6 +35,8 @@ def reduce_event(snapshot: RPGSnapshotState, event: dict[str, Any]) -> RPGSnapsh
     event_type = normalized["event_type"]
     payload = normalized["event_payload"]
 
+    if event_type in ENCOUNTER_FIELDS:
+        return reduce_encounter(snapshot, event_type, payload)
     if event_type == "scene.updated":
         return replace(snapshot, scene={**deepcopy(snapshot.scene), **deepcopy(payload)})
     if event_type == "actor.upserted":

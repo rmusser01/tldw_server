@@ -11,8 +11,10 @@ from tldw_Server_API.app.core.RPG.constants import (
     RPG_EVENT_SCHEMA_VERSION,
     RPG_SOURCE_TYPES,
 )
+from tldw_Server_API.app.core.RPG.encounters import ENCOUNTER_FIELDS
 
 _REQUIRED_EVENT_IDS = {
+    **dict.fromkeys(ENCOUNTER_FIELDS, "encounter_id"),
     "actor.upserted": "actor_id",
     "clock.updated": "clock_id",
     "faction.upserted": "faction_id",

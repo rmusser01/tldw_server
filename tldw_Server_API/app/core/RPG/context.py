@@ -79,6 +79,9 @@ class SessionContextBuilder:
         if scene_summary:
             append_line(f"Scene: {scene_summary}", "scene")
 
+        if snapshot.encounter.get("active"):
+            append_line("Encounter: " + json.dumps(snapshot.encounter, sort_keys=True, ensure_ascii=False), "encounter")
+
         ranked = _ranked_state(snapshot, query)
         for rank, _, _, section, line in ranked:
             if rank < 0:

@@ -242,3 +242,20 @@ For a check send `actor_id` and `attribute` together with the label, expected se
 Choose the GM option in a linked character chat. This shares your action, committed game context, and relevant rule references with the saved character’s configured model. The instructions and any selected evidence are part of the saved conversation. Built-in rules can be citations only. A model that cannot return the requested JSON may produce a reply you can read but cannot apply.
 
 A GM may request one check. **Roll check** records it and requests narration using the result. Use **Queue for review** for suggested changes, then inspect and apply or reject them under **Pending changes**. Dismissing a suggestion or rejecting a proposal leaves the recorded dice and chat transcript in place. A retry after a dropped response reuses the original operation while this session stays open.
+
+## Encounters
+
+Choose up to 100 actors, set their order, and select **Start encounter**. New encounters start with the first participant in round one. **Next turn** skips unavailable participants. Taking the current actor out advances immediately. At least one participant must remain available. A condition lasting one round expires at the next round boundary. Applying the same condition again refreshes its duration. Spending a resource debits that actor’s sheet and has no automatic effect on availability.
+
+Clients use the normal events endpoint. Each command requires the same `encounter_id` throughout play.
+
+| Event | Additional payload fields |
+|---|---|
+| encounter.started | order (list of distinct actor IDs) |
+| encounter.advanced | None |
+| encounter.availability | actor_id and available (boolean) |
+| encounter.condition | actor_id, name and rounds (1–100) |
+| encounter.spend | actor_id, resource and amount (positive integer) |
+| encounter.ended | None |
+
+Only active encounters carry over to a new session. The current actor, remaining conditions and turn order are included in the bounded session context when they fit.

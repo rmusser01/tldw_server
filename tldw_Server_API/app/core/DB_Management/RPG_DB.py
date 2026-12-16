@@ -1231,7 +1231,7 @@ class RPGRepository:
         expected_last_event_sequence: int,
         base_snapshot_version: int,
         events: list[dict[str, Any]],
-        snapshot: dict[str, Any],
+        snapshot: dict[str, Any] | Callable[[], dict[str, Any]],
         diagnostics: dict[str, Any],
         idempotency_key: str,
         request_payload_hash: str,
@@ -1269,6 +1269,9 @@ class RPGRepository:
                 if session.current_snapshot_version != base_snapshot_version:
                     raise RPGConflictError("stale_snapshot_version")
 
+                # Retry receipts and cursor checks must precede stateful reduction.
+                if callable(snapshot):
+                    snapshot = snapshot()
                 event_ids: list[int] = []
                 for offset, event in enumerate(events):
                     event_source_type = event["source_type"]
