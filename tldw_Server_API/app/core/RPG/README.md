@@ -202,3 +202,9 @@ This runtime does not currently provide:
 - autonomous model state commits by default
 
 Those boundaries are intentional for this backend-first harness. The runtime should remain generic enough to support multiple TTRPG systems while letting tldw_server handle inference, retrieval, session memory, and reviewable orchestration.
+
+## Web workspace
+
+Open `/rpg`, create a campaign and choose its rules system. Create a new session or select **Continue in new session** to copy the displayed checkpoint. Record notes, roll dice, resolve a check or look up a rule. The journal shows pending changes separately for review. Archiving keeps the history available.
+
+Choose **Link chat** to select an eligible saved character conversation. **Send action** sends committed state along with the player action to that chat’s configured model. **Retry turn** reuses the same message IDs if the connection drops. If you leave during a request, check the saved chat before resending. The in-page turn list lasts only while the linked session is open.

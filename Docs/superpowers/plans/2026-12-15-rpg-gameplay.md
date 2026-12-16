@@ -43,3 +43,22 @@ Status: In Progress
 Follow the remaining task dependencies, one tested increment per feature. Start with the workspace, then character sheets, GM turns and encounters. Continue through summaries, custom systems, multiplayer and tabletop. Each has its own acceptance tests in Backlog. Design the shared ownership boundary before implementing multiplayer. Verify the complete browser flow against the server with a mocked model and two users.
 
 ADR check — ADR required: yes. Docs/ADR/334-rpg-roleplay-link.md defines explicit consent and receipt ownership for linked turns.
+
+### Workspace (TASK-16465)
+
+- [x] Test account changes, keyboard entry, continued play, archive/restore, chat selection, retry, rolls, citations and review with Vitest.
+- [x] Add the /rpg route and shared UI. Pin reads to the account and snapshot. Retain the original operation on an uncertain save. Send only explicit saved-character turns using the linked session.
+- [x] Exercise create, note, reload and narrow layout with Playwright and verify the scoped TypeScript checks.
+
+### Sheets through encounters (TASK-16466 to TASK-16468)
+
+- [ ] Test a versioned sheet inside actor.upserted across all bundled systems, including resource limits, check modifiers, replay and continuation. Expose validated editing and checks in the workspace.
+- [ ] Test a guided GM turn with a mock character, a check, rules evidence, invalid output and declined changes. Keep game changes on the pending proposal path.
+- [ ] Test explicit initiative, rounds, expired conditions and resources in the reducer. Verify the journal and resumed sessions use the same order.
+
+### Campaign extensions (TASK-16469 to TASK-16472)
+
+- [ ] Test a recap generated from committed event ranges, then edit, accept and carry it to the next session. Check stale versions and context limits.
+- [ ] Pin validated declarative rules definitions. Verify a second version leaves existing sessions and their replay unchanged.
+- [ ] Specify membership and field visibility before sharing state. Test distinct users and revocation on every read and write path.
+- [ ] Build token movement on the same shared authorization and event contract. Verify keyboard input, stale moves, reconnect and GM privacy.

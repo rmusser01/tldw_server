@@ -17,3 +17,9 @@ Prefer relevant entities in a bounded context. Expose the existing dice and chec
 ADR check — ADR required: yes. [ADR-333](../ADR/333-rpg-session-continuation.md) proposes the durable replay boundary. [ADR-069](../ADR/069-frontend-api-contract-package.md) governs API artifacts.
 
 ADR check — ADR required: yes. Docs/ADR/334-rpg-roleplay-link.md defines explicit consent and receipt ownership for linked turns.
+
+## Workspace
+
+The /rpg WebUI route uses the existing authenticated layout. A player can start with a campaign and a rules system, create a session or continue from an explicit checkpoint, and use the journal, dice and rule references while playing. The session metadata selects the exact snapshot to display. The workspace discards local drafts and query state on an account change. An unconfirmed write retains its key for retry. An unconfirmed character turn retains the original message IDs and append receipt until dismissed or the player leaves the session. The linked character chat owns the transcript.
+
+The sheet editor stores a complete sheet in an actor event. Current and maximum resource values travel with the actor. Checks refer to a stable actor ID and a named field in the current snapshot. The server computes its bonus, records the source and retains the usual optimistic and idempotency checks. Generic actors without sheets remain valid.

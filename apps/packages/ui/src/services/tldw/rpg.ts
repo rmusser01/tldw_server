@@ -1,0 +1,212 @@
+import { bgRequest } from "@/services/background-proxy"
+import type { ClientPathRuntimeWithQuery } from "./openapi-guard"
+import { tldwClient } from "./TldwApiClient"
+
+export type RpgCampaign = {
+  id: number
+  title: string
+  description?: string | null
+  default_adapter_key: string
+  version: number
+  status: string
+}
+export type RpgSessionSummary = {
+  id: number
+  title: string
+  campaign_id: number
+  adapter_key: string
+  status: string
+  version: number
+  current_snapshot_version: number
+  last_event_sequence: number
+  pending_proposal_count: number
+}
+export type RpgSession = RpgSessionSummary & {
+  linked_chat_id: string | number | null
+}
+export type RpgEvent = {
+  event_type: string
+  event_payload: Record<string, unknown>
+}
+export type RpgLogEntry = RpgEvent & {
+  sequence_number: number
+  source_type: string
+}
+export type RpgProposal = {
+  id: number
+  base_event_sequence: number
+  proposed_events: RpgEvent[]
+  source_type: string
+  rationale: string | null
+}
+export type RpgSnapshot = {
+  snapshot_version: number
+  last_event_sequence: number
+  snapshot: Record<string, unknown>
+}
+export type RpgPage<T> = { items: T[]; total_count: number }
+type Rule = {
+  text: string
+  citation: {
+    source_title: string
+    source_url: string | null
+    snippet_id: string
+  }
+}
+type Check = { check_label: string } & (
+  | { dc: number; modifier: number }
+  | { ladder_target: number; skill_bonus: number }
+)
+type RecordedRoll = { result: Record<string, unknown> }
+
+function read<T>(path: ClientPathRuntimeWithQuery, abortSignal: AbortSignal) {
+  return bgRequest<T>({ path, method: "GET", abortSignal })
+}
+
+function write<T>(
+  path: ClientPathRuntimeWithQuery,
+  key: string,
+  body: object,
+  method: "POST" | "PATCH" = "POST"
+) {
+  return bgRequest<T>({
+    path,
+    method,
+    headers: { "Content-Type": "application/json", "Idempotency-Key": key },
+    body
+  })
+}
+
+export const rpg = {
+  adapters: (signal: AbortSignal) =>
+    read<{ adapters: { adapter_key: string; display_name: string }[] }>(
+      "/api/v1/rpg/rules/adapters",
+      signal
+    ),
+  campaigns: (offset: number, signal: AbortSignal) =>
+    read<RpgPage<RpgCampaign>>(
+      `/api/v1/rpg/campaigns?limit=50&offset=${offset}`,
+      signal
+    ),
+  createCampaign: (key: string, title: string, adapter: string) =>
+    write<RpgCampaign>("/api/v1/rpg/campaigns", key, {
+      title,
+      default_adapter_key: adapter
+    }),
+  toggleCampaign: (key: string, campaign: RpgCampaign) =>
+    write<RpgCampaign>(
+      `/api/v1/rpg/campaigns/${campaign.id}`,
+      key,
+      {
+        status: campaign.status === "active" ? "archived" : "active",
+        expected_version: campaign.version
+      },
+      "PATCH"
+    ),
+  sessions: (campaignId: number, offset: number, signal: AbortSignal) =>
+    read<RpgPage<RpgSessionSummary>>(
+      `/api/v1/rpg/campaigns/${campaignId}/sessions?limit=50&offset=${offset}`,
+      signal
+    ),
+  createSession: (
+    key: string,
+    campaign: RpgCampaign,
+    title: string,
+    source?: RpgSession
+  ) =>
+    write<RpgSessionSummary>(
+      `/api/v1/rpg/campaigns/${campaign.id}/sessions`,
+      key,
+      {
+        title,
+        adapter_key: source?.adapter_key ?? campaign.default_adapter_key,
+        ...(source
+          ? {
+              continue_from: {
+                session_id: source.id,
+                expected_snapshot_version: source.current_snapshot_version
+              }
+            }
+          : {})
+      }
+    ),
+  session: (id: number, signal: AbortSignal) =>
+    read<RpgSession>(`/api/v1/rpg/sessions/${id}`, signal),
+  updateSession: (
+    key: string,
+    session: RpgSession,
+    patch: { status: "active" | "archived" } | { linked_chat_id: string | null }
+  ) =>
+    write<RpgSession>(
+      `/api/v1/rpg/sessions/${session.id}`,
+      key,
+      { ...patch, expected_version: session.version },
+      "PATCH"
+    ),
+  snapshot: (id: number, version: number, signal: AbortSignal) =>
+    read<RpgSnapshot>(
+      `/api/v1/rpg/sessions/${id}/snapshot?version=${version}`,
+      signal
+    ),
+  events: (id: number, after: number, limit: number, signal: AbortSignal) =>
+    read<{ items: RpgLogEntry[] }>(
+      `/api/v1/rpg/sessions/${id}/events?after_sequence=${after}&limit=${limit}`,
+      signal
+    ),
+  record: (key: string, session: RpgSession, event: RpgEvent) =>
+    write(`/api/v1/rpg/sessions/${session.id}/events`, key, {
+      expected_last_event_sequence: session.last_event_sequence,
+      events: [event]
+    }),
+  roll: (
+    key: string,
+    session: RpgSession,
+    command: Check | { expression: string }
+  ) =>
+    write<RecordedRoll>(
+      `/api/v1/rpg/sessions/${session.id}/${"expression" in command ? "rolls" : "checks"}`,
+      key,
+      {
+        ...command,
+        expected_last_event_sequence: session.last_event_sequence
+      }
+    ),
+  lookup: (sessionId: number, query: string, abortSignal: AbortSignal) =>
+    bgRequest<{ results: Rule[] }>({
+      path: `/api/v1/rpg/sessions/${sessionId}/rules/lookup`,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: { query, mode: "lookup" },
+      abortSignal
+    }),
+  proposals: (id: number, offset: number, signal: AbortSignal) =>
+    read<RpgPage<RpgProposal>>(
+      `/api/v1/rpg/sessions/${id}/proposals?status=pending&limit=20&offset=${offset}`,
+      signal
+    ),
+  review: (
+    key: string,
+    session: RpgSession,
+    id: number,
+    action: "apply" | "reject"
+  ) =>
+    write(
+      `/api/v1/rpg/sessions/${session.id}/proposals/${id}/${action}`,
+      key,
+      action === "apply"
+        ? { expected_last_event_sequence: session.last_event_sequence }
+        : {}
+    ),
+  chats: async (offset: number, signal: AbortSignal) => {
+    const { chats, total } = await tldwClient.listChatsWithMeta(
+      {
+        character_scope: "character",
+        offset,
+        limit: 50,
+        include_message_counts: false
+      },
+      { signal, scope: { type: "global" } }
+    )
+    return { items: chats, total_count: total }
+  }
+}

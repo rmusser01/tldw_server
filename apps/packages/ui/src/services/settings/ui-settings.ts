@@ -471,6 +471,7 @@ export const HEADER_SHORTCUT_IDS = [
   "persona-garden",
   "chat-dictionaries",
   "world-books",
+  "rpg",
   "deep-research",
   "explainer",
   "knowledge-qa",

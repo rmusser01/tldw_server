@@ -1,0 +1,496 @@
+import "@testing-library/jest-dom/vitest"
+import React from "react"
+import { act, render, screen, waitFor } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { MemoryRouter } from "react-router-dom"
+import { beforeEach, describe, expect, it, vi } from "vitest"
+import { RpgWorkspace } from "../RpgWorkspace"
+
+const { request, chats, getChat } = vi.hoisted(() => ({
+  request: vi.fn(),
+  chats: vi.fn(),
+  getChat: vi.fn()
+}))
+vi.mock("@/services/background-proxy", () => ({ bgRequest: request }))
+vi.mock("@/services/tldw/TldwApiClient", () => ({
+  tldwClient: {
+    listChatsWithMeta: chats,
+    getChat
+  }
+}))
+vi.mock("@/services/chat-account-boundary", () => ({
+  watchChatAccountChanges: (changed: (value: boolean) => void) => {
+    const listener = () => changed(true)
+    window.addEventListener("tldw:auth-principal-changed", listener)
+    return () =>
+      window.removeEventListener("tldw:auth-principal-changed", listener)
+  }
+}))
+vi.mock("../RpgTurnComposer", () => ({ RpgTurnComposer: () => null }))
+
+const campaign = {
+  id: 9,
+  title: "Paper Sea",
+  default_adapter_key: "fate",
+  status: "active",
+  version: 6
+}
+const session = {
+  id: 2,
+  campaign_id: 9,
+  title: "Southbound",
+  adapter_key: "fate",
+  status: "active",
+  version: 11,
+  last_event_sequence: 4,
+  current_snapshot_version: 3,
+  linked_chat_id: null as string | null,
+  pending_proposal_count: 1
+}
+const proposal = {
+  id: 5,
+  base_event_sequence: 4,
+  source_type: "model",
+  rationale: "Arrived at port",
+  proposed_events: [
+    {
+      event_type: "scene.updated",
+      event_payload: { scene_id: "pier", title: "Pier" }
+    }
+  ]
+}
+const results = (items: unknown[]) => ({
+  items,
+  limit: 50,
+  offset: 0,
+  total_count: items.length
+})
+
+function setup({ empty = false, adapter = "fate" } = {}) {
+  let campaigns = empty ? [] : [campaign]
+  let sessions = empty ? [] : [{ ...session, adapter_key: adapter }]
+  let proposals = [proposal]
+  let currentSnapshot = 3
+  const writes: Array<{
+    path: string
+    body: Record<string, unknown>
+    key: string
+  }> = []
+  request.mockImplementation(async ({ path, method, body, headers }) => {
+    const url = new URL(path, "https://example.org")
+    const target = url.pathname.replace(/^\/api\/v1\/rpg/, "")
+    const active = sessions.find((s) => s.id === 2)
+    if (method !== "GET") {
+      writes.push({ path: target, body, key: headers?.["Idempotency-Key"] })
+      switch (target) {
+        case "/campaigns":
+          campaigns = [{ ...campaign, title: body.title }]
+          return campaigns[0]
+        case "/campaigns/9":
+          campaigns = [{ ...campaigns[0], ...body }]
+          return campaigns[0]
+        case "/campaigns/9/sessions":
+          sessions = [{ ...session, title: body.title }]
+          return sessions[0]
+        case "/sessions/2":
+          sessions = [{ ...active, ...body, version: active!.version + 1 }]
+          return sessions[0]
+        case "/sessions/2/proposals/5/apply":
+        case "/sessions/2/proposals/5/reject":
+          proposals = []
+          return {}
+        case "/sessions/2/checks":
+        case "/sessions/2/rolls":
+          return {
+            result: { expression: "4dF", values: [1, 1, 0, 1], total: 3 }
+          }
+        case "/sessions/2/events":
+          return { committed_events: body.events }
+        case "/sessions/2/rules/lookup":
+          return {
+            results: [
+              {
+                text: "Ladder",
+                citation: {
+                  source_title: "Fate Core",
+                  snippet_id: "1",
+                  source_url: "javascript:alert(0)"
+                }
+              }
+            ]
+          }
+      }
+    }
+    switch (target) {
+      case "/rules/adapters":
+        return {
+          adapters: [{ adapter_key: "fate", display_name: "Fate Core" }]
+        }
+      case "/campaigns":
+        return results(campaigns)
+      case "/campaigns/9/sessions":
+        return results(sessions)
+      case "/campaigns/99/sessions":
+        return results([])
+      case "/sessions/33":
+        return {
+          ...session,
+          id: 33,
+          title: "New arrival",
+          last_event_sequence: 0,
+          pending_proposal_count: 0
+        }
+      case "/sessions/2":
+        return { ...active, current_snapshot_version: currentSnapshot }
+      case "/sessions/2/proposals":
+        return results(proposals)
+      case "/sessions/2/snapshot":
+        return {
+          snapshot_version: 3,
+          last_event_sequence: 4,
+          snapshot: {
+            scene: { title: "Foggy harbor" },
+            actors: { a: { name: "Morgan", hp: 9 } }
+          }
+        }
+      case "/sessions/2/events":
+        return {
+          items: [
+            {
+              id: 4,
+              sequence_number: 4,
+              event_type: "note.added",
+              source_type: "user",
+              event_payload: { text: "Follow the tide" }
+            }
+          ]
+        }
+      default:
+        throw new Error("Unexpected request " + path)
+    }
+  })
+  getChat.mockResolvedValue({
+    id: "chat/A",
+    title: "Tides",
+    character_name: "Navigator",
+    resume_eligible: true
+  })
+  chats.mockResolvedValue({
+    chats: [
+      {
+        id: "chat/A",
+        title: "Tides",
+        character_id: 4,
+        character_name: "Navigator"
+      }
+    ],
+    total: 1
+  })
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } }
+  })
+  const mount = () =>
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <RpgWorkspace />
+        </QueryClientProvider>
+      </MemoryRouter>
+    )
+  return {
+    reorder: (label: string) => {
+      if (label === "Campaign")
+        campaigns = [
+          { ...campaign, id: 99, title: "New arrival" },
+          ...campaigns
+        ]
+      else
+        sessions = [{ ...session, id: 33, title: "New arrival" }, ...sessions]
+    },
+    advance: () => {
+      currentSnapshot++
+    },
+    mount,
+    writes,
+    user: userEvent.setup()
+  }
+}
+
+const button = (name: string) => screen.findByRole("button", { name })
+beforeEach(() => vi.resetAllMocks())
+
+describe("RPG session workspace", () => {
+  it("starts a new campaign and fresh session using only the keyboard", async () => {
+    const { mount, writes, user } = setup({ empty: true })
+    mount()
+    const title = await screen.findByLabelText("Campaign title")
+    title.focus()
+    await user.keyboard("Paper Sea")
+    await user.selectOptions(screen.getByLabelText("Rules system"), "fate")
+    await user.tab()
+    await user.keyboard("{Enter}")
+    const next = await screen.findByLabelText("Session title")
+    next.focus()
+    await user.keyboard("Southbound{Enter}")
+    expect(await screen.findByText("Follow the tide")).toBeVisible()
+    expect(writes.map((w) => w.body)).toEqual([
+      { title: "Paper Sea", default_adapter_key: "fate" },
+      { title: "Southbound", adapter_key: "fate" }
+    ])
+    expect(writes.every((w) => w.key?.length > 0)).toBe(true)
+    expect(writes[0].key).not.toBe(writes[1].key)
+  })
+
+  it("continues from the displayed snapshot version, independently of the event cursor", async () => {
+    const { mount, writes, user } = setup()
+    mount()
+    await user.click(await button("Continue in new session"))
+    await user.type(
+      await screen.findByLabelText("Session title"),
+      "At sea{Enter}"
+    )
+    await waitFor(() =>
+      expect(writes[0]?.body).toEqual({
+        title: "At sea",
+        adapter_key: "fate",
+        continue_from: { session_id: 2, expected_snapshot_version: 3 }
+      })
+    )
+  })
+
+  it("archives and restores with the current session version, and archives a campaign separately", async () => {
+    const { mount, writes, user } = setup()
+    mount()
+    await user.click(await button("Archive session"))
+    expect(screen.queryByLabelText("Session note")).toBeNull()
+    await user.click(await button("Restore session"))
+    await screen.findByLabelText("Session note")
+    await user.click(await button("Archive campaign"))
+    await button("Restore campaign")
+    expect(writes.map((w) => w.body)).toEqual([
+      { expected_version: 11, status: "archived" },
+      { expected_version: 12, status: "active" },
+      { expected_version: 6, status: "archived" }
+    ])
+  })
+
+  it("retains unsaved text after a stale write and sends the displayed event sequence", async () => {
+    const { mount, user } = setup()
+    mount()
+    const note = await screen.findByLabelText("Session note")
+    await user.type(note, "Leave by dawn")
+    request.mockRejectedValueOnce(
+      Object.assign(new Error("conflict"), { status: 409 })
+    )
+    await user.click(await button("Save note"))
+    expect(await screen.findByRole("alert")).toHaveTextContent(/changed/i)
+    expect(note).toHaveValue("Leave by dawn")
+    expect(request).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: "POST",
+        path: "/api/v1/rpg/sessions/2/events",
+        body: {
+          expected_last_event_sequence: 4,
+          events: [
+            {
+              event_type: "note.added",
+              event_payload: {
+                note_id: expect.any(String),
+                text: "Leave by dawn"
+              }
+            }
+          ]
+        }
+      })
+    )
+  })
+
+  it.each(["Apply", "Reject"])(
+    "lets the owner inspect and %s a pending change",
+    async (action) => {
+      const { mount, writes, user } = setup()
+      mount()
+      expect(await screen.findByText("Pier")).toBeVisible()
+      await user.click(await button(action))
+      await waitFor(() => expect(screen.queryByText("Pier")).toBeNull())
+      expect(writes[0]).toMatchObject({
+        path: "/sessions/2/proposals/5/" + action.toLowerCase(),
+        body: action === "Apply" ? { expected_last_event_sequence: 4 } : {}
+      })
+    }
+  )
+
+  it.each([
+    ["fate", { skill_bonus: 1, ladder_target: 2 }],
+    ["pf2e", { modifier: 1, dc: 2 }]
+  ])("uses %s mechanics for checks", async (adapter, fields) => {
+    const { mount, user, writes } = setup({ adapter })
+    mount()
+    await user.click(await button("Check"))
+    await user.type(screen.getByLabelText("Check name"), "Climb")
+    for (const [name, value] of [
+      ["Bonus", "1"],
+      ["Target", "2"]
+    ]) {
+      await user.clear(screen.getByLabelText(name))
+      await user.type(screen.getByLabelText(name), value)
+    }
+    await user.click(await button("Resolve check"))
+    await waitFor(() =>
+      expect(writes[0]?.body).toEqual({
+        expected_last_event_sequence: 4,
+        check_label: "Climb",
+        ...fields
+      })
+    )
+  })
+
+  it("records dice, shows state and searches without trusting returned citation links", async () => {
+    const { mount, user, writes } = setup()
+    mount()
+    await screen.findByText("Morgan")
+    await user.click(await button("Roll"))
+    await waitFor(() =>
+      expect(writes[0]?.body).toEqual({
+        expected_last_event_sequence: 4,
+        expression: "4dF"
+      })
+    )
+    await user.type(
+      await screen.findByLabelText("Find a rule"),
+      "skills{Enter}"
+    )
+    expect(await screen.findByText("Ladder")).toBeVisible()
+    expect(screen.queryByRole("link", { name: "Fate Core" })).toBeNull()
+  })
+
+  it("links the selected character chat and unlinks it with the new session version", async () => {
+    const { mount, user, writes } = setup()
+    mount()
+    await user.click(await button("Link chat"))
+    await screen.findByRole("option", { name: /Navigator/ })
+    await user.selectOptions(screen.getByLabelText("Character chat"), "chat/A")
+    await user.click(await button("Link to session"))
+    expect(
+      await screen.findByRole("link", { name: "Open chat" })
+    ).toHaveAttribute("href", "/chat?chat=chat%2FA")
+    await user.click(await button("Unlink chat"))
+    await button("Link chat")
+    expect(writes.map((w) => w.body)).toEqual([
+      { expected_version: 11, linked_chat_id: "chat/A" },
+      { expected_version: 12, linked_chat_id: null }
+    ])
+  })
+
+  it("removes the previous account's drafts and state on a principal change, then offers retry", async () => {
+    const { mount, user } = setup()
+    mount()
+    await user.type(
+      await screen.findByLabelText("Session note"),
+      "private draft"
+    )
+    request.mockRejectedValueOnce(new Error("offline"))
+    act(() => {
+      window.dispatchEvent(new CustomEvent("tldw:auth-principal-changed"))
+    })
+    expect(screen.queryByDisplayValue("private draft")).toBeNull()
+    expect(screen.queryByText("Follow the tide")).toBeNull()
+    await user.click(await button("Retry"))
+    expect(await screen.findByLabelText("Session note")).toHaveValue("")
+  })
+
+  it("replaces an old scene summary and title together in one durable event", async () => {
+    const { mount, user, writes } = setup()
+    mount()
+    await user.click(
+      await screen.findByRole("checkbox", { name: "Set the current scene" })
+    )
+    await user.type(screen.getByLabelText("Scene title"), "  Lighthouse  ")
+    await user.click(await button("Save scene"))
+    await waitFor(() =>
+      expect(writes[0]?.body).toEqual({
+        expected_last_event_sequence: 4,
+        events: [
+          {
+            event_type: "scene.updated",
+            event_payload: {
+              scene_id: expect.any(String),
+              title: "Lighthouse",
+              summary: "Lighthouse"
+            }
+          }
+        ]
+      })
+    )
+    expect(await screen.findByLabelText("Session note")).toHaveValue("")
+  })
+
+  it("uses the same idempotency key and body on an unconfirmed roll retry", async () => {
+    const { mount, user } = setup()
+    mount()
+    const roll = await button("Roll")
+    request.mockRejectedValueOnce(new Error("disconnected"))
+    await user.click(roll)
+    await user.click(await button("Retry save"))
+    await screen.findByText("3")
+    const attempted = request.mock.calls.filter(([input]) =>
+      input.path.endsWith("/rolls")
+    )
+    expect(attempted).toHaveLength(2)
+    expect(attempted[0][0].headers["Idempotency-Key"]).toBeTruthy()
+    expect(attempted[1][0]).toEqual(attempted[0][0])
+  })
+
+  it("checks the selected chat before allowing an ineligible link", async () => {
+    const { mount, user, writes } = setup()
+    getChat.mockResolvedValue({
+      id: "chat/A",
+      title: "Tides",
+      resume_eligible: false
+    })
+    mount()
+    await user.click(await button("Link chat"))
+    await screen.findByRole("option", { name: /Navigator/ })
+    await user.selectOptions(screen.getByLabelText("Character chat"), "chat/A")
+    await screen.findByText(/can’t be resumed/)
+    expect(await button("Link to session")).toBeDisabled()
+    expect(writes).toEqual([])
+  })
+
+  it("refreshes a stale checkpoint only when the player confirms the newer version", async () => {
+    const { advance, mount, user, writes } = setup()
+    mount()
+    await user.click(await button("Continue in new session"))
+    await user.type(await screen.findByLabelText("Session title"), "Westward")
+    advance()
+    request.mockRejectedValueOnce(
+      Object.assign(new Error("conflict"), { status: 409 })
+    )
+    await user.click(await button("Create session"))
+    await button("Use latest snapshot")
+    expect(await button("Create session")).toBeDisabled()
+    await user.click(await button("Use latest snapshot"))
+    await user.click(await button("Create session"))
+    expect(writes[0]?.body).toMatchObject({
+      title: "Westward",
+      continue_from: { session_id: 2, expected_snapshot_version: 4 }
+    })
+  })
+
+  it.each(["Campaign", "Session"])(
+    "keeps unsaved notes and the initial %s selection when the list reorders",
+    async (label) => {
+      const { mount, user, reorder } = setup()
+      mount()
+      const note = await screen.findByLabelText("Session note")
+      await user.type(note, "Meet at dusk")
+      reorder(label)
+      await user.click(await button("Refresh workspace"))
+      await screen.findByRole("option", { name: "New arrival" })
+      expect(screen.getByLabelText("Campaign")).toHaveValue("9")
+      expect(screen.getByLabelText("Session")).toHaveValue("2")
+      expect(screen.getByLabelText("Session note")).toHaveValue("Meet at dusk")
+    }
+  )
+})

@@ -56,6 +56,7 @@ const appendReceipt = z
   .strict()
 const completionInput = z
   .object({
+    rpg_session_id: revision.optional(),
     version: z.literal(1),
     input_message_id: messageId,
     input_message_version: revision,
@@ -238,7 +239,7 @@ export const parseRoleplayResumeAppendReceipt = (
   value: unknown
 ): RoleplayResumeUserAppendReceipt => {
   const parsed = appendReceipt.safeParse(value)
-  if (!parsed.success) invalid()
+  if (!parsed.success) return invalid()
   const result = parsed.data
   if (
     result.conversation_id !== conversationId ||

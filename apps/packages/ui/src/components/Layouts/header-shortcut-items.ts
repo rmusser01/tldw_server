@@ -10,6 +10,7 @@ import {
   ClipboardList,
   CogIcon,
   CombineIcon,
+  Dices,
   Eye,
   FileSearch,
   FileText,
@@ -42,6 +43,7 @@ import {
   Workflow,
   Zap
 } from "lucide-react"
+import { isExtensionRuntime } from "@/utils/browser-runtime"
 import type { HeaderShortcutId } from "@/services/settings/ui-settings"
 import { HEADER_SHORTCUT_IDS } from "@/services/settings/ui-settings"
 export { HEADER_SHORTCUT_IDS }
@@ -176,6 +178,15 @@ const BASE_HEADER_SHORTCUT_GROUPS: HeaderShortcutGroup[] = [
         descriptionKey: "option:header.modeWorldBooksDesc",
         descriptionDefault: "Shared lore and context injected into character chats"
       },
+      ...(isExtensionRuntime() ? [] : [{
+        id: "rpg" as const,
+        to: "/rpg",
+        icon: Dices,
+        labelKey: "option:header.rpg",
+        labelDefault: "RPG",
+        descriptionKey: "option:header.rpgDesc",
+        descriptionDefault: "Manage campaigns and play tabletop sessions"
+      }]),
       {
         id: "model-playground",
         to: "/model-playground",
