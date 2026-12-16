@@ -5,6 +5,8 @@ export type QuickChatMessage = {
   id: string
   role: "user" | "assistant"
   content: string
+  /** null marks Docs Q&A. Older snapshots have no model metadata. */
+  model?: string | null
   failure?: string
   timestamp: number
 }
@@ -18,7 +20,7 @@ type QuickChatStore = {
 
   // Chat messages (ephemeral, in-memory only)
   messages: QuickChatMessage[]
-  addMessage: (role: "user" | "assistant", content: string) => void
+  addMessage: (role: "user" | "assistant", content: string, model?: string | null) => void
   updateLastMessage: (content: string, failure?: string) => void
   clearMessages: () => void
 
@@ -67,11 +69,12 @@ export const useQuickChatStore = createWithEqualityFn<QuickChatStore>((set, get)
     }
   },
 
-  addMessage: (role, content) => {
+  addMessage: (role, content, model) => {
     const newMessage: QuickChatMessage = {
       id: crypto.randomUUID(),
       role,
       content,
+      model,
       timestamp: Date.now()
     }
     set((state) => ({

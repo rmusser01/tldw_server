@@ -91,7 +91,7 @@ export const useQuickChat = () => {
       addMessage("user", content)
 
       // Add placeholder for assistant message
-      addMessage("assistant", "")
+      addMessage("assistant", "", mode === "docs_rag" ? null : activeModel)
 
       setIsStreaming(true)
       const chunks: string[] = []

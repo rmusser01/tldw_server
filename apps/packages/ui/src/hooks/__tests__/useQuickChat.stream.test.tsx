@@ -28,6 +28,7 @@ describe("QuickChat text stream contract", () => {
     const { result } = renderHook(() => useQuickChat())
     await act(async () => { await result.current.sendMessage("First") })
     expect(result.current.messages.at(-1)).toMatchObject({
+      model: "plain-model",
       content: "Partial reply",
       failure: "Could not complete the chat request. Wait a moment and try again."
     })
@@ -49,6 +50,7 @@ describe("QuickChat text stream contract", () => {
     const { result } = renderHook(() => useQuickChat())
     await act(async () => { await result.current.sendMessage("Docs", { mode: "docs_rag" }) })
     expect(result.current.messages.at(-1)).toMatchObject({
+      model: null,
       content: "",
       failure: "Could not search the documentation. The active server or account changed. Reopen the page and try again."
     })

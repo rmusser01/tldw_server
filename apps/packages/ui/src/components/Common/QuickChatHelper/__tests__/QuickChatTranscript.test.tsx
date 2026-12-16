@@ -1,0 +1,85 @@
+import React from "react"
+import { fireEvent, render, screen } from "@testing-library/react"
+import { createInstance } from "i18next"
+import { I18nextProvider } from "react-i18next"
+import { beforeAll, expect, it, vi } from "vitest"
+import { QuickChatTranscript } from "../QuickChatTranscript"
+import type { QuickChatMessage } from "@/store/quick-chat"
+
+vi.mock("@plasmohq/storage/hook", () => ({
+  useStorage: (_key: string, fallback: unknown) => [fallback]
+}))
+
+const i18n = createInstance()
+beforeAll(async () => {
+  await import("@/components/Common/Markdown")
+  await i18n.init({ lng: "en", resources: {}, interpolation: { escapeValue: false } })
+})
+
+const turns: QuickChatMessage[] = [
+  { id: "1", timestamp: 1000, role: "user", content: "Question" },
+  { id: "2", timestamp: 2000, role: "assistant", content: "## Answer\n\n[Source](https://example.org)", model: "tldw:example" }
+]
+const view = (messages: QuickChatMessage[], isStreaming = false) => (
+  <I18nextProvider i18n={i18n}>
+    <QuickChatTranscript messages={messages} isStreaming={isStreaming} className="test">
+      Empty
+    </QuickChatTranscript>
+  </I18nextProvider>
+)
+
+it("offers one log tab stop, both directions, explicit bounds and nested control ownership", async () => {
+  const { rerender } = render(view([]))
+  const log = screen.getByRole("log")
+  expect(log).not.toHaveAttribute("tabindex")
+  expect(log).not.toHaveAttribute("aria-keyshortcuts")
+  rerender(view(turns))
+  expect(log).toHaveAttribute("tabindex", "0")
+  expect(log).toHaveAttribute("aria-keyshortcuts", "Alt+ArrowUp Alt+ArrowDown")
+  const [first, last] = screen.getAllByRole("article")
+  expect(first).toHaveAccessibleName(/You.*1 of 2/)
+  expect(last).toHaveAccessibleName(/example.*2 of 2/)
+  expect(last).toHaveAttribute("tabindex", "-1")
+  expect(screen.getAllByRole("heading", { level: 2 })).toHaveLength(2)
+  expect(screen.getByRole("heading", { name: /Reply from example,/ })).toBeInTheDocument()
+  expect(await screen.findByRole("heading", { level: 3, name: "Answer" })).toBeVisible()
+  const link = screen.getByRole("link", { name: /Source/ })
+  const up = { key: "ArrowUp", altKey: true }
+  const down = { key: "ArrowDown", altKey: true }
+  log.focus()
+  fireEvent.keyDown(log, up)
+  expect(last).toHaveFocus()
+  fireEvent.keyDown(last, down)
+  expect(last).toHaveFocus()
+  fireEvent.keyDown(last, up)
+  expect(first).toHaveFocus()
+  fireEvent.keyDown(first, { ...down, shiftKey: true })
+  expect(first).toHaveFocus()
+  fireEvent.keyDown(first, down)
+  expect(last).toHaveFocus()
+  link.focus()
+  expect(fireEvent.keyDown(link, up)).toBe(true)
+  expect(link).toHaveFocus()
+  log.focus()
+  fireEvent.keyDown(log, down)
+  expect(first).toHaveFocus()
+})
+
+it("keeps reading focus and scroll position as a documentation reply streams", () => {
+  const { rerender } = render(view(turns))
+  const log = screen.getByRole("log")
+  const first = screen.getAllByRole("article")[0]
+  const scroll = vi.fn()
+  log.scrollTo = scroll
+  first.focus()
+  const docs = [turns[0], { ...turns[1], model: null }]
+  rerender(view(docs, true))
+  expect(log).toHaveAttribute("aria-busy", "true")
+  expect(first).toHaveFocus()
+  expect(scroll).not.toHaveBeenCalled()
+  expect(screen.getByRole("article", { name: /Docs Q&A/ })).toBeVisible()
+  first.blur()
+  rerender(view(docs))
+  expect(log).not.toHaveAttribute("aria-busy")
+  expect(scroll).toHaveBeenCalled()
+})

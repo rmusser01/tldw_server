@@ -1,5 +1,6 @@
 import React from "react"
 import { QuickChatMessage as QuickChatMessageType } from "@/store/quick-chat"
+import { formatChatMessageAuthorName } from "@/utils/chat-model-label"
 import { classNames } from "@/libs/class-name"
 import { useTranslation } from "react-i18next"
 import { useStorage } from "@plasmohq/storage/hook"
@@ -11,19 +12,36 @@ type Props = {
   message: QuickChatMessageType
   isStreaming?: boolean
   isLast?: boolean
+  position?: number
+  total?: number
 }
 
-export const QuickChatMessage: React.FC<Props> = ({
+export const QuickChatMessage = React.memo(function QuickChatMessage({
   message,
   isStreaming = false,
+  position = 1,
+  total = 1,
   isLast = false
-}) => {
-  const { t } = useTranslation("option")
+}: Props) {
+  const { t } = useTranslation(["option", "common", "playground"])
   const [renderMermaidDiagrams] = useStorage(
     "renderMermaidDiagrams",
     DEFAULT_CHAT_SETTINGS.renderMermaidDiagrams
   )
   const isUser = message.role === "user"
+  const author = message.model === null
+    ? t("option:quickChatHelper.mode.docs", "Docs Q&A")
+    : formatChatMessageAuthorName(message.model) || t("common:message.role.assistant", "Assistant")
+  const speaker = isUser
+    ? t("common:you", "You")
+    : t("playground:aria.replyFrom", "Reply from {{speaker}}", { speaker: author })
+  const heading = t("playground:aria.turnWithTime", "{{speaker}}, {{time}}", {
+    speaker,
+    time: new Date(message.timestamp).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
+  })
+  const turnPosition = t("playground:aria.chatTurnPosition", "Chat item {{current}} of {{total}}", {
+    current: position, total
+  })
   const showStreamingCursor = isStreaming && isLast && !isUser
   const assistantContent =
     message.content + (showStreamingCursor ? "▋" : "")
@@ -31,15 +49,13 @@ export const QuickChatMessage: React.FC<Props> = ({
   return (
     <div
       className={classNames(
-        "flex w-full mb-3",
+        "flex w-full mb-3 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus",
         isUser ? "justify-end" : "justify-start"
       )}
       role="article"
-      aria-label={
-        isUser
-          ? t("option:quickChatHelper.userMessageAria", "Your message")
-          : t("option:quickChatHelper.assistantMessageAria", "Assistant message")
-      }>
+      tabIndex={-1}
+      aria-label={`${heading}, ${turnPosition}`}>
+      <h2 className="sr-only">{heading}</h2>
       <div
         className={classNames(
           "max-w-[85%] rounded-lg px-3 py-2",
@@ -63,6 +79,7 @@ export const QuickChatMessage: React.FC<Props> = ({
               >
                 <Markdown
                   message={assistantContent}
+                  nestHeadings
                   className="prose prose-sm dark:prose-invert prose-p:leading-relaxed prose-pre:p-0 max-w-none"
                   enableMermaidDiagrams={
                     message.role !== "user" &&
@@ -85,6 +102,6 @@ export const QuickChatMessage: React.FC<Props> = ({
       </div>
     </div>
   )
-}
+})
 
 export default QuickChatMessage
