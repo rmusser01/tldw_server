@@ -7,8 +7,8 @@ import {
 } from "@tanstack/react-query";
 import { useLiveQuery } from "dexie-react-hooks";
 import { useLocation, useNavigate } from "react-router-dom";
-import { Button, Modal, Spin } from "antd";
-import { MessageSquare, PinIcon } from "lucide-react";
+import { Button, Modal } from "antd";
+import { Loader2, MessageSquare, PinIcon } from "lucide-react";
 import { db } from "@/db/dexie/schema";
 import {
   pageAssistDatabase,
@@ -34,6 +34,10 @@ import { requestSettingsNavigation } from "@/utils/settings-return";
 import { StoredChatTranscript } from "./StoredChatTranscript";
 import { toChatTurnPreview } from "@/utils/plain-text-preview";
 import { cn } from "@/libs/utils";
+
+const loadingIcon = (
+  <Loader2 aria-hidden="true" className="size-4 shrink-0 motion-safe:animate-spin" />
+);
 
 export interface LocalChatListProps {
   compact?: boolean;
@@ -183,6 +187,12 @@ export function LocalChatList({
   const previewOnlyNow = React.useRef(previewOnly);
   previewOnlyNow.current = previewOnly;
   const [preview, setPreview] = React.useState<Preview | null>(null);
+  const loadingStatus = (
+    <div role="status" className="flex items-center gap-2">
+      {loadingIcon}
+      {t("common:loading.title", { defaultValue: "Loading…" })}
+    </div>
+  );
   const [loadingId, setLoadingId] = React.useState<string | null>(null);
   const [selectionFailed, setSelectionFailed] = React.useState(false);
   const listRoot = React.useRef<HTMLDivElement>(null);
@@ -720,10 +730,7 @@ export function LocalChatList({
       {!storage ||
       storage.epoch !== profileRetry ||
       (ready && history.isPending) ? (
-        <div role="status" className="p-3">
-          <Spin size="small" />{" "}
-          {t("common:loading.title", { defaultValue: "Loading…" })}
-        </div>
+        <div className="p-3">{loadingStatus}</div>
       ) : storage.status === "error" ? (
         error(
           t("common:chatSidebar.local.readError", {
@@ -826,7 +833,7 @@ export function LocalChatList({
                     {row.is_pinned && (
                       <PinIcon aria-hidden="true" className="size-3 shrink-0" />
                     )}
-                    {loadingId === row.id && <Spin size="small" />}
+                    {loadingId === row.id && loadingIcon}
                   </span>
                   {row.server_chat_id && (
                     <span className="block text-xs text-text-muted">
@@ -955,12 +962,7 @@ export function LocalChatList({
                   "Your Temporary chat stays open. These are stored messages in time order; alternatives and comparison results may be included.",
               })}
         </p>
-        {visiblePreview?.status === "loading" && (
-          <p role="status">
-            <Spin size="small" />{" "}
-            {t("common:loading.title", { defaultValue: "Loading…" })}
-          </p>
-        )}
+        {visiblePreview?.status === "loading" && loadingStatus}
         {visiblePreview?.status === "error" &&
           error(
             t("common:chatSidebar.local.previewReadError", {

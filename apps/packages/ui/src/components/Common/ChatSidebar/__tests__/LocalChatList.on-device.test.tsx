@@ -596,6 +596,11 @@ it("does not publish a held Temporary preview after New", async () => {
     }),
   );
   await waitFor(() => expect(io.preview).toHaveBeenCalled());
+  const loading = within(screen.getByRole("dialog")).getByRole("status");
+  expect(loading).toHaveTextContent("Loading…");
+  expect(loading.querySelector("p div")).toBeNull();
+  expect(loading.querySelector("[aria-busy]")).toBeNull();
+  expect(loading.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
   act(() => useStoreMessageOption.getState().startNewChatDraft());
   await act(async () => {
     pending.resolve({
@@ -646,7 +651,11 @@ it("uses real English loading and date labels", async () => {
   const pending = deferred<unknown>();
   io.page.mockReturnValue(pending.promise);
   mount();
-  expect(await screen.findByText("Loading…")).toBeInTheDocument();
+  const loading = await screen.findByText("Loading…");
+  expect(loading).toHaveRole("status");
+  expect(loading).toHaveTextContent("Loading…");
+  expect(loading.querySelector("[aria-busy]")).toBeNull();
+  expect(loading.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
   await act(async () => {
     pending.resolve({ histories: [owned], totalCount: 1, hasMore: false });
     await pending.promise;
