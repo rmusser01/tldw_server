@@ -184,7 +184,13 @@ export async function seedHistory(page: Page, options: { legacy?: boolean; count
     tx.objectStore('historySelections').put({ profile_id: 'h1-profile', client_session_id: 'fixture-origin', owner_key: 'local-history-v1:h1-profile', conversation_id: id, view: { view_session_id: 'fixture-origin-view', owner_key: 'local-history-v1:h1-profile', conversation_id: id, interpretation: { kind: 'parent_graph_v1' }, cursor: { kind: 'after_message', message_id: count ? 'legacy-' + (count - 1) : 'h1-b' }, selection_revision: 0 } })
     tx.objectStore('userSettings').put({ id: 'main', history_profile_id: 'h1-profile' })
     tx.objectStore('chatHistories').put({ id, title: 'H1 Source', createdAt: 1, is_rag: false, local_owner_key: 'local-history-v1:h1-profile' })
-    const rows = count ? Array.from({ length: count }, (_, index) => ({ id: `legacy-${index}`, role: index % 2 ? 'assistant' : 'user', content: `Legacy row ${index}`, createdAt: index + 1 })) : [
+    const rows = count ? Array.from({ length: count }, (_, index) => ({
+      id: `legacy-${index}`,
+      role: index % 2 ? 'assistant' : 'user',
+      content: legacy ? `Legacy row ${index}` : index % 2 ? `# Answer ${index}\n\n## Details ${index}` : `Question ${index}`,
+      createdAt: index + 1,
+      parent_message_id: index ? `legacy-${index - 1}` : null
+    })) : [
       { id: 'h1-user', role: 'user', content: 'H1 original question', createdAt: 1, parent_message_id: null },
       { id: 'h1-a', role: 'assistant', content: 'H1 variant A', createdAt: 2, parent_message_id: 'h1-user' },
       { id: 'h1-b', role: 'assistant', content: 'H1 variant B', createdAt: 3, parent_message_id: 'h1-user' }
