@@ -28,6 +28,7 @@ import { useServerCapabilities } from '@/hooks/useServerCapabilities'
 import { tldwClient } from '@/services/tldw/TldwApiClient'
 import { tldwAuth } from '@/services/tldw/TldwAuth'
 import { useAntdMessage } from '@/hooks/useAntdMessage'
+import { reportsScopeChange } from "@/utils/request-scope-copy"
 import { describeNotesAttachmentUploadFailures, describeNoteTaskWriteError, describeNotesTrashError, describeUndoRequestError, formatServerRequestErrorToast, UndoOutcomeError } from '@/utils/server-error-message'
 import { useAntdModal } from '@/hooks/useAntdModal'
 import { useUndoNotification } from '@/hooks/useUndoNotification'
@@ -218,6 +219,9 @@ const postNoteRestore = (noteId: string, expectedVersion: number, ownedRequest: 
     path: `${notePath(noteId)}/restore?expected_version=${encodeURIComponent(String(expectedVersion))}`,
     method: 'POST'
   })
+
+const bulkDeleteUndoKey = (notes: NoteListItem[]) =>
+  'bulk-delete:' + notes.map((note) => String(note.id)).join(',')
 
 const toBulkNoteLabel = (note: { id: string | number; title?: string }) =>
   String(note.title || '').trim() || `Note ${String(note.id)}`
@@ -1713,7 +1717,9 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
   const isNoteActive = async (noteId: string, ownedRequest: NotesOwnedRequestOptions) => {
     try {
       const detail = await fetchNote(noteId, ownedRequest)
-      return Boolean(detail) && (detail as { deleted?: unknown }).deleted !== true
+      return typeof detail === 'object' && detail !== null &&
+        'id' in detail && String(detail.id) === noteId &&
+        'deleted' in detail && detail.deleted === false
     } catch {
       return false
     }
@@ -1748,6 +1754,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
       return null
     }
     const failedNotes: NoteListItem[] = []
+    let restoreError: unknown
     const operation = beginNoteMutation(original)
     try {
       const ownedRequest = await operation.requestOptions()
@@ -1785,42 +1792,50 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
             continue
           }
           operation.requireCurrent()
+          if (restoreError == null || reportsScopeChange(error)) restoreError = error
           // Retry keeps the version it had, unless that version was the problem.
           failedNotes.push(ed.isVersionConflictError(error) ? { ...note, version: undefined } : note)
         } finally {
           run.step()
         }
       }
-      if (restoredIds.size > 0) {
-        const count = restoredIds.size
-        const restoredCopy = t('option:notesSearch.bulkRestoreSuccess', {
+      const count = restoredIds.size
+      if (failedNotes.length > 0) {
+        const total = count + failedNotes.length
+        const summary = total === 1
+          ? t('option:notesSearch.requestErrors.restoreNoteUnconfirmed', {
+              defaultValue: 'Could not confirm whether the note was restored.'
+            })
+          : t('option:notesSearch.bulkRestoreConfirmed', {
+              restored: count, total, defaultValue: 'Confirmed {{restored}} of {{total}} restores.'
+            }).replace('{{restored}}', String(count)).replace('{{total}}', String(total))
+        const warning = formatServerRequestErrorToast(restoreError, summary, t, 'reviewNotesTrash', {
+          connectionRecovery: 'reviewNotesTrash'
+        })
+        // The original Undo offer stays open and announces its own recovery.
+        if (original && count === 0) throw new UndoOutcomeError(warning)
+        message.warning(warning)
+      } else if (count > 0 && count < targets.length) {
+        const total = targets.length
+        message.success(t('option:notesSearch.bulkRestorePartial', {
+          restored: count, total, defaultValue: 'Restored {{restored}} of {{total}} notes.'
+        }).replace('{{restored}}', String(count)).replace('{{total}}', String(total)))
+      } else if (count > 0) {
+        message.success(t('option:notesSearch.bulkRestoreSuccess', {
           count,
           defaultValue: count === 1 ? 'Restored {{count}} note' : 'Restored {{count}} notes'
-        }).replace('{{count}}', String(count))
-        if (action === 'undoDelete' && count < targets.length) {
-          const total = targets.length
-          const announcement = t('option:notesSearch.bulkRestorePartial', {
-            restored: count,
-            total,
-            defaultValue: 'Restored {{restored}} of {{total}} notes.'
-          }).replace('{{restored}}', String(count)).replace('{{total}}', String(total))
-          message.success({ content: restoredCopy, announcement })
-        } else {
-          message.success(restoredCopy)
-        }
+        }).replace('{{count}}', String(count)))
+      }
+      if (count > 0) {
+        // Retry can resolve a failed Undo without going through the banner.
+        if (action === 'undoDelete' && !original) dismissNotesUndo(bulkDeleteUndoKey(targets))
         list.setBulkSelectedIds((current) => current.filter((id) => !restoredIds.has(id)))
         await operation.refetch()
         operation.requireCurrent()
       }
-      if (failedNotes.length > 0) {
-        const count = failedNotes.length
-        message.warning(t('option:notesSearch.bulkRestoreFailed', {
-          count,
-          defaultValue: count === 1 ? '{{count}} selected note could not be restored' : '{{count}} selected notes could not be restored'
-        }).replace('{{count}}', String(count)))
-      }
-      return restoredIds.size
+      return count
     } catch (error) {
+      if (error instanceof UndoOutcomeError) throw error
       if (operation.isCurrent()) {
         reportNotesRequestError(error, 'option:notesSearch.requestErrors.restoreNotes', 'Could not finish restoring the notes.')
       }
@@ -1902,7 +1917,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
           ? [...previous.notes.filter((note) => !deletedIds.has(String(note.id))), ...deletedNow]
           : deletedNow
         const total = offerNotes.length
-        const key = `bulk-delete:${offerNotes.map((note) => String(note.id)).join(',')}`
+        const key = bulkDeleteUndoKey(offerNotes)
         bulkDeleteUndoRef.current = { key, notes: offerNotes }
         showNotesUndo({
           key,

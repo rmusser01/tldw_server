@@ -109,8 +109,8 @@ export const NotesBulkActionsBar: React.FC<NotesBulkActionsBarProps> = ({
     const text = {
       delete: () => t('option:notesSearch.bulkFailedDelete', { defaultValue: 'Delete failed for {{count}}:', ...values }),
       addTags: () => t('option:notesSearch.bulkFailedAddTags', { defaultValue: 'Adding tags failed for {{count}}:', ...values }),
-      restore: () => t('option:notesSearch.bulkFailedRestore', { defaultValue: 'Restore failed for {{count}}:', ...values }),
-      undoDelete: () => t('option:notesSearch.bulkFailedRestore', { defaultValue: 'Restore failed for {{count}}:', ...values })
+      restore: () => t('option:notesSearch.bulkRestoreCheck', { defaultValue: 'Restores to check ({{count}})', ...values }),
+      undoDelete: () => t('option:notesSearch.bulkRestoreCheck', { defaultValue: 'Restores to check ({{count}})', ...values })
     }[value.action]()
     return fill(text, values)
   }
@@ -252,7 +252,8 @@ export const NotesBulkActionsBar: React.FC<NotesBulkActionsBarProps> = ({
           className="mt-2 rounded border border-warn/30 bg-warn/10 px-2 py-1.5 text-xs text-text"
           data-testid="notes-bulk-failures"
         >
-          <span className="font-medium" role="status" aria-live="polite">
+          {/* Restore outcomes are announced by the shared toast or the Undo offer. */}
+          <span className="font-medium" role={failures.action === 'restore' || failures.action === 'undoDelete' ? undefined : 'status'}>
             {failureText(failures)}
           </span>
           <ul className="mt-0.5 flex flex-wrap gap-x-2 text-text-muted">

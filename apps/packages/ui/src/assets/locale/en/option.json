@@ -1693,6 +1693,8 @@
     "bulkProgressRestore": "Restoring {{done}}/{{total}}…",
     "bulkFailedDelete": "Delete failed for {{count}}:",
     "bulkFailedAddTags": "Adding tags failed for {{count}}:",
+    "bulkRestoreCheck": "Restores to check ({{count}})",
+    "bulkRestoreConfirmed": "Confirmed {{restored}} of {{total}} restores.",
     "bulkFailedRestore": "Restore failed for {{count}}:",
     "bulkFailedMore": "+{{count}} more",
     "bulkRetry": "Retry",

@@ -1502,6 +1502,12 @@
   "notesSearch_bulkFailedAddTags": {
     "message": "Adding tags failed for {{count}}:"
   },
+  "notesSearch_bulkRestoreCheck": {
+    "message": "Restores to check ({{count}})"
+  },
+  "notesSearch_bulkRestoreConfirmed": {
+    "message": "Confirmed {{restored}} of {{total}} restores."
+  },
   "notesSearch_bulkFailedRestore": {
     "message": "Restore failed for {{count}}:"
   },
