@@ -376,25 +376,49 @@ async def test_sync_stream_forwards_failure_once_after_ordered_audio(fake_qwen_m
 
 
 @pytest.mark.asyncio
-async def test_cancelled_sync_stream_retains_reference_until_active_read_finishes(fake_qwen_module, monkeypatch):
+@pytest.mark.parametrize("block_at", ["factory", "next"])
+async def test_cancelled_sync_stream_retains_reference_until_active_read_finishes(
+    fake_qwen_module, monkeypatch, block_at
+):
     """Disconnect promptly without closing a running generator or deleting its input early."""
     started = asyncio.Event()
     release = threading.Event()
     closed = threading.Event()
     loop = asyncio.get_running_loop()
-    paths = []
-    reads = []
+    paths: list[Path] = []
+    reads: list[bytes] = []
+    main = threading.get_ident()
 
-    def stream(self, ref_audio_path, **kwargs):
-        paths.append(Path(ref_audio_path))
+    def use_reference():
+        if threading.get_ident() == main:
+            loop.call_soon(started.set)
+            raise RuntimeError("blocking synthesis on the event loop")
+        loop.call_soon_threadsafe(started.set)
+        release.wait(timeout=5)
+        reads.append(paths[0].read_bytes())
+
+    class LateFrames:
+        def __iter__(self):
+            reads.append(b"unexpected first pull")
+            return iter(())
+
+        def close(self):
+            closed.set()
+
+    def frames():
         try:
-            loop.call_soon_threadsafe(started.set)
-            release.wait(timeout=5)
-            reads.append(paths[0].read_bytes())
+            use_reference()
             yield b"aa"
             reads.append(b"unexpected second pull")
         finally:
             closed.set()
+
+    def stream(self, ref_audio_path, **kwargs):
+        paths.append(Path(ref_audio_path))
+        if block_at == "factory":
+            use_reference()
+            return LateFrames()
+        return frames()
 
     monkeypatch.setattr(_FakeBackend, "stream_voice_clone", stream, raising=False)
     adapter = Qwen3TTSAdapter({"runtime": "upstream", "device": "cpu"})
@@ -461,6 +485,7 @@ async def test_sync_stream_opens_and_closes_iterator_off_loop(fake_qwen_module, 
 
     class Frames:
         def __init__(self):
+            calls.append(("factory", threading.get_ident() != main))
             self.chunks = iter((b"aa", b"bb"))
 
         def __iter__(self):
@@ -478,4 +503,4 @@ async def test_sync_stream_opens_and_closes_iterator_off_loop(fake_qwen_module, 
     request = TTSRequest(text="Hello", voice="Vivian", format=AudioFormat.PCM, stream=True)
     audio = (await adapter.generate(request)).audio_stream
     assert [chunk async for chunk in audio] == [b"aa", b"bb"]  # nosec B101
-    assert calls == [("open", True), ("close", True)]  # nosec B101
+    assert calls == [("factory", True), ("open", True), ("close", True)]  # nosec B101

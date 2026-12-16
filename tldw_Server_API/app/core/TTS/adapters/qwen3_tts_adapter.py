@@ -1172,16 +1172,35 @@ class Qwen3TTSAdapter(TTSAdapter):
                     provider=self.PROVIDER_KEY,
                 )
 
-            kwargs = self._build_call_kwargs(fn, payload, alias_map, prefer_ref_path=prefer_ref_path)
-            try:
-                if inspect.isasyncgenfunction(fn):
+            stream_obj: Any = None
+            iterator: Iterator[Any] | None = None
+
+            def open_stream() -> None:
+                """Keep the result reachable even if the caller disconnects during startup."""
+                nonlocal stream_obj
+                stream_obj = fn(**kwargs)
+
+            def close_stream() -> None:
+                """Close a late factory result or its active iterator before removing the input."""
+                try:
+                    owner = iterator if iterator is not None else stream_obj
+                    close = getattr(owner, "close", None)
+                    if callable(close) and not hasattr(owner, "__aiter__"):
+                        close()
+                finally:
+                    if cleanup_path:
+                        Path(cleanup_path).unlink(missing_ok=True)
+
+            # Synchronous factories can run inference before returning an iterator.
+            # Each stream owns its own startup and pulls without serializing other requests.
+            async with hold_tts_engine(asyncio.Lock(), close=close_stream) as run:
+                kwargs = self._build_call_kwargs(fn, payload, alias_map, prefer_ref_path=prefer_ref_path)
+                if inspect.isasyncgenfunction(fn) or inspect.iscoroutinefunction(fn):
                     stream_obj = fn(**kwargs)
-                elif inspect.iscoroutinefunction(fn):
-                    stream_obj = await fn(**kwargs)
                 else:
-                    stream_obj = fn(**kwargs)
-                    if asyncio.iscoroutine(stream_obj):
-                        stream_obj = await stream_obj
+                    await run(open_stream)
+                if asyncio.iscoroutine(stream_obj):
+                    stream_obj = await stream_obj
 
                 if hasattr(stream_obj, "__aiter__"):
                     owner = (
@@ -1193,9 +1212,7 @@ class Qwen3TTSAdapter(TTSAdapter):
                 elif isinstance(stream_obj, Iterable) and not isinstance(
                     stream_obj, (bytes, bytearray, np.ndarray)
                 ):
-                    iterator: Iterator[Any] | None = None
                     done = object()
-                    reference_path = cleanup_path
 
                     def next_frame() -> Any:
                         """Open and advance the blocking iterator only on demand."""
@@ -1204,33 +1221,17 @@ class Qwen3TTSAdapter(TTSAdapter):
                             iterator = iter(stream_obj)
                         return next(iterator, done)
 
-                    def close_stream() -> None:
-                        """Release the iterator and its input after the last worker call returns."""
-                        try:
-                            close = getattr(iterator, "close", None)
-                            if callable(close):
-                                close()
-                        finally:
-                            if reference_path:
-                                Path(reference_path).unlink(missing_ok=True)
-
-                    # Own the pending pull and closer per stream, without serializing unrelated requests.
-                    async with hold_tts_engine(asyncio.Lock(), close=close_stream) as run:
-                        cleanup_path = None  # The closer owns the reference even if next() outlives this request.
-                        while True:
-                            chunk = await run(next_frame)
-                            if chunk is done or chunk is None:
-                                break
-                            if isinstance(chunk, Exception):
-                                raise chunk
-                            yield self._coerce_audio_output(chunk)
+                    while True:
+                        chunk = await run(next_frame)
+                        if chunk is done or chunk is None:
+                            break
+                        if isinstance(chunk, Exception):
+                            raise chunk
+                        yield self._coerce_audio_output(chunk)
                 else:
                     audio = self._coerce_audio_output(stream_obj)
                     for chunk in self._chunk_pcm_audio(audio):
                         yield chunk
-            finally:
-                if cleanup_path:
-                    Path(cleanup_path).unlink(missing_ok=True)
 
         return _stream()
 
