@@ -5,6 +5,7 @@ import base64
 import contextlib
 import json
 import os
+import queue
 import threading
 import time
 import uuid
@@ -57,8 +58,8 @@ class RunStreamHub:
         self._stdin_cfg: dict[str, dict] = {}
         self._stdin_state: dict[str, dict] = {}
         # Inbound stdin data queues per run (producer: WS handler; consumer: runner)
-        import queue as _queue  # local import to avoid global in non-stdin contexts
-        self._stdin_queues: dict[str, _queue.Queue] = {}
+        self._stdin_queues: dict[str, queue.Queue[bytes]] = {}
+        self._stdin_consumers: dict[str, queue.Queue[bytes]] = {}
         # Optional Redis fan-out (cross-worker broadcast)
         self._redis_enabled: bool = False
         self._redis_client = None
@@ -89,7 +90,7 @@ class RunStreamHub:
         receive the same frames independently and in the same order.
         """
         with self._lock:
-            q = asyncio.Queue(self._max_queue)
+            q: asyncio.Queue[dict] = asyncio.Queue(self._max_queue)
             loop = self._resolve_subscriber_loop()
             # live_from=0: every frame dispatched after registration
             self._queues.setdefault(run_id, []).append((loop, q, 0))
@@ -125,7 +126,7 @@ class RunStreamHub:
         replay below.
         """
         with self._lock:
-            q = asyncio.Queue(self._max_queue)
+            q: asyncio.Queue[dict] = asyncio.Queue(self._max_queue)
             loop = self._resolve_subscriber_loop()
             live_from = self._stamp_pending_locked(run_id)
             history = [
@@ -534,7 +535,39 @@ class RunStreamHub:
     # -----------------
     # Stdin data piping
     # -----------------
-    def push_stdin(self, run_id: str, data: bytes, *, required: bool = False) -> None:
+    def register_stdin_consumer(self, run_id: str) -> queue.Queue[bytes]:
+        """Mark the runner-side pump as local, preserving input queued during startup."""
+        with self._lock:
+            if run_id in self._stdin_consumers:
+                raise RuntimeError("Run already has a stdin pump")
+            consumer = self.get_stdin_queue(run_id)
+            self._stdin_consumers[run_id] = consumer
+            return consumer
+
+    def unregister_stdin_consumer(self, run_id: str, consumer: queue.Queue[bytes]) -> None:
+        with self._lock:
+            if self._stdin_consumers.get(run_id) is consumer:
+                self._stdin_consumers.pop(run_id)
+                self._stdin_queues.pop(run_id, None)
+
+    def is_current_consumer(self, run_id: str, consumer: queue.Queue[bytes]) -> bool:
+        with self._lock:
+            return run_id not in self._ended and self._stdin_consumers.get(run_id) is consumer
+
+    def subscribe_live_stdin(self, run_id: str) -> tuple[asyncio.Queue, queue.Queue[bytes]] | None:
+        """Pair future output with this pump generation, excluding even pending frames."""
+        with self._lock:
+            consumer = self._stdin_consumers.get(run_id)
+            if consumer is None or run_id in self._ended:
+                return None
+            q: asyncio.Queue[dict] = asyncio.Queue(self._max_queue)
+            loop = self._resolve_subscriber_loop()
+            self._queues.setdefault(run_id, []).append((loop, q, self._stamp_pending_locked(run_id)))
+            return q, consumer
+
+    def push_stdin(
+        self, run_id: str, data: bytes, *, required: bool = False, consumer: queue.Queue[bytes] | None = None,
+    ) -> None:
         """Queue raw stdin bytes for a run.
 
         The WebSocket handler should call consume_stdin() to enforce caps before
@@ -545,19 +578,20 @@ class RunStreamHub:
         if not data:
             return
         with self._lock:
+            if consumer is not None and not self.is_current_consumer(run_id, consumer):
+                raise ConnectionError("Sandbox stdin pump is no longer attached")
             try:
                 self.get_stdin_queue(run_id).put_nowait(bytes(data))
             except _SANDBOX_STREAMS_NONCRITICAL_EXCEPTIONS as exc:
                 if required:
                     raise ConnectionError("Sandbox stdin write failed") from exc
 
-    def get_stdin_queue(self, run_id: str):
+    def get_stdin_queue(self, run_id: str) -> queue.Queue[bytes]:
         """Return the thread-safe Queue for stdin bytes for a run (create if absent)."""
         with self._lock:
-            import queue as _queue
             q = self._stdin_queues.get(run_id)
             if q is None:
-                q = _queue.Queue()
+                q = queue.Queue()
                 self._stdin_queues[run_id] = q
             return q
 
@@ -596,6 +630,7 @@ class RunStreamHub:
             # Clear sequence counter
             self._seq.pop(run_id, None)
             # Drop stdin queues and state
+            self._stdin_consumers.pop(run_id, None)
             with contextlib.suppress(_SANDBOX_STREAMS_NONCRITICAL_EXCEPTIONS):
                 self._stdin_queues.pop(run_id, None)
 

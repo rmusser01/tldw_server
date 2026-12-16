@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+import itertools
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass
 from functools import partial
 from typing import Any
@@ -49,9 +50,9 @@ class ACPProtocolClient:
 
     rpc_timeout_sec: float
 
-    def _init_protocol(self) -> None:
+    def _init_protocol(self, request_ids: Iterator[int] | None = None) -> None:
         self._closed = False
-        self._next_id = 1
+        self._request_ids = request_ids if request_ids is not None else itertools.count(1)
         self._write_lock = asyncio.Lock()
         self._pending: dict[str, asyncio.Future[ACPMessage]] = {}
         self._response_observers: dict[str, Callable[[], None]] = {}
@@ -89,8 +90,7 @@ class ACPProtocolClient:
         if not self.is_running:
             raise ACPTransportError("ACP connection closed")
         timeout = self.rpc_timeout_sec if timeout_sec is None else float(timeout_sec)
-        request_id = self._next_id
-        self._next_id += 1
+        request_id = next(self._request_ids)
         key = str(request_id)
         loop = asyncio.get_running_loop()
         reply = loop.create_future()
