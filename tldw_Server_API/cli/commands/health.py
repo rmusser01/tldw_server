@@ -199,7 +199,7 @@ def _perform_health_check(config: dict[str, Any], detailed: bool = False) -> dic
         # Use per-user limiter bound to single-user ID for health checks
         _uid = _DP.get_single_user_id()
         _limiter = get_user_rate_limiter_for_user(_uid)
-        asyncio.run(_limiter.get_usage_summary(str(_uid)))
+        asyncio.run(_limiter.get_usage_summary(str(_uid), provision=False))
         health_data['components']['rate_limiting'] = {
             'status': 'ok',
             'message': 'Rate limiting service operational'

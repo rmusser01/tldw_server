@@ -2,8 +2,11 @@
 
 import asyncio
 import json
+import sqlite3
 import subprocess  # nosec B404 - exercise the CLI with the installed interpreter
 import sys
+from contextlib import closing
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -121,3 +124,33 @@ def test_selected_file_cannot_redirect_accounting(owners: Path) -> None:
     assert result.exit_code == 2
     assert "--db-path" in result.output
     assert "basic" in _users("limits", "12").output
+
+
+@pytest.mark.parametrize("args", [("list",), ("limits", "99")])
+def test_inspecting_usage_only_account_preserves_missing_grant(owners: Path, args: tuple[str, ...]) -> None:
+    path = DatabasePaths.resolve_evaluations_db_path(99)
+    limiter = accounting.UserRateLimiter(str(path))
+    asyncio.run(limiter.record_actual_usage("99", "test", 55))
+    result = _users(*args, "--format", "json")
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.stdout)
+    if args == ("list",):
+        assert {"user_id": "99", "tier": "free"} in data
+    else:
+        assert data["tier"] == "free"
+        assert data["usage"]["today"]["tokens"] == 55
+    with closing(sqlite3.connect(path)) as conn:
+        assert conn.execute("SELECT tier FROM user_rate_limits WHERE user_id = '99'").fetchone() is None
+
+
+def test_limits_reports_effective_tier_without_overwriting_expired_grant(owners: Path) -> None:
+    path = DatabasePaths.resolve_evaluations_db_path(8)
+    limiter = accounting.UserRateLimiter(str(path))
+    expired = datetime(2020, 1, 1, tzinfo=timezone.utc)
+    assert asyncio.run(limiter.upgrade_user_tier("8", accounting.UserTier.PREMIUM, expires_at=expired))
+    result = _users("limits", "8", "--format", "json")
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["tier"] == "free"
+    with closing(sqlite3.connect(path)) as conn:
+        grant = conn.execute("SELECT tier, expires_at FROM user_rate_limits WHERE user_id = '8'").fetchone()
+    assert grant == ("premium", expired.isoformat(sep=" "))

@@ -7,7 +7,7 @@ from pathlib import Path
 
 
 def has_evaluation_accounting(db_path: Path, user_id: str) -> bool:
-    """Look for the owner's entitlement or usage before a summary can create a free tier."""
+    """Require a persisted owner entitlement or usage row before CLI accounting operations."""
     try:
         mode = db_path.stat().st_mode
     except FileNotFoundError:

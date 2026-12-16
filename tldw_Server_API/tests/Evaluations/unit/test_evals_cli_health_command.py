@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -73,7 +74,7 @@ def test_health_check_uses_inline_io_and_stops_audit_service_on_same_loop(
 
     result = health_cmd._perform_health_check({})
 
-    summary.assert_awaited_once_with("1")
+    summary.assert_awaited_once_with("1", provision=False)
     assert result["components"]["rate_limiting"]["status"] == "ok"
     assert result["components"]["audit_logging"]["status"] == "ok"
     assert result["components"]["audit_logging"]["recent_events"] == 1
@@ -122,3 +123,26 @@ def test_health_check_always_stops_audit_service_when_query_fails(
     assert result["components"]["audit_logging"]["status"] == "error"
     assert "audit db locked" in result["components"]["audit_logging"]["error"]
     assert events == ["construct", "initialize", "query_events", "stop"]
+
+
+def test_health_does_not_enroll_a_user_in_accounting(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from tldw_Server_API.app.core.DB_Management.evaluation_store_maintenance import has_evaluation_accounting
+    from tldw_Server_API.app.core.Evaluations import user_rate_limiter as accounting
+
+    _stub_non_audit_health_deps(monkeypatch)
+    path = tmp_path / "evaluations.db"
+    limiter = accounting.UserRateLimiter(str(path))
+    monkeypatch.setenv("USAGE_QUOTAS_ENABLED", "false")
+    monkeypatch.setattr(accounting, "get_user_rate_limiter_for_user", lambda uid: limiter)
+    audit = SimpleNamespace(initialize=AsyncMock(), query_events=AsyncMock(return_value=[]), stop=AsyncMock())
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Audit.unified_audit_service.UnifiedAuditService", lambda **kwargs: audit
+    )
+    assert not has_evaluation_accounting(path, "1")
+    result = health_cmd._perform_health_check({})
+    assert result["components"]["rate_limiting"]["status"] == "ok"
+    assert not has_evaluation_accounting(path, "1")
+
+    # The health read must not leave a synthetic free grant in the live limiter cache.
+    asyncio.run(limiter.get_usage_summary("1"))
+    assert has_evaluation_accounting(path, "1")

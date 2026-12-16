@@ -50,7 +50,7 @@ async def _list_users() -> list[dict[str, str]]:
         user_id = str(owner)
         limiter = _limiter(user_id)
         if limiter is not None:
-            summary = await limiter.get_usage_summary(user_id)
+            summary = await limiter.get_usage_summary(user_id, provision=False)
             users.append({"user_id": user_id, "tier": summary["tier"]})
     return users
 
@@ -63,7 +63,7 @@ def _required_limiter(user_id: str) -> "UserRateLimiter":
 
 
 async def _summary(user_id: str) -> dict[str, Any]:
-    return await _required_limiter(user_id).get_usage_summary(user_id)
+    return await _required_limiter(user_id).get_usage_summary(user_id, provision=False)
 
 
 async def _set_tier(user_id: str, tier: str) -> None:
