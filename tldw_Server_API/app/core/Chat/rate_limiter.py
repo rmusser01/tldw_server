@@ -215,6 +215,7 @@ class ConversationRateLimiter:
         user_id: str,
         conversation_id: Optional[str],
         estimated_tokens: int,
+        preflight: bool,
     ) -> tuple[bool, Optional[str]]:
         now_ts = time.time()
         user_key = str(user_id)
@@ -251,6 +252,9 @@ class ConversationRateLimiter:
                 if used_tokens + token_units > self._effective_limit(self.config.per_user_tokens_per_minute):
                     return False, "Token rate limit exceeded"
 
+            if preflight:
+                return True, None
+
             # Reserve the capacity on successful checks.
             self._global_requests.append(now_ts)
             user_samples.append(now_ts)
@@ -265,7 +269,9 @@ class ConversationRateLimiter:
         self,
         user_id: str,
         conversation_id: Optional[str] = None,
-        estimated_tokens: int = 0
+        estimated_tokens: int = 0,
+        *,
+        preflight: bool = False,
     ) -> tuple[bool, Optional[str]]:
         """
         Check if request is within rate limits.
@@ -284,6 +290,7 @@ class ConversationRateLimiter:
                     user_id=user_id,
                     conversation_id=conversation_id,
                     estimated_tokens=estimated_tokens,
+                    preflight=preflight,
                 )
             # RG is disabled - fail open with deprecation warning.
             _emit_chat_legacy_deprecation("rg_disabled")
@@ -295,6 +302,7 @@ class ConversationRateLimiter:
                 user_id=user_id,
                 conversation_id=conversation_id,
                 estimated_tokens=estimated_tokens,
+                preflight=preflight,
             )
         except NameError:
             rg_decision = None
@@ -572,6 +580,7 @@ async def _maybe_enforce_with_rg_chat(
     user_id: str,
     conversation_id: Optional[str],
     estimated_tokens: int,
+    preflight: bool = False,
 ) -> Optional[dict[str, object]]:
     """
     Optionally enforce Chat limits via ResourceGovernor.
@@ -603,18 +612,15 @@ async def _maybe_enforce_with_rg_chat(
             # No token units to enforce; allow and bypass compatibility shim.
             return {"allowed": True, "retry_after": None, "policy_id": policy_id}
 
-        decision, handle = await gov.reserve(
-            RGRequest(
-                entity=f"user:{user_id}",
-                categories=categories,
-                tags={
-                    "policy_id": policy_id,
-                    "module": "chat",
-                    "endpoint": "/api/v1/chat/completions",
-                },
-            ),
-            op_id=op_id,
+        request = RGRequest(
+            entity=f"user:{user_id}",
+            categories=categories,
+            tags={"policy_id": policy_id, "module": "chat", "endpoint": "/api/v1/chat/completions"},
         )
+        if preflight:
+            decision, handle = await gov.check(request), None
+        else:
+            decision, handle = await gov.reserve(request, op_id=op_id)
         if decision.allowed:
             if handle:
                 try:
