@@ -40,11 +40,11 @@ vi.mock("@/services/tldw/TldwApiClient", () => ({
   tldwClient: { getLlmProviders: vi.fn(async () => ({ providers: {} })) }
 }))
 
-const renderPanel = () => {
+const renderPanel = (onOpenFullSettings?: () => void) => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(
     <QueryClientProvider client={queryClient}>
-      <ModelParamsPanel selectedModel="openai/gpt-4o" />
+      <ModelParamsPanel selectedModel="openai/gpt-4o" onOpenFullSettings={onOpenFullSettings} />
     </QueryClientProvider>
   )
   fireEvent.click(screen.getByRole("button", { name: "Model Parameters" }))
@@ -61,6 +61,15 @@ describe("ModelParamsPanel inherited defaults (XS-16)", () => {
     modelDefaults.value = {}
     useStoreChatModelSettings.getState().reset()
     useUiModeStore.setState({ mode: "pro" })
+  })
+
+  it("uses the theme hover color on the full settings action", () => {
+    const openSettings = vi.fn()
+    const panel = renderPanel(openSettings)
+    const more = within(panel).getByRole("button", { name: "More settings..." })
+    expect(more).toHaveClass("hover:text-text")
+    fireEvent.click(more)
+    expect(openSettings).toHaveBeenCalledOnce()
   })
 
   it.each([

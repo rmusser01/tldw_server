@@ -54,17 +54,18 @@ const NotesStudioDiagramCard: React.FC<NotesStudioDiagramCardProps> = ({
   const hasStatus = Boolean(status && status !== "ready")
   if (!hasSvg && !hasStatus && !onGenerateDiagram) return null
 
+  const borderClass = lightPaper ? "border-[#e2ddd3]" : "border-border"
   const cardClass = lightPaper
-    ? "border-[#e2ddd3] bg-[#fbfaf7] text-[#1f2328]"
-    : "border-border bg-surface2 text-text"
+    ? "bg-[#fbfaf7] text-[#1f2328]"
+    : "bg-surface2 text-text"
   const innerClass = lightPaper
-    ? "border-[#e2ddd3] bg-[#ffffff]"
-    : "border-border bg-surface"
+    ? "bg-[#ffffff]"
+    : "bg-surface"
   const mutedClass = lightPaper ? "text-[#5b6472]" : "text-text-muted"
 
   return (
     <section
-      className={`notes-studio-diagram-card rounded-lg border p-3 ${cardClass}`}
+      className={`notes-studio-diagram-card rounded-lg border p-3 ${borderClass} ${cardClass}`}
       data-testid="notes-studio-diagram-card"
     >
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
@@ -75,7 +76,7 @@ const NotesStudioDiagramCard: React.FC<NotesStudioDiagramCardProps> = ({
             })}
           </h3>
           {manifest?.diagram_type ? (
-            <span className={`rounded-full border px-2 py-0.5 text-caption uppercase ${mutedClass} border-current/25`}>
+            <span className={`rounded-full border px-2 py-0.5 text-caption uppercase ${mutedClass} ${borderClass}`}>
               {manifest.diagram_type}
             </span>
           ) : null}
@@ -114,7 +115,7 @@ const NotesStudioDiagramCard: React.FC<NotesStudioDiagramCardProps> = ({
 
       {hasSvg ? (
         <div
-          className={`notes-studio-diagram-svg overflow-x-auto rounded border p-2 ${innerClass}`}
+          className={`notes-studio-diagram-svg overflow-x-auto rounded border p-2 ${borderClass} ${innerClass}`}
           data-testid="notes-studio-diagram-svg"
           dangerouslySetInnerHTML={{ __html: sanitizeSvg(cachedSvg) }}
         />
