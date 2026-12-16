@@ -24,14 +24,14 @@ Status: Complete
 
 ## Stage 3 — Context (TASK-16463)
 
-Status: In Progress
+Status: Complete
 
-- [ ] Extend `test_rpg_rules_context.py` with a quest and item matching a query plus oversized actors. Prove deterministic ordering, bounded output and omission diagnostics.
-- [ ] Update `SessionContextBuilder.build` and pass relevance hints from the service. Exercise the same builder for the linked chat, REST and MCP.
+- [x] Extend `test_rpg_rules_context.py` with a quest and item matching a query plus oversized actors. Prove deterministic ordering, bounded output and omission diagnostics.
+- [x] Update `SessionContextBuilder.build` and pass relevance hints from the service. Exercise the same builder for the linked chat, REST and MCP.
 
 ## Stage 4 — Rolls and checks (TASK-16464)
 
-Status: Not Started
+Status: In Progress
 
 - [ ] Exercise seeded d20 and Fate rolls, conflicting keys, stale sequences and approval-required MCP actions. Verify an identical retry returns the same result.
 - [ ] Reuse `DiceRoller` and `resolve_check` in RPGService. Expose the service through the RPG REST router and MCP module and regenerate the shared API contract.

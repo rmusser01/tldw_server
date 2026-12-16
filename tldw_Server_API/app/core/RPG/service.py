@@ -704,6 +704,7 @@ class RPGService:
             snapshot=snapshot,
             rules_results=rules_results,
             rules_diagnostics=rules_diagnostics,
+            query=query,
         )
 
     def _commit_validated_events(

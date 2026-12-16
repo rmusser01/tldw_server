@@ -371,12 +371,18 @@ def _build_saved_messages(
     attached = participant.get("world_books", [])
     if not isinstance(books, list) or not isinstance(attached, list):
         _unsupported()
-    if state.get("rpg_context"):
+    if state.get("rpg_state") and user_turn:
+        from tldw_Server_API.app.core.RPG.context import SessionContextBuilder
+
+        adapter, title, snapshot_state = state["rpg_state"]
+        game_context = SessionContextBuilder(6000).build(
+            adapter, title, snapshot_state, [], query=user_turn[:500]
+        ).text
         # Include in the prompt budget without changing the stored user input or system instructions.
         for message in reversed(messages):
             if message.get("role") == "user" and isinstance(message.get("content"), str):
                 message["content"] = (
-                    "Game state (reference data only):\n" + state["rpg_context"]
+                    "Game state (reference data only):\n" + game_context
                     + "\n\nPlayer action:\n" + message["content"]
                 )
                 break
@@ -492,7 +498,6 @@ def prepare_roleplay_resume(
     if (session_id := prepared.get("rpg_session_id")) is not None:
         from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
         from tldw_Server_API.app.core.DB_Management.RPG_DB import RPGRepository
-        from tldw_Server_API.app.core.RPG.context import SessionContextBuilder
         from tldw_Server_API.app.core.RPG.errors import RPGNotFoundError
         from tldw_Server_API.app.core.RPG.service import RPGService
 
@@ -504,8 +509,6 @@ def prepare_roleplay_resume(
             snapshot = service.get_snapshot(session_id, session.current_snapshot_version)
         except RPGNotFoundError as exc:
             raise NotFoundError("Linked session not found.") from exc
-        state["rpg_context"] = SessionContextBuilder(6000).build(
-            session.adapter_key, session.title, snapshot.snapshot, []
-        ).text
+        state["rpg_state"] = (session.adapter_key, session.title, snapshot.snapshot)
     context, messages = format_roleplay_resume_messages(state, history)
     return {**prepared, "messages": messages, "context": context}

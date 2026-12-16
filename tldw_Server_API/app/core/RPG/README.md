@@ -101,7 +101,7 @@ Review the resulting pending proposal through the usual apply/reject routes.
 
 ## Context Builder
 
-`RPGService.build_context()` creates bounded text context for inference. It combines the session title, adapter key, current snapshot summary, recent notes, open rulings, NPC names, and optional rules citations. The context size is bounded between 1,000 and 24,000 characters, and diagnostics report truncation, returned character count, rules result count, and omitted sections.
+`RPGService.build_context()` creates bounded text context for inference. It combines the title, adapter, scene, recent notes and optional rules evidence with committed actors, quests, inventory, clocks, locations, factions, resources, NPCs and rulings. Query matches come first. Remaining records interleave by section and stable ID. Records that cannot fit are skipped whole and reported in the omission diagnostics. The context size is bounded between 1,000 and 24,000 characters, and diagnostics report truncation, returned character count, rules result count, and omitted sections.
 
 This context is intended for reference/orchestration and DM-assistant workflows. It is not a live game renderer.
 
