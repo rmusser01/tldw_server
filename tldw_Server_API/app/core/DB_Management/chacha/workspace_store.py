@@ -5763,7 +5763,7 @@ class WorkspaceStore:
                 "FROM workspace_runtime_bindings WHERE workspace_id = ? AND binding_id IN ("
             )
         else:
-            raise InputError("Unsupported workspace membership type.")  # noqa: TRY003
+            raise InputError("Unsupported workspace membership type.")  # noqa: TRY003 -- Keep this operation-specific message on the shared input exception.
         query += ",".join("?" for _ in ids) + ")"
         rows = self._ctx.execute_query(query, params).fetchall()
         return {str(row[key]): dict(row) for row in rows}
