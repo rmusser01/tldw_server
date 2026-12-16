@@ -58,6 +58,8 @@ swarmui_base_url = http://127.0.0.1:7801
 swarmui_default_model =
 # Optional swarm_token cookie value for authenticated SwarmUI instances.
 swarmui_swarm_token =
+# Optional exact HTTPS origins for anonymous result downloads. All hops still require egress approval.
+swarmui_result_origins = []
 # Optional allowlist for extra_params keys (JSON array or comma-separated).
 # Empty list disables extra_params passthrough.
 swarmui_allowed_extra_params = []

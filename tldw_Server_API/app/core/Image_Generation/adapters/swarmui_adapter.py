@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from typing import Any
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, urlsplit
 
 from loguru import logger
 
-from tldw_Server_API.app.core.http_client import fetch_json
+from tldw_Server_API.app.core.http_client import _is_cross_origin, fetch_json
 from tldw_Server_API.app.core.Image_Generation.adapters.base import ImageGenRequest, ImageGenResult
 from tldw_Server_API.app.core.Image_Generation.adapters.image_format_utils import (
     decode_data_url as decode_shared_data_url,
@@ -187,44 +187,49 @@ class SwarmUIAdapter:
 
     @staticmethod
     def _resolve_image_url(base_url: str, image_ref: str) -> str:
-        if image_ref.startswith("http://") or image_ref.startswith("https://"):
-            if not SwarmUIAdapter._same_origin(base_url, image_ref):
-                raise ImageGenerationError("SwarmUI returned off-origin image URL")
-            return image_ref
-        parsed = urlparse(image_ref)
-        if parsed.scheme in {"http", "https"}:
-            if not SwarmUIAdapter._same_origin(base_url, image_ref):
-                raise ImageGenerationError("SwarmUI returned off-origin image URL")
+        if image_ref.startswith("//"):
+            return f"{urlsplit(base_url).scheme}:{image_ref}"
+        try:
+            reference = urlsplit(image_ref)
+        except ValueError as exc:
+            raise ImageGenerationError("SwarmUI returned invalid image URL") from exc
+        if reference.scheme:
             return image_ref
         path = image_ref.lstrip("/")
         encoded_path = "/".join(quote(part) for part in path.split("/"))
         return f"{base_url.rstrip('/')}/{encoded_path}"
 
-    @staticmethod
-    def _same_origin(base_url: str, target_url: str) -> bool:
-        base = urlparse(base_url)
-        target = urlparse(target_url)
-        return (
-            base.scheme.lower() == target.scheme.lower()
-            and (base.hostname or "").lower() == (target.hostname or "").lower()
-            and SwarmUIAdapter._origin_port(base) == SwarmUIAdapter._origin_port(target)
-        )
-
-    @staticmethod
-    def _origin_port(parsed) -> int | None:
-        if parsed.port is not None:
-            return int(parsed.port)
-        if parsed.scheme.lower() == "https":
-            return 443
-        if parsed.scheme.lower() == "http":
-            return 80
-        return None
+    def _validate_image_url(self, url: str) -> None:
+        """Allow the provider or a server-configured HTTPS result origin."""
+        target = urlsplit(url)
+        if not target.hostname or target.username is not None or target.port == 0:
+            raise ImageGenerationError("SwarmUI returned invalid image URL")
+        if not _is_cross_origin(self._resolve_base_url(), url):
+            return
+        for origin in self._config.swarmui_result_origins:
+            try:
+                parsed = urlsplit(origin)
+                if (
+                    parsed.scheme == "https"
+                    and parsed.username is None
+                    and parsed.port != 0
+                    and parsed.path in ("", "/")
+                    and not parsed.query
+                    and not parsed.fragment
+                    and not _is_cross_origin(origin, url)
+                ):
+                    return
+            except ValueError:
+                continue
+        raise ImageGenerationError("SwarmUI returned off-origin image URL")
 
     def _fetch_image_bytes(self, url: str) -> tuple[bytes, str]:
         try:
             return fetch_shared_image_bytes(
                 url,
                 cookies=self._cookies(),
+                credential_origin=self._resolve_base_url(),
+                validate_url=self._validate_image_url,
                 timeout=self._config.swarmui_timeout_seconds or DEFAULT_SWARMUI_TIMEOUT_SECONDS,
                 max_bytes=self._max_output_bytes(),
             )

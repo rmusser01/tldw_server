@@ -110,22 +110,11 @@ def test_swarmui_generate_data_url(monkeypatch):
     assert len(calls) == 2
 
 
-def test_swarmui_rejects_off_origin_image_url_with_token(monkeypatch):
-    cfg = _make_config(swarmui_swarm_token="secret-token")
-    monkeypatch.setattr(swarmui_module, "get_image_generation_config", lambda: cfg)
-
-    def fake_fetch_json(method, url, json, **kwargs):
-        if url.endswith("/API/GetNewSession"):
-            return {"session_id": "sess"}
-        if url.endswith("/API/GenerateText2Image"):
-            return {"images": ["https://attacker.example/out.png"]}
-        raise AssertionError("unexpected URL")
-
-    monkeypatch.setattr(swarmui_module, "fetch_json", fake_fetch_json)
-
-    adapter = swarmui_module.SwarmUIAdapter()
+def test_swarmui_rejects_off_origin_image_url_with_token(result_download):
+    run, seen, _ = result_download
     with pytest.raises(ImageGenerationError, match="off-origin"):
-        adapter.generate(_make_request())
+        run("https://other.example.org/out.png")
+    assert seen == []
 
 
 def test_swarmui_invalid_session_refresh(monkeypatch):
@@ -165,10 +154,7 @@ def test_swarmui_converts_to_jpg(monkeypatch):
     cfg = _make_config()
     monkeypatch.setattr(swarmui_module, "get_image_generation_config", lambda: cfg)
 
-    png_b64 = (
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg=="
-    )
-    data_url = f"data:image/png;base64,{png_b64}"
+    data_url = f"data:image/png;base64,{PNG_B64}"
 
     def fake_fetch_json(method, url, json, **kwargs):
         if url.endswith("/API/GetNewSession"):
@@ -183,3 +169,156 @@ def test_swarmui_converts_to_jpg(monkeypatch):
     result = adapter.generate(_make_request(format="jpg"))
     assert result.content_type == "image/jpeg"
     assert result.content[:2] == b"\xff\xd8"
+
+
+@pytest.fixture
+def result_download(monkeypatch):
+    """Run the adapter against a synthetic provider and record the wire-level image requests."""
+    import base64
+
+    import httpx
+
+    from tldw_Server_API.app.core.Image_Generation import config as image_config
+    from tldw_Server_API.app.core.Image_Generation.adapters import image_format_utils
+
+    seen = []
+    checked = []
+    monkeypatch.setattr(image_config, "_config_cache", None)
+
+    def run(image, *, token="fixture", origins="[]", redirects=(), denied=None):
+        section = {
+            "swarmui_base_url": "https://render.example.org/sub",
+            "swarmui_result_origins": origins,
+        }
+        if token is not None:
+            section["swarmui_swarm_token"] = token
+        monkeypatch.setattr(image_config, "get_config_section", lambda *args, **kwargs: section)
+
+        def generate(*, url, **kwargs):
+            if url.endswith("/API/GetNewSession"):
+                return {"session_id": "session"}
+            assert url.endswith("/API/GenerateText2Image")
+            return {"images": [image]}
+
+        def check(url):
+            checked.append(url)
+            if url == denied:
+                raise ImageGenerationError("blocked by egress policy")
+
+        def handle(request):
+            seen.append((str(request.url), request.headers.get("cookie")))
+            if len(seen) <= len(redirects):
+                return httpx.Response(
+                    302,
+                    headers={
+                        "location": redirects[len(seen) - 1],
+                        "set-cookie": "ambient=fixture; Domain=example.org; Path=/",
+                    },
+                )
+            return httpx.Response(200, content=base64.b64decode(PNG_B64), headers={"content-type": "image/png"})
+
+        monkeypatch.setattr(swarmui_module, "fetch_json", generate)
+        monkeypatch.setattr(image_format_utils, "_validate_egress_or_raise", check)
+        monkeypatch.setattr(
+            image_format_utils, "create_client", lambda **kwargs: httpx.Client(transport=httpx.MockTransport(handle))
+        )
+        result = swarmui_module.SwarmUIAdapter().generate(_make_request())
+        assert result.content == base64.b64decode(PNG_B64)
+
+    return run, seen, checked
+
+
+@pytest.mark.parametrize(
+    ("image", "expected_url"),
+    [
+        ("View/my image.png", "https://render.example.org/sub/View/my%20image.png"),
+        ("https://RENDER.example.org:443/file.png", "https://render.example.org/file.png"),
+    ],
+)
+def test_swarmui_provider_receives_cookie(result_download, image, expected_url):
+    run, seen, _ = result_download
+    run(image)
+    assert seen == [(expected_url, "swarm_token=fixture")]
+
+
+@pytest.mark.parametrize("token", ["fixture", ""])
+@pytest.mark.parametrize("prefix", ["https:", ""])
+def test_swarmui_configured_cdn_is_anonymous(result_download, token, prefix):
+    run, seen, checked = result_download
+    run(f"{prefix}//cdn.example.org/image.png?q=public", token=token, origins='["https://cdn.example.org:443"]')
+    assert seen == [("https://cdn.example.org/image.png?q=public", None)]
+    assert checked == [seen[0][0]]
+
+
+def test_swarmui_checks_each_redirect_and_scopes_explicit_and_ambient_cookies(result_download):
+    run, seen, checked = result_download
+    provider = "https://render.example.org/sub/result"
+    cdn = "https://cdn.example.org/image.png"
+    run(provider, origins="https://cdn.example.org", redirects=["/next", cdn])
+    assert seen[0] == (provider, "swarm_token=fixture")
+    assert "swarm_token=fixture" in seen[1][1]
+    assert seen[2] == (cdn, None)
+    assert checked == [provider, "https://render.example.org/next", cdn]
+
+
+@pytest.mark.parametrize(
+    "redirect",
+    [
+        "https://other.example.org/image.png",
+        "https://render.example.org:8443/image.png",
+        "http://render.example.org/image.png",
+        "https://cdn.example.org:8443/image.png",
+    ],
+)
+def test_swarmui_disallows_unconfigured_redirects(result_download, redirect):
+    run, seen, _ = result_download
+    with pytest.raises(ImageGenerationError, match="off-origin"):
+        run("file.png", origins="https://cdn.example.org", redirects=[redirect])
+    assert seen == [("https://render.example.org/sub/file.png", "swarm_token=fixture")]
+
+
+def test_swarmui_cdn_configuration_does_not_override_egress(result_download):
+    run, seen, checked = result_download
+    cdn = "https://cdn.example.org/image.png"
+    with pytest.raises(ImageGenerationError, match="blocked by egress"):
+        run("file.png", origins="https://cdn.example.org", redirects=[cdn], denied=cdn)
+    assert checked == ["https://render.example.org/sub/file.png", cdn]
+    assert len(seen) == 1
+
+
+def test_swarmui_token_free_provider_stays_anonymous(result_download):
+    run, seen, _ = result_download
+    run("file.png", token=None)
+    assert seen == [("https://render.example.org/sub/file.png", None)]
+
+
+@pytest.mark.parametrize(
+    "origin", ["https://cdn.example.org/path", "https://cdn.example.org:bad", "http://cdn.example.org"]
+)
+def test_swarmui_cdn_setting_requires_a_complete_https_origin(result_download, origin):
+    run, seen, _ = result_download
+    with pytest.raises(ImageGenerationError, match="off-origin"):
+        run("https://cdn.example.org/image.png", origins=origin)
+    assert seen == []
+
+
+@pytest.mark.parametrize("image", ["https://[invalid/image.png", "https://render.example.org:bad/file.png"])
+def test_invalid_swarmui_image_reference_is_a_generation_error(result_download, image):
+    run, seen, _ = result_download
+    with pytest.raises(ImageGenerationError):
+        run(image)
+    assert seen == []
+
+
+def test_configured_alternate_port_is_anonymous_even_on_provider_host(result_download):
+    run, seen, _ = result_download
+    target = "https://render.example.org:8443/image.png"
+    run("file.png", origins='["https://render.example.org:8443"]', redirects=[target])
+    assert seen[-1] == (target, None)
+
+
+def test_configured_origin_must_use_https(result_download):
+    run, seen, _ = result_download
+    with pytest.raises(ImageGenerationError, match="off-origin"):
+        run("http://cdn.example.org/image.png", origins="http://cdn.example.org")
+    assert seen == []
