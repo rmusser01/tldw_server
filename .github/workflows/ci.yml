@@ -960,7 +960,6 @@ jobs:
           - name: auth-integration-admin-auth
             paths: >-
               tldw_Server_API/tests/AuthNZ/integration/test_account_lock_postgres.py
-              tldw_Server_API/tests/AuthNZ/integration/test_password_bootstrap_postgres.py
               tldw_Server_API/tests/AuthNZ/integration/test_admin_*.py
               tldw_Server_API/tests/AuthNZ/integration/test_api_key_*.py
               tldw_Server_API/tests/AuthNZ/integration/test_audio_quota_dates_postgres.py
@@ -974,6 +973,7 @@ jobs:
           - name: auth-integration-postgres-profiles
             paths: >-
               tldw_Server_API/tests/AuthNZ/integration/test_pg_migrations_calendar_permissions.py
+              tldw_Server_API/tests/AuthNZ/integration/test_password_bootstrap_postgres.py
               tldw_Server_API/tests/AuthNZ/integration/test_postgres*.py
               tldw_Server_API/tests/AuthNZ/integration/test_profile*.py
           - name: auth-integration-prompts-providers
@@ -2834,7 +2834,6 @@ jobs:
           - name: auth-integration-admin-auth
             paths: >-
               tldw_Server_API/tests/AuthNZ/integration/test_account_lock_postgres.py
-              tldw_Server_API/tests/AuthNZ/integration/test_password_bootstrap_postgres.py
               tldw_Server_API/tests/AuthNZ/integration/test_admin_*.py
               tldw_Server_API/tests/AuthNZ/integration/test_api_key_*.py
               tldw_Server_API/tests/AuthNZ/integration/test_audio_quota_dates_postgres.py
@@ -2848,6 +2847,7 @@ jobs:
           - name: auth-integration-postgres-profiles
             paths: >-
               tldw_Server_API/tests/AuthNZ/integration/test_pg_migrations_calendar_permissions.py
+              tldw_Server_API/tests/AuthNZ/integration/test_password_bootstrap_postgres.py
               tldw_Server_API/tests/AuthNZ/integration/test_postgres*.py
               tldw_Server_API/tests/AuthNZ/integration/test_profile*.py
           - name: auth-integration-prompts-providers
@@ -4379,7 +4379,6 @@ jobs:
           - name: auth-integration-admin-auth
             paths: >-
               tldw_Server_API/tests/AuthNZ/integration/test_account_lock_postgres.py
-              tldw_Server_API/tests/AuthNZ/integration/test_password_bootstrap_postgres.py
               tldw_Server_API/tests/AuthNZ/integration/test_admin_*.py
               tldw_Server_API/tests/AuthNZ/integration/test_api_key_*.py
               tldw_Server_API/tests/AuthNZ/integration/test_audio_quota_dates_postgres.py
@@ -4393,6 +4392,7 @@ jobs:
           - name: auth-integration-postgres-profiles
             paths: >-
               tldw_Server_API/tests/AuthNZ/integration/test_pg_migrations_calendar_permissions.py
+              tldw_Server_API/tests/AuthNZ/integration/test_password_bootstrap_postgres.py
               tldw_Server_API/tests/AuthNZ/integration/test_postgres*.py
               tldw_Server_API/tests/AuthNZ/integration/test_profile*.py
           - name: auth-integration-prompts-providers
