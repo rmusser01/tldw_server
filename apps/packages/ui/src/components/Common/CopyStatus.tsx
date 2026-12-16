@@ -38,7 +38,7 @@ export const CopyStatus: FC<Props> = ({
   const { t } = useTranslation("common")
   const hint = useCopyFailedHint()
   return (
-    <span role="status" className={`text-[11px] ${className}`}>
+    <span role="status" className={`text-caption ${className}`}>
       {status === "copied" ? (
         <span key={attempt} className={copiedLabel ? "text-success" : "sr-only"}>
           {copiedLabel || t("codeCopied", "Copied")}

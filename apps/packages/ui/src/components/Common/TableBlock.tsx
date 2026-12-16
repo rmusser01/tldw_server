@@ -272,25 +272,25 @@ export const TableBlock: FC<TableProps> = ({ children }) => {
       className="not-prose"
     >
       <div className="my-4 bg-surface rounded-xl border border-border overflow-hidden">
-        <div className="flex flex-row px-4 py-2 rounded-t-xl bg-surface2 border-b border-border">
-          <div className="flex min-w-0 items-center gap-2 flex-1">
+        <div className="flex flex-wrap items-center gap-2 px-4 py-2 rounded-t-xl bg-surface2 border-b border-border">
+          <div className="flex min-w-0 flex-1 basis-28 flex-wrap items-center gap-2">
             <TableIcon className="size-4 text-text-muted" />
             <span className="font-mono text-xs text-text-muted">
               Table
             </span>
             {hasMoreRight && (
-              <span className="truncate text-[11px] text-text-muted">
+              <span className="text-caption [overflow-wrap:anywhere] text-text-muted">
                 {t("table.scrollForMore", "Scroll for more columns →")}
               </span>
             )}
           </div>
 
-          <div className="flex items-center gap-1">
+          <div className="flex flex-wrap items-center gap-1">
             <Tooltip title={t("view", "View")}>
               <button
                 type="button"
                 onClick={handleOpenArtifact}
-                className="inline-flex items-center gap-1 rounded-full border border-border bg-surface px-2 py-1 text-[11px] font-medium text-text-muted hover:text-text"
+                className="inline-flex min-h-7 items-center gap-1 rounded-lg border border-border bg-surface px-2 py-1 text-control [@media(pointer:coarse)]:min-h-11 font-medium text-text-muted hover:text-text"
                 aria-label={t("view", "View")}>
                 <ExpandIcon className="size-3" />
                 <span>{t("view", "View")}</span>
@@ -300,7 +300,7 @@ export const TableBlock: FC<TableProps> = ({ children }) => {
               <IconButton
                 ariaLabel={t('table.copyCsv', 'Copy as CSV') as string}
                 onClick={handleCopyCSV}
-                className="flex gap-1.5 items-center rounded bg-none p-1 text-xs text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus transition-colors h-11 w-11 sm:h-7 sm:w-7 sm:min-w-0 sm:min-h-0">
+                className="flex gap-1.5 items-center rounded-lg bg-none p-1 text-xs text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus transition-colors h-11 w-11 sm:h-7 sm:w-7 sm:min-w-0 sm:min-h-0 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11">
                 {copyStatus === "csv" ? (
                   <CopyCheckIcon className="size-4 text-success" />
                 ) : (
@@ -326,7 +326,7 @@ export const TableBlock: FC<TableProps> = ({ children }) => {
                 <IconButton
                   ariaLabel={t('table.downloadCsv', 'Download CSV') as string}
                   onClick={handleDownloadCSV}
-                  className="flex gap-1.5 items-center rounded bg-none p-1 text-xs text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus transition-colors h-11 w-11 sm:h-7 sm:w-7 sm:min-w-0 sm:min-h-0">
+                  className="flex gap-1.5 items-center rounded-lg bg-none p-1 text-xs text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus transition-colors h-11 w-11 sm:h-7 sm:w-7 sm:min-w-0 sm:min-h-0 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11">
                   <DownloadIcon className="size-4" />
                 </IconButton>
               </Tooltip>
