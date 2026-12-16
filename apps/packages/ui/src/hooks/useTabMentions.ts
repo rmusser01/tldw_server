@@ -108,8 +108,15 @@ export const useTabMentions = (
     }
   }, [tabMentionsEnabled])
 
+  const dismissed = React.useRef<MentionPosition | null>(null)
   const handleTextChange = React.useCallback((text: string, cursorPosition: number) => {
-    setMentionPosition(detectMention(text, cursorPosition))
+    const next = detectMention(text, cursorPosition)
+    // Returning focus from Refresh can replay the same textarea selection.
+    const previous = dismissed.current
+    if (previous && next && previous.start === next.start &&
+        previous.end === next.end && previous.query === next.query) return
+    dismissed.current = null
+    setMentionPosition(next)
   }, [detectMention])
 
   // The editor alone opens the picker. A delayed read only updates its data.
@@ -143,8 +150,9 @@ export const useTabMentions = (
   }, [mentionPosition, textareaRef, selectedDocuments])
 
   const closeMentions = React.useCallback(() => {
+    dismissed.current = mentionPosition
     setMentionPosition(null)
-  }, [])
+  }, [mentionPosition])
 
   const addDocument = React.useCallback((doc: TabInfo) => {
     setSelectedDocuments(prev => {

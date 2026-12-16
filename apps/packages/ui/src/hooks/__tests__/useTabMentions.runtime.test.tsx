@@ -66,6 +66,22 @@ describe("refreshing extension tab suggestions", () => {
     return renderHook(() => useTabMentions(React.createRef<HTMLTextAreaElement>())).result
   }
 
+  it("ignores focus return after dismissal until the caret or query changes", async () => {
+    const view = mount()
+    const edit = (text: string, cursor: number) =>
+      act(async () => { view.current.handleTextChange(text, cursor) })
+    await edit("@rel", 4)
+    act(() => view.current.closeMentions())
+    await edit("@rel", 4)
+    expect(view.current.showMentions).toBe(false)
+    expect(query).toHaveBeenCalledOnce()
+    await edit("@rel", 3)
+    expect(view.current.mentionPosition?.query).toBe("re")
+    act(() => view.current.closeMentions())
+    await edit("@ab", 3)
+    expect(view.current.mentionPosition?.query).toBe("ab")
+  })
+
   it("filters the latest tabs against the current query and drops stale choices on failure", async () => {
     const view = mount()
     await act(async () => { await view.current.handleTextChange("@rel", 4) })
