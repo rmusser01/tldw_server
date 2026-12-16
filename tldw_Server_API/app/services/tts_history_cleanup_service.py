@@ -6,6 +6,7 @@ Runs periodic cleanup based on:
   - TTS_HISTORY_MAX_ROWS_PER_USER
   - TTS_HISTORY_PURGE_INTERVAL_HOURS
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -22,6 +23,7 @@ from tldw_Server_API.app.core.DB_Management.backends.base import (
 )
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db.api import create_media_database
+from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.Metrics import get_metrics_registry
 
 _TTS_HISTORY_CLEANUP_NONCRITICAL_EXCEPTIONS = (
@@ -70,9 +72,7 @@ def _int_setting(env_name: str, settings_attr: str, default: int) -> int:
     try:
         return int(raw)
     except (TypeError, ValueError) as exc:
-        logger.bind(error_type=type(exc).__name__).debug(
-            f"tts_history_cleanup: invalid {env_name} value"
-        )
+        logger.bind(error_type=type(exc).__name__).debug(f"tts_history_cleanup: invalid {env_name} value")
         return default
 
 
@@ -99,9 +99,7 @@ def _enumerate_user_ids_from_fs() -> list[str]:
     try:
         base = DatabasePaths.get_user_db_base_dir()
     except _TTS_HISTORY_CLEANUP_NONCRITICAL_EXCEPTIONS as exc:
-        logger.bind(error_type=type(exc).__name__).debug(
-            "tts_history_cleanup: failed to resolve user db base dir"
-        )
+        logger.bind(error_type=type(exc).__name__).debug("tts_history_cleanup: failed to resolve user db base dir")
         return []
     uids: list[str] = []
     try:
@@ -113,16 +111,12 @@ def _enumerate_user_ids_from_fs() -> list[str]:
                 except (TypeError, ValueError):
                     logger.debug("tts_history_cleanup: skipping non-int user dir")
     except _TTS_HISTORY_CLEANUP_NONCRITICAL_EXCEPTIONS as exc:
-        logger.bind(error_type=type(exc).__name__).debug(
-            "tts_history_cleanup: failed to list user dirs"
-        )
+        logger.bind(error_type=type(exc).__name__).debug("tts_history_cleanup: failed to list user dirs")
     if not uids:
         try:
             uids = [str(DatabasePaths.get_single_user_id())]
         except _TTS_HISTORY_CLEANUP_NONCRITICAL_EXCEPTIONS as exc:
-            logger.bind(error_type=type(exc).__name__).debug(
-                "tts_history_cleanup: single_user_id fallback failed"
-            )
+            logger.bind(error_type=type(exc).__name__).debug("tts_history_cleanup: single_user_id fallback failed")
             uids = []
     return sorted(set(uids))
 
@@ -145,10 +139,31 @@ def _purge_with_db(db: Any, user_ids: Iterable[str], retention_days: int, max_ro
             )
             removed_total += removed
         except _TTS_HISTORY_CLEANUP_NONCRITICAL_EXCEPTIONS as exc:
-            logger.bind(error_type=type(exc).__name__).debug(
-                f"tts_history_cleanup: purge failed for user {uid}"
-            )
+            logger.bind(error_type=type(exc).__name__).debug(f"tts_history_cleanup: purge failed for user {uid}")
     return removed_total
+
+
+def _cleanup_once(retention_days: int, max_rows: int) -> int:
+    """Open, purge and release each database on the same worker thread."""
+    probe = _create_cleanup_db(str(DatabasePaths.get_media_db_path(DatabasePaths.get_single_user_id())))
+    try:
+        if probe.backend_type.name.lower() == "postgresql":
+            return _purge_with_db(probe, probe.list_tts_history_user_ids(), retention_days, max_rows)
+    finally:
+        probe.close_connection()
+
+    removed = 0
+    for uid in _enumerate_user_ids_from_fs():
+        db = _create_cleanup_db(str(DatabasePaths.get_media_db_path(uid)))
+        try:
+            removed += db.purge_tts_history_for_user(
+                user_id=str(uid),
+                retention_days=retention_days,
+                max_rows=max_rows,
+            )
+        finally:
+            db.close_connection()
+    return removed
 
 
 async def run_tts_history_cleanup_loop(stop_event: asyncio.Event | None = None) -> None:
@@ -171,35 +186,12 @@ async def run_tts_history_cleanup_loop(stop_event: asyncio.Event | None = None) 
     while True:
         if stop_event is not None and stop_event.is_set():
             break
-        removed_total = 0
         try:
-            probe_db = _create_cleanup_db(
-                str(DatabasePaths.get_media_db_path(DatabasePaths.get_single_user_id()))
-            )
-            if probe_db.backend_type.name.lower() == "postgresql":
-                user_ids = probe_db.list_tts_history_user_ids()
-                removed_total = _purge_with_db(probe_db, user_ids, retention_days, max_rows)
-            else:
-                probe_db.close_connection()
-                user_ids = _enumerate_user_ids_from_fs()
-                for uid in user_ids:
-                    db_path = DatabasePaths.get_media_db_path(uid)
-                    db = _create_cleanup_db(str(db_path))
-                    try:
-                        removed_total += db.purge_tts_history_for_user(
-                            user_id=str(uid),
-                            retention_days=retention_days,
-                            max_rows=max_rows,
-                        )
-                    finally:
-                        db.close_connection()
-                probe_db = None
+            removed_total = await await_owned_worker(asyncio.to_thread(_cleanup_once, retention_days, max_rows))
             if removed_total:
                 logger.info(f"TTS history cleanup removed={removed_total}")
         except _TTS_HISTORY_CLEANUP_NONCRITICAL_EXCEPTIONS as exc:
-            logger.bind(error_type=type(exc).__name__).debug(
-                "TTS history cleanup loop failed"
-            )
+            logger.bind(error_type=type(exc).__name__).debug("TTS history cleanup loop failed")
             try:
                 get_metrics_registry().increment(
                     "app_exception_events_total",
@@ -207,12 +199,6 @@ async def run_tts_history_cleanup_loop(stop_event: asyncio.Event | None = None) 
                 )
             except _TTS_HISTORY_CLEANUP_NONCRITICAL_EXCEPTIONS:
                 logger.debug("metrics increment failed for tts_history_cleanup")
-        finally:
-            try:
-                if "probe_db" in locals() and probe_db is not None:
-                    probe_db.close_connection()
-            except _TTS_HISTORY_CLEANUP_NONCRITICAL_EXCEPTIONS:
-                pass
 
         if stop_event is not None:
             with contextlib.suppress(asyncio.TimeoutError):

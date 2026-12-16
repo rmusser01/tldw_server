@@ -12,7 +12,6 @@ from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
 from tldw_Server_API.app.api.v1.endpoints.notifications import router as notifications_router
-from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.AuthNZ.permissions import (
     NOTIFICATIONS_CONTROL,
     NOTIFICATIONS_READ,
@@ -20,9 +19,9 @@ from tldw_Server_API.app.core.AuthNZ.permissions import (
     TASKS_READ,
 )
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
-from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
+from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.config import settings
-
+from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 
 pytestmark = pytest.mark.unit
 
@@ -59,15 +58,17 @@ class _LoopErrorSSEStream:
             yield "data: {}\n\n"
 
 
-async def _advance_stream(response, *, until=None, steps: int = 10) -> None:
+async def _advance_stream(response, *, until) -> None:
+    """Wait for the observed result even when a read runs on another thread."""
     iterator = response.body_iterator
+
+    async def consume() -> None:
+        async for _ in iterator:
+            if until():
+                return
+
     try:
-        for _ in range(steps):
-            with contextlib.suppress(StopAsyncIteration):
-                await anext(iterator)
-            await asyncio.sleep(0)
-            if until is not None and until():
-                break
+        await asyncio.wait_for(consume(), timeout=5)
     finally:
         with contextlib.suppress(BaseException):
             await iterator.aclose()
@@ -134,9 +135,9 @@ async def test_notifications_stream_sanitizes_loop_error_log(monkeypatch):
     monkeypatch.setattr(
         notifications_endpoint.CollectionsDatabase,
         "for_user",
-        staticmethod(lambda **_kwargs: (_ for _ in ()).throw(
-            RuntimeError("notifications db leaked /private/notifications.db")
-        )),
+        staticmethod(
+            lambda **_kwargs: (_ for _ in ()).throw(RuntimeError("notifications db leaked /private/notifications.db"))
+        ),
     )
 
     response = await notifications_endpoint.stream_notifications(
@@ -292,3 +293,85 @@ def test_notifications_stream_rejects_invalid_last_event_id(notifications_sse_ap
 
     assert response.status_code == 400
     assert response.json().get("detail") == "invalid_last_event_id"
+
+
+def test_browser_notification_reads_stay_off_event_loop(notifications_sse_app, monkeypatch):
+    """Track the actual store calls from the HTTP dependency, inbox and live stream."""
+    blocking = set()
+    observed = set()
+
+    def observe(name, method):
+        def record(*args, **kwargs):
+            observed.add(name)
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                pass  # A database worker has no running event loop.
+            else:
+                blocking.add(name)
+            return method(*args, **kwargs)
+
+        return record
+
+    methods = {
+        "__init__",
+        "list_user_notifications",
+        "count_user_notifications",
+        "count_unread_user_notifications",
+        "get_notification_preferences",
+        "get_user_notifications_window_floor_id",
+        "list_user_notifications_after_id",
+    }
+    for name in methods:
+        monkeypatch.setattr(CollectionsDatabase, name, observe(name, getattr(CollectionsDatabase, name)))
+
+    with TestClient(notifications_sse_app) as client:
+        for path in ("", "/unread-count", "/preferences", "/stream?after=1"):
+            assert client.get(f"/api/v1/notifications{path}").status_code == 200
+
+    assert observed == methods
+    assert not blocking
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pause_at", ["open", "read"])
+async def test_cancelled_notification_stream_closes_after_database_work(monkeypatch, pause_at):
+    """A disconnect must drain a pending open or read before releasing the handle."""
+    import threading
+
+    from tldw_Server_API.app.api.v1.endpoints import notifications
+
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    resume = threading.Event()
+    lifecycle = []
+
+    def pause(stage):
+        if stage == pause_at:
+            loop.call_soon_threadsafe(entered.set)
+            if not resume.wait(timeout=5):
+                raise TimeoutError("test did not release the database operation")
+            lifecycle.append("finished")
+
+    def read(**kwargs):
+        pause("read")
+        return []
+
+    def open_db(**kwargs):
+        pause("open")
+        return SimpleNamespace(list_user_notifications_after_id=read, close=lambda: lifecycle.append("closed"))
+
+    monkeypatch.setattr(CollectionsDatabase, "for_user", staticmethod(open_db))
+    monkeypatch.setattr(notifications._streams, "SSEStream", _LoopErrorSSEStream)
+    response = await notifications.stream_notifications(after=0, last_event_id=None, db=SimpleNamespace(user_id=882))
+    iterator = response.body_iterator
+    await iterator.__anext__()
+    await asyncio.wait_for(entered.wait(), timeout=5)
+    closing = asyncio.create_task(iterator.aclose())
+    try:
+        await asyncio.sleep(0)
+        assert not lifecycle
+    finally:
+        resume.set()
+        await asyncio.wait_for(closing, timeout=5)
+    assert lifecycle == ["finished", "closed"]
