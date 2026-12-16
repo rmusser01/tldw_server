@@ -251,7 +251,7 @@ export const QuickChatHelperModal: React.FC<Props> = ({ open, onClose, getTutori
           <span
             role="status"
             aria-live="polite"
-            className={`inline-flex items-center gap-1 rounded-full border px-2 py-1 text-[11px] font-medium ${connectionBadgeClass}`}
+            className={`inline-flex items-center gap-1 rounded-full border px-2 py-1 text-caption font-medium ${connectionBadgeClass}`}
           >
             <span className={`h-1.5 w-1.5 rounded-full ${connectionDotClass}`} />
             <span>{connectionLabel}</span>

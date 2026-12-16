@@ -37,20 +37,20 @@ export const MyChatIdentityMenu: React.FC<MyChatIdentityMenuProps> = ({
       aria-label="My Chat Identity"
       className={`px-3 py-2 ${className ?? ""}`.trim()}
     >
-      <h3 className="text-[11px] font-semibold uppercase tracking-wide text-text-subtle">
+      <h3 className="text-label font-semibold uppercase tracking-wide text-text-subtle">
         My Chat Identity
       </h3>
       <div className="mt-2 flex flex-col gap-1">
         <button
           type="button"
-          className="w-full rounded-md px-2 py-1 text-left text-xs font-medium text-text hover:bg-surface2"
+          className="min-h-7 w-full rounded-lg px-2 py-1 text-left text-control [@media(pointer:coarse)]:min-h-11 font-medium text-text hover:bg-surface2"
           onClick={(event) => stopMenuEvent(event, onDisplayName)}
         >
           {displayNameLabel}
         </button>
         <button
           type="button"
-          className="w-full rounded-md px-2 py-1 text-left text-xs font-medium text-text hover:bg-surface2"
+          className="min-h-7 w-full rounded-lg px-2 py-1 text-left text-control [@media(pointer:coarse)]:min-h-11 font-medium text-text hover:bg-surface2"
           onClick={(event) => stopMenuEvent(event, onImage)}
         >
           {imageLabel}
@@ -58,7 +58,7 @@ export const MyChatIdentityMenu: React.FC<MyChatIdentityMenuProps> = ({
         {clearImageLabel && onClearImage ? (
           <button
             type="button"
-            className="w-full rounded-md px-2 py-1 text-left text-xs font-medium text-text hover:bg-surface2"
+            className="min-h-7 w-full rounded-lg px-2 py-1 text-left text-control [@media(pointer:coarse)]:min-h-11 font-medium text-text hover:bg-surface2"
             onClick={(event) => stopMenuEvent(event, onClearImage)}
           >
             {clearImageLabel}
@@ -66,7 +66,7 @@ export const MyChatIdentityMenu: React.FC<MyChatIdentityMenuProps> = ({
         ) : null}
         <button
           type="button"
-          className="w-full rounded-md px-2 py-1 text-left text-xs font-medium text-text hover:bg-surface2"
+          className="min-h-7 w-full rounded-lg px-2 py-1 text-left text-control [@media(pointer:coarse)]:min-h-11 font-medium text-text hover:bg-surface2"
           onClick={(event) => stopMenuEvent(event, onPromptTemplates)}
         >
           {promptTemplatesLabel}

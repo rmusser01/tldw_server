@@ -63,8 +63,8 @@ const triggerBaseClass =
 
 const toneClass = {
   ready: "text-text-muted hover:bg-surface2 hover:text-text",
-  partial: "bg-warning/10 text-warning hover:bg-warning/20",
-  blocked: "bg-error/10 text-error hover:bg-error/20",
+  partial: "bg-warn/10 text-warn hover:bg-warn/20",
+  blocked: "bg-danger/10 text-danger hover:bg-danger/20",
   loading: "text-text-muted hover:bg-surface2 hover:text-text"
 } as const
 
@@ -436,8 +436,8 @@ export const ConversationContextPopover: React.FC<
             readiness.tone === "ready"
               ? "bg-success/10 text-success"
               : readiness.tone === "partial" || readiness.tone === "loading"
-                ? "bg-warning/10 text-warning"
-                : "bg-error/10 text-error"
+                ? "bg-warn/10 text-warn"
+                : "bg-danger/10 text-danger"
           }`}>
           {readiness.label}
         </span>
@@ -531,7 +531,7 @@ export const ConversationContextPopover: React.FC<
       />
 
       {assetOptionsError ? (
-        <div className="border-t border-border py-2 text-error">
+        <div className="border-t border-border py-2 text-danger">
           {assetOptionsError}
         </div>
       ) : null}

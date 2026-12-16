@@ -47,7 +47,7 @@ export const ManagedMarkdownImage: React.FC<ManagedMarkdownImageProps> = ({
 
   if (error) {
     return (
-      <span className="inline-flex items-center gap-2 rounded-md border border-border bg-surface2 px-2 py-1 text-[11px] text-text-muted">
+      <span className="inline-flex max-w-full flex-wrap items-center gap-2 rounded-lg border border-border bg-surface2 px-2 py-1 text-caption [overflow-wrap:anywhere] text-text-muted">
         {`Image unavailable: ${alt || "image"}`}
       </span>
     )
@@ -55,7 +55,7 @@ export const ManagedMarkdownImage: React.FC<ManagedMarkdownImageProps> = ({
 
   if (!src) {
     return (
-      <span className="inline-flex items-center gap-2 rounded-md border border-border bg-surface2 px-2 py-1 text-[11px] text-text-muted">
+      <span className="inline-flex max-w-full flex-wrap items-center gap-2 rounded-lg border border-border bg-surface2 px-2 py-1 text-caption [overflow-wrap:anywhere] text-text-muted">
         Loading image...
       </span>
     )

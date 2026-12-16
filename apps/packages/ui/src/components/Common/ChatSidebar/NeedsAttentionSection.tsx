@@ -80,7 +80,7 @@ export const NeedsAttentionSection: React.FC<NeedsAttentionSectionProps> = ({
           </span>
           <span
             data-testid="chat-sidebar-needs-attention-count"
-            className="rounded-full border border-border bg-surface2 px-1.5 py-0.5 text-[10px] font-medium text-text tabular-nums"
+            className="rounded-full border border-border bg-surface2 px-1.5 py-0.5 text-caption font-medium text-text tabular-nums"
           >
             {items.length}
           </span>
@@ -120,7 +120,7 @@ export const NeedsAttentionSection: React.FC<NeedsAttentionSectionProps> = ({
                     <span className="block truncate text-xs font-medium text-text">
                       {item.title}
                     </span>
-                    <span className="block text-[10px] text-text-muted">
+                    <span className="block text-caption text-text-muted">
                       {item.label}
                     </span>
                   </span>

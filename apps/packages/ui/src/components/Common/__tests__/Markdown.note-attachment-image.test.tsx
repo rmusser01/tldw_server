@@ -48,7 +48,7 @@ describe("Markdown note attachment images", () => {
     render(<Markdown message="![shot](/api/v1/notes/22/attachments/shot.png)" />)
 
     await waitFor(() => {
-      expect(screen.getByText("Image unavailable: shot")).toBeInTheDocument()
+      expect(screen.getByText("Image unavailable: shot")).toHaveClass("text-caption", "[overflow-wrap:anywhere]")
     })
   })
 

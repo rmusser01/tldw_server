@@ -264,7 +264,7 @@ describe("ConversationContextPopover", () => {
       />
     )
     expect(screen.getByText("Character lore not previewed")).toBeInTheDocument()
-    expect(screen.getByText("Not previewed")).toBeInTheDocument()
+    expect(screen.getByText("Not previewed")).toHaveClass("bg-warn/10", "text-warn")
   })
 
   it("does not block blank chat when no context assets are selected", () => {

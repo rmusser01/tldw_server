@@ -83,6 +83,7 @@ describe("ChatQueuePanel", () => {
     )
 
     expect(screen.getByText("1 queued")).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "View queue" })).toHaveClass("text-control", "min-h-7")
     expect(screen.getByText(/Summarize the prior answer/)).toBeInTheDocument()
 
     await user.click(screen.getByRole("button", { name: "View queue" }))
@@ -230,7 +231,7 @@ describe("ChatQueuePanel", () => {
       onClearAll={vi.fn()}
     />)
 
-    expect(screen.getByText("Could not run this queued request. Review it and try again.")).toBeInTheDocument()
+    expect(screen.getByText("Could not run this queued request. Review it and try again.")).toHaveClass("text-warn")
     expect(screen.queryByText(/GET \/api/)).not.toBeInTheDocument()
   })
 })

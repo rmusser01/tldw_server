@@ -1282,7 +1282,7 @@ export const NotesDockPanel: React.FC = () => {
                             <p className="truncate text-xs font-medium text-text">
                               {note.title || t("option:notesSearch.untitledNote", "Untitled note")}
                             </p>
-                            <p className="line-clamp-2 text-[11px] text-text-subtle">
+                            <p className="line-clamp-2 text-caption text-text-subtle">
                               {archivePreviews.get(note) || t("option:notesDock.empty", "No content")}
                             </p>
                             {note.keywords && note.keywords.length > 0 && (
@@ -1405,7 +1405,7 @@ export const NotesDockPanel: React.FC = () => {
               <div
                 role="alert"
                 aria-label={t("option:notesSearch.saveStatusAriaLabel", "Note save status")}
-                className="mt-2 flex flex-wrap items-center gap-2 rounded border border-danger/50 bg-danger/10 px-2 py-1 text-[11px] text-danger"
+                className="mt-2 flex flex-wrap items-center gap-2 rounded border border-danger/50 bg-danger/10 px-2 py-1 text-caption text-danger"
               >
                 <span className="min-w-0 flex-1">
                   {t(

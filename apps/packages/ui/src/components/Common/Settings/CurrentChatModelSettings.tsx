@@ -853,7 +853,7 @@ export const CurrentChatModelSettings = ({
           <div className="flex flex-col min-w-0">
             <span className="truncate">{optionDisplay}</span>
             {(hasVision || hasTools || hasFast) && (
-              <div className="mt-0.5 flex flex-wrap gap-1 text-[10px]">
+              <div className="mt-0.5 flex flex-wrap gap-1 text-caption">
                 {hasVision && (
                   <span className="rounded-full bg-primary/10 px-1.5 py-0.5 text-primary">
                     Vision
@@ -878,7 +878,7 @@ export const CurrentChatModelSettings = ({
       if (!groups.has(providerKey)) {
         groups.set(providerKey, {
           label: (
-            <div className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wide text-text-subtle">
+            <div className="flex items-center gap-1.5 text-label font-medium uppercase tracking-wide text-text-subtle">
               <ProviderIcons provider={providerIconKey} className="h-3 w-3" />
               <span>{providerLabel}</span>
             </div>
@@ -1153,7 +1153,7 @@ export const CurrentChatModelSettings = ({
         {modalContextHolder}
         <div className="mb-3 space-y-2">
           {!sceneOnly ? (
-            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-text-muted">
+            <div className="flex flex-wrap items-center gap-1.5 text-caption text-text-muted">
               <span className="rounded border border-border bg-surface2 px-2 py-0.5 font-medium text-text">
                 {t("modelSettings.scopePillConversation", "This conversation")}
               </span>

@@ -125,7 +125,7 @@ const NotesCollectionControls: React.FC<NotesCollectionControlsProps> = ({
         {isMoodboardsFetching && <Spin size="small" />}
       </div>
       {moodboardListError && (
-        <div className="rounded-md border border-error/30 bg-error/5 p-2 text-sm text-text" role="alert" data-testid="notes-collection-list-error">
+        <div className="rounded-md border border-danger/30 bg-danger/5 p-2 text-sm text-text" role="alert" data-testid="notes-collection-list-error">
           <p>{moodboardListError}</p>
           <Button
             size="small"
