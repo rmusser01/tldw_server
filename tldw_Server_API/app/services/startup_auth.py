@@ -4,6 +4,7 @@ Auth services initialization extracted from the application lifespan startup.
 
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Awaitable, Callable
 from importlib import import_module
 from types import ModuleType
@@ -128,7 +129,7 @@ async def init_auth_services() -> object:
         from tldw_Server_API.app.core.AuthNZ.repos.mcp_hub_repo import McpHubRepo
 
         await McpHubRepo(db_pool).ensure_ready()
-    except (*_STARTUP_GUARD_EXCEPTIONS, ImportError) as exc:
+    except (*_STARTUP_GUARD_EXCEPTIONS, ImportError, sqlite3.Error) as exc:
         logger.bind(exception_type=type(exc).__name__).warning(
             "App Startup: MCP Hub schema is not ready. Check AuthNZ migrations/bootstrap."
         )

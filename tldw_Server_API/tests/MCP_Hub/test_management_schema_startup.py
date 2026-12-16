@@ -158,6 +158,30 @@ async def test_sqlite_missing_schema_then_retry_and_reopen(tmp_path, monkeypatch
             await db.close()
 
 
+async def test_startup_survives_sqlite_error_during_optional_mcp_hub_check(tmp_path, monkeypatch):
+    import sqlite3
+
+    monkeypatch.setenv("TLDW_USER_DB_BACKEND", "sqlite")
+    path = tmp_path / "startup_sqlite_err.db"
+    db = _pool(f"sqlite:///{path}")
+    try:
+        await db.initialize()
+        await asyncio.to_thread(ensure_authnz_tables, path)
+        monkeypatch.setattr(startup_auth, "_get_startup_db_pool", AsyncMock(return_value=db))
+        monkeypatch.setattr(startup_auth, "_ensure_pg_extras", AsyncMock())
+        monkeypatch.setattr(startup_auth, "refresh_provider_override_snapshot", AsyncMock(return_value=None))
+        monkeypatch.setattr(initialize, "ensure_authnz_schema_ready_once", AsyncMock())
+        monkeypatch.setattr(initialize, "ensure_single_user_rbac_seed_if_needed", AsyncMock())
+        with monkeypatch.context() as patch:
+            patch.setattr(db, "fetchall", AsyncMock(side_effect=sqlite3.OperationalError("database is locked")))
+            returned = await startup_auth.init_auth_services()
+            assert returned is db
+        # Subsequent Hub call retries and succeeds cleanly.
+        await McpHubRepo(db).ensure_ready()
+    finally:
+        await db.close()
+
+
 @pytest.mark.postgres
 @pytest.mark.parametrize("fault", ["core", "ddl", "incomplete"])
 async def test_incomplete_pg_ensure_never_marks_pool_ready(pg_temp_db, monkeypatch, fault):
