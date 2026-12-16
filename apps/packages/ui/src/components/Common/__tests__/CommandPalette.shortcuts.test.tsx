@@ -179,7 +179,7 @@ describe("CommandPalette shortcut hints", () => {
     expect(transitions).not.toHaveBeenCalled()
 
     window.dispatchEvent(new CustomEvent("tldw:open-command-palette"))
-    const searchInput = await screen.findByRole("textbox", {
+    const searchInput = await screen.findByRole("combobox", {
       name: "Search commands"
     })
     fireEvent.change(searchInput, { target: { value: "Favorite prompt" } })
@@ -350,7 +350,7 @@ describe("CommandPalette shortcut hints", () => {
 
     window.dispatchEvent(new CustomEvent("tldw:open-command-palette"))
 
-    const searchInput = await screen.findByRole("textbox", {
+    const searchInput = await screen.findByRole("combobox", {
       name: "Search commands"
     })
     expect(searchInput).toHaveFocus()
@@ -387,7 +387,7 @@ describe("CommandPalette shortcut hints", () => {
     fireEvent.keyDown(composer, { key: "k", ctrlKey: true })
 
     expect(
-      await screen.findByRole("textbox", { name: "Search commands" })
+      await screen.findByRole("combobox", { name: "Search commands" })
     ).toHaveFocus()
 
     fireEvent.keyDown(document, { key: "Escape" })

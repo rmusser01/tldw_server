@@ -86,6 +86,7 @@ export function matchesShortcut(
   event: KeyboardEvent,
   shortcut: Pick<Shortcut, "key" | "modifiers">
 ): boolean {
+  if (event.isComposing) return false
   const { key, modifiers } = shortcut
 
   // Check key (case-insensitive for letters)

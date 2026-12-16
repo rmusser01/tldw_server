@@ -31,6 +31,7 @@ const messageState = vi.hoisted(() => ({
 // Keep both production layouts, nested override effects, palette hosts/renderers,
 // shortcut listeners, and help host/store real. Other shell surfaces are unrelated.
 vi.mock("antd", () => ({
+  message: { error: vi.fn(), success: vi.fn(), warning: vi.fn(), info: vi.fn() },
   Drawer: () => null,
   Tooltip: ({ children }: { children: React.ReactNode }) => <>{children}</>
 }))
@@ -181,7 +182,7 @@ it("keeps the palette input and focus while actual setup becomes the pending hom
   expect(screen.queryByTestId("shell-header")).not.toBeInTheDocument()
   expect(routeState.homeRequested).not.toHaveBeenCalled()
   fireEvent.keyDown(setupLoader, { key: "k", ctrlKey: true })
-  const input = await screen.findByRole("textbox", { name: "Search commands" })
+  const input = await screen.findByRole("combobox", { name: "Search commands" })
   await waitFor(() => expect(input).toHaveFocus())
   fireEvent.change(input, { target: { value: "go to settings" } })
 
@@ -203,14 +204,14 @@ it("keeps the palette input and focus while actual setup becomes the pending hom
   await waitFor(() => expect(routeState.homeRequested).toHaveBeenCalledTimes(1))
   expect(setupLoader.isConnected).toBe(false)
   expect(input.isConnected).toBe(true)
-  expect(screen.getByRole("textbox", { name: "Search commands" })).toBe(input)
+  expect(screen.getByRole("combobox", { name: "Search commands" })).toBe(input)
   expect(input).toHaveValue("go to settings")
   expect(input).toHaveFocus()
 
   await act(async () => { routeState.resolveHome?.() })
   expect(await screen.findByTestId("home-ready")).toBeInTheDocument()
   expect(homeLoader.isConnected).toBe(false)
-  expect(screen.getByRole("textbox", { name: "Search commands" })).toBe(input)
+  expect(screen.getByRole("combobox", { name: "Search commands" })).toBe(input)
   expect(input).toHaveValue("go to settings")
   expect(input).toHaveFocus()
 })

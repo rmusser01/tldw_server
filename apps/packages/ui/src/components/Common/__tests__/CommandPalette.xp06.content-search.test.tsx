@@ -60,7 +60,7 @@ const renderPalette = async (providers: CommandPaletteContentProvider[]) => {
   )
   window.dispatchEvent(new CustomEvent("tldw:open-command-palette"))
   await screen.findByRole("dialog")
-  return screen.getByRole("textbox", { name: "Search commands" })
+  return screen.getByRole("combobox", { name: "Search commands" })
 }
 
 const groupItems = (label: string) => {
@@ -147,6 +147,33 @@ describe("CommandPalette chats and notes (XP-06)", () => {
     expect(open).toHaveBeenCalledTimes(1)
   })
 
+  it("keeps focus on search through composition, Tab, scrolling and no matches", async () => {
+    const input = await renderPalette([])
+    await waitFor(() => expect(input).toHaveFocus())
+    const list = screen.getByRole("listbox", { name: "Search commands" })
+    const options = screen.getAllByRole("option")
+    expect(list.id).toBeTruthy()
+    expect(input).toHaveAttribute("aria-controls", list.id)
+    expect(input).toHaveAttribute("aria-expanded", "true")
+    expect(options.every(option => option.tabIndex === -1)).toBe(true)
+    for (const key of ["ArrowDown", "Escape", "Enter"]) {
+      expect(fireEvent.keyDown(input, { key, isComposing: true })).toBe(true)
+      expect(input).toHaveFocus()
+      expect(input).toHaveAttribute("aria-activedescendant", options[0].id)
+    }
+    fireEvent.keyDown(input, { key: "ArrowDown" })
+    fireEvent.mouseEnter(options[0])
+    expect(input).toHaveAttribute("aria-activedescendant", options[1].id)
+    fireEvent.keyDown(input, { key: "Tab" })
+    expect(input).toHaveFocus()
+    fireEvent.change(input, { target: { value: "zzz-only-content" } })
+    expect(input).toHaveAttribute("aria-expanded", "false")
+    expect(input).not.toHaveAttribute("aria-controls")
+    expect(input).not.toHaveAttribute("aria-activedescendant")
+    expect(screen.queryByRole("listbox")).toBeNull()
+    expect(screen.getByRole("status")).toHaveTextContent("No results found")
+  })
+
   it("runs the command it highlights, in the order shown", async () => {
     const onNewChat = vi.fn()
     render(
@@ -156,7 +183,7 @@ describe("CommandPalette chats and notes (XP-06)", () => {
     )
     window.dispatchEvent(new CustomEvent("tldw:open-command-palette"))
     await screen.findByRole("dialog")
-    const input = screen.getByRole("textbox", { name: "Search commands" })
+    const input = screen.getByRole("combobox", { name: "Search commands" })
 
     const options = screen.getAllByRole("option")
     const newChatIndex = options.findIndex((option) => option.getAttribute("data-command-id") === "action-new-chat")
@@ -183,7 +210,7 @@ describe("CommandPalette chats and notes (XP-06)", () => {
     )
     window.dispatchEvent(new CustomEvent("tldw:open-command-palette"))
     await screen.findByRole("dialog")
-    const input = screen.getByRole("textbox", { name: "Search commands" })
+    const input = screen.getByRole("combobox", { name: "Search commands" })
 
     fireEvent.change(input, { target: { value: "new note" } })
     const option = screen.getByRole("option", { name: /New note/ })
@@ -197,7 +224,7 @@ describe("CommandPalette chats and notes (XP-06)", () => {
     const first = screen.getByTestId("address").textContent
     window.dispatchEvent(new CustomEvent("tldw:open-command-palette"))
     await screen.findByRole("dialog")
-    const again = screen.getByRole("textbox", { name: "Search commands" })
+    const again = screen.getByRole("combobox", { name: "Search commands" })
     fireEvent.change(again, { target: { value: "new note" } })
     fireEvent.keyDown(again, { key: "Enter" })
     await waitFor(() => expect(screen.getByTestId("address").textContent).not.toBe(first))
@@ -220,17 +247,19 @@ describe("CommandPalette chats and notes (XP-06)", () => {
     )
     window.dispatchEvent(new CustomEvent("tldw:open-command-palette"))
     await screen.findByRole("dialog")
-    const input = screen.getByRole("textbox", { name: "Search commands" })
+    const input = screen.getByRole("combobox", { name: "Search commands" })
 
     fireEvent.change(input, { target: { value: "notes" } })
     const highlighted = () =>
       screen.getAllByRole("option").find((option) => option.getAttribute("aria-selected") === "true")
     expect(highlighted()).toHaveAttribute("data-command-id", "nav-notes")
+    expect(document.getElementById(input.getAttribute("aria-activedescendant")!)).toBe(highlighted())
     // The Notes group lands above Navigation while the user reaches for Enter.
     await waitFor(() => expect(groupItems("Notes")).toHaveLength(1), {
       timeout: COMMAND_PALETTE_CONTENT_DEBOUNCE_MS + 1000
     })
     expect(highlighted()).toHaveAttribute("data-command-id", "nav-notes")
+    expect(document.getElementById(input.getAttribute("aria-activedescendant")!)).toBe(highlighted())
 
     fireEvent.keyDown(input, { key: "Enter" })
     expect(openNote).not.toHaveBeenCalled()
@@ -334,7 +363,7 @@ describe("CommandPalette chats and notes (XP-06)", () => {
     )
     window.dispatchEvent(new CustomEvent("tldw:open-command-palette"))
     await screen.findByRole("dialog")
-    const input = screen.getByRole("textbox", { name: "Search commands" })
+    const input = screen.getByRole("combobox", { name: "Search commands" })
     fireEvent.change(input, { target: { value: "zzz-only-content" } })
     expect(await screen.findByText("Note old")).toBeInTheDocument()
 

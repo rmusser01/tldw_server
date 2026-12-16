@@ -33,6 +33,7 @@ import {
   formatShortcut,
   type ShortcutModifier
 } from "@/hooks/useKeyboardShortcuts"
+import { comboboxOptionId, useComposerCombobox } from "@/hooks/useComposerCombobox"
 import { useShortcutConfig } from "@/hooks/keyboard/useShortcutConfig"
 import type { KeyboardShortcut as ConfiguredKeyboardShortcut } from "@/hooks/keyboard/useKeyboardShortcuts"
 import {
@@ -252,11 +253,14 @@ export function CommandPalette({
     location.hash
   ])
   useIsomorphicLayoutEffect(() => {
+    // The lazy host unmounts the palette and retires its request on route changes.
+    // Disposing it here would cancel the first open during Strict Mode effect replay.
+    if (openRequest) return
     setOpen(false)
     return () => {
       focusReturnRef.current?.dispose()
     }
-  }, [route])
+  }, [route, openRequest])
   useIsomorphicLayoutEffect(() => {
     if (open) focusReturnRef.current?.setRoot(paletteRootRef.current)
   }, [open, openRequest])
@@ -851,13 +855,17 @@ export function CommandPalette({
     [groupedCommands]
   )
 
+  const { listboxId, inputProps } = useComposerCombobox({
+    open, count: orderedCommands.length, activeIndex: selectedIndex
+  })
+
   // The highlight follows a command, not a row: when chats and notes arrive
   // above it, the command the user saw highlighted is still the one Enter
   // runs. If it is gone, the row index is clamped instead.
   const highlightedIdRef = useRef<string | null>(null)
   const shownIds = useMemo(() => orderedCommands.map((command) => command.id).join("\n"), [orderedCommands])
   const shownIdsRef = useRef(shownIds)
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     let nextIndex = selectedIndex
     if (shownIdsRef.current !== shownIds && highlightedIdRef.current != null) {
       const keptIndex = orderedCommands.findIndex((command) => command.id === highlightedIdRef.current)
@@ -875,7 +883,7 @@ export function CommandPalette({
   }, [orderedCommands, selectedIndex, shownIds])
 
   // Reset selection when filtered results change
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     setSelectedIndex(0)
   }, [query])
 
@@ -897,11 +905,11 @@ export function CommandPalette({
   }, [open, openRequest])
 
   // Scroll selected item into view
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (!listRef.current) return
     const selected = listRef.current.querySelector('[data-selected="true"]')
-    selected?.scrollIntoView({ block: "nearest" })
-  }, [selectedIndex])
+    selected?.scrollIntoView?.({ block: "nearest" })
+  }, [selectedIndex, shownIds, open])
 
   const executeCommand = useCallback((command: CommandItem) => {
     if (command.targetPath) {
@@ -914,6 +922,7 @@ export function CommandPalette({
 
   // Handle keyboard navigation
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
+    if (e.nativeEvent.isComposing) return
     if (e.key === "Tab") {
       const palette = listRef.current?.parentElement
       if (!palette) return
@@ -924,7 +933,7 @@ export function CommandPalette({
         palette.querySelectorAll<HTMLElement>(focusableSelectors)
       ).filter(
         (el) =>
-          !el.hasAttribute("disabled") &&
+          el.tabIndex >= 0 && !el.hasAttribute("disabled") &&
           el.getAttribute("aria-hidden") !== "true"
       )
 
@@ -954,6 +963,7 @@ export function CommandPalette({
       return
     }
 
+    if (e.target !== inputRef.current) return
     switch (e.key) {
       case "ArrowDown":
         e.preventDefault()
@@ -1022,13 +1032,16 @@ export function CommandPalette({
           <Search className="size-5 text-text-subtle" />
           <input
             ref={inputRef}
+            role="combobox"
+            aria-expanded={orderedCommands.length > 0}
+            {...inputProps}
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             aria-label={t("common:commandPalette.searchCommands", "Search commands")}
             placeholder={t("common:commandPalette.placeholder", "Search commands, settings, and prompts…")}
             className={cn(
-              "flex-1 rounded-md bg-transparent text-base text-text placeholder:text-text-subtle",
+              "min-w-0 flex-1 rounded-md bg-transparent text-base text-text placeholder:text-text-subtle",
               focusRingClasses
             )}
             autoComplete="off"
@@ -1044,7 +1057,9 @@ export function CommandPalette({
         <div
           ref={listRef}
           className="max-h-[60vh] overflow-y-auto p-2"
-          role="listbox"
+          id={listboxId}
+          role={orderedCommands.length ? "listbox" : undefined}
+          aria-label={orderedCommands.length ? t("common:commandPalette.searchCommands", "Search commands") : undefined}
         >
           {orderedCommands.length === 0 ? (
             <div className="px-4 py-8 text-center text-sm text-text-subtle" role="status">
@@ -1061,7 +1076,7 @@ export function CommandPalette({
                   .reduce((sum, cat) => sum + (groupedCommands[cat]?.length ?? 0), 0)
 
                 return (
-                  <div key={category} className="mb-2">
+                  <div key={category} role="group" aria-label={categoryLabels[category]} className="mb-2">
                     <div
                       className="px-2 py-1.5 text-xs font-medium text-text-subtle"
                       data-command-group-label
@@ -1076,7 +1091,10 @@ export function CommandPalette({
                         <button
                           key={cmd.id}
                           onClick={() => executeCommand(cmd)}
-                          onMouseEnter={() => setSelectedIndex(currentIndex)}
+                          id={comboboxOptionId(listboxId, currentIndex)}
+                          tabIndex={-1}
+                          onMouseDown={(event) => event.preventDefault()}
+                          onMouseMove={() => setSelectedIndex(currentIndex)}
                           data-command-id={cmd.id}
                           data-selected={isSelected}
                           data-target-path={cmd.targetPath}
@@ -1084,7 +1102,7 @@ export function CommandPalette({
                             "flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left transition-colors",
                             focusRingClasses,
                             isSelected
-                              ? "bg-primary/10 text-text"
+                              ? "bg-primary/10 text-text ring-2 ring-inset ring-focus"
                               : "text-text hover:bg-surface2"
                           )}
                           role="option"
@@ -1094,7 +1112,7 @@ export function CommandPalette({
                             {cmd.icon}
                           </span>
                           <div className="flex-1 min-w-0">
-                            <div className="font-medium truncate">{cmd.label}</div>
+                            <div className="font-medium [overflow-wrap:anywhere] sm:truncate">{cmd.label}</div>
                             {cmd.description && (
                               <div className="text-xs text-text-subtle truncate">
                                 {cmd.description}
@@ -1129,7 +1147,7 @@ export function CommandPalette({
         ) : null}
 
         {/* Footer */}
-        <div className="flex items-center justify-between border-t border-border px-4 py-2 text-xs text-text-subtle">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-2 text-xs text-text-subtle">
           <div className="flex items-center gap-4">
             <span className="flex items-center gap-1">
               <kbd className="rounded border border-border bg-surface2 px-1">
