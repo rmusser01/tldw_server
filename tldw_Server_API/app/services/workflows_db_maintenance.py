@@ -23,7 +23,7 @@ from tldw_Server_API.app.core.DB_Management.jobs_exception_policy import _PG_ERR
 from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
 from tldw_Server_API.app.core.testing import is_truthy
 
-_WORKFLOWS_DB_MAINTENANCE_NONCRITICAL_EXCEPTIONS = (
+_WORKFLOWS_DB_MAINTENANCE_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
     AttributeError,
     BackendDatabaseError,
     *_PG_ERRORS,
