@@ -32,6 +32,7 @@ Verified on 0a621f2ca8f. Broad Vitest (Playground, hooks/chat, store, utils, Set
 2026-12-15, second reconciliation. A Codex session pushed 3c44a64c595 to the PR (its own dev merge plus TASK-16455 fixes: Prompts 'Use in chat' survives an active model scope via pendingChatPrompt, and a visible warning after tool-state reads keep failing). Merged it into the verified merge (4612370320d), then merged dev 77931ed441b (13a82fdc6db). Decision: usePromptPersistence stays as dev has it (#3071): an empty new /chat draft does not restore the last browser-stored library prompt; spec line 136 says a new chat starts from the default. Codex's version, which restored it, was not taken. useChatToolState takes Codex's version (the branch's plus the failure flag). Owner waived the human-written Change summary for this PR. Verification on 13a82fdc6db: check-shared-hooks 0 failures; strict tsc 0 errors; strict ratchet passes; UI tsc 69 errors, identical to the dev baseline list; vitest 278/278 across the 16 test files the branch and 3c44a64c595 touch; live UAT on a production build_dev build against the real backend + mock provider passes, including the Prompts handoff with a model selected (instructions arrive, are sent, and New chat drops them) and the on-screen warning while reads fail (gone after recovery, record not overwritten).
 Wide vitest sweep on 13a82fdc6db (src/store, src/hooks/chat, Option/Prompt, Option/Playground, Option/Settings, chat-tool-state): 6,795 passed, 32 failed in 9 files. Run alone, the same 32 fail; the same 9 files on dev cdf2a8b8b4d fail the same 32 tests by name.
 Renumbered from TASK-16456 on 2026-12-15: PR #5694 filed a different TASK-16456 (SSO email linking) a day earlier. Commits on this branch before the renumber still say TASK-16456.
+Reconciled #5483 with #5703 on b57e919e07c. Preserved the tool read warning and all three composer labels alongside the Buddy entries in both the nested and extension locales. Parsed both files and checked every leaf against both parents. All 23 existing catalog differences remain unchanged. Only the two catalogs intersected. The application and test files from #5483 match the tested f1db14c80ca revision. All 156 tests in nine suites passed with #5735, which has now merged. The earlier wider run had 32 failures also reproduced by name on dev. No Python changed over dev for Bandit. The existing composer plan and tests cover this translation reconciliation. No architecture change.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
@@ -42,10 +43,10 @@ Fixed the eight deferred minors from #5048, each with a test that failed first, 
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->
