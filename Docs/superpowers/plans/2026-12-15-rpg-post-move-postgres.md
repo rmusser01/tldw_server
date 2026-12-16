@@ -16,4 +16,16 @@ The restricted PostgreSQL fixture covered an independent player, move and messag
 
 ## 3. AI GM playthrough (TASK-16481)
 
-In progress. Sign two users into the local web application. Use an installed model through linked chat and publish public narration explicitly. Verify rapid movement, privacy, turn order, reconnect and revocation. Record the database and model actually used.
+Complete. The Lantern Coast ran on local PostgreSQL 18.7, with separate authentication and content databases. Both users signed in through Chrome and the live API. The content role had neither superuser nor row security bypass privileges. The player could not see GM notes or the Eel Queen at G5. A spectator could neither post nor move. A player could only move the assigned character on the correct turn.
+
+Sable moved B2 → C2 → D2. Notice rolled 2 against 2, one Fate point was spent and the condition expired in round two. A deliberate stale request returned 409. The immediate post and move succeeded once each. Reloading and rejoining preserved D2 and one copy of the message.
+
+After several minutes of polling, the default 20-connection content pool timed out. Some reads returned 500. No database lock wait was observed in the sampled connections. The temporary server restarted with a pool of 40 and recovered event 18 and D2. This allowed play to finish. The cause and long-run behavior remain open in TASK-16482. No production pool defaults changed.
+
+The local Ollama model `qwen2.5:0.5b` sometimes repeated details or returned invalid suggestions. The GM used a dedicated saved character, an explicit JSON example, low temperature and the supported default repetition penalty. The AI GM panel performed a rules lookup, saved an input and received a live completion. Earlier narration was edited for continuity. The final generated narration was explicitly published unchanged and matched the text in the second browser. No model proposal was applied automatically.
+
+PostgreSQL contained the public action at 17, the move at 18, GM narration at 19 and encounter end at 20. Dawn at Gull Rock inherited character sheets, one remaining Fate point and the map at event zero. No messages, private notes or memberships carried over. Revoking the original player cleared the board, messages and input. Subsequent reads, posts, moves and retries received 404. Local screenshots are under `output/playwright/rpg-16481/`.
+
+### GM response handling (TASK-16483)
+
+The live GM supplied a valid narration and empty event list in one Markdown JSON block. The original UI rejected the wrapper. The panel now accepts one complete JSON block or bare JSON. The size limit runs before extraction and the existing schema validates the entire object. Tests reject extra prose, multiple blocks and unauthorized events. All 118 component tests passed, as did Prettier, ESLint and scoped TypeScript checks.

@@ -36,3 +36,26 @@ it("accepts a large pool target only for a custom system", () => {
   expect(parseGmReply(payload, "custom", false)).toBeTruthy()
   expect(parseGmReply(payload, "dnd5e_srd", false)).toBeNull()
 })
+
+const reply = { narration: "The tide brings a bottle.", events: [] }
+const fenced = ["```json", JSON.stringify(reply), "```"].join("\n")
+
+it("reads a complete fenced JSON narration from a local GM", () => {
+  expect(parseGmReply(fenced, "fate", false)).toEqual(reply)
+  expect(parseGmReply(fenced.replaceAll("\n", "\r\n"), "fate", false)).toEqual(
+    reply
+  )
+})
+
+it.each([
+  "A preface\n" + fenced,
+  fenced + "\nAfterword",
+  fenced + "\n" + fenced,
+  fenced.replace("json", "js"),
+  fenced.slice(0, -3),
+  fenced.replace("[]", '[{"event_type":"roll.recorded","event_payload":{}}]'),
+  fenced.replace("[]", "[bad]"),
+  " ".repeat(12000) + fenced
+])("rejects an ambiguous or invalid fenced GM response %#", (raw) => {
+  expect(parseGmReply(raw, "fate", false)).toBeNull()
+})

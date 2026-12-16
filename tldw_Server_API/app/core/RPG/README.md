@@ -234,7 +234,7 @@ For a check send `actor_id` and `attribute` together with the label, expected se
 
 ## AI GM turns
 
-Choose the GM option in a linked character chat. This shares your action, committed game context, and relevant rule references with the saved character’s configured model. The instructions and any selected evidence are part of the saved conversation. Built-in rules can be citations only. A model that cannot return the requested JSON may produce a reply you can read but cannot apply.
+Choose the GM option in a linked character chat. This shares your action, committed game context, and relevant rule references with the saved character’s configured model. The instructions and any selected evidence are part of the saved conversation. Built-in rules can be citations only. The GM panel accepts a complete JSON object, either bare or in one Markdown JSON block. Surrounding prose, multiple blocks and invalid suggestions remain in the chat and cannot change the session.
 
 A GM may request one check. **Roll check** records it and requests narration using the result. Use **Queue for review** for suggested changes, then inspect and apply or reject them under **Pending changes**. Dismissing a suggestion or rejecting a proposal leaves the recorded dice and chat transcript in place. A retry after a dropped response reuses the original operation while this session stays open.
 

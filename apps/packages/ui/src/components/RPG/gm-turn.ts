@@ -61,7 +61,9 @@ export function parseGmReply(raw: string, adapter: string, rolled: boolean) {
   if (raw.length > 12000) return null
   let data: unknown
   try {
-    data = JSON.parse(raw)
+    // Some local models wrap the entire reply in a Markdown JSON block.
+    const block = /^```json[ \t]*\r?\n([\s\S]*?)\r?\n```$/i.exec(raw.trim())
+    data = JSON.parse(block?.[1] ?? raw)
   } catch {
     return null
   }
