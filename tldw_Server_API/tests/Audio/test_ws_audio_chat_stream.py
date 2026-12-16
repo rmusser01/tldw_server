@@ -21,7 +21,8 @@ from starlette.websockets import WebSocketDisconnect
 if "torch" not in sys.modules:
     _fake_torch = types.ModuleType("torch")
     _fake_torch.__spec__ = importlib.machinery.ModuleSpec("torch", loader=None)
-    _fake_torch.Tensor = object
+    # Other suites share this stub. Matplotlib checks isinstance(value, torch.Tensor).
+    _fake_torch.Tensor = type("Tensor", (), {})
     _fake_torch.nn = SimpleNamespace(Module=object)
     sys.modules["torch"] = _fake_torch
 
