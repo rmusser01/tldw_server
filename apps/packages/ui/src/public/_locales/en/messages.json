@@ -468,10 +468,10 @@
     "message": "Server"
   },
   "serverChatsUnavailableNotConnected": {
-    "message": "Server chats are available once you connect to your tldw server."
+    "message": "Connect to your server to see your chats."
   },
   "serverChatsUnavailableServerError": {
-    "message": "Server chats unavailable right now. Check your server logs or try again."
+    "message": "Could not load server chats."
   },
   "fileChanges": {
     "message": "File changes"

@@ -1,5 +1,7 @@
 import { useAnnouncingMessage } from "@/hooks/useAntdMessage"
-import { describeChatFolderOpenRequestError, describeChatOrganizationRequestErrors } from "@/utils/server-error-message"
+import { ChatStateBadge } from "@/components/Common/ChatSidebar/ChatStateBadge"
+import { toChatMatchPreview } from "@/utils/plain-text-preview"
+import { describeChatFolderOpenRequestError, describeChatOrganizationRequestErrors, formatServerRequestErrorToast } from "@/utils/server-error-message"
 import {
   useMutation,
   useQueryClient,
@@ -13,6 +15,7 @@ import {
   type MenuProps,
   Tooltip,
   Input,
+  type InputRef,
   Modal,
   Button
 } from "antd"
@@ -83,6 +86,7 @@ export const Sidebar = ({ onClose, isOpen }: Props) => {
   const { t } = useTranslation(["option", "common"])
   const client = useQueryClient()
   const navigate = useNavigate()
+  const searchRef = React.useRef<InputRef>(null)
   const [searchQuery, setSearchQuery] = useState("")
   const debouncedSearchQuery = useDebounce(searchQuery, 300)
   const [deleteGroup, setDeleteGroup] = useState<string | null>(null)
@@ -142,11 +146,17 @@ export const Sidebar = ({ onClose, isOpen }: Props) => {
     }),
     shallow
   )
+  const searching = Boolean(debouncedSearchQuery.trim())
   const {
     data: serverChatData,
     status: serverStatus,
-    isLoading: isServerLoading
-  } = useServerChatHistory(debouncedSearchQuery)
+    error: serverError,
+    isFetching: refreshingHistory,
+    refetch: retryHistory
+  } = useServerChatHistory(debouncedSearchQuery, {
+    mode: searching ? "search" : "overview",
+    enabled: isOpen
+  })
   const serverChats = serverChatData || []
   const pinnedServerChatSet = React.useMemo(
     () => new Set(pinnedServerChatIds || []),
@@ -418,8 +428,17 @@ export const Sidebar = ({ onClose, isOpen }: Props) => {
   }
 
   const clearSearch = () => {
+    searchRef.current?.focus()
     setSearchQuery("")
   }
+
+  // Moving a keyed button in the DOM can drop focus when a chat is unpinned.
+  const pendingPinFocus = React.useRef<HTMLButtonElement | null>(null)
+  React.useLayoutEffect(() => {
+    const pin = pendingPinFocus.current
+    pendingPinFocus.current = null
+    if (pin?.isConnected && document.activeElement === document.body) pin.focus()
+  }, [pinnedServerChatIds])
 
   const toggleServerChatPinned = (chatId: string) => {
     setPinnedServerChatIds((prev) => {
@@ -682,30 +701,35 @@ export const Sidebar = ({ onClose, isOpen }: Props) => {
 
   const renderServerChatRow = (chat: ServerChatHistoryItem) => {
     const isPinned = pinnedServerChatSet.has(chat.id)
+    const title = chat.title?.trim() || t("common:commandPalette.untitledChat", "Untitled chat")
+    const preview = searching ? toChatMatchPreview(chat.match_snippet) : ""
     return (
       <div
         key={chat.id}
-        className={`flex py-2 px-2 items-center gap-3 relative rounded-md truncate group transition-opacity duration-300 ease-in-out border ${
+        className={`flex py-2 px-2 items-center gap-3 relative rounded-lg group transition-opacity duration-300 ease-in-out border ${
+          pinnedServerChats.length > 0 && chat === unpinnedServerChats[0] ? "mt-3" : ""
+        } ${
           serverChatId === chat.id
             ? "bg-surface2 border-border-strong text-text"
             : "bg-surface text-text border-border hover:bg-surface2"
         }`}
       >
         <button
-          className="flex flex-col overflow-hidden flex-1 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-1 rounded-lg"
+          type="button"
+          aria-current={serverChatId === chat.id ? "true" : undefined}
+          className="flex min-w-0 flex-col overflow-hidden flex-1 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-1 rounded-lg"
           onClick={() => {
             loadServerChat(chat)
           }}
         >
-          <div className="flex flex-col overflow-hidden flex-1">
-            <span className="truncate text-sm">{chat.title}</span>
+          <div className="flex w-full min-w-0 flex-col">
+            <span className="truncate text-body font-medium" title={title}>{title}</span>
+            {preview && <span className="line-clamp-2 text-caption text-text-muted [overflow-wrap:anywhere]">{preview}</span>}
             <div className="flex flex-wrap items-center gap-2 text-xs text-text-subtle mt-0.5">
-              <span className="inline-flex items-center rounded-full bg-surface2 px-2 py-0.5 text-caption font-medium lowercase text-text">
-                {(chat.state as string) || "in-progress"}
-              </span>
-              {chat.topic_label && (
+              <ChatStateBadge state={chat.state} t={t} />
+              {chat.topic_label && String(chat.topic_label).trim().toLowerCase() !== title.toLowerCase() && (
                 <span
-                  className="truncate max-w-[12rem]"
+                  className="min-w-0 truncate max-w-[12rem]"
                   title={String(chat.topic_label)}
                 >
                   {String(chat.topic_label)}
@@ -744,10 +768,11 @@ export const Sidebar = ({ onClose, isOpen }: Props) => {
             type="button"
             onClick={(event) => {
               event.stopPropagation()
+              pendingPinFocus.current = event.currentTarget === document.activeElement ? event.currentTarget : null
               toggleServerChatPinned(chat.id)
             }}
-            className="rounded-lg p-1 text-text-subtle hover:bg-surface2 hover:text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
-            aria-label={isPinned ? t("common:unpin") : t("common:pin")}
+            className="inline-flex size-10 shrink-0 items-center justify-center rounded-lg text-text-subtle hover:bg-surface2 hover:text-text [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+            aria-label={t("common:chatSidebar.pinChat", { defaultValue: "Pin {{title}}", title })}
             aria-pressed={isPinned}
           >
             {isPinned ? (
@@ -768,6 +793,8 @@ export const Sidebar = ({ onClose, isOpen }: Props) => {
         <div className="flex items-center gap-2">
           <div className="relative flex-1">
             <Input
+              ref={searchRef}
+              aria-label={t("common:chatSidebar.findConversations", "Find chats")}
               placeholder={t("common:search")}
               value={searchQuery}
               onChange={handleSearchChange}
@@ -811,7 +838,9 @@ export const Sidebar = ({ onClose, isOpen }: Props) => {
         (!showLocalChats || !dexiePrivateWindowError) &&
         (!showLocalChats || (status === "success" && chatHistories.length === 0)) && (
           <div className="flex justify-center items-center mt-20 overflow-hidden">
-            <Empty description={t("common:noHistory")} />
+            <Empty description={searching
+              ? t("common:chatSidebar.noSearchMatches", { query: debouncedSearchQuery, defaultValue: "No chats match “{{query}}”" })
+              : t("common:noHistory")} />
           </div>
         )}
 
@@ -832,21 +861,28 @@ export const Sidebar = ({ onClose, isOpen }: Props) => {
         </div>
       )}
 
-      {serverStatus === "pending" && (
+      {!isConnected && serverStatus !== "success" && (
+        <p role="status" className="mt-2 px-2 text-caption text-text-muted">
+          {t("common:serverChatsUnavailableNotConnected", "Connect to your server to see your chats.")}
+        </p>
+      )}
+
+      {isConnected && serverStatus === "pending" && (
         <div className="flex justify-center items-center mt-2">
           <Skeleton active paragraph={{ rows: 2 }} />
         </div>
       )}
 
-      {serverStatus === "error" && (
-        <div className="flex justify-center items-center mt-2 px-2">
-          <span className="text-xs text-text-subtle">
-            {t("common:serverChatsUnavailable", {
-              defaultValue: isConnected
-                ? "Server chats unavailable right now. Check your server logs or try again."
-                : "Server chats are available once you connect to your tldw server."
-            })}
-          </span>
+      {isConnected && serverStatus === "error" && (
+        <div className="mt-2 space-y-2 px-2 text-caption text-text-muted">
+          <p role="alert">
+            {formatServerRequestErrorToast(serverError, searching
+              ? t("common:commandPalette.chatSearchFailed", "Could not search chats.")
+              : t("common:serverChatsUnavailableServerError", "Could not load server chats."), t)}
+          </p>
+          <Button onClick={() => void retryHistory()} loading={refreshingHistory}>
+            {t("common:retry", "Retry")}
+          </Button>
         </div>
       )}
 
@@ -1057,24 +1093,11 @@ export const Sidebar = ({ onClose, isOpen }: Props) => {
             </h3>
           </div>
           {pinnedServerChats.length > 0 && (
-            <div className="flex flex-col gap-2 mt-1">
-              <div className="px-2 text-label font-medium text-text-subtle uppercase tracking-wide">
-                {t("common:pinned", { defaultValue: "Pinned" })}
-              </div>
-              {pinnedServerChats.map(renderServerChatRow)}
+            <div className="px-2 text-label font-medium text-text-subtle uppercase tracking-wide">
+              {t("common:pinned", { defaultValue: "Pinned" })}
             </div>
           )}
-          {unpinnedServerChats.length > 0 && (
-            <div
-              className={
-                pinnedServerChats.length > 0
-                  ? "mt-3 flex flex-col gap-2"
-                  : "mt-1 flex flex-col gap-2"
-              }
-            >
-              {unpinnedServerChats.map(renderServerChatRow)}
-            </div>
-          )}
+          {[...pinnedServerChats, ...unpinnedServerChats].map(renderServerChatRow)}
         </div>
       )}
 

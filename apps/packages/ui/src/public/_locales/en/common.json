@@ -585,10 +585,10 @@
     "message": "Forked from chat {{chatId}}"
   },
   "serverChatsUnavailableNotConnected": {
-    "message": "Server chats are available once you connect to your tldw server."
+    "message": "Connect to your server to see your chats."
   },
   "serverChatsUnavailableServerError": {
-    "message": "Server chats unavailable right now. Check your server logs or try again."
+    "message": "Could not load server chats."
   },
   "date_pinned": {
     "message": "Pinned"
@@ -2584,6 +2584,9 @@
   },
   "chatSidebar_recentConversations": {
     "message": "Recent chats"
+  },
+  "chatSidebar_pinChat": {
+    "message": "Pin {{title}}"
   },
   "chatSidebar_findConversations": {
     "message": "Find chats"

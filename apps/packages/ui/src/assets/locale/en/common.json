@@ -372,8 +372,8 @@
   "serverChatSourceLabel": "Server",
   "serverChatForkedLabel": "Forked chat",
   "serverChatForkedTooltip": "Forked from chat {{chatId}}",
-  "serverChatsUnavailableNotConnected": "Server chats are available once you connect to your tldw server.",
-  "serverChatsUnavailableServerError": "Server chats unavailable right now. Check your server logs or try again.",
+  "serverChatsUnavailableNotConnected": "Connect to your server to see your chats.",
+  "serverChatsUnavailableServerError": "Could not load server chats.",
   "date": {
     "pinned": "Pinned",
     "today": "Today",
@@ -874,6 +874,7 @@
       "retryAccount": "Retry account verification"
     },
     "recentConversations": "Recent chats",
+    "pinChat": "Pin {{title}}",
     "findConversations": "Find chats",
     "searchScope": "Search {{source}} history.",
     "searchFromFolders": "Typing searches Server and On this device history.",
