@@ -1,4 +1,6 @@
 import React from "react"
+import { useTranslation } from "react-i18next"
+import { describeChatSyncConflictError } from "@/utils/server-error-message"
 import { sha256 } from "@noble/hashes/sha2.js"
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js"
 import { db } from "@/db/dexie/schema"
@@ -238,30 +240,19 @@ export const ConnectedSyncConflictDrawer: React.FC<
     [config, explicitScopeKey]
   )
 
+  // Retire pending reads and resolution feedback together when the account changes.
+  return activeScopeKey ? <ScopedSyncConflicts key={activeScopeKey} activeScopeKey={activeScopeKey} /> : null
+}
+
+const ScopedSyncConflicts = ({ activeScopeKey }: { activeScopeKey: string }) => {
+  const { t } = useTranslation("common")
   const [open, setOpen] = React.useState(false)
   const [conflicts, setConflicts] = React.useState<SyncConflictRow[]>([])
   const [resolvingId, setResolvingId] = React.useState<string | null>(null)
   const [resolveError, setResolveError] = React.useState<string | null>(null)
-  const clientRef = React.useRef<{
-    scopeKey: string
-    client: ChatSyncV2Client
-  } | null>(null)
-
-  React.useEffect(() => {
-    // Reset all UI and client state immediately on account/config switch so
-    // conflicts from a previous account can never render or resolve under a new scope.
-    setOpen(false)
-    setConflicts([])
-    setResolvingId(null)
-    setResolveError(null)
-    clientRef.current = null
-  }, [activeScopeKey])
+  const [client] = React.useState(() => new ChatSyncV2Client({ scopeKey: activeScopeKey }))
 
   const loadConflicts = React.useCallback(async () => {
-    if (!activeScopeKey) {
-      setConflicts([])
-      return
-    }
     try {
       let rows: SyncConflictRow[] = []
       if (typeof db.syncConflicts?.where === "function") {
@@ -290,7 +281,6 @@ export const ConnectedSyncConflictDrawer: React.FC<
       void loadConflicts()
     }
     const handleOpen = () => {
-      if (!activeScopeKey) return
       void loadConflicts()
       setOpen(true)
     }
@@ -300,39 +290,25 @@ export const ConnectedSyncConflictDrawer: React.FC<
       window.removeEventListener(SYNC_CONFLICTS_UPDATED_EVENT, handleUpdated)
       window.removeEventListener(OPEN_SYNC_CONFLICTS_EVENT, handleOpen)
     }
-  }, [activeScopeKey, loadConflicts])
+  }, [loadConflicts])
 
   const handleResolve = React.useCallback(
     async (conflictId: string, action: SyncH4ConflictAction) => {
-      if (!activeScopeKey) return
       setResolvingId(conflictId)
       setResolveError(null)
       try {
-        if (
-          !clientRef.current ||
-          clientRef.current.scopeKey !== activeScopeKey
-        ) {
-          clientRef.current = {
-            scopeKey: activeScopeKey,
-            client: new ChatSyncV2Client({ scopeKey: activeScopeKey })
-          }
-        }
-        await clientRef.current.client.resolveConflict(conflictId, action)
+        await client.resolveConflict(conflictId, action)
         await loadConflicts()
       } catch (error) {
-        const message =
-          error instanceof Error && error.message.trim()
-            ? error.message
-            : "Could not resolve sync conflict. Please try again."
-        setResolveError(message)
+        setResolveError(describeChatSyncConflictError(error, t))
       } finally {
         setResolvingId(null)
       }
     },
-    [activeScopeKey, loadConflicts]
+    [client, loadConflicts, t]
   )
 
-  if (!activeScopeKey || (!open && conflicts.length === 0)) return null
+  if (!open && conflicts.length === 0) return null
 
   return (
     <>

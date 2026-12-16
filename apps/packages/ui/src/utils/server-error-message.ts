@@ -23,6 +23,7 @@ const requestRecoveryCopy = {
   reviewSavedReplyNote: "Check Notes before trying again.",
   reviewSavedReplyFlashcard: "Check Flashcards and Notes before trying again.",
   reopenChatForSave: "Reopen this chat and try again.",
+  reviewSyncCopies: "Check both copies before trying again.",
   reviewChatSave: "Check your chat history before trying again.",
   reviewFollowUpResearch: "Check linked research runs before starting another.",
   reviewUndo: "Check what was restored before trying again.",
@@ -731,6 +732,38 @@ export const getCharacterPortraitFailureNotice = (error: unknown, translate: Req
     message: translate("common:error.label", { defaultValue: "Error" }),
     description: describeCharacterChangeError(error, translate, "portrait")
   }
+}
+
+export const describeChatSyncConflictError = (error: unknown, translate: RequestErrorTranslator): string => {
+  switch (getStructuredApiErrorCode(error)) {
+    case "device_revoked":
+      return translate("common:requestError.syncDeviceRevoked", {
+        defaultValue: "This device no longer has permission to sync. Check your Sync settings."
+      })
+    case "device_not_registered":
+      return translate("common:requestError.syncDeviceNotRegistered", {
+        defaultValue: "This device is not registered for sync. Check your Sync settings."
+      })
+    case "sync_consent_revision_stale":
+      return translate("common:requestError.syncSettingsChanged", {
+        defaultValue: "Sync settings changed. Review them before trying again."
+      })
+    case "sync_disabled_by_consent_fence":
+      return translate("common:requestError.syncDisabled", {
+        defaultValue: "Sync is turned off. Review your Sync settings before trying again."
+      })
+    case "conflict_already_resolved":
+      return translate("common:requestError.syncConflictResolved", {
+        defaultValue: "This conflict was already resolved. Refresh Chat and check the result."
+      })
+    case "conflict_not_found":
+      return translate("common:requestError.syncConflictMissing", {
+        defaultValue: "This conflict is no longer available. Refresh Chat and check both copies."
+      })
+  }
+  return formatServerRequestErrorToast(error, translate("common:requestError.syncConflictUnconfirmed", {
+    defaultValue: "Could not confirm which version was saved."
+  }), translate, "reviewSyncCopies", { connectionRecovery: "reviewSyncCopies" })
 }
 
 export const describeChatRequestError = (error: unknown, translate: RequestErrorTranslator): string =>

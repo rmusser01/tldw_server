@@ -6,11 +6,28 @@ import {
   describeChatMetadataRequestError,
   describeChatOrganizationRequestErrors,
   describeChatRestoreRequestErrors,
+  describeChatSyncConflictError,
   describeClipPlaybackError,
   extractServerCorrelationId,
   formatServerRequestErrorToast,
   sanitizeServerErrorMessage
 } from "../server-error-message"
+
+describe("describeChatSyncConflictError", () => {
+  const translate = (_key: string, { defaultValue }: { defaultValue: string }) => defaultValue
+
+  it.each([
+    [{ status: 403, detail: { code: "device_revoked" } }, "This device no longer has permission to sync."],
+    [{ status: 409, details: { detail: { code: "sync_consent_revision_stale" } } }, "Sync settings changed."],
+    [{ status: 409, detail: { code: "conflict_already_resolved" } }, "This conflict was already resolved."],
+    [createServicePromptScopeChangedError(), "The active server or account changed."],
+    [{ status: 500 }, "Check both copies before trying again."]
+  ] as const)("gives safe recovery for %j", (error, hint) => {
+    const copy = describeChatSyncConflictError(Object.assign(new Error("private detail"), error), translate)
+    expect(copy).toContain(hint)
+    expect(copy).not.toContain("private detail")
+  })
+})
 
 describe("describeChatHistoryLoadError", () => {
   const translate = (_key: string, { defaultValue }: { defaultValue: string }) => defaultValue
