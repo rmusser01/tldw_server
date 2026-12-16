@@ -215,3 +215,44 @@ def test_owner_qualified_touch_is_isolated(tmp_path):
     assert cache.lookup(digest, owner="1") == initial
     with pytest.raises(ValueError, match="positive"):
         ContentDeduplicator(tmp_path / "history.json", max_entries=0)
+
+
+def test_smaller_limit_expires_old_claims_before_the_first_lookup(tmp_path):
+    """A restart with a lower limit must not keep suppressing evicted content."""
+    path = tmp_path / "history.json"
+    cache = ContentDeduplicator(path, max_entries=3)
+    for owner in ("one", "two", "three"):
+        for page in ("a", "b", "c"):
+            cache.add_content(page, page, owner=owner)
+
+    smaller = ContentDeduplicator(path, max_entries=2)
+    assert not smaller.is_duplicate("new-url", "a", owner="one")
+    assert smaller.is_duplicate("new-url", "b", owner="one")
+    assert cache.is_duplicate("new-url", "a", owner="two")
+    assert not smaller.check_and_record("new-url", "a", owner="two")
+    assert smaller.lookup(smaller.compute_hash("b"), owner="two") is None
+    assert smaller.is_duplicate("new-url", "c", owner="two")
+    smaller.update_seen(smaller.compute_hash("a"), owner="three")
+    reopened = ContentDeduplicator(path, max_entries=3)
+    assert reopened.lookup(reopened.compute_hash("a"), owner="three") is None
+    assert not reopened.is_duplicate("new-url", "a", owner="one")
+    assert not reopened.is_duplicate("new-url", "a", owner="two")
+
+
+def test_deferred_import_after_evictions_retains_the_newest_legacy_entry(tmp_path):
+    """Earlier evictions must not leave empty positions between old and live records."""
+    path = tmp_path / "history.json"
+    path.write_text("[]", encoding="utf-8")
+    cache = ContentDeduplicator(path, max_entries=2)
+    for page in ("a", "b", "c", "d", "e"):
+        cache.add_content(page, page)
+
+    row = _sample_hash_map()["deadbeef"]
+    path.write_text(json.dumps({"older": row, "newer": row}), encoding="utf-8")
+    reopened = ContentDeduplicator(path, max_entries=4)
+    assert reopened.lookup("older") == row
+    assert reopened.lookup("newer") == row
+    reopened.add_content("f", "f")
+    assert reopened.lookup("older") is None
+    assert reopened.lookup("newer") == row
+    assert all(reopened.is_duplicate("other", page) for page in ("d", "e", "f"))
