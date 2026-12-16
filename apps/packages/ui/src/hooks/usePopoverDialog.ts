@@ -1,22 +1,32 @@
 import React from "react"
 
 /** Keyboard behavior for nonmodal popovers containing form controls. */
-export function usePopoverDialog(open: boolean, onOpenChange: (open: boolean) => void) {
+export function usePopoverDialog(
+  open: boolean,
+  onOpenChange: (open: boolean) => void,
+  initialFocus: "dialog" | "first-control" = "dialog"
+) {
   const id = React.useId()
   const triggerRef = React.useRef<HTMLButtonElement>(null)
   const dialogRef = React.useRef<HTMLDivElement>(null)
 
   React.useEffect(() => {
     if (!open) return
-    // Wait for the portal to mount. Do not override focus in a child control.
+    // A nested picker can take focus while the portal is mounting.
+    const previous = document.activeElement
     const frame = requestAnimationFrame(() => {
       const dialog = dialogRef.current
-      if (dialog && !dialog.contains(document.activeElement)) {
-        dialog.focus({ preventScroll: true })
-      }
+      if (!dialog || document.activeElement !== previous || dialog.contains(previous)) return
+      const first = initialFocus === "first-control"
+        ? dialog.querySelector<HTMLElement>(
+            ':is(button, input, select, textarea, [tabindex]):not(:disabled, [type="hidden"], [tabindex="-1"])'
+          )
+        : null
+      const target = first ?? dialog
+      target.focus({ preventScroll: true })
     })
     return () => cancelAnimationFrame(frame)
-  }, [open])
+  }, [open, initialFocus])
 
   const onKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
     if (!open || event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing) return

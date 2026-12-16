@@ -10,6 +10,7 @@ import {
   Loader2,
   User2
 } from "lucide-react"
+import { usePopoverDialog } from "@/hooks/usePopoverDialog"
 import { useTranslation } from "react-i18next"
 
 import {
@@ -170,6 +171,8 @@ export const ConversationContextPopover: React.FC<
 }) => {
   const { t } = useTranslation(["sidepanel", "common"])
   const [open, setOpen] = React.useState(false)
+  const { triggerRef, triggerProps, dialogProps } = usePopoverDialog(open, setOpen)
+  const contextTitle = t("sidepanel:conversationContext.title", "Conversation context")
   const [loadedWorldBookOptions, setLoadedWorldBookOptions] = React.useState<
     ConversationContextAssetOption[]
   >([])
@@ -418,15 +421,14 @@ export const ConversationContextPopover: React.FC<
 
   const content = (
     <div
-      className="w-[320px] max-w-[calc(100vw-32px)] break-words p-3 text-caption"
-      onKeyDown={(event) => {
-        if (event.key === "Escape") setOpen(false)
-      }}>
+      {...dialogProps}
+      aria-label={contextTitle}
+      className="w-[320px] max-w-[calc(100vw-32px)] break-words p-3 text-caption">
       <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1">
         <div className="flex min-w-0 items-center gap-2">
           <Layers className="size-4 shrink-0 text-text-subtle" />
           <span className="min-w-0 text-body font-semibold text-text">
-            {t("sidepanel:conversationContext.title", "Conversation context")}
+            {contextTitle}
           </span>
         </div>
         <span
@@ -595,6 +597,8 @@ export const ConversationContextPopover: React.FC<
       content={content}>
       <button
         type="button"
+        ref={triggerRef}
+        {...triggerProps}
         data-testid="conversation-context-trigger"
         className={`${triggerBaseClass} ${toneClass[readiness.tone]} ${className}`}
         disabled={disabled}
@@ -603,7 +607,6 @@ export const ConversationContextPopover: React.FC<
           "sidepanel:conversationContext.tooltip",
           "Conversation context"
         )}
-        aria-haspopup="dialog"
         aria-expanded={open}
         title={t(
           "sidepanel:conversationContext.tooltip",
