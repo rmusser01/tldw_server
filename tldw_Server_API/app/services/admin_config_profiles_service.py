@@ -193,8 +193,11 @@ def _validate_ini_changes(changes: Sections) -> None:
     for section_name, options in changes.items():
         if not section_name.strip() or any(ch in section_name for ch in "\r\n]"):
             raise ConfigProfileInputError("Invalid INI section or value")
-        for option_name in options:
+        for option_name, value in options.items():
             if not option_name.strip() or any(ch in option_name for ch in "\r\n=:"):
+                raise ConfigProfileInputError("Invalid INI section or value")
+            # Universal newline parsing otherwise treats a bare CR as a new line.
+            if "\r" in value.replace("\r\n", "\n"):
                 raise ConfigProfileInputError("Invalid INI section or value")
     try:
         configparser.ConfigParser().read_dict(changes)

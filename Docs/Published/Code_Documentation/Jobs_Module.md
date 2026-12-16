@@ -120,6 +120,7 @@ Audio Studio job payloads are sanitized before persistence. Client requests must
   - `GET /api/v1/jobs/queue/status` - `{ paused, drain }` for a queue
   - `GET /api/v1/jobs/{job_id}/attachments` - list attachments/logs (optionally scoped with `domain` for RBAC/RLS)
   - `GET /api/v1/jobs/sla/policies` - SLA policies (optionally filtered; respects domain RBAC when enabled)
+  - `GET /api/v1/jobs/sla/breaches` lists active jobs whose queue wait or processing duration exceeds an enabled policy threshold. Elapsed seconds use UTC, including legacy SQLite timestamps stored without an offset.
   - `GET /api/v1/jobs/archive/meta` - archive compression metadata for a job (if archived; optionally scoped with `domain` for RBAC/RLS)
 
 - Admin writes (require `X-Confirm: true` unless `dry_run: true`)
@@ -229,6 +230,7 @@ Audio Studio job payloads are sanitized before persistence. Client requests must
   - `JOBS_RETENTION_DAYS_CANCELLED` (default 60)
   - `JOBS_RETENTION_DAYS_QUARANTINED` (default 90)
   - `JOBS_RETENTION_DAYS_NONTERMINAL` (default 0): Days to retain non-terminal (`queued|processing`). Disabled when 0 (recommended unless intentional).
+  - Archived failures keep their structured error class and stack, failure timeline, request and trace IDs, completion token, and quarantine history. Older archives can have null diagnostics when the live row is gone.
   - `JOBS_ARCHIVE_COMPRESS` (default false): When archiving, also write compressed copies of `payload`/`result` to `jobs_archive.payload_compressed` / `result_compressed`.
     - SQLite stores Base64-encoded `gzip64:<...>` strings. Postgres stores raw `BYTEA`.
   - `JOBS_ARCHIVE_COMPRESS_DROP_JSON` (default false): If true, set `payload`/`result` to NULL in the archive (use compressed columns only).
@@ -359,6 +361,9 @@ When upgrading a deployment with multiple Jobs writers, stop the old writers, ru
 - Metrics:
   - Gauges: `jobs.queued{...}` (ready only), `jobs.scheduled{...}`, `jobs.processing{...}`, `jobs.backlog{...}` (ready + scheduled).
   - Histograms: `jobs.duration_seconds{...}`, `jobs.queue_latency_seconds{...}`, `jobs.retry_after_seconds{...}`.
+    - SQLite and PostgreSQL observe queue latency once, when the first lease commits. The sample is the elapsed time between job creation and acquisition. Releasing, retrying, or recovering the job leaves that initial sample unchanged.
+    - The histogram includes jobs with no enabled SLA policy. If the initial wait exceeds an enabled `max_queue_latency_seconds` threshold, the Jobs store records a breach tag and, when `JOBS_EVENTS_OUTBOX` is enabled, a `job.sla_breached` event in the same transaction. A successful write increments `jobs.sla_breaches_total` for `queue_latency`.
+    - During upgrades, stop older consumers before resuming claims with the new version. Existing jobs with recorded claim history are excluded from first-claim observations. A previously released legacy job can still receive one sample after upgrade if its prior claim left no durable evidence.
   - Counters: `jobs.created_total{...}`, `jobs.completed_total{...}`, `jobs.cancelled_total{...}`, `jobs.retries_total{...}`, `jobs.failures_total{...,reason}`, `jobs.failures_by_code_total{...,error_code}`.
   - Lease tuning: `jobs.time_to_expiry_seconds{...}` histogram reflects remaining time on active leases.
   - Per-owner SLO gauges: queue latency and duration P50/P90/P99 per `{domain,queue,job_type,owner_user_id}`:
@@ -377,6 +382,7 @@ When upgrading a deployment with multiple Jobs writers, stop the old writers, ru
     - `JOBS_METRICS_GAUGES_ENABLED=true` emits SLO gauges
     - `JOBS_METRICS_RECONCILE_ENABLE=true` enables periodic reconcile of counters/gauges
     - `JOBS_METRICS_RECONCILE_GROUPS_PER_TICK` (default 100) caps groups per loop to avoid heavy scans
+    - Each reconcile pass commits its counter updates together. The queue gauges reflect those committed counts. A failed pass leaves the previous counter and gauge values available for the next pass.
 
 ### Docker Compose (Postgres)
 

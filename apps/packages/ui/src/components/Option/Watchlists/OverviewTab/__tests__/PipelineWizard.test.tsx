@@ -8,6 +8,10 @@ const i18nMocks = vi.hoisted(() => ({
   translations: {} as Record<string, string>
 }))
 
+vi.mock("@/services/recipe-persistence-uncertainty", () => ({
+  resolveRecipePersistenceOwnerView: async () => ({ ownerId: "current-owner" })
+}))
+
 vi.mock("../../shared/AudioProviderNotice", () => ({
   AudioProviderNotice: () => <div data-testid="audio-provider-notice" />
 }))
@@ -117,6 +121,49 @@ describe("PipelineWizard", () => {
     i18nMocks.translations = {}
   })
 
+  it("restores settings without delivery, feed credentials, tests or activation", async () => {
+    sessionStorage.clear()
+    renderWizard({
+      watchlistId: 4,
+      initialDraft: {
+        ...sportscastDraft,
+        sourceUrl: "https://user:secret@example.com",
+        emailDeliveryEnabled: true,
+        emailRecipients: ["private@example.com"],
+        audioProvider: "private-provider"
+      }
+    })
+    fireEvent.click(await screen.findByText("Save draft in this tab"))
+    const stored = JSON.stringify(sessionStorage)
+    expect(stored).toContain("Purple and Gold Weekly")
+    expect(stored).not.toMatch(/secret|private/)
+    cleanup()
+    const props = renderWizard({ watchlistId: 4 })
+    fireEvent.click(await screen.findByText("Resume draft"))
+    expect(props.onSaveDraft).toHaveBeenCalledWith(expect.objectContaining({
+      monitorName: "Purple and Gold Weekly",
+      sourceIds: sportscastDraft.sourceIds,
+      emailDeliveryEnabled: false,
+      emailRecipients: [],
+      sourceUrl: ""
+    }))
+    expect(props.onActivate).not.toHaveBeenCalled()
+    expect(props.onTest).not.toHaveBeenCalled()
+    sessionStorage.clear()
+  })
+
+  it("saves manual briefings without promising a scheduled check or an LLM call", async () => {
+    const props = renderWizard({
+      initialStep: "test",
+      initialDraft: { ...sportscastDraft, audioEnabled: false, scheduleMode: "manual", nextRunAt: undefined }
+    })
+    expect(dialog()).toHaveTextContent("No automatic checks")
+    expect(dialog()).toHaveTextContent("Template rendering")
+    expect(dialog()).toHaveTextContent("Cost and memory use are unknown")
+    fireEvent.click(await readyActionButton("Save for manual use"))
+    await waitFor(() => expect(props.onActivate).toHaveBeenCalledTimes(1))
+  })
+
   it("uses the single outcome-first step sequence", () => {
     renderWizard()
 
@@ -130,11 +177,24 @@ describe("PipelineWizard", () => {
     expect(inDialog().getAllByRole("button").filter((button) => button.classList.contains("ant-btn-primary"))).toHaveLength(1)
   })
 
+  it("shows a 24-hour time with its zone and offers a 7 am shortcut", () => {
+    const props = renderWizard({ initialStep: "cadence", initialDraft: { ...sportscastDraft, scheduleMode: "daily" } })
+    fireEvent.click(inDialog().getByRole("button", { name: "07:00" }))
+    expect(inDialog().getByTestId("schedule-clock")).toHaveTextContent("07:00")
+    expect(inDialog().getByTestId("schedule-clock")).toHaveTextContent(sportscastDraft.timezone)
+    expect(props.onSaveDraft).toHaveBeenLastCalledWith(expect.objectContaining({ scheduleHour: 7, scheduleMinute: 0 }))
+  })
+
   it("persists multiple existing source selections before cadence", async () => {
     const props = renderWizard({ initialDraft: { sourceIds: [] } })
 
     fireEvent.click(inDialog().getByLabelText("Lakers source 1"))
+    expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(false)
+    const search = inDialog().getByLabelText("Search feeds by name or URL")
+    fireEvent.change(search, { target: { value: "lakers-2.xml" } })
+    expect(inDialog().queryByLabelText("Lakers source 1")).toBeNull()
     fireEvent.click(inDialog().getByLabelText("Lakers source 2"))
+    fireEvent.change(search, { target: { value: "" } })
     fireEvent.click(inDialog().getByLabelText("Lakers source 3"))
 
     await waitFor(() => {

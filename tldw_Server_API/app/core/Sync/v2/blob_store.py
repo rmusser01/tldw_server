@@ -837,8 +837,8 @@ def _verify_open_blob(
 ) -> None:
     """Verify size and digest through an already anchored regular-file handle."""
 
-    if isinstance(expected_size, bool) or expected_size < 1:
-        raise SyncBlobStoreError("expected_size must be positive")
+    if type(expected_size) is not int or expected_size < 0:
+        raise SyncBlobStoreError("expected_size must be a nonnegative integer")
     _hash_digest(payload_hash)
     try:
         metadata = os.fstat(handle.fileno())

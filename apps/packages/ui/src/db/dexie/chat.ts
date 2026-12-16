@@ -22,6 +22,7 @@ import {
   Prompts,
   PromptSyncStatus,
   CompareState,
+  ChatToolStateRecord,
   SessionFiles,
   UploadedFile,
   Webshare,
@@ -71,6 +72,14 @@ export class PageAssistDatabase {
 
   async deleteCompareState(historyId: string) {
     await db.compareStates.delete(historyId);
+  }
+
+  async getChatToolState(historyId: string): Promise<ChatToolStateRecord | undefined> {
+    return db.chatToolStates.get(historyId);
+  }
+
+  async setChatToolState(record: ChatToolStateRecord) {
+    await db.chatToolStates.put(record);
   }
 
   async getSessionFiles(sessionId: string): Promise<UploadedFile[]> {
@@ -398,10 +407,11 @@ export class PageAssistDatabase {
   }
 
   async removeChatHistory(id: string) {
-    await db.transaction("rw", [db.chatHistories, db.compareStates], async () => {
+    await db.transaction("rw", [db.chatHistories, db.compareStates, db.chatToolStates], async () => {
       assertNoPendingLocalSettingsWrite(await db.chatHistories.get(id));
       await db.chatHistories.delete(id);
       await db.compareStates.delete(id);
+      await db.chatToolStates.delete(id);
     });
   }
 
@@ -449,7 +459,7 @@ export class PageAssistDatabase {
 
   async deleteChatHistory(id: string) {
     await withLegacyChatErasure(async (legacy, waitForErase) => {
-      await db.transaction('rw', [db.chatHistories, db.messages, db.compareStates, db.sessionFiles, db.searchTokens], async () => {
+      await db.transaction('rw', [db.chatHistories, db.messages, db.compareStates, db.chatToolStates, db.sessionFiles, db.searchTokens], async () => {
         const history = await db.chatHistories.get(id);
         assertNoPendingLocalSettingsWrite(history);
         // Keep the row and its provenance until the legacy erase has succeeded.
@@ -460,6 +470,7 @@ export class PageAssistDatabase {
         await db.messages.where('history_id').equals(id).delete();
         await db.searchTokens.filter((row) => row.history_id === id).delete();
         await db.compareStates.delete(id);
+        await db.chatToolStates.delete(id);
         if (history) await db.sessionFiles.delete(id);
       });
     });
@@ -467,13 +478,14 @@ export class PageAssistDatabase {
 
   async deleteAllChatHistory() {
     await withLegacyChatErasure(async (legacy, waitForErase) => {
-      await db.transaction('rw', [db.chatHistories, db.messages, db.compareStates, db.sessionFiles, db.searchTokens], async () => {
+      await db.transaction('rw', [db.chatHistories, db.messages, db.compareStates, db.chatToolStates, db.sessionFiles, db.searchTokens], async () => {
         (await db.chatHistories.toArray()).forEach(assertNoPendingLocalSettingsWrite);
         if (legacy) await waitForErase(legacy.deleteAllChatHistory());
         await db.chatHistories.clear();
         await db.messages.clear();
         await db.searchTokens.clear();
         await db.compareStates.clear();
+        await db.chatToolStates.clear();
         await db.sessionFiles.clear();
       });
     });
@@ -481,7 +493,7 @@ export class PageAssistDatabase {
 
   async deleteMatchingChatHistories(matches: (history: HistoryInfo) => boolean): Promise<string[]> {
     return withLegacyChatErasure((legacy, waitForErase) =>
-      db.transaction('rw', [db.chatHistories, db.messages, db.compareStates, db.sessionFiles, db.searchTokens], async () => {
+      db.transaction('rw', [db.chatHistories, db.messages, db.compareStates, db.chatToolStates, db.sessionFiles, db.searchTokens], async () => {
         const histories = (await this.getChatHistories()).filter(matches);
         if (!histories.length) return [];
         histories.forEach(assertNoPendingLocalSettingsWrite);
@@ -491,6 +503,7 @@ export class PageAssistDatabase {
         await db.messages.where('history_id').anyOf(ids).delete();
         await db.searchTokens.filter(row => selected.has(row.history_id)).delete();
         await db.compareStates.bulkDelete(ids);
+        await db.chatToolStates.bulkDelete(ids);
         await db.sessionFiles.bulkDelete(ids);
         // Chrome storage commits separately. Finish the local writes before touching
         // any retained source, and keep the Dexie transaction open until erasure settles.
@@ -978,7 +991,7 @@ export class PageAssistDatabase {
     const { replaceExisting = false, mergeData = true } = options;
 
     // Preserve this destination's guard, never imported authority, under the replacement lock.
-    await db.transaction('rw', [db.chatHistories, db.messages, db.compareStates, db.searchTokens], async () => {
+    await db.transaction('rw', [db.chatHistories, db.messages, db.compareStates, db.chatToolStates, db.searchTokens], async () => {
       const histories = data.filter(item => item.history).map(item => sanitizeImportedHistory(item.history));
       for (const history of histories) {
         const destination = await db.chatHistories.get(history.id);
@@ -1001,6 +1014,7 @@ export class PageAssistDatabase {
         await db.chatHistories.clear();
         await db.messages.clear();
         await db.compareStates.clear();
+        await db.chatToolStates.clear();
       }
       const allMessages = data.flatMap(item => (item.messages || []).map(sanitizeImportedMessage));
 

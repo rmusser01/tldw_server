@@ -777,3 +777,30 @@ async def test_moderation_failure_is_terminal_before_transcript_persistence(monk
     assert "private" not in str(ws.sent_json)
     assert ws.closed
     save.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_billing_distinguishes_periodic_and_final_flushes_across_sockets(monkeypatch):
+    from unittest.mock import AsyncMock, MagicMock
+
+    enforcer = MagicMock()
+    enforcer.check_limit = AsyncMock(return_value=SimpleNamespace(should_block=False))
+    monkeypatch.setattr(audio_streaming, "billing_checks_active", AsyncMock(return_value=True))
+    monkeypatch.setattr(audio_streaming, "get_websocket_auth_principal", lambda ws: SimpleNamespace(user_id=1))
+    monkeypatch.setattr(audio_streaming, "resolve_org_id_for_principal", AsyncMock(return_value=27))
+    monkeypatch.setattr(audio_streaming, "get_billing_enforcer", lambda: enforcer)
+    record = AsyncMock(return_value=1)
+    monkeypatch.setattr(audio_streaming.cost_units, "record_cost_units_for_entity", record)
+
+    async def deliver(_ws, _config, **kwargs):
+        for seconds in (60, 60, 35):
+            await kwargs["on_audio_seconds"](seconds, 16000)
+
+    monkeypatch.setattr(audio_streaming, "handle_unified_websocket", deliver)
+    for _ in range(2):
+        ws = DummyWebSocket(query_params={"request_id": "shared-trace"})
+        await audio_streaming.websocket_transcribe(ws)
+    charges = [call.kwargs for call in record.await_args_list]
+    assert [row["minutes"] for row in charges] == [1.0] * 6
+    assert len({row["op_id"] for row in charges}) == 6
+    assert all("shared-trace" not in row["op_id"] and row["entity_value"] == "27" for row in charges)

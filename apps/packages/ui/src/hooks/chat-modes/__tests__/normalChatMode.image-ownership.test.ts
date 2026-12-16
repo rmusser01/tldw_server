@@ -25,7 +25,8 @@ const storage = vi.hoisted(() => {
     "userSettings",
     "sessionFiles",
     "prompts",
-    "compareStates"
+    "compareStates",
+    "chatToolStates"
   ]) {
     const rows = new Map<string, Row>()
     const key = (row: Row) =>

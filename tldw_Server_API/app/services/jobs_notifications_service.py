@@ -3,8 +3,9 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from datetime import datetime, timedelta, timezone
+from time import monotonic
 from typing import Any
+from uuid import uuid4
 
 from loguru import logger
 
@@ -30,10 +31,6 @@ _JOBS_NOTIFICATIONS_NONCRITICAL_EXCEPTIONS = (
 )
 
 _SUPPORTED_JOB_EVENTS = {"job.completed", "job.failed"}
-
-
-def _utcnow() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 def _default_bridge_state_user_id() -> int:
@@ -85,7 +82,11 @@ class JobsNotificationsService:
         bridge_state_user_id: int | None = None,
     ) -> None:
         self.consumer_name = consumer_name
-        self.lease_owner_id = lease_owner_id or f"jobs-notifications-{os.getpid()}"
+        label = lease_owner_id or f"jobs-notifications-{os.getpid()}"
+        self.lease_owner_id = f"{label}:{uuid4().hex}"
+        self._poll_lock = asyncio.Lock()
+        self._lease_generation = 0
+        self._previous_token: str | None = None
         self.lease_seconds = max(5, int(lease_seconds))
         self.poll_batch_size = max(1, min(500, int(poll_batch_size)))
         self.poll_interval_seconds = max(0.01, float(poll_interval_seconds))
@@ -162,28 +163,34 @@ class JobsNotificationsService:
         )
 
     async def run_once(self) -> dict[str, int | bool]:
-        now_dt = _utcnow()
-        now_iso = now_dt.isoformat()
-        lease_expires_at = (now_dt + timedelta(seconds=self.lease_seconds)).isoformat()
+        # A single instance can be driven both manually and by its poll loop.
+        # Only one in-flight batch may reuse the instance's lease identity.
+        async with self._poll_lock:
+            return await self._poll()
 
+    async def _poll(self) -> dict[str, int | bool]:
+        self._lease_generation += 1
+        token = f"{self.lease_owner_id}:{self._lease_generation}"
+        lease = {
+            "consumer_name": self.consumer_name,
+            "lease_owner_id": token,
+            "lease_seconds": self.lease_seconds,
+        }
+        renew_at = monotonic() + self.lease_seconds / 2
         with CollectionsDatabase.for_user(user_id=self.bridge_state_user_id) as state_db:
-            claimed = state_db.try_claim_notification_bridge_lease(
-                consumer_name=self.consumer_name,
-                lease_owner_id=self.lease_owner_id,
-                lease_expires_at=lease_expires_at,
-                now_iso=now_iso,
-            )
-            if not claimed:
+            state = state_db.try_claim_notification_bridge_lease(previous_lease_owner_id=self._previous_token, **lease)
+            if state is None:
                 return {
                     "claimed": False,
+                    "checkpointed": False,
                     "processed": 0,
                     "notifications_created": 0,
                     "skipped": 0,
                     "failed": 0,
                     "cursor": 0,
                 }
-            state = state_db.get_notification_bridge_state(consumer_name=self.consumer_name)
-            after_id = max(0, int(state.last_event_id or 0))
+            self._previous_token = token
+            after_id = state.last_event_id
 
         try:
             JobManager.set_rls_context(is_admin=True, domain_allowlist=None, owner_user_id=None)
@@ -203,7 +210,14 @@ class JobsNotificationsService:
         failed = 0
         committed_cursor = after_id
 
+        checkpointed = True
         for row in rows:
+            if monotonic() >= renew_at:
+                renew_at = monotonic() + self.lease_seconds / 2
+                with CollectionsDatabase.for_user(user_id=self.bridge_state_user_id) as state_db:
+                    if state_db.update_notification_bridge_state(last_event_id=committed_cursor, **lease) is None:
+                        checkpointed = False
+                        break
             event_id = int(row.get("id") or 0)
             if event_id <= 0:
                 continue
@@ -234,15 +248,19 @@ class JobsNotificationsService:
             committed_cursor = event_id
 
         with CollectionsDatabase.for_user(user_id=self.bridge_state_user_id) as state_db:
-            state_db.update_notification_bridge_state(
-                consumer_name=self.consumer_name,
-                last_event_id=committed_cursor,
-                lease_owner_id=self.lease_owner_id,
-                lease_expires_at=lease_expires_at,
-            )
+            if checkpointed:
+                checkpointed = (
+                    state_db.update_notification_bridge_state(last_event_id=committed_cursor, **lease) is not None
+                )
+            if not checkpointed:
+                committed_cursor = state_db.get_notification_bridge_state(
+                    consumer_name=self.consumer_name
+                ).last_event_id
+                logger.info("Jobs notifications checkpoint refused for consumer {}", self.consumer_name)
 
         return {
             "claimed": True,
+            "checkpointed": checkpointed,
             "processed": processed,
             "notifications_created": created,
             "skipped": skipped,

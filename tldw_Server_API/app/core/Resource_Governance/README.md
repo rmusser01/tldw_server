@@ -129,6 +129,8 @@ Notes
   - Invalid physical peers resolve to the safe `unknown` sentinel. If AuthNZ forwarding is also enabled, use equivalent trusted-proxy sets and compatible headers so login lockouts and RG derive the same client identity.
 - Metrics cardinality (env): `RG_METRICS_ENTITY_LABEL`: `true|false` (default `false`)
 
+A reservation acquires all configured request and token windows and stream and job slots together across the caller’s active scopes. A live capacity denial leaves the caller’s other limits available. Retries of an explicit operation on a functioning Redis backend return the published handle or denial while its receipt lives. If Redis loses the receipt, the daily ledger still recognizes that operation’s completed charge. A cancelled, unpublished admission releases its own charges so a later retry can spend normally.
+
 ## Simple Middleware (default‑on)
 
 - Resolution order: path-based mapping (`route_map.by_path`) first, then tag-based mapping (`route_map.by_tag`). Wildcards like `/api/v1/chat/*` match by prefix.
@@ -183,3 +185,9 @@ Headers on success/deny:
 - Route-map driven ingress:
   - Keep `route_map.by_path` in `resource_governor_policies.yaml` aligned with your primary ingress routes (for example `/api/v1/chat/* → chat.default`, `/api/v1/embeddings* → embeddings.default`).
   - Enable `RG_ENABLED=1` so `RGSimpleMiddleware` resolves `policy_id` from the route map and emits standard `Retry-After` / `X-RateLimit-*` headers on 429 responses.
+
+### Cost-unit event identity
+
+`record_cost_units_for_entity` returns the units newly inserted in the daily ledger. It returns zero for a duplicate, zero consumption, or an unavailable ledger. An omitted `op_id` identifies an independent charge. To retry a known charge, preserve its server-owned operation ID and original `occurred_at` timestamp. The database deduplicates within one UTC day, entity and category.
+
+Chat keeps one settlement per hosted-plan completion. HTTP transcription assigns an ID to the actual transcription. Streaming transcription assigns a separate ID to each periodic minute flush and the final fractional flush within a server-identified connection. Client correlation headers and socket query parameters remain available for tracing.

@@ -202,6 +202,17 @@ def init_run(rcfg: RagRunConfig, state: "PipelineState") -> None:
     except TypeError:
         pass
     state.result.metadata["retrieval_cache_hit"] = False
+    notes_requested = any(getattr(source, "value", source) in {"notes", "sql"} for source in (state.retrieval_sources or ()))
+    if notes_requested:
+        from tldw_Server_API.app.core.DB_Management.notes_purge_exports import owner_epoch
+
+        owner = (state.authorization_cache_scope or {}).get("user_id") or state.runtime_user_id or rcfg.scope.user_id
+        if owner is not None:
+            deletion_epoch = owner_epoch(str(owner))
+            if deletion_epoch:
+                state.enable_cache = False
+                if state.authorization_cache_scope is not None:
+                    state.authorization_cache_scope["notes_deletion_epoch"] = deletion_epoch
     state.result.metadata["generation_executed"] = False
     cache_bypass_modes = [
         mode
