@@ -1103,12 +1103,18 @@ class VoiceManager:
             logger.error(f"Failed to upload voice: {e}")
             raise VoiceProcessingError(f"Failed to process voice upload: {str(e)}") from e
         finally:
-            await await_owned_worker(asyncio.to_thread(admission.release, success))
-            if registered and not success:
-                await self._unregister_voice_clone_generated_files(user_id=user_id, storage_path=storage_path)
-                await self.registry.remove_voice(user_id, voice_id)
-                await self._delete_persisted_voice(user_id, voice_id)
-                self.get_user_voice_metadata_path(user_id, voice_id).unlink(missing_ok=True)
+            try:
+                if registered and not success:
+                    self.get_user_voice_metadata_path(user_id, voice_id).unlink(missing_ok=True)
+                    await self._unregister_voice_clone_generated_files(user_id=user_id, storage_path=storage_path)
+            finally:
+                try:
+                    await await_owned_worker(asyncio.to_thread(admission.release, success))
+                finally:
+                    if registered and not success:
+                        await self.registry.remove_voice(user_id, voice_id)
+                        await self._delete_persisted_voice(user_id, voice_id)
+                        self._invalidate_registry_snapshot(user_id)
 
     async def encode_voice_reference(
         self,

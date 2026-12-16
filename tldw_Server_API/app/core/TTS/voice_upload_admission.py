@@ -1,6 +1,8 @@
 """Shared, per-library voice upload admission for workers on the same filesystem."""
 
+import os
 import shutil
+import stat
 import time
 from collections.abc import Mapping, Set
 from pathlib import Path
@@ -39,18 +41,29 @@ class VoiceUploadAdmission:
                 pending[voice_id] = int(size)
         return pending
 
+    @staticmethod
+    def _safe_stat(path: Path) -> os.stat_result | None:
+        try:
+            return path.stat()
+        except FileNotFoundError:
+            return None
+
     def _recent(self) -> int:
         """Retain hourly charges across deletes and also count untracked filesystem imports."""
         cutoff = time.time() - 3600
         recent = set()
         for marker in self.state.glob("*.done"):
-            if marker.stat().st_mtime > cutoff:
+            st = self._safe_stat(marker)
+            if st is None:
+                continue
+            if st.st_mtime > cutoff:
                 recent.add(marker.stem)
             else:
-                marker.unlink()
+                marker.unlink(missing_ok=True)
         count = len(recent)
         for original in (self.root / "uploads").glob("*"):
-            if not original.is_file() or original.stat().st_mtime <= cutoff:
+            st = self._safe_stat(original)
+            if st is None or not stat.S_ISREG(st.st_mode) or st.st_mtime <= cutoff:
                 continue
             # Match at most one on-disk original to a completion marker. An
             # additional import with the same ID prefix is a separate upload.
@@ -70,10 +83,16 @@ class VoiceUploadAdmission:
                 continue
             if path.name in (registry, registry + "-wal", registry + "-shm", registry + "-journal"):
                 continue
-            if path.is_file():
-                total += path.stat().st_size
-            elif path.is_dir() and not path.is_symlink():
-                total += sum(file.stat().st_size for file in path.rglob("*") if file.is_file())
+            st = self._safe_stat(path)
+            if st is None:
+                continue
+            if stat.S_ISREG(st.st_mode):
+                total += st.st_size
+            elif stat.S_ISDIR(st.st_mode) and not path.is_symlink():
+                for file in path.rglob("*"):
+                    fst = self._safe_stat(file)
+                    if fst is not None and stat.S_ISREG(fst.st_mode):
+                        total += fst.st_size
         return total
 
     def _check(self, required: int, replacing: str | None = None) -> None:

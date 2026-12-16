@@ -251,3 +251,80 @@ async def test_local_bytes_reject_before_conversion_and_after_metadata(tmp_path,
     for entry in (root / "metadata").iterdir():
         assert entry.suffix == ".lock" and entry.stat().st_size == 0
     await _upload(manager)
+
+
+def test_admission_scans_ignore_concurrently_vanished_files(tmp_path, monkeypatch):
+    root = tmp_path / "voices"
+    (root / "uploads").mkdir(parents=True)
+    (root / "processed").mkdir(parents=True)
+    (root / ".admission").mkdir(parents=True)
+    upload_file = root / "uploads" / "gone_sample.wav"
+    upload_file.write_bytes(b"12345")
+    marker = root / ".admission" / "gone.done"
+    marker.write_text("1", encoding="utf-8")
+
+    admission = vm.VoiceUploadAdmission(root, vm.VOICE_RATE_LIMITS, vm.VoiceFileValidator.ALLOWED_EXTENSIONS)
+    orig_stat = Path.stat
+
+    def racing_stat(self: Path, *args, **kwargs):
+        if self in (upload_file, marker):
+            raise FileNotFoundError(str(self))
+        return orig_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", racing_stat)
+    assert admission._recent() == 0
+    assert admission._library_bytes() == 0
+
+
+@pytest.mark.asyncio
+async def test_upload_rollback_unregisters_before_release_and_cleans_up_if_release_raises(tmp_path, monkeypatch):
+    storage = AsyncMock()
+    storage.get_generated_files_repo.return_value.list_files.return_value = ([], 0)
+    monkeypatch.setattr(vm, "get_storage_service", AsyncMock(return_value=storage))
+    manager = _manager(tmp_path)
+    manager._process_for_provider = AsyncMock(side_effect=_convert)
+
+    events: list[str] = []
+    orig_unregister = manager._unregister_voice_clone_generated_files
+    orig_remove = manager.registry.remove_voice
+    orig_delete = manager._delete_persisted_voice
+
+    async def tracked_unregister(**kwargs):
+        events.append("unregister")
+        return await orig_unregister(**kwargs)
+
+    async def tracked_remove(uid, vid):
+        events.append("remove_voice")
+        return await orig_remove(uid, vid)
+
+    async def tracked_delete(uid, vid):
+        events.append("delete_persisted")
+        return await orig_delete(uid, vid)
+
+    monkeypatch.setattr(manager, "_unregister_voice_clone_generated_files", tracked_unregister)
+    monkeypatch.setattr(manager.registry, "remove_voice", tracked_remove)
+    monkeypatch.setattr(manager, "_delete_persisted_voice", tracked_delete)
+
+    orig_complete = vm.VoiceUploadAdmission.complete
+    orig_release = vm.VoiceUploadAdmission.release
+
+    def fail_complete(self):
+        raise vm.UploadRejected("quota after metadata")
+
+    def fail_release(self, committed: bool):
+        events.append("release")
+        orig_release(self, committed)
+        raise OSError("release disk error")
+
+    monkeypatch.setattr(vm.VoiceUploadAdmission, "complete", fail_complete)
+    monkeypatch.setattr(vm.VoiceUploadAdmission, "release", fail_release)
+
+    with pytest.raises(OSError, match="release disk error"):
+        await manager.upload_voice(
+            1, b"sample", "input.wav", vm.VoiceUploadRequest(name="test", provider="higgs", reference_text="hello")
+        )
+
+    assert events.index("unregister") < events.index("release")
+    assert "remove_voice" in events and "delete_persisted" in events
+    assert [v for v in await manager.list_user_voices(1) if v.voice_id != vm.DEFAULT_NEUTTS_VOICE_ID] == []
+    _ = orig_complete
