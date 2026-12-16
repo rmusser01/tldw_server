@@ -23,6 +23,7 @@ import tempfile
 import time
 from datetime import datetime, timedelta, timezone
 from html import escape
+from itertools import chain
 from pathlib import Path
 from typing import Any, BinaryIO, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -1756,22 +1757,23 @@ async def _row_to_output(row, *, user_id: int | None = None, content_override: s
     )
 
 
-def _items_to_markdown_lines(items: list[ScrapedItem]) -> list[str]:
+def _items_to_markdown_lines(items: list[ScrapedItem], summaries: dict[int, str]) -> list[str]:
     lines: list[str] = []
     for idx, itm in enumerate(items, 1):
         entry_title = itm.title or f"Item {idx}"
         line = f"{idx}. [{entry_title}]({itm.url})" if itm.url else f"{idx}. {entry_title}"
-        if itm.summary:
-            line += f" - {itm.summary}"
+        summary = summaries.get(itm.id) or itm.summary
+        if summary:
+            line += f" - {summary}"
         lines.append(line)
     return lines
 
 
-def _items_to_html_entries(items: list[ScrapedItem]) -> list[str]:
+def _items_to_html_entries(items: list[ScrapedItem], summaries: dict[int, str]) -> list[str]:
     entries: list[str] = []
     for idx, itm in enumerate(items, 1):
         title_text = escape(itm.title or f"Item {idx}")
-        summary_text = escape(itm.summary or "")
+        summary_text = escape(summaries.get(itm.id) or itm.summary or "")
         url = itm.url
         entry = f'<li><a href="{escape(url)}">{title_text}</a>' if url else f"<li>{title_text}"
         if summary_text:
@@ -1779,19 +1781,6 @@ def _items_to_html_entries(items: list[ScrapedItem]) -> list[str]:
         entry += "</li>"
         entries.append(entry)
     return entries
-
-
-def _render_default_markdown(title: str, items: list[ScrapedItem]) -> str:
-    lines = [f"# {title}", ""]
-    lines.extend(_items_to_markdown_lines(items))
-    return "\n".join(lines)
-
-
-def _render_default_html(title: str, items: list[ScrapedItem]) -> str:
-    body_parts = [f"<h1>{escape(title)}</h1>", "<ol>"]
-    body_parts.extend(_items_to_html_entries(items))
-    body_parts.append("</ol>")
-    return "\n".join(body_parts)
 
 
 def _job_payload(job_row: Any) -> dict[str, Any]:
@@ -1869,8 +1858,8 @@ def _build_output_context(
     groups: list[dict[str, Any]] | None = None,
     briefing_summary: str | None = None,
 ) -> dict[str, Any]:
-    markdown_lines = _items_to_markdown_lines(items)
-    html_entries = _items_to_html_entries(items)
+    markdown_lines = _items_to_markdown_lines(items, {})
+    html_entries = _items_to_html_entries(items, {})
     items_payload: list[dict[str, Any]] = []
     for idx, itm in enumerate(items, 1):
         if hasattr(itm, "model_dump"):
@@ -7408,9 +7397,10 @@ async def create_output(
         "alert_count": report_snapshot.get("alert_count", 0),
     }
 
-    # Inject LLM summaries into context
+    # Grouped items are separate mappings from the flat template context.
     if llm_summaries:
-        for item_ctx in context.get("items", []):
+        grouped_items = (item for group in output_groups for item in group["items"])
+        for item_ctx in chain(context["items"], grouped_items):
             item_id = item_ctx.get("id")
             if item_id is not None and int(item_id) in llm_summaries:
                 item_ctx["llm_summary"] = llm_summaries[int(item_id)]
@@ -7435,9 +7425,11 @@ async def create_output(
             raise HTTPException(status_code=400, detail=f"template_render_failed: {exc}") from exc
     else:
         if output_format == "html":
-            content = _render_default_html(title, item_models)
+            entries = _items_to_html_entries(item_models, llm_summaries) if llm_summaries else context["items_html"]
+            content = "\n".join([f"<h1>{escape(title)}</h1>", "<ol>", *entries, "</ol>"])
         else:
-            content = _render_default_markdown(title, item_models)
+            lines = _items_to_markdown_lines(item_models, llm_summaries) if llm_summaries else context["items_markdown"]
+            content = "\n".join([f"# {title}", "", *lines])
 
     metadata: dict[str, Any] = {}
     if payload.metadata:

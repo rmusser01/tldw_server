@@ -372,9 +372,8 @@ def test_custom_exact_tag_rules_match_tag_identities() -> None:
     assert groups == {"AI": [1], "Streets": [2], "Uncategorized": [3]}
 
 
-@pytest.mark.unit
-@pytest.mark.asyncio
-async def test_cached_article_uses_current_source_and_generation_inputs(adapter, tmp_path, monkeypatch):
+@pytest.fixture
+def stored_article(tmp_path, monkeypatch):
     from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
 
     monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
@@ -394,6 +393,13 @@ async def test_cached_article_uses_current_source_and_generation_inputs(adapter,
         published_at=None, tags=[], status="ingested",
     )
     item = {"id": row.id, "title": row.title, "summary": row.summary, "content": row.content}
+    return db, item
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_cached_article_uses_current_source_and_generation_inputs(adapter, stored_article, monkeypatch):
+    db, item = stored_article
     settings = dict(_LLM, custom_prompt="Describe {text}", template_revision="v1")
 
     async def generate():
@@ -485,3 +491,35 @@ async def test_article_cache_reuses_identical_rows_but_skips_empty_text(adapter)
     assert [row["llm_summary"] for row in items] == ["Model summary.", "Model summary.", ""]
     assert len(adapter.requests) == 1
     assert stored[7][1] == "Model summary."
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_article_summary_uses_the_default_model_selected_before_cache_lookup(adapter, stored_article, monkeypatch):
+    """A configuration reload during storage I/O must not mislabel the provider's reply."""
+    monkeypatch.setattr(summarization, "load_and_log_configs", lambda: {})
+    monkeypatch.setenv("DEFAULT_MODEL_OPENAI", "first-model")
+
+    db, item = stored_article
+    lookup = db.get_article_summaries
+
+    def read(keys):
+        monkeypatch.setenv("DEFAULT_MODEL_OPENAI", "next-model")
+        return lookup(keys)
+
+    monkeypatch.setattr(db, "get_article_summaries", read)
+    for _ in range(3):
+        await outputs_service.summarize_items_for_output([dict(item)], api_name="openai", db=db)
+    assert [req["model"] for req in adapter.requests] == ["first-model", "next-model"]
+
+
+@pytest.mark.unit
+def test_summary_cache_uses_the_scoped_mlx_path_before_environment_defaults(monkeypatch):
+    monkeypatch.setenv("MLX_MODEL_PATH", "server-model")
+    scoped = SimpleNamespace(app_config={"mlx": {"model_path": "request-model"}})
+    monkeypatch.setattr(summarization, "scoped_provider_credentials", lambda provider: scoped)
+    model, keys = outputs_service._article_cache_keys(
+        [{"id": 1}], [("content", "Body")], "mlx", None, None, None, None
+    )
+    assert model == "request-model"
+    assert set(keys) == {1}

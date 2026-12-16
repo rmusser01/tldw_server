@@ -660,18 +660,29 @@ def _article_cache_keys(
     provider_credentials: Any,
     prompt: str | None,
     template_revision: str | None,
-) -> dict[int, str]:
-    """Match the normal provider default when the caller did not pin a model."""
+) -> tuple[str | None, dict[int, str]]:
+    """Pin the resolved model for both the fingerprint and each provider call."""
     if not model:
         from tldw_Server_API.app.core.LLM_Calls import Summarization_General_Lib as summary
 
         provider = summary._adapter_provider_name(api_name)
+        if provider_credentials is None:
+            provider_credentials = summary.scoped_provider_credentials(provider)
         config = (
             provider_credentials.app_config or {}
             if provider_credentials is not None
             else summary.ensure_app_config(summary.load_and_log_configs())
         )
-        model = summary.resolve_provider_model(provider, config)
+        if provider_credentials is not None and provider == "mlx":
+            # Explicit MLX handles take precedence over MLX_MODEL_PATH in analyze().
+            section = config.get("mlx") or {}
+            model = (
+                section.get("model") or section.get("model_id")
+                or section.get("model_path") or section.get("mlx_model_path")
+            )
+        model = model or summary.resolve_provider_model(provider, config)
+        if not model:
+            return None, {}
     generation = _summary_digest(
         api_name, model, prompt or _SUMMARIZE_DEFAULT_PROMPT, _OUTPUTS_SYSTEM_PROMPT,
         _SUMMARIZE_MAX_CHARS, template_revision,
@@ -687,7 +698,7 @@ def _article_cache_keys(
             # Storage has one slot per ID. Do not publish either version under the other key.
             del keys[item_id]
             ambiguous.add(item_id)
-    return keys
+    return model, keys
 
 
 async def summarize_items_for_output(
@@ -705,7 +716,7 @@ async def summarize_items_for_output(
     keys: dict[int, str] = {}
     cached: dict[int, str] = {}
     if db is not None and items:
-        keys = await asyncio.to_thread(
+        model_override, keys = await asyncio.to_thread(
             _article_cache_keys, items, sources, api_name, model_override, provider_credentials,
             custom_prompt, template_revision,
         )
