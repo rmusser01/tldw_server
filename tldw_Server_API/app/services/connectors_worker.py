@@ -1500,6 +1500,7 @@ async def run_connectors_worker(stop_event: asyncio.Event | None = None) -> None
                         source_id,
                         user_id,
                         job_type=job_type,
+                        policy_org_id=payload.get("policy_org_id"),
                     )
                 finally:
                     _GMAIL_MANAGED_RUN_CONTEXT.reset(managed_token)
@@ -1667,6 +1668,40 @@ async def _unbound_change_in_source(
     return False
 
 
+async def _load_import_policy(
+    pool: Any, db: Any, user_id: int, policy_org_id: int | None,
+) -> dict[str, Any]:
+    """Recheck the selected organization at execution without silently changing scope."""
+    from tldw_Server_API.app.core.AuthNZ.orgs_teams import list_memberships_for_user
+    from tldw_Server_API.app.core.AuthNZ.repos.orgs_teams_repo import AuthnzOrgsTeamsRepo
+    from tldw_Server_API.app.core.AuthNZ.settings import get_settings
+    from tldw_Server_API.app.core.External_Sources.connectors_service import get_policy
+    from tldw_Server_API.app.core.External_Sources.policy import get_default_policy_from_env
+
+    if policy_org_id is None:
+        # Keep the legacy best-effort fallback only for jobs with no request scope.
+        try:
+            memberships = await list_memberships_for_user(user_id)
+            org_ids = {int(m["org_id"]) for m in memberships}
+            if len(org_ids) <= 1:
+                org_id = next(iter(org_ids), 1)
+                return await get_policy(db, org_id) or get_default_policy_from_env(org_id)
+        except _CONNECTOR_NONCRITICAL_EXCEPTIONS:
+            return get_default_policy_from_env(1)
+        raise ValueError("Ambiguous connector organization membership")
+
+    rows = await AuthnzOrgsTeamsRepo(pool).list_org_memberships_for_user(user_id, conn=db)
+    active = any(
+        row["org_id"] == policy_org_id and str(row.get("status")).strip().lower() == "active"
+        for row in rows
+    )
+    if not active:
+        settings = get_settings()
+        if rows or policy_org_id != 1 or settings.AUTH_MODE != "single_user" or user_id != settings.SINGLE_USER_FIXED_ID:
+            raise ValueError("Connector organization membership is no longer active")
+    return await get_policy(db, policy_org_id) or get_default_policy_from_env(policy_org_id)
+
+
 async def _process_import_job(
     jm: Any,
     jid: int,
@@ -1676,11 +1711,13 @@ async def _process_import_job(
     user_id: int,
     *,
     job_type: str = "import",
+    policy_org_id: int | None = None,
 ) -> bool | None:
     """Own the media handle for the complete attempt, including cancellation and acknowledgement."""
     with contextlib.ExitStack() as resources:
         return await _import_connector_source(
-            jm, jid, lease_id, worker_id, source_id, user_id, job_type=job_type, resources=resources,
+            jm, jid, lease_id, worker_id, source_id, user_id,
+            job_type=job_type, resources=resources, policy_org_id=policy_org_id,
         )
 
 
@@ -1694,6 +1731,7 @@ async def _import_connector_source(
     *,
     job_type: str,
     resources: contextlib.ExitStack,
+    policy_org_id: int | None,
 ) -> bool | None:
     """Ingest a source and report whether Gmail acknowledged its own source reservation."""
     managed_gmail_ctx = _GMAIL_MANAGED_RUN_CONTEXT.get()
@@ -1735,19 +1773,7 @@ async def _import_connector_source(
             if key in {"access_token", "refresh_token"} or value in (None, ""):
                 continue
             acct.setdefault(str(key), value)
-        # Load org policy for this user (best-effort)
-        try:
-            from tldw_Server_API.app.core.AuthNZ.orgs_teams import list_memberships_for_user
-            from tldw_Server_API.app.core.External_Sources.connectors_service import get_policy as get_org_policy
-            from tldw_Server_API.app.core.External_Sources.policy import get_default_policy_from_env
-            memberships = await list_memberships_for_user(user_id)
-            org_id = int((memberships[0] or {}).get("org_id") if memberships else 1)
-            policy = await get_org_policy(db, org_id)
-            if not policy:
-                policy = get_default_policy_from_env(org_id)
-        except _CONNECTOR_NONCRITICAL_EXCEPTIONS:
-            from tldw_Server_API.app.core.External_Sources.policy import get_default_policy_from_env
-            policy = get_default_policy_from_env(1)
+        policy = await _load_import_policy(pool, db, user_id, policy_org_id)
 
     # Prepare connector
     conn = get_connector_by_name(provider)

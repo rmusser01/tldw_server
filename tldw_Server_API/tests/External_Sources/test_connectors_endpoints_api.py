@@ -1372,7 +1372,7 @@ def test_trigger_source_sync_endpoint_queues_job(connectors_client, monkeypatch)
     async def _fake_get_source_sync_state(db, *, source_id):
         return {}
 
-    async def _fake_create_import_job(user_id, source_id, *, request_id=None, job_type="import"):
+    async def _fake_create_import_job(user_id, source_id, *, request_id=None, job_type="import", policy_org_id=None):
         queued_requests.append(
             {
                 "user_id": user_id,
@@ -1423,7 +1423,7 @@ def test_trigger_source_sync_endpoint_falls_back_to_import_for_non_file_provider
     async def _fake_get_source_sync_state(db, *, source_id):
         return {}
 
-    async def _fake_create_import_job(user_id, source_id, *, request_id=None, job_type="import"):
+    async def _fake_create_import_job(user_id, source_id, *, request_id=None, job_type="import", policy_org_id=None):
         queued_requests.append(
             {
                 "user_id": user_id,
@@ -1471,7 +1471,7 @@ def test_trigger_source_sync_endpoint_uses_repair_rescan_when_source_requires_it
     async def _fake_get_source_sync_state(db, *, source_id):
         return {"needs_full_rescan": True}
 
-    async def _fake_create_import_job(user_id, source_id, *, request_id=None, job_type="import"):
+    async def _fake_create_import_job(user_id, source_id, *, request_id=None, job_type="import", policy_org_id=None):
         queued_requests.append(
             {
                 "user_id": user_id,
