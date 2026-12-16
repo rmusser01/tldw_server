@@ -10,8 +10,10 @@ import hmac
 import json
 import os
 import re
+import secrets
 import stat
 import threading
+from collections.abc import Callable
 from contextlib import asynccontextmanager, contextmanager, suppress
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -1118,8 +1120,8 @@ class SessionManager:
     async def create_session(
         self,
         user_id: int,
-        access_token: str,
-        refresh_token: str,
+        access_token: str | None = None,
+        refresh_token: str | None = None,
         ip_address: Optional[str] = None,
         user_agent: Optional[str] = None,
         device_id: Optional[str] = None,
@@ -1127,12 +1129,15 @@ class SessionManager:
         refresh_expires_at_override: Optional[datetime] = None,
         alert_new_sign_in: bool = False,
         credential_checked_at: Optional[int] = None,
+        *,
+        token_factory: Callable[[int], tuple[str, str]] | None = None,
     ) -> dict[str, Any]:
         """
         Create a new session for a user
 
         Args:
             user_id: User's database ID
+            token_factory: Local signer for credentials that need the new session ID.
             access_token: JWT access token
             refresh_token: JWT refresh token
             ip_address: Client IP address
@@ -1151,6 +1156,14 @@ class SessionManager:
         log_counter("auth_session_create_attempt")
         if not self._initialized:
             await self.initialize()
+
+        if token_factory is not None:
+            if any(x is not None for x in (access_token, refresh_token, expires_at_override, refresh_expires_at_override)):
+                raise ValueError("A token factory supplies both credentials and expirations")
+            # Fill unique, non-null columns only until the transaction binds the ID.
+            access_token, refresh_token = secrets.token_urlsafe(), secrets.token_urlsafe()
+        elif not access_token or not refresh_token:
+            raise ValueError("Both session tokens are required")
 
         # Hash tokens for indexing/lookup
         access_hash = self.hash_token(access_token)
@@ -1181,6 +1194,15 @@ class SessionManager:
         try:
             db_pool = await self._ensure_db_pool()
             repo = AuthnzSessionsRepo(db_pool)
+            async def finalize(conn: Any, new_id: int) -> None:
+                nonlocal access_token, refresh_token, access_hash, expires_at
+                if token_factory is None:
+                    return
+                access_token, refresh_token = token_factory(new_id)
+                access_hash, expires_at, _ = await self._store_session_tokens(
+                    repo, new_id, access_token, refresh_token, conn=conn, expected_user_id=user_id
+                )
+
             session_id, evicted = await repo.create_session_record_with_cap(
                 user_id=user_id,
                 token_hash=access_hash,
@@ -1196,6 +1218,7 @@ class SessionManager:
                 refresh_jti=refresh_jti,
                 max_live_sessions=self.settings.MAX_SESSIONS_PER_USER,
                 credential_checked_at=credential_checked_at,
+                finalize=finalize if token_factory is not None else None,
             )
             if evicted:
                 # Evicted session:<hash> cache keys lapse on their TTL; validation re-reads is_active.
@@ -1703,6 +1726,54 @@ class SessionManager:
             logger.error(f"Failed to refresh session: {e}")
             raise SessionError(f"Failed to refresh session: {e}") from e
 
+    async def _store_session_tokens(
+        self,
+        repo: AuthnzSessionsRepo,
+        session_id: int,
+        access_token: str,
+        refresh_token: str,
+        *,
+        conn: Any | None = None,
+        expected_user_id: int | None = None,
+    ) -> tuple[str, datetime, int]:
+        """Persist signed tokens without publishing anything to the session cache."""
+        # Hash tokens for storage
+        access_token_hash = self.hash_token(access_token)
+        refresh_token_hash = self.hash_token(refresh_token)
+        access_jti, access_exp = self._extract_token_metadata(access_token)
+        refresh_jti, refresh_exp = self._extract_token_metadata(refresh_token)
+        encrypted_access_token = self.encrypt_token(access_token)
+        encrypted_refresh_token = self.encrypt_token(refresh_token)
+
+        user_id = await repo.update_session_tokens_after_creation(
+            session_id=session_id,
+            access_token_hash=access_token_hash,
+            refresh_token_hash=refresh_token_hash,
+            access_jti=access_jti,
+            refresh_jti=refresh_jti,
+            access_expires_at=access_exp,
+            refresh_expires_at=refresh_exp,
+            encrypted_access_token=encrypted_access_token,
+            encrypted_refresh_token=encrypted_refresh_token,
+            conn=conn,
+        )
+        if user_id is None or (expected_user_id is not None and user_id != expected_user_id):
+            # No live row to update: the session was revoked (e.g. cap-evicted) meanwhile.
+            raise SessionError("Session is no longer active")
+
+        expires_at_dt = access_exp
+        if isinstance(expires_at_dt, str):
+            try:
+                expires_at_dt = datetime.fromisoformat(expires_at_dt)
+            except ValueError:
+                expires_at_dt = None
+        if not expires_at_dt:
+            expires_at_dt = datetime.now(timezone.utc) + timedelta(
+                minutes=self.settings.ACCESS_TOKEN_EXPIRE_MINUTES
+            )
+
+        return access_token_hash, expires_at_dt, user_id
+
     async def update_session_tokens(
         self,
         session_id: int,
@@ -1714,42 +1785,10 @@ class SessionManager:
             await self.initialize()
 
         try:
-            # Hash tokens for storage
-            access_token_hash = self.hash_token(access_token)
-            refresh_token_hash = self.hash_token(refresh_token)
-            access_jti, access_exp = self._extract_token_metadata(access_token)
-            refresh_jti, refresh_exp = self._extract_token_metadata(refresh_token)
-            encrypted_access_token = self.encrypt_token(access_token)
-            encrypted_refresh_token = self.encrypt_token(refresh_token)
-
-            db_pool = await self._ensure_db_pool()
-            repo = AuthnzSessionsRepo(db_pool)
-            user_id = await repo.update_session_tokens_after_creation(
-                session_id=session_id,
-                access_token_hash=access_token_hash,
-                refresh_token_hash=refresh_token_hash,
-                access_jti=access_jti,
-                refresh_jti=refresh_jti,
-                access_expires_at=access_exp,
-                refresh_expires_at=refresh_exp,
-                encrypted_access_token=encrypted_access_token,
-                encrypted_refresh_token=encrypted_refresh_token,
+            repo = AuthnzSessionsRepo(await self._ensure_db_pool())
+            access_token_hash, expires_at_dt, user_id = await self._store_session_tokens(
+                repo, session_id, access_token, refresh_token
             )
-            if user_id is None:
-                # No live row to update: the session was revoked (e.g. cap-evicted) meanwhile.
-                raise SessionError("Session is no longer active")
-
-            expires_at_dt = access_exp
-            if isinstance(expires_at_dt, str):
-                try:
-                    expires_at_dt = datetime.fromisoformat(expires_at_dt)
-                except ValueError:
-                    expires_at_dt = None
-            if not expires_at_dt:
-                expires_at_dt = datetime.now(timezone.utc) + timedelta(
-                    minutes=self.settings.ACCESS_TOKEN_EXPIRE_MINUTES
-                )
-
             if self.redis_client and user_id is not None:
                 try:
                     await self._clear_session_cache(session_id)

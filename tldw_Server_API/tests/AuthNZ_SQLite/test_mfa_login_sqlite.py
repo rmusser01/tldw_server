@@ -332,3 +332,22 @@ async def test_mfa_disable_with_the_password_works(tmp_path, monkeypatch):
         done = client.post("/api/v1/auth/mfa/disable", headers=headers, data={"password": PASSWORD})
         assert (done.status_code, done.json()) == (200, {"message": "MFA has been disabled"}), done.text
         assert not await _mfa_is_on(pool, uid)
+
+
+@pytest.mark.asyncio
+async def test_the_mfa_service_follows_the_current_pool(tmp_path, monkeypatch):
+    from tldw_Server_API.app.core.AuthNZ import mfa_service as mfa_module
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+    from tldw_Server_API.app.main import app
+
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    await _mfa_user(tmp_path / "a", monkeypatch)
+    stale = mfa_module.get_mfa_service()
+    await _mfa_user(tmp_path / "b", monkeypatch, enabled=False)
+    monkeypatch.setattr(mfa_module, "_mfa_service", stale)
+
+    assert mfa_module.get_mfa_service().db_pool is await get_db_pool()
+    with TestClient(app) as client:
+        r = client.post("/api/v1/auth/login", data={"username": "mfa-user", "password": PASSWORD})
+    assert r.status_code == 200 and "access_token" in r.json()

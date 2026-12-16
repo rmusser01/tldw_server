@@ -1263,3 +1263,27 @@ def test_federation_callback_losing_the_subject_returns_conflict_without_a_sessi
     assert response.json() == {"detail": "Federated account link conflict"}
     assert _sessions_and_links(losing_user) == ([], [])
     assert _sessions_and_links(winner[0]["user_id"]) == ([], winner)
+
+
+def test_federation_signing_failure_leaves_no_session_and_a_fresh_sign_in_works(
+    federation_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tldw_Server_API.app.core.AuthNZ.exceptions import SessionError
+    from tldw_Server_API.app.core.AuthNZ.jwt_service import JWTService
+
+    user_id, callback = _sso_sign_in_of_a_user_who_changed_address(federation_client, monkeypatch)
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("signer unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(JWTService, "create_refresh_token", fail)
+        with pytest.raises(SessionError):
+            federation_client.get(callback)
+    assert not _sessions_and_links(user_id)[0]
+
+    login = federation_client.get("/api/v1/auth/federation/corp/login", follow_redirects=False)
+    state = parse_qs(urlparse(login.headers["location"]).query)["state"][0]
+    response = federation_client.get(f"/api/v1/auth/federation/corp/callback?state={state}&code=code-123")
+    assert response.status_code == 200
+    assert len(_sessions_and_links(user_id)[0]) == 1

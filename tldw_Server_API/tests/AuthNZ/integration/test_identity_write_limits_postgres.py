@@ -11,6 +11,7 @@ import pytest
 
 from tldw_Server_API.tests.AuthNZ_SQLite._sessions_http_fixtures import SessionsCtx, bearer, login
 from tldw_Server_API.tests.AuthNZ_SQLite.test_identity_write_limits_sqlite import (  # noqa: F401 - collected here
+    test_eleventh_mfa_code_is_refused_without_the_resource_governor,
     test_sixth_wrong_password_on_change_password_is_refused,
     test_third_email_change_in_a_day_is_refused,
     test_wrong_passwords_count_across_the_profile_routes_and_change_password,

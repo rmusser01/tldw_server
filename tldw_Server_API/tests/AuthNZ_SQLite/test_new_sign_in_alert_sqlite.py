@@ -192,8 +192,17 @@ async def test_alert_goes_only_to_the_signing_in_users_inbox(two_user_client):
 
 
 def test_every_real_sign_in_call_site_requests_the_alert():
-    """AST pin: all four production create_session calls pass alert_new_sign_in=True."""
-    for rel, expected in (("api/v1/endpoints/auth.py", 3), ("core/AuthNZ/single_user_session.py", 1)):
+    """All multi-user routes share one alerting signer. Single-user mode has its own call."""
+    tree = ast.parse((APP_ROOT / "api/v1/endpoints/auth.py").read_text())
+    callers = {
+        fn.name
+        for fn in ast.walk(tree)
+        if isinstance(fn, ast.AsyncFunctionDef)
+        for node in ast.walk(fn)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "_create_signed_session"
+    }
+    assert callers == {"login", "_issue_multi_user_tokens", "verify_magic_link"}
+    for rel, expected in (("api/v1/endpoints/auth.py", 1), ("core/AuthNZ/single_user_session.py", 1)):
         calls = [
             n
             for n in ast.walk(ast.parse((APP_ROOT / rel).read_text()))

@@ -43,7 +43,7 @@ async def test_mfa_setup_and_verify_roundtrip_pg(monkeypatch, setup_test_databas
             enabled.append(conn is not None)  # the write joins the route's transaction
             return True
 
-        async def get_user_mfa_status(self, user_id: int):
+        async def get_user_mfa_status(self, user_id: int, *, strict: bool = False):
             return {"enabled": False}
 
     class _StubEmail:
