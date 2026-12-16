@@ -209,6 +209,27 @@ describe("Header share links integration", () => {
     })
   })
 
+  it("keeps translated share actions, link statuses and recovery copy on the shared scale", async () => {
+    listConversationShareLinksMock.mockResolvedValue({ conversation_id: "server-chat-1", links: [link] })
+    render(<Header />)
+    fireEvent.click(screen.getByRole("button", { name: "Open share modal" }))
+    const modal = screen.getByTestId("chat-share-modal")
+    const copy = await screen.findByTestId("chat-share-copy-confirmed-link")
+    expect(modal).toHaveClass("[overflow-wrap:anywhere]")
+    for (const button of modal.querySelectorAll("button")) {
+      expect(button).toHaveClass("max-w-full", "!h-auto", "!whitespace-normal", "!rounded-lg", "!text-control", "[@media(pointer:coarse)]:min-h-11")
+    }
+    expect(copy).toHaveClass("min-h-7")
+    expect(screen.getByTestId("chat-share-create-button")).toHaveClass("min-h-8")
+    expect(screen.getByText("Share links").parentElement).toHaveClass("flex-wrap")
+    expect(screen.getByText("Label").parentElement).toHaveClass("text-control")
+    expect(screen.getByText("Active")).toHaveClass("text-caption")
+    vi.mocked(navigator.clipboard.writeText).mockRejectedValueOnce(new Error("Denied"))
+    fireEvent.click(copy)
+    expect(await screen.findByRole("alert")).toHaveClass("text-control")
+    expect(modal.querySelector(".text-xs")).toBeNull()
+  })
+
   it("uses a scalar translation key while share links are loading", async () => {
     listConversationShareLinksMock.mockImplementation(
       () => new Promise(() => undefined)
