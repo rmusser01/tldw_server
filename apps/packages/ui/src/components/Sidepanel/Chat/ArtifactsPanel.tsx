@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { Tooltip, message as staticMessage } from "antd"
 import { useAnnouncingMessage } from "@/hooks/useAntdMessage"
+import { useCopyFeedback } from "@/components/Common/useCopyFeedback"
 import { writeClipboardText } from "@/utils/write-clipboard-text"
 import {
   Check,
@@ -149,21 +150,18 @@ export const ArtifactsPanel = () => {
     serverChatId: state.serverChatId,
     serverChatTitle: state.serverChatTitle
   }))
-  const [copied, setCopied] = useState(false)
+  const copySource = useMemo(
+    () => isOpen ? { id: active?.id, revision: active?.revisionId, content: active?.content } : null,
+    [isOpen, active?.id, active?.revisionId, active?.content]
+  )
+  const { copied, run: runCopy } = useCopyFeedback(1800, copySource)
   const [isEditingSource, setIsEditingSource] = useState(false)
   const [draftContent, setDraftContent] = useState("")
   const [editBaseRevisionId, setEditBaseRevisionId] = useState<string | null>(null)
   const [staleParentConflict, setStaleParentConflict] = useState(false)
   const [isRenaming, setIsRenaming] = useState(false)
   const [draftTitle, setDraftTitle] = useState("")
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   useEffect(() => {
-    return () => {
-      if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
-    }
-  }, [])
-  useEffect(() => {
-    setCopied(false)
     setIsEditingSource(false)
     setStaleParentConflict(false)
     setIsRenaming(false)
@@ -226,17 +224,10 @@ export const ArtifactsPanel = () => {
   }
 
   const handleCopy = () => {
-    void writeClipboardText(active.content)
-      .then(() => {
-        setCopied(true)
-        message.success(t("copied", "Copied"))
-        if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
-        copyTimerRef.current = setTimeout(() => setCopied(false), 1800)
-      })
-      .catch(() => {
-        setCopied(false)
-        message.error(t("copyFailed", "Failed to copy"))
-      })
+    void runCopy(() => writeClipboardText(active.content), (success) => {
+      if (success) message.success(t("copied", "Copied"))
+      else message.error(t("copyFailed", "Failed to copy"))
+    })
   }
 
   const handleDownload = () => {
@@ -651,9 +642,7 @@ export const ArtifactsPanel = () => {
             ) : (
               <CopyIcon className="h-3.5 w-3.5" aria-hidden="true" />
             )}
-            <span>
-              {copied ? t("copied", "Copied") : t("artifactsCopy", "Copy")}
-            </span>
+            <span>{t("artifactsCopy", "Copy")}</span>
           </button>
         </Tooltip>
         <Tooltip title={t("artifactsDownload", "Download")}>

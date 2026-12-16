@@ -14,7 +14,8 @@ export type CopyFeedbackStatus = "idle" | "copied" | "failed"
  * Runs a clipboard write and keeps a short-lived status so the caller can
  * confirm the copy (check icon, "Copied") or say it failed. `copy` writes
  * plain text; `run` wraps any other write (for example formatted text).
- * Both resolve to whether the write succeeded. `attempt` changes on every
+ * Both resolve to whether the write succeeded. Use run's onCurrentResult
+ * for toasts that must skip superseded writes. `attempt` changes on every
  * copy, so CopyStatus can announce a repeated result again. Pass a stable
  * source when the same button can be reused for different content.
  * Set persistFailure for a manual fallback that must stay mounted during selection.
@@ -48,7 +49,7 @@ export const useCopyFeedback = (
   }, [source])
 
   const run = useCallback(
-    async (write: () => Promise<unknown>): Promise<boolean> => {
+    async (write: () => Promise<unknown>, onCurrentResult?: (copied: boolean) => void): Promise<boolean> => {
       const request = ++latest.current
       clearResult()
       let copied = true
@@ -58,6 +59,7 @@ export const useCopyFeedback = (
         copied = false
       }
       if (request !== latest.current) return copied
+      onCurrentResult?.(copied)
       setResult((current) => ({
         source,
         status: copied ? "copied" : "failed",

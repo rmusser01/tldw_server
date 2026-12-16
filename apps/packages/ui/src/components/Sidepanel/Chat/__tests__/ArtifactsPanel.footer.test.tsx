@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { LiveAnnouncer } from "@/components/a11y/LiveAnnouncer"
 import React from "react"
-import { fireEvent, render, screen, within } from "@testing-library/react"
+import { act, fireEvent, render, screen, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { ArtifactsPanel } from "../ArtifactsPanel"
 import { useArtifactsStore, type ArtifactItem } from "@/store/artifacts"
@@ -58,6 +58,8 @@ const resetArtifactsStore = () => {
   useArtifactsStore.setState((state) => ({
     ...state,
     active: null,
+    activeDocumentId: null,
+    documents: {},
     isOpen: false,
     isPinned: false,
     history: [],
@@ -80,6 +82,47 @@ describe("ArtifactsPanel footer at side-panel widths (XS-18)", () => {
     expect(rename).toHaveClass("size-7", "shrink-0")
     fireEvent.click(rename)
     expect(screen.getByTestId("canvas-rename-input")).toHaveValue("Script")
+  })
+
+  it.each(["revision", "close", "retry"])("ignores a pending copy superseded by %s", async (change) => {
+    const store = useArtifactsStore.getState()
+    store.openArtifact(codeArtifact)
+    let settle!: (success: boolean) => void
+    const pending = new Promise<void>((resolve, reject) => {
+      settle = success => success ? resolve() : reject(new Error("Denied"))
+    })
+    const writeText = vi.fn().mockReturnValueOnce(pending).mockResolvedValue(undefined)
+    vi.stubGlobal("navigator", { clipboard: { writeText } })
+    render(<LiveAnnouncer><ArtifactsPanel /></LiveAnnouncer>)
+    const copy = screen.getByRole("button", { name: "Copy" })
+    copy.focus()
+    fireEvent.click(copy)
+    expect(writeText).toHaveBeenCalledWith(codeArtifact.content)
+    const polite = screen.getByTestId("live-announcer-polite")
+    const urgent = screen.getByTestId("live-announcer-assertive")
+    expect(polite).toBeEmptyDOMElement()
+    if (change === "retry") {
+      fireEvent.click(copy)
+      await within(polite).findByText("Copied")
+    } else if (change === "close") {
+      act(() => store.closeArtifact())
+    } else {
+      act(() => {
+        expect(store.createRevision(codeArtifact.id, { content: "print(2)" }).ok).toBe(true)
+      })
+    }
+    await act(async () => { settle(change === "revision") })
+    expect(urgent).toBeEmptyDOMElement()
+    if (change !== "retry") expect(polite).toBeEmptyDOMElement()
+    if (change === "close") return
+    if (change === "revision") {
+      fireEvent.click(copy)
+      await within(polite).findByText("Copied")
+      expect(writeText).toHaveBeenLastCalledWith("print(2)")
+    }
+    expect(polite.children).toHaveLength(1)
+    expect(copy).toHaveFocus()
+    expect(copy).toHaveAccessibleName("Copy")
   })
 
   it("announces a failed copy when the clipboard is unavailable", async () => {
