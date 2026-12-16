@@ -476,8 +476,8 @@ async def test_adopted_adaptive_rerun_is_not_re_gated_by_outer_citation_check(mo
                 total_claims=1,
                 unsupported_count=0,
                 reason="verified",
-                claims=None,
-                summary=None,
+                claims=[{"label": "supported"}],
+                summary={"supported": 1, "refuted": 0, "nei": 0},
             ),
         ]
     )
@@ -515,9 +515,11 @@ async def test_agentic_nli_disclaimer_and_decline_preserve_hard_citations_and_ga
 
     from tldw_Server_API.app.core.RAG.rag_service import (
         agentic_chunker,
-        claims as rag_claims,
         generation,
         post_generation_verifier,
+    )
+    from tldw_Server_API.app.core.RAG.rag_service import (
+        claims as rag_claims,
     )
 
     doc = Document("lake", "The lake froze.", {}, score=1.0)

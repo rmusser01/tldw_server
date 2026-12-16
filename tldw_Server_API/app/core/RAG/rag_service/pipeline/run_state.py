@@ -21,6 +21,7 @@ from .run_config import RagRunConfig
 
 if TYPE_CHECKING:
     from ..database_retrievers import MultiDatabaseRetriever, RetrievalConfig
+    from ..post_generation_verifier import VerificationOutcome
 
 # (group, name) of every parameter the pipeline body assigns; frozen by test_rag_pipeline_types.py.
 MUTATED_PARAMS: tuple[tuple[str, str], ...] = (
@@ -71,6 +72,9 @@ class PipelineState:
 
     config: "RetrievalConfig | None"
     retriever: "MultiDatabaseRetriever | None"
+    vres: "VerificationOutcome"
+    low_confidence: bool
+    answer_declined: bool
     claims_payload: list[dict[str, Any]] | None
     factuality_payload: dict[str, Any] | None
     retrieval_search_mode: Literal["fts", "vector", "hybrid"]

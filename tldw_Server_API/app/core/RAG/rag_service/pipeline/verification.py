@@ -503,6 +503,7 @@ async def adaptive_rerun(rcfg: RagRunConfig, state: "PipelineState") -> None:
         )
         # Quick verify the new answer without repairs to compare factuality
         new_ratio = None
+        verified = False
         if up.PostGenerationVerifier and (new_result.generated_answer or "").strip():
             v2 = await up.PostGenerationVerifier(
                 max_retries=0,
@@ -526,9 +527,26 @@ async def adaptive_rerun(rcfg: RagRunConfig, state: "PipelineState") -> None:
                 hybrid_alpha=state.hybrid_alpha,
                 top_k=state.top_k,
             )
-            new_ratio = v2.unsupported_ratio
+            from ..post_generation_verifier import recheck_counts
+
+            # This check runs without retries. Apply the same evidence rule as an inline repair.
+            if getattr(v2, "verification_available", True) and v2.total_claims > 0:
+                # Preserve the reported ratio for diagnostics even if the verdicts disagree.
+                new_ratio = v2.unsupported_ratio
+                counts = recheck_counts(getattr(v2, "summary", None), getattr(v2, "claims", None))
+                verified = (
+                    counts is not None
+                    and counts == (v2.total_claims, v2.unsupported_count)
+                    and counts[0] > counts[1]
+                    and new_ratio == counts[1] / counts[0]
+                )
         # Adoption decision with guardrails regression checks
-        adopt = new_ratio is not None and new_ratio < state.vres.unsupported_ratio
+        adopt = (
+            verified
+            and new_ratio is not None
+            and new_ratio <= rcfg.verification.adaptive_unsupported_threshold
+            and new_ratio < state.vres.unsupported_ratio
+        )
         try:
             # Numeric fidelity regression check
             old_nf_missing = None
@@ -633,11 +651,29 @@ async def adaptive_rerun(rcfg: RagRunConfig, state: "PipelineState") -> None:
         except (ImportError, RuntimeError, TypeError, ValueError):
             pass
         if adopt:
+            original = dict(state.result.metadata["post_verification"])
+            original.update(claims=state.vres.claims, summary=state.vres.summary)
+            if state.result.metadata.get("generation_gate", {}).get("reason") == "nli_low_confidence":
+                original["generation_gate"] = state.result.metadata.pop("generation_gate")
             # Replace documents, citations and answer with rerun outputs
             state.result.documents = new_result.documents
             state.result.citations = new_result.citations
             state.result.metadata.update(dict((new_result.metadata or {}).items()))
             state.result.generated_answer = new_result.generated_answer
+            state.result.metadata["post_verification"] = {
+                "unsupported_ratio": new_ratio,
+                "total_claims": v2.total_claims,
+                "unsupported_count": v2.unsupported_count,
+                "fixed": True,
+                "reason": "adaptive_rerun",
+                "verification_available": True,
+                "original": original,
+            }
+            state.claims_payload = state.result.metadata["claims"] = v2.claims
+            state.factuality_payload = state.result.metadata["factuality"] = v2.summary
+            state.vres = v2
+            state.low_confidence = False
+            state.answer_declined = False
 
 
 async def run_post_verification(rcfg: RagRunConfig, state: "PipelineState") -> None:
