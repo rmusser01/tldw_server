@@ -176,9 +176,15 @@ or its restore-backed rollback.
   - `docker compose -f Dockerfiles/docker-compose.yml -f Dockerfiles/docker-compose.override.yml up -d --build`
   - Sets production flags, disables API key echo, and tightens defaults.
 
+Both reverse proxy examples need Docker Compose with support for the `!reset`
+tag. Before starting either stack, replace `up -d --build` in the command below
+with `config`. Check that `app` exposes port 8000 internally without a host
+mapping and that the proxy publishes ports 80 and 443. The base file alone
+still publishes 8000. These overlays do not change database or Redis ports.
+
 - Reverse proxy (Caddy): `Dockerfiles/docker-compose.proxy.yml`
   - `docker compose -f Dockerfiles/docker-compose.yml -f Dockerfiles/docker-compose.proxy.yml up -d --build`
-  - Exposes 80/443 via Caddy; unpublish app port on host.
+  - Caddy forwards requests to `app:8000` over the Compose network.
   - Sample: `Helper_Scripts/Samples/Caddy/Caddyfile.compose`.
 
 - Reverse proxy (Nginx): `Dockerfiles/docker-compose.proxy-nginx.yml`

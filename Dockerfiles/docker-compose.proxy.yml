@@ -5,7 +5,7 @@
 services:
   app:
     # Remove any host port bindings and just expose 8000 for internal networking
-    ports: []
+    ports: !reset []
     expose:
       - "8000"
     environment:

@@ -9,7 +9,7 @@
 services:
   app:
     # Do not publish the app port directly; proxy will expose 80/443
-    ports: []
+    ports: !reset []
     expose:
       - "8000"
     environment:
