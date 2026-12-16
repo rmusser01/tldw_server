@@ -8,6 +8,10 @@ support copying a normal ChaChaNotes database with cyclic foreign keys. Keep
 the SQLite original intact; the in-place SQLite schema upgrade is not an
 engine conversion.
 
+For existing pgvector installations, follow the separate
+[collection ownership upgrade](Database/pgvector-owner-upgrade.md) before
+starting the new application version.
+
 ## Prerequisites
 
 - Back up each user's content and ChaChaNotes databases, the configured workflows database, and `Databases/Analytics.db`.
