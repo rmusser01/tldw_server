@@ -15,7 +15,7 @@ import type { QueryClient } from '@tanstack/react-query'
 import { useQuery } from '@tanstack/react-query'
 import { bgRequest, type BgRequestInit } from '@/services/background-proxy'
 import { useCallerCapabilities } from '@/hooks/useCallerCapabilities'
-import { describeNoteSaveRejection, formatServerRequestErrorToast } from '@/utils/server-error-message'
+import { describeDraftSyncFailure, describeNoteSaveRejection, formatServerRequestErrorToast, getDraftSyncRecovery, normalizeDraftRecovery } from '@/utils/server-error-message'
 import { tldwAuth } from '@/services/tldw/TldwAuth'
 import type { ServicePromptTargetConfig, TldwConfig } from '@/services/tldw/TldwApiClient'
 import { connectionAuthoritiesMatch, deriveSingleUserApiKeyCredentialScope } from '@/services/chat-surface-scope'
@@ -2169,7 +2169,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
         let queuedOffline = false
         if (isRetryableNoteSaveFailure(failure.kind)) {
           // Keep the edits on this device while the server is unreachable (NS-05).
-          queuedOffline = persistOfflineDraft({ syncState: 'queued', lastError: failure.message })
+          queuedOffline = persistOfflineDraft({ syncState: 'queued', lastError: null })
           lastFailureAtRef.current = Date.now()
         }
         dispatchSave({ type: 'save-failed', failure, queuedOffline, hasNewerEdits: hasNewerEdits() })
@@ -2233,7 +2233,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
       const requestEpoch = authorityEpochRef.current
       const capturedConfig = connectionConfig ? { ...connectionConfig } : null
       const authorityChanged = () => !requestScope || authorityEpochRef.current !== requestEpoch || authorityScopeRef.current !== requestScope
-      const cancelledResult: OfflineDraftSyncResult = { status: 'error', key: draft.key, message: 'Account changed during draft sync.' }
+      const cancelledResult: OfflineDraftSyncResult = { status: 'error', key: draft.key, recovery: 'noteSaveScopeChanged' }
       if (authorityChanged()) return cancelledResult
       if (!capturedConfig) return cancelledResult
       const metadata: Record<string, any> = {
@@ -2293,7 +2293,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
             if (draft.baseVersion != null && remoteVersion != null && remoteVersion > draft.baseVersion)
               return { status: 'conflict', key: draft.key, message: 'This note changed on the server. Your queued draft is retained.' }
             expectedVersion = draft.baseVersion ?? remoteVersion
-            if (expectedVersion == null) return { status: 'error', key: draft.key, message: 'Missing expected version for queued sync.' }
+            if (expectedVersion == null) return { status: 'error', key: draft.key, recovery: 'checkNoteAvailability' }
             // Only backfill against the exact owned parent and independent head just read.
             delete payload.knowledge_provenance
             delete payload.expected_provenance_version
@@ -2342,14 +2342,14 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
           return {
             status: 'conflict',
             key: draft.key,
-            message: String(error?.message || 'Server version conflict while syncing queued draft.')
+            message: 'This note changed on the server. Your queued draft is retained.'
           }
         }
         return {
           status: 'error',
           key: draft.key,
           discardPendingWrite: isDefinitiveWriteRejection(error),
-          message: isNotesProvenancePolicyUnavailable(error) ? NOTES_PROVENANCE_UNAVAILABLE_MESSAGE : String(error?.message || 'Queued sync failed.')
+          recovery: getDraftSyncRecovery(error)
         }
       } finally {
         authorityRequestsRef.current.delete(controller)
@@ -2373,6 +2373,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
 
     offlineSyncInFlightRef.current = requestEpoch
     let successfulSyncs = 0
+    let failedSyncs = 0
     let acknowledgedSelectionEpoch: number | null = null
     try {
       for (const queuedEntry of queuedEntries) {
@@ -2448,6 +2449,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
           continue
         }
 
+        failedSyncs += 1
         if (syncResult.status === 'conflict') {
           setOfflineDraftQueue((current) => {
             const existing = current[syncResult.key]
@@ -2458,7 +2460,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
                 ...existing,
                 syncState: 'conflict',
                 pendingWrite: undefined,
-                lastError: syncResult.message
+                lastError: null
               }
             }
           })
@@ -2483,7 +2485,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
                 ...existing,
                 syncState: 'error',
                 ...(syncResult.discardPendingWrite ? { pendingWrite: undefined } : {}),
-                lastError: syncResult.message
+                lastError: syncResult.recovery
               }
             }
           })
@@ -2493,8 +2495,15 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
       if (offlineSyncInFlightRef.current === requestEpoch) offlineSyncInFlightRef.current = null
     }
 
-    if (successfulSyncs > 0) {
-      void refetch()
+    if (authorityEpochRef.current !== requestEpoch || authorityScopeRef.current !== requestScope) return
+    if (successfulSyncs > 0) void refetch()
+    if (successfulSyncs > 0 && failedSyncs > 0) {
+      message.warning(t('common:requestError.draftSyncPartial', {
+        defaultValue: 'Synced {{saved}} of {{total}} offline drafts. The rest are still on this device.',
+        saved: successfulSyncs,
+        total: successfulSyncs + failedSyncs
+      }))
+    } else if (successfulSyncs > 0) {
       message.success(
         t('option:notesSearch.offlineSyncCompleteToast', {
           defaultValue: 'Synced {{count}} queued offline draft(s).',
@@ -3026,7 +3035,10 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
         return
       }
       const parsed = JSON.parse(raw)
-      setOfflineDraftQueue(Object.fromEntries(Object.entries(normalizeOfflineDraftQueue(parsed)).filter(([key]) => !isSurfaceOfflineDraft(key))))
+      const drafts = Object.entries(normalizeOfflineDraftQueue(parsed))
+        .filter(([key]) => !isSurfaceOfflineDraft(key))
+        .map(([key, draft]) => [key, { ...draft, lastError: normalizeDraftRecovery(draft.lastError) }])
+      setOfflineDraftQueue(Object.fromEntries(drafts))
     } catch {
       setOfflineDraftQueue({})
     } finally {
@@ -3203,9 +3215,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
       })
     }
     if (currentOfflineDraft?.syncState === 'error') {
-      return t('option:notesSearch.offlineSyncErrorStatus', {
-        defaultValue: 'Queued sync failed. Will retry automatically on reconnect.'
-      })
+      return describeDraftSyncFailure(currentOfflineDraft.lastError, t)
     }
     if (currentOfflineDraft?.syncState === 'queued' && saveState.status === 'offline-queued') {
       return t('option:notesSearch.offlineSavedOnDeviceStatus', {

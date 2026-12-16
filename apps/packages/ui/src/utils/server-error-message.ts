@@ -1,6 +1,6 @@
 import { classifyBackendUnreachableError } from "@/services/backend-unreachable"
 import type { DictationErrorClass } from "@/hooks/useDictationStrategy"
-import { getStructuredApiErrorCode } from "@/services/tldw/api-error"
+import { getStructuredApiErrorCode, isNotesProvenancePolicyUnavailable } from "@/services/tldw/api-error"
 import { isRequestConfigScopeChangedError } from "@/services/tldw/request-scope-change"
 import type { VoiceConversationRuntimeError } from "@/services/tldw/voice-conversation-types"
 import { reportsScopeChange } from "@/utils/request-scope-copy"
@@ -52,6 +52,7 @@ const requestRecoveryCopy = {
   chooseLinkableNoteTitle: "Choose a title that can be used in a link and try again.",
   checkRenamedNote: "Reload Notes and check whether the renamed note is still available.",
   checkNoteAvailability: "Reload Notes and check whether this note is still available.",
+  draftSourceHistoryUnavailable: "Source history is unavailable. Try again when the server supports it.",
   noteSaveScopeChanged: "The active server or account changed. Copy your edits before reopening Notes.",
   reviewNoteContent: "Check the title and content before trying again.",
   noteContentInvalid: "Content is invalid. Check the note and try again.",
@@ -446,6 +447,33 @@ export const describeWikilinkRewriteError = (error: unknown, summary: string, tr
   const recovery = wikilinkRecoveryByDetail.get(normalizeRawError(details)) ??
     wikilinkRecoveryByDetail.get(normalizeRawError(error)) ?? "reviewWikilinks"
   return formatServerRequestErrorToast(error, summary, translate, recovery, { connectionRecovery: "reviewWikilinks" })
+}
+
+// Draft queues survive browser restarts. Store a recovery key, never a server
+// message, and translate it in the current language when the draft is opened.
+const draftRecoveries = [
+  "noteSaveScopeChanged", "signInAgain", "forbidden", "tooLarge", "rateLimited",
+  "checkNoteAvailability", "reviewNoteContent", "draftSourceHistoryUnavailable", "connection"
+] as const satisfies readonly RequestRecovery[]
+
+export const normalizeDraftRecovery = (value: unknown) =>
+  draftRecoveries.find(key => key === value) ?? null
+
+export const getDraftSyncRecovery = (error: unknown) => {
+  const recovery = getRequestRecovery(error, "connection")
+  if (recovery === "scopeChanged") return "noteSaveScopeChanged"
+  if (isNotesProvenancePolicyUnavailable(error)) return "draftSourceHistoryUnavailable"
+  const { status } = classifyBackendUnreachableError(error)
+  if (status === 400 || status === 422) return "reviewNoteContent"
+  if (status === 404 || status === 410) return "checkNoteAvailability"
+  return recovery
+}
+
+export const describeDraftSyncFailure = (key: unknown, translate: RequestErrorTranslator): string => {
+  const summary = translate("common:requestError.draftSyncUnconfirmed", {
+    defaultValue: "Could not confirm that this draft synced. Your edits are still on this device."
+  })
+  return [summary, translateRequestRecovery(normalizeDraftRecovery(key) ?? "connection", translate)].join(" ")
 }
 
 /** Only known validation details are suitable for the editor's live alert. */

@@ -766,11 +766,11 @@ export type OfflineDraftSyncResult =
       lastSavedAt: string | null
     }
   | {
-      status: 'conflict' | 'error'
-      discardPendingWrite?: boolean
+      status: 'conflict'
       key: string
       message: string
     }
+  | { status: 'error'; key: string; recovery: string; discardPendingWrite?: boolean }
 
 export const normalizeOfflineDraftQueue = (rawValue: unknown): Record<string, OfflineDraftEntry> => {
   if (!rawValue || typeof rawValue !== 'object') return {}

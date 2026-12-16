@@ -968,6 +968,15 @@
   "requestError_noteSaveRejected": {
     "message": "The server did not accept this note."
   },
+  "requestError_draftSyncUnconfirmed": {
+    "message": "Could not confirm that this draft synced. Your edits are still on this device."
+  },
+  "requestError_draftSyncPartial": {
+    "message": "Synced {{saved}} of {{total}} offline drafts. The rest are still on this device."
+  },
+  "requestError_draftSourceHistoryUnavailable": {
+    "message": "Source history is unavailable. Try again when the server supports it."
+  },
   "requestError_noteSaveScopeChanged": {
     "message": "The active server or account changed. Copy your edits before reopening Notes."
   },

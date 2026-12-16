@@ -1398,6 +1398,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
               className={`block text-caption mt-1 ${
                 currentOfflineDraft?.syncState === 'conflict' ? 'text-danger' : 'text-text-muted'
               }`}
+              role="status"
               data-testid="notes-offline-sync-status"
             >
               {offlineStatusText}
