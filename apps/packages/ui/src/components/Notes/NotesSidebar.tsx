@@ -496,6 +496,16 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
     setPage(1)
   }
 
+  const retryFromList = () => {
+    // Retry disappears on success. Keep keyboard focus in the list without opening a touch keyboard.
+    const aside = offCanvas.asideRef.current
+    if (aside?.querySelector('button:focus-visible')) {
+      const search = aside.querySelector<HTMLInputElement>(`[${NOTES_SEARCH_INPUT_ATTR}]`)
+      ;(search ?? aside).focus({ preventScroll: true })
+    }
+    retryList()
+  }
+
   const listErrorState = hasListError ? (
     <div
       className="rounded-md border border-danger/30 bg-danger/5 px-3 py-4 text-sm text-text"
@@ -517,7 +527,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
           })}
         />
       </div>
-      <Button size="small" className="mt-3" onClick={retryList}>
+      <Button size="small" className="mt-3" onClick={retryFromList}>
         {t('common:retry', { defaultValue: 'Retry' })}
       </Button>
     </div>
@@ -1508,7 +1518,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                   setPageSize(normalizedPageSize)
                   setPage(sizeChanged ? 1 : nextPage)
                 }}
-                onRetry={retryList}
+                onRetry={retryFromList}
                 onClearFilters={listMode === 'trash' && setTrashQuery ? () => setTrashQuery('') : handleClearFilters}
                 onCreateNote={() => {
                   void handleNewNote()

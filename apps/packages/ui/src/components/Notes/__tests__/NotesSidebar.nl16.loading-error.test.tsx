@@ -1,5 +1,5 @@
 import React from "react"
-import { render, screen, within } from "@testing-library/react"
+import { fireEvent, render, screen, within } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 import NotesSidebar from "../NotesSidebar"
 import { buildNotesSidebarProps } from "./notes-sidebar-test-props"
@@ -86,6 +86,16 @@ describe("NotesSidebar NL-16 loading and error states", () => {
     )
 
     expect(header()).toHaveTextContent("3 total")
+  })
+
+  it("does not open the search input when retrying the timeline by pointer", () => {
+    const retryList = vi.fn()
+    render(<NotesSidebar {...baseProps} listViewMode="timeline" retryList={retryList} />)
+    const retry = within(screen.getByTestId("notes-list-error-state")).getByRole("button", { name: "Retry" })
+    retry.focus()
+    fireEvent.click(retry, { detail: 1 })
+    expect(retryList).toHaveBeenCalledOnce()
+    expect(screen.getByRole("textbox", { name: "Search notes" })).not.toHaveFocus()
   })
 
   it("keeps the request path of a timeline load error behind Details", () => {

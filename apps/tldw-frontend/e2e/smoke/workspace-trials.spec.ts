@@ -1,4 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
+import type { useStoreMessageOption } from '../../../packages/ui/src/store/option';
+import { blockingViolations, formatAxeViolations, scanA11y, UX_RATCHET_AXE_TAGS } from '../utils/a11y';
 
 const trials = ['Title', 'SaveDetails', 'FilterChips', 'ListDensity', 'NewMenu'];
 
@@ -160,7 +162,65 @@ for (const width of [1440, 390]) {
   });
 }
 
+async function checkWorkspace(page: Page, state: string) {
+  const violations = blockingViolations(await scanA11y(page, {
+    tags: UX_RATCHET_AXE_TAGS,
+    exclude: ['nextjs-portal'],
+  }));
+  expect.soft(violations.length, formatAxeViolations(state, violations)).toBe(0);
+}
+
 for (const theme of ['light', 'dark']) {
+  test(`Notes load failure and keyboard recovery in ${theme} mode`, async ({ page }) => {
+    test.slow(); // Initial workspace load, request retries and two full-page axe scans.
+    await setup(page);
+    await page.addInitScript(value => localStorage.setItem('theme', value), theme);
+    let unavailable = true;
+    await page.route(/\/api\/v1\/notes(?:\/search)?\/?(?:\?.*)?$/, route =>
+      unavailable ? route.fulfill({ status: 503, json: { detail: 'Unavailable' } }) : route.fallback());
+    await page.goto('/notes', { waitUntil: 'domcontentloaded' });
+    const error = page.getByTestId('notes-list-error-state');
+    await expect(error).toBeVisible({ timeout: 60_000 });
+    await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`));
+    await checkWorkspace(page, 'Notes load failure');
+    unavailable = false;
+    await error.getByRole('button', { name: /retry/i }).press('Enter');
+    const note = page.getByRole('button', { name: 'Open note Workbench note' });
+    await expect(note).toBeVisible();
+    await expect(error).toHaveCount(0);
+    await checkWorkspace(page, 'Notes recovered');
+    await expect(page.getByRole('textbox', { name: 'Search notes', exact: true })).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(note).toBeFocused();
+  });
+
+  test(`Chat saved reply and generation failure in ${theme} mode`, async ({ page }) => {
+    test.slow(); // Initial workspace load and two full-page axe scans.
+    await setup(page);
+    await page.addInitScript(value => localStorage.setItem('theme', value), theme);
+    await page.goto('/chat', { waitUntil: 'domcontentloaded' });
+    await expect(page.getByTestId('chat-input')).toBeEditable({ timeout: 60_000 });
+    await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`));
+    for (const failed of [false, true]) {
+      await page.evaluate(failure => {
+        const store = (window as unknown as { __tldw_useStoreMessageOption: typeof useStoreMessageOption }).__tldw_useStoreMessageOption;
+        store.getState().setMessages([
+          { id: 'question', role: 'user', isBot: false, name: 'You', message: 'Where is the evidence?', sources: [] },
+          {
+            id: failure ? 'failed' : 'answer', role: 'assistant', isBot: true, name: 'Assistant',
+            message: '# Evidence\n\nReview the **original** study.', sources: [],
+            generationInfo: { model: 'requested', routing: { resolved_model: 'tldw:routed' } },
+            metadataExtra: failure ? { generation_status: 'error', model_id: 'tldw:recorded' } : undefined,
+          },
+        ]);
+      }, failed);
+      const reply = page.getByRole('article', { name: 'Assistant message 2 of 2, model ' + (failed ? 'recorded' : 'routed'), exact: true });
+      await expect(reply.getByRole('heading', { level: 3, name: 'Evidence' })).toBeVisible();
+      if (failed) await expect(reply.getByText('Generation failed', { exact: true })).toBeVisible();
+      await checkWorkspace(page, failed ? 'Chat generation failure' : 'Chat saved reply');
+    }
+  });
+
   for (const workspace of ['Notes', 'Chat']) {
     test(`${workspace} workspace landmarks and horizontal fit in ${theme} mode`, async ({ page }) => {
       const notes = workspace === 'Notes';
