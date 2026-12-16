@@ -4481,6 +4481,12 @@ def _configured_store(pid: int, mode: str, location: str, ttl: int) -> SandboxSt
     return SQLiteStore(db_path=location, idem_ttl_sec=ttl)
 
 
+def clear_store_cache() -> None:
+    """Clear the cached SandboxStore instance (primarily for test isolation)."""
+    with _factory_lock:
+        _configured_store.cache_clear()
+
+
 def get_store() -> SandboxStore:
     """Reuse the active store across requests and services, including memory volumes."""
     backend = _configured_backend()
