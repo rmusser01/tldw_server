@@ -112,7 +112,7 @@ const getRequestRecovery = (
       (connectionIssue ? connectionRecovery : defaultRecovery)
 }
 
-const translateRequestRecovery = (recovery: RequestRecovery, translate: RequestErrorTranslator): string =>
+export const translateRequestRecovery = (recovery: RequestRecovery, translate: RequestErrorTranslator): string =>
   translate(`common:requestError.${recovery}`, {
     defaultValue: requestRecoveryCopy[recovery]
   })
@@ -386,18 +386,26 @@ const chatLoadRecoveryByCode = new Map<string, RequestRecovery>([
   ["owner_conversation_mismatch", "checkChatAvailability"]
 ])
 
+/** Keep a safe recovery key in state so the view can translate it at render time. */
+export const getChatHistoryLoadRecovery = (
+  error: unknown,
+  source: "server" | "device"
+): RequestRecovery => {
+  const code = typeof error === "string" ? error : getStructuredApiErrorCode(error)
+  const knownRecovery = code ? chatLoadRecoveryByCode.get(code) : undefined
+  const { status } = classifyBackendUnreachableError(error)
+  return knownRecovery ?? getRequestRecovery(error, source === "device"
+    ? "checkDeviceHistory"
+    : status === 404 || status === 410 ? "checkChatAvailability" : "reopenChatForSave")
+}
+
 /** Share the same plain recovery wherever a saved chat fails to load. */
 export const describeChatHistoryLoadError = (
   error: unknown,
   translate: RequestErrorTranslator,
   source: "server" | "device" = "server"
 ): { message: string; description: string } => {
-  const code = typeof error === "string" ? error : getStructuredApiErrorCode(error)
-  const knownRecovery = code ? chatLoadRecoveryByCode.get(code) : undefined
-  const { status } = classifyBackendUnreachableError(error)
-  const recovery = knownRecovery ?? getRequestRecovery(error, source === "device"
-    ? "checkDeviceHistory"
-    : status === 404 || status === 410 ? "checkChatAvailability" : "reopenChatForSave")
+  const recovery = getChatHistoryLoadRecovery(error, source)
   return {
     message: source === "device"
       ? translate("common:requestError.deviceChatLoadFailed", { defaultValue: "Could not open this chat on this device." })

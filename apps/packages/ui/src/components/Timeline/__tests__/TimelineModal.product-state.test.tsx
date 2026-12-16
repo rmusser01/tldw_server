@@ -19,25 +19,8 @@ const timelineState = vi.hoisted(() => ({
   },
 }))
 
-vi.mock("antd", () => ({
-  Modal: ({
-    children,
-    onCancel,
-    open,
-  }: {
-    children?: React.ReactNode
-    onCancel?: () => void
-    open?: boolean
-  }) =>
-    open ? (
-      <div role="dialog">
-        <button type="button" onClick={onCancel}>
-          Close modal
-        </button>
-        {children}
-      </div>
-    ) : null,
-  Spin: ({ tip }: { tip?: React.ReactNode }) => <div role="status">{tip}</div>,
+vi.mock("react-i18next", () => ({
+  useTranslation: () => ({ t: (_: string, options: { defaultValue: string }) => options.defaultValue })
 }))
 
 vi.mock("../GraphCanvas", () => ({
@@ -77,47 +60,49 @@ describe("TimelineModal product states", () => {
 
     render(<TimelineModal />)
 
+    expect(screen.getByRole("dialog", { name: "Chat timeline" })).toBeInTheDocument()
     expect(screen.getByRole("status")).toHaveTextContent(
-      "Building conversation tree..."
+      "Loading chat timeline…"
     )
-    expect(screen.queryByText("Failed to load timeline")).not.toBeInTheDocument()
-    expect(screen.queryByText("No conversation data")).not.toBeInTheDocument()
+    expect(screen.queryByText("Could not load the chat timeline")).not.toBeInTheDocument()
+    expect(screen.queryByText("No messages yet")).not.toBeInTheDocument()
   })
 
   it("renders the timeline error through the design-system Alert primitive", () => {
-    timelineState.error = "Graph build failed"
+    timelineState.error = "scopeChanged"
 
     render(<TimelineModal />)
 
-    const title = screen.getByText("Failed to load timeline")
+    const title = screen.getByText("Could not load the chat timeline")
     const alert = title.closest('[data-ds-component="Alert"]')
     expect(alert).toBeInTheDocument()
     expect(alert).toHaveAttribute("role", "alert")
-    expect(screen.getByText("Graph build failed")).toBeInTheDocument()
+    expect(alert).toHaveTextContent("The active server or account changed. Reopen the page and try again.")
+    expect(alert).not.toHaveTextContent("scopeChanged")
   })
 
   it("renders the empty timeline through the design-system Alert primitive", () => {
     render(<TimelineModal />)
 
-    const title = screen.getByText("No conversation data")
+    const title = screen.getByText("No messages yet")
     const alert = title.closest('[data-ds-component="Alert"]')
     expect(alert).toBeInTheDocument()
     expect(alert).toHaveAttribute("role", "status")
     expect(alert).toHaveAttribute("aria-live", "polite")
     expect(
-      screen.getByText("This conversation doesn't have any messages yet.")
+      screen.getByText("Send a message in this chat to start the timeline.")
     ).toBeInTheDocument()
   })
 
   it("renders the graph state and preserves close behavior", () => {
-    timelineState.graph = { nodes: [], edges: [] }
+    timelineState.graph = { nodes: [{ type: "message" }], edges: [] }
 
     render(<TimelineModal />)
 
     expect(screen.getByTestId("timeline-graph")).toBeInTheDocument()
-    expect(screen.queryByText("No conversation data")).not.toBeInTheDocument()
+    expect(screen.queryByText("No messages yet")).not.toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole("button", { name: "Close modal" }))
+    fireEvent.click(screen.getByRole("button", { name: "Close" }))
     expect(timelineState.closeTimeline).toHaveBeenCalledTimes(1)
   })
 })

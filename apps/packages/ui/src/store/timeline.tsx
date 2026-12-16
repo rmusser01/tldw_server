@@ -5,6 +5,7 @@
  */
 
 import { createWithEqualityFn } from 'zustand/traditional'
+import { getChatHistoryLoadRecovery } from '@/utils/server-error-message'
 import { useShallow } from 'zustand/react/shallow'
 import type {
   TimelineGraph,
@@ -47,7 +48,7 @@ export interface TimelineState {
   // View state
   isOpen: boolean
   isLoading: boolean
-  error: string | null
+  error: ReturnType<typeof getChatHistoryLoadRecovery> | null
 
   // Current context
   currentHistoryId: string | null
@@ -193,6 +194,34 @@ const scheduleSearchFromState = (
   }, SEARCH_DEBOUNCE_MS)
 }
 
+const loadTimelineGraph = async (
+  get: () => TimelineState,
+  set: (partial: Partial<TimelineState>) => void,
+  historyId: string,
+  messageId?: string
+) => {
+  const { requestId } = get()
+  let built: TimelineGraph
+  try {
+    built = await timelineGraphBuilder.buildGraphForConversation(historyId)
+  } catch (error) {
+    if (get().requestId !== requestId) return
+    set({ error: getChatHistoryLoadRecovery(error, 'device'), isLoading: false })
+    return
+  }
+  if (get().requestId !== requestId) return
+
+  // The builder always inserts a root, even when the chat has no messages.
+  const graph = built.nodes.some(node => node.type !== 'root') ? built : null
+  const { searchQuery, searchMode, selectedNodeId } = get()
+  const selected = graph?.nodes.find(node =>
+    messageId ? node.message_ids.includes(messageId) : node.id === selectedNodeId
+  )
+  set({ graph, isLoading: false, selectedNodeId: selected?.id ?? null })
+  clearPendingSearch()
+  applySearchResults(set, graph, searchQuery, searchMode)
+}
+
 export const useTimelineStore = createWithEqualityFn<TimelineState>((set, get) => ({
   // Initial state
   isOpen: false,
@@ -223,6 +252,7 @@ export const useTimelineStore = createWithEqualityFn<TimelineState>((set, get) =
     set({
       requestId: currentRequestId,
       isOpen: true,
+      graph: null,
       isLoading: true,
       error: null,
       currentHistoryId: historyId,
@@ -234,39 +264,15 @@ export const useTimelineStore = createWithEqualityFn<TimelineState>((set, get) =
       highlightedNodeIds: new Set()
     })
 
-    try {
-      const graph = await timelineGraphBuilder.buildGraphForConversation(historyId)
-
-      if (get().requestId !== currentRequestId) {
-        return
-      }
-
-      set({ graph, isLoading: false })
-      // The toolbar is usable while the first graph loads.
-      const { searchQuery, searchMode } = get()
-      if (searchQuery.trim()) applySearchResults(set, graph, searchQuery, searchMode)
-
-      // If messageId provided, select that node
-      if (messageId) {
-        const nodeId = `node-${messageId}`
-        set({ selectedNodeId: nodeId })
-      }
-    } catch (error) {
-      console.error('Failed to load timeline:', error)
-      if (get().requestId !== currentRequestId) {
-        return
-      }
-      set({
-        error: error instanceof Error ? error.message : 'Failed to load timeline',
-        isLoading: false
-      })
-    }
+    await loadTimelineGraph(get, set, historyId, messageId)
   },
 
   closeTimeline: () => {
     clearPendingSearch()
     set({
       isOpen: false,
+      requestId: get().requestId + 1,
+      isLoading: false,
       graph: null,
       currentHistoryId: null,
       currentMessageId: null,
@@ -292,30 +298,7 @@ export const useTimelineStore = createWithEqualityFn<TimelineState>((set, get) =
       error: null
     })
 
-    try {
-      const graph = await timelineGraphBuilder.buildGraphForConversation(currentHistoryId)
-
-      if (get().requestId !== currentRequestId) {
-        return
-      }
-
-      set({ graph, isLoading: false })
-
-      // Re-run search if active
-      const { searchQuery, searchMode } = get()
-      if (searchQuery.trim()) {
-        applySearchResults(set, graph, searchQuery, searchMode)
-      }
-    } catch (error) {
-      console.error('Failed to refresh timeline:', error)
-      if (get().requestId !== currentRequestId) {
-        return
-      }
-      set({
-        error: error instanceof Error ? error.message : 'Failed to refresh',
-        isLoading: false
-      })
-    }
+    await loadTimelineGraph(get, set, currentHistoryId)
   },
 
   // ============================================================================

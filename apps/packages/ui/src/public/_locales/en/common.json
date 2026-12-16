@@ -1310,6 +1310,18 @@
   "timeline_title": {
     "message": "Chat timeline"
   },
+  "timeline_loading": {
+    "message": "Loading chat timeline…"
+  },
+  "timeline_loadFailed": {
+    "message": "Could not load the chat timeline"
+  },
+  "timeline_emptyTitle": {
+    "message": "No messages yet"
+  },
+  "timeline_emptyHint": {
+    "message": "Send a message in this chat to start the timeline."
+  },
   "timeline_searchPlaceholder": {
     "message": "Search messages"
   },

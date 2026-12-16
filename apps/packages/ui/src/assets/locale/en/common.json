@@ -660,6 +660,10 @@
   "moveToFolder": "Move to folder",
   "timeline": {
     "title": "Chat timeline",
+    "loading": "Loading chat timeline…",
+    "loadFailed": "Could not load the chat timeline",
+    "emptyTitle": "No messages yet",
+    "emptyHint": "Send a message in this chat to start the timeline.",
     "searchPlaceholder": "Search messages",
     "searchModeLabel": "Match messages by",
     "searchLabel": "Search messages",
