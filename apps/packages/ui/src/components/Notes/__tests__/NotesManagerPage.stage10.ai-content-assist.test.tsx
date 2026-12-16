@@ -259,6 +259,29 @@ describe("NotesManagerPage stage 10 AI content assist actions", () => {
     })
   })
 
+  it.each([
+    ["notes-toolbar-heading", "Heading 1"],
+    ["notes-assist-menu", "Summarize"]
+  ])("moves focus into %s and restores it on Escape", async (id, firstLabel) => {
+    const user = userEvent.setup()
+    renderPage()
+    fireEvent.change(screen.getByPlaceholderText("Write your note here... (Markdown supported)"), {
+      target: { value: "Some draft content" }
+    })
+    const trigger = screen.getByTestId(id)
+    expect(trigger).toHaveAttribute("aria-haspopup", "menu")
+    expect(trigger).toHaveAttribute("aria-expanded", "false")
+    trigger.focus()
+    await user.keyboard("{Enter}")
+    const first = await screen.findByRole("menuitem", { name: firstLabel })
+    await waitFor(() => expect(first).toHaveFocus())
+    expect(trigger).toHaveAttribute("aria-expanded", "true")
+    expect(trigger).toHaveAttribute("aria-controls", first.closest('[role="menu"]')?.id)
+    await user.keyboard("{Escape}")
+    expect(trigger).toHaveFocus()
+    expect(trigger).toHaveAttribute("aria-expanded", "false")
+  })
+
   it("keeps the assist actions in one Assist menu so the toolbar fits one row (R2-WRI-02)", async () => {
     renderPage()
     fireEvent.change(screen.getByPlaceholderText("Write your note here... (Markdown supported)"), {

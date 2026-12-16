@@ -1,7 +1,8 @@
 import { KnowledgeNoteHistory } from "./KnowledgeNoteHistory"
 import React from 'react'
 import type { InputRef, MenuProps } from 'antd'
-import { Input, Typography, Select, Button, Dropdown, Tooltip, Spin } from 'antd'
+import { MenuButton } from '@/components/a11y/MenuButton'
+import { Input, Typography, Select, Button, Tooltip, Spin } from 'antd'
 import {
   Sparkles as SparklesIcon,
   Bold as BoldIcon,
@@ -1539,21 +1540,24 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                 data-testid="notes-toolbar-italic"
               />
             </Tooltip>
-            <Dropdown trigger={['click']} disabled={editorDisabled} menu={{
+            <MenuButton disabled={editorDisabled} menu={{
               items: [1, 2, 3].map((level) => ({ key: `heading${level}`, label: t(`option:notesSearch.toolbarHeading${level}`, { defaultValue: `Heading ${level}` }) })),
               onClick: ({ key }) => {
                 if (key === 'heading1' || key === 'heading2' || key === 'heading3') applyMarkdownToolbarAction(key)
               },
             }}>
-              <Button
-                size="small"
-                type="text"
-                icon={(<HeadingIcon className="w-4 h-4" />)}
-                disabled={editorDisabled}
-                aria-label={t('option:notesSearch.toolbarHeadingTooltip', { defaultValue: 'Heading' })}
-                data-testid="notes-toolbar-heading"
-              />
-            </Dropdown>
+              {(triggerProps) => (
+                <Button
+                  {...triggerProps}
+                  size="small"
+                  type="text"
+                  icon={(<HeadingIcon className="w-4 h-4" />)}
+                  disabled={editorDisabled}
+                  aria-label={t('option:notesSearch.toolbarHeadingTooltip', { defaultValue: 'Heading' })}
+                  data-testid="notes-toolbar-heading"
+                />
+              )}
+            </MenuButton>
             <Tooltip title={t('option:notesSearch.toolbarListTooltip', { defaultValue: 'List' })}>
               <Button
                 size="small"
@@ -1613,8 +1617,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
             {!hideBlankDraftChrome ? (
               <>
                 {/* One menu keeps the toolbar on one row at 1024 px (R2-WRI-02). */}
-                <Dropdown
-                  trigger={['click']}
+                <MenuButton
                   disabled={editorDisabled}
                   menu={{
                     items: assistMenuItems,
@@ -1623,19 +1626,22 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                     }
                   }}
                 >
-                  <Button
-                    size="small"
-                    type="text"
-                    icon={(<SparklesIcon className="w-4 h-4" />)}
-                    loading={assistLoadingAction != null}
-                    data-testid="notes-assist-menu"
-                  >
-                    {t('option:notesSearch.assistLabel', {
-                      defaultValue: 'Assist'
-                    })}
-                    <ChevronDownIcon className="w-3 h-3" aria-hidden="true" />
-                  </Button>
-                </Dropdown>
+                  {(triggerProps) => (
+                    <Button
+                      {...triggerProps}
+                      size="small"
+                      type="text"
+                      icon={(<SparklesIcon className="w-4 h-4" />)}
+                      loading={assistLoadingAction != null}
+                      data-testid="notes-assist-menu"
+                    >
+                      {t('option:notesSearch.assistLabel', {
+                        defaultValue: 'Assist'
+                      })}
+                      <ChevronDownIcon className="w-3 h-3" aria-hidden="true" />
+                    </Button>
+                  )}
+                </MenuButton>
               </>
             ) : null}
             <input
