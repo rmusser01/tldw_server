@@ -284,7 +284,10 @@ describe("NotesManagerPage NL-05 bulk runs", () => {
     await selectRows("n1")
     expect(within(region).getAllByText("1 selected")).toHaveLength(1)
 
-    fireEvent.click(screen.getByTestId("notes-bulk-clear-selection"))
+    const clear = screen.getByTestId("notes-bulk-clear-selection")
+    clear.focus()
+    fireEvent.click(clear)
+    expect(screen.getByTestId("notes-open-button-n1")).toHaveFocus()
     expect(screen.queryByTestId("notes-bulk-actions-bar")).not.toBeInTheDocument()
     expect(within(region).getByText("0 selected")).toBeInTheDocument()
     expect(screen.getByTestId("live-announcer-polite")).toBe(region)
@@ -333,7 +336,10 @@ describe("NotesManagerPage NL-05 bulk runs", () => {
     expect(within(failures).getByText("Beta")).toBeInTheDocument()
     expect(failures).not.toHaveTextContent("Alpha")
 
-    fireEvent.click(within(failures).getByTestId("notes-bulk-retry"))
+    const retry = within(failures).getByTestId("notes-bulk-retry")
+    retry.focus()
+    fireEvent.click(retry)
+    await waitFor(() => expect(screen.getByTestId("notes-undo-undo")).toHaveFocus())
 
     await waitFor(() => expect(callsTo("DELETE", "n2")).toHaveLength(2))
     await waitFor(() => expect(screen.queryByTestId("notes-bulk-failures")).not.toBeInTheDocument())
@@ -409,6 +415,28 @@ describe("NotesManagerPage NL-05 bulk runs", () => {
     ))
   })
 
+  it.each([false, true])("returns focus to Retry unless the user moved away (%s)", async (moveAway) => {
+    const pending = deferred()
+    let attempts = 0
+    serve((_request, _path, method) => {
+      if (method !== "DELETE") return
+      if (++attempts === 1) throw new Error("unavailable")
+      return pending.promise
+    })
+    renderPage()
+    await selectRows("n1")
+    fireEvent.click(screen.getByTestId("notes-bulk-delete"))
+    const retry = await screen.findByTestId("notes-bulk-retry")
+    retry.focus()
+    fireEvent.click(retry)
+    await screen.findByTestId("notes-bulk-progress")
+    const elsewhere = screen.getByTestId("notes-open-button-n2")
+    if (moveAway) elsewhere.focus()
+    pending.reject(new Error("unavailable"))
+    const nextRetry = await screen.findByTestId("notes-bulk-retry")
+    expect(moveAway ? elsewhere : nextRetry).toHaveFocus()
+  })
+
   it("dismisses the failure list", async () => {
     serve((_request, path, method) => {
       if (method === "DELETE" && noteIdOf(path) === "n1") throw new Error("server unavailable")
@@ -418,7 +446,10 @@ describe("NotesManagerPage NL-05 bulk runs", () => {
     await selectRows("n1")
     fireEvent.click(screen.getByTestId("notes-bulk-delete"))
     const failures = await screen.findByTestId("notes-bulk-failures")
-    fireEvent.click(within(failures).getByTestId("notes-bulk-dismiss-failures"))
+    const dismiss = within(failures).getByTestId("notes-bulk-dismiss-failures")
+    dismiss.focus()
+    fireEvent.click(dismiss)
+    expect(screen.getByTestId("notes-open-button-n1")).toHaveFocus()
     await waitFor(() => expect(screen.queryByTestId("notes-bulk-failures")).not.toBeInTheDocument())
   })
 })
@@ -879,7 +910,9 @@ describe("NotesManagerPage NL-05 Trash", () => {
     expect(mockMessageSuccess).not.toHaveBeenCalled()
     expect(within(failures).getByText("Draft plan")).toBeInTheDocument()
 
-    fireEvent.click(within(failures).getByTestId("notes-bulk-retry"))
+    const retry = within(failures).getByTestId("notes-bulk-retry")
+    retry.focus()
+    fireEvent.click(retry)
     await waitFor(() =>
       expect(restoreCalls().filter((path) => path.includes("/t2/"))).toEqual([
         "/api/v1/notes/t2/restore?expected_version=5",
@@ -887,6 +920,7 @@ describe("NotesManagerPage NL-05 Trash", () => {
       ])
     )
     await waitFor(() => expect(screen.queryByTestId("notes-bulk-failures")).not.toBeInTheDocument())
+    await waitFor(() => expect(document.getElementById("notes-list-region")).toHaveFocus())
   })
 
   it("searches Trash on the server, and shows a no-results state with Clear", async () => {
