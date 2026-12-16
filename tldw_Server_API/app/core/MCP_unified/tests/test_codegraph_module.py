@@ -277,7 +277,7 @@ async def test_codegraph_index_job_mode_enqueues_without_creating_index(tmp_path
     assert created["queue"] == "default"  # nosec B101
     assert created["job_type"] == "codegraph_index"  # nosec B101
     assert created["owner_user_id"] == "7"  # nosec B101
-    assert created["max_retries"] == 0  # nosec B101
+    assert created["max_retries"] == 2  # nosec B101
     assert created["payload"]["operation"] == "index"  # nosec B101
     assert created["payload"]["force"] is True  # nosec B101
     assert created["payload"]["languages"] == ["python"]  # nosec B101
