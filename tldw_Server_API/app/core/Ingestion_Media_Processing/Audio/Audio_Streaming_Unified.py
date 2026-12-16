@@ -2348,11 +2348,11 @@ class WhisperStreamingTranscriber(BaseStreamingTranscriber):
                 **self.transcribe_options
             )
 
-            text_parts = []
-            for segment in segments_raw:
-                text_parts.append(segment.text.strip())
-
-            text = " ".join(text_parts)
+            try:
+                text = " ".join(segment.text.strip() for segment in segments_raw)
+            finally:
+                if callable(close_segments := getattr(segments_raw, "close", None)):
+                    close_segments()
             try:
                 from .Audio_Custom_Vocabulary import postprocess_text_if_enabled
                 text = postprocess_text_if_enabled(text)
