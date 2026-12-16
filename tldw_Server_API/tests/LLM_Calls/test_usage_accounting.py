@@ -804,10 +804,13 @@ class _SlowCloseSource:
         self.closed = True
 
 
-async def test_eager_stream_close_finishes_before_aclose_returns() -> None:
+async def test_eager_stream_close_finishes_before_aclose_returns(monkeypatch: pytest.MonkeyPatch) -> None:
     """aclose() on an unstarted eager stream returns only after the provider close finished."""
     from tldw_Server_API.app.core.LLM_Calls import gateway
 
+    # Widen the 50 ms bound so a loaded CI box cannot time out the 20 ms close;
+    # a fire-and-forget close still returns before the flag is set.
+    monkeypatch.setattr(gateway, "_EAGER_STREAM_CLOSE_TIMEOUT_SECONDS", 5.0)
     source = _SlowCloseSource()
     stream = await gateway._bridge_eager_sync_stream("openai", source)
     await stream.aclose()
