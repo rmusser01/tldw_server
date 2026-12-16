@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react"
+import { act, render, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { expect, it, vi } from "vitest"
 import { KnowledgeNoteHistory } from "../KnowledgeNoteHistory"
@@ -22,4 +22,63 @@ it("lets keyboard users focus the named history scroll region while references r
   expect(within(region).getByText("https://example.com/inert")).toHaveClass("font-mono", "text-caption")
   expect(within(region).getByRole("button", { name: "Copy URL" })).toHaveClass("text-control")
   expect(within(region).queryByRole("link")).not.toBeInTheDocument()
+})
+
+const history = (...urls: string[]) => (
+  <KnowledgeNoteHistory note={{
+    knowledge_provenance_state: "active",
+    knowledge_provenance: {
+      origin: "knowledge_qa",
+      sources: urls.map((url, index) => ({
+        originalId: String(index), mediaId: null, title: "Source " + index,
+        type: "text", sourceType: "notes", excerpt: "Evidence", url
+      }))
+    }
+  }} />
+)
+
+it.each(["missing", "denied"])("reports %s clipboard access and supports keyboard retry", async (mode) => {
+  const user = userEvent.setup()
+  const url = "https://example.com/one"
+  render(history(url, url))
+  await user.click(screen.getByText("Original source history"))
+  const [first, second] = screen.getAllByRole("button", { name: "Copy URL" })
+  const original = Object.getOwnPropertyDescriptor(navigator, "clipboard")!
+  const writeText = vi.fn().mockRejectedValue(new Error("Denied"))
+  try {
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: mode === "missing" ? undefined : { writeText } })
+    first.focus()
+    await user.keyboard("{Enter}")
+    expect(screen.getByText("Couldn't copy")).toBeVisible()
+    expect(screen.getByText(/Select the text/)).toBeVisible()
+    expect(first).toHaveFocus()
+    writeText.mockResolvedValue(undefined)
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } })
+    await user.keyboard(" ")
+    expect(writeText).toHaveBeenLastCalledWith(url)
+    const statuses = screen.getAllByRole("status")
+    expect(statuses[0]).toHaveTextContent(/^Copied$/)
+    expect(statuses[1]).toBeEmptyDOMElement()
+    expect(first).toHaveFocus()
+    expect(second).toHaveAccessibleName("Copy URL")
+  } finally {
+    Object.defineProperty(navigator, "clipboard", original)
+  }
+})
+
+it("ignores a pending write after a reference changes", async () => {
+  const user = userEvent.setup()
+  let finish!: () => void
+  const write = vi.spyOn(navigator.clipboard, "writeText").mockReturnValue(new Promise<void>(resolve => { finish = resolve }))
+  try {
+    const { rerender } = render(history("https://example.com/one"))
+    await user.click(screen.getByText("Original source history"))
+    await user.click(screen.getByRole("button", { name: "Copy URL" }))
+    rerender(history("https://example.com/two"))
+    await act(async () => finish())
+    expect(screen.getByRole("status")).toBeEmptyDOMElement()
+    expect(screen.getByRole("button", { name: "Copy URL" })).toHaveFocus()
+  } finally {
+    write.mockRestore()
+  }
 })

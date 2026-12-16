@@ -1,4 +1,5 @@
-import React from "react";
+import { CopyStatus, useCopyFailedHint } from "@/components/Common/CopyStatus";
+import { useCopyFeedback } from "@/components/Common/useCopyFeedback";
 import { useTranslation } from "react-i18next";
 import { resolveKnowledgeNoteProvenance } from "@/utils/knowledge-note-provenance";
 import {
@@ -7,27 +8,40 @@ import {
   isKnowledgeAnswerTrustState,
 } from "@/components/Option/KnowledgeQA/trustState";
 
+function CopySourceUrl({ url }: { url: string }) {
+  const { t } = useTranslation("option");
+  const { copy, status, attempt } = useCopyFeedback(2000, url);
+  const hint = useCopyFailedHint();
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => void copy(url)}
+        className="min-h-7 rounded-lg border border-border bg-surface px-1.5 py-0.5 text-control text-text hover:bg-surface2"
+      >
+        {t("notesSearch.copyUrl", "Copy URL")}
+      </button>
+      <CopyStatus
+        status={status}
+        attempt={attempt}
+        copiedLabel={t("notesSearch.copiedUrl", "Copied")}
+        failureHint={hint}
+        className="empty:sr-only"
+      />
+    </>
+  );
+}
+
 /** Retained references are descriptive text, never authority to fetch a source. */
 export function KnowledgeNoteHistory({ note }: { note: unknown }) {
   const { t } = useTranslation("option");
-  const [copiedUrl, setCopiedUrl] = React.useState<string | null>(null);
   const { provenance } = resolveKnowledgeNoteProvenance(note);
   if (!provenance) return null;
   const sources =
     provenance.sources ??
     provenance.research?.sources.flatMap((source) => source.evidence.sources) ??
     [];
-  const handleCopyUrl = async (url: string) => {
-    try {
-      await navigator.clipboard?.writeText(url);
-      setCopiedUrl(url);
-      window.setTimeout(() => {
-        setCopiedUrl((current) => (current === url ? null : current));
-      }, 2000);
-    } catch {
-      // Ignore clipboard denials in restricted contexts.
-    }
-  };
+
   return (
     <details className="mt-2 text-caption text-text-muted">
       <summary className="cursor-pointer font-medium text-text">
@@ -114,15 +128,7 @@ export function KnowledgeNoteHistory({ note }: { note: unknown }) {
             {source.url && (
               <div className="mt-1 flex flex-wrap items-center gap-2">
                 <span className="min-w-0 break-all font-mono text-caption">{source.url}</span>
-                <button
-                  type="button"
-                  onClick={() => void handleCopyUrl(source.url!)}
-                  className="min-h-7 rounded-lg border border-border bg-surface px-1.5 py-0.5 text-control text-text hover:bg-surface2"
-                >
-                  {copiedUrl === source.url
-                    ? t("notesSearch.copiedUrl", "Copied")
-                    : t("notesSearch.copyUrl", "Copy URL")}
-                </button>
+                <CopySourceUrl url={source.url} />
               </div>
             )}
           </blockquote>
