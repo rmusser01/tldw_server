@@ -189,6 +189,7 @@ async def test_relation_names_alone_do_not_qualify_catalog(source_pool, seeded_s
 @pytest_asyncio.fixture
 async def warm_postgres_env(source_pool, seeded_source, tmp_path, monkeypatch):
     from tldw_Server_API.app.core.AuthNZ import database
+    from tldw_Server_API.app.core.Ingestion_Sources import jobs as source_jobs
     from tldw_Server_API.app.core.Jobs.manager import JobManager
     from tldw_Server_API.app.core.Utils.app_services import app_services
 
@@ -199,8 +200,24 @@ async def warm_postgres_env(source_pool, seeded_source, tmp_path, monkeypatch):
     monkeypatch.setattr(database, "get_settings", lambda: source_pool.settings)
 
     source_id = seeded_source["id"]
+    jobs = JobManager(db_path=jobs_db_path)
+    # A live lease held by another worker; non-numeric or abandoned reservations are reclaimed.
+    jobs.create_job(
+        domain=source_jobs.DOMAIN,
+        queue=source_jobs.ingestion_sources_queue(),
+        job_type=source_jobs.JOB_TYPE_SYNC,
+        payload={"source_id": source_id, "user_id": "341"},
+        owner_user_id="341",
+        max_retries=0,
+    )
+    running = jobs.acquire_next_job(
+        domain=source_jobs.DOMAIN,
+        queue=source_jobs.ingestion_sources_queue(),
+        lease_seconds=600,
+        worker_id="other-worker",
+    )
     async with source_pool.transaction() as conn:
-        await start_source_sync_job(conn, source_id=source_id, job_id="already-running")
+        await start_source_sync_job(conn, source_id=source_id, job_id=str(running["id"]))
 
     statements: list[str] = []
     guard = database._GuardedAsyncpgConnection._guard
@@ -213,7 +230,7 @@ async def warm_postgres_env(source_pool, seeded_source, tmp_path, monkeypatch):
     return SimpleNamespace(
         source_id=source_id,
         user=SimpleNamespace(id=341),
-        jobs=JobManager(db_path=jobs_db_path),
+        jobs=jobs,
         statements=statements,
     )
 
@@ -246,7 +263,10 @@ async def test_warm_source_endpoints_and_worker_skip_postgres_catalog(warm_postg
         failed = env.jobs.get_job(acquired["id"])
         assert failed is not None and failed["status"] == "failed"  # nosec B101 -- Test assertion.
         assert "Active sync job already exists" in str(failed.get("error_message") or "")  # nosec B101 -- Test assertion.
-    assert any("UPDATE INGESTION_SOURCE_STATE" in stmt for stmt in env.statements)  # nosec B101 -- Test assertion.
+    # The worker's source-state row lock was traced (SELECT ... FOR UPDATE, no PK-churn UPDATE).
+    assert any(  # nosec B101 -- Test assertion.
+        "FROM INGESTION_SOURCE_STATE" in stmt and stmt.endswith("FOR UPDATE") for stmt in env.statements
+    )
     assert not [  # nosec B101 -- Test assertion.
         stmt for stmt in env.statements
         if stmt.startswith(("CREATE ", "ALTER ", "DROP ")) or "PG_CATALOG." in stmt or "INFORMATION_SCHEMA." in stmt

@@ -193,3 +193,31 @@ def test_multi_user_override_checks_postgres_before_writing_config(tmp_path, pg_
     assert "encrypted BYOK payload" in result.stderr
     assert url not in result.stdout + result.stderr
     assert not (tmp_path / "app.env").exists()
+
+
+@pytest.mark.parametrize("missing", ["table", "count", "absent_tables"])
+def test_postgres_inspection_distinguishes_missing_rows_from_absent_tables(
+    monkeypatch: pytest.MonkeyPatch, missing: str
+) -> None:
+    """A missing result row cannot establish that the store is empty."""
+    from unittest.mock import MagicMock
+
+    import psycopg
+
+    from tldw_Server_API.app.core.DB_Management.byok_preflight import count_existing_payloads
+
+    connection = MagicMock()
+    cursor = connection.__enter__.return_value.cursor.return_value.__enter__.return_value
+    cursor.fetchone.side_effect = {
+        "table": [None],
+        "count": [("present",), None],
+        "absent_tables": [(None,), (None,)],
+    }[missing]
+    monkeypatch.setattr(psycopg, "connect", lambda url: connection)
+
+    url = "postgresql://localhost/synthetic"
+    if missing == "absent_tables":
+        assert count_existing_payloads(url, "multi_user", "postgres", False) == 0  # nosec B101
+    else:
+        with pytest.raises(RuntimeError, match="PostgreSQL inspection returned no row"):
+            count_existing_payloads(url, "multi_user", "postgres", False)

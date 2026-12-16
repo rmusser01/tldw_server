@@ -7045,5 +7045,422 @@
   },
   "setupWizard_startModes_starterPack": {
     "message": "Começar de um pacote inicial"
+  },
+  "setupWizard_dailyName": {
+    "message": "Resumo diário"
+  },
+  "setupWizard_startDaily": {
+    "message": "Criar resumo diário"
+  },
+  "overview_pipelineSetup_briefing_relevance": {
+    "message": "Estas opções mudam a redação. Limite os temas em Monitores → Filtros no modo avançado."
+  },
+  "overview_pipelineSetup_test_manualReady": {
+    "message": "Teste concluído. Salve para uso manual e escolha Executar agora em Monitores."
+  },
+  "overview_pipelineSetup_test_manualReview": {
+    "message": "Salvar não inicia verificações automáticas. Executar agora em Monitores cria o relatório com a entrega escolhida."
+  },
+  "overview_pipelineSetup_activate_saveFailed": {
+    "message": "Não foi possível salvar o monitor. {{message}}"
+  },
+  "overview_pipelineSetup_manualSaved": {
+    "message": "Salvo para uso manual. Escolha Executar agora em Monitores."
+  },
+  "overview_pipelineSetup_feedSearch": {
+    "message": "Buscar feeds por nome ou URL"
+  },
+  "overview_pipelineSetup_feedCount": {
+    "message": "{{visible}} / {{total}} exibidos · {{count}} selecionados"
+  },
+  "overview_pipelineSetup_processing_text": {
+    "message": "O modelo {{template}} é carregado pelo nome. Alterações podem afetar relatórios futuros. Talvez seja possível dispensar o modelo de linguagem."
+  },
+  "overview_pipelineSetup_processing_audio": {
+    "message": "Provedor de voz {{provider}} · Modelo {{model}} · Amostra de até 60 s. Desative o áudio no resumo para obter só texto."
+  },
+  "overview_pipelineSetup_processing_default": {
+    "message": "Padrão do servidor"
+  },
+  "overview_pipelineSetup_processing_noSpeech": {
+    "message": "Testes de texto não usam síntese de voz."
+  },
+  "overview_pipelineSetup_processing_unknown": {
+    "message": "Custo e memória desconhecidos. Disponibilidade e processamento local não verificados. Provedores externos podem receber conteúdo das fontes."
+  },
+  "overview_pipelineSetup_manualSave": {
+    "message": "Salvar para uso manual"
+  },
+  "overview_manualSaved": {
+    "message": "Salvo para uso manual. Não haverá verificações automáticas. Escolha “Executar agora” em Monitores para criar um relatório."
+  },
+  "overview_scheduledNext": {
+    "message": "Boletim agendado. Próxima verificação no horário local {{date}}. Consulte as edições em Relatórios."
+  },
+  "overview_scheduledSaved": {
+    "message": "Boletim agendado. Confira a próxima execução em Monitores e as edições em Relatórios."
+  },
+  "overview_editFuture": {
+    "message": "Editar próximos boletins"
+  },
+  "overview_openMonitors": {
+    "message": "Abrir Monitores"
+  },
+  "overview_dismissReceipt": {
+    "message": "Fechar"
+  },
+  "alerts_trial_action": {
+    "message": "Testar em itens recentes"
+  },
+  "alerts_trial_limit": {
+    "message": "Testa até 50 itens coletados recentemente. Nenhuma regra, entrada na caixa de entrada ou notificação será criada."
+  },
+  "alerts_trial_error": {
+    "message": "Não foi possível executar o teste. Confira o padrão, simplifique as expressões regulares e tente novamente."
+  },
+  "alerts_trial_counts": {
+    "message": "{{checked}} verificados · {{eligible}} no escopo · {{matched}} correspondências"
+  },
+  "alerts_trial_empty": {
+    "message": "Nenhum dado recente. Confira as execuções dos monitores em Atividade."
+  },
+  "alerts_trial_scope": {
+    "message": "Nenhum feed da amostra atende a essas restrições. Confira as tags e os IDs dos feeds."
+  },
+  "alerts_trial_quiet": {
+    "message": "Nenhuma correspondência nesta amostra. Tente uma frase mais curta ou “Contém”."
+  },
+  "alerts_feedIds": {
+    "message": "IDs dos feeds"
+  },
+  "alerts_feedTypes": {
+    "message": "Tipos de feed"
+  },
+  "alerts_urlContains": {
+    "message": "URL do feed contém"
+  },
+  "alerts_fixedScope": {
+    "message": "Restrições de feeds (somente leitura)"
+  },
+  "alerts_monitoringDescription": {
+    "message": "As regras verificam os itens durante a coleta. A gravidade indica a importância e não altera o agendamento. Uma correspondência na caixa de entrada não confirma a entrega. Pausar a regra interrompe a detecção até que você a reative."
+  },
+  "alerts_checkMonitors": {
+    "message": "Conferir agendamentos dos monitores"
+  },
+  "alerts_checkActivity": {
+    "message": "Revisar Atividade"
+  },
+  "alerts_matchHelp": {
+    "message": "“Entidade” e “Classificação” são rótulos de texto. “Regex” em qualquer um dos campos ativa expressões regulares. Por padrão, “Contém” e “Regex” ignoram diferenças entre maiúsculas e minúsculas. A comparação une título, resumo, conteúdo, URL e tags do item com quebras de linha. Separe as tags dos feeds por vírgulas para aceitar qualquer uma delas."
+  },
+  "alerts_resume": {
+    "message": "Retomar notificações"
+  },
+  "alerts_snooze": {
+    "message": "Silenciar por 24 horas"
+  },
+  "alerts_until": {
+    "message": "Notificações silenciadas até {{time}}"
+  },
+  "alerts_muteHint": {
+    "message": "Salve para aplicar. As correspondências continuam aparecendo na caixa de entrada enquanto as notificações estão adiadas."
+  },
+  "alerts_history": {
+    "message": "Histórico de correspondências"
+  },
+  "jobs_form_templateResolution": {
+    "message": "Os relatórios agendados carregam o modelo pelo nome. As alterações no modelo afetam os próximos relatórios, mesmo que uma versão tenha sido salva antes."
+  },
+  "jobs_scope_incomplete": {
+    "message": "Não foi possível carregar alguns feeds. A lista pode estar incompleta."
+  },
+  "jobs_cloneReview": {
+    "message": "Cópia criada em pausa com o mesmo escopo, filtros, agendamento e saída. Os destinatários foram removidos e a entrega por e-mail e Chatbook foi desativada. Revise antes de ativar."
+  },
+  "filters_conditionalSummary": {
+    "message": "{{ingestable}} a coletar, {{filtered}} filtrados, {{count}} dependem da política de inclusão herdada."
+  },
+  "filters_noMatch": {
+    "message": "Nenhuma regra correspondente"
+  },
+  "filters_dependent": {
+    "message": "{{count}} amostras dependem da política de inclusão herdada. Escolha uma política em Filtros para determinar o resultado."
+  },
+  "filters_includePolicy": {
+    "message": "Quando houver regras de inclusão"
+  },
+  "filters_inherit": {
+    "message": "Herdar a política da organização ou do servidor"
+  },
+  "filters_require": {
+    "message": "Exigir correspondência com uma regra de inclusão"
+  },
+  "filters_optional": {
+    "message": "Permitir itens sem correspondência"
+  },
+  "filters_policyHelp": {
+    "message": "Vale a primeira correspondência em ordem de prioridade. Uma sinalização não conta como inclusão. Mesmo desativadas, as regras de inclusão acionam a política. Esta estimativa local usa apenas os campos da amostra. O servidor pode avaliar datas e expressões regulares de outra forma."
+  },
+  "items_batch_report": {
+    "message": "Relatório com {{count}} itens"
+  },
+  "items_batch_pageOnly": {
+    "message": "Mudar de página ou de filtros desmarca os itens. A fila do relatório continua salva."
+  },
+  "items_batch_singleRun": {
+    "message": "Selecione atualizações de uma única execução para criar um relatório."
+  },
+  "items_reportIncluded": {
+    "message": "Item adicionado à fila do relatório."
+  },
+  "items_reportRemoved": {
+    "message": "Item removido da fila do relatório."
+  },
+  "items_reportQueueError": {
+    "message": "Falha ao atualizar a fila do relatório."
+  },
+  "items_reportQueue": {
+    "message": "Fila do relatório"
+  },
+  "items_removeFromReportQueue": {
+    "message": "Remover da fila do relatório"
+  },
+  "items_addToReportQueue": {
+    "message": "Adicionar à fila do relatório"
+  },
+  "items_seedAlert": {
+    "message": "Criar alerta a partir do artigo"
+  },
+  "reports_builder_queuedCount": {
+    "message": "{{count}} atualizações na fila"
+  },
+  "reports_builder_sourceCount": {
+    "message": "{{count}} fontes"
+  },
+  "reports_builder_excludedCount": {
+    "message": "{{count}} atualizações fora da fila"
+  },
+  "reports_only": {
+    "message": "Salvar apenas em Relatórios. E-mail, Chatbook e áudio desativados."
+  },
+  "reports_templateMissing": {
+    "message": "Modelo indisponível. Escolha outro ou restaure a versão selecionada."
+  },
+  "reports_uncertain": {
+    "message": "Não foi possível confirmar a geração. Confira Relatórios antes de tentar novamente."
+  },
+  "reports_changed": {
+    "message": "Os dados do relatório mudaram ou não puderam ser carregados. Revise toda a seleção antes de gerar o relatório."
+  },
+  "reports_refreshInputs": {
+    "message": "Recarregar atualizações"
+  },
+  "reports_sample": {
+    "message": "Exibindo {{shown}} de {{total}}"
+  },
+  "reports_less": {
+    "message": "Mostrar as oito primeiras"
+  },
+  "reports_all": {
+    "message": "Mostrar todas as atualizações"
+  },
+  "reports_fixedCount": {
+    "message": "{{count}} atualizações selecionadas"
+  },
+  "reports_coverage": {
+    "message": "Texto do artigo disponível {{text}} · Só resumo {{summaries}} · Sem texto {{missing}} · Sem URL {{origin}}"
+  },
+  "reports_unverified": {
+    "message": "Confira as evidências salvas após a geração. As afirmações não foram verificadas."
+  },
+  "reports_basicChecks": {
+    "message": "Verificações básicas aprovadas"
+  },
+  "reports_otherUpdates": {
+    "message": "{{count}} fora da seleção"
+  },
+  "outputs_audioRetry": {
+    "message": "Abra Atividade para consultar a etapa de áudio original e tentar novamente quando estiver disponível."
+  },
+  "outputs_openActivity": {
+    "message": "Abrir Atividade"
+  },
+  "outputs_loadingOriginals": {
+    "message": "Verificando dados originais…"
+  },
+  "outputs_missingOriginals": {
+    "message": "Dados originais indisponíveis. Selecione as atualizações novamente para criar outro relatório."
+  },
+  "outputs_reselect": {
+    "message": "Selecionar atualizações"
+  },
+  "outputs_sameInputs": {
+    "message": "{{count}} atualizações originais · Nenhuma inclusão ou remoção · {{format}} · Versão do modelo {{version}}"
+  },
+  "outputs_latest": {
+    "message": "mais recente/padrão"
+  },
+  "setup_scheduledSuccess": {
+    "message": "Boletim agendado. Edite os feeds, filtros ou a entrega em Monitores."
+  },
+  "setup_savedSuccess": {
+    "message": "Monitor salvo. Execute ou edite em Monitores."
+  },
+  "items_descriptionRows": {
+    "message": "Linhas de descrição"
+  },
+  "alerts_ruleSaved": {
+    "message": "Regra salva · {{name}}"
+  },
+  "alerts_expired": {
+    "message": "Expirou · {{time}}"
+  },
+  "alerts_expires": {
+    "message": "Expira · {{time}}"
+  },
+  "alerts_stopMatching": {
+    "message": "Fim da detecção (UTC)"
+  },
+  "alerts_stopHint": {
+    "message": "Deixe em branco para não definir uma data de término. Quando o prazo expirar, não haverá novas correspondências na caixa de entrada nem notificações."
+  },
+  "alerts_notifier_logged": {
+    "message": "Registrado localmente"
+  },
+  "alerts_notifier_failed": {
+    "message": "Falha no registro local"
+  },
+  "alerts_notifier_skipped": {
+    "message": "Ignorado pelo limite de gravidade"
+  },
+  "alerts_notifier_batched": {
+    "message": "Na fila para o resumo"
+  },
+  "alerts_notifier_error": {
+    "message": "Erro no serviço de notificações"
+  },
+  "alerts_notifier_snoozed": {
+    "message": "Notificações adiadas no momento da detecção"
+  },
+  "alerts_notifier_unknown": {
+    "message": "Resultado desconhecido"
+  },
+  "alerts_notifier_label": {
+    "message": "Notificação"
+  },
+  "alerts_invalidExpiry": {
+    "message": "Escolha um horário futuro em UTC ou apague a data de término."
+  },
+  "items_batch_chooseScope": {
+    "message": "Escolha uma lista de acompanhamento antes de combinar atualizações de várias execuções."
+  },
+  "reports_evidence_origin": {
+    "message": "{{source}} · Execução nº {{run}} · Monitor nº {{job}}"
+  },
+  "reports_reviewSelection": {
+    "message": "Revisar seleção em Atualizações"
+  },
+  "reports_combined": {
+    "message": "{{count}} execuções ({{runs}}). Salvo na execução nº {{primary}}. Apenas os artigos marcados serão incluídos."
+  },
+  "reports_itemRun": {
+    "message": "Execução nº {{id}}"
+  },
+  "assist_loading": {
+    "message": "Verificando modelos configurados…"
+  },
+  "assist_unavailable": {
+    "message": "Nenhum modelo configurado disponível. Digite uma frase ou verifique as configurações dos modelos."
+  },
+  "assist_retry": {
+    "message": "Tentar novamente"
+  },
+  "assist_privacy": {
+    "message": "Apenas a pergunta abaixo será enviada ao modelo selecionado. O provedor pode ser externo e cobrar pelo uso. Omita dados privados."
+  },
+  "assist_model": {
+    "message": "Provedor e modelo"
+  },
+  "assist_choose": {
+    "message": "Escolher modelo"
+  },
+  "assist_question": {
+    "message": "O que você quer acompanhar?"
+  },
+  "assist_send": {
+    "message": "Enviar pergunta"
+  },
+  "assist_failed": {
+    "message": "Nenhuma sugestão útil. Simplifique a pergunta ou digite uma frase."
+  },
+  "assist_review": {
+    "message": "Escolha uma frase para substituir o padrão por “Palavra-chave” e “Contém”. Não há suporte para exclusões, horários ou condições combinadas. Teste antes de salvar."
+  },
+  "assist_phrase": {
+    "message": "Frase sugerida {{number}}"
+  },
+  "assist_use": {
+    "message": "Usar frase"
+  },
+  "assist_remove": {
+    "message": "Remover"
+  },
+  "assist_close": {
+    "message": "Fechar sugestões"
+  },
+  "assist_open": {
+    "message": "Sugerir frase com IA"
+  },
+  "draft_unavailable": {
+    "message": "Armazenamento de rascunhos indisponível. Mantenha o editor aberto para preservar as alterações."
+  },
+  "draft_unsafe": {
+    "message": "Remova as credenciais ou os links privados antes de salvar um rascunho."
+  },
+  "draft_invalid": {
+    "message": "O rascunho expirou ou não é mais válido."
+  },
+  "draft_restored": {
+    "message": "Rascunho restaurado. Revise as alterações antes de enviar."
+  },
+  "draft_notice": {
+    "message": "Os rascunhos ficam nesta aba do navegador por até 24 horas. Omita dados confidenciais."
+  },
+  "draft_save": {
+    "message": "Salvar rascunho nesta aba"
+  },
+  "draft_resume": {
+    "message": "Retomar rascunho"
+  },
+  "draft_discard": {
+    "message": "Descartar rascunho"
+  },
+  "draft_saved": {
+    "message": "Rascunho salvo em {{date}}."
+  },
+  "draft_reportFields": {
+    "message": "Salva o título e as configurações do relatório. Reabra esta execução ou marque os mesmos artigos para retomar. Revise os dados atuais antes de gerar o relatório."
+  },
+  "draft_briefingFields": {
+    "message": "Salva a seleção de feeds existentes, o agendamento e as configurações de redação. Revise os feeds após restaurar. URLs, opções de entrega, vozes, provedores e resultados dos testes ficam de fora. Confira os rascunhos já testados em Monitores antes de criar outro."
+  },
+  "reports_combined_one": {
+    "message": "{{count}} execução ({{runs}}). Salvo na execução nº {{primary}}. Apenas os artigos marcados serão incluídos."
+  },
+  "reports_sourceChoice": {
+    "message": "Quais atualizações incluir no relatório?"
+  },
+  "alerts_exactHint": {
+    "message": "Todo o texto combinado, diferencia maiúsculas e minúsculas"
+  },
+  "alerts_caseHint": {
+    "message": "Por padrão, ignora maiúsculas e minúsculas."
+  },
+  "reports_fixedCount_one": {
+    "message": "{{count}} atualização selecionada"
+  },
+  "filters_policyUnknown": {
+    "message": "Depends on inherited policy"
   }
 }

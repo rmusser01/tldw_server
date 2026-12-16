@@ -56,9 +56,16 @@ def _count_postgres(database_url: str) -> int:
         with conn.cursor() as cur:
             for name, query in _COUNTS.items():
                 cur.execute("SELECT to_regclass(%s)", (name,))
-                if cur.fetchone()[0] is not None:
-                    cur.execute(query)
-                    total += cur.fetchone()[0]
+                table = cur.fetchone()
+                if table is None:
+                    raise RuntimeError("PostgreSQL inspection returned no row for table lookup")
+                if table[0] is None:
+                    continue
+                cur.execute(query)
+                count = cur.fetchone()
+                if count is None:
+                    raise RuntimeError("PostgreSQL inspection returned no row for payload count")
+                total += count[0]
     return total
 
 

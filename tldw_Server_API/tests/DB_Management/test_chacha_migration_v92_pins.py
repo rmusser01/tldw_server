@@ -46,9 +46,9 @@ def _schema_version(db: CharactersRAGDB) -> int:
     return int(row["version"])
 
 
-def test_current_versions_add_the_pin_migration() -> None:
-    assert CharactersRAGDB._CURRENT_SCHEMA_VERSION == 92  # nosec B101
-    assert CharactersRAGDB._POSTGRES_SCHEMA_VERSION == 98  # nosec B101
+def test_current_versions_include_the_pin_migration() -> None:
+    assert CharactersRAGDB._CURRENT_SCHEMA_VERSION >= 92  # nosec B101
+    assert CharactersRAGDB._POSTGRES_SCHEMA_VERSION >= 98  # nosec B101
 
 
 def test_pin_migration_keeps_existing_rows_and_starts_them_unpinned(
@@ -58,9 +58,19 @@ def test_pin_migration_keeps_existing_rows_and_starts_them_unpinned(
         previous.setattr(CharactersRAGDB, "_CURRENT_SCHEMA_VERSION", 91)
         previous.setattr(CharactersRAGDB, "_POSTGRES_SCHEMA_VERSION", 97)
         old = db_factory()
-        note_id = old.add_note(title="Legacy note", content="Body before pins")
-        trashed_id = old.add_note(title="Trashed note", content="In the trash")
-        old.soft_delete_note(trashed_id, expected_version=1)
+        # Seed the actual v91/v97 product columns. The current note writer also
+        # consults purge receipts that did not exist in this released catalog.
+        note_id, trashed_id = "legacy-note", "legacy-trashed-note"
+        with old.transaction() as conn:
+            for uid, title, content, deleted in (
+                (note_id, "Legacy note", "Body before pins", False),
+                (trashed_id, "Trashed note", "In the trash", True),
+            ):
+                conn.execute(
+                    """INSERT INTO notes(id,title,content,client_id,version,deleted,created_at,last_modified)
+                       VALUES(?,?,?,?,1,?,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)""",
+                    (uid, title, content, old.client_id, deleted),
+                )
         conversation_id = old.add_conversation({"title": "Legacy chat"})
         assert note_id is not None and conversation_id is not None
         note_before = old.get_note_by_id(note_id)
@@ -71,7 +81,7 @@ def test_pin_migration_keeps_existing_rows_and_starts_them_unpinned(
         old.close_all_connections()
 
     db = db_factory()
-    expected = 98 if db.backend_type.value == "postgresql" else 92
+    expected = db._POSTGRES_SCHEMA_VERSION if db.backend_type.value == "postgresql" else db._CURRENT_SCHEMA_VERSION
     assert _schema_version(db) == expected
 
     note = db.get_note_by_id(note_id)

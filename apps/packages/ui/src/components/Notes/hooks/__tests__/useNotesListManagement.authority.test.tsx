@@ -1,4 +1,5 @@
 import { NOTES_NOTEBOOKS_SETTING } from "@/services/settings/ui-settings"
+import { createServicePromptScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { act, renderHook, waitFor } from "@testing-library/react"
 import type { MessageInstance } from "antd/es/message/interface"
@@ -370,6 +371,176 @@ describe("useNotesListManagement authority boundaries", () => {
     expect(notesRequestPaths()).toEqual([])
     expect(mocks.promptModal).not.toHaveBeenCalled()
     expect(mocks.confirmDanger).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    {
+      action: "create",
+      method: "POST",
+      path: "/api/v1/notes/moodboards",
+      error: Object.assign(new Error("Private creation acknowledgement"), { status: 503 }),
+      summary: "notesSearch.requestErrors.collectionChangeUnconfirmed",
+      recovery: "reviewNoteCollectionChange"
+    },
+    {
+      action: "rename",
+      method: "PATCH",
+      path: "/api/v1/notes/moodboards/20",
+      error: Object.assign(new Error("Private version details"), { status: 409 }),
+      summary: "notesSearch.requestErrors.renameCollection",
+      recovery: "reloadNoteCollections"
+    },
+    {
+      action: "delete",
+      method: "DELETE",
+      path: "/api/v1/notes/moodboards/20",
+      error: Object.assign(new Error("Private permission details"), { status: 403 }),
+      summary: "notesSearch.requestErrors.deleteCollection",
+      recovery: "forbidden"
+    },
+    {
+      action: "add",
+      method: "POST",
+      path: "/api/v1/notes/moodboards/20/notes/note%2Fid",
+      error: createServicePromptScopeChangedError("Private account details"),
+      summary: "notesSearch.moodboardAddOpenNoteError",
+      recovery: "scopeChanged"
+    }
+  ] as const)("explains a failed $action for the active collection", async ({
+    action, method, path, error, summary, recovery
+  }) => {
+    mocks.bgRequest.mockImplementation(async (request: { path: string; method?: string }) => {
+      if (request.path === path && request.method === method) throw error
+      if (request.path.startsWith("/api/v1/notes/moodboards?")) {
+        return { moodboards: [{ id: 20, name: "Current board", version: 7 }] }
+      }
+      return notesResponse("current-note")
+    })
+    const { result } = renderList("scope-a")
+    act(() => {
+      result.current.setListViewMode("moodboard")
+    })
+    await waitFor(() => expect(result.current.selectedMoodboardId).toBe(20))
+
+    const change = {
+      create: result.current.createMoodboard,
+      rename: result.current.renameMoodboard,
+      delete: result.current.deleteMoodboard,
+      add: () => result.current.addNoteToMoodboard("note/id")
+    }[action]
+    await act(async () => {
+      await change()
+    })
+
+    expect(mocks.message.error).toHaveBeenCalledExactlyOnceWith(
+      `option:${summary} common:requestError.${recovery}`
+    )
+    expect(mocks.message.success).not.toHaveBeenCalled()
+    const target = mocks.bgRequest.mock.calls.find(([request]) =>
+      request.path === path && request.method === method
+    )?.[0]
+    if (action === "rename" || action === "delete") {
+      expect(target?.headers).toEqual({ "expected-version": "7" })
+    }
+  })
+
+  it("reports an unconfirmed open note addition when the acknowledgement is incomplete", async () => {
+    mocks.bgRequest.mockImplementation(async (request: { path: string; method?: string }) => {
+      if (request.path.startsWith("/api/v1/notes/moodboards?")) return moodboardResponse(20, "Current board")
+      if (request.path === "/api/v1/notes/moodboards/20/notes/note" && request.method === "POST") {
+        return { moodboard_id: 20, note_id: "note" }
+      }
+      return notesResponse("current-note")
+    })
+    const { result } = renderList("scope-a")
+    act(() => {
+      result.current.setListViewMode("moodboard")
+    })
+    await waitFor(() => expect(result.current.selectedMoodboardId).toBe(20))
+    await act(async () => {
+      await result.current.addNoteToMoodboard("note")
+    })
+
+    expect(mocks.message.error).toHaveBeenCalledExactlyOnceWith(
+      "option:notesSearch.requestErrors.collectionChangeUnconfirmed common:requestError.reviewNoteCollectionChange"
+    )
+    expect(mocks.message.success).not.toHaveBeenCalled()
+    expect(mocks.message.info).not.toHaveBeenCalled()
+  })
+
+  it("keeps a late collection write from refreshing or reporting under a newer account", async () => {
+    const pending = deferred<void>()
+    let currentAccountId = 20
+    mocks.bgRequest.mockImplementation(async (request: { path: string; method?: string }) => {
+      if (request.path === "/api/v1/notes/moodboards/20" && request.method === "DELETE") return pending.promise
+      if (request.path.startsWith("/api/v1/notes/moodboards?")) {
+        return moodboardResponse(currentAccountId, `Board ${currentAccountId}`)
+      }
+      return notesResponse("current-note")
+    })
+    const { result, rerender } = renderList("scope-a")
+    act(() => {
+      result.current.setListViewMode("moodboard")
+    })
+    await waitFor(() => expect(result.current.selectedMoodboardId).toBe(20))
+    let deletion!: Promise<void>
+    act(() => {
+      deletion = result.current.deleteMoodboard()
+    })
+    await waitFor(() => expect(mocks.bgRequest).toHaveBeenCalledWith(expect.objectContaining({
+      path: "/api/v1/notes/moodboards/20",
+      method: "DELETE"
+    })))
+
+    currentAccountId = 30
+    rerender({ authorityScope: "scope-b" })
+    await waitFor(() => expect(result.current.selectedMoodboardId).toBe(30))
+    mocks.bgRequest.mockClear()
+    await act(async () => {
+      pending.resolve(undefined)
+      await deletion
+    })
+
+    expect(notesRequestPaths()).toEqual([])
+    expect(mocks.message.success).not.toHaveBeenCalled()
+    expect(mocks.message.warning).not.toHaveBeenCalled()
+    expect(mocks.message.error).not.toHaveBeenCalled()
+  })
+
+  it("refreshes the collection that received the note after the user switches collections", async () => {
+    const pending = deferred<{ success: true; moodboard_id: number; note_id: string }>()
+    mocks.bgRequest.mockImplementation(async (request: { path: string; method?: string }) => {
+      if (request.path === "/api/v1/notes/moodboards/20/notes/note" && request.method === "POST") {
+        return pending.promise
+      }
+      if (request.path.startsWith("/api/v1/notes/moodboards?")) {
+        return { moodboards: [{ id: 20, name: "First board" }, { id: 30, name: "Second board" }] }
+      }
+      return notesResponse("current-note")
+    })
+    const { result } = renderList("scope-a")
+    act(() => {
+      result.current.setListViewMode("moodboard")
+    })
+    await waitFor(() => expect(result.current.selectedMoodboardId).toBe(20))
+    let addition!: Promise<void>
+    act(() => {
+      addition = result.current.addNoteToMoodboard("note")
+      result.current.setSelectedMoodboardId(30)
+    })
+    await waitFor(() => expect(notesRequestPaths().some(path => path.startsWith("/api/v1/notes/moodboards/30/notes?"))).toBe(true))
+    mocks.bgRequest.mockClear()
+    await act(async () => {
+      pending.resolve({ success: true, moodboard_id: 20, note_id: "note" })
+      await addition
+    })
+
+    expect(result.current.selectedMoodboardId).toBe(30)
+    expect(notesRequestPaths()).toEqual([])
+    act(() => {
+      result.current.setSelectedMoodboardId(20)
+    })
+    await waitFor(() => expect(notesRequestPaths().some(path => path.startsWith("/api/v1/notes/moodboards/20/notes?"))).toBe(true))
   })
 
   it("preserves legacy local notebook migration when authority is omitted", async () => {

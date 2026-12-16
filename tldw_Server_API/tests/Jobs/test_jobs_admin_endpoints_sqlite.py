@@ -110,6 +110,7 @@ def test_job_detail_endpoint_sqlite(monkeypatch, tmp_path):
         assert body["domain"] == "ps"
         assert body.get("payload", {}).get("hello") == "world"
         assert body.get("archived") is False
+        assert "claim_count" not in body
 
 
 def test_attachments_and_sla_endpoints_sqlite(monkeypatch, tmp_path):

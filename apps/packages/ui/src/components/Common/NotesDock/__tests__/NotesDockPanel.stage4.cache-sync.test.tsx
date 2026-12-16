@@ -98,13 +98,14 @@ describe("NotesDockPanel stage 4 cross-surface cache sync", () => {
     const requestScope = await resolveServicePromptScope()
     vi.stubGlobal("ResizeObserver", ResizeObserverMock as any)
 
-    mockBgRequest.mockImplementation(async (request: { path?: string; method?: string }) => {
+    mockBgRequest.mockImplementation(async (request: { path?: string; method?: string; headers?: Record<string, string> }) => {
       const path = String(request.path || "")
       const method = String(request.method || "GET").toUpperCase()
       if (path.startsWith("/api/v1/notes/?limit=")) {
         return { items: [], pagination: { total_items: 0, total_pages: 1 } }
       }
-      if (path === "/api/v1/notes/101?expected_version=2" && method === "PUT") {
+      // PUT /notes/{id} takes the version as the expected-version header (R2-XS-03).
+      if (path === "/api/v1/notes/101" && method === "PUT" && request.headers?.["expected-version"] === "2") {
         return {
           id: 101,
           title: "Dock note",
@@ -165,6 +166,21 @@ describe("NotesDockPanel stage 4 cross-surface cache sync", () => {
     invalidateSpy.mockRestore()
   })
 
+  it("sends the note version as the expected-version header the server requires (R2-XS-03)", async () => {
+    render(<NotesDockPanel />)
+    fireEvent.click(screen.getByRole("button", { name: "Update" }))
+
+    await waitFor(() => {
+      expect(mockBgRequest).toHaveBeenCalledWith(
+        expect.objectContaining({
+          path: "/api/v1/notes/101",
+          method: "PUT",
+          headers: expect.objectContaining({ "expected-version": "2" })
+        })
+      )
+    })
+  })
+
   it("shows and clears a sync indicator while cache invalidation is in flight", async () => {
     let resolveInvalidate: (() => void) | null = null
     const invalidateSpy = vi
@@ -177,11 +193,13 @@ describe("NotesDockPanel stage 4 cross-surface cache sync", () => {
       )
 
     render(<NotesDockPanel />)
+    expect(screen.getByText("research", { exact: true })).toHaveClass("text-caption")
+    expect(screen.getByText("Unsaved changes")).toHaveClass("text-caption")
     fireEvent.click(screen.getByRole("button", { name: "Update" }))
 
-    expect(await screen.findByTestId("notes-dock-sync-indicator")).toHaveTextContent(
-      "Syncing notes list..."
-    )
+    const indicator = await screen.findByTestId("notes-dock-sync-indicator")
+    expect(indicator).toHaveTextContent("Syncing notes list...")
+    expect(indicator).toHaveClass("text-caption")
 
     resolveInvalidate?.()
     await waitFor(() => {

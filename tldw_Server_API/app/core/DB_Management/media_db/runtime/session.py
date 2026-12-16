@@ -64,6 +64,14 @@ class MediaDbSession:
         """Delegate attribute access to the wrapped database implementation."""
         return getattr(self.database, item)
 
+    def can_offload_read(self) -> bool:
+        """A separate connection can serve reads outside caller-owned transactions and private SQLite anchors."""
+        db = self.database
+        current_transaction = getattr(db, "_get_txn_conn", None)
+        if not callable(current_transaction) or current_transaction() is not None:
+            return False
+        return not (getattr(db, "backend_type", None) == BackendType.SQLITE and getattr(db, "is_memory_db", False))
+
     @contextmanager
     def worker_connection_scope(self) -> Iterator[None]:
         """Keep tenant and auth scope while isolating connections in a copied worker context."""

@@ -5,7 +5,10 @@ Uses a real ChaChaNotes DB with dependency overrides, matching the pattern
 in tests/Notes_NEW/integration/test_notes_graph_edges.py.
 """
 
+import asyncio
+import contextlib
 import importlib
+import threading
 
 import pytest
 from fastapi.testclient import TestClient
@@ -16,6 +19,7 @@ from tldw_Server_API.app.core.AuthNZ.settings import get_settings, reset_setting
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.Notes_Graph import graph_service as graph_service_module
+from tldw_Server_API.app.core.Notes_Graph.projection_service import NoteGraphProjectionService
 
 pytestmark = pytest.mark.integration
 
@@ -31,8 +35,9 @@ def _make_token(scope: str) -> str:
     )
 
 
-@pytest.fixture()
-def client_and_db(tmp_path, monkeypatch):
+@contextlib.contextmanager
+def graph_app_client(db, monkeypatch):
+    """Serve the full app, with its ChaCha operation middleware, against ``db``."""
     monkeypatch.setenv("TEST_MODE", "1")
     monkeypatch.setenv("AUTH_MODE", "multi_user")
     monkeypatch.setenv("JWT_ALGORITHM", "HS256")
@@ -40,9 +45,6 @@ def client_and_db(tmp_path, monkeypatch):
     monkeypatch.setenv("MINIMAL_TEST_APP", "0")
     monkeypatch.setenv("ULTRA_MINIMAL_APP", "0")
     reset_settings()
-
-    db_path = tmp_path / "graph_endpoint.db"
-    db = CharactersRAGDB(str(db_path), client_id="1")
 
     async def override_user():
         return User(
@@ -65,12 +67,25 @@ def client_and_db(tmp_path, monkeypatch):
     fastapi_app.dependency_overrides[get_request_user] = override_user
     fastapi_app.dependency_overrides[get_chacha_db_for_user] = override_db_dep
 
-    with TestClient(fastapi_app) as client:
-        yield client, db
+    try:
+        with TestClient(fastapi_app) as client:
+            yield client
+    finally:
+        fastapi_app.dependency_overrides.clear()
+        _restore_lightweight_app(app_main, monkeypatch)
 
-    fastapi_app.dependency_overrides.clear()
-    db.close_connection()
 
+@pytest.fixture()
+def client_and_db(tmp_path, monkeypatch):
+    db = CharactersRAGDB(str(tmp_path / "graph_endpoint.db"), client_id="1")
+    try:
+        with graph_app_client(db, monkeypatch) as client:
+            yield client, db
+    finally:
+        db.close_connection()
+
+
+def _restore_lightweight_app(app_main, monkeypatch):
     # This fixture reloads the shared app module in full-app mode so the
     # notes graph routes are available. Restore the default lightweight test
     # profile before later tests reuse app_main.app via client_user_only.
@@ -451,3 +466,236 @@ def test_invalid_edge_type_returns_400(client_and_db):
     )
     assert resp.status_code == 400
     assert "Invalid edge_type" in resp.json()["detail"]
+
+
+@pytest.mark.parametrize("route", ["graph", "neighbors"])
+def test_graph_build_runs_off_the_event_loop_and_keeps_its_sqlite_connection(
+    client_and_db,
+    monkeypatch,
+    route,
+):
+    """W7-2: the graph build must not block the event loop (#3101).
+
+    On SQLite the worker thread keeps its connection for its next request, as
+    the Notes routes' worker calls do: closing it would checkpoint the WAL
+    (TRUNCATE) on every graph read, which can wait on the busy handler.
+    """
+    client, db = client_and_db
+    center = _create_note(client, "Center")
+    builds: list[tuple[int, bool]] = []
+    releases: list[int] = []
+    original_generate = graph_service_module.NoteGraphService.generate_graph
+    original_close = db.close_connection
+
+    def generate(self, req):
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            on_event_loop = False
+        else:
+            on_event_loop = True
+        builds.append((threading.get_ident(), on_event_loop))
+        return original_generate(self, req)
+
+    def close():
+        releases.append(threading.get_ident())
+        original_close()
+
+    monkeypatch.setattr(graph_service_module.NoteGraphService, "generate_graph", generate)
+    monkeypatch.setattr(db, "close_connection", close)
+
+    path = "/api/v1/notes/graph" if route == "graph" else f"/api/v1/notes/{center}/neighbors"
+    params = {"center_note_id": center} if route == "graph" else {}
+    response = client.get(path, params=params, headers=_headers())
+
+    assert response.status_code == 200, response.text
+    assert [on_event_loop for _, on_event_loop in builds] == [False]
+    assert builds[0][0] not in releases
+
+
+# ---------------------------------------------------------------------------
+# Recency filter: flat time_start / time_end (#3558)
+# ---------------------------------------------------------------------------
+
+
+def _backdate(db, note_id, *, modified, created=None):
+    db.execute_query(
+        "UPDATE notes SET last_modified = ?, created_at = ? WHERE id = ?",
+        (modified, created or modified, note_id),
+        commit=True,
+    )
+    # A raw update marks the [[link]] projection dirty; settle it as the worker would.
+    projection = NoteGraphProjectionService(db)
+    while projection.process_dirty(limit=100):
+        pass
+
+
+def _note_ids(data):
+    nodes = [row["data"] for row in data["elements"]["nodes"]] if "elements" in data else data["nodes"]
+    return [node["id"] for node in nodes if node["type"] == "note"]
+
+
+def test_graph_flat_time_bounds_filter_the_graph(client_and_db):
+    client, db = client_and_db
+    old = _create_note(client, "Old")
+    recent = _create_note(client, "Recent")
+    _backdate(db, old, modified="2024-01-01T00:00:00.000Z")
+
+    unfiltered = client.get("/api/v1/notes/graph", headers=_headers())
+    windowed = client.get(
+        "/api/v1/notes/graph",
+        params={"time_start": "2025-01-01T00:00:00Z"},
+        headers=_headers(),
+    )
+
+    assert unfiltered.status_code == 200, unfiltered.text
+    assert set(_note_ids(unfiltered.json())) == {old, recent}
+    assert "time_filter" not in unfiltered.json()
+    assert windowed.status_code == 200, windowed.text
+    assert _note_ids(windowed.json()) == [recent]
+    assert windowed.json()["time_filter"] == {
+        "field": "updated_at",
+        "start": "2025-01-01T00:00:00Z",
+        "end": None,
+    }
+
+
+def test_graph_time_window_seeds_a_library_over_the_all_notes_cap(client_and_db, monkeypatch):
+    client, db = client_and_db
+    monkeypatch.setenv("NOTES_GRAPH_ALL_NOTES_NOTE_CAP", "2")
+    for title in ("Old 1", "Old 2"):
+        _backdate(db, _create_note(client, title), modified="2024-01-01T00:00:00.000Z")
+    by_day = {}
+    for day in (1, 2, 3):
+        by_day[day] = _create_note(client, f"March {day}")
+        _backdate(db, by_day[day], modified=f"2026-03-0{day}T00:00:00.000Z")
+
+    unfiltered = client.get("/api/v1/notes/graph", headers=_headers())
+    recent = client.get(
+        "/api/v1/notes/graph",
+        params={"time_start": "2026-01-01T00:00:00Z", "max_nodes": 1000},
+        headers=_headers(),
+    )
+    early_march = client.get(
+        "/api/v1/notes/graph",
+        params={"time_start": "2026-01-01T00:00:00Z", "time_end": "2026-03-01T12:00:00Z"},
+        headers=_headers(),
+    )
+
+    assert unfiltered.status_code == 400, unfiltered.text
+    assert recent.status_code == 200, recent.text
+    data = recent.json()
+    # The window holds three notes; the All-notes cap shows the two newest.
+    assert _note_ids(data) == [by_day[3], by_day[2]]
+    assert data["truncated"] is True
+    assert "max_nodes" in data["truncated_by"]
+    assert data["all_notes_eligible"] is False
+    assert early_march.status_code == 200, early_march.text
+    assert _note_ids(early_march.json()) == [by_day[1]]
+
+
+def test_graph_time_range_field_created_at_reads_created_at(client_and_db):
+    client, db = client_and_db
+    edited = _create_note(client, "Created long ago, edited lately")
+    created = _create_note(client, "Created lately, untouched since")
+    _backdate(db, edited, modified="2026-03-01T00:00:00.000Z", created="2024-01-01T00:00:00.000Z")
+    _backdate(db, created, modified="2024-01-01T00:00:00.000Z", created="2026-03-01T00:00:00.000Z")
+
+    by_update = client.get(
+        "/api/v1/notes/graph",
+        params={"time_start": "2025-01-01T00:00:00Z"},
+        headers=_headers(),
+    )
+    by_creation = client.get(
+        "/api/v1/notes/graph",
+        params={"time_start": "2025-01-01T00:00:00Z", "time_range_field": "created_at"},
+        headers=_headers(),
+    )
+
+    assert by_update.status_code == 200, by_update.text
+    assert _note_ids(by_update.json()) == [edited]
+    assert by_creation.status_code == 200, by_creation.text
+    assert _note_ids(by_creation.json()) == [created]
+    assert by_creation.json()["time_filter"]["field"] == "created_at"
+
+
+@pytest.mark.parametrize("route", ["graph", "neighbors"])
+@pytest.mark.parametrize("graph_format", ["default", "cytoscape"])
+def test_focused_time_window_keeps_the_focus_note(client_and_db, route, graph_format):
+    client, db = client_and_db
+    center = _create_note(client, "Center")
+    recent = _create_note(client, "Recent neighbor")
+    old = _create_note(client, "Old neighbor")
+    for neighbor in (recent, old):
+        link = client.post(f"/api/v1/notes/{center}/links", json={"to_note_id": neighbor}, headers=_headers())
+        assert link.status_code == 200, link.text
+    _backdate(db, center, modified="2024-01-01T00:00:00.000Z")
+    _backdate(db, old, modified="2024-01-01T00:00:00.000Z")
+
+    path = "/api/v1/notes/graph" if route == "graph" else f"/api/v1/notes/{center}/neighbors"
+    params = {"time_start": "2025-01-01T00:00:00Z", "edge_types": "manual", "format": graph_format}
+    if route == "graph":
+        params["center_note_id"] = center
+    response = client.get(path, params=params, headers=_headers())
+
+    assert response.status_code == 200, response.text
+    assert set(_note_ids(response.json())) == {center, recent}
+    assert response.json()["time_filter"]["start"] == "2025-01-01T00:00:00Z"
+
+
+@pytest.mark.parametrize("route", ["graph", "neighbors"])
+@pytest.mark.parametrize(
+    "legacy_param",
+    [
+        ("time_range", '{"start":"2026-01-01T00:00:00Z"}'),
+        ("time_range.start", "2026-01-01T00:00:00Z"),
+        ("time_range[start]", "2026-01-01T00:00:00Z"),
+        ("time_range_start", "2026-01-01T00:00:00Z"),
+    ],
+)
+def test_graph_refuses_time_range_spellings_it_would_ignore(client_and_db, route, legacy_param):
+    """Each of these was a 422 or silently ignored before #3558; none may look applied now."""
+    client, db = client_and_db
+    center = _create_note(client, "Center")
+    path = "/api/v1/notes/graph" if route == "graph" else f"/api/v1/notes/{center}/neighbors"
+
+    response = client.get(path, params=[legacy_param], headers=_headers())
+
+    assert response.status_code == 422, response.text
+    assert "time_start" in response.text
+
+
+@pytest.mark.parametrize("route", ["graph", "neighbors"])
+def test_graph_rejects_a_window_that_ends_before_it_starts(client_and_db, route):
+    client, db = client_and_db
+    center = _create_note(client, "Center")
+    path = "/api/v1/notes/graph" if route == "graph" else f"/api/v1/notes/{center}/neighbors"
+
+    response = client.get(
+        path,
+        params={"time_start": "2026-02-01T00:00:00Z", "time_end": "2026-01-01T00:00:00Z"},
+        headers=_headers(),
+    )
+
+    assert response.status_code == 422, response.text
+
+
+# Bounds whose UTC instant falls outside datetime's range (#3558 review).
+_OUT_OF_RANGE_BOUNDS = [
+    {"time_start": "0001-01-01T00:00:00+01:00", "time_end": "2026-01-01T00:00:00Z"},
+    {"time_end": "9999-12-31T23:59:59-01:00"},
+]
+
+
+@pytest.mark.parametrize("route", ["graph", "neighbors"])
+@pytest.mark.parametrize("bounds", _OUT_OF_RANGE_BOUNDS, ids=["start-before-year-1", "end-after-year-9999"])
+def test_graph_rejects_a_bound_outside_the_utc_range(client_and_db, route, bounds):
+    client, _db = client_and_db
+    center = _create_note(client, "Center")
+    path = "/api/v1/notes/graph" if route == "graph" else f"/api/v1/notes/{center}/neighbors"
+    params = {"center_note_id": center, **bounds} if route == "graph" else bounds
+
+    response = client.get(path, params=params, headers=_headers())
+
+    assert response.status_code == 422, response.text
+    assert "supported" in response.text
