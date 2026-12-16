@@ -83,7 +83,7 @@ def _repair_legacy(manager: JobManager, conn: Any, owner: str, job_type: str) ->
 def chatbook_jobs(
     manager: JobManager, *, owner: str, job_type: str, business_ids: set[str], active_only: bool = False
 ) -> list[dict[str, Any]]:
-    """Return matching queue identities and states, newest first per business ID."""
+    """Return the newest job per business ID or all live attempts for cancellation."""
     if not owner or not business_ids or job_type not in {"import", "export"}:
         return []
     pg = manager.backend == "postgres"
@@ -96,15 +96,27 @@ def chatbook_jobs(
         with manager._pg_cursor(conn) if pg else closing(conn.cursor()) as cur:
             for start in range(0, len(keys), 400):
                 chunk = keys[start : start + 400]
-                placeholders = ",".join([mark] * len(chunk))
-                query = (
-                    "SELECT id, uuid, status, chatbook_job_key FROM jobs "  # nosec B608
-                    f"WHERE domain = 'chatbooks' AND owner_user_id = {mark} AND job_type = {mark} "
-                    f"AND chatbook_job_key IN ({placeholders})"
-                )
                 if active_only:
-                    query += " AND status IN ('queued', 'processing')"
-                cur.execute(query + " ORDER BY chatbook_job_key, id DESC", (owner, job_type, *chunk))
+                    # Cancellation needs all outstanding attempts, including older ones.
+                    placeholders = ",".join([mark] * len(chunk))
+                    query = (
+                        "SELECT id, uuid, status, chatbook_job_key FROM jobs "  # nosec B608 - fixed placeholders
+                        f"WHERE domain = 'chatbooks' AND owner_user_id = {mark} AND job_type = {mark} "
+                        f"AND chatbook_job_key IN ({placeholders}) AND status IN ('queued', 'processing') "
+                        "ORDER BY chatbook_job_key, id DESC"
+                    )
+                    cur.execute(query, (owner, job_type, *chunk))
+                else:
+                    # One descending index seek per requested key, even after many retries.
+                    values = ",".join([f"({mark})"] * len(chunk))
+                    query = (
+                        f"WITH requested(key_digest) AS (VALUES {values}) "  # nosec B608 - fixed placeholders
+                        "SELECT j.id, j.uuid, j.status, j.chatbook_job_key FROM requested "
+                        "JOIN jobs j ON j.id = (SELECT id FROM jobs WHERE domain = 'chatbooks' "
+                        f"AND owner_user_id = {mark} AND job_type = {mark} "
+                        "AND chatbook_job_key = requested.key_digest ORDER BY id DESC LIMIT 1)"
+                    )
+                    cur.execute(query, (*chunk, owner, job_type))
                 for row in cur.fetchall():
                     matches.append(
                         {
@@ -115,3 +127,23 @@ def chatbook_jobs(
                         }
                     )
     return matches
+
+
+def chatbook_import_in_use(manager: JobManager, *, owner: str, business_id: str) -> bool:
+    """Protect staging while an import is live or an active legacy ID is unreadable."""
+    pg = manager.backend == "postgres"
+    mark = "%s" if pg else "?"
+    scope = (
+        "domain = 'chatbooks' AND job_type = 'import' "
+        f"AND owner_user_id = {mark} AND status IN ('queued', 'processing')"
+    )
+    with closing(manager._connect()) as conn:
+        _repair_legacy(manager, conn, owner, "import")
+        with manager._pg_cursor(conn) if pg else closing(conn.cursor()) as cur:
+            # Keep the exact ID and the partial legacy index independently usable.
+            cur.execute(
+                f"SELECT 1 FROM jobs WHERE {scope} AND chatbook_job_key = {mark} "  # nosec B608 - fixed predicates
+                f"UNION ALL SELECT 1 FROM jobs WHERE {scope} AND chatbook_job_key IS NULL LIMIT 1",
+                (owner, chatbook_job_digest(business_id), owner),
+            )
+            return cur.fetchone() is not None

@@ -191,3 +191,27 @@ def test_cancellation_checks_business_id_after_lookup(manager, action, business_
     assert manager.get_job(target["id"])["status"] == "queued"
     service._cancel_core_jobs("replacement", action)
     assert manager.get_job(target["id"])["status"] == "cancelled"
+
+
+def test_status_page_only_materializes_one_job_per_business_id(manager):
+    """Repeated submissions must not expand a status page or hide active cancellations."""
+    previous = _create(manager, "export", "retry")
+    other = _create(manager, "export", "other")
+    latest = _create(manager, "export", "retry")
+    rows = manager.chatbook_jobs(owner="7", job_type="export", business_ids={"retry", "other", "missing"})
+    assert sorted(row["id"] for row in rows) == sorted([other["id"], latest["id"]])
+    active = manager.chatbook_jobs(owner="7", job_type="export", business_ids={"retry"}, active_only=True)
+    assert [row["id"] for row in active] == [latest["id"], previous["id"]]
+
+
+@pytest.mark.parametrize("action", ["import", "export"])
+def test_concurrent_removal_during_cancellation_returns_false(manager, action):
+    """A lost active-only update must recheck that a cancelled record still exists."""
+    statuses = ImportStatus if action == "import" else ExportStatus
+    reads = iter([SimpleNamespace(job_id="removed", status=statuses.PENDING), None])
+    service = ChatbookService.__new__(ChatbookService)
+    service.user_id = "7"
+    service._core_jobs = manager
+    setattr(service, f"_get_{action}_job", lambda _: next(reads))
+    setattr(service, f"_save_{action}_job", lambda *args, **kwargs: False)
+    assert getattr(service, f"cancel_{action}_job")("removed") is False

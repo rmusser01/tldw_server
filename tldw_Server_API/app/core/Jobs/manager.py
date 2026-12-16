@@ -6326,6 +6326,12 @@ class JobManager:
 
         return chatbook_jobs(self, owner=owner, job_type=job_type, business_ids=business_ids, active_only=active_only)
 
+    def chatbook_import_in_use(self, *, owner: str, business_id: str) -> bool:
+        """Check for outstanding readers before retiring staged Chatbook data."""
+        from tldw_Server_API.app.core.DB_Management.jobs_chatbook_lookup import chatbook_import_in_use
+
+        return chatbook_import_in_use(self, owner=owner, business_id=business_id)
+
     def study_anchor_status_jobs(
         self, *, owner: str | None, queue: str, anchor_type: str, anchor_id: int,
     ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
@@ -9884,7 +9890,7 @@ class JobManager:
 
         placeholder = "%s" if self.backend == "postgres" else "?"
         query = (
-            f"SELECT * FROM jobs{where_clause} "
+            f"SELECT * FROM jobs{where_clause} "  # nosec B608 - internal prune predicates with bound values
             f"AND domain={placeholder} AND queue={placeholder} "
             f"AND job_type={placeholder} AND status IN "
             "('completed','failed','cancelled','quarantined') ORDER BY id"

@@ -90,6 +90,13 @@ async def run_startup(
             if (source, domain, owner_user_id) == (job["uuid"], "chatbooks", job["owner_user_id"]):
                 return {**job, **self.get_job(job["id"])}
 
+        def chatbook_import_in_use(self, *, owner, business_id):
+            return (
+                job["owner_user_id"] == owner
+                and job["payload"]["chatbooks_job_id"] == business_id
+                and self.get_job(job["id"])["status"] in {"queued", "processing"}
+            )
+
         def lock_terminal_job(self, job_id, source, status):
             return nullcontext(
                 failed and status in {"failed", "quarantined"}

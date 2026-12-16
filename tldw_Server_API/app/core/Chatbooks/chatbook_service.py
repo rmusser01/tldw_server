@@ -9396,8 +9396,10 @@ class ChatbookService:
             return False
 
         job.status = ExportStatus.CANCELLED
-        if not self._save_export_job(job, active_only=True) and self._get_export_job(job_id).status != ExportStatus.CANCELLED:
-            return False
+        if not self._save_export_job(job, active_only=True):
+            current = self._get_export_job(job_id)
+            if current is None or current.status != ExportStatus.CANCELLED:
+                return False
         # Best-effort cancel of in-process task
         task = self._tasks.pop(job_id, None)
         if task:
@@ -9417,8 +9419,10 @@ class ChatbookService:
         if job.status in [ImportStatus.COMPLETED, ImportStatus.FAILED]:
             return False
         job.status = ImportStatus.CANCELLED
-        if not self._save_import_job(job, active_only=True) and self._get_import_job(job_id).status != ImportStatus.CANCELLED:
-            return False
+        if not self._save_import_job(job, active_only=True):
+            current = self._get_import_job(job_id)
+            if current is None or current.status != ImportStatus.CANCELLED:
+                return False
         task = self._tasks.pop(job_id, None)
         if task:
             with contextlib.suppress(_CHATBOOK_NONCRITICAL_EXCEPTIONS):

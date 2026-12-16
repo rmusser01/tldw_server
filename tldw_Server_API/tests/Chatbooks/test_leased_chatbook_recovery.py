@@ -563,3 +563,80 @@ async def test_transient_write_intent_error_retains_archive_for_live_retry(ledge
     await asyncio.wait_for(retry, 8)
     assert [note["title"] for note in service.db.list_notes()] == ["First note"]
     assert not source.exists()
+
+
+@pytest.mark.parametrize("newer_type", ["export", "import"])
+@pytest.mark.parametrize("pinned", [False, True])
+async def test_pending_duplicate_does_not_retire_a_queued_import(ledger, service, newer_type, pinned):
+    """A terminal sibling cannot discard the staging file of a live import."""
+    path = service.temp_dir / "needed.chatbook"
+    path.write_bytes(b"archive")
+    business_id = str(uuid4())
+    active = seed(ledger, business_id, "import", file_token=str(path))
+    sibling = seed(ledger, business_id, newer_type)
+    assert ledger.cancel_job(sibling["id"])
+    service._save_import_job(
+        ImportJob(
+            job_id=business_id,
+            user_id="101",
+            status=ImportStatus.PENDING,
+            chatbook_path=str(path),
+            created_at=datetime.now(timezone.utc) - timedelta(days=2),
+            metadata={"jobs_source_uuid": sibling["uuid"]} if pinned else {},
+        )
+    )
+
+    assert service.cleanup_import_orphans() == 0
+    assert path.read_bytes() == b"archive"
+    assert service._get_import_job(business_id).status == ImportStatus.PENDING
+    assert ledger.get_job(active["id"])["status"] == "queued"
+
+
+async def test_legacy_sweep_ignores_exports_without_scanning_other_jobs(ledger, service, monkeypatch):
+    """An unrelated export cannot keep an abandoned legacy import alive."""
+    path = service.temp_dir / "abandoned.chatbook"
+    path.write_bytes(b"archive")
+    business_id = str(uuid4())
+    seed(ledger, business_id, "export")
+    service._save_import_job(
+        ImportJob(
+            job_id=business_id,
+            user_id="101",
+            status=ImportStatus.PENDING,
+            chatbook_path=str(path),
+            created_at=datetime.now(timezone.utc) - timedelta(days=2),
+        )
+    )
+    monkeypatch.setattr(ledger, "list_jobs", lambda **kwargs: pytest.fail("unexpected owner-wide scan"))
+
+    assert service.cleanup_import_orphans() == 1
+    assert service._get_import_job(business_id).status == ImportStatus.FAILED
+    assert not path.exists()
+
+
+async def test_unresolved_legacy_import_defers_retirement_until_classification(ledger, service, monkeypatch):
+    """An unclassified active row is not proof that the staging file is abandoned."""
+    from tldw_Server_API.app.core.DB_Management import jobs_chatbook_lookup
+
+    path = service.temp_dir / "unresolved.chatbook"
+    path.write_bytes(b"archive")
+    business_id = str(uuid4())
+    service._save_import_job(
+        ImportJob(
+            job_id=business_id,
+            user_id="101",
+            status=ImportStatus.PENDING,
+            chatbook_path=str(path),
+            created_at=datetime.now(timezone.utc) - timedelta(days=2),
+        )
+    )
+    seed(ledger, "another", "import")
+    with closing(ledger._connect()) as conn:
+        conn.execute("UPDATE jobs SET chatbook_job_key = NULL WHERE domain = 'chatbooks'")
+        conn.commit()
+    with monkeypatch.context() as patch:
+        patch.setattr(jobs_chatbook_lookup, "stored_chatbook_key", lambda *args: None)
+        assert service.cleanup_import_orphans() == 0
+        assert path.exists()
+    assert service.cleanup_import_orphans() == 1
+    assert not path.exists()
