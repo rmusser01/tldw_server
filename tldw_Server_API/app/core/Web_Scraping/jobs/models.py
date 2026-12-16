@@ -47,7 +47,7 @@ class ScrapingJob:
     max_retries: int = 3
     result: dict[str, Any] | None = None
     error: str | None = None
-    metadata: dict[str, Any] = field(default_factory=dict)
+    metadata: dict[str, Any] = field(default_factory=dict, repr=False)
     cancel_requested: bool = False
     context: contextvars.Context | None = field(default=None, repr=False, compare=False)
 
@@ -66,7 +66,7 @@ class ScrapingJob:
             "retries": self.retries,
             "result": self.result,
             "error": self.error,
-            "metadata": self.metadata,
+            "metadata": {},
             "cancel_requested": self.cancel_requested,
         }
 

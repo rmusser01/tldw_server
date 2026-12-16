@@ -50,6 +50,18 @@ The management router uses the `web-scraping` API route key and may be disabled
 by route policy. Use `WebScrapingService` for in-process enhanced-scraper
 integration; do not import endpoint functions as a service API.
 
+Polling and cancellation expose public job state to the owner and platform
+administrators. The job's `metadata` field stays empty. Execution options such
+as cookies, headers, provider keys and prompts are private to the worker.
+Completed history keeps article content and public labels. Even after a terminal
+status is visible, the worker can still be draining. The queue releases the
+private payload with its admission lease when physical work finishes.
+
+Enhanced scraper diagnostics omit URL user information, queries and fragments.
+They show a validated host and up to 96 path characters. Batch startup logs
+sample at most five targets. These limits leave the actual request and article
+URLs unchanged.
+
 ## Architecture
 
 The canonical article path is `orchestration.scrape_article`: immutable plan,
