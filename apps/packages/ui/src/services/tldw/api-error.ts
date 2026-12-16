@@ -134,6 +134,15 @@ export const getStructuredApiErrorDetail = (
   }
 }
 
+export const getStructuredApiErrorCode = (error: unknown): string | undefined => {
+  if (!isRecord(error)) return undefined
+  const details = isRecord(error.details) ? error.details : null
+  const detail = error.detail ?? details?.detail ?? details
+  const detailCode = isRecord(detail) ? detail.error_code ?? detail.code : undefined
+  const code = detailCode ?? error.errorCode ?? error.code
+  return typeof code === "string" ? code : undefined
+}
+
 export const NOTES_PROVENANCE_UNAVAILABLE_MESSAGE =
   "Source history is unavailable under the current server storage policy. Your draft is retained; retry when it is available."
 

@@ -714,13 +714,13 @@
   },
   "packages/ui/src/components/Notes/NotesManagerPage.tsx": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 39
+      "count": 28
     },
     "no-restricted-imports": {
       "count": 1
     },
     "no-restricted-syntax": {
-      "count": 17
+      "count": 15
     }
   },
   "packages/ui/src/components/Notes/NotesSidebar.tsx": {
@@ -760,7 +760,7 @@
   },
   "packages/ui/src/components/Notes/hooks/useNotesEditorState.tsx": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 33
+      "count": 30
     },
     "no-restricted-imports": {
       "count": 1
@@ -771,7 +771,7 @@
   },
   "packages/ui/src/components/Notes/hooks/useNotesExport.tsx": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 6
+      "count": 3
     },
     "no-restricted-syntax": {
       "count": 2
@@ -789,7 +789,7 @@
   },
   "packages/ui/src/components/Notes/hooks/useNotesImport.tsx": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 5
+      "count": 3
     },
     "no-restricted-imports": {
       "count": 1
@@ -805,7 +805,7 @@
   },
   "packages/ui/src/components/Notes/hooks/useNotesKeywords.tsx": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 17
+      "count": 12
     },
     "no-restricted-imports": {
       "count": 1
@@ -816,13 +816,13 @@
   },
   "packages/ui/src/components/Notes/hooks/useNotesListManagement.tsx": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 60
+      "count": 49
     },
     "no-restricted-imports": {
       "count": 1
     },
     "no-restricted-syntax": {
-      "count": 25
+      "count": 21
     },
     "react-hooks/refs": {
       "count": 2
@@ -2161,12 +2161,12 @@
   },
   "packages/ui/src/components/Option/Playground/hooks/usePlaygroundImageGen.ts": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 6
+      "count": 4
     }
   },
   "packages/ui/src/components/Option/Playground/hooks/usePlaygroundPersistence.tsx": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 13
+      "count": 12
     }
   },
   "packages/ui/src/components/Option/Playground/hooks/usePlaygroundQueueManagement.ts": {
@@ -2189,7 +2189,7 @@
   },
   "packages/ui/src/components/Option/Playground/hooks/usePlaygroundSubmit.ts": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 17
+      "count": 16
     }
   },
   "packages/ui/src/components/Option/Playground/hooks/usePlaygroundVoiceChat.ts": {
@@ -3213,7 +3213,7 @@
   },
   "packages/ui/src/components/Sidepanel/Chat/form.tsx": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 11
+      "count": 10
     }
   },
   "packages/ui/src/components/Sidepanel/Chat/hooks/useRagResultsDisplay.tsx": {
@@ -3428,12 +3428,12 @@
   },
   "packages/ui/src/hooks/chat/useCharacterChatMode.ts": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 14
+      "count": 13
     }
   },
   "packages/ui/src/hooks/chat/useChatActions.ts": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 12
+      "count": 11
     }
   },
   "packages/ui/src/hooks/chat/useChatHistoryFreshness.ts": {
@@ -3660,7 +3660,7 @@
   },
   "packages/ui/src/hooks/useMessage.tsx": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 20
+      "count": 19
     }
   },
   "packages/ui/src/hooks/useMultiRenderState.ts": {
@@ -3749,7 +3749,7 @@
   },
   "packages/ui/src/hooks/useVoiceChatStream.tsx": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 4
+      "count": 2
     }
   },
   "packages/ui/src/hooks/useWorkflowSuggestions.ts": {
