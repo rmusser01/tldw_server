@@ -364,3 +364,54 @@ async def test_hybrid_query_checks_actual_corpus_width(fixture):
     with pytest.raises(service.EmbeddingsABTestRunError, match="dimensions") as error:
         await service._embed_arm_query(arm, "17", "garden", width=2)
     assert not error.value.retryable
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure_kind", ["refusal", "mismatch"])
+async def test_hybrid_retrieval_propagates_terminal_errors_without_fts_fallback(
+    fixture, monkeypatch, failure_kind
+):
+    from fastapi import HTTPException
+    from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline as up
+    from tldw_Server_API.app.core.RAG.rag_service.pipeline.run_state import PipelineState
+
+    db, vectors, _ = fixture
+    cfg = config(2)
+    cfg.retrieval.search_mode = "hybrid"
+    test_id, arms = await build(fixture, cfg)
+    fts_calls: list[object] = []
+
+    class _SentinelMediaDB:
+        def search_media_db(self, *args, **kwargs):
+            fts_calls.append((args, kwargs))
+            return []
+
+    monkeypatch.setattr(
+        PipelineState,
+        "build_multi_retriever",
+        lambda self, _db_paths: SimpleNamespace(
+            retrievers={up.DataSource.MEDIA_DB: SimpleNamespace(vector_store=object())}
+        ),
+    )
+
+    if failure_kind == "refusal":
+        async def refuse(**_):
+            raise provider_runtime._EmbeddingsRequestRefused("provider disabled")
+
+        monkeypatch.setattr(provider_runtime, "create_embeddings_batch_async", refuse)
+        with pytest.raises(service.EmbeddingsABTestPolicyError) as err:
+            await service.run_vector_search_and_score(
+                db, cfg, test_id, "17", arms, media_db=_SentinelMediaDB()
+            )
+        assert not err.value.retryable
+        assert err.value.status_code == 400
+        assert err.value.details.get("error_code") == "provider_request_invalid"
+    else:
+        vectors.override = 7
+        with pytest.raises(service.EmbeddingsABTestRunError, match="dimensions") as err:
+            await service.run_vector_search_and_score(
+                db, cfg, test_id, "17", arms, media_db=_SentinelMediaDB()
+            )
+        assert not err.value.retryable
+
+    assert not fts_calls

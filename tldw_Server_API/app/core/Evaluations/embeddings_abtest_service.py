@@ -747,6 +747,8 @@ async def run_vector_search_and_score(
                         documents[0].append(str(doc["content"] or ""))
                         score = doc["score"]
                         distances[0].append(1.0 - float(score) if score is not None else 0.0)
+                except EmbeddingsABTestRunError:
+                    raise
                 except HTTPException as exc:  # the hybrid query's Media DB vector search (TASK-13950.221)
                     _raise_if_embeddings_refusal(exc)
                     raise
