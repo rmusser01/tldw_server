@@ -412,3 +412,32 @@ describe("antd control heights", () => {
     }
   })
 })
+
+describe("antd control corners", () => {
+  it.each([
+    { density: "default", radius: 8 },
+    { density: "comfortable", radius: 12 },
+    { density: "compact", radius: 0 },
+  ] as const)("matches the shared toolbar at $density density", ({ density, radius }) => {
+    const preset = getDefaultTheme()
+    const shape = { ...preset.shape, radiusLg: radius }
+    for (const mode of MODES) {
+      const config = buildAntdThemeConfig(
+        preset.palette[mode], mode === "dark", preset.typography, shape, { ...preset.layout, density }
+      )
+      for (const name of ["Button", "Input", "InputNumber", "Select", "Radio", "Segmented"] as const) {
+        expect(config.components?.[name], name).toMatchObject({
+          borderRadiusSM: radius, borderRadius: radius, borderRadiusLG: radius
+        })
+      }
+      expect(config.token?.borderRadiusSM).toBe(shape.radiusSm)
+      expect(config.token?.borderRadius).toBe(shape.radiusMd)
+    }
+  })
+
+  it("uses the default toolbar radius when no shape is supplied", () => {
+    const preset = getDefaultTheme()
+    const config = buildAntdThemeConfig(preset.palette.light, false)
+    expect(config.components?.Button?.borderRadius).toBe(preset.shape.radiusLg)
+  })
+})
