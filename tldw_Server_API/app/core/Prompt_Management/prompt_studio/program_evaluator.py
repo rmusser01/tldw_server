@@ -56,6 +56,21 @@ class EvalResult:
     error: Optional[str] = None
 
 
+@dataclass
+class _CapturedStdout:
+    """Keep the display prefix and any disjoint tail separate until scoring."""
+
+    prefix: str
+    tail: str | None = None
+
+    def scoring_text(self) -> str:
+        """Ignore numeric fragments touching a gap, without changing the displayed text."""
+        if self.tail is None:
+            return self.prefix
+        numeric = "+-0123456789.eE"
+        return self.prefix.rstrip(numeric) + "\n" + self.tail.lstrip(numeric)
+
+
 class ProgramEvaluator:
     """Sandboxed evaluator for python code in Prompt Studio (Phase 2).
 
@@ -246,7 +261,7 @@ class ProgramEvaluator:
             import_whitelist=import_whitelist,
             requested_names=self._requested_names(spec or {}),
         )
-        out = self._truncate_text(exec_out)
+        out = self._truncate_text(exec_out.prefix)
         err = self._truncate_text(exec_err)
         if not success:
             failure_kind = "timeout" if int(return_code) == 124 else "execution_error"
@@ -265,7 +280,7 @@ class ProgramEvaluator:
                 error="Execution failed",
             )
 
-        reward, metrics = self._score_from_outputs(exec_out, globals_dump, spec or {})
+        reward, metrics = self._score_from_outputs(exec_out.scoring_text(), globals_dump, spec or {})
         metrics.setdefault("timeout_sec", timeout_sec)
         metrics.setdefault("memory_mb", memory_mb)
         invalid_metric = metrics.get("failure_kind") == "invalid_metric"
@@ -389,12 +404,17 @@ class ProgramEvaluator:
                     names[node.id] = None
         return [name for name in names if not name.startswith("__") and len(name) <= 256]
 
-    def _collect_output(self, proc: subprocess.Popen[bytes], timeout_sec: float) -> tuple[int, str, str]:
+    def _collect_output(self, proc: subprocess.Popen[bytes], timeout_sec: float) -> tuple[int, _CapturedStdout, str]:
         """Drain both pipes under one deadline, retaining bounded prefixes and a stdout tail."""
         deadline = time.monotonic() + timeout_sec
         if proc.stdout is None or proc.stderr is None:
             raise ValueError("Expected both evaluator pipes")
         stdout, stderr = bytearray(), bytearray()
+        # Give numbers at either retention boundary room to finish before trimming fragments.
+        guard_bytes = 256
+        prefix_size = self._DISPLAY_BYTES + guard_bytes
+        tail_size = self._STDOUT_TAIL_BYTES + guard_bytes
+        clipped = False
         pipes = {proc.stdout.fileno(): stdout, proc.stderr.fileno(): stderr}
         try:
             for fd in pipes:
@@ -415,9 +435,9 @@ class ProgramEvaluator:
                         stderr.extend(chunk[: self._DISPLAY_BYTES - len(stderr)])
                     else:
                         stdout.extend(chunk)
-                        if len(stdout) > self._DISPLAY_BYTES + self._STDOUT_TAIL_BYTES:
-                            # Separate disjoint pieces so numeric tokens cannot be joined.
-                            stdout[self._DISPLAY_BYTES : -self._STDOUT_TAIL_BYTES] = b"\n"
+                        if len(stdout) > prefix_size + tail_size:
+                            del stdout[prefix_size:-tail_size]
+                            clipped = True
                 if not progressed:
                     time.sleep(0.002)
             return_code = proc.wait(timeout=max(0.0, deadline - time.monotonic()))
@@ -432,7 +452,11 @@ class ProgramEvaluator:
             """Match text mode newlines, tolerating partial multibyte writes."""
             return data.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
 
-        return return_code, decode(stdout), decode(stderr)
+        if clipped:
+            captured = _CapturedStdout(decode(stdout[:prefix_size]), decode(stdout[prefix_size:]))
+        else:
+            captured = _CapturedStdout(decode(stdout))
+        return return_code, captured, decode(stderr)
 
     def _execute_in_sandbox(
         self,
@@ -442,7 +466,7 @@ class ProgramEvaluator:
         memory_mb: int,
         import_whitelist: set[str],
         requested_names: list[str],
-    ) -> tuple[bool, int, str, str, dict[str, Any]]:
+    ) -> tuple[bool, int, _CapturedStdout, str, dict[str, Any]]:
         """Execute code in a restricted subprocess using isolated mode.
 
         Returns (success, return_code, stdout, stderr, globals_dump)
@@ -543,14 +567,19 @@ class ProgramEvaluator:
                     err = "timeout"
                 return False, return_code, out, err, {}
             # The wrapper appends its own newline before the final metadata record.
-            stdout, separator, trailer = out.rpartition("\n__GLOBALS_JSON__\n")
+            final_part = out.tail if out.tail is not None else out.prefix
+            stdout, separator, trailer = final_part.rpartition("\n__GLOBALS_JSON__\n")
             if not separator:
                 return True, 0, out, err, {}
             try:
                 globals_dump = json.loads(trailer)
             except (ValueError, RecursionError):
                 globals_dump = {}
-            return True, 0, stdout, err, globals_dump
+            if out.tail is None:
+                out.prefix = stdout
+            else:
+                out.tail = stdout
+            return True, 0, out, err, globals_dump
 
     def _score_from_outputs(self, stdout: str, globals_dump: dict[str, Any], spec: dict[str, Any]) -> tuple[float, dict[str, Any]]:
         """Map execution results to reward in [-1..10]."""

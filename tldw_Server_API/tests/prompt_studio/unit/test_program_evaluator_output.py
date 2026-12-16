@@ -116,3 +116,32 @@ def test_oversized_requested_scalar_does_not_replace_metric(evaluator: ProgramEv
     assert result.metrics["metric_var_value"] == 4
     assert result.metrics["constraints_ok"] is False
     assert result.reward == 4.0
+
+
+@pytest.mark.parametrize("number", ["1.25", "-2.5e-3"])
+def test_printed_score_at_display_boundary(evaluator: ProgramEvaluator, number: str) -> None:
+    """A short number crossing the display buffer still contributes its whole value."""
+    result = evaluator.evaluate(
+        project_id=None, db=None, llm_output=f"print('x' * 16000 + '{number}' + 'y' * 48770)"
+    )
+    assert result.metrics["parsed_metric_value"] == float(number)
+    assert result.stdout == "x" * 4000 + "...(truncated)"
+
+
+def test_oversized_number_is_never_scored_in_fragments(evaluator: ProgramEvaluator) -> None:
+    """Neither end of a number spanning the discarded region is a standalone score."""
+    result = evaluator.evaluate(
+        project_id=None, db=None, llm_output="print('3.5 ', '0' * 100000 + '17')"
+    )
+    assert result.stdout == "3.5  " + "0" * 3995 + "...(truncated)"
+    assert result.metrics["parsed_metric_value"] == 3.5
+
+
+def test_score_crossing_retained_tail_boundary(evaluator: ProgramEvaluator) -> None:
+    """Include the sign and exponent even when only the last digits fit in the tail."""
+    trailer_size = len("\n\n__GLOBALS_JSON__\n{}\n")
+    padding = evaluator._STDOUT_TAIL_BYTES - trailer_size - 1
+    result = evaluator.evaluate(
+        project_id=None, db=None, llm_output=f"print('x' * 100000 + '-2.5e-3' + 'y' * {padding})"
+    )
+    assert result.metrics["parsed_metric_value"] == -0.0025

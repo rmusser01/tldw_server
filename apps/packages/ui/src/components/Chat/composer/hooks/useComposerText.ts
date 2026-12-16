@@ -90,7 +90,7 @@ export type ComposerDraftOwnership = {
   isCurrent: () => boolean
   isOwnerCurrent: () => boolean
   normalizeMessage: (message: string) => boolean
-  restoreAfterReset?: (attemptId: number) => void
+  restoreAfterReset?: (attemptId: number, requestIsCurrent?: () => boolean) => void
 }
 
 type ComposerImageDraftOwnership = ComposerDraftOwnership & { isImageCurrent: () => boolean }
@@ -115,7 +115,7 @@ export interface UseComposerTextResult {
   /** Resets the owner and returns the exact optimistic attempt token. */
   beginPromptAssistReset: () => number
   /** Restore an unsuccessful attempt only if its original composer is still untouched. */
-  restorePromptAssistAttempt: (attemptId: number) => void
+  restorePromptAssistAttempt: (attemptId: number, requestIsCurrent?: () => boolean) => void
   /** Marks a specific owner attempt as definitively sent or enqueued. */
   markPromptAssistAttemptSaved: (attemptId: number, acknowledgedDelivery?: boolean) => void
   /** Most recently completed owner attempt, or null before the first completion. */
@@ -234,9 +234,10 @@ export function useComposerText(
     fromRevision: number
     toRevision: number
   } | null>(null)
-  const [restoreAttemptId, setRestoreAttemptId] = React.useState<number | null>(
-    null
-  )
+  const [restoreAttempt, setRestoreAttempt] = React.useState<{
+    attemptId: number
+    requestIsCurrent?: () => boolean
+  } | null>(null)
   React.useLayoutEffect(() => {
     if (previousImageRef.current !== form.values.image) {
       previousImageRef.current = form.values.image
@@ -340,7 +341,7 @@ export function useComposerText(
     pendingPromptAssistResetRef.current = null
     setSavedAttempt(null)
     attemptSourceRef.current = null
-    setRestoreAttemptId(null)
+    setRestoreAttempt(null)
     reset()
     restoreWithMetadata?.("", undefined)
     if (checkpoint && initialSetup.current === checkpoint && checkpoint.phase === "cleared") {
@@ -387,7 +388,10 @@ export function useComposerText(
       isCurrent: isDraftCurrent,
       isOwnerCurrent,
       isImageCurrent: () => isOwnerCurrent() && imageRevisionRef.current === imageRevision,
-      restoreAfterReset: attemptId => setRestoreReset({ attemptId, ownerIsCurrent: isOwnerCurrent }),
+      restoreAfterReset: (attemptId, requestIsCurrent) => setRestoreReset({
+        attemptId,
+        ownerIsCurrent: () => isOwnerCurrent() && (requestIsCurrent?.() ?? true)
+      }),
       normalizeMessage: (message) => {
         if (!isDraftCurrent()) return false
         if (Object.is(draftValuesRef.current.message, message)) return true
@@ -768,7 +772,7 @@ export function useComposerText(
           }
         : null
     stopInputRestore.current = null
-    setRestoreAttemptId(null)
+    setRestoreAttempt(null)
     pendingPromptAssistResetRef.current = {
       attemptId,
       fromValue: form.values.message
@@ -834,14 +838,14 @@ export function useComposerText(
     restoreWithMetadata
   ])
 
-  const restorePromptAssistAttempt = React.useCallback((attemptId: number) => {
+  const restorePromptAssistAttempt = React.useCallback((attemptId: number, requestIsCurrent?: () => boolean) => {
     const attempt = attemptSourceRef.current
     if (
       attempt?.id === attemptId &&
       attemptId === nextPromptAssistAttemptIdRef.current &&
       attempt.ownerIsCurrent()
     )
-      setRestoreAttemptId(attemptId)
+      setRestoreAttempt({ attemptId, requestIsCurrent })
   }, [])
 
   React.useLayoutEffect(() => {
@@ -864,8 +868,12 @@ export function useComposerText(
       attemptSourceRef.current = null
       return
     }
+    if (restoreAttempt?.attemptId !== attempt.id) return
+    if (restoreAttempt.requestIsCurrent?.() === false) {
+      setRestoreAttempt(null)
+      return
+    }
     if (
-      restoreAttemptId !== attempt.id ||
       attempt.id !== nextPromptAssistAttemptIdRef.current ||
       !attempt.ownerIsCurrent() ||
       !draftReady ||
@@ -881,7 +889,7 @@ export function useComposerText(
       return
     attemptSourceRef.current = null
     pendingPromptAssistResetRef.current = null
-    setRestoreAttemptId(null)
+    setRestoreAttempt(null)
     const fromRevision = getRevision()
     form.setValues(attempt.values)
     stopInputRestore.current = {
@@ -891,7 +899,7 @@ export function useComposerText(
     }
     restoreWithMetadata?.(attempt.values.message, attempt.metadata)
   }, [
-    restoreAttemptId,
+    restoreAttempt,
     draftAddress,
     draftKey,
     bindFromDraftKey,
