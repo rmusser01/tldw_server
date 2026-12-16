@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import re
 import sqlite3
 import sys
 from collections.abc import Iterable, Iterator, Sequence
@@ -16,7 +17,13 @@ from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseBackend, DatabaseConfig
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+from tldw_Server_API.app.core.DB_Management.chacha import manuscript_word_counts
 from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
+
+# These revisions describe physical structures and backend-specific repair state.
+_CHACHA_PORTABLE_MARKERS = (
+    "schema_name NOT IN ('rag_char_chat_schema', 'manuscript_hierarchy_counts', 'manuscript_hierarchy_counts_postgres')"
+)
 
 _MIGRATION_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
     AttributeError,
@@ -48,15 +55,6 @@ class TableMeta:
         self.pg_columns = [col.lower() for col in self.pg_columns]
         self.pk_columns = [col.lower() for col in self.pk_columns]
         self.sequence_columns = [col.lower() for col in self.sequence_columns]
-
-
-_DEFAULT_SKIP_SUFFIXES = (
-    '_fts',
-    '_fts_data',
-    '_fts_idx',
-    '_fts_docsize',
-    '_fts_config',
-)
 
 
 # The PostgreSQL content database can also hold data owned by other modules.
@@ -128,11 +126,17 @@ def migrate_sqlite_to_postgres(
         backend = DatabaseBackendFactory.create_backend(postgres_config)
         try:
             with backend.transaction() as pg_conn:
-                _truncate_tables(backend, pg_conn, insertion_order, tables, user_id=user_id)
+                chacha = label == "chacha"
+                hierarchy = chacha and not manuscript_word_counts.HIERARCHY_TABLES.isdisjoint(tables)
+                if hierarchy:
+                    manuscript_word_counts.begin_postgres_import(backend, pg_conn, copy_history="sync_log" in tables)
+                _truncate_tables(backend, pg_conn, insertion_order, tables, user_id=user_id, chacha=chacha)
                 for table_name in insertion_order:
                     meta = tables[table_name]
-                    _copy_table(sqlite_conn, backend, pg_conn, meta, batch_size, user_id=user_id)
+                    _copy_table(sqlite_conn, backend, pg_conn, meta, batch_size, user_id=user_id, chacha=chacha)
                 _sync_sequences(backend, pg_conn, tables)
+                if hierarchy:
+                    manuscript_word_counts.finish_postgres_import(backend, pg_conn)
         finally:
             try:
                 backend.get_pool().close_all()
@@ -160,6 +164,7 @@ _WORKFLOW_REQUIRED_COLUMNS = {
 # Older workflow databases predate these tables. Missing tables represent
 # empty history in a full replacement; schema version belongs to the target.
 _WORKFLOW_OPTIONAL_TABLES = {
+    "workflow_submission_reservations": ("run_id", "tenant_id", "user_id", "idempotency_key", "created_at", "owner_token", "lease_until"),
     "workflow_step_attempts": (
         "attempt_id", "tenant_id", "run_id", "step_run_id", "step_id", "attempt_number", "status", "started_at",
     ),
@@ -259,6 +264,7 @@ def migrate_workflows_sqlite_to_postgres(
         try:
             with backend.transaction() as pg_conn:
                 WorkflowsDatabase(backend=backend, schema_connection=pg_conn)
+                backend.execute("SET LOCAL app.workflow_restore = 'on'", connection=pg_conn)
                 # Exclude concurrent replacements and ordinary writers while copying.
                 names = ", ".join(_WORKFLOW_TABLES)
                 backend.execute(f"LOCK TABLE {names} IN SHARE ROW EXCLUSIVE MODE", connection=pg_conn)
@@ -385,6 +391,72 @@ def _migrate_evaluations(
             backend.get_pool().close_all()
 
 
+_LEGACY_SHADOW_SUFFIXES = {
+    'fts3': ('content', 'segments', 'segdir', 'stat', 'docsize'),
+    'fts4': ('content', 'segments', 'segdir', 'stat', 'docsize'),
+    'fts5': ('content', 'data', 'idx', 'docsize', 'config'),
+    'rtree': ('node', 'parent', 'rowid'),
+    'rtree_i32': ('node', 'parent', 'rowid'),
+    'geopoly': ('node', 'parent', 'rowid'),
+}
+
+
+def _sqlite_virtual_storage(ddl: str) -> tuple[str, set[str]]:
+    """Return the virtual module and any shadow suffixes disabled by its options."""
+    tokens = [
+        m[0]
+        for m in re.finditer(
+            r"""--[^\n]*|/\*.*?\*/|"(?:[^"]|"")*"|'(?:[^']|'')*'|`(?:[^`]|``)*`|\[[^]]*]|\w+|=""",
+            ddl,
+            re.DOTALL,
+        )
+        if not m[0].startswith(("--", "/*"))
+    ]
+    for index, token in enumerate(tokens):
+        if token.upper() == "USING":
+            module = tokens[index + 1].strip("\"`'[]").lower()
+            options = tokens[index + 2 :]
+            settings = {
+                key.lower(): value.strip("\"`'[]").lower()
+                for key, separator, value in zip(options, options[1:], options[2:])
+                if separator == "="
+            }
+            disabled = set()
+            if module in ("fts4", "fts5") and "content" in settings:
+                disabled.add("content")
+            if (
+                module == "fts3"
+                or (module == "fts4" and settings.get("matchinfo") == "fts3")
+                or (module == "fts5" and settings.get("columnsize") == "0")
+            ):
+                disabled.add("docsize")
+            return module, disabled
+    return "", set()
+
+
+def _sqlite_application_tables(conn: sqlite3.Connection) -> list[str]:
+    # Creation order matters when application dependencies have no declared FK.
+    catalog = conn.execute(
+        "SELECT name, lower(name), rootpage, sql FROM main.sqlite_master WHERE type='table' ORDER BY rowid"
+    ).fetchall()
+    if sqlite3.sqlite_version_info >= (3, 37):
+        shadows = {
+            r[0]
+            for r in conn.execute("SELECT lower(name) FROM pragma_table_list WHERE schema='main' AND type='shadow'")
+        }
+    else:
+        shadows = set()
+    for _, identity, rootpage, ddl in catalog:
+        if not rootpage and ddl:
+            module, disabled = _sqlite_virtual_storage(ddl)
+            if sqlite3.sqlite_version_info < (3, 37):
+                shadows.update(f"{identity}_{suffix}" for suffix in _LEGACY_SHADOW_SUFFIXES.get(module, ()))
+            # SQLite also labels ordinary tables with reserved names as shadows
+            # when the virtual module has disabled that storage.
+            shadows.difference_update(f"{identity}_{suffix}" for suffix in disabled)
+    return [name for name, identity, rootpage, _ in catalog if rootpage and identity not in shadows]
+
+
 def _introspect_sqlite_schema(
     conn: sqlite3.Connection,
     skip_tables: Iterable[str] | None = None,
@@ -392,19 +464,14 @@ def _introspect_sqlite_schema(
     configured_skips = {name.lower() for name in (skip_tables or [])}
     tables: dict[str, TableMeta] = {}
 
-    cursor = conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
-    table_names = [row[0] for row in cursor.fetchall()]
-
-    for raw_name in table_names:
+    for raw_name in _sqlite_application_tables(conn):
         normalized = raw_name.lower()
         if normalized.startswith('sqlite_'):
-            continue
-        if any(normalized.endswith(suffix) for suffix in _DEFAULT_SKIP_SUFFIXES):
             continue
         if normalized in configured_skips:
             continue
 
-        columns_info = conn.execute(f'PRAGMA table_info("{raw_name}")').fetchall()
+        columns_info = conn.execute("SELECT name,type,pk FROM pragma_table_info(?, 'main')", (raw_name,)).fetchall()
         if not columns_info:
             continue
         columns = [row['name'] for row in columns_info]
@@ -416,7 +483,7 @@ def _introspect_sqlite_schema(
         ]
 
         dependencies = set()
-        fk_rows = conn.execute(f'PRAGMA foreign_key_list("{raw_name}")').fetchall()
+        fk_rows = conn.execute("SELECT * FROM pragma_foreign_key_list(?, 'main')", (raw_name,)).fetchall()
         for fk in fk_rows:
             ref_table = fk['table'].lower()
             if ref_table and ref_table not in configured_skips:
@@ -470,6 +537,8 @@ def _truncate_tables(
     insertion_order: Sequence[str],
     tables: dict[str, TableMeta],
     user_id: str | None = None,
+    *,
+    chacha: bool = False,
 ) -> None:
     for table_name in reversed(list(insertion_order)):
         meta = tables.get(table_name)
@@ -487,6 +556,8 @@ def _truncate_tables(
             continue
         else:
             sql = f'DELETE FROM {table_ident}'  # nosec B608
+            if chacha and table_name == "db_schema_version":
+                sql += " WHERE " + _CHACHA_PORTABLE_MARKERS
             params = None
         try:
             backend.execute(sql, params, connection=pg_conn)
@@ -503,6 +574,7 @@ def _copy_table(
     user_id: str | None = None,
     *,
     ignore_conflicts: bool = True,
+    chacha: bool = False,
 ) -> None:
     sqlite_column_list = ', '.join(_sqlite_quote_identifier(col) for col in meta.columns)
     sqlite_table_name = _sqlite_quote_identifier(meta.source_name)
@@ -512,6 +584,8 @@ def _copy_table(
     if user_id and has_user_id:
         select_sql = f'{select_sql} WHERE {_sqlite_quote_identifier("user_id")} = ?'
         select_params = (user_id,)
+    elif chacha and meta.name == "db_schema_version":
+        select_sql += " WHERE " + _CHACHA_PORTABLE_MARKERS
     insert_table = _escape_backend_identifier(backend, meta.name)
     insert_columns = ', '.join(_escape_backend_identifier(backend, col) for col in meta.pg_columns)
     placeholders = ', '.join(['%s'] * len(meta.pg_columns))

@@ -1,5 +1,6 @@
 import React from "react"
-import { Checkbox } from "antd"
+import { Checkbox, Tooltip } from "antd"
+import { ChevronDown, ChevronRight, Pencil, Trash2 } from "lucide-react"
 import type { FolderSelectionState } from "@/store/workspace-organization"
 
 export interface SourceFolderTreeNode {
@@ -18,97 +19,12 @@ interface SourceFolderTreeProps {
   editingFolderId?: string | null
   editingFolderName?: string
   onEditingFolderNameChange?: (name: string) => void
+  onStartFolderRename?: (folderId: string, currentName: string) => void
   onCommitFolderRename?: (folderId: string) => void
   onCancelFolderRename?: () => void
+  onDeleteFolder?: (folderId: string, folderName: string) => void
   onFocusFolder: (folderId: string) => void
   onToggleFolderSelection: (folderId: string) => void
-}
-
-const renderNode = (
-  node: SourceFolderTreeNode,
-  depth: number,
-  activeFolderId: string | null,
-  selectionStateByFolderId: Record<string, FolderSelectionState>,
-  editingFolderId: string | null | undefined,
-  editingFolderName: string | undefined,
-  onEditingFolderNameChange: ((name: string) => void) | undefined,
-  onCommitFolderRename: ((folderId: string) => void) | undefined,
-  onFolderRenameInputBlur: ((folderId: string) => void) | undefined,
-  onCancelFolderRename: (() => void) | undefined,
-  onFocusFolder: (folderId: string) => void,
-  onToggleFolderSelection: (folderId: string) => void
-): React.ReactElement => {
-  const selectionState = selectionStateByFolderId[node.id] || "unchecked"
-  const isActive = activeFolderId === node.id
-  const isEditing = editingFolderId === node.id
-
-  return (
-    <div key={node.id} className="space-y-1">
-      <div
-        className={`flex items-center gap-2 rounded-md px-2 py-1 ${
-          isActive ? "bg-primary/10" : "hover:bg-surface2"
-        }`}
-        style={{ paddingLeft: `${depth * 12 + 8}px` }}
-      >
-        <Checkbox
-          aria-label={`Select folder ${node.name}`}
-          checked={selectionState === "checked"}
-          indeterminate={selectionState === "indeterminate"}
-          onChange={() => onToggleFolderSelection(node.id)}
-        />
-        {isEditing ? (
-          <input
-            autoFocus
-            aria-label={`Rename folder ${node.name}`}
-            className="min-w-0 flex-1 rounded border border-primary/40 bg-surface px-1.5 py-0.5 text-sm text-text outline-none focus:ring-2 focus:ring-focus"
-            value={editingFolderName ?? node.name}
-            onChange={(event) => onEditingFolderNameChange?.(event.target.value)}
-            onBlur={() => onFolderRenameInputBlur?.(node.id)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") {
-                event.preventDefault()
-                onCommitFolderRename?.(node.id)
-              }
-              if (event.key === "Escape") {
-                event.preventDefault()
-                onCancelFolderRename?.()
-              }
-            }}
-          />
-        ) : (
-          <button
-            type="button"
-            aria-label={`Focus folder ${node.name}`}
-            className={`min-w-0 flex-1 truncate text-left text-sm ${
-              isActive ? "font-medium text-primary" : "text-text"
-            }`}
-            onClick={() => onFocusFolder(node.id)}
-          >
-            {node.name}
-          </button>
-        )}
-        <span className="shrink-0 text-[11px] text-text-muted">
-          {node.sourceCount}
-        </span>
-      </div>
-      {node.children.map((child) =>
-        renderNode(
-          child,
-          depth + 1,
-          activeFolderId,
-          selectionStateByFolderId,
-          editingFolderId,
-          editingFolderName,
-          onEditingFolderNameChange,
-          onCommitFolderRename,
-          onFolderRenameInputBlur,
-          onCancelFolderRename,
-          onFocusFolder,
-          onToggleFolderSelection
-        )
-      )}
-    </div>
-  )
 }
 
 export const SourceFolderTree: React.FC<SourceFolderTreeProps> = ({
@@ -120,11 +36,14 @@ export const SourceFolderTree: React.FC<SourceFolderTreeProps> = ({
   editingFolderId,
   editingFolderName,
   onEditingFolderNameChange,
+  onStartFolderRename,
   onCommitFolderRename,
   onCancelFolderRename,
+  onDeleteFolder,
   onFocusFolder,
   onToggleFolderSelection
 }) => {
+  const [collapsedIds, setCollapsedIds] = React.useState<Set<string>>(() => new Set())
   const cancelingRenameRef = React.useRef(false)
   const cancelingRenameResetRef = React.useRef<number | null>(null)
 
@@ -136,6 +55,15 @@ export const SourceFolderTree: React.FC<SourceFolderTreeProps> = ({
     },
     []
   )
+
+  const toggleCollapse = React.useCallback((folderId: string) => {
+    setCollapsedIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(folderId)) next.delete(folderId)
+      else next.add(folderId)
+      return next
+    })
+  }, [])
 
   const handleCancelFolderRename = React.useCallback(() => {
     cancelingRenameRef.current = true
@@ -163,6 +91,130 @@ export const SourceFolderTree: React.FC<SourceFolderTreeProps> = ({
     },
     [onCommitFolderRename]
   )
+
+  const renderNode = (
+    node: SourceFolderTreeNode,
+    depth: number
+  ): React.ReactElement => {
+    const selectionState = selectionStateByFolderId[node.id] || "unchecked"
+    const isActive = activeFolderId === node.id
+    const isEditing = editingFolderId === node.id
+    const hasChildren = node.children.length > 0
+    const isCollapsed = collapsedIds.has(node.id)
+
+    return (
+      <div
+        key={node.id}
+        role="treeitem"
+        aria-selected={isActive}
+        aria-expanded={hasChildren ? !isCollapsed : undefined}
+        className="space-y-1"
+      >
+        <div
+          className={`group flex items-center gap-1.5 rounded-md px-2 py-1 ${
+            isActive ? "bg-primary/10" : "hover:bg-surface2"
+          }`}
+          style={{ paddingLeft: `${depth * 12 + 8}px` }}
+        >
+          {hasChildren ? (
+            <button
+              type="button"
+              aria-label={isCollapsed ? `Expand folder ${node.name}` : `Collapse folder ${node.name}`}
+              onClick={() => toggleCollapse(node.id)}
+              className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-text-muted hover:bg-surface hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+            >
+              {isCollapsed ? (
+                <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+            </button>
+          ) : (
+            <span className="inline-block w-5 shrink-0" aria-hidden="true" />
+          )}
+          <Checkbox
+            aria-label={`Select folder ${node.name}`}
+            checked={selectionState === "checked"}
+            indeterminate={selectionState === "indeterminate"}
+            onChange={() => onToggleFolderSelection(node.id)}
+          />
+          {isEditing ? (
+            <input
+              autoFocus
+              aria-label={`Rename folder ${node.name}`}
+              className="min-w-0 flex-1 rounded border border-primary/40 bg-surface px-1.5 py-0.5 text-sm text-text outline-none focus:ring-2 focus:ring-focus"
+              value={editingFolderName ?? node.name}
+              onChange={(event) => onEditingFolderNameChange?.(event.target.value)}
+              onBlur={() => handleFolderRenameInputBlur(node.id)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault()
+                  onCommitFolderRename?.(node.id)
+                }
+                if (event.key === "Escape") {
+                  event.preventDefault()
+                  handleCancelFolderRename()
+                }
+              }}
+            />
+          ) : (
+            <button
+              type="button"
+              aria-label={`Focus folder ${node.name}`}
+              className={`min-w-0 flex-1 truncate text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-focus ${
+                isActive ? "font-medium text-primary" : "text-text"
+              }`}
+              onClick={() => onFocusFolder(node.id)}
+            >
+              {node.name}
+            </button>
+          )}
+          {!isEditing && (
+            <div className="flex shrink-0 items-center gap-0.5 opacity-60 transition group-hover:opacity-100 focus-within:opacity-100 sm:opacity-0">
+              {onStartFolderRename && (
+                <Tooltip title={`Rename ${node.name}`}>
+                  <button
+                    type="button"
+                    aria-label={`Rename folder ${node.name}`}
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      onStartFolderRename(node.id, node.name)
+                    }}
+                    className="rounded p-0.5 text-text-muted hover:bg-surface hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                  >
+                    <Pencil className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                </Tooltip>
+              )}
+              {onDeleteFolder && (
+                <Tooltip title={`Delete ${node.name}`}>
+                  <button
+                    type="button"
+                    aria-label={`Delete folder ${node.name}`}
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      onDeleteFolder(node.id, node.name)
+                    }}
+                    className="rounded p-0.5 text-text-muted hover:bg-error/10 hover:text-error focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                  >
+                    <Trash2 className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                </Tooltip>
+              )}
+            </div>
+          )}
+          <span className="shrink-0 text-[11px] text-text-muted">
+            {node.sourceCount}
+          </span>
+        </div>
+        {hasChildren && !isCollapsed && (
+          <div role="group" className="space-y-1">
+            {node.children.map((child) => renderNode(child, depth + 1))}
+          </div>
+        )}
+      </div>
+    )
+  }
 
   return (
     <div
@@ -198,23 +250,8 @@ export const SourceFolderTree: React.FC<SourceFolderTreeProps> = ({
           <p className="mt-1">Create a folder to organize related sources.</p>
         </div>
       ) : (
-        <div className="space-y-1">
-          {nodes.map((node) =>
-            renderNode(
-              node,
-              0,
-              activeFolderId,
-              selectionStateByFolderId,
-              editingFolderId,
-              editingFolderName,
-              onEditingFolderNameChange,
-              onCommitFolderRename,
-              handleFolderRenameInputBlur,
-              handleCancelFolderRename,
-              onFocusFolder,
-              onToggleFolderSelection
-            )
-          )}
+        <div role="tree" aria-label="Source folders tree" className="space-y-1">
+          {nodes.map((node) => renderNode(node, 0))}
         </div>
       )}
     </div>

@@ -337,3 +337,49 @@ def test_orphans_endpoint_ignores_tag_membership_and_is_keyset_paginated(
     assert page_two.status_code == 200, page_two.text
     returned = {payload["notes"][0]["id"], page_two.json()["notes"][0]["id"]}
     assert returned == {first, second}
+
+
+def test_hub_endpoint_returns_the_most_linked_live_note(
+    client_with_graph_db: TestClient,
+) -> None:
+    """The graph opens on a linked neighbourhood when no note is open (R2-LNK-04)."""
+    client = client_with_graph_db
+    headers = {"Authorization": f"Bearer {_make_token(scope='notes')}"}
+    ids = [
+        client.post("/api/v1/notes/", json={"title": f"Hub {index}", "content": "x"}, headers=headers).json()["id"]
+        for index in range(4)
+    ]
+
+    empty = client.get("/api/v1/notes/graph/hub", headers=headers)
+    assert empty.status_code == 200, empty.text
+    assert empty.json() == {"note_id": None}
+
+    for to_id in ids[1:]:
+        linked = client.post(f"/api/v1/notes/{ids[0]}/links", json={"to_note_id": to_id, "directed": False}, headers=headers)
+        assert linked.status_code == 200, linked.text
+    linked = client.post(f"/api/v1/notes/{ids[1]}/links", json={"to_note_id": ids[2], "directed": False}, headers=headers)
+    assert linked.status_code == 200, linked.text
+
+    hub = client.get("/api/v1/notes/graph/hub", headers=headers)
+    assert hub.status_code == 200, hub.text
+    assert hub.json() == {"note_id": ids[0]}
+
+    # A trashed note is not a hub, and links to it no longer count.
+    version = client.get(f"/api/v1/notes/{ids[0]}", headers=headers).json()["version"]
+    trashed = client.delete(f"/api/v1/notes/{ids[0]}", headers={**headers, "expected-version": str(version)})
+    assert trashed.status_code == 204, trashed.text
+    assert client.get("/api/v1/notes/graph/hub", headers=headers).json() == {"note_id": min(ids[1], ids[2])}
+
+
+def test_hub_endpoint_counts_wikilinks(client_with_graph_db: TestClient) -> None:
+    client = client_with_graph_db
+    headers = {"Authorization": f"Bearer {_make_token(scope='notes')}"}
+    for title in ("Wiki B", "Wiki C"):
+        assert client.post("/api/v1/notes/", json={"title": title, "content": "x"}, headers=headers).status_code == 201
+    source = client.post(
+        "/api/v1/notes/", json={"title": "Wiki A", "content": "See [[Wiki B]] and [[Wiki C]]."}, headers=headers
+    ).json()["id"]
+
+    hub = client.get("/api/v1/notes/graph/hub", headers=headers)
+    assert hub.status_code == 200, hub.text
+    assert hub.json() == {"note_id": source}

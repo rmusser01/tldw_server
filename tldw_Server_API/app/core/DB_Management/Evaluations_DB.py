@@ -443,18 +443,8 @@ class EvaluationsDatabase:
         return backend.backend_type if backend else BackendType.SQLITE
 
     def _resolve_backend(self) -> tuple[Optional[DatabaseBackend], bool]:
-        try:
-            cfg = load_comprehensive_config()
-        except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
-            return None, False
-
-        try:
-            backend = get_content_backend(cfg)
-        except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
-            return None, False
-        if backend is None:
-            return None, False
-        return backend, backend.backend_type == BackendType.POSTGRESQL
+        backend = get_content_backend(load_comprehensive_config())
+        return backend, backend is not None and backend.backend_type == BackendType.POSTGRESQL
 
     def _backend_target_key(self, backend: Optional[DatabaseBackend]) -> str | None:
         return backend_target_key(backend)
@@ -1200,10 +1190,10 @@ class EvaluationsDatabase:
         """Create or upgrade evaluation-owned tables in the caller's transaction."""
         schema = (
             EvaluationsDatabase._POSTGRES_SCHEMA_DDL
+            + _preset_sql(_PRESET_INDEX, BackendType.POSTGRESQL)
             + CREATE_RECEIPTS_DDL
             + ";\n"
             + RECEIPT_RLS_DDL
-            + _preset_sql(_PRESET_INDEX, BackendType.POSTGRESQL)
             + SCORE_RUNS_DDL
             + ";\n"
             + "\n".join(build_owned_ephemeral_collections_rls_sql())
@@ -1756,7 +1746,10 @@ class EvaluationsDatabase:
                 """,
                 (test_id, candidate["arm_id"], candidate["collection_name"], collection_hash, owner or ""),
             ).fetchone()
-            if not donor or not collection_exists(donor["collection_name"]):
+            # Older builds could persist a model's default width despite requesting a different one.
+            if not donor or (dimensions is not None and dimensions != donor["dimensions"]):
+                return None
+            if not collection_exists(donor["collection_name"]):
                 return None
             if donor["arm_id"] == arm_id:
                 conn.execute(

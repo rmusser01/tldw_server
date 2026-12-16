@@ -190,6 +190,15 @@ class RunMode(str, Enum):
 
 
 @dataclass
+class ReservedResearchStep:
+    """The durable continuation and the first engine attempt, once accepted."""
+
+    link: dict[str, Any]
+    step_run_id: str
+    attempt_id: str | None = None
+
+
+@dataclass
 class EngineConfig:
     tenant_id: str = "default"
     heartbeat_interval_sec: float = 2.0
@@ -1209,7 +1218,7 @@ class WorkflowEngine:
         if reason == "research_checkpoint":
             with contextlib.suppress(*_WF_NONCRITICAL_EXCEPTIONS):
                 self.db.upsert_research_wait_link(
-                    wait_id=f"{run_id}:{step_id}",
+                    wait_id=step_run_id,
                     tenant_id=self._tenant_for_run(run_id),
                     workflow_run_id=run_id,
                     step_id=step_id,
@@ -1241,6 +1250,7 @@ class WorkflowEngine:
         last_outputs: dict | None = None,
         next_step_id: str | None = None,
         retry_resume: bool = False,
+        reserved_step: ReservedResearchStep | None = None,
     ) -> None:
         """Resume a run, with its owner as the user for LLM usage accounting.
 
@@ -1249,7 +1259,8 @@ class WorkflowEngine:
         """
         with outside_chacha_operation(), llm_call_root(self._llm_user_for_run(run_id), operation="workflow"):
             await self._continue_run_impl(
-                run_id, after_step_id, last_outputs=last_outputs, next_step_id=next_step_id, retry_resume=retry_resume
+                run_id, after_step_id, last_outputs=last_outputs, target_step=reserved_step or next_step_id,
+                retry_resume=retry_resume,
             )
 
     def _recover_successful_step_outputs(
@@ -1282,15 +1293,55 @@ class WorkflowEngine:
             recovered_last = {}
         return recovered_last
 
+    async def _start_continuation_step(
+        self, *, run_id: str, after_step_id: str, sid: str, stype: str, name: str, config: dict,
+        context: dict, reserved_step: ReservedResearchStep | None,
+    ) -> tuple[str, str | None] | None:
+        """Create a normal step or accept the durable first attempt of a research continuation."""
+        first_attempt_id = None
+        if reserved_step is not None:
+            first_attempt_id = await asyncio.to_thread(
+                self.db.start_reserved_research_wait_step, reserved_step.link, reserved_step.step_run_id,
+                attempt_metadata=self._attempt_metadata(step_type=stype),
+            )
+            if first_attempt_id is None:
+                return None
+            reserved_step.attempt_id = first_attempt_id
+            self._append_event(run_id, "run_resumed", {"after": after_step_id})
+        self._append_event(run_id, "step_started", {"step_id": sid, "type": stype})
+        step_run_id = reserved_step.step_run_id if reserved_step else f"{run_id}:{sid}:{int(time.time()*1000)}"
+        try:
+            if reserved_step is None:
+                assigned_to = self._resolve_assigned_to(stype, config, context)
+                self.db.create_step_run(
+                    step_run_id=step_run_id,
+                    tenant_id=str(context.get("tenant_id") or self.config.tenant_id),
+                    run_id=run_id,
+                    step_id=sid,
+                    name=name,
+                    step_type=stype,
+                    inputs={"config": config},
+                    assigned_to=assigned_to,
+                )
+            self.db.update_step_lock_and_heartbeat(step_run_id=step_run_id, locked_by="engine", lock_ttl_seconds=int(self.config.heartbeat_interval_sec * 5))
+        except _WF_NONCRITICAL_EXCEPTIONS:
+            pass
+        with contextlib.suppress(*_WF_NONCRITICAL_EXCEPTIONS):
+            increment_counter("workflows_steps_started", labels={"type": stype})
+
+        return step_run_id, first_attempt_id
+
     async def _continue_run_impl(
         self,
         run_id: str,
         after_step_id: str,
         last_outputs: dict | None = None,
-        next_step_id: str | None = None,
+        target_step: str | ReservedResearchStep | None = None,
         retry_resume: bool = False,
     ) -> None:
         """Resume a run after the given step id, optionally jumping to next_step_id."""
+        reserved_step = target_step if isinstance(target_step, ReservedResearchStep) else None
+        next_step_id = target_step.link["step_id"] if isinstance(target_step, ReservedResearchStep) else target_step
         run = self.db.get_run(run_id)
         _tenant_for_notify = getattr(run, "tenant_id", None) or self.config.tenant_id
         _wf_for_notify = getattr(run, "workflow_id", None)
@@ -1321,6 +1372,8 @@ class WorkflowEngine:
         if not run:
             _finalize(False)
             finalized = True
+            return
+        if reserved_step is not None and run.status != "waiting_human":
             return
         if str(getattr(run, "status", "") or "") == "cancelled":
             _finalize(False)
@@ -1354,6 +1407,10 @@ class WorkflowEngine:
                     f"run_id={run_id} next_step_id={next_step_id}: {e}",
                     exc_info=True,
                 )
+        if reserved_step is not None and (
+            reserved_step.link["workflow_run_id"] != run_id or next_step_id not in id_to_idx
+        ):
+            return
         context = {
             "inputs": json.loads(run.inputs_json or "{}"),
             "tenant_id": getattr(run, "tenant_id", None) or self.config.tenant_id,
@@ -1385,7 +1442,7 @@ class WorkflowEngine:
         if last_outputs or recovered_last:
             context["last"] = last_outputs or recovered_last
         # Mark running
-        if not self._update_run_status_guarded(
+        if reserved_step is None and not self._update_run_status_guarded(
             run_id,
             status="running",
             status_reason=None,
@@ -1394,7 +1451,8 @@ class WorkflowEngine:
             _finalize(False)
             finalized = True
             return
-        self._append_event(run_id, "run_resumed", {"after": after_step_id})
+        if reserved_step is None:
+            self._append_event(run_id, "run_resumed", {"after": after_step_id})
 
         # Execute with branching support
         last = last_outputs or recovered_last
@@ -1411,28 +1469,18 @@ class WorkflowEngine:
             stype = (step.get("type") or "").strip()
             scfg = step.get("config") or {}
             context["last"] = last
-            self._append_event(run_id, "step_started", {"step_id": sid, "type": stype})
-            step_run_id = f"{run_id}:{sid}:{int(time.time()*1000)}"
-            try:
-                assigned_to = self._resolve_assigned_to(stype, scfg, context)
-                self.db.create_step_run(
-                    step_run_id=step_run_id,
-                    tenant_id=str(context.get("tenant_id") or self.config.tenant_id),
-                    run_id=run_id,
-                    step_id=sid,
-                    name=sname,
-                    step_type=stype,
-                    inputs={"config": scfg},
-                    assigned_to=assigned_to,
-                )
-                self.db.update_step_lock_and_heartbeat(step_run_id=step_run_id, locked_by="engine", lock_ttl_seconds=int(self.config.heartbeat_interval_sec * 5))
-            except _WF_NONCRITICAL_EXCEPTIONS:
-                pass
-            with contextlib.suppress(*_WF_NONCRITICAL_EXCEPTIONS):
-                increment_counter("workflows_steps_started", labels={"type": stype})
+            started = await self._start_continuation_step(
+                run_id=run_id, after_step_id=after_step_id, sid=sid, stype=stype, name=sname, config=scfg,
+                context=context, reserved_step=reserved_step,
+            )
+            if started is None:
+                return
+            step_run_id, first_attempt_id = started
+            reserved_step = None
 
             # Cancel before running
             if self.db.is_cancel_requested(run_id):
+                self._complete_step_attempt_record(attempt_id=first_attempt_id, step_type=stype, status="cancelled")
                 self._append_cancel_acknowledged(
                     run_id,
                     step_id=sid,
@@ -1468,7 +1516,7 @@ class WorkflowEngine:
                 attempt += 1
                 with contextlib.suppress(*_WF_NONCRITICAL_EXCEPTIONS):
                     self.db.update_step_attempt(step_run_id=step_run_id, attempt=attempt)
-                attempt_id = self._create_step_attempt_record(
+                attempt_id = first_attempt_id or self._create_step_attempt_record(
                     run_id=run_id,
                     step_run_id=step_run_id,
                     step_id=str(sid),
@@ -1476,6 +1524,7 @@ class WorkflowEngine:
                     attempt_number=attempt,
                     tenant_id=str(context.get("tenant_id") or self.config.tenant_id),
                 )
+                first_attempt_id = None
                 await self._wait_if_paused(run_id, step_run_id)
                 try:
                     step_cfg_eff = _resolve_step_config_templates(stype, dict(scfg), context)

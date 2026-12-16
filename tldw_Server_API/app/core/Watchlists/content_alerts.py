@@ -3,17 +3,20 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from typing import Any, Protocol
 
 import regex as regex_engine
 from loguru import logger
 
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import (
     ScrapedItemRow,
     SourceRow,
     WatchlistContentAlertRow,
     WatchlistContentAlertRuleRow,
     WatchlistsDatabase,
+    parse_alert_expiry,
 )
 from tldw_Server_API.app.core.Monitoring.notification_service import get_notification_service
 from tldw_Server_API.app.core.Utils.keyword_identity import normalize_keyword_identity
@@ -21,6 +24,7 @@ from tldw_Server_API.app.core.Utils.keyword_identity import normalize_keyword_id
 CONTENT_ALERT_REGEX_TIMEOUT_SECONDS = 0.05
 
 _CONTENT_ALERT_NONCRITICAL_EXCEPTIONS = (
+    DatabaseError,
     OSError,
     RuntimeError,
     ValueError,
@@ -55,7 +59,7 @@ def _item_text(item: ScrapedItemRow) -> str:
     return "\n".join(str(part) for part in parts if part)
 
 
-def _match_rule(rule: WatchlistContentAlertRuleRow, text: str) -> tuple[int, int, str] | None:
+def _match_rule(rule: WatchlistContentAlertRuleRow, text: str, *, strict: bool = False) -> tuple[int, int, str] | None:
     if not text:
         return None
     pattern = str(rule.pattern or "").strip()
@@ -70,9 +74,13 @@ def _match_rule(rule: WatchlistContentAlertRuleRow, text: str) -> tuple[int, int
                 timeout=CONTENT_ALERT_REGEX_TIMEOUT_SECONDS,
             )
         except TimeoutError:
+            if strict:
+                raise ValueError("content_alert_regex_timeout") from None
             logger.warning("Content alert regex timed out for rule {}", rule.id)
             return None
         except regex_engine.error:
+            if strict:
+                raise ValueError("invalid_content_alert_regex") from None
             logger.warning("Content alert regex failed for rule {}", rule.id)
             return None
         if not match:
@@ -130,6 +138,62 @@ def _source_constraints_match(rule: WatchlistContentAlertRuleRow, source: Source
         if required_fragments and not any(fragment in source_url for fragment in required_fragments):
             return False
     return True
+
+
+def preview_content_alert_rule(
+    db: WatchlistsDatabase,
+    *,
+    watchlist_id: int,
+    rule_kind: str,
+    match_mode: str,
+    pattern: str,
+    source_constraints: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Match a bounded recent sample without persisting rules, alerts or notifications."""
+    pattern = WatchlistsDatabase._validate_content_alert_pattern(rule_kind, match_mode, pattern)
+    rule = WatchlistContentAlertRuleRow(
+        id=0, user_id=str(db.user_id), watchlist_id=watchlist_id, name="Preview", enabled=1,
+        rule_kind=rule_kind, match_mode=match_mode, pattern=pattern, severity="medium",
+        source_constraints_json=json.dumps(source_constraints), metadata_json=None, created_at="", updated_at="",
+    )
+    items, _ = db.list_items(watchlist_id=watchlist_id, status="ingested", limit=50)
+    eligibility: dict[int, bool] = {}
+    examples: list[dict[str, Any]] = []
+    eligible = matched = 0
+    for item in items:
+        if item.source_id not in eligibility:
+            try:
+                source = db.get_source(item.source_id)
+            except KeyError:
+                eligibility[item.source_id] = False
+            else:
+                eligibility[item.source_id] = _source_constraints_match(rule, source)
+        if not eligibility[item.source_id]:
+            continue
+        eligible += 1
+        text = _item_text(item)
+        match = _match_rule(rule, text, strict=True)
+        if match is not None:
+            matched += 1
+            if len(examples) < 3:
+                start, end, _ = match
+                examples.append({
+                    "item_id": item.id, "title": item.title,
+                    "snippet": _snippet(text, start, min(end, start + 220)),
+                })
+    return {"checked": len(items), "eligible": eligible, "matched": matched, "examples": examples}
+
+
+def _notifications_snoozed(metadata: dict[str, Any]) -> bool:
+    """Honor timezone-aware snoozes while preserving notifications for legacy metadata."""
+    value = metadata.get("notification_snooze_until")
+    if not isinstance(value, str):
+        return False
+    try:
+        until = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return until.tzinfo is not None and until > datetime.now(timezone.utc)
 
 
 def _evidence_payload(
@@ -199,6 +263,10 @@ def evaluate_content_alert_rules_for_item(
     active_notifier = notifier
     for rule in rules:
         try:
+            metadata = _loads_object(rule.metadata_json)
+            expiry = parse_alert_expiry(metadata)
+            if expiry is not None and expiry <= datetime.now(timezone.utc):
+                continue
             if not _source_constraints_match(rule, source):
                 continue
             match = _match_rule(rule, text)
@@ -223,12 +291,22 @@ def evaluate_content_alert_rules_for_item(
                 dedupe_key=dedupe_key,
             )
             created.append(alert)
+            if _notifications_snoozed(metadata):
+                outcome = "snoozed"
+            else:
+                try:
+                    if active_notifier is None:
+                        active_notifier = get_notification_service()
+                    outcome = active_notifier.notify_or_batch(_notification_payload(alert, rule))
+                except _CONTENT_ALERT_NONCRITICAL_EXCEPTIONS as exc:
+                    outcome = "error"
+                    logger.debug("watchlist content alert notification failed: {}", type(exc).__name__)
             try:
-                if active_notifier is None:
-                    active_notifier = get_notification_service()
-                active_notifier.notify_or_batch(_notification_payload(alert, rule))
+                created[-1] = db.record_content_alert_notification(
+                    alert.id, watchlist_id=watchlist_id, outcome=outcome
+                )
             except _CONTENT_ALERT_NONCRITICAL_EXCEPTIONS as exc:
-                logger.debug("watchlist content alert notification skipped: {}", type(exc).__name__)
+                logger.warning("Could not record alert notification outcome: {}", type(exc).__name__)
         except _CONTENT_ALERT_NONCRITICAL_EXCEPTIONS as exc:
             logger.debug(
                 "watchlist content alert rule {} skipped: {}",

@@ -182,6 +182,9 @@ def test_pg_ensure_ignores_optional_index_psycopg_error_after_required_indexes(
             }
             if query in responses:
                 self.rows = [responses[query]]
+            elif query.startswith("SELECT attname FROM pg_attribute WHERE attrelid='jobs'::regclass"):
+                # Already-migrated claim_count: no prior-claim seeding reads follow.
+                self.rows = [("claim_count",), ("failure_timeline",)]
             elif query.startswith("SELECT set_config(") and params is not None:
                 self.rows = [(params[0],)]
             elif query.startswith("SELECT CASE WHEN i.indexrelid IS NULL") and (
@@ -203,6 +206,13 @@ def test_pg_ensure_ignores_optional_index_psycopg_error_after_required_indexes(
             if not self.rows:
                 pytest.fail("No pending result in optional-index migration probe")
             return self.rows.pop(0)
+
+        def fetchall(self) -> list[tuple[object, ...] | None]:
+            """Consume every pending row of a known read."""
+            if not self.rows:
+                pytest.fail("No pending result in optional-index migration probe")
+            rows, self.rows = self.rows, []
+            return rows
 
     class _Connection:
         """Keep connection ownership at the external PostgreSQL I/O boundary."""

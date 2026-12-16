@@ -47,6 +47,7 @@ const createTutorialStorage = (): StateStorage => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 interface TutorialPersistedState {
+  guideEnabled: boolean
   /** IDs of tutorials that the user has completed */
   completedTutorials: string[]
   /** Page paths where the user has seen the first-visit tutorial prompt */
@@ -60,7 +61,17 @@ export type TutorialFocusReturn = {
   lastFocusedControl?: () => HTMLElement | null
   dispose?: () => void
 }
-export type TutorialRun = { id: number; focusReturn?: TutorialFocusReturn }
+export type GuidePoint = {
+  stepIndex: number
+  element: HTMLElement
+  message: string
+  expression: "happy" | "thinking" | "explaining"
+}
+export type TutorialRun = {
+  id: number
+  focusReturn?: TutorialFocusReturn
+  point?: GuidePoint
+}
 let nextTutorialRunId = 0
 
 interface TutorialRuntimeState {
@@ -74,6 +85,7 @@ interface TutorialRuntimeState {
 }
 
 interface TutorialActions {
+  setGuideEnabled: (enabled: boolean) => void
   // Completion tracking (persisted)
   /** Mark a tutorial as completed */
   markComplete: (tutorialId: string, expectedRun?: TutorialRun) => void
@@ -88,7 +100,7 @@ interface TutorialActions {
 
   // Active tutorial state (not persisted)
   /** Start a tutorial by its ID */
-  startTutorial: (tutorialId: string, focusReturn?: TutorialFocusReturn) => void
+  startTutorial: (tutorialId: string, focusReturn?: TutorialFocusReturn, point?: GuidePoint) => void
   /** End the current tutorial (completed or skipped) */
   endTutorial: (expectedRun?: TutorialRun) => void
   /** Set the current step index */
@@ -116,6 +128,7 @@ export type TutorialState = TutorialPersistedState &
 // ─────────────────────────────────────────────────────────────────────────────
 
 const initialPersistedState: TutorialPersistedState = {
+  guideEnabled: true,
   completedTutorials: [],
   seenPromptPages: []
 }
@@ -136,6 +149,7 @@ export const useTutorialStore = createWithEqualityFn<TutorialState>()(
     (set, get) => ({
       ...initialPersistedState,
       ...initialRuntimeState,
+      setGuideEnabled: (guideEnabled) => set({ guideEnabled }),
 
       // ─────────────────────────────────────────────────────────────────────
       // Completion Tracking Actions
@@ -180,11 +194,11 @@ export const useTutorialStore = createWithEqualityFn<TutorialState>()(
       // Active Tutorial Actions
       // ─────────────────────────────────────────────────────────────────────
 
-      startTutorial: (tutorialId, focusReturn) => {
+      startTutorial: (tutorialId, focusReturn, point) => {
         get().activeRun?.focusReturn?.dispose?.()
         set({
           activeTutorialId: tutorialId,
-          activeRun: { id: ++nextTutorialRunId, focusReturn },
+          activeRun: { id: ++nextTutorialRunId, focusReturn, point },
           activeStepIndex: 0,
           isHelpModalOpen: false // Close help modal when starting a tutorial
         })
@@ -230,14 +244,15 @@ export const useTutorialStore = createWithEqualityFn<TutorialState>()(
 
       resetProgress: () => {
         get().activeRun?.focusReturn?.dispose?.()
-        set({ ...initialPersistedState, ...initialRuntimeState })
+        set({ completedTutorials: [], seenPromptPages: [], ...initialRuntimeState })
       }
     }),
     {
       name: STORAGE_KEY,
       storage: createJSONStorage(() => createTutorialStorage()),
-      // Only persist completion and seen prompt state, not runtime state
+      // Never persist runtime state or DOM references.
       partialize: (state): TutorialPersistedState => ({
+        guideEnabled: state.guideEnabled,
         completedTutorials: state.completedTutorials,
         seenPromptPages: state.seenPromptPages
       })
@@ -254,6 +269,7 @@ export const useTutorialStore = createWithEqualityFn<TutorialState>()(
  */
 export const useActiveTutorial = () => {
   return useTutorialStore((state) => ({
+    guideEnabled: state.guideEnabled,
     activeTutorialId: state.activeTutorialId,
     activeRun: state.activeRun,
     activeStepIndex: state.activeStepIndex,
@@ -293,6 +309,6 @@ if (
   typeof window !== "undefined" &&
   process.env.NODE_ENV !== "production"
 ) {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Playwright/debug window store hook
   ;(window as any).__tldw_useTutorialStore = useTutorialStore
 }

@@ -102,3 +102,27 @@ describe("stored Studio speech acknowledgement", () => {
     expect(wire.mock.calls[0][0].body).not.toHaveProperty("stream");
   });
 });
+
+it("never dispatches a speech POST after cancellation during gateway capability discovery", async () => {
+  const controller = new AbortController();
+  let finishDiscovery!: (value: { supports_explicit_backend: boolean }) => void;
+  const request = vi.fn().mockImplementationOnce(() => new Promise((resolve) => { finishDiscovery = resolve; }));
+  const pending = modelsAudioMethods.synthesizeSpeechDetailed.call({
+    ensureConfigForRequest: async () => ({ serverUrl: "https://preview-cancel.test", authMode: "multi-user" }),
+    requestWithCurrentConfig: request,
+  }, "Preview", { backend: "openrouter", signal: controller.signal });
+  await vi.waitFor(() => expect(request).toHaveBeenCalledWith(expect.objectContaining({ method: "GET" })));
+  controller.abort();
+  finishDiscovery({ supports_explicit_backend: true });
+  await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
+it("does not fall back to a legacy POST when an explicitly chosen gateway is no longer advertised", async () => {
+  const request = vi.fn().mockResolvedValueOnce({ supports_explicit_backend: false });
+  await expect(modelsAudioMethods.synthesizeSpeechDetailed.call({
+    ensureConfigForRequest: async () => ({ serverUrl: "https://preview-capability.test", authMode: "multi-user" }),
+    requestWithCurrentConfig: request,
+  }, "Preview", { backend: "openrouter", requireExplicitBackend: true })).rejects.toThrow(/backend/i);
+  expect(request).toHaveBeenCalledTimes(1);
+});
