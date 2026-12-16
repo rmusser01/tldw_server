@@ -198,3 +198,57 @@ def test_postgres_locks_only_the_active_checkpoint_during_graph_write(
     result = first.run_email_legacy_backfill_batch(tenant_id="42", backfill_key="a", batch_size=1)
     assert result["state"]["last_media_id"] == ids[1]
     assert _state(other, tenant_id="42", backfill_key="b")["last_media_id"] == ids[0]
+
+
+def test_caught_checkpoint_failure_in_caller_transaction_keeps_only_acknowledged_rows(
+    workers: Workers, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, retry = workers
+    ids = _seed(first)
+    acknowledge = first._update_email_backfill_progress
+
+    def interrupt(**kwargs: Any) -> bool:
+        if kwargs["last_media_id"] == ids[1]:
+            raise RuntimeError("checkpoint unavailable")
+        return bool(acknowledge(**kwargs))
+
+    monkeypatch.setattr(first, "_update_email_backfill_progress", interrupt)
+    with first.transaction():
+        first.upsert_email_message_graph(media_id=ids[0], body_text="Already ingested")
+        with pytest.raises(RuntimeError, match="checkpoint unavailable"):
+            first.run_email_legacy_backfill_batch()
+
+    assert _graphs(retry) == ids[:1]
+    before = _state(retry)
+    assert before["last_media_id"] == ids[0]
+    assert before["processed_count"] == before["skipped_count"] == 1
+    result = retry.run_email_legacy_backfill_worker()
+    assert result["ingested"] == 2
+    assert result["state"]["skipped_count"] == 1
+    assert result["state"]["processed_count"] == 3
+    assert _graphs(retry) == ids
+
+
+def test_oversized_legacy_attachment_rolls_back_graph_and_does_not_stall_resume(workers: Workers) -> None:
+    first, retry = workers
+    invalid_id, _, _ = first.add_media_with_keywords(
+        title="Invalid attachment",
+        url="email://invalid-attachment",
+        media_type="email",
+        content="Legacy message",
+        keywords=[],
+        safe_metadata='{"email":{"attachments":[{"name":"bad.zip","size_bytes":18446744073709551615}]}}',
+    )
+    assert invalid_id is not None
+    valid_ids = _seed(first)
+
+    batch = first.run_email_legacy_backfill_batch(batch_size=1)
+    assert batch["failed"] == 1
+    assert batch["state"]["last_media_id"] == invalid_id
+    assert _graphs(retry) == []
+    result = retry.run_email_legacy_backfill_worker()
+    assert result["ingested"] == 3
+    assert result["state"]["processed_count"] == 4
+    assert result["state"]["failed_count"] == 1
+    assert result["state"]["status"] == "completed_with_errors"
+    assert _graphs(retry) == valid_ids

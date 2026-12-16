@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any
 
@@ -14,6 +16,27 @@ from tldw_Server_API.app.core.DB_Management.media_db.runtime.noncritical import 
 )
 
 _MEDIA_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = MEDIA_NONCRITICAL_EXCEPTIONS
+# SQLite binds out-of-range attachment sizes with OverflowError instead of a driver error.
+_GRAPH_WRITE_ERRORS: tuple[type[BaseException], ...] = (*_MEDIA_NONCRITICAL_EXCEPTIONS, OverflowError)
+
+
+@contextmanager
+def _backfill_row_transaction(db: Any) -> Iterator[Any]:
+    """Isolate the graph and checkpoint if an outer caller catches a row failure."""
+    conn = db._get_txn_conn()
+    if conn is None:
+        with db.transaction() as conn:
+            yield conn
+        return
+
+    db._execute_with_connection(conn, "SAVEPOINT email_backfill_row")
+    try:
+        yield conn
+    except BaseException:
+        db._execute_with_connection(conn, "ROLLBACK TO SAVEPOINT email_backfill_row")
+        db._execute_with_connection(conn, "RELEASE SAVEPOINT email_backfill_row")
+        raise
+    db._execute_with_connection(conn, "RELEASE SAVEPOINT email_backfill_row")
 
 
 def _backfill_graph(self: Any, row: dict[str, Any], media_id: int, resolved_tenant: str) -> None:
@@ -70,7 +93,9 @@ def run_email_legacy_backfill_batch(
     Progress is checkpointed in `email_backfill_state` by `(tenant_id, backfill_key)`
     so repeated calls resume from the prior `last_media_id`. Each iteration
     locks that checkpoint before selecting the next row. Overlapping batches
-    can alternate rows, but only count work committed by this caller.
+    can alternate rows, but only count work by this caller. When a caller
+    supplies an outer transaction, it owns the commit and each row has a
+    savepoint covering both the graph and its checkpoint.
     """
 
     try:
@@ -86,7 +111,7 @@ def run_email_legacy_backfill_batch(
     scanned = ingested = skipped = failed = 0
     cursor_start = 0
     while True:
-        with self.transaction() as conn:
+        with _backfill_row_transaction(self) as conn:
             if not scanned:
                 self._ensure_email_backfill_state_row(conn, tenant_id=resolved_tenant, backfill_key=resolved_key)
             state = self._fetch_email_backfill_state_row(
@@ -131,7 +156,7 @@ def run_email_legacy_backfill_batch(
                     self._execute_with_connection(conn, "SAVEPOINT email_backfill_graph")
                     try:
                         _backfill_graph(self, row, cursor_end, resolved_tenant)
-                    except _MEDIA_NONCRITICAL_EXCEPTIONS as exc:
+                    except _GRAPH_WRITE_ERRORS as exc:
                         self._execute_with_connection(conn, "ROLLBACK TO SAVEPOINT email_backfill_graph")
                         row_error = f"{type(exc).__name__}: {exc}"
                     self._execute_with_connection(conn, "RELEASE SAVEPOINT email_backfill_graph")
