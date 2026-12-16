@@ -10432,11 +10432,12 @@ class CollectionsDatabase:
             return None
         try:
             parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-        except (TypeError, ValueError):
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            return parsed.astimezone(timezone.utc)
+        except (TypeError, ValueError, OverflowError):
+            # An offset can push a legacy year 1 or 9999 outside the UTC range.
             return None
-        if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=timezone.utc)
-        return parsed.astimezone(timezone.utc)
 
     def prune_user_notifications(
         self,
@@ -10457,7 +10458,6 @@ class CollectionsDatabase:
         retention = dict(retention_days_by_kind or {})
         accel_days = max(0, int(read_dismissed_grace_days))
         grace_days = max(0, int(archive_grace_days))
-        archived_cutoff_dt = now_dt - timedelta(days=grace_days)
 
         # Keep parsing mixed legacy timestamps in UTC. A fixed upper ID prevents
         # concurrent deliveries from extending this sweep indefinitely.
@@ -10474,12 +10474,12 @@ class CollectionsDatabase:
             if after_id is not None:
                 query += " AND id > ?"
                 params += (after_id,)
-            rows = self.backend.execute(query + " ORDER BY id LIMIT ?", (*params, page_size)).rows
+            # The fixed limit leaves room for the owner and both ID bounds
+            # even when SQLite permits only three parameters per statement.
+            rows = self.backend.execute(query + f" ORDER BY id LIMIT {page_size}", params).rows
             if not rows:
                 break
-            archive_ids, delete_ids = self._notification_prune_ids(
-                rows, retention, accel_days, now_dt, archived_cutoff_dt
-            )
+            archive_ids, delete_ids = self._notification_prune_ids(rows, retention, accel_days, now_dt, grace_days)
             if archive_ids or delete_ids:
                 # Commit both effects of this page together. Do not take a
                 # SQLite writer lock for pages containing only active rows.
@@ -10519,7 +10519,7 @@ class CollectionsDatabase:
         retention: dict[str, int],
         accel_days: int,
         now_dt: datetime,
-        archived_cutoff_dt: datetime,
+        grace_days: int,
     ) -> tuple[list[int], list[int]]:
         """Classify one page by archive grace or the earliest applicable expiry."""
         archive_ids: list[int] = []
@@ -10543,25 +10543,24 @@ class CollectionsDatabase:
                 archived_at = self._parse_iso_utc(row[6])
 
             if archived_at is not None:
-                if archived_at <= archived_cutoff_dt:
+                if (now_dt - archived_at).days >= grace_days:
                     delete_ids.append(row_id)
                 continue
 
-            expire_candidates: list[datetime] = []
-            if retention_until is not None:
-                expire_candidates.append(retention_until)
-
+            # Compare elapsed whole UTC days instead of constructing future
+            # dates that can overflow and strand the rest of the inbox.
             default_days = retention.get(kind)
-            if default_days is not None and default_days > 0 and created_at is not None:
-                expire_candidates.append(created_at + timedelta(days=int(default_days)))
-
-            if accel_days > 0:
-                if read_at is not None:
-                    expire_candidates.append(read_at + timedelta(days=accel_days))
-                if dismissed_at is not None:
-                    expire_candidates.append(dismissed_at + timedelta(days=accel_days))
-
-            if expire_candidates and min(expire_candidates) <= now_dt:
+            if (
+                (retention_until is not None and retention_until <= now_dt)
+                or (
+                    default_days is not None
+                    and default_days > 0
+                    and created_at is not None
+                    and (now_dt - created_at).days >= int(default_days)
+                )
+                or (accel_days > 0 and read_at is not None and (now_dt - read_at).days >= accel_days)
+                or (accel_days > 0 and dismissed_at is not None and (now_dt - dismissed_at).days >= accel_days)
+            ):
                 archive_ids.append(row_id)
 
         return archive_ids, delete_ids
@@ -10612,7 +10611,15 @@ class CollectionsDatabase:
                 values.append(self._coerce_bool_flag(value, postgres=postgres))
 
         # The conflict branch must not overwrite a concurrent edit to another flag.
-        assignments = ", ".join(f"{column} = excluded.{column}" for column in columns[1:])
+        # The UTC timestamp is sampled before the write lock. A delayed patch
+        # may update its own flags, but must not move the row timestamp back.
+        assignments = ", ".join(
+            [
+                "updated_at = CASE WHEN notification_preferences.updated_at > excluded.updated_at "
+                "THEN notification_preferences.updated_at ELSE excluded.updated_at END",
+                *(f"{column} = excluded.{column}" for column in columns[2:]),
+            ]
+        )
         placeholders = ", ".join("?" for _ in columns)
         row = self.backend.execute(
             f"INSERT INTO notification_preferences ({', '.join(columns)}) VALUES ({placeholders}) "  # nosec B608 - fixed columns
