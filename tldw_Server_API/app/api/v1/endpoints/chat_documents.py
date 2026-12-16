@@ -49,6 +49,7 @@ from tldw_Server_API.app.core.Chat.Chat_Deps import ChatAPIError
 from tldw_Server_API.app.core.Chat.document_generator import (
     DocumentGeneratorService,
     DocumentType,
+    document_response_content,
 )
 from tldw_Server_API.app.core.Chat.document_generator import (
     GenerationStatus as GenStatus,
@@ -64,7 +65,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGD
 from tldw_Server_API.app.core.http_client import SSEEvent, _parse_sse_event
 from tldw_Server_API.app.core.LLM_Calls.adapter_utils import provider_auth_is_resolved
 from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
-from tldw_Server_API.app.core.LLM_Calls.provider_results import ADMIN_POLICY_CODES, content_filter_refusal
+from tldw_Server_API.app.core.LLM_Calls.provider_results import ADMIN_POLICY_CODES
 from tldw_Server_API.app.core.LLM_Calls.sse import SSE_CONTROL_FIELD_PREFIXES, is_done_line, sse_data, sse_text
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import (
     ByokResolutionError,
@@ -122,40 +123,6 @@ def _document_nonstream_result_is_successful(value: Any) -> bool:
     return False
 
 
-def _document_finish_error(
-    payload: dict[str, Any], choice: dict[str, Any], message: dict[str, Any]
-) -> dict[str, Any] | None:
-    """Return a bounded error for an explicitly refused or unfinished document."""
-    event_type = payload.get("type")
-    reason = choice.get("finish_reason") or payload.get("stop_reason")
-    if event_type == "response.incomplete":
-        response = payload.get("response")
-        details = response.get("incomplete_details") if isinstance(response, dict) else None
-        if isinstance(details, dict):
-            reason = details.get("reason") or reason
-    if isinstance(reason, str):
-        reason = reason.lower()
-    if (
-        message.get("refusal")
-        or event_type in ("response.refusal.delta", "response.refusal.done")
-        or reason in ("content_filter", "refusal", "safety")
-    ):
-        refusal = content_filter_refusal(payload)
-        return {"error": {"code": refusal.failure_code, "message": refusal.detail}}
-    if reason in ("length", "max_tokens", "max_output_tokens"):
-        return provider_stream_error_payload("provider_output_limit")
-    if event_type == "response.failed" or reason in ("failed", "error"):
-        return provider_stream_error_payload("provider_unavailable")
-    if event_type in ("response.incomplete", "response.cancelled") or reason in (
-        "incomplete",
-        "cancelled",
-        "tool_calls",
-        "function_call",
-    ):
-        return {"error": {"code": "document_incomplete", "message": "The provider did not complete the document."}}
-    return None
-
-
 def _document_payload_events(payload: Any, *, framed: bool = False) -> Iterator[tuple[str, str]]:
     """Decode text or a provider payload, without treating metadata as document content."""
     error = normalize_provider_stream_error(payload)
@@ -183,18 +150,10 @@ def _document_payload_events(payload: Any, *, framed: bool = False) -> Iterator[
 
     if not isinstance(payload, dict):
         return
-    choices = payload.get("choices")
-    choice = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
-    message = choice.get("delta") or choice.get("message")
-    if not isinstance(message, dict):
-        message = {}
-    finish_error = _document_finish_error(payload, choice, message)
+    content, finish_error = document_response_content(payload)
     if finish_error is not None:
         yield "incomplete", json.dumps(finish_error, separators=(",", ":"))
         return
-    if message.get("role") not in (None, "assistant"):
-        return
-    content = message.get("content", choice.get("text"))
     if isinstance(content, (str, list)):
         text = extract_text_from_content(content)
         if text:

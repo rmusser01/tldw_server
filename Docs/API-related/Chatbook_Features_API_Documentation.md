@@ -685,7 +685,9 @@ Jobs, AuthNZ, provider settings and user storage as the API. The worker claims
 `generate` jobs from the `chat_documents` domain and `default` queue.
 
 Poll each public ID for `pending`, `in_progress`, then `completed`, `failed` or
-`cancelled`. On completion, fetch the document using `document_id`. Cancellation
+`cancelled`. On completion, fetch the document using `document_id`. A provider
+error, refusal or truncated response marks that item as `failed` without saving
+a document. Other items in the same batch can still complete. Cancellation
 prevents a later publication but may leave provider work already in progress.
 Retrying an interrupted dispatch skips completed items. A model call interrupted
 before publication can run again. Pending jobs created by older servers lack
