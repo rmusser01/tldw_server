@@ -8,6 +8,8 @@ import { useTranslation } from 'react-i18next'
 export type NotesInspectorTab = 'all' | 'outline' | 'links' | 'tasks' | 'sources' | 'files'
 
 export interface NotesInspectorRailProps {
+  inspectorId?: string
+  returnLink?: React.ReactNode
   open: boolean
   activeTab: NotesInspectorTab
   onTabChange: (tab: NotesInspectorTab) => void
@@ -25,6 +27,8 @@ export interface NotesInspectorRailProps {
 }
 
 export const NotesInspectorRail: React.FC<NotesInspectorRailProps> = ({
+  inspectorId,
+  returnLink,
   open,
   activeTab,
   onTabChange,
@@ -67,10 +71,13 @@ export const NotesInspectorRail: React.FC<NotesInspectorRailProps> = ({
 
   return (
     <aside
+      id={inspectorId}
+      tabIndex={-1}
       aria-label={t('option:notesSearch.inspectorAria', { defaultValue: 'Note inspector' })}
-      className="flex min-h-0 max-h-[min(14rem,35%)] shrink-0 flex-col gap-3 overflow-auto overscroll-contain border-t border-border pt-3 xl:max-h-none xl:w-80 xl:border-l xl:border-t-0 xl:pl-4 xl:pt-0"
+      className="relative flex min-h-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus max-h-[min(14rem,35%)] shrink-0 flex-col gap-3 overflow-auto overscroll-contain border-t border-border pt-3 xl:max-h-none xl:w-80 xl:border-l xl:border-t-0 xl:pl-4 xl:pt-0"
       data-testid="notes-inspector-rail"
     >
+      {returnLink}
       <div className="flex items-center justify-between gap-2">
         <span className="text-label font-semibold uppercase tracking-[0.08em] text-text-muted">
           {t('option:notesSearch.inspectorHeading', { defaultValue: 'Inspector' })}

@@ -1406,6 +1406,12 @@
   "notesSearch_exportNoteSuccess": {
     "message": "Exported ({{size}})"
   },
+  "notesSearch_skipToInspector": {
+    "message": "Skip to note inspector"
+  },
+  "notesSearch_backToEditor": {
+    "message": "Back to editor"
+  },
   "notesSearch_exportRequestFailed": {
     "message": "Could not export notes."
   },

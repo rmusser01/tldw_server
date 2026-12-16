@@ -1,3 +1,4 @@
+import { WorkspaceSkipLink } from '@/components/Common/WorkspaceFrame'
 import { KnowledgeNoteHistory } from "./KnowledgeNoteHistory"
 import React from 'react'
 import type { InputRef, MenuProps } from 'antd'
@@ -646,6 +647,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
     'data-testid': testId
   }))
   const hasSourceHistory = Boolean(onRestoreSourceHistory) || resolveKnowledgeNoteProvenance(sourceHistory).provenance != null
+  const inspectorId = React.useId()
   const inspectorToggleRef = React.useRef<HTMLButtonElement>(null)
   const [inspectorTab, setInspectorTab] = React.useState<NotesInspectorTab>('all')
   const [richWikilinkQuery, setRichWikilinkQuery] = React.useState<ActiveWikilinkQuery | null>(null)
@@ -941,6 +943,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
     editorKeywords.length === 0
   const studioPreview = editorMode === 'preview' ? selectedStudioState : null
   const hideBlankDraftChrome = showEmptyState || isBlankUnsavedDraft
+  const inspectorAvailable = !hideBlankDraftChrome && (selectedId != null || shouldShowToc)
   const notesUnavailableTitle = t('option:notesSearch.serverUnavailableTitle', {
     defaultValue: 'Notes server unavailable'
   })
@@ -960,7 +963,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
       aria-describedby={NOTES_SHORTCUTS_SUMMARY_ID}
       aria-busy={loadingDetail}
       data-testid="notes-editor-region"
-      className={`flex-1 flex flex-col overflow-hidden rounded-lg border border-border bg-surface ${
+      className={`relative flex-1 flex flex-col overflow-hidden rounded-lg border border-border bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus ${
         isMobileViewport ? 'ml-0' : 'ml-4'
       }`}
       aria-disabled={editorDisabled}
@@ -1061,7 +1064,8 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
           void deleteNote()
         }}
         studioBadgeLabel={studioBadgeLabel}
-        showInspectorToggle={!showEmptyState && (selectedId != null || shouldShowToc)}
+        showInspectorToggle={inspectorAvailable}
+        inspectorId={inspectorId}
         inspectorOpen={inspectorOpen}
         onToggleInspector={() => setInspectorOpen(!inspectorOpen)}
         inspectorToggleRef={inspectorToggleRef}
@@ -1981,7 +1985,19 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
         </div>
         </div>
         <NotesInspectorRail
-          open={inspectorOpen && !hideBlankDraftChrome && (selectedId != null || shouldShowToc)}
+          open={inspectorOpen && inspectorAvailable}
+          inspectorId={inspectorId}
+          returnLink={
+            <WorkspaceSkipLink
+              targetId={NOTES_EDITOR_REGION_ID}
+              label={t('option:notesSearch.backToEditor', { defaultValue: 'Back to editor' })}
+              onClick={event => {
+                const input = richEditorRef.current ?? contentTextareaRef.current
+                input?.focus()
+                if (input && document.activeElement === input) event.preventDefault()
+              }}
+            />
+          }
           activeTab={inspectorTab}
           onTabChange={setInspectorTab}
           onClose={() => {

@@ -1656,6 +1656,8 @@
     "exportCsvTooltip": "Export matching notes as CSV",
     "exportJsonTooltip": "Export matching notes as JSON",
     "exportNoteSuccess": "Exported ({{size}})",
+    "skipToInspector": "Skip to note inspector",
+    "backToEditor": "Back to editor",
     "exportRequestFailed": "Could not export notes.",
     "exportCancelled": "Export cancelled",
     "exportEmpty": "No notes to export",

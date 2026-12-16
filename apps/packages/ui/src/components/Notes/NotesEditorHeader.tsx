@@ -1,3 +1,4 @@
+import { WorkspaceSkipLink } from '@/components/Common/WorkspaceFrame'
 import { WorkspaceTitle } from '@/components/Common/WorkspaceTitle'
 import React, { useMemo } from 'react'
 import { Button, Tooltip, Typography, theme } from 'antd'
@@ -79,6 +80,7 @@ interface NotesEditorHeaderProps {
   onDelete: () => void
   studioBadgeLabel?: string | null
   showInspectorToggle?: boolean
+  inspectorId?: string
   inspectorOpen?: boolean
   onToggleInspector?: () => void
   inspectorToggleRef?: React.Ref<HTMLButtonElement>
@@ -134,6 +136,7 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
   onDelete,
   studioBadgeLabel = null,
   showInspectorToggle = false,
+  inspectorId,
   inspectorOpen = false,
   onToggleInspector,
   inspectorToggleRef,
@@ -742,7 +745,8 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
               type={inspectorOpen ? 'primary' : 'default'}
               icon={<PanelRightIcon className="w-4 h-4" />}
               className={touchTargetIconOnlyClass}
-              aria-pressed={inspectorOpen}
+              aria-expanded={inspectorOpen}
+              aria-controls={inspectorOpen ? inspectorId : undefined}
               aria-label={t('option:notesSearch.inspectorToggleAria', {
                 defaultValue: 'Toggle note inspector'
               })}
@@ -752,6 +756,13 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
             />
           </Tooltip>
         ) : null}
+
+        {showInspectorToggle && inspectorOpen && inspectorId && (
+          <WorkspaceSkipLink
+            targetId={inspectorId}
+            label={t('option:notesSearch.skipToInspector', { defaultValue: 'Skip to note inspector' })}
+          />
+        )}
 
         {/* Overflow "More actions" menu */}
         <MenuButton
