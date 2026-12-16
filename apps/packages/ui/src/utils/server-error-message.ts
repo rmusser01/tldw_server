@@ -109,6 +109,33 @@ export const formatServerRequestErrorToast = (
   options?: { connectionRecovery?: RequestRecovery }
 ): string => `${summary} ${translateRequestRecovery(getRequestRecovery(error, defaultRecovery, options?.connectionRecovery), translate)}`
 
+/** Knowledge can return warnings alongside usable sources, or reject the request. */
+export const describeKnowledgeRequestError = (
+  error: unknown,
+  translate: RequestErrorTranslator,
+  kind: "search" | "partial" | "answer"
+): string => {
+  const errors = Array.isArray(error) ? error : [error]
+  const scopeChanged = errors.some(item => {
+    const code = getStructuredApiErrorCode(item) ?? (item instanceof Error ? item.message : item)
+    return code === "request_config_scope_changed"
+  })
+  const recovery = scopeChanged
+    ? "scopeChanged"
+    : getRequestRecovery(error)
+  if (kind === "answer" && recovery === "retry") {
+    return translate("sidepanel:qaSearch.generateAnswerFailed", {
+      defaultValue: "Couldn't generate an answer. Try again, or check the model in Settings."
+    })
+  }
+  const summary = kind === "answer"
+    ? translate("sidepanel:qaSearch.answerFailed", { defaultValue: "Couldn't generate an answer." })
+    : kind === "partial"
+      ? translate("sidepanel:qaSearch.partialResults", { defaultValue: "Some search results may be missing." })
+      : translate("sidepanel:qaSearch.searchFailed", { defaultValue: "Could not search Knowledge." })
+  return `${summary} ${translateRequestRecovery(recovery, translate)}`
+}
+
 export type CommandPaletteSearchFailure = { providerId: string; error: unknown }
 
 export const describeCommandPaletteSearchFailures = (

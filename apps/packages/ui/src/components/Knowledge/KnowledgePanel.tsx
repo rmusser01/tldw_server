@@ -378,6 +378,7 @@ const KnowledgePanelBase: React.FC<KnowledgePanelProps> = ({
             onSearch={qaSearch.runQASearch}
             loading={qaSearch.loading}
             queryError={qaSearch.queryError}
+            searchError={qaSearch.searchError}
             response={qaSearch.response}
             hasAttemptedSearch={qaSearch.hasAttemptedSearch}
             timedOut={qaSearch.timedOut}

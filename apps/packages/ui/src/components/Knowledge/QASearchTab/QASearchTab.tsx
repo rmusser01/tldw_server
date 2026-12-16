@@ -32,6 +32,7 @@ type QASearchTabProps = {
   onGenerationModelChange: (model: string) => void
 
   // Results
+  searchError?: string | null
   response: QASearchResponse | null
   hasAttemptedSearch: boolean
   timedOut: boolean
@@ -81,6 +82,7 @@ export const QASearchTab: React.FC<QASearchTabProps> = ({
   onGenerationProviderChange,
   generationModel,
   onGenerationModelChange,
+  searchError,
   response,
   hasAttemptedSearch,
   timedOut,
@@ -135,6 +137,7 @@ export const QASearchTab: React.FC<QASearchTabProps> = ({
       />
 
       <QAResultsView
+        searchError={searchError}
         response={response}
         loading={loading}
         hasAttemptedSearch={hasAttemptedSearch}

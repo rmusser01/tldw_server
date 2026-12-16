@@ -224,6 +224,9 @@
     }
   },
   "qaSearch": {
+    "searchFailed": "Could not search Knowledge.",
+    "partialResults": "Some search results may be missing.",
+    "answerFailed": "Couldn't generate an answer.",
     "searching": "Searching knowledge base...",
     "generatedAnswer": "Generated Answer",
     "cached": "Cached",
