@@ -1,59 +1,42 @@
-# Experimental multi-stage Dockerfile for MCP Unified package-boundary smoke tests.
-# Unified MCP is embedded in TLDW Server today; this is not a supported standalone gateway image.
-
-# Stage 1: Builder
-FROM python:3.11-slim as builder
-
-# Install build dependencies
-RUN apt-get update && apt-get install -y \
-    gcc \
-    g++ \
-    make \
-    libffi-dev \
-    libssl-dev \
+# Experimental package smoke image for MCP embedded in TLDW Server.
+# Build from the repository root. This is not a separate gateway.
+ARG BASE_IMAGE=runtime-deps
+FROM python:3.12-slim AS runtime-deps
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates ffmpeg libmagic1 libportaudio2 \
     && rm -rf /var/lib/apt/lists/*
 
-# Create virtual environment
-RUN python -m venv /opt/venv
-ENV PATH="/opt/venv/bin:$PATH"
-
-# Copy project for editable install
+FROM ${BASE_IMAGE} AS builder
+USER root
 WORKDIR /src
-COPY pyproject.toml /src/pyproject.toml
-COPY README.md /src/README.md
-COPY tldw_Server_API /src/tldw_Server_API
+# PyAudio needs the PortAudio headers when built from source.
+RUN if ! python -c "import pyaudio" 2>/dev/null; then \
+        apt-get update && apt-get install -y --no-install-recommends \
+            build-essential portaudio19-dev && rm -rf /var/lib/apt/lists/*; \
+    fi
+RUN python -m venv --system-site-packages /opt/venv
+ENV PATH="/opt/venv/bin:$PATH" PYTHONPATH="" PYTHONDONTWRITEBYTECODE=1
+COPY pyproject.toml README.md LICENSE ./
+COPY LICENSES ./LICENSES
+COPY tldw_Server_API ./tldw_Server_API
+COPY apps/mcp-unified/src ./apps/mcp-unified/src
+COPY packages/tldw_profile_core ./packages/tldw_profile_core
+RUN python -m pip install --no-cache-dir --upgrade pip && \
+    python -m pip install --no-cache-dir .
 
-# Install package (base deps from pyproject; add extras as needed)
-RUN pip install --no-cache-dir --upgrade pip && \
-    pip install --no-cache-dir -e .
-
-# Stage 2: Runtime
-FROM python:3.11-slim
-
-# Security: Run as non-root user
+FROM ${BASE_IMAGE} AS runtime
+USER root
 RUN useradd -m -u 1000 -s /bin/bash mcp && \
-    mkdir -p /app /data/databases /data/logs /data/cache /data/media /data/transcripts && \
-    chown -R mcp:mcp /app /data
-
-# Install runtime dependencies
-RUN apt-get update && apt-get install -y \
-    ffmpeg \
-    curl \
-    ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
-
-# Copy virtual environment from builder
+    mkdir -p /srv/mcp /data/databases /data/logs /data/cache /data/media /data/transcripts && \
+    chown -R mcp:mcp /srv/mcp /data
 COPY --from=builder /opt/venv /opt/venv
-ENV PATH="/opt/venv/bin:$PATH"
-
-# Set working directory
-WORKDIR /app
-
-# Copy application code
-COPY --chown=mcp:mcp tldw_Server_API/app /app
-
-# Environment variables (defaults - override in deployment)
-ENV PYTHONPATH=/app \
+# The host resolves default database and log paths relative to its installation.
+RUN site=$(/opt/venv/bin/python -c 'import sysconfig; print(sysconfig.get_path("purelib"))') && \
+    install -d -m 0700 -o mcp -g mcp "$site/Databases" "$site/tldw_Server_API/Logs"
+WORKDIR /srv/mcp
+ENV PATH="/opt/venv/bin:$PATH" \
+    PYTHONPATH="" \
+    PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     MCP_LOG_LEVEL=INFO \
     MCP_LOG_FILE=/data/logs/mcp.log \
@@ -62,28 +45,13 @@ ENV PYTHONPATH=/app \
     MCP_CORS_ORIGINS=http://localhost:3000 \
     MCP_METRICS_ENABLED=true \
     MCP_METRICS_PORT=9090 \
-    MCP_HEALTH_PATH=/health
+    MCP_HEALTH_PATH=/api/v1/mcp/health
 
-# Security: Don't expose secrets in image
-# These MUST be provided at runtime
-# ENV MCP_JWT_SECRET=
-# ENV MCP_API_KEY_SALT=
-
-# Expose ports
-EXPOSE 8000 9090
-
-# Health check
-HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
-    CMD curl -f http://localhost:8000/api/v1/mcp/health || exit 1
-
-# Switch to non-root user
+COPY --chmod=755 tldw_Server_API/app/core/MCP_unified/docker/entrypoint.sh /entrypoint.sh
 USER mcp
-
-# Entry point script
-COPY --chown=mcp:mcp tldw_Server_API/app/core/MCP_unified/docker/entrypoint.sh /entrypoint.sh
-RUN chmod +x /entrypoint.sh
-
+RUN python -I -c "import tldw_Server_API.app, mcp_unified, tldw_profile_core"
+EXPOSE 8000 9090
+HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
+    CMD ["python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/api/v1/mcp/health', timeout=5).close()"]
 ENTRYPOINT ["/entrypoint.sh"]
-
-# Default command
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["python", "-m", "uvicorn", "tldw_Server_API.app.main:app", "--host", "0.0.0.0", "--port", "8000"]
