@@ -296,6 +296,7 @@ describe("NotesManagerPage stage 10 AI content assist actions", () => {
         (screen.getByPlaceholderText("Write your note here... (Markdown supported)") as HTMLTextAreaElement).value
       ).toContain("Summary:")
     })
+    expect(screen.getByTestId("notes-editor-provenance")).toHaveClass("text-caption")
     expect(screen.getByTestId("notes-editor-provenance")).toHaveTextContent(
       "Latest AI assist (Summarize"
     )
@@ -326,6 +327,18 @@ describe("NotesManagerPage stage 10 AI content assist actions", () => {
     })
     expect(textarea.value).toBe("Keep this draft exactly as typed.")
     expect(screen.queryByTestId("notes-editor-provenance")).not.toBeInTheDocument()
+  })
+
+  it("keeps the draft and shows retry guidance when local assist fails", async () => {
+    mockConfirmDanger.mockRejectedValueOnce(new Error("internal_assist_error"))
+    renderPage()
+    const textarea = screen.getByPlaceholderText("Write your note here... (Markdown supported)")
+    fireEvent.change(textarea, { target: { value: "Keep this draft exactly as typed." } })
+    openAssistMenu()
+    fireEvent.click(await screen.findByTestId("notes-assist-summarize"))
+
+    await waitFor(() => expect(mockMessageError).toHaveBeenCalledWith("Could not finish the note suggestion. Try again."))
+    expect(textarea).toHaveValue("Keep this draft exactly as typed.")
   })
 
   it("suggests keywords with explicit selection and reports latest assist after apply", async () => {

@@ -71,6 +71,7 @@ def _chat_state(monkeypatch: pytest.MonkeyPatch, reply: dict[str, Any]) -> Simpl
         request=None,
         metrics=Mock(),
         should_persist=True,
+        selected_durable=False,
         chat_db=SimpleNamespace(),
         completion_save_message=AsyncMock(return_value="answer"),
         final_conversation_id="conversation",
@@ -97,14 +98,18 @@ def _chat_state(monkeypatch: pytest.MonkeyPatch, reply: dict[str, Any]) -> Simpl
         assistant_context=None,
         _billing_enforcer=None,
         persona_alias_used=True,
-        analyzed_source_sha256="a" * 64,
+        media_analysis_id=None,
+        analyzed_source_sha256=None,
         history_admission={"version": 1},
     )
 
 
 @pytest.mark.integration
 @pytest.mark.parametrize("size", [9_999, 10_000, 10_001, "nested"])
-async def test_chat_converts_once_and_renders_once_off_loop(monkeypatch: pytest.MonkeyPatch, size: int | str) -> None:
+@pytest.mark.parametrize("media_analysis", [False, True], ids=["history", "media"])
+async def test_chat_converts_once_and_renders_once_off_loop(
+    monkeypatch: pytest.MonkeyPatch, size: int | str, media_analysis: bool
+) -> None:
     """Measure root conversions, full JSON renders and loop progress during each pass."""
     content = '{"answer":"café 東京 🚀"}'
     tool = {"id": "call", "type": "function", "function": {"name": "search", "arguments": "{}"}}
@@ -121,6 +126,10 @@ async def test_chat_converts_once_and_renders_once_off_loop(monkeypatch: pytest.
         named = dict(reply, choices=[{"message": {**message, "name": "Test_Bot"}}])
         reply["padding"] = "x" * (size - len(repr(named)))
     state = _chat_state(monkeypatch, reply)
+    if media_analysis:
+        state.media_analysis_id = 1
+        state.analyzed_source_sha256 = "a" * 64
+        state.history_admission = None
     deps = SimpleNamespace(QUEUED_EXECUTION=False, _persist_persona_chat_reply_if_enabled=AsyncMock())
     loop = asyncio.get_running_loop()
     event_loop_thread = threading.get_ident()
@@ -157,8 +166,12 @@ async def test_chat_converts_once_and_renders_once_off_loop(monkeypatch: pytest.
     assert body["tldw_user_message_id"] == "question"
     assert body["tldw_system_message_id"] == "system"
     assert body["tldw_conversation_id"] == "conversation"
-    assert body["tldw_history_admission_v1"] == state.history_admission
-    assert body["tldw_media_source_sha256"] == state.analyzed_source_sha256
+    if media_analysis:
+        assert body["tldw_media_source_sha256"] == state.analyzed_source_sha256
+        assert "tldw_history_admission_v1" not in body
+    else:
+        assert body["tldw_history_admission_v1"] == state.history_admission
+        assert "tldw_media_source_sha256" not in body
     assert response.headers["x-tldw-persona-id-alias-replacement"] == "character_id"
     assert response.headers["content-length"] == str(len(response.body))
     expected = {
