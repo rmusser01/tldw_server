@@ -93,19 +93,34 @@ export function handlePickerNavigation(
 }
 
 /** Wait for the dropdown portal without taking focus back from another control. */
-export function focusPickerSearchOnOpen(popupRef: { readonly current: HTMLElement | null }) {
+export function focusPickerOnOpen(
+  popupRef: { readonly current: HTMLElement | null },
+  edge: "first" | "last" | null
+) {
   const openingFocus = document.activeElement
   let current = true
   const frame = window.requestAnimationFrame(() => {
     if (!current || !popupRef.current?.isConnected) return
     const active = document.activeElement
     if (active !== openingFocus && active !== document.body) return
-    popupRef.current.querySelector<HTMLInputElement>(PICKER_SEARCH_INPUT)?.focus()
+    const popup = popupRef.current
+    const items = edge
+      ? popup.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled):not([aria-disabled="true"])')
+      : null
+    const item = items?.item(edge === "last" ? items.length - 1 : 0)
+    const target = item ?? popup.querySelector<HTMLInputElement>(PICKER_SEARCH_INPUT)
+    target?.focus()
   })
   return () => {
     current = false
     window.cancelAnimationFrame(frame)
   }
+}
+
+/** Enter selects on keydown. Avoid a native click on the refocused trigger. */
+export function preventPickerReopen(event: KeyboardEvent<HTMLElement>): void {
+  if (event.key === "Enter" && event.target instanceof HTMLElement &&
+      event.target.matches('[role="menuitem"]')) event.preventDefault()
 }
 
 /** Native result buttons use the same movement keys as menu rows, skipping secondary actions. */

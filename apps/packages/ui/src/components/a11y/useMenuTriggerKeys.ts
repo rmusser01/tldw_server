@@ -1,14 +1,15 @@
 import React from "react"
+import { useMenuArrowOpen } from "@/hooks/useMenuArrowOpen"
 import { isHiddenBySelfOrAncestor } from "@/utils/focus-return"
 
 export function useMenuTriggerKeys(open: boolean, menuId: string, selector: string) {
-  const fromEnd = React.useRef(false)
+  const { edgeRef, onTriggerKeyDown } = useMenuArrowOpen(open)
 
   React.useEffect(() => {
     if (!open) return
-    const last = fromEnd.current
+    const last = edgeRef.current === "last"
     const frame = requestAnimationFrame(() => {
-      fromEnd.current = false
+      edgeRef.current = null
       const menu = document.getElementById(menuId)
       if (!menu) return
       const items = Array.from(menu.querySelectorAll<HTMLElement>(selector))
@@ -18,21 +19,9 @@ export function useMenuTriggerKeys(open: boolean, menuId: string, selector: stri
     })
     return () => {
       cancelAnimationFrame(frame)
-      fromEnd.current = false
+      edgeRef.current = null
     }
-  }, [open, menuId, selector])
+  }, [open, menuId, selector, edgeRef])
 
-  return (event: React.KeyboardEvent<HTMLElement>) => {
-    if (
-      open || event.defaultPrevented || event.nativeEvent.isComposing ||
-      event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
-      (event.key !== "ArrowDown" && event.key !== "ArrowUp") ||
-      event.currentTarget.matches(':disabled, [aria-disabled="true"]')
-    ) return
-    event.preventDefault()
-    event.stopPropagation()
-    fromEnd.current = event.key === "ArrowUp"
-    // Keep trigger-specific click handlers and controlled menus in sync.
-    event.currentTarget.click()
-  }
+  return onTriggerKeyDown
 }

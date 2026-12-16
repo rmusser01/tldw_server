@@ -1,4 +1,5 @@
-import { PICKER_SEARCH_INPUT, focusPickerSearchOnOpen, handlePickerNavigation } from "@/utils/menu-keyboard"
+import { usePickerOpeningFocus } from "@/hooks/playground/useSearchablePicker"
+import { PICKER_SEARCH_INPUT, handlePickerNavigation, preventPickerReopen } from "@/utils/menu-keyboard"
 import { ProviderIcons } from "@/components/Common/ProviderIcon"
 import { Dropdown, Input, Select, Tooltip } from "antd"
 import { ArrowRight, ChevronDown, GitCompare, HelpCircle } from "lucide-react"
@@ -83,10 +84,7 @@ export const ChatModelSelectorDropdown = React.memo(
       selectorRef.current?.focus()
       returningFocusRef.current = false
     }
-    React.useEffect(() => {
-      if (!modelDropdownOpen) return
-      return focusPickerSearchOnOpen(popupRef)
-    }, [modelDropdownOpen])
+    const onTriggerKeyDown = usePickerOpeningFocus(modelDropdownOpen, popupRef)
     // When no model is selected, the provider connection may well be "Healthy",
     // but showing that green badge next to "Select a model" is contradictory —
     // you cannot chat yet. Surface a truthful "No model selected" state instead.
@@ -196,6 +194,7 @@ export const ChatModelSelectorDropdown = React.memo(
             className="flex max-h-[calc(100dvh-16px)] min-w-0 flex-col overflow-y-auto rounded-lg border border-border bg-surface shadow-lg"
             onKeyDownCapture={handlePickerNavigation}
             onKeyDown={(event) => {
+              preventPickerReopen(event)
               // Keep Tab available to the search, sort, menu and help controls.
               if (event.key === "Tab") event.stopPropagation()
               // Dropdown wraps a Tooltip; its ref cannot focus the native button.
@@ -314,6 +313,7 @@ export const ChatModelSelectorDropdown = React.memo(
           <button
             type="button"
             ref={selectorRef}
+            onKeyDown={onTriggerKeyDown}
             onMouseDown={(event) => {
               if (modelDropdownOpen) event.preventDefault()
             }}

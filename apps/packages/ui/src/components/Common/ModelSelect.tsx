@@ -93,6 +93,7 @@ const ModelSelectBase = (
   const renderFavorite = usePickerFavoriteButton(dropdownOpen)
   const {
     triggerRef,
+    onTriggerKeyDown,
     popupProps,
     onOpenChange,
     onSearchKeyDown,
@@ -490,6 +491,7 @@ const ModelSelectBase = (
             }>
             <IconButton
               ref={triggerRef}
+              onKeyDown={onTriggerKeyDown}
               ariaLabel={
                 selectedModelSummary
                   ? `${t("modelSelect.label", "Model")}: ${selectedModelSummary}. ${t("modelSelect.change", "Change model")}`

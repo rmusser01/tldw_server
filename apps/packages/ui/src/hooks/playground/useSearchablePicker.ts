@@ -1,5 +1,18 @@
 import React from "react"
-import { focusPickerSearchOnOpen, handlePickerNavigation, handlePickerTab } from "@/utils/menu-keyboard"
+import { useMenuArrowOpen } from "@/hooks/useMenuArrowOpen"
+import { focusPickerOnOpen, handlePickerNavigation, handlePickerTab, preventPickerReopen } from "@/utils/menu-keyboard"
+
+/** A click opens on search. Arrow keys open at either end of the result list. */
+export function usePickerOpeningFocus(open: boolean, popupRef: React.RefObject<HTMLDivElement | null>) {
+  const { edgeRef, onTriggerKeyDown } = useMenuArrowOpen(open)
+  React.useEffect(() => {
+    if (!open) return
+    const cancel = focusPickerOnOpen(popupRef, edgeRef.current)
+    edgeRef.current = null
+    return cancel
+  }, [open, popupRef, edgeRef])
+  return onTriggerKeyDown
+}
 
 /** Keep focus within the dropdown portal until dismissal or a deliberate exit. */
 export function useSearchablePicker(
@@ -10,9 +23,9 @@ export function useSearchablePicker(
 ) {
   const triggerRef = React.useRef<HTMLButtonElement>(null)
   const popupRef = React.useRef<HTMLDivElement>(null)
+  const onTriggerKeyDown = usePickerOpeningFocus(open, popupRef)
   React.useEffect(() => {
-    if (open) return focusPickerSearchOnOpen(popupRef)
-    resetSearch("")
+    if (!open) resetSearch("")
   }, [open, resetSearch])
 
   const close = React.useCallback((restore = Boolean(popupRef.current?.contains(document.activeElement))) => {
@@ -22,6 +35,7 @@ export function useSearchablePicker(
 
   return {
     triggerRef,
+    onTriggerKeyDown,
     close,
     onOpenChange: (next: boolean) => next ? setOpen(true) : close(),
     onSearchKeyDown: (event: React.KeyboardEvent) => {
@@ -41,9 +55,7 @@ export function useSearchablePicker(
         handlePickerNavigation(event, resultSelector)
       },
       onKeyDown: (event: React.KeyboardEvent<HTMLDivElement>) => {
-        // Enter selects on keydown. Avoid a native click on the refocused trigger.
-        if (event.key === "Enter" && event.target instanceof HTMLElement &&
-            event.target.matches('[role="menuitem"]')) event.preventDefault()
+        preventPickerReopen(event)
         if (event.key === "Tab") event.stopPropagation()
         if (event.key === "Escape") {
           event.stopPropagation()
