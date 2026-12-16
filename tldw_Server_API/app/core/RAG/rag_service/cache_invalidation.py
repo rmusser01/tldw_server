@@ -53,6 +53,7 @@ def invalidate_rag_caches(
     *,
     namespaces: Iterable[str] | None = None,
     media_id: int | None = None,
+    owner_user_id: int | str | None = None,
 ) -> None:
     """Best-effort RAG cache invalidation for content updates."""
 
@@ -67,9 +68,13 @@ def invalidate_rag_caches(
         owner = getattr(current_user, "id_int", None)
         if owner is None:
             owner = getattr(current_user, "id", None)
+        if owner is None and owner_user_id is not None:
+            owner_text = str(owner_user_id).strip()
+            if owner_text:
+                owner = owner_text
         # Embedding workers pass the trusted user ID as their sole namespace.
         # Never infer it from a username or a mixed group of aliases.
-        if current_user is None and len(cache_namespaces) == 1:
+        if owner is None and current_user is None and len(cache_namespaces) == 1:
             candidate = next(iter(cache_namespaces))
             if candidate.isdecimal():
                 owner = candidate

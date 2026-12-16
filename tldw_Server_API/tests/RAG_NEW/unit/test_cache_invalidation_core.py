@@ -5,7 +5,6 @@ from tldw_Server_API.app.core.RAG.rag_service.cache_invalidation import (
     invalidate_rag_caches,
 )
 
-
 pytestmark = pytest.mark.unit
 
 
@@ -60,3 +59,70 @@ def test_invalidate_uses_canonical_owner_even_without_legacy_aliases(monkeypatch
     invalidate_rag_caches(type("User", (), {"id_int": 42})())
     assert owners == ["42"]
     assert cleared == []
+
+
+def test_invalidate_uses_explicit_owner_user_id_with_multiple_namespaces(monkeypatch):
+    from tldw_Server_API.app.core.RAG.rag_service import semantic_cache
+
+    owners = []
+    cleared = []
+    monkeypatch.setattr(semantic_cache, "clear_owner_caches", owners.append)
+    monkeypatch.setattr(semantic_cache, "clear_shared_caches", lambda namespace: cleared.append(namespace))
+    invalidate_rag_caches(
+        None,
+        namespaces=["alice", "42"],
+        owner_user_id="42",
+    )
+    assert owners == ["42"]
+    assert cleared == ["42", "alice"]
+
+
+@pytest.mark.asyncio
+async def test_reprocess_generate_embeddings_passes_explicit_owner_user_id(monkeypatch):
+    from types import SimpleNamespace
+
+    from tldw_Server_API.app.api.v1.endpoints.media import reprocess as reprocess_mod
+
+    invalidate_calls = []
+
+    async def _fake_generate_embeddings_for_media(**_kwargs):
+        return {"status": "success"}
+
+    async def _fake_mark_complete(**_kwargs):
+        return None
+
+    monkeypatch.setattr(
+        reprocess_mod._media_embeddings,
+        "generate_embeddings_for_media",
+        _fake_generate_embeddings_for_media,
+    )
+    monkeypatch.setattr(
+        reprocess_mod,
+        "_mark_embeddings_complete_with_retry",
+        _fake_mark_complete,
+    )
+    monkeypatch.setattr(
+        reprocess_mod._rag_cache,
+        "invalidate_rag_caches",
+        lambda current_user, **kwargs: invalidate_calls.append((current_user, kwargs)),
+    )
+
+    request = SimpleNamespace(
+        chunk_size=500,
+        chunk_overlap=50,
+        embedding_model="text-embedding-3-small",
+        embedding_provider="openai",
+    )
+    await reprocess_mod._generate_embeddings(
+        media_id=77,
+        media_payload={"content": "hello"},
+        request=request,
+        user_id="42",
+        db=SimpleNamespace(),
+        cache_namespaces=["alice", "42"],
+        media_generation=1,
+    )
+
+    assert invalidate_calls == [
+        (None, {"namespaces": ["alice", "42"], "media_id": 77, "owner_user_id": "42"})
+    ]

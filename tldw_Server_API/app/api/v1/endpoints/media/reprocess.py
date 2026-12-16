@@ -164,7 +164,12 @@ async def _generate_embeddings(
         else:
             error_detail = str(result.get("error") or result.get("message") or "Embedding generation failed")
             raise RuntimeError(error_detail)
-        _rag_cache.invalidate_rag_caches(None, namespaces=cache_namespaces, media_id=media_id)
+        _rag_cache.invalidate_rag_caches(
+            None,
+            namespaces=cache_namespaces,
+            media_id=media_id,
+            owner_user_id=user_id,
+        )
     except Exception:
         logger.error("Embeddings regeneration failed")
         try:
