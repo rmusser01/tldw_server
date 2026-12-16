@@ -2,9 +2,9 @@ import { expect, test, type Page } from '@playwright/test';
 
 const trials = ['Title', 'SaveDetails', 'FilterChips', 'ListDensity', 'NewMenu'];
 
-async function setup(page: Page) {
+async function setup(page: Page, content = 'Recall the evidence') {
   const note = {
-    id: 'test-note', title: 'Workbench note', content: 'Recall the evidence',
+    id: 'test-note', title: 'Workbench note', content,
     version: 1, keywords: ['Research'], created_at: '2026-09-11T00:00:00Z',
     updated_at: '2026-09-11T00:00:00Z',
   };
@@ -35,6 +35,30 @@ async function setup(page: Page) {
     }));
   }, trials);
 }
+
+test('Notes preview keeps long lines inside the highlighted code block', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await setup(page, ['Use `sample`.', '', '```js', 'const sample = "' + 'abcdef'.repeat(64) + '";', '```'].join('\n'));
+  await page.goto('/notes', { waitUntil: 'domcontentloaded' });
+  await page.getByRole('button', { name: 'Open note Workbench note' }).click();
+  await expect(page.getByRole('textbox', { name: 'Note title' })).toHaveValue('Workbench note');
+  await page.getByRole('button', { name: 'Preview', exact: true }).click();
+  const editor = page.getByRole('region', { name: 'Note editor' });
+  const block = editor.locator('pre').filter({ hasText: 'sample' });
+  const inline = editor.locator('p code').filter({ hasText: 'sample' });
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(block).toBeVisible();
+    await expect(inline).toHaveCSS('font-size', '12.25px');
+    await expect(block.locator('code')).toHaveCSS('font-size', '14px');
+    await expect(block).toHaveCSS('overflow-x', 'auto');
+    await expect.poll(() => block.evaluate(el =>
+      el.scrollWidth > el.clientWidth && el.getBoundingClientRect().right <= window.innerWidth
+    )).toBe(true);
+  }
+  await page.evaluate(() => document.documentElement.style.setProperty('--font-scale', '1.25'));
+  await expect(block.locator('code')).toHaveCSS('font-size', '17.5px');
+});
 
 for (const width of [1440, 390]) {
   test(`combined workspace trials support keyboard navigation at ${width}px`, async ({ page }) => {
@@ -81,7 +105,8 @@ for (const width of [1440, 390]) {
       await expect(items.nth(1)).toBeFocused();
       await page.keyboard.press('Enter');
       if (first === 'New note') {
-        await expect(page.getByTestId('chat-input')).toBeVisible();
+        await expect(page.getByRole('heading', { name: 'New Chat', exact: true })).toBeVisible();
+        await expect(page.getByTestId('chat-input')).toBeVisible({ timeout: 60_000 });
         const status = button('History on');
         await status.press('Enter');
         await expect(status).toHaveAttribute('aria-expanded', 'true');

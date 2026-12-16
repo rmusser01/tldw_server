@@ -282,6 +282,18 @@ it("checks native control corners without changing status pills or joined edges"
   ])
 })
 
+it("checks arbitrary rem type utilities while preserving relative and token-based sizes", () => {
+  const source = [
+    '<pre className="text-[0.9rem] md:!text-[length:.875rem]/5" />',
+    '<span className="sm:[font-size:1.125rem] text-[0.9em] text-body text-[length:var(--size)]" />'
+  ].join("\n")
+  expect(collectCandidates("<>" + source + "</>").scaleViolations).toEqual([
+    "packages/ui/src/fixture.tsx:1 text-[0.9rem]",
+    "packages/ui/src/fixture.tsx:1 md:!text-[length:.875rem]/5",
+    "packages/ui/src/fixture.tsx:2 sm:[font-size:1.125rem]"
+  ])
+})
+
 it("checks explicit compact heights against the same scale as spacing utilities", () => {
   const source = [
     'const action = "min-h-[26px]"',

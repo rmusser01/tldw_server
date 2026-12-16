@@ -39,7 +39,7 @@ const radiusProperty = /^border-(?:(?:top-left|top-right|bottom-left|bottom-righ
 const colorProperty = /^(?:color|background(?:-color|-image)?|(?:border(?:-(?:top|right|bottom|left|inline|block)(?:-(?:start|end))?)?|outline|text-decoration|column-rule)(?:-color)?|(?:box|text)-shadow|fill|stroke|(?:caret|accent|stop|flood|lighting)-color|text-emphasis(?:-color)?)$/
 const colorUtility = /^(text|bg|border(?:-[trblxyse])?|ring(?:-offset)?|outline|divide(?:-[xy])?|placeholder|decoration|fill|stroke|shadow|from|via|to)-(.+)$/
 const layoutUtility = /^(?:-)?(?:[mp][trblxyse]?|space-[xy]|gap(?:-[xy])?|(?:min-|max-)?[wh]|size|inset(?:-[xy])?|top|right|bottom|left|start|end|z|grid-cols|grid-rows|auto-cols|auto-rows)-\[/
-const pixelFontSize = /^\[(?:length:)?(?:\d*\.)?\d+px\]$/i
+const arbitraryFontSize = /^(?:\d*\.)?\d+(?:px|rem)$/i
 // Default controls are 28/32/40px. Preserve the 44px touch target (AX-16).
 const controlHeights = new Set([28, 32, 40, 44])
 const antControls = new Set(["Button", "Input", "InputNumber", "Select"])
@@ -262,7 +262,9 @@ export function analyzeDriftSource({ path, source, authority, onUtility }) {
     if (property.startsWith("--")) colorsIn(value, offset, owner, utility, false)
     else if (colorProperty.test(property)) colorsIn(value, offset, owner, utility)
     else if (radiusProperty.test(property)) radius(value, offset, owner, utility)
-    else if (property === "font-size" && /^(?:\d*\.)?\d+px$/i.test(value.trim())) {
+    else if (property === "font-size" && (utility
+      ? arbitraryFontSize.test(value.trim())
+      : /^(?:\d*\.)?\d+px$/i.test(value.trim()))) {
       const start = utility ? 0 : value.length - value.trimStart().length
       finding("arbitrary-font-size", utility ?? value.trim(), positionAt(offset)(start), owner)
     }
@@ -315,7 +317,7 @@ export function analyzeDriftSource({ path, source, authority, onUtility }) {
       const match = base.match(colorUtility)
       if (!match) continue
       const color = split(match[2], /\//)[0]?.value ?? ""
-      if (match[1] === "text" && pixelFontSize.test(color)) {
+      if (match[1] === "text" && arbitraryFontSize.test(color.match(/^\[(?:length:)?(.+)\]$/)?.[1] ?? "")) {
         finding("arbitrary-font-size", raw, offset, owner)
         continue
       }

@@ -480,7 +480,7 @@ export const CodeBlock: FC<Props> = ({
                   value={value}
                   language={normalizedLanguage}
                   codeTheme={codeTheme}
-                  className="m-0 w-full overflow-x-auto bg-transparent px-4 py-3 text-[0.9rem]"
+                  className="m-0 w-full overflow-x-auto bg-transparent px-4 py-3 text-sm"
                 />
               )}
               {showPreview && isPreviewable && (
