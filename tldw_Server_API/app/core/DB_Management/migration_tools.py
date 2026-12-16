@@ -51,8 +51,11 @@ class TableMeta:
         self.sequence_columns = [col.lower() for col in self.sequence_columns]
 
 
+_EVALUATION_RECOVERY_TABLES = {"evaluation_run_dispatch", "evaluation_run_items"}
+
 # The PostgreSQL content database can also hold data owned by other modules.
 _EVALUATION_TABLES = {
+    *_EVALUATION_RECOVERY_TABLES,
     'datasets', 'evaluations', 'evaluation_runs', 'evaluations_unified', 'internal_evaluations',
     'evaluation_recipe_runs', 'evaluation_recipe_run_children', 'synthetic_eval_draft_samples',
     'synthetic_eval_review_actions', 'synthetic_eval_promotions', 'pipeline_presets',
@@ -292,6 +295,14 @@ def _evaluation_source_tables(
     if skipped.intersection({"idempotency_keys", "evaluation_create_receipts"}):
         skipped.update({"idempotency_keys", "evaluation_create_receipts"})
     names = {row[0].lower() for row in source.execute("SELECT name FROM sqlite_schema WHERE type = 'table'")}
+    # Replacing a run cascades to its dispatch and sample checkpoints.
+    if "evaluation_runs" in skipped:
+        skipped.update(_EVALUATION_RECOVERY_TABLES)
+    elif not _EVALUATION_RECOVERY_TABLES.isdisjoint(names):
+        if not _EVALUATION_RECOVERY_TABLES.issubset(names) or "evaluation_runs" not in names:
+            raise ValueError("Incomplete evaluations recovery tables")
+        if skipped.intersection(_EVALUATION_RECOVERY_TABLES):
+            raise ValueError("To preserve recovery state, skip evaluation_runs as well")
     unexpected = {name for name in names if not name.startswith('sqlite_')}
     unexpected -= _EVALUATION_TABLES | skipped | {'schema_version'}
     if unexpected:

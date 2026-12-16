@@ -3,6 +3,7 @@
 import sqlite3
 from contextlib import closing
 from datetime import datetime
+from uuid import uuid4
 
 import pytest
 
@@ -213,6 +214,67 @@ def test_skipped_table_keeps_its_destination_rows(source, cli_args, target):
         conn.execute("CREATE TABLE rate_limit_tracking(id INTEGER PRIMARY KEY)")
     assert migration_main([*cli_args, "--skip-table", "rate_limit_tracking", "--skip-table", "user_rate_limits"]) == 0  # nosec B101
     assert target.execute("SELECT tier FROM user_rate_limits").scalar == "destination tier"  # nosec B101
+
+
+def test_recovery_state_migrates_with_its_run(source, cli_args, target):
+    """Preserve the lease, delivery marks and saved samples on repeated imports."""
+    lease = str(uuid4())
+    with closing(sqlite3.connect(source)) as conn, conn:
+        conn.execute(
+            """INSERT INTO evaluation_run_dispatch
+               (run_id, owner, request, token, provenance, available_at, started, delivered, notified)
+               VALUES ('run', '17', ?, ?, 'snapshot', 123.25, 1, 1, 0)""",
+            ('{"dataset_id":"ds"}', lease),
+        )
+        conn.execute("INSERT INTO evaluation_run_items VALUES ('run', 2, ?)", ('{"score":0.75}',))
+    for _ in range(2):
+        assert migration_main(cli_args) == 0
+        assert target.execute("SELECT * FROM evaluation_run_dispatch").rows == [
+            {
+                "run_id": "run",
+                "owner": "17",
+                "request": {"dataset_id": "ds"},
+                "token": lease,
+                "provenance": "snapshot",
+                "available_at": 123.25,
+                "started": True,
+                "delivered": True,
+                "notified": False,
+            }
+        ]
+        assert target.execute("SELECT * FROM evaluation_run_items").rows == [
+            {"run_id": "run", "position": 2, "result": {"score": 0.75}}
+        ]
+    with closing(sqlite3.connect(source)) as conn, conn:
+        conn.execute("DELETE FROM evaluation_run_items")
+    assert migration_main([*cli_args, "--skip-table", "evaluation_runs", "--skip-table", "evaluations"]) == 0
+    assert target.execute("SELECT position FROM evaluation_run_items").scalar == 2
+
+
+@pytest.mark.parametrize("table", ["evaluation_run_dispatch", "evaluation_run_items"])
+def test_cannot_replace_runs_without_their_recovery_state(source, cli_args, table):
+    """A parent delete would cascade to the supposedly skipped table."""
+    with pytest.raises(ValueError, match="skip evaluation_runs"):
+        migration_main([*cli_args, "--skip-table", table])
+
+
+def test_incomplete_recovery_source_preserves_target(source, cli_args, target):
+    """A missing checkpoint table must not turn a partial restore into an empty result."""
+    assert migration_main(cli_args) == 0
+    target.execute("UPDATE evaluation_runs SET status = 'running'")
+    with closing(sqlite3.connect(source)) as conn, conn:
+        conn.execute("DROP TABLE evaluation_run_items")
+    with pytest.raises(ValueError, match="Incomplete evaluations recovery"):
+        migration_main(cli_args)
+    assert target.execute("SELECT status FROM evaluation_runs").scalar == "running"
+
+
+def test_legacy_evaluation_source_without_recovery_tables(source, cli_args, target):
+    with closing(sqlite3.connect(source)) as conn, conn:
+        conn.execute("DROP TABLE evaluation_run_items")
+        conn.execute("DROP TABLE evaluation_run_dispatch")
+    assert migration_main(cli_args) == 0
+    assert target.execute("SELECT id FROM evaluation_runs").scalar == "run"
 
 
 def test_core_create_receipts_migrate_with_parent_key(source, cli_args, target):
