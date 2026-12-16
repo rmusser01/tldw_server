@@ -30,6 +30,7 @@ class _AuthoredSlot(BaseModel):
     slot_id: int = Field(gt=0)
     slot_key: str = Field(min_length=1)
     asset_type: str = Field(min_length=1)
+    parent_item_id: int | None = Field(default=None, gt=0)
     labels: dict[str, Any]
     variant_count: int = Field(ge=0)
     prompt_snapshot: _PromptSnapshot

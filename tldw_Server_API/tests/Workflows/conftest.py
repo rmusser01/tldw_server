@@ -37,6 +37,17 @@ def _isolate_workflows_daily_ledger(monkeypatch):
     monkeypatch.setattr(_workflows_daily_ledger, "get_workflows_daily_ledger", _no_ledger)
 
 
+@pytest.fixture
+def failing_prompt_adapter(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    """Fail only prompt dispatch while keeping the real scheduler and other adapters."""
+    from tldw_Server_API.app.core.Workflows import engine
+
+    original = engine.get_adapter
+    prompt = AsyncMock(side_effect=engine.AdapterError("prompt unavailable"))
+    monkeypatch.setattr(engine, "get_adapter", lambda kind: prompt if kind == "prompt" else original(kind))
+    return prompt
+
+
 @pytest.fixture()
 def auth_headers():
     settings = get_settings()
@@ -74,14 +85,3 @@ def workflows_dual_backend_db(
             except Exception:
                 _ = None
         # No explicit drop; pg_database_config fixture cleans up the temp DB
-
-
-@pytest.fixture
-def failing_prompt_adapter(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
-    """Fail only prompt dispatch while keeping the real scheduler and other adapters."""
-    from tldw_Server_API.app.core.Workflows import engine
-
-    original = engine.get_adapter
-    prompt = AsyncMock(side_effect=engine.AdapterError("prompt unavailable"))
-    monkeypatch.setattr(engine, "get_adapter", lambda kind: prompt if kind == "prompt" else original(kind))
-    return prompt

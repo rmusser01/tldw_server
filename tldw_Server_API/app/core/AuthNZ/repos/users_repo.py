@@ -297,7 +297,7 @@ class AuthnzUsersRepo:
 
         if role:
             param_count += 1
-            conditions.append(f"role = ${param_count}" if is_pg else "role = ?")
+            conditions.append(f"users.role = ${param_count}" if is_pg else "users.role = ?")
             params.append(role)
 
         if admin_capable:

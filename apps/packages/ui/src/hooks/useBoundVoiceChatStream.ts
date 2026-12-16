@@ -1,14 +1,17 @@
 import { useStoreMessageOption } from "@/store/option"
 import { useVoiceChatStream } from "@/hooks/useVoiceChatStream"
-import { normalizeVoiceConversationRuntimeError } from "@/services/tldw/voice-conversation"
+import {
+  normalizeVoiceConversationRuntimeError,
+  type VoiceConversationRuntimeError
+} from "@/services/tldw/voice-conversation"
 import type { useVoiceChatMessages } from "@/hooks/useVoiceChatMessages"
 
 export interface UseBoundVoiceChatStreamOptions {
   active: boolean
   voiceChatMessages: ReturnType<typeof useVoiceChatMessages>
   systemPrompt?: string | null
-  onErrorToast: (description: string) => void
-  onWarningToast: (description: string) => void
+  onErrorToast: (error: VoiceConversationRuntimeError, cause?: unknown) => void
+  onWarningToast: (warningType: string | undefined) => void
   onDisableVoiceChat: () => void
 }
 
@@ -45,14 +48,12 @@ export const useBoundVoiceChatStream = ({
     onInterrupted: ({ turnId, reason, partialText }) => {
       void voiceChatMessages.interruptTurn(turnId, reason, partialText)
     },
-    onError: (msg) => {
+    onError: (msg, cause) => {
       const runtimeError = normalizeVoiceConversationRuntimeError(msg)
-      onErrorToast(runtimeError.message)
+      onErrorToast(runtimeError, cause)
       void voiceChatMessages.failTurn(runtimeError.reason)
       onDisableVoiceChat()
     },
-    onWarning: (msg) => {
-      onWarningToast(msg)
-    }
+    onWarning: onWarningToast
   })
 }
