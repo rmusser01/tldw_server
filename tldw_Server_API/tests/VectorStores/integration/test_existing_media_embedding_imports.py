@@ -652,3 +652,28 @@ def test_import_stays_private_until_all_slices_are_acknowledged(generated_media,
             resume.set()
         assert importing.result(timeout=5).json()["upserted"] == 65  # nosec B101
     assert client.get(f"{PREFIX}/{sid}").status_code == 200  # nosec B101
+
+
+@pytest.mark.parametrize("copy_existing", [True, False])
+def test_media_store_publishes_actual_width_for_duplication(generated_media, copy_existing):
+    client, manager, _, chunks, payload = generated_media
+    payload.pop("dimensions")
+    if copy_existing:
+        store_worker_chunks(payload["media_ids"][0], 3)
+        payload["use_existing_embeddings"] = True
+
+    imported = client.post(f"{PREFIX}/create_from_media", json=payload)
+    assert imported.status_code == 200, imported.text
+    sid = imported.json()["store_id"]
+    expected = rows(manager, sid)
+    assert len(expected) == (3 if copy_existing else len(chunks))
+    assert {len(vector) for _, _, vector in expected.values()} == {2}
+    cached = routes._STORE_DIMENSIONS.pop(sid)
+
+    saved = client.get(f"{PREFIX}/{sid}").json()
+    listed = next(item for item in client.get(PREFIX).json()["data"] if item["id"] == sid)
+    duplicate = client.post(f"{PREFIX}/{sid}/duplicate", json={"new_name": "Replica"})
+    assert duplicate.status_code == 200, duplicate.text
+    assert rows(manager, duplicate.json()["destination_id"]) == expected
+    for store in (saved, listed):
+        assert cached == store["dimensions"] == store["metadata"]["embedding_dimension"] == 2
