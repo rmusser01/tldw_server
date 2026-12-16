@@ -11,6 +11,7 @@ import { Highlight, type PrismTheme } from "prism-react-renderer"
 
 import "property-information"
 import React from "react"
+import { createPortal } from "react-dom"
 import { CodeBlock } from "./CodeBlock"
 import { CODE_BLOCK_GROUP_CLASS, CodeBlockToolbar } from "./CodeBlockToolbar"
 import { TableBlock } from "./TableBlock"
@@ -209,6 +210,60 @@ const collectClosedMermaidFenceSources = (
 }
 
 export type MarkdownVariant = "message" | "document" | "compact"
+
+type CompatibilityTable = { host: HTMLDivElement; table: HTMLTableElement }
+
+function CompatibilityMarkdown({
+  html, enableTableArtifactActions, className, style
+}: {
+  html: string
+  enableTableArtifactActions: boolean
+  className: string
+  style: React.CSSProperties
+}) {
+  const markup = React.useMemo(() => ({ __html: html }), [html])
+  const [tables, setTables] = React.useState<CompatibilityTable[]>([])
+  // Leave sanitized spoilers, math and links in place. Only replace top-level
+  // tables, so each set of controls stays inside its original container.
+  const mounted = React.useRef<CompatibilityTable[]>([])
+  const attach = React.useCallback((root: HTMLDivElement | null) => {
+    if (!root) {
+      mounted.current.forEach(({ host, table }) => host.replaceWith(table))
+      mounted.current = []
+      return
+    }
+    if (!markup.__html.includes("<table")) {
+      setTables(previous => previous.length ? [] : previous)
+      return
+    }
+    const next = Array.from(root.querySelectorAll("table"))
+      .filter(table => !table.parentElement?.closest("table"))
+      .map(table => {
+        const host = root.ownerDocument.createElement("div")
+        table.replaceWith(host)
+        return { host, table }
+      })
+    mounted.current = next
+    setTables(next)
+  }, [markup])
+
+  return (
+    <>
+      <div
+        ref={attach}
+        className={className}
+        style={style}
+        role="region"
+        aria-label="Message content"
+        dangerouslySetInnerHTML={markup}
+      />
+      {tables.map(({ table, host }) => createPortal(
+        <TableBlock sourceTable={table} enableArtifactAction={enableTableArtifactActions} />,
+        host
+      ))}
+    </>
+  )
+}
 
 function MarkdownContent({
   variant = "message",
@@ -446,12 +501,11 @@ function MarkdownContent({
     !shouldUseComponentMermaid
   ) {
     return (
-      <div
+      <CompatibilityMarkdown
+        html={stCompatHtml}
+        enableTableArtifactActions={enableTableArtifactActions}
         className={`${resolvedClassName} ${RICH_TEXT_ELEMENT_STYLE_CLASS} [&_.st-inline-spoiler]:rounded-sm [&_.st-inline-spoiler]:bg-surface2 [&_.st-inline-spoiler]:px-1 [&_.st-inline-spoiler]:py-0.5 [&_.st-inline-spoiler]:font-medium [&_.st-spoiler]:my-2 [&_.st-spoiler]:rounded-md [&_.st-spoiler]:border [&_.st-spoiler]:border-border [&_.st-spoiler]:bg-surface2/70 [&_.st-spoiler]:px-3 [&_.st-spoiler]:py-2 [&_.st-spoiler_>summary]:cursor-pointer [&_.st-spoiler_>summary]:font-medium [&_.st-external-image-blocked]:inline-flex [&_.st-external-image-blocked]:items-center [&_.st-external-image-blocked]:gap-2 [&_.st-external-image-blocked]:rounded-md [&_.st-external-image-blocked]:border [&_.st-external-image-blocked]:border-border [&_.st-external-image-blocked]:bg-surface2 [&_.st-external-image-blocked]:px-2 [&_.st-external-image-blocked]:py-1 [&_.st-external-image-blocked]:max-w-full [&_.st-external-image-blocked]:[overflow-wrap:anywhere] [&_.st-external-image-blocked]:text-caption [&_.st-external-image-blocked]:text-text-muted`}
         style={richTextStyleVars as React.CSSProperties}
-        role="region"
-        aria-label="Message content"
-        dangerouslySetInnerHTML={{ __html: stCompatHtml }}
       />
     )
   }

@@ -122,3 +122,38 @@ describe("shared Markdown surfaces", () => {
     expect(screen.getByRole("button", { name: "Copy code" })).toBeInTheDocument()
   })
 })
+
+describe("Chat compatibility tables", () => {
+  const source = "| Name | Status |\n| --- | --- |\n| **Ada** | [Ready](https://example.test) |"
+  const renderMessage = (message: string, variant: MarkdownVariant = "message") => (
+    <React.StrictMode>
+      <Markdown message={message} variant={variant} richTextModeOverride="st_compat" allowExternalImages={false} enableTableArtifactActions={false} />
+    </React.StrictMode>
+  )
+
+  it.each(["message", "compact"] as const)("shares responsive controls and keeps rich content in %s", variant => {
+    const { container } = render(renderMessage(`Before ||hidden detail||.\n\n${source}\n\nAfter $x^2$.`, variant))
+    const table = screen.getByRole("table")
+    expect(table).toHaveAttribute("data-stackable")
+    expect(screen.getByTestId("table-scroll-region")).toHaveAttribute("tabindex", "0")
+    expect(within(table).getByText("Ada").closest("td")).toHaveAttribute("data-column-label", "Name")
+    expect(within(table).getByRole("link")).toHaveAttribute("rel", expect.stringContaining("noopener"))
+    expect(screen.getByRole("button", { name: "Copy as CSV" })).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "View" })).toBeNull()
+    expect(screen.getByText("hidden detail")).toHaveClass("st-inline-spoiler")
+    expect(container.querySelector(".katex")).toBeInTheDocument()
+  })
+
+  it("updates multiple tables as the message streams and clears stale controls", () => {
+    const { rerender } = render(renderMessage(`${source}\n\nBetween\n\n${source}`))
+    expect(screen.getAllByTestId("table-scroll-region")).toHaveLength(2)
+    rerender(renderMessage(source.replace("**Ada**", "![avatar](https://example.test/img.png)")))
+    expect(screen.getAllByTestId("table-scroll-region")).toHaveLength(1)
+    expect(screen.getByRole("table").querySelector(".st-external-image-blocked")).toBeInTheDocument()
+    expect(screen.queryByText("Ada")).toBeNull()
+    rerender(renderMessage("Finished"))
+    expect(screen.queryByTestId("table-scroll-region")).toBeNull()
+    rerender(renderMessage(source))
+    expect(screen.getByRole("table")).toHaveTextContent("Ada")
+  })
+})

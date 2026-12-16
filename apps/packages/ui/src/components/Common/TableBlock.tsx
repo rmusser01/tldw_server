@@ -16,10 +16,12 @@ import { useUiModeStore } from "@/store/ui-mode"
 import { useChatDeveloperTools } from "@/hooks/useChatDeveloperTools"
 import { useHorizontalOverflow } from "./useHorizontalOverflow"
 
-interface TableProps {
-  children: React.ReactNode
-  enableArtifactAction?: boolean
-}
+const TABLE_CLASS = "markdown-table my-0 table-auto text-sm w-full border-collapse [&_thead]:bg-surface2 [&_th]:px-6 [&_th]:py-4 [&_th]:text-left [&_th]:font-semibold [&_th]:text-text [&_th]:text-xs [&_th]:uppercase [&_th]:tracking-wider [&_th]:whitespace-nowrap [&_th]:border-b [&_th]:border-border [&_td]:px-6 [&_td]:py-4 [&_td]:text-text-muted [&_td]:text-sm [&_td]:text-left [&_td]:whitespace-normal [&_td]:border-b [&_td]:border-border [&_tr:last-child_td]:border-b-0"
+
+type TableProps = { enableArtifactAction?: boolean } & (
+  | { children: React.ReactNode; sourceTable?: never }
+  | { children?: never; sourceTable: HTMLTableElement }
+)
 
 interface TableData {
   headers: string[]
@@ -106,13 +108,29 @@ function syncStackedTable(table: HTMLTableElement, columnName: (number: number) 
   }
 }
 
-export const TableBlock: FC<TableProps> = ({ children, enableArtifactAction = true }) => {
-  const { status, attempt, copied, failed, copy } = useCopyFeedback(3000, children)
+export const TableBlock: FC<TableProps> = ({ children, sourceTable, enableArtifactAction = true }) => {
+  const content = sourceTable ?? children
+  const { status, attempt, copied, failed, copy } = useCopyFeedback(3000, content)
   const [artifactOriginId, setArtifactOriginId] = useState<string | null>(null)
   const { t } = useTranslation("common")
   const copyLabel = t("table.copyCsv", "Copy as CSV")
   const failureHint = t("table.copyCsvFailedHint", "Use Download CSV to save the table.")
-  const ref = useRef<HTMLTableElement>(null)
+  const ref = useRef<HTMLTableElement | null>(null)
+  const containerRef = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (!sourceTable || !containerRef.current) return
+    // Preserve the sanitized table's attributes and descendants without
+    // serializing its contents back to HTML.
+    const table = sourceTable.cloneNode(true) as HTMLTableElement
+    table.classList.add(...TABLE_CLASS.split(" "))
+    table.setAttribute("role", "table")
+    containerRef.current.append(table)
+    ref.current = table
+    return () => {
+      table.remove()
+      ref.current = null
+    }
+  }, [sourceTable])
   const scrollRegionRef = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     if (ref.current) {
@@ -120,7 +138,7 @@ export const TableBlock: FC<TableProps> = ({ children, enableArtifactAction = tr
         t("table.unnamedColumn", { defaultValue: "Column {{number}}", number })
       )
     }
-  }, [children, t])
+  }, [content, t])
   const { hasMoreRight } = useHorizontalOverflow(scrollRegionRef)
   // Several tables in one answer need distinct region names (AX-10, XS-14),
   // so the label uses the caption, or else the columns once they render.
@@ -223,7 +241,7 @@ export const TableBlock: FC<TableProps> = ({ children, enableArtifactAction = tr
     if (!tableData) return
     const nextOriginId = `artifact-origin-${buildArtifactId(tableData)}`
     setArtifactOriginId((prev) => (prev === nextOriginId ? prev : nextOriginId))
-  }, [children, enableArtifactAction])
+  }, [content, enableArtifactAction])
 
   const handleOpenArtifact = () => {
     const tableData = parseData()
@@ -264,9 +282,9 @@ export const TableBlock: FC<TableProps> = ({ children, enableArtifactAction = tr
       { auto: true }
     )
     autoOpenStateMap.set(artifactId, true)
-    // `children` re-runs this as rows stream in; the id guard above stops
+    // `content` re-runs this as rows stream in; the id guard above stops
     // repeat opens of the same table state.
-  }, [autoOpenStateMap, children, enableArtifactAction, isPinned, isProMode, openArtifact, t])
+  }, [autoOpenStateMap, content, enableArtifactAction, isPinned, isProMode, openArtifact, t])
 
   const downloadFile = (
     content: string,
@@ -380,13 +398,12 @@ export const TableBlock: FC<TableProps> = ({ children, enableArtifactAction = tr
             }
             tabIndex={0}
             className="markdown-table-scroll-region overflow-x-auto rounded-b-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus">
-            <div className="prose dark:prose-invert max-w-none">
-              <table
-                ref={ref}
-                role="table"
-                className="markdown-table my-0 table-auto text-sm w-full border-collapse [&_thead]:bg-surface2 [&_th]:px-6 [&_th]:py-4 [&_th]:text-left [&_th]:font-semibold [&_th]:text-text [&_th]:text-xs [&_th]:uppercase [&_th]:tracking-wider [&_th]:whitespace-nowrap [&_th]:border-b [&_th]:border-border [&_td]:px-6 [&_td]:py-4 [&_td]:text-text-muted [&_td]:text-sm [&_td]:text-left [&_td]:whitespace-normal [&_td]:border-b [&_td]:border-border [&_tr:last-child_td]:border-b-0">
-                {children}
-              </table>
+            <div ref={containerRef} className="prose dark:prose-invert max-w-none">
+              {!sourceTable && (
+                <table ref={ref} role="table" className={TABLE_CLASS}>
+                  {children}
+                </table>
+              )}
             </div>
           </div>
           {hasMoreRight && (
