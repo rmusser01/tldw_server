@@ -51,9 +51,6 @@ const exactTextOffsets = (source: string, preview: string): Map<number, number> 
 
 const formatSearchExcerpt = (segments: NoteSearchSnippetSegment[]): NoteSearchSnippetSegment[] => {
   const source = segments.map(({ text }) => text).join('')
-  // Literal characters from the formatter's escape range can produce new text.
-  if (/[\ue000-\ue07f]/u.test(source)) return segments
-
   const preview = markdownLineToPlainText(source)
   if (!preview || preview === source) return segments
   const offsets = exactTextOffsets(source, preview)

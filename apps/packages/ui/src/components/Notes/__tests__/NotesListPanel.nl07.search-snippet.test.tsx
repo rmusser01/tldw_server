@@ -97,6 +97,19 @@ describe("NotesListPanel search snippet (NL-07)", () => {
     expect(match.previousSibling?.textContent).toBe("Try FAISS before using ")
   })
 
+  it("keeps private-use glyphs and highlights the word inside a double-backtick span", () => {
+    render(
+      <NoteSearchSnippet segments={[
+        { text: "\ue045 **Run** ``use `", match: false },
+        { text: "FAISS", match: true },
+        { text: "` here``.", match: false }
+      ]} />
+    )
+    const snippet = screen.getByTestId("notes-search-snippet")
+    expect(snippet).toHaveTextContent("\ue045 Run use `FAISS` here.")
+    expect(within(snippet).getByText("FAISS", { selector: "mark" })).toBeInTheDocument()
+  })
+
   it("formats table separators around the matched cell", () => {
     render(
       <NoteSearchSnippet

@@ -87,6 +87,15 @@ describe("shared Markdown surfaces", () => {
     expect(readMixedMarkdownStructure("compact")).toEqual(message)
   })
 
+  it("keeps literal backticks in code across compact Markdown and plain previews", () => {
+    const source = "Type ``use `x` and **y**`` then **save**."
+    const { container } = render(<Markdown message={source} variant="compact" />)
+    const rendered = container.querySelector("p")?.textContent
+    expect(rendered).toBe("Type use `x` and **y** then save.")
+    expect(toPlainPreview(source)).toBe(rendered)
+    expect(toChatTurnPreview(source, "assistant")).toBe(rendered)
+  })
+
   it("uses the rendered cell text in compact table previews", () => {
     const source = "**Result** | Status\n:- | -:\nCount | [Ready](https://example.test)"
     render(<Markdown message={source} variant="compact" />)

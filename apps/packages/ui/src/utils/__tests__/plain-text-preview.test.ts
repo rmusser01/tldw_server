@@ -4,6 +4,11 @@ import { markdownLineToPlainText, toChatMatchPreview, toPlainPreview, toSearchRe
 // NL-04 (#3101): list previews show one line of plain text, not raw Markdown.
 
 describe("markdownLineToPlainText", () => {
+  it("keeps adjacent code spans distinct and bounds work on long excerpts", () => {
+    const row = "``a`b`` `c` and "
+    expect(markdownLineToPlainText(row.repeat(100_000))).toBe("a`b c and ".repeat(250).trim())
+  })
+
   it.each([
     ["List<T> and Map<Key, Value>", "List<T> and Map<Key, Value>"],
     ["Use List<String> here<br/>next", "Use List<String> here next"],
@@ -14,6 +19,13 @@ describe("markdownLineToPlainText", () => {
     ["__bold__ and _italic_ and *star*", "bold and italic and star"],
     ["~~gone~~ kept", "gone kept"],
     ["Run `npm test` first", "Run npm test first"],
+    ["Run ``a `tick` **bold**`` now", "Run a `tick` **bold** now"],
+    ["Use `` `code` `` today", "Use `code` today"],
+    ["See ```a ``b`` | c``` here", "See a ``b`` | c here"],
+    ["Unclosed `` then `**literal**`", "Unclosed `` then **literal**"],
+    ["\\`escaped\\` and ``C:\\_dir``", "`escaped` and C:\\_dir"],
+    ["| ``x|`y```z`a`` | **ok** |", "x|`y```z`a · ok"],
+    ["Glyph \ue045 \ue000 `\ue02a` **visible**", "Glyph \ue045 \ue000 \ue02a visible"],
     ["See [[Project Alpha]] for more", "See Project Alpha for more"],
     ["See [[Project Alpha|the project]]", "See the project"],
     ["Linked [[id:acd86f3a-492e-4a8b-90fb-ff282b9721fb]] note", "Linked note"],
@@ -175,6 +187,7 @@ describe("toChatMatchPreview", () => {
     ["…const el = <LaunchButton />…", "…const el = <LaunchButton />…"],
     ["Use `<LaunchButton />` in the form.", "Use <LaunchButton /> in the form."],
     ["Use `__init__` as the method.", "Use __init__ as the method."],
+    ["Use ``a `tick` **bold**`` now", "Use a `tick` **bold** now"],
     ["Use `C:\\_temp` as the path.", "Use C:\\_temp as the path."],
     ["…base**launch**power ``` **Done**…", "…base**launch**power **Done**…"],
     [

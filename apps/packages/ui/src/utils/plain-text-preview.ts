@@ -41,17 +41,43 @@ const LINK = new RegExp(String.raw`\[([^\]]+)\]` + LINK_TARGET, 'g')
 const AUTOLINK = /<((?:https?|mailto):[^<>\s]+)>/g
 const HTML_TAG = /<\/?[a-zA-Z][^<>]*>/g
 const CALLOUT_MARKER = /^\[![\w-]+\][+-]?\s*/
-const INLINE_CODE = /`([^`]+)`/g
-
-/** A backslash-escaped character is held in the private use area until the markup is gone. */
 const MARKUP_CHARACTER = /[\\`*_{}[\]()#+\-.!|~<>]/g
-const ESCAPED_CHARACTER = new RegExp(String.raw`\\(${MARKUP_CHARACTER.source})`, 'g')
-const ESCAPE_OR_CODE = new RegExp(`${ESCAPED_CHARACTER.source}|${INLINE_CODE.source}`, 'g')
-const ESCAPE_BASE = 0xe000
-const HELD_CHARACTER = /[-]/g
-const holdCharacter = (character: string): string =>
-  String.fromCharCode(ESCAPE_BASE + character.charCodeAt(0))
-const holdLiteral = (value: string): string => value.replace(MARKUP_CHARACTER, holdCharacter)
+const ESCAPE_OR_TICKS = new RegExp(String.raw`\\(${MARKUP_CHARACTER.source})` + '|`+', 'g')
+const PRIVATE_USE = /[\ue000-\uf8ff]/g
+
+/** Only an equally long run closes code. Backslashes inside a span are literal. */
+const maskInlineCode = (source: string, hold: (text: string) => string): string => {
+  if (!source.includes('`') && !source.includes('\\')) return source
+  // Index each run by width so unmatched openers never rescan the rest of the line.
+  const runs = new Map<number, number[]>()
+  for (const match of Array.from(source.matchAll(/`+/g)).reverse()) {
+    const width = match[0].length
+    const positions = runs.get(width) ?? []
+    positions.push(match.index)
+    runs.set(width, positions)
+  }
+  let offset = 0
+  let masked = ''
+  for (const match of source.matchAll(ESCAPE_OR_TICKS)) {
+    if (match.index < offset) continue
+    const end = match.index + match[0].length
+    if (match[1]) {
+      masked += source.slice(offset, match.index) + hold(match[1])
+      offset = end
+      continue
+    }
+    const positions = runs.get(match[0].length)
+    if (!positions) continue
+    while (positions.length && positions[positions.length - 1] < end) positions.pop()
+    const close = positions.pop()
+    if (close === undefined) continue
+    const code = source.slice(end, close)
+    const padded = code.startsWith(' ') && code.endsWith(' ') && /[^ ]/.test(code)
+    masked += source.slice(offset, match.index) + hold(padded ? code.slice(1, -1) : code)
+    offset = close + match[0].length
+  }
+  return masked + source.slice(offset)
+}
 
 /** `[[id:UUID]]` links name a note by id; the raw id is not preview text (XP-14). */
 const ID_WIKILINK_PREFIX = /^id:/i
@@ -77,13 +103,21 @@ const tableRowToText = (line: string, inTable: boolean): string =>
 
 /** Strips one line's Markdown markup: headings, quotes, callouts, lists, tables, HTML, emphasis, code, links. */
 export const markdownLineToPlainText = (line: string, preserveSearchText = false, inTable = false): string => {
+  const source = line.slice(0, MAX_LINE_SCAN).trim()
+  // Pick unused characters from the private-use area so existing glyphs round-trip.
+  const reserved = new Set(source.match(PRIVATE_USE))
+  const literals = new Map<string, string>()
+  let next = 0xe000
+  const hold = (value: string) => {
+    while (reserved.has(String.fromCharCode(next))) next++
+    const marker = String.fromCharCode(next++)
+    literals.set(marker, value)
+    return marker
+  }
+  const holdLiteral = (value: string) => value.replace(MARKUP_CHARACTER, hold)
   const linkLabel = (_match: string, label: string, target: string): string =>
     preserveSearchText && target ? `${label} (${holdLiteral(target)})` : label
-  const source = line.slice(0, MAX_LINE_SCAN).trim()
-  const held = source.replace(ESCAPE_OR_CODE, (_match, escaped: string | undefined, code: string) =>
-    escaped ? holdCharacter(escaped) : holdLiteral(code)
-  )
-  const blocks = held
+  const blocks = maskInlineCode(source, hold)
     .replace(/^#{1,6}\s+/, '')
     .replace(/\s+#+\s*$/, '')
     .replace(/^(>\s?)+/, '')
@@ -105,8 +139,8 @@ export const markdownLineToPlainText = (line: string, preserveSearchText = false
     .replace(/(^|[^\w*])\*(?=\S)([^*]+?)(?<=\S)\*(?![\w*])/g, '$1$2')
     .replace(/(^|[^\w_])_(?=\S)([^_]+?)(?<=\S)_(?![\w_])/g, '$1$2')
     .replace(/~~(?=\S)(.+?)(?<=\S)~~/g, '$1')
-    .replace(HELD_CHARACTER, (character) => String.fromCharCode(character.charCodeAt(0) - ESCAPE_BASE))
     .replace(/\s+/g, ' ')
+    .replace(PRIVATE_USE, character => literals.get(character) ?? character)
     .trim()
 }
 
