@@ -96,7 +96,7 @@ class SQLiteBackend(QueueBackend):
             yield conn
         finally:
             async with self._pool_changed:
-                if self._read_pool_size > 0:
+                if self._read_pool_size > 0 and conn is not None:
                     self._read_pool.append(conn)
                 self._active_reads -= 1
                 self._pool_changed.notify()
@@ -330,8 +330,11 @@ class SQLiteBackend(QueueBackend):
         """
 
         async with self._lock:
-            await self._connection.executescript(schema)
-            await self._connection.commit()
+            conn = self._connection
+            if conn is None:
+                raise ConnectionError("SQLite backend is not connected")
+            await conn.executescript(schema)
+            await conn.commit()
 
         async with self.transaction():
             # The generated column also scopes pre-existing raw keys without rewriting their rows.
