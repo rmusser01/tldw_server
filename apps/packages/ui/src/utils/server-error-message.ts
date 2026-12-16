@@ -50,6 +50,10 @@ const requestRecoveryCopy = {
   chooseLinkableNoteTitle: "Choose a title that can be used in a link and try again.",
   checkRenamedNote: "Reload Notes and check whether the renamed note is still available.",
   checkNoteAvailability: "Reload Notes and check whether this note is still available.",
+  noteSaveScopeChanged: "The active server or account changed. Copy your edits before reopening Notes.",
+  reviewNoteContent: "Check the title and content before trying again.",
+  noteContentInvalid: "Content is invalid. Check the note and try again.",
+  noteContentRejected: "Note content was rejected. Check the note and try again.",
   reviewNoteTasks: "Check Tasks and the note before trying again.",
   noteTaskChanged: "The task changed. Refresh Tasks and check the note before trying again.",
   reviewNotesTrash: "Refresh Trash and check which notes remain before trying again.",
@@ -419,6 +423,20 @@ export const describeWikilinkRewriteError = (error: unknown, summary: string, tr
   const recovery = wikilinkRecoveryByDetail.get(normalizeRawError(details)) ??
     wikilinkRecoveryByDetail.get(normalizeRawError(error)) ?? "reviewWikilinks"
   return formatServerRequestErrorToast(error, summary, translate, recovery, { connectionRecovery: "reviewWikilinks" })
+}
+
+/** Only known validation details are suitable for the editor's live alert. */
+export const describeNoteSaveRejection = (
+  failure: { status: number | null; message: string },
+  translate: RequestErrorTranslator
+): string => {
+  if (failure.message === "request_config_scope_changed") return translateRequestRecovery("noteSaveScopeChanged", translate)
+  if (failure.status === 413) return translateRequestRecovery("tooLarge", translate)
+  switch (failure.message) {
+    case "Content is invalid": return translateRequestRecovery("noteContentInvalid", translate)
+    case "Note content was rejected": return translateRequestRecovery("noteContentRejected", translate)
+    default: return translateRequestRecovery("reviewNoteContent", translate)
+  }
 }
 
 const taskWriteSummaries = {

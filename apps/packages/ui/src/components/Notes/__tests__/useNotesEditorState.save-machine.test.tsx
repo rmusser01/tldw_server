@@ -396,6 +396,38 @@ describe('Notes editor save state machine', () => {
     expect(view.result.current.content).toBe('My body, still typing')
   })
 
+  it.each([
+    [{ status: 412, details: { detail: { code: 'request_config_scope_changed' } } }, 'Copy your edits before reopening Notes'],
+    [{ status: 413 }, 'Try again with less content.'],
+    [{ status: 422 }, 'Check the title and content before trying again.']
+  ] as const)('explains a rejected save without exposing server details for %o', async (response, guidance) => {
+    vi.useFakeTimers()
+    const view = renderEditor()
+    const error = Object.assign(new Error('internal_validation_code private detail (POST /api/v1/notes/)'), response)
+    server.failures.push({ method: 'POST', error })
+    edit(view, 'Keep this draft')
+    await act(async () => { await view.result.current.saveNote() })
+
+    expect(view.result.current.saveIssue?.message).toContain(guidance)
+    expect(view.result.current.saveIssue?.message).not.toMatch(/internal_validation_code|private detail|POST|request_config_scope_changed/)
+    expect(view.result.current.content).toBe('Keep this draft')
+    expect(view.result.current.isDirty).toBe(true)
+    await advance(120_000)
+    expect(writes('POST')).toHaveLength(1)
+  })
+
+  it('keeps a legacy account change out of the offline retry queue', async () => {
+    vi.useFakeTimers()
+    const view = renderEditor()
+    server.failures.push({ method: 'POST', error: new Error('request_config_scope_changed') })
+    edit(view, 'Keep my note')
+    await advance(120_000)
+    expect(view.result.current.saveIssue?.message).toContain('Copy your edits before reopening Notes')
+    expect(view.result.current.isDirty).toBe(true)
+    expect(writes('POST')).toHaveLength(1)
+    expect(readQueue()).toEqual({})
+  })
+
   it('asks for a title after the server rejects an untitled note and keeps the draft', async () => {
     const view = renderEditor()
     server.failures.push({

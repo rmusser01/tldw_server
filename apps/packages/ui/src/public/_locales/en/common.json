@@ -932,6 +932,21 @@
   "requestError_chatTagChangesUnconfirmed": {
     "message": "Could not confirm the tag updates."
   },
+  "requestError_noteSaveRejected": {
+    "message": "The server did not accept this note."
+  },
+  "requestError_noteSaveScopeChanged": {
+    "message": "The active server or account changed. Copy your edits before reopening Notes."
+  },
+  "requestError_reviewNoteContent": {
+    "message": "Check the title and content before trying again."
+  },
+  "requestError_noteContentInvalid": {
+    "message": "Content is invalid. Check the note and try again."
+  },
+  "requestError_noteContentRejected": {
+    "message": "Note content was rejected. Check the note and try again."
+  },
   "requestError_reviewWikilinks": {
     "message": "Check the renamed note and its links before trying again."
   },

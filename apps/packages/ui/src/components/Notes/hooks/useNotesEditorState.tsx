@@ -15,7 +15,7 @@ import type { QueryClient } from '@tanstack/react-query'
 import { useQuery } from '@tanstack/react-query'
 import { bgRequest, type BgRequestInit } from '@/services/background-proxy'
 import { useCallerCapabilities } from '@/hooks/useCallerCapabilities'
-import { formatServerRequestErrorToast } from '@/utils/server-error-message'
+import { describeNoteSaveRejection, formatServerRequestErrorToast } from '@/utils/server-error-message'
 import { tldwAuth } from '@/services/tldw/TldwAuth'
 import type { ServicePromptTargetConfig, TldwConfig } from '@/services/tldw/TldwApiClient'
 import { connectionAuthoritiesMatch, deriveSingleUserApiKeyCredentialScope } from '@/services/chat-surface-scope'
@@ -1111,8 +1111,10 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
             return t('option:notesSearch.saveTitleRequired', { defaultValue: 'Add a title to save.' })
           }
           return [
-            t('option:notesSearch.saveRejected', { defaultValue: 'The server did not accept this note.' }),
-            failure.message
+            t('common:requestError.noteSaveRejected', { defaultValue: 'The server did not accept this note.' }),
+            failure.message === NOTES_PROVENANCE_UNAVAILABLE_MESSAGE
+              ? t('option:notesSearch.sourceHistoryUnavailable', { defaultValue: NOTES_PROVENANCE_UNAVAILABLE_MESSAGE })
+              : describeNoteSaveRejection(failure, t)
           ].filter(Boolean).join(' ')
         case 'auth':
           return t('option:notesSearch.saveNotAllowed', {
@@ -2128,7 +2130,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
         if (isDefinitiveWriteRejection(e)) pendingWriteRef.current = null
         const policyUnavailable = isNotesProvenancePolicyUnavailable(e)
         const failure: NoteSaveFailure | null = policyUnavailable
-          ? { kind: 'validation', status: Number(e?.status) || null, message: t('option:notesSearch.sourceHistoryUnavailable', { defaultValue: NOTES_PROVENANCE_UNAVAILABLE_MESSAGE }) }
+          ? { kind: 'validation', status: Number(e?.status) || null, message: NOTES_PROVENANCE_UNAVAILABLE_MESSAGE }
           : classifyNoteSaveError(e)
         if (failure?.kind === 'conflict' && !isVersionConflictError(e)) failure.kind = 'server'
         if (isDefinitiveWriteRejection(e)) {
