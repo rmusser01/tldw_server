@@ -12,7 +12,6 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
-from mcp_unified._stdio_frames import DEFAULT_FRAME_BYTES, draining_rejected_frame, read_frame
 from mcp_unified.federation.models import (
     BrokeredExternalCredential,
     ExternalToolCallResult,
@@ -31,6 +30,8 @@ from mcp_unified.federation.resource_payloads import (
 from mcp_unified.federation.tool_discovery import discover_tools
 from mcp_unified.federation.transports import ExternalFederationTransport
 from mcp_unified.storage.models import ExternalServerDefinition
+
+from .._stdio_frames import DEFAULT_FRAME_BYTES, draining_rejected_frame, read_frame
 
 _MCP_PROTOCOL_VERSION = "2024-11-05"
 _CLIENT_INFO = {"name": "mcp_unified_external_federation", "version": "0.1.0"}

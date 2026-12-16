@@ -41,7 +41,7 @@ export function useComposerToolsRows(input: ComposerToolsRowsInput): { thisChat:
   )
   const interactive = interactiveRowState({ ...input.interactive, savedRoleplay: input.savedRoleplay }, t)
   const webSearchName = t("playground:tools.webSearch", "Web search")
-  const interactiveName = t("playground:composer.tools.interactive", "Interactive response")
+  const interactiveName = t("playground:composer.tools.interactive", "Interactive answer")
   const thisChat = (
     <>
       <ToolsRow

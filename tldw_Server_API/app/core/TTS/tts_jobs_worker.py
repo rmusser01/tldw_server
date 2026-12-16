@@ -982,7 +982,7 @@ async def main() -> None:
 
     from tldw_Server_API.app.core.Moderation.gateway_hooks import register_moderation_gateway_hooks
 
-    register_moderation_gateway_hooks()
+    await asyncio.to_thread(register_moderation_gateway_hooks, worker=True)
     await refresh_llm_provider_overrides(force=True)
     try:
         start_llm_provider_override_refresh_service()
