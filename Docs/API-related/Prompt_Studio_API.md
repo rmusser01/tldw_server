@@ -234,9 +234,9 @@ Notes
 
 ### Idempotency
 
-Send `Idempotency-Key` to `POST /api/v1/prompt-studio/projects/`, `POST /api/v1/prompt-studio/prompts/create` or `POST /api/v1/prompt-studio/optimizations/create`. The compatibility routes without these suffixes do not accept the header.
+Send `Idempotency-Key` to `POST /api/v1/prompt-studio/projects/`, `POST /api/v1/prompt-studio/prompts/create` or `POST /api/v1/prompt-studio/optimizations/create`.
 
-Each user has separate keys for each operation. Prompt and optimization keys also belong to the project. The first valid request to commit wins. A retry with the same key returns that resource even if the new request names it differently. Use a fresh key for a different operation in the same scope. Reusing a key after deleting its target returns HTTP 409. Bootstrap and ablation launches require matching inputs. Switching between ordinary optimization, bootstrap and ablation under the same key returns `409 idempotency_conflict`.
+Each user has separate keys for each operation. Prompt and optimization keys also belong to the project. The first valid request to commit wins. A retry with the same key returns that resource even if the new request names it differently. Use a fresh key for a different operation in the same scope. Reusing a key after deleting its target in the same scope returns HTTP 409. For older prompt keys without a project ID, a soft-deleted prompt still identifies the original project. Another project can use the same key. If the old prompt has been permanently removed, use a fresh key because its original project cannot be verified. Bootstrap and ablation launches require matching inputs. Switching between ordinary optimization, bootstrap and ablation under the same key returns `409 idempotency_conflict`.
 
 The resource and key commit together. If storage fails before commit, retry with the same key. Jobs submission happens after commit. On `503 dispatch_pending`, retry with the same key to recover the job using the saved optimization inputs. A retry never dispatches a completed, failed or cancelled optimization. Those records and older mappings replay with `job_id: null` when no Jobs receipt was saved.
 

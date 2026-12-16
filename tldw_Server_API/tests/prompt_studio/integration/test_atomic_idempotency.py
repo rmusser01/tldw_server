@@ -233,6 +233,37 @@ def test_same_name_fallback_binds_existing_project(prompt_studio_dual_backend_db
     assert _submit(db, "project", key, "submit-new", sources) == (existing["id"], None)
 
 
+def test_deleted_legacy_prompt_key_only_blocks_its_original_project(prompt_studio_dual_backend_db):
+    """An unscoped pre-upgrade key still belongs to the original prompt's project."""
+    _, db = prompt_studio_dual_backend_db
+    original, other, key = _sources(db), _sources(db), uuid4().hex
+    db.record_idempotency("prompt", key, original[1], ACTOR)
+    assert db.delete_prompt(original[1])
+
+    with pytest.raises(HTTPException) as error:
+        _submit(db, "prompt", key, "submit-deleted", original)
+    assert error.value.status_code == 409
+    assert not _created(db, "prompt", original[0])
+
+    created = _submit(db, "prompt", key, "submit-other", other)
+    assert _submit(db, "prompt", key, "submit-replay", other) == created
+    assert _created(db, "prompt", other[0]) == {created[0]}
+    assert db.lookup_idempotency("prompt", key, ACTOR) == original[1]
+
+
+def test_missing_legacy_prompt_cannot_establish_project_scope(prompt_studio_dual_backend_db):
+    """An absent row cannot prove the old key belongs to another project."""
+    _, db = prompt_studio_dual_backend_db
+    original, other, key = _sources(db), _sources(db), uuid4().hex
+    db.record_idempotency("prompt", key, original[1], ACTOR)
+    assert db.delete_prompt(original[1], hard_delete=True)
+
+    with pytest.raises(HTTPException) as error:
+        _submit(db, "prompt", key, "submit-unknown", other)
+    assert error.value.status_code == 409
+    assert not _created(db, "prompt", other[0])
+
+
 def test_legacy_scope_checks_and_conflicting_receipts(prompt_studio_dual_backend_db):
     _, db = prompt_studio_dual_backend_db
     a, b, key = _sources(db), _sources(db), uuid4().hex

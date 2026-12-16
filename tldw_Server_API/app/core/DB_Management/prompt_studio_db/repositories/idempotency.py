@@ -56,7 +56,9 @@ def _replay(
     if entity == "project":
         record = db.get_project(identifier)
     elif entity == "prompt":
-        record = db.get_prompt(identifier)
+        # An old key carries no project ID. A soft-deleted prompt can
+        # identify its original project, but must never be replayed.
+        record = db.get_prompt(identifier, include_deleted=legacy)
     else:
         record = db.get_optimization(identifier)
     if not record:
@@ -69,6 +71,8 @@ def _replay(
             # Pre-scope mappings only apply to their original project.
             return None
         raise IdempotencyConflict("Mapped project changed")
+    if record.get("deleted"):
+        raise IdempotencyConflict("Mapped resource no longer available")
     job_id = None
     if entity == "optimization" and not legacy:
         row = db._execute(
