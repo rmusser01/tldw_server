@@ -68,13 +68,14 @@ async def test_delay_survives_restart_and_only_fires_once(store, monkeypatch):
         # A stale scheduler cannot retire the last occurrence. The current
         # lease holder confirms it asynchronously after successful delivery.
         can_submit = AsyncMock(side_effect=[False, True])
-        monkeypatch.setattr(service, "_may_submit_cron", can_submit)
-        executor._confirm_times(job, due, due)
-        await asyncio.gather(*service._confirmations)
-        assert reader.get_schedule(row.id).enabled
-        executor._confirm_times(job, due, due)
-        await asyncio.gather(*service._confirmations)
-        assert can_submit.await_count == 2
+        with monkeypatch.context() as lease:
+            lease.setattr(service, "_may_submit_cron", can_submit)
+            executor._confirm_times(job, due, due)
+            await asyncio.gather(*service._confirmations)
+            assert reader.get_schedule(row.id).enabled
+            executor._confirm_times(job, due, due)
+            await asyncio.gather(*service._confirmations)
+            assert can_submit.await_count == 2
         done = reader.get_schedule(row.id)
         assert not done.enabled and done.next_run_at is None
         await service._rescan_once()

@@ -1,4 +1,4 @@
-# ADR-328 — Persist finite workflow schedules in the existing schedule store
+# ADR-340 — Persist finite workflow schedules in the existing schedule store
 
 **Status** Proposed
 
