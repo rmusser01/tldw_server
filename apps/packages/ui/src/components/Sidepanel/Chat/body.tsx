@@ -1,3 +1,4 @@
+import { useTranscriptSkipTarget } from "@/components/Common/ChatTranscriptNavigation"
 import { useExplicitStopFocus } from "@/hooks/useExplicitStopFocus"
 import { resolveCharacterMessageType } from "@/utils/character-greetings"
 import { useHistorySelectionContext } from "@/hooks/chat/useHistorySelection"
@@ -396,6 +397,7 @@ export const SidePanelBody = ({
   })
 
   // Mounting the log refreshes the virtualizer once its scroll ancestor is attached.
+  const transcriptId = useTranscriptSkipTarget(messages.length > 0)
   const [transcript, setTranscript] = React.useState<HTMLDivElement | null>(null)
   const pendingTranscriptFocus = React.useRef<{
     index: number
@@ -579,6 +581,7 @@ export const SidePanelBody = ({
         {/* The side panel's one log: only the message rows, busy from send until the reply settles (AX-11). */}
         <div
           ref={setTranscript}
+          id={transcriptId}
           role="log"
           aria-label={t("playground:aria.chatTranscript", "Chat messages")}
           aria-live="polite"

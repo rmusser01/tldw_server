@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
+import { ChatTranscriptNavigation } from "@/components/Common/ChatTranscriptNavigation";
 import { WorkspaceFrame } from "@/components/Common/WorkspaceFrame";
 import { COCKPIT_LEFT_RESTORE_WRAPPER_CLASS } from "@/components/Layouts/chat-rail-positioning";
 import { useCockpitRails } from "./playground-cockpit-rail-layout";
@@ -349,20 +350,19 @@ export const PlaygroundCockpitShell = ({
     ? "absolute right-0 top-1/2 z-50 hidden -translate-y-1/2 lg:inline-flex"
     : "absolute right-0 top-1/2 z-50 hidden -translate-y-1/2";
 
+  const revealChat = () => {
+    if (focusMode) return;
+    if (renderMobileSurface && !hideMobileRailBar && visibleMobilePanel) setMobilePanel(null);
+    if (renderDesktopSurface) dismissOverlay();
+  };
+
   return (
     <WorkspaceFrame
       skipLinks={[
         {
           targetId: mainId,
           label: t("cockpit.skipToChat", "Skip to chat"),
-          onClick: () => {
-            if (!focusMode) {
-              if (renderMobileSurface && !hideMobileRailBar && visibleMobilePanel) {
-                setMobilePanel(null);
-              }
-              if (renderDesktopSurface) dismissOverlay();
-            }
-          },
+          onClick: revealChat,
         },
         ...(workbenchOpen && chatRegionId && activeSurface === "desktop" && !focusMode
           ? [{
@@ -601,7 +601,7 @@ export const PlaygroundCockpitShell = ({
             showRightRestore ? "lg:pr-9" : ""
           }`}
         >
-          {children}
+          <ChatTranscriptNavigation onSkip={revealChat}>{children}</ChatTranscriptNavigation>
         </div>
 
         {renderDesktopSurface && showRightRail && (

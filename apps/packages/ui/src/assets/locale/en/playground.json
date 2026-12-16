@@ -325,6 +325,7 @@
   },
   "aria": {
     "chatTranscript": "Chat messages",
+    "skipToMessages": "Skip to messages",
     "chatTurnPosition": "Chat item {{current}} of {{total}}",
     "replyFrom": "Reply from {{speaker}}",
     "turnWithTime": "{{speaker}}, {{time}}"

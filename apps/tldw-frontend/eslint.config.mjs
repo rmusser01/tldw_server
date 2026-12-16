@@ -114,7 +114,7 @@ export const frozenUiFiles = {
   "components/Sidepanel/Chat/form.tsx": [4755, 4507],
   "hooks/chat/useChatActions.ts": [5796, 5309], // bump: #4240 guards saved replies and retries when the conversation changes.
   "hooks/useMessage.tsx": [3985, 3848],
-  "routes/sidepanel-chat.tsx": [3247, 2782] // bump: #4240 checks the active conversation before writing a late title.
+  "routes/sidepanel-chat.tsx": [3241, 2729]
 }
 export const frozenUiFilePaths = Object.keys(frozenUiFiles).map((file) => `${ui}/${file}`)
 

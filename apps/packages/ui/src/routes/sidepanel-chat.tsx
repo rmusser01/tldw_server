@@ -65,6 +65,7 @@ import React, { lazy, Suspense } from 'react';
 import { Drawer } from 'antd';
 import { ChatErrorBoundary } from '@/components/Common/Playground/ChatErrorBoundary';
 import { useTranslation } from 'react-i18next';
+import { SidePanelChatMain } from '~/components/Sidepanel/Chat/SidePanelChatMain';
 import { SidePanelBody } from '~/components/Sidepanel/Chat/body';
 import { SidepanelForm, type SidepanelFullPageInfo, type SidepanelWebUiOpenSource } from '~/components/Sidepanel/Chat/form';
 import { SidepanelHeaderSimple } from '~/components/Sidepanel/Chat/SidepanelHeaderSimple';
@@ -3001,14 +3002,7 @@ const SidepanelChatContent = ({
             {sidebarPanel}
           </Drawer>
         ))}
-      <main
-        className="relative flex h-dvh min-w-0 flex-1 flex-col overflow-x-hidden bg-bg"
-        data-testid="chat-main"
-        aria-hidden={sidebarOverlayOpen || undefined}
-        ref={(element) => {
-          if (element) element.toggleAttribute('inert', sidebarOverlayOpen);
-        }}
-      >
+      <SidePanelChatMain sidebarOverlayOpen={sidebarOverlayOpen}>
         <div className="relative z-20 w-full">
           <SidepanelHeaderSimple
             key={activeTabId ?? "initial"}
@@ -3325,7 +3319,7 @@ const SidepanelChatContent = ({
             </div>
           )}
         </div>
-      </main>
+      </SidePanelChatMain>
       {artifactsOpen && (
         <>
           <button

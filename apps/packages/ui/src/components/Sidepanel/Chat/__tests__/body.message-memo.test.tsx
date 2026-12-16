@@ -4,6 +4,7 @@ import { fireEvent, render, screen, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { PageAssistContext } from "@/context"
+import { SidePanelChatMain } from "../SidePanelChatMain"
 import { SidePanelBody } from "../body"
 
 // Per-row render counts for the memoized row spy, keyed by messageId.
@@ -434,9 +435,11 @@ describe("SidePanelBody keyboard reading (N23)", () => {
     }
     const view = () => (
       <PageAssistContext.Provider value={context}>
-        <div ref={parent} data-testid="scroll-parent">
-          <SidePanelBody scrollParentRef={parent} onTranscriptNavigate={onTranscriptNavigate} />
-        </div>
+        <SidePanelChatMain sidebarOverlayOpen={false}>
+          <div ref={parent} data-testid="scroll-parent">
+            <SidePanelBody scrollParentRef={parent} onTranscriptNavigate={onTranscriptNavigate} />
+          </div>
+        </SidePanelChatMain>
         <textarea aria-label="Chat composer" />
       </PageAssistContext.Provider>
     )
@@ -460,9 +463,11 @@ describe("SidePanelBody keyboard reading (N23)", () => {
 
   it("leaves Alt+Arrow available after clearing the transcript", () => {
     const { rerenderTranscript } = renderTranscript()
+    expect(screen.getByRole("link", { name: "Skip to messages" })).toBeInTheDocument()
     sidepanelMessageState.value = { ...sidepanelMessageState.value, messages: [] }
     rerenderTranscript()
     const log = screen.getByRole("log", { name: "Chat messages" })
+    expect(screen.queryByRole("link", { name: "Skip to messages" })).toBeNull()
     expect(log).not.toHaveAttribute("aria-keyshortcuts")
     expect(fireEvent.keyDown(log, { altKey: true, key: "ArrowUp" })).toBe(true)
   })
@@ -473,7 +478,11 @@ describe("SidePanelBody keyboard reading (N23)", () => {
     const [first, second] = within(log).getAllByRole("article")
 
     expect(log).toHaveAttribute("aria-keyshortcuts", "Alt+ArrowUp Alt+ArrowDown")
-    log.focus()
+    const link = screen.getByRole("link", { name: "Skip to messages" })
+    expect(link).toHaveAttribute("href", "#" + log.id)
+    const url = location.href
+    fireEvent.click(link)
+    expect(location.href).toBe(url)
     expect(log).toHaveFocus()
     fireEvent.keyDown(log, { key: "ArrowDown", altKey: true })
     expect(first).toHaveFocus()

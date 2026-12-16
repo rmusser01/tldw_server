@@ -533,6 +533,9 @@
   "documentProcessing_preflightFailed": {
     "message": "Document preflight failed. Try again or remove the file."
   },
+  "aria_skipToMessages": {
+    "message": "Skip to messages"
+  },
   "aria_chatTranscript": {
     "message": "Chat messages"
   },

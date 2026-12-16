@@ -1,3 +1,4 @@
+import { useTranscriptSkipTarget } from "@/components/Common/ChatTranscriptNavigation"
 import React from "react"
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual"
 import { isEditableTarget } from "@/utils/editable-target"
@@ -183,6 +184,7 @@ export function VirtualChatTimeline<T>({
   }, [cancelPendingReveal, messageBlocks, navigationRef, revealBlock])
 
   const navigableLog = turnIndices.length > 0
+  const transcriptId = useTranscriptSkipTarget(Boolean(log && navigableLog))
   const handleTurnKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (
       event.defaultPrevented ||
@@ -244,6 +246,7 @@ export function VirtualChatTimeline<T>({
   return (
     <div
       ref={setContainer}
+      id={transcriptId}
       className={log
         ? "relative w-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus"
         : "relative w-full"}
