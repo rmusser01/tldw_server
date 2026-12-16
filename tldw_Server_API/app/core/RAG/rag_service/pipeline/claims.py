@@ -14,6 +14,13 @@ if TYPE_CHECKING:
     from .run_state import PipelineState
 
 
+def _optional_state_attr(state: "PipelineState", name: str) -> Any:
+    try:
+        return getattr(state, name)
+    except (AttributeError, UnboundLocalError):
+        return None
+
+
 def media_evidence(rcfg: RagRunConfig, state: "PipelineState", registry: Any) -> "MediaEvidence":
     """Bind both claims passes to the resolved media and workspace scope."""
     from ..post_generation_verifier import MediaEvidence
@@ -23,10 +30,15 @@ def media_evidence(rcfg: RagRunConfig, state: "PipelineState", registry: Any) ->
         and not rcfg.scope.keyword_filter
         and not state.enable_date_filter
         and not rcfg.self_correct.enable_knowledge_strips
+        and not rcfg.safety.enable_security_filter
+        and not rcfg.safety.enable_content_policy_filter
+        and not rcfg.safety.enable_html_sanitizer
+        and rcfg.safety.ocr_confidence_threshold is None
+        and not rcfg.processing.chunk_type_filter
     )
     return MediaEvidence(
         registry if allowed else None,
-        getattr(state, "config", None),
+        _optional_state_attr(state, "config"),
         rcfg.scope.include_media_ids,
         state.retrieval_index_namespace,
         lambda docs: up._filter_workspace_artifacts(docs, workspace_id=state.workspace_id)[0],
