@@ -30,9 +30,8 @@ from fastapi import (
 from fastapi.responses import Response
 from loguru import logger
 
-import tldw_Server_API.app.core.Skills.skills_service as _skills_service
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import CurrentPrincipal, check_rate_limit
-from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
+from tldw_Server_API.app.api.v1.API_Deps.skills_deps import get_skills_service
 
 # Local Imports
 from tldw_Server_API.app.api.v1.schemas.skills_schemas import (
@@ -57,8 +56,6 @@ from tldw_Server_API.app.api.v1.schemas.skills_schemas import (
 )
 from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.core.Context_Integrity.resolver import ContextIntegrityBlocked
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
-from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.skill_bundle_format import MAX_SKILL_UPLOAD_BYTES
 from tldw_Server_API.app.core.Skills.bundle_import import decode_markdown
 from tldw_Server_API.app.core.Skills.exceptions import (
@@ -77,7 +74,6 @@ router = APIRouter(dependencies=[Depends(check_rate_limit)])
 MAX_SKILL_IMPORT_PREVIEW_UPLOAD_BYTES = MAX_SKILL_UPLOAD_BYTES
 _ZIP_UPLOAD_SIGNATURES = (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")
 CONTEXT_INTEGRITY_LOCKED_DETAIL = "Asset is quarantined pending admin review."
-_SKILLS_SERVICE_ATTRIBUTE = "_tldw_skills_service"
 _MAX_SKILL_VERSION = 9_223_372_036_854_775_807
 
 
@@ -110,43 +106,6 @@ def _upload_log_name(filename: str | None) -> str:
     """Return a bounded basename for structured upload logs."""
     raw_name = str(filename or "unnamed")
     return raw_name.replace("\\", "/").rsplit("/", 1)[-1][:128]
-
-
-async def get_skills_service(
-    principal: CurrentPrincipal,
-    chacha_db: CharactersRAGDB = Depends(get_chacha_db_for_user),
-) -> SkillsService:
-    """
-    FastAPI dependency to get the SkillsService instance for the identified user.
-    """
-    if not isinstance(principal.user_id, int):
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="User identification failed for Skills service.",
-        )
-
-    user_id = principal.user_id
-    user_base_dir = await asyncio.to_thread(DatabasePaths.get_user_base_directory, user_id)
-
-    return await asyncio.to_thread(_get_cached_skills_service, user_id, user_base_dir, chacha_db)
-
-
-def _get_cached_skills_service(
-    user_id: int,
-    base_path: Path,
-    db: CharactersRAGDB,
-) -> SkillsService:
-    """Reuse service state without extending the owning database's lifetime."""
-    cached = getattr(db, _SKILLS_SERVICE_ATTRIBUTE, None)
-    if (
-        isinstance(cached, _skills_service.SkillsService)
-        and cached.user_id == user_id
-        and cached.base_path == Path(base_path)
-    ):
-        return cached
-    service = _skills_service.SkillsService(user_id=user_id, base_path=base_path, db=db)
-    setattr(db, _SKILLS_SERVICE_ATTRIBUTE, service)
-    return service
 
 
 def _parse_if_match_version(value: str | None) -> int | None:

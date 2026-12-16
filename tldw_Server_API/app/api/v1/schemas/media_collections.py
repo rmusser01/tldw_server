@@ -150,17 +150,6 @@ class MediaCollectionListResponse(BaseModel):
     size: int
 
 
-def positive_quick_ingest_media_id(value: Any) -> int | None:
-    """Only admit a positive database identifier with a portable integer representation."""
-    if isinstance(value, bool) or not isinstance(value, (int, str)):
-        return None
-    text = str(value)
-    if not text.isascii() or not text.isdecimal() or len(text) > 19:
-        return None
-    value = int(text)
-    return value if 0 < value <= 2**63 - 1 else None
-
-
 def _validate_plan_key(value: str) -> str:
     """A source key must address a single, stable HTTP path segment."""
     if value in {".", ".."}:
