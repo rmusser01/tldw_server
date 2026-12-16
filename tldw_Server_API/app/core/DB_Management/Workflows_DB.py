@@ -1467,18 +1467,24 @@ class WorkflowsDatabase:
                 if not self._can_migrate_backend(backend, conn):
                     self._validate_serving_schema_backend(backend, conn)
                     return
-                if self._owner_schema_version(backend, conn) == target_version:
+                observed_version = self._owner_schema_version(backend, conn)
+                if observed_version == target_version:
                     return
                 backend.execute(
                     "SELECT pg_advisory_xact_lock(hashtext('tldw.workflow_schema'))", connection=conn,
                 )
-                current_version = self._owner_schema_version(backend, conn)
+                if observed_version == 0:
+                    backend.execute(
+                        "CREATE TABLE IF NOT EXISTS public.workflow_schema_version (version INTEGER NOT NULL)",
+                        connection=conn,
+                    )
+                # Another opener may have committed while we waited. Read its
+                # marker directly, even if the catalog lookup missed the table.
+                current_version = self._check_version(
+                    self._read_backend_schema_version(backend, conn, allow_uninitialized=True)
+                )
                 if current_version == target_version:
                     return
-                backend.execute(
-                    "CREATE TABLE IF NOT EXISTS public.workflow_schema_version (version INTEGER NOT NULL)",
-                    connection=conn,
-                )
                 backend.create_tables(WORKFLOWS_POSTGRES_SCHEMA, connection=conn)
                 self._run_backend_migrations(conn, current_version, target_version)
         except WorkflowsSchemaError:

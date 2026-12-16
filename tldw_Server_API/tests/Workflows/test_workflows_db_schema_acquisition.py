@@ -8,7 +8,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi import FastAPI
@@ -113,6 +113,30 @@ def test_one_migration_across_concurrent_opens_then_read_only_api_acquisition(st
             if store.backend is None:
                 assert db._conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1  # nosec B101
     assert_read_only(store.statements)
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("version", [WorkflowsDatabase._CURRENT_SCHEMA_VERSION, 999])
+def test_postgres_cold_probe_miss_does_not_replay_migrations(pg_database_config, monkeypatch, version):
+    """A waiter can miss the marker lookup even after another opener committed."""
+    backend = DatabaseBackendFactory.create_backend(pg_database_config)
+    try:
+        with closing(WorkflowsDatabase(backend=backend)):
+            pass
+        backend.execute("UPDATE workflow_schema_version SET version = %s", (version,))
+        monkeypatch.setattr(WorkflowsDatabase, "_owner_schema_version", classmethod(lambda cls, db, conn: 0))
+        create = Mock(wraps=backend.create_tables)
+        monkeypatch.setattr(backend, "create_tables", create)
+        if version == WorkflowsDatabase._CURRENT_SCHEMA_VERSION:
+            with closing(WorkflowsDatabase(backend=backend)):
+                pass
+        else:
+            with pytest.raises(WorkflowsSchemaError, match="newer"):
+                WorkflowsDatabase(backend=backend)
+        create.assert_not_called()
+        assert backend.execute("SELECT version FROM workflow_schema_version").scalar == version  # nosec B101
+    finally:
+        backend.get_pool().close_all()
 
 
 def test_future_version_rejection_leaves_no_ddl_or_leaked_handles(store):
