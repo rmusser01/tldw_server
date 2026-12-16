@@ -458,47 +458,10 @@ async def test_load_default_validation_candidates_skips_unreadable_secrets(monke
         load_default_validation_candidates,
     )
 
-    class _SharedRepo:
-        async def list_secrets(self, **kwargs):
-            return [
-                {"scope_type": "org", "scope_id": 42, "provider": "openai"},
-            ]
+    async def _rows(_run):
+        yield {"scope_type": "org", "scope_id": 42, "provider": "openai", "encrypted_blob": "broken"}
 
-        async def fetch_secret(self, scope_type: str, scope_id: int, provider: str):
-            return {"encrypted_blob": "broken"}
-
-    class _UserRepo:
-        async def list_secrets_for_user(self, user_id: int):
-            return []
-
-        async def fetch_secret_for_user(self, user_id: int, provider: str):
-            return None
-
-    class _UsersRepo:
-        async def list_users(self, *, offset: int, limit: int, org_ids=None):
-            return [], 0
-
-    async def _get_shared_repo():
-        return _SharedRepo()
-
-    async def _get_user_repo():
-        return _UserRepo()
-
-    async def _from_pool():
-        return _UsersRepo()
-
-    monkeypatch.setattr(
-        "tldw_Server_API.app.services.admin_byok_validation_jobs_worker.admin_byok_service.get_shared_byok_repo",
-        _get_shared_repo,
-    )
-    monkeypatch.setattr(
-        "tldw_Server_API.app.services.admin_byok_validation_jobs_worker.admin_byok_service.get_user_byok_repo",
-        _get_user_repo,
-    )
-    monkeypatch.setattr(
-        "tldw_Server_API.app.services.admin_byok_validation_jobs_worker.AuthnzUsersRepo.from_pool",
-        _from_pool,
-    )
+    monkeypatch.setattr(validation_worker, "_iter_validation_rows", _rows)
     monkeypatch.setattr(
         "tldw_Server_API.app.services.admin_byok_validation_jobs_worker.loads_envelope",
         lambda encrypted_blob: encrypted_blob,
@@ -564,75 +527,24 @@ async def test_load_default_validation_candidates_supports_v2_and_skips_malforme
         },
     }
 
-    class _SharedRepo:
-        async def list_secrets(self, **kwargs):
-            scope_type = kwargs.get("scope_type")
-            if scope_type == "org":
-                return [
-                    {"scope_type": "org", "scope_id": 42, "provider": "broken-org"},
-                    {"scope_type": "org", "scope_id": 42, "provider": "anthropic"},
-                ]
-            if scope_type == "team":
-                return [
-                    {"scope_type": "team", "scope_id": 7, "provider": "broken-team"},
-                    {"scope_type": "team", "scope_id": 7, "provider": "openai"},
-                ]
-            return []
+    async def _rows(run):
+        assert run["org_id"] == 42
+        for kind, owner, provider, label in (
+            ("org", 42, "broken-org", "bad-org"),
+            ("org", 42, "anthropic", "legacy-org"),
+            ("team", 7, "broken-team", "bad-team"),
+            ("team", 7, "openai", "v2-team"),
+            ("user", 9, "broken-user", "bad-user"),
+            ("user", 9, "openai", "v2-user"),
+        ):
+            yield {"scope_type": kind, "scope_id": owner, "provider": provider, "encrypted_blob": label}
 
-        async def fetch_secret(self, scope_type: str, scope_id: int, provider: str):
-            labels = {
-                ("org", 42, "broken-org"): "bad-org",
-                ("org", 42, "anthropic"): "legacy-org",
-                ("team", 7, "broken-team"): "bad-team",
-                ("team", 7, "openai"): "v2-team",
-            }
-            return {"encrypted_blob": labels[(scope_type, scope_id, provider)]}
-
-    class _UserRepo:
-        async def list_secrets_for_user(self, user_id: int):
-            assert user_id == 9
-            return [
-                {"provider": "broken-user"},
-                {"provider": "openai"},
-            ]
-
-        async def fetch_secret_for_user(self, user_id: int, provider: str):
-            assert user_id == 9
-            labels = {
-                "broken-user": "bad-user",
-                "openai": "v2-user",
-            }
-            return {"encrypted_blob": labels[provider]}
-
-    class _UsersRepo:
-        async def list_users(self, *, offset: int, limit: int, org_ids=None):
-            assert limit == 200
-            assert org_ids == [42]
-            return ([{"id": 9}], 1) if offset == 0 else ([], 1)
-
-    async def _get_shared_repo():
-        return _SharedRepo()
-
-    async def _get_user_repo():
-        return _UserRepo()
-
-    async def _from_pool():
-        return _UsersRepo()
-
-    async def _list_teams(org_id: int, *, limit: int, offset: int):
-        assert org_id == 42
-        assert limit == 200
-        return [{"id": 7}] if offset == 0 else []
-
+    monkeypatch.setattr(validation_worker, "_iter_validation_rows", _rows)
     warnings: list[str] = []
     test_logger = SimpleNamespace(
         warning=lambda message, *args: warnings.append(message.format(*args)),
     )
     monkeypatch.setattr(validation_worker, "logger", test_logger)
-    monkeypatch.setattr(validation_worker.admin_byok_service, "get_shared_byok_repo", _get_shared_repo)
-    monkeypatch.setattr(validation_worker.admin_byok_service, "get_user_byok_repo", _get_user_repo)
-    monkeypatch.setattr(validation_worker.AuthnzUsersRepo, "from_pool", _from_pool)
-    monkeypatch.setattr(validation_worker.admin_orgs_service, "list_teams_by_org", _list_teams)
     monkeypatch.setattr(validation_worker, "loads_envelope", lambda encrypted_blob: encrypted_blob)
     monkeypatch.setattr(validation_worker, "decrypt_byok_payload", lambda envelope: payloads[envelope])
 
@@ -1266,3 +1178,31 @@ async def test_oversized_legacy_capacity_cannot_create_unbounded_scan_tasks(
     assert summary["valid_count"] == 40
     assert 1 <= len(created_tasks) <= 8
     assert all(task.done() for task in created_tasks)
+
+
+@pytest.mark.asyncio
+async def test_default_job_counts_unreadable_and_invalid_rows_once(monkeypatch):
+    """The streaming path distinguishes missing, malformed and rejected credentials."""
+    repo = _FakeValidationRunsRepo(run={"id": "mixed"})
+
+    async def rows(_run):
+        for value in (None, "unreadable", "valid", "invalid"):
+            yield {"provider": "openai", "scope_type": "user", "scope_id": 1, "encrypted_blob": value}
+
+    def decrypt(value):
+        if value == "unreadable":
+            raise ValueError("malformed")
+        return {"api_key": value}
+
+    async def validate(*, provider, api_key, **_kwargs):
+        if api_key == "invalid":
+            raise ChatAuthenticationError(message="rejected", provider=provider)
+
+    monkeypatch.setattr(validation_worker, "_iter_validation_rows", rows)
+    monkeypatch.setattr(validation_worker, "loads_envelope", lambda value: value)
+    monkeypatch.setattr(validation_worker, "decrypt_byok_payload", decrypt)
+    await validation_worker.handle_byok_validation_job(
+        {"payload": {"run_id": "mixed"}}, repo=repo, test_provider_credentials_fn=validate
+    )
+    assert repo.complete_calls == [{"keys_checked": 2, "valid_count": 1, "invalid_count": 1, "error_count": 1}]
+    assert repo.failed_calls == []

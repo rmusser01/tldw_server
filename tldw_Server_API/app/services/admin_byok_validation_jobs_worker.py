@@ -3,14 +3,14 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from json import JSONDecodeError
 from typing import Any, Protocol, TypedDict
+from weakref import WeakValueDictionary
 
 from loguru import logger
 
-from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
 from tldw_Server_API.app.core.Chat.Chat_Deps import (
     ChatAuthenticationError,
     ChatBadRequestError,
@@ -34,12 +34,15 @@ from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import (
 from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
     configured_provider_model_from_snapshot,
 )
+from tldw_Server_API.app.core.Provider_Credentials.repos.byok_validation_candidates_repo import (
+    iter_validation_rows,
+)
 from tldw_Server_API.app.core.Provider_Credentials.user_provider_secrets import (
     decrypt_byok_payload,
     loads_envelope,
 )
 from tldw_Server_API.app.core.testing import env_flag_enabled
-from tldw_Server_API.app.services import admin_byok_service, admin_orgs_service
+from tldw_Server_API.app.services import admin_byok_service
 
 BYOK_VALIDATION_DOMAIN = "byok"
 BYOK_VALIDATION_JOB_TYPE = "validation_sweep"
@@ -105,37 +108,6 @@ def _validation_candidate_from_payload(
     if user_id is not None:
         candidate["user_id"] = user_id
     return candidate
-
-
-class SharedByokRepoProtocol(Protocol):
-    """Subset of shared BYOK repo behavior used by validation loading."""
-
-    async def list_secrets(
-        self,
-        *,
-        scope_type: str | None = None,
-        scope_id: int | None = None,
-        provider: str | None = None,
-    ) -> list[dict[str, Any]]:
-        ...
-
-    async def fetch_secret(
-        self,
-        scope_type: str,
-        scope_id: int,
-        provider: str,
-    ) -> dict[str, Any] | None:
-        ...
-
-
-class UserByokRepoProtocol(Protocol):
-    """Subset of per-user BYOK repo behavior used by validation loading."""
-
-    async def list_secrets_for_user(self, user_id: int) -> list[dict[str, Any]]:
-        ...
-
-    async def fetch_secret_for_user(self, user_id: int, provider: str) -> dict[str, Any] | None:
-        ...
 
 
 class ValidationRunsRepoProtocol(Protocol):
@@ -261,156 +233,64 @@ async def enqueue_byok_validation_run(
     return str(job.get("id"))
 
 
-async def _load_team_scoped_shared_candidates(
-    *,
-    org_id: int,
-    provider: str | None,
-    shared_repo: SharedByokRepoProtocol,
-) -> CandidateLoadResult:
-    """Load team-scoped shared key candidates for one organization."""
-    items: list[ByokValidationCandidate] = []
-    error_count = 0
-    offset = 0
-    limit = 200
-    while True:
-        teams = await admin_orgs_service.list_teams_by_org(org_id, limit=limit, offset=offset)
-        if not teams:
-            break
-        for team in teams:
-            team_id = int(team["id"])
-            team_rows = await shared_repo.list_secrets(
-                scope_type="team",
-                scope_id=team_id,
-                provider=provider,
-            )
-            for row in team_rows:
-                full_row = await shared_repo.fetch_secret("team", team_id, str(row["provider"]))
-                if not full_row or not full_row.get("encrypted_blob"):
-                    continue
-                try:
-                    payload = decrypt_byok_payload(loads_envelope(str(full_row["encrypted_blob"])))
-                    candidate = _validation_candidate_from_payload(
-                        payload,
-                        provider=str(row["provider"]),
-                        source="shared",
-                        scope_type="team",
-                        scope_id=team_id,
-                    )
-                except (JSONDecodeError, TypeError, ValueError) as exc:
-                    error_count += 1
-                    logger.warning(
-                        "Skipping unreadable BYOK validation candidate: provider={} source=shared scope_type=team scope_id={} error_type={}",
-                        row["provider"],
-                        team_id,
-                        type(exc).__name__,
-                    )
-                    continue
-                items.append(candidate)
-        if len(teams) < limit:
-            break
-        offset += limit
-    return CandidateLoadResult(candidates=items, error_count=error_count)
+_VALIDATION_PAGE_SIZE = 128
+_MAX_SCAN_WORKERS = 8
 
 
-async def load_default_validation_candidates(run: dict[str, Any]) -> CandidateLoadResult:
-    """Load shared and per-user BYOK validation candidates for one run scope."""
+async def _iter_validation_rows(run: dict[str, Any]) -> AsyncIterator[dict[str, Any]]:
+    """Stream encrypted rows from the scoped administrative repositories."""
     provider = str(run.get("provider") or "").strip() or None
     org_id = int(run["org_id"]) if run.get("org_id") is not None else None
+    shared_repo = await admin_byok_service.get_shared_byok_repo()
+    user_repo = await admin_byok_service.get_user_byok_repo()
+    for shared, pool in ((True, shared_repo.db_pool), (False, user_repo.db_pool)):
+        async for row in iter_validation_rows(
+            pool, shared=shared, org_id=org_id, provider=provider, page_size=_VALIDATION_PAGE_SIZE
+        ):
+            yield row
 
-    shared_repo: SharedByokRepoProtocol = await admin_byok_service.get_shared_byok_repo()
-    user_repo: UserByokRepoProtocol = await admin_byok_service.get_user_byok_repo()
-    users_repo = await AuthnzUsersRepo.from_pool()
 
-    candidates: list[ByokValidationCandidate] = []
-    error_count = 0
-
-    if org_id is not None:
-        shared_rows = await shared_repo.list_secrets(
-            scope_type="org",
-            scope_id=org_id,
-            provider=provider,
-        )
-        team_load_result = await _load_team_scoped_shared_candidates(
-            org_id=org_id,
-            provider=provider,
-            shared_repo=shared_repo,
-        )
-    else:
-        shared_rows = await shared_repo.list_secrets(provider=provider)
-        team_load_result = CandidateLoadResult(candidates=[], error_count=0)
-
-    for row in shared_rows:
+async def _iter_candidates(run: dict[str, Any]) -> AsyncIterator[ByokValidationCandidate | None]:
+    """Decrypt on demand. Each unreadable row contributes one error to the scan."""
+    async for row in _iter_validation_rows(run):
+        if not row.get("encrypted_blob"):
+            continue
         scope_type = str(row["scope_type"])
         scope_id = int(row["scope_id"])
-        full_row = await shared_repo.fetch_secret(scope_type, scope_id, str(row["provider"]))
-        if not full_row or not full_row.get("encrypted_blob"):
-            continue
+        user = scope_type == "user"
         try:
-            payload = decrypt_byok_payload(loads_envelope(str(full_row["encrypted_blob"])))
+            payload = decrypt_byok_payload(loads_envelope(str(row["encrypted_blob"])))
             candidate = _validation_candidate_from_payload(
                 payload,
                 provider=str(row["provider"]),
-                source="shared",
-                scope_type=scope_type,
-                scope_id=scope_id,
+                source="user" if user else "shared",
+                user_id=scope_id if user else None,
+                scope_type=None if user else scope_type,
+                scope_id=None if user else scope_id,
             )
         except (JSONDecodeError, TypeError, ValueError) as exc:
-            error_count += 1
             logger.warning(
-                "Skipping unreadable BYOK validation candidate: provider={} source=shared scope_type={} scope_id={} error_type={}",
+                "Skipping unreadable BYOK validation candidate: provider={} scope_type={} scope_id={} error_type={}",
                 row["provider"],
                 scope_type,
                 scope_id,
                 type(exc).__name__,
             )
-            continue
-        candidates.append(candidate)
-    candidates.extend(team_load_result.candidates)
-    error_count += team_load_result.error_count
+            yield None
+        else:
+            yield candidate
 
-    offset = 0
-    limit = 200
-    while True:
-        users, total = await users_repo.list_users(
-            offset=offset,
-            limit=limit,
-            org_ids=[org_id] if org_id is not None else None,
-        )
-        if not users:
-            break
-        for user in users:
-            user_id = int(user["id"])
-            user_rows = await user_repo.list_secrets_for_user(user_id)
-            for row in user_rows:
-                row_provider = str(row["provider"])
-                if provider is not None and row_provider != provider:
-                    continue
-                full_row = await user_repo.fetch_secret_for_user(user_id, row_provider)
-                if not full_row or not full_row.get("encrypted_blob"):
-                    continue
-                try:
-                    payload = decrypt_byok_payload(loads_envelope(str(full_row["encrypted_blob"])))
-                    candidate = _validation_candidate_from_payload(
-                        payload,
-                        provider=row_provider,
-                        source="user",
-                        user_id=user_id,
-                    )
-                except (JSONDecodeError, TypeError, ValueError) as exc:
-                    error_count += 1
-                    logger.warning(
-                        "Skipping unreadable BYOK validation candidate: provider={} source=user user_id={} error_type={}",
-                        row_provider,
-                        user_id,
-                        type(exc).__name__,
-                    )
-                    continue
-                candidates.append(candidate)
-        offset += limit
-        if offset >= total:
-            break
 
-    return CandidateLoadResult(candidates=candidates, error_count=error_count)
+async def load_default_validation_candidates(run: dict[str, Any]) -> CandidateLoadResult:
+    """Collect rows for callers of the existing list API. Jobs consume the iterator directly."""
+    items: list[ByokValidationCandidate] = []
+    error_count = 0
+    async for candidate in _iter_candidates(run):
+        if candidate is None:
+            error_count += 1
+        else:
+            items.append(candidate)
+    return CandidateLoadResult(candidates=items, error_count=error_count)
 
 
 def _normalize_candidate_load_result(
@@ -423,7 +303,7 @@ def _normalize_candidate_load_result(
 
 
 async def _run_validation_scan(
-    candidates: list[ByokValidationCandidate],
+    candidates: list[ByokValidationCandidate] | AsyncIterator[ByokValidationCandidate | None],
     *,
     test_provider_credentials_fn: Callable[..., Awaitable[Any]],
     initial_error_count: int = 0,
@@ -447,9 +327,10 @@ async def _run_validation_scan(
             provider_limit = min(8, max(1, int(per_provider_limit)))
         except (TypeError, ValueError):
             provider_limit = _per_provider_limit()
-    semaphores: dict[str, asyncio.Semaphore] = {}
+    # Only providers with running or waiting validators need an admission gate.
+    semaphores: WeakValueDictionary[str, asyncio.Semaphore] = WeakValueDictionary()
     counts = {
-        "keys_checked": len(candidates),
+        "keys_checked": 0,
         "valid_count": 0,
         "invalid_count": 0,
         "error_count": initial_error_count,
@@ -516,40 +397,45 @@ async def _run_validation_scan(
                     return "invalid"
                 raise
 
-    queue: asyncio.Queue[ByokValidationCandidate | None] = asyncio.Queue()
-    for candidate in candidates:
-        queue.put_nowait(candidate)
+    # A worker takes only one candidate. No producer can outrun provider calls,
+    # and the cursor is advanced by just one worker at a time.
+    admission = asyncio.Lock()
 
-    provider_count = len({str(candidate["provider"]) for candidate in candidates})
-    worker_count = min(
-        len(candidates),
-        max(1, max_workers or (provider_limit * max(1, provider_count))),
-    )
-    for _ in range(worker_count):
-        queue.put_nowait(None)
+    async def _inputs() -> AsyncGenerator[ByokValidationCandidate | None, None]:
+        if isinstance(candidates, list):
+            for item in candidates:
+                yield item
+        else:
+            async for row in candidates:
+                yield row
+
+    inputs = _inputs()
 
     async def _worker() -> None:
         while True:
-            candidate = await queue.get()
-            try:
-                if candidate is None:
+            async with admission:
+                try:
+                    candidate = await inputs.__anext__()
+                except StopAsyncIteration:
                     return
-                status = await _validate_candidate(candidate)
-                if status == "valid":
-                    counts["valid_count"] += 1
-                else:
-                    counts["invalid_count"] += 1
-            finally:
-                queue.task_done()
+            if candidate is None:
+                counts["error_count"] += 1
+                continue
+            status = await _validate_candidate(candidate)
+            counts["keys_checked"] += 1
+            counts[status + "_count"] += 1
 
+    worker_count = min(_MAX_SCAN_WORKERS, max(1, max_workers or _MAX_SCAN_WORKERS))
+    if isinstance(candidates, list):
+        worker_count = min(worker_count, len(candidates))
     tasks = [asyncio.create_task(_worker()) for _ in range(worker_count)]
     try:
         await asyncio.gather(*tasks)
-    except Exception:
+    finally:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
-        raise
+        await inputs.aclose()
 
     return counts
 
@@ -587,21 +473,27 @@ async def handle_byok_validation_job(
         raise ValueError("missing_run")
 
     job_id = str(job.get("id")) if job.get("id") is not None else None
-    loader = candidate_loader or load_default_validation_candidates
     validator = test_provider_credentials_fn or test_provider_credentials
 
     try:
         await repo.mark_running(run_id, job_id=job_id)
-        load_result = _normalize_candidate_load_result(await loader(run))
+        candidates: list[ByokValidationCandidate] | AsyncIterator[ByokValidationCandidate | None]
+        initial_errors = 0
+        if candidate_loader is None:
+            candidates = _iter_candidates(run)
+        else:
+            load_result = _normalize_candidate_load_result(await candidate_loader(run))
+            candidates = load_result.candidates
+            initial_errors = load_result.error_count
         server_config_snapshot = (
             load_server_config_snapshot()
             if validator is test_provider_credentials
             else None
         )
         summary = await _run_validation_scan(
-            load_result.candidates,
+            candidates,
             test_provider_credentials_fn=validator,
-            initial_error_count=load_result.error_count,
+            initial_error_count=initial_errors,
             server_config_snapshot=server_config_snapshot,
         )
         await repo.mark_complete(
