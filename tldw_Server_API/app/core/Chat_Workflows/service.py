@@ -172,8 +172,9 @@ class ChatWorkflowService:
                     **cached_question,
                 },
             )
-            if not stored:
+            if stored is None:
                 return None
+            cached_question = self._question_from_payload(stored)
 
         return {
             **step,
@@ -623,19 +624,17 @@ class ChatWorkflowService:
         run_id: str,
         step_index: int,
     ) -> dict[str, Any] | None:
-        events = await self._db_call_async("list_events", run_id)
-        for event in reversed(events):
-            if event["event_type"] != "question_rendered":
-                continue
-            payload = _json_loads(event["payload_json"], default={})
-            if int(payload.get("step_index", -1)) != step_index:
-                continue
-            return {
-                "displayed_question": payload["displayed_question"],
-                "question_generation_meta": payload.get("question_generation_meta", {}),
-                "fallback_used": bool(payload.get("fallback_used", False)),
-            }
-        return None
+        payload = await self._db_call_async("get_rendered_question", run_id, step_index)
+        return self._question_from_payload(payload) if payload is not None else None
+
+    @staticmethod
+    def _question_from_payload(payload: dict[str, Any]) -> dict[str, Any]:
+        """Project the same public question fields for a new or previously committed render."""
+        return {
+            "displayed_question": payload["displayed_question"],
+            "question_generation_meta": payload.get("question_generation_meta", {}),
+            "fallback_used": bool(payload.get("fallback_used", False)),
+        }
 
     async def _render_question_async(
         self,

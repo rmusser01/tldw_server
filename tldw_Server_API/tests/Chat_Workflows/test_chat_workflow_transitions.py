@@ -379,3 +379,52 @@ async def test_duplicate_admitted_before_round_claim_replays_after_completion(
     assert service.db._conn.total_changes == changes
     assert service.dialogue_orchestrator is not None
     service.dialogue_orchestrator.run_round.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("submit_answer", [False, True], ids=["reader", "answer"])
+async def test_first_published_question_wins_during_render(
+    service: ChatWorkflowService, peer: ChatWorkflowService, submit_answer: bool
+) -> None:
+    """A reader publishes the active question while another connection is rendering it."""
+    run_id = service.start_run(
+        **OWNER,
+        template={"steps": [{"base_question": "Why?", "question_mode": "llm_phrased"}]},
+        source_mode="generated_draft",
+        selected_context_refs=[],
+    )["run_id"]
+    first = {"displayed_question": "Already visible", "question_generation_meta": {"model": "first"}}
+    peer.question_renderer = AsyncMock()
+    peer.question_renderer.render_question.return_value = first
+
+    async def delayed_render(**kwargs: Any) -> dict[str, Any]:
+        await peer.get_current_step(run_id)
+        return {"displayed_question": "Late draft", "question_generation_meta": {"model": "second"}}
+
+    service.question_renderer = AsyncMock()
+    service.question_renderer.render_question.side_effect = delayed_render
+    if submit_answer:
+        await _submit(service, run_id, dialogue=False)
+        answer = peer.db.get_answer(run_id, 0)
+        assert answer is not None  # nosec B101 - pytest assertion
+        assert answer["displayed_question"] == first["displayed_question"]  # nosec B101 - pytest assertion
+        assert json.loads(answer["question_generation_meta_json"]) == first["question_generation_meta"]  # nosec B101 - pytest assertion
+    else:
+        step = await service.get_current_step(run_id)
+        assert step == await peer.get_current_step(run_id)  # nosec B101 - pytest assertion
+        assert step is not None and step["displayed_question"] == first["displayed_question"]  # nosec B101 - pytest assertion
+    renders = [payload for event, payload in _events(peer.db, run_id) if event == "question_rendered"]
+    assert [payload["displayed_question"] for payload in renders] == [first["displayed_question"]]  # nosec B101 - pytest assertion
+
+
+def test_render_lookup_matches_only_the_requested_step_and_run(service: ChatWorkflowService) -> None:
+    """A legacy string index remains a cache hit even after newer events."""
+    db = service.db
+    run_id = _start(service)
+    other = _start(service)
+    legacy = {"step_index": "0", "displayed_question": "Original"}
+    db.append_event(run_id, "question_rendered", legacy)
+    db.append_event(run_id, "question_rendered", {"step_index": 1, "displayed_question": "Next"})
+    db.append_event(other, "question_rendered", {"step_index": 0, "displayed_question": "Other"})
+    assert db.get_rendered_question(run_id, 0) == legacy  # nosec B101 - pytest assertion
+    assert db.get_rendered_question(run_id, 2) is None  # nosec B101 - pytest assertion

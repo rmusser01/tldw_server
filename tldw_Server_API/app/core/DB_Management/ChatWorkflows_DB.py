@@ -1093,6 +1093,14 @@ class ChatWorkflowsDatabase:
                     "answer": existing_answer,
                 }
 
+            if rendered_question is not None:
+                # A reader may have published while the answer was rendering outside the lock.
+                published = self.get_rendered_question(run_id, expected_step_index)
+                if published is not None:
+                    displayed_question = published["displayed_question"]
+                    question_generation_meta = published.get("question_generation_meta", {})
+                    rendered_question = None
+
             try:
                 conn.execute(
                     """
@@ -1191,8 +1199,24 @@ class ChatWorkflowsDatabase:
                 "answer": dict(inserted_answer_row) if inserted_answer_row is not None else None,
             }
 
-    def append_question_if_current(self, run_id: str, payload: dict[str, Any]) -> bool:
-        """Discard a slow render if the run advanced or ended during generation."""
+    def get_rendered_question(self, run_id: str, step_index: int) -> dict[str, Any] | None:
+        """Read the newest matching event, including legacy string step indices."""
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT payload_json
+                FROM chat_workflow_run_events
+                WHERE run_id = ? AND event_type = 'question_rendered'
+                  AND json_extract(payload_json, '$.step_index') IN (?, ?)
+                ORDER BY seq DESC
+                LIMIT 1
+                """,
+                (run_id, step_index, str(step_index)),
+            ).fetchone()
+        return json.loads(row["payload_json"]) if row is not None else None
+
+    def append_question_if_current(self, run_id: str, payload: dict[str, Any]) -> dict[str, Any] | None:
+        """Return the first published render or discard it if the run moved on."""
         with self.transaction() as conn:
             current = conn.execute(
                 """
@@ -1202,9 +1226,12 @@ class ChatWorkflowsDatabase:
                 (run_id, payload["step_index"]),
             ).fetchone()
             if current is None:
-                return False
+                return None
+            published = self.get_rendered_question(run_id, payload["step_index"])
+            if published is not None:
+                return published
             self._append_event(conn, run_id, "question_rendered", payload)
-            return True
+            return payload
 
     def append_event(self, run_id: str, event_type: str, payload: dict[str, Any]) -> int:
         with self.transaction() as conn:
