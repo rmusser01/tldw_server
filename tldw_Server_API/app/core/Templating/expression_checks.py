@@ -26,18 +26,20 @@ _DISALLOWED_NODE_TYPES = (
 _MATCH_METHODS = frozenset({"end", "group", "groupdict", "groups", "start"})
 
 
-def expression_violations(source: str, env: Environment, allowed_functions: Set[str]) -> Iterator[tuple[str, str]]:
-    """Yield the violation kind and offending name in source traversal order.
+class ForbiddenBlockTag(ValueError):
+    """The source contains a statement delimiter, including a raw block."""
 
-    Callers choose which named functions are available and how to report
-    unknown names. Parse errors propagate for caller-specific reporting.
-    """
-    # Raw blocks disappear into literal data when Jinja constructs the AST.
+
+def parse_expression(source: str, env: Environment) -> nodes.Template:
+    """Check raw delimiters before Jinja can discard them and parse once."""
     if "{%" in source:
-        yield "construct", "BlockTag"
-        return
+        raise ForbiddenBlockTag("Forbidden construct in template: BlockTag")
+    return env.parse(source)
 
-    for node in env.parse(source).find_all(nodes.Node):
+
+def expression_violations(tree: nodes.Template, allowed_functions: Set[str]) -> Iterator[tuple[str, str]]:
+    """Yield violations in traversal order for the caller's allowed functions."""
+    for node in tree.find_all(nodes.Node):
         if isinstance(node, _DISALLOWED_NODE_TYPES):
             yield "construct", type(node).__name__
         if not isinstance(node, nodes.Call):

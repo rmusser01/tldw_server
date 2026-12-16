@@ -37,7 +37,11 @@ from tldw_Server_API.app.core.Chat.chat_dictionary import parse_user_dict_markdo
 from tldw_Server_API.app.core.Chunking.regex_safety import check_pattern as check_regex_pattern
 from tldw_Server_API.app.core.Chunking.regex_safety import warn_ambiguity
 from tldw_Server_API.app.core.Metrics import increment_counter, observe_histogram
-from tldw_Server_API.app.core.Templating.expression_checks import expression_violations
+from tldw_Server_API.app.core.Templating.expression_checks import (
+    ForbiddenBlockTag,
+    expression_violations,
+    parse_expression,
+)
 from tldw_Server_API.app.core.testing import is_truthy
 
 _VALIDATE_DICT_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
@@ -174,7 +178,8 @@ def _template_ast_checks(text: str) -> tuple[list[dict[str, Any]], list[dict[str
     if not isinstance(text, str) or ("{{" not in text and "{%" not in text):
         return errs, warns
     try:
-        for kind, name in expression_violations(text, _TPL_ENV, _ALLOWED_FUNCS):
+        tree = parse_expression(text, _TPL_ENV)
+        for kind, name in expression_violations(tree, _ALLOWED_FUNCS):
             if kind != "function":
                 errs.append(
                     {
@@ -199,6 +204,14 @@ def _template_ast_checks(text: str) -> tuple[list[dict[str, Any]], list[dict[str
                         "message": f"Unknown function: {name}",
                     }
                 )
+    except ForbiddenBlockTag:
+        errs.append(
+            {
+                "code": "template_forbidden_construct",
+                "field": "replacement",
+                "message": "Forbidden construct: BlockTag",
+            }
+        )
     except (TemplateError, TypeError, ValueError) as exc:
         errs.append({"code": "template_parse_error", "field": "replacement", "message": str(exc)})
     return errs, warns

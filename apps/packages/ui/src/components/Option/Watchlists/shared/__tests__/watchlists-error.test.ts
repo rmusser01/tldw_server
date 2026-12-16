@@ -1,10 +1,18 @@
 import { describe, expect, it } from "vitest"
-import { mapWatchlistsError } from "../watchlists-error"
+import { mapWatchlistsError, toWatchlistsUndoError } from "../watchlists-error"
 
 const t = (key: string, defaultValue?: string, options?: Record<string, unknown>) => {
   if (!defaultValue) return key
   return defaultValue.replace(/\{\{(\w+)\}\}/g, (_, token) => String(options?.[token] ?? ""))
 }
+
+it.each([
+  [404, "Refresh the list and confirm the requested records still exist."],
+  [410, "This Undo window ended. Refresh the list to see the latest changes."]
+])("gives safe copy for a restore refused with HTTP %s", (status, copy) => {
+  const error = Object.assign(new Error("Private restore details"), { status })
+  expect(toWatchlistsUndoError(error, t, "feeds")).toMatchObject({ message: copy })
+})
 
 describe("mapWatchlistsError", () => {
   it("classifies network failures and includes retry guidance", () => {

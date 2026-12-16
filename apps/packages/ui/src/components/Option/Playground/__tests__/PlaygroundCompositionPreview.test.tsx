@@ -119,8 +119,16 @@ describe("PlaygroundCompositionPreview", () => {
       name: "Next message composition",
     });
 
-    expect(within(region).getByText("Preview ready")).toBeInTheDocument();
-    expect(within(region).getByText("Research brief")).toBeInTheDocument();
+    expect(
+      within(region).getByRole("heading", { name: "Request preview" }),
+    ).toHaveClass("text-body");
+    expect(within(region).getByText("Preview ready")).toHaveClass("text-caption");
+    expect(within(region).getByText("Prompt")).toHaveClass("text-label");
+    expect(within(region).getByText("Research brief")).toHaveClass("text-body");
+    expect(within(region).getByText("System prompt")).toHaveClass("text-caption");
+    expect(within(region).getByText("Show composition details")).toHaveClass(
+      "text-caption",
+    );
     expect(within(region).getByText("Research Persona")).toBeInTheDocument();
     expect(within(region).getAllByText("openai:gpt-4.1-mini")).toHaveLength(2);
     expect(
@@ -169,8 +177,12 @@ describe("PlaygroundCompositionPreview", () => {
       screen.getByRole("button", { name: "Show composition details" }),
     );
 
-    expect(screen.getByText("Launch notes")).toBeInTheDocument();
-    expect(screen.getByText("1 provider message")).toBeInTheDocument();
+    expect(screen.getByText("Context stack")).toHaveClass("text-label");
+    expect(screen.getByText("Context footprint")).toHaveClass("text-label");
+    expect(screen.getByText("Launch notes")).toHaveClass("text-body");
+    expect(
+      screen.getByText("1 provider message").closest(".text-caption"),
+    ).toBeInTheDocument();
     expect(screen.getByText("1 preview section")).toBeInTheDocument();
     expect(screen.getByText("1 context piece")).toBeInTheDocument();
 
