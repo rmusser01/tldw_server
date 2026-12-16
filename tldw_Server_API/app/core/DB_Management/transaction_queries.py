@@ -42,8 +42,10 @@ def row_dict(row: Any) -> dict[str, Any]:
     if isinstance(row, dict):
         return dict(row)
     try:
-        return {key: row[key] for key in row.keys()}
-    except Exception as row_keys_error:
+        # Driver rows iterate over values, so use the column names explicitly.
+        columns = row.keys()
+        return {key: row[key] for key in columns}
+    except (AttributeError, LookupError, RuntimeError, TypeError, ValueError) as row_keys_error:
         logger.bind(error_type=type(row_keys_error).__name__).debug(
             "AuthNZ row key materialization failed; falling back to dict(row)"
         )
