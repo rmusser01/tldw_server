@@ -1,6 +1,8 @@
 """Unit tests for ShareTokenService."""
 from __future__ import annotations
 
+import secrets
+
 import pytest
 
 from tldw_Server_API.app.core.AuthNZ import blocked_owners
@@ -43,8 +45,8 @@ async def test_validate_token_success(token_service):
 
 @pytest.mark.asyncio
 async def test_validate_token_refuses_a_blocked_owners_link(token_service, monkeypatch):
-    raw = (await token_service.generate_token(resource_type="workspace", resource_id="ws-1", owner_user_id=7))["raw_token"]
-    monkeypatch.setattr(blocked_owners, "blocked_owner_ids", lambda: frozenset({7}))
+    raw = (await token_service.generate_token(resource_type="workspace", resource_id="ws-1", owner_user_id=2))["raw_token"]
+    monkeypatch.setattr(blocked_owners, "blocked_owner_ids", lambda: frozenset({2}))
     assert await token_service.validate_token(raw) is None
     monkeypatch.setattr(blocked_owners, "blocked_owner_ids", lambda: frozenset())
     assert (await token_service.validate_token(raw))["resource_id"] == "ws-1"
@@ -85,11 +87,12 @@ async def test_validate_token_max_uses_exceeded(token_service):
 
 @pytest.mark.asyncio
 async def test_password_protection(token_service):
+    password = secrets.token_urlsafe(16)
     result = await token_service.generate_token(
         resource_type="chatbook",
         resource_id="cb-1",
         owner_user_id=1,
-        password="secret123",
+        password=password,
     )
     raw = result["raw_token"]
     validated = await token_service.validate_token(raw)
@@ -97,7 +100,7 @@ async def test_password_protection(token_service):
     assert validated["is_password_protected"] is True
 
     # Correct password
-    assert await token_service.verify_password(validated, "secret123") is True
+    assert await token_service.verify_password(validated, password) is True
     # Wrong password
     assert await token_service.verify_password(validated, "wrong") is False
 
@@ -160,7 +163,7 @@ async def test_list_tokens_strips_sensitive(token_service):
         resource_type="workspace",
         resource_id="ws-1",
         owner_user_id=1,
-        password="secret",
+        password=secrets.token_urlsafe(16),
     )
     tokens = await token_service.list_tokens(1)
     assert len(tokens) == 1
