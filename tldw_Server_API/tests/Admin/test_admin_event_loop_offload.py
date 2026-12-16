@@ -9,6 +9,9 @@ sync service calls route through them instead of running on the event loop.
 from __future__ import annotations
 
 import asyncio
+import json
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -136,6 +139,9 @@ def test_system_ops_reads_offloaded(monkeypatch: pytest.MonkeyPatch):
     def _fake_list_incidents(**kwargs: Any) -> tuple[list[dict[str, Any]], int]:
         return [], 0
 
+    def _fake_sla_metrics() -> dict[str, int]:
+        return {"total_incidents": 42}
+
     # Usage rankings now await a read transaction instead of offloading a JSON file read.
     db = object()
     usage = AsyncMock(
@@ -156,6 +162,9 @@ def test_system_ops_reads_offloaded(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(admin_api_keys_mod.api_key_inventory_repo, "top_key_usage", usage)
     monkeypatch.setattr(admin_api_keys_mod, "_get_is_pg_fn", lambda: AsyncMock(return_value=False))
 
+    monkeypatch.setattr(
+        "tldw_Server_API.app.services.admin_system_ops_service.get_incident_sla_metrics", _fake_sla_metrics
+    )
     app = _make_admin_app()
     app.dependency_overrides[auth_deps.get_db_read_transaction] = lambda: db
     with TestClient(app) as client:
@@ -172,7 +181,7 @@ def test_system_ops_reads_offloaded(monkeypatch: pytest.MonkeyPatch):
     assert incidents_resp.status_code == 200, incidents_resp.text
     assert incidents_resp.json()["total"] == 0
     assert sla_resp.status_code == 200, sla_resp.text
-    assert sla_resp.json()["total_incidents"] == 0
+    assert sla_resp.json()["total_incidents"] == 42
     assert usage_resp.status_code == 200, usage_resp.text
     assert usage_resp.json()["items"][0]["key_id"] == "key-1"
 
@@ -185,8 +194,80 @@ def test_system_ops_reads_offloaded(monkeypatch: pytest.MonkeyPatch):
     incident_calls = [call for call in calls if call[0] is _fake_list_incidents]
     assert incident_calls == [
         (_fake_list_incidents, (), {"status": None, "severity": None, "tag": None, "limit": 50, "offset": 0}),
-        (_fake_list_incidents, (), {"status": None, "severity": None, "tag": None, "limit": 10000, "offset": 0}),
     ]
+    assert (_fake_sla_metrics, (), {}) in calls
 
     flags_calls = [call for call in calls if call[0] is _fake_list_feature_flags]
     assert flags_calls == [(_fake_list_feature_flags, (), {"scope": None, "org_id": None, "user_id": None})]
+
+
+@pytest.mark.integration
+def test_sla_includes_oldest_outcomes_and_skips_missing_dates(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A single older incident changes both p95 indices and averages beyond the old page boundary."""
+    from tldw_Server_API.app.services import admin_system_ops_service as service
+
+    path = tmp_path / "system_ops.json"
+    monkeypatch.setattr(service, "_STORE_PATH", path)
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    newer = (start + timedelta(days=2)).isoformat()
+    rows = [{"created_at": start.isoformat(), "updated_at": newer} for _ in range(10_000)]
+    # Nineteen paired outcomes plus one older outlier. The zero-based p95 index is 19.
+    for i in range(1, 20):
+        rows[i]["acknowledged_at"] = (start + timedelta(minutes=i)).isoformat()
+        rows[i]["resolved_at"] = (start + timedelta(minutes=2 * i)).isoformat()
+    rows.append(
+        {
+            "updated_at": (start + timedelta(days=1)).isoformat(),
+            "created_at": start.isoformat(),
+            "acknowledged_at": (start + timedelta(minutes=401, seconds=10)).isoformat(),
+            "resolved_at": (start + timedelta(minutes=800, seconds=20)).isoformat(),
+        }
+    )
+    rows[0].pop("created_at")
+    rows[0]["resolved_at"] = newer
+    path.write_text(json.dumps({"incidents": rows}), encoding="utf-8")
+
+    with TestClient(_make_admin_app()) as client:
+        response = client.get("/api/v1/admin/incidents/metrics/sla")
+    assert response.status_code == 200
+    assert response.json() == {
+        "total_incidents": 10_001,
+        "acknowledged_count": 20,
+        "resolved_count": 21,
+        "avg_mtta_minutes": 29.6,
+        "avg_mttr_minutes": 59.0,
+        "p95_mtta_minutes": 401.2,
+        "p95_mttr_minutes": 800.3,
+    }
+
+
+@pytest.mark.unit
+def test_sla_reads_only_timestamp_fields(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Count recorded outcomes independently and exclude invalid or negative durations."""
+    from tldw_Server_API.app.services import admin_system_ops_service as service
+
+    def unexpected(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("SLA must bypass pagination and detail normalization")
+
+    for name in ("list_incidents", "_normalize_incident_record", "_normalize_incident_action_items"):
+        monkeypatch.setattr(service, name, unexpected)
+    path = tmp_path / "ops.json"
+    monkeypatch.setattr(service, "_STORE_PATH", path)
+    rows = [
+        {"created_at": "2026-01-01T10:00:00Z", "acknowledged_at": "bad", "resolved_at": "2026-01-01T09:00:00Z"},
+        {
+            "created_at": "2026-01-01T10:00:00Z",
+            "acknowledged_at": "2026-01-01T10:00:00",
+            "resolved_at": "2026-01-01T11:00:00+01:00",
+        },
+    ]
+    path.write_text(json.dumps({"incidents": rows}), encoding="utf-8")
+    assert service.get_incident_sla_metrics() == {
+        "total_incidents": 2,
+        "acknowledged_count": 2,
+        "resolved_count": 2,
+        "avg_mtta_minutes": None,
+        "avg_mttr_minutes": 0.0,
+        "p95_mtta_minutes": None,
+        "p95_mttr_minutes": 0.0,
+    }

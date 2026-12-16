@@ -212,7 +212,7 @@ async def admin_get_top_api_key_usage(
         items = await api_key_inventory_repo.top_key_usage(db, is_postgres=await _get_is_pg_fn()(), limit=limit)
     except _USAGE_READ_ERRORS as exc:
         raise HTTPException(status_code=503, detail="API key usage unavailable") from exc
-    return ApiKeyUsageTopResponse(items=items)
+    return ApiKeyUsageTopResponse.model_validate({"items": items})
 
 
 @router.get(
