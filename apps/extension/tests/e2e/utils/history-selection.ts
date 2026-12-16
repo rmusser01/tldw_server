@@ -173,10 +173,18 @@ export async function seedWebStorage(page: Page, serverUrl: string) {
 }
 
 /** Native IndexedDB transactions seed only fixture data; owner actions run through mounted UI. */
-export async function seedHistory(page: Page, options: { legacy?: boolean; count?: number; id?: string } = {}) {
+export async function seedHistory(page: Page, options: {
+  legacy?: boolean
+  count?: number
+  id?: string
+  replyMetadata?: Record<number, {
+    generationInfo?: Record<string, unknown>
+    metadataExtra?: Record<string, unknown>
+  }>
+} = {}) {
   await page.waitForFunction(async () => (await indexedDB.databases()).some(db => db.name === 'PageAssistDatabase' && (db.version || 0) >= 160))
   const id = options.id || 'h1-source'
-  await page.evaluate(async ({ id, legacy, count }) => {
+  await page.evaluate(async ({ id, legacy, count, replyMetadata }) => {
     const request = indexedDB.open('PageAssistDatabase')
     const db = await new Promise<IDBDatabase>((resolve, reject) => { request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error) })
     if (!db.objectStoreNames.contains('messages')) throw new Error('H1 schema stores: ' + [...db.objectStoreNames].join(',') + ' version ' + db.version)
@@ -187,6 +195,7 @@ export async function seedHistory(page: Page, options: { legacy?: boolean; count
     const rows = count ? Array.from({ length: count }, (_, index) => ({
       id: `legacy-${index}`,
       role: index % 2 ? 'assistant' : 'user',
+      ...(index % 2 ? replyMetadata?.[index] : undefined),
       content: legacy ? `Legacy row ${index}` : index % 2 ? `# Answer ${index}\n\n## Details ${index}` : `Question ${index}`,
       createdAt: index + 1,
       parent_message_id: index ? `legacy-${index - 1}` : null
@@ -203,7 +212,7 @@ export async function seedHistory(page: Page, options: { legacy?: boolean; count
     }
     await new Promise<void>((resolve, reject) => { tx.oncomplete = () => resolve(); tx.onabort = () => reject(tx.error); tx.onerror = () => reject(tx.error) })
     db.close()
-  }, { id, legacy: !!options.legacy, count: options.count })
+  }, { id, legacy: !!options.legacy, count: options.count, replyMetadata: options.replyMetadata })
   return id
 }
 

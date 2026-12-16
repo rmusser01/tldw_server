@@ -1,24 +1,62 @@
-import { expect, test } from '@playwright/test'
+import AxeBuilder from '@axe-core/playwright'
+import { expect, test, type Page } from '@playwright/test'
 import path from 'node:path'
 import { launchWithExtension } from './utils/extension'
 import { grantHostPermission } from './utils/permissions'
 import { startHistoryServer, historySeedConfig, seedHistory } from './utils/history-selection'
 
-test('side panel preserves the keyboard reading position across a long saved chat', async () => {
+async function checkAccessibility(panel: Page) {
+  const { violations } = await new AxeBuilder({ page: panel })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa', 'best-practice'])
+    .analyze()
+  const blocking = violations.filter(v => v.impact === 'serious' || v.impact === 'critical')
+  expect(blocking.map(v => ({ rule: v.id, targets: v.nodes.map(node => node.target) }))).toEqual([])
+}
+
+for (const theme of ['dark', 'light'] as const) {
+  test(`side panel preserves the keyboard reading position across a long saved chat in ${theme} mode`, async () => {
+    await checkSavedChat(theme)
+  })
+}
+
+async function checkSavedChat(theme: 'dark' | 'light') {
   const server = await startHistoryServer()
   try {
     const { context, page, optionsUrl, extensionId, openSidepanel } = await launchWithExtension(
-      path.resolve('build/chrome-mv3'), { seedConfig: historySeedConfig(server.url) }
+      path.resolve('build/chrome-mv3'), { seedConfig: { ...historySeedConfig(server.url), theme: JSON.stringify(theme) } }
     )
     try {
       expect(await grantHostPermission(context, extensionId, `${server.url}/*`)).toBe(true)
       await page.goto(optionsUrl + '#/chat')
       await expect(page.getByTestId('chat-input')).toBeVisible()
-      const historyId = await seedHistory(page, { count: 120 })
+      const historyId = await seedHistory(page, {
+        count: 120,
+        replyMetadata: {
+          1: { generationInfo: { model: 'requested', routing: { resolved_model: 'tldw:routed' } } },
+          119: {
+            generationInfo: { resolved_model: 'older' },
+            metadataExtra: { model_id: 'tldw:recorded', generation_status: 'error' }
+          }
+        }
+      })
+      await context.addInitScript(value => localStorage.setItem('theme', value), theme)
       const panel = await openSidepanel('/chat')
       await panel.setViewportSize({ width: 390, height: 780 })
       await panel.emulateMedia({ reducedMotion: 'reduce' })
       await expect(panel.getByTestId('chat-input')).toBeEditable()
+      await expect(panel.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
+      const announcements = await panel.evaluateHandle(() => {
+        const messages: string[] = []
+        const observer = new MutationObserver(records => {
+          for (const record of records) {
+            for (const node of record.addedNodes) messages.push(node.textContent ?? '')
+          }
+        })
+        const regions = document.querySelectorAll('[data-testid="live-announcer-polite"], [data-testid="chat-reply-announcer"]')
+        if (!regions.length) throw new Error('Missing Chat live region')
+        for (const region of regions) observer.observe(region, { childList: true, subtree: true })
+        return { messages, observer }
+      })
       await panel.evaluate(id => {
         window.dispatchEvent(new CustomEvent('tldw:open-history', { detail: { historyId: id } }))
       }, historyId)
@@ -35,18 +73,19 @@ test('side panel preserves the keyboard reading position across a long saved cha
       await expect(first).toBeInViewport()
       await expect(first.getByRole('heading', { level: 2, name: /^You/ })).toHaveCount(1)
 
-      const last = log.getByRole('article', { name: /^Assistant message 120 of 120/ })
+      const last = log.getByRole('article', { name: 'Assistant message 120 of 120, model recorded', exact: true })
       await expect(last).toHaveCount(0)
       await panel.getByTestId('chat-messages').evaluate(el => { el.scrollTop = el.scrollHeight })
       await expect(last).toBeInViewport()
       await expect(first).toBeFocused()
       await panel.keyboard.press('Alt+ArrowDown')
-      const second = log.getByRole('article', { name: /^Assistant message 2 of 120/ })
+      const second = log.getByRole('article', { name: 'Assistant message 2 of 120, model routed', exact: true })
       await expect(second).toBeFocused()
       await expect(second).toBeInViewport()
       await expect(second.getByRole('heading', { level: 2, name: /^Reply from / })).toHaveCount(1)
       await expect(second.getByRole('heading', { level: 3, name: 'Answer 1' })).toBeVisible()
       await expect(second.getByRole('heading', { level: 4, name: 'Details 1' })).toBeVisible()
+      await checkAccessibility(panel)
       await panel.keyboard.press('Alt+ArrowUp')
       await expect(first).toBeFocused()
 
@@ -54,6 +93,13 @@ test('side panel preserves the keyboard reading position across a long saved cha
       await panel.keyboard.press('Alt+ArrowUp')
       await expect(last).toBeFocused()
       await expect(last).toBeInViewport()
+      await expect(last.getByText('Generation failed', { exact: true })).toBeVisible()
+      await expect(last.getByRole('heading', { level: 3, name: 'Answer 119' })).toBeVisible()
+      await checkAccessibility(panel)
+      expect(await announcements.evaluate(({ messages, observer }) => {
+        observer.disconnect()
+        return messages.join(' ')
+      })).not.toContain('Response complete')
       const composer = panel.getByTestId('chat-input')
       await composer.fill('Keep this draft')
       await composer.press('Alt+ArrowUp')
@@ -65,4 +111,4 @@ test('side panel preserves the keyboard reading position across a long saved cha
   } finally {
     await server.close()
   }
-})
+}

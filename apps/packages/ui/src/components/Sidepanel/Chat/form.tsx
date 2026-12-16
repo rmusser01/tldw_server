@@ -4308,7 +4308,7 @@ export const SidepanelForm = ({
                                   <ImageIcon className="h-4 w-4" />
                                 </button>
                               </Tooltip>
-                              <span className="text-caption font-medium leading-tight text-text-subtle">
+                              <span className="text-caption font-medium leading-tight text-text-muted">
                                 {t("playground:actions.uploadShort", "Image")}
                               </span>
                             </div>
@@ -4332,7 +4332,7 @@ export const SidepanelForm = ({
                                       <Headphones className="h-4 w-4" />
                                     </button>
                                   </Tooltip>
-                                  <span className="text-caption font-medium leading-tight text-text-subtle">
+                                  <span className="text-caption font-medium leading-tight text-text-muted">
                                     {t("playground:voiceChat.toggleShort", "Voice")}
                                   </span>
                                 </div>
@@ -4349,7 +4349,7 @@ export const SidepanelForm = ({
                                       <Settings2 className="h-3.5 w-3.5" />
                                     </button>
                                   </Popover>
-                                  <span className="text-caption font-medium leading-tight text-text-subtle">
+                                  <span className="text-caption font-medium leading-tight text-text-muted">
                                     {t("playground:voiceChat.settingsShort", "Config")}
                                   </span>
                                 </div>
@@ -4415,7 +4415,7 @@ export const SidepanelForm = ({
                                       <MicIcon className="h-4 w-4" />
                                     </button>
                                   </Tooltip>
-                                  <span className="text-caption font-medium leading-tight text-text-subtle">
+                                  <span className="text-caption font-medium leading-tight text-text-muted">
                                     {t("playground:actions.speechShort", "Dictate")}
                                   </span>
                                 </div>
@@ -4441,7 +4441,7 @@ export const SidepanelForm = ({
                                       <UserCircle2 className="h-4 w-4" />
                                     </button>
                                   </Tooltip>
-                                  <span className="text-caption font-medium leading-tight text-text-subtle">
+                                  <span className="text-caption font-medium leading-tight text-text-muted">
                                     {t("playground:characterRail.shortLabel", "Character")}
                                   </span>
                                 </div>
@@ -4469,7 +4469,7 @@ export const SidepanelForm = ({
                                     <StopCircleIcon className="h-4 w-4" />
                                   </button>
                                 </Tooltip>
-                                <span className="text-caption font-medium leading-tight text-text-subtle">
+                                <span className="text-caption font-medium leading-tight text-text-muted">
                                   {t("playground:composer.stopShort", "Stop")}
                                 </span>
                               </div>
