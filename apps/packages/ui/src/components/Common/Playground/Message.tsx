@@ -804,8 +804,8 @@ const PlaygroundMessageImpl = (props: Props) => {
     [props.message, props.searchQuery]
   )
   const fallbackAudit = React.useMemo(
-    () => resolveFallbackAudit(props.generationInfo),
-    [props.generationInfo]
+    () => resolveFallbackAudit(props.generationInfo, savedGeneration),
+    [props.generationInfo, savedGeneration]
   )
   const fallbackAuditPolicyLabel = React.useMemo(() => {
     if (!fallbackAudit) return null
@@ -2599,16 +2599,16 @@ const PlaygroundMessageImpl = (props: Props) => {
                     • {messageTimestamp}
                   </span>
                 )}
-                {props.isBot && !isSystemMessage && resolvedResponseModel && (
+                {replyModelLabel && (
                   <span
                     data-testid="message-model-badge"
                     className="inline-flex items-center rounded-full border border-border bg-surface2 px-1.5 py-0.5 text-caption font-medium text-text-muted"
                     title={
                       savedGeneration?.provider && savedGeneration?.model
-                        ? `${savedGeneration.provider} · ${resolvedResponseModel}`
-                        : resolvedResponseModel
+                        ? `${savedGeneration.provider} · ${replyModelLabel}`
+                        : replyModelLabel
                     }>
-                    {resolvedResponseModel}
+                    {replyModelLabel}
                   </span>
                 )}
                 {props.isBot && !isSystemMessage && showMoodBadge && moodBadgeLabel && (

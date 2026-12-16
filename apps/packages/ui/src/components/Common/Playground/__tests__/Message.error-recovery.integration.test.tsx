@@ -1636,6 +1636,18 @@ describe("PlaygroundMessage recorded response presentation", () => {
   ])("announces the routed reply model instead of the request: %j", generationInfo => {
     render(<PlaygroundMessage {...baseProps} generationInfo={generationInfo} />)
     expect(screen.getByRole("article")).toHaveAccessibleName("Assistant message 1 of 1, model actual")
+    expect(screen.getByTestId("message-model-badge")).toHaveTextContent(/^actual$/)
+    expect(screen.getByTestId("message-model-badge")).toHaveAttribute("title", "actual")
+    expect(screen.getByTestId("message-fallback-audit")).toHaveTextContent("Using: actual")
+  })
+
+  it("keeps the recorded model and stale route provider separate", () => {
+    render(<PlaygroundMessage {...baseProps}
+      metadataExtra={{ model_id: "tldw:qwen:7b" }}
+      generationInfo={{ model: "older", resolved_provider: "old-provider" }}
+    />)
+    expect(screen.getByTestId("message-model-badge")).toHaveTextContent(/^qwen:7b$/)
+    expect(screen.getByTestId("message-fallback-audit")).toHaveTextContent(/^Using: qwen:7b$/)
   })
 
   it("includes the model saved by older routing metadata in the reply label", () => {

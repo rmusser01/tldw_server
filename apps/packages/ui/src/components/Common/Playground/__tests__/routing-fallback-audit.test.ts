@@ -2,6 +2,17 @@ import { describe, expect, it } from "vitest"
 import { resolveFallbackAudit } from "../routing-fallback-audit"
 
 describe("routing-fallback-audit", () => {
+  it("keeps local tags and ignores transport prefixes when comparing routes", () => {
+    const info = { model: "TLDW:qwen:7b", routing: { resolved_model: "qwen:7b" } }
+    expect(resolveFallbackAudit(info)).toMatchObject({
+      requestedTarget: "qwen:7b", resolvedTarget: "qwen:7b", fallbackApplied: false
+    })
+    expect(resolveFallbackAudit({ ...info, used_fallback: true })?.fallbackApplied).toBe(true)
+    expect(resolveFallbackAudit({ ...info, resolved_model: "tldw:qwen:14b" })).toMatchObject({
+      resolvedTarget: "qwen:14b", fallbackApplied: true
+    })
+  })
+
   it("detects fallback usage and route path changes", () => {
     const result = resolveFallbackAudit({
       routing_policy: "auto-fallback",
