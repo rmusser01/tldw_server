@@ -358,6 +358,7 @@ class SandboxStore:
         ssh_port: int | None = None,
         ssh_user: str | None = None,
         ssh_private_key: str | None = None,
+        ssh_host_public_key: str | None = None,
         persona_id: str | None = None,
         workspace_id: str | None = None,
         workspace_group_id: str | None = None,
@@ -951,6 +952,7 @@ class InMemoryStore(SandboxStore):
         ssh_port: int | None = None,
         ssh_user: str | None = None,
         ssh_private_key: str | None = None,
+        ssh_host_public_key: str | None = None,
         persona_id: str | None = None,
         workspace_id: str | None = None,
         workspace_group_id: str | None = None,
@@ -969,6 +971,7 @@ class InMemoryStore(SandboxStore):
                 "ssh_port": (int(ssh_port) if ssh_port is not None else None),
                 "ssh_user": (str(ssh_user) if ssh_user is not None else None),
                 "ssh_private_key": (str(ssh_private_key) if ssh_private_key is not None else None),
+                "ssh_host_public_key": (str(ssh_host_public_key) if ssh_host_public_key is not None else None),
                 "persona_id": (str(persona_id) if persona_id is not None else None),
                 "workspace_id": (str(workspace_id) if workspace_id is not None else None),
                 "workspace_group_id": (str(workspace_group_id) if workspace_group_id is not None else None),
@@ -1399,6 +1402,7 @@ class SQLiteStore(SandboxStore):
                     ssh_port INTEGER,
                     ssh_user TEXT,
                     ssh_private_key TEXT,
+                    ssh_host_public_key TEXT,
                     persona_id TEXT,
                     workspace_id TEXT,
                     workspace_group_id TEXT,
@@ -1499,6 +1503,7 @@ class SQLiteStore(SandboxStore):
             _ensure_sqlite_column("sandbox_acp_sessions", "ssh_port", "INTEGER")
             _ensure_sqlite_column("sandbox_acp_sessions", "ssh_user", "TEXT")
             _ensure_sqlite_column("sandbox_acp_sessions", "ssh_private_key", "TEXT")
+            _ensure_sqlite_column("sandbox_acp_sessions", "ssh_host_public_key", "TEXT")
             _ensure_sqlite_column("sandbox_acp_sessions", "persona_id", "TEXT")
             _ensure_sqlite_column("sandbox_acp_sessions", "workspace_id", "TEXT")
             _ensure_sqlite_column("sandbox_acp_sessions", "workspace_group_id", "TEXT")
@@ -2306,6 +2311,7 @@ class SQLiteStore(SandboxStore):
         ssh_port: int | None = None,
         ssh_user: str | None = None,
         ssh_private_key: str | None = None,
+        ssh_host_public_key: str | None = None,
         persona_id: str | None = None,
         workspace_id: str | None = None,
         workspace_group_id: str | None = None,
@@ -2316,9 +2322,9 @@ class SQLiteStore(SandboxStore):
             con.execute(
                 (
                     "INSERT INTO sandbox_acp_sessions("
-                    "id,user_id,sandbox_session_id,run_id,ssh_host,ssh_port,ssh_user,ssh_private_key,"
+                    "id,user_id,sandbox_session_id,run_id,ssh_host,ssh_port,ssh_user,ssh_private_key,ssh_host_public_key,"
                     "persona_id,workspace_id,workspace_group_id,scope_snapshot_id,created_at,updated_at"
-                    ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+                    ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
                     "ON CONFLICT(id) DO UPDATE SET "
                     "user_id=excluded.user_id,"
                     "sandbox_session_id=excluded.sandbox_session_id,"
@@ -2327,6 +2333,7 @@ class SQLiteStore(SandboxStore):
                     "ssh_port=excluded.ssh_port,"
                     "ssh_user=excluded.ssh_user,"
                     "ssh_private_key=excluded.ssh_private_key,"
+                    "ssh_host_public_key=excluded.ssh_host_public_key,"
                     "persona_id=excluded.persona_id,"
                     "workspace_id=excluded.workspace_id,"
                     "workspace_group_id=excluded.workspace_group_id,"
@@ -2342,6 +2349,7 @@ class SQLiteStore(SandboxStore):
                     (int(ssh_port) if ssh_port is not None else None),
                     (str(ssh_user) if ssh_user is not None else None),
                     (str(ssh_private_key) if ssh_private_key is not None else None),
+                    (str(ssh_host_public_key) if ssh_host_public_key is not None else None),
                     (str(persona_id) if persona_id is not None else None),
                     (str(workspace_id) if workspace_id is not None else None),
                     (str(workspace_group_id) if workspace_group_id is not None else None),
@@ -2355,7 +2363,7 @@ class SQLiteStore(SandboxStore):
         with self._lock, self._conn() as con:
             cur = con.execute(
                 (
-                    "SELECT id,user_id,sandbox_session_id,run_id,ssh_host,ssh_port,ssh_user,ssh_private_key,"
+                    "SELECT id,user_id,sandbox_session_id,run_id,ssh_host,ssh_port,ssh_user,ssh_private_key,ssh_host_public_key,"
                     "persona_id,workspace_id,workspace_group_id,scope_snapshot_id,created_at,updated_at "
                     "FROM sandbox_acp_sessions WHERE id=?"
                 ),
@@ -2935,6 +2943,7 @@ class PostgresStore(SandboxStore):
                         ssh_port INTEGER,
                         ssh_user TEXT,
                         ssh_private_key TEXT,
+                        ssh_host_public_key TEXT,
                         persona_id TEXT,
                         workspace_id TEXT,
                         workspace_group_id TEXT,
@@ -3028,6 +3037,7 @@ class PostgresStore(SandboxStore):
             _ensure_column("sandbox_acp_sessions", "ssh_port", "INTEGER")
             _ensure_column("sandbox_acp_sessions", "ssh_user", "TEXT")
             _ensure_column("sandbox_acp_sessions", "ssh_private_key", "TEXT")
+            _ensure_column("sandbox_acp_sessions", "ssh_host_public_key", "TEXT")
             _ensure_column("sandbox_acp_sessions", "persona_id", "TEXT")
             _ensure_column("sandbox_acp_sessions", "workspace_id", "TEXT")
             _ensure_column("sandbox_acp_sessions", "workspace_group_id", "TEXT")
@@ -3840,6 +3850,7 @@ class PostgresStore(SandboxStore):
         ssh_port: int | None = None,
         ssh_user: str | None = None,
         ssh_private_key: str | None = None,
+        ssh_host_public_key: str | None = None,
         persona_id: str | None = None,
         workspace_id: str | None = None,
         workspace_group_id: str | None = None,
@@ -3851,10 +3862,10 @@ class PostgresStore(SandboxStore):
                 cur.execute(
                     """
                     INSERT INTO sandbox_acp_sessions(
-                        id,user_id,sandbox_session_id,run_id,ssh_host,ssh_port,ssh_user,ssh_private_key,
+                        id,user_id,sandbox_session_id,run_id,ssh_host,ssh_port,ssh_user,ssh_private_key,ssh_host_public_key,
                         persona_id,workspace_id,workspace_group_id,scope_snapshot_id,created_at,updated_at
                     )
-                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                     ON CONFLICT (id) DO UPDATE SET
                         user_id=EXCLUDED.user_id,
                         sandbox_session_id=EXCLUDED.sandbox_session_id,
@@ -3863,6 +3874,7 @@ class PostgresStore(SandboxStore):
                         ssh_port=EXCLUDED.ssh_port,
                         ssh_user=EXCLUDED.ssh_user,
                         ssh_private_key=EXCLUDED.ssh_private_key,
+                        ssh_host_public_key=EXCLUDED.ssh_host_public_key,
                         persona_id=EXCLUDED.persona_id,
                         workspace_id=EXCLUDED.workspace_id,
                         workspace_group_id=EXCLUDED.workspace_group_id,
@@ -3878,6 +3890,7 @@ class PostgresStore(SandboxStore):
                         (int(ssh_port) if ssh_port is not None else None),
                         (str(ssh_user) if ssh_user is not None else None),
                         (str(ssh_private_key) if ssh_private_key is not None else None),
+                        (str(ssh_host_public_key) if ssh_host_public_key is not None else None),
                         (str(persona_id) if persona_id is not None else None),
                         (str(workspace_id) if workspace_id is not None else None),
                         (str(workspace_group_id) if workspace_group_id is not None else None),
@@ -3891,7 +3904,7 @@ class PostgresStore(SandboxStore):
         with self._lock, self._conn() as con, con.cursor() as cur:
             cur.execute(
                 (
-                    "SELECT id,user_id,sandbox_session_id,run_id,ssh_host,ssh_port,ssh_user,ssh_private_key,"
+                    "SELECT id,user_id,sandbox_session_id,run_id,ssh_host,ssh_port,ssh_user,ssh_private_key,ssh_host_public_key,"
                     "persona_id,workspace_id,workspace_group_id,scope_snapshot_id,created_at,updated_at "
                     "FROM sandbox_acp_sessions WHERE id=%s"
                 ),

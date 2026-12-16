@@ -122,6 +122,12 @@ def test_postgres_store_adds_missing_columns(monkeypatch):
             )
             cur.execute(
                 """
+                CREATE TABLE sandbox_acp_sessions (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT,
+                    created_at DOUBLE PRECISION,
+                    updated_at DOUBLE PRECISION
+                );
                 CREATE TABLE sandbox_usage (
                     user_id TEXT PRIMARY KEY,
                     artifact_bytes BIGINT
@@ -164,10 +170,19 @@ def test_postgres_store_adds_missing_columns(monkeypatch):
             assert "sandbox_session_id" in acp_cols
             assert "run_id" in acp_cols
             assert "ssh_private_key" in acp_cols
+            assert "ssh_host_public_key" in acp_cols
             assert "persona_id" in acp_cols
             assert "workspace_id" in acp_cols
             assert "workspace_group_id" in acp_cols
             assert "scope_snapshot_id" in acp_cols
+
+    for run_id, pin in (("run-a", "pin-a"), ("run-b", "pin-b"), ("legacy", None)):
+        st.put_acp_session_control(
+            session_id="test-acp", user_id="user-1", sandbox_session_id="sandbox", run_id=run_id,
+            ssh_host_public_key=pin,
+        )
+        control = st.get_acp_session_control("test-acp")
+        assert control and control["run_id"] == run_id and control["ssh_host_public_key"] == pin
 
 
 @pytest.mark.integration
