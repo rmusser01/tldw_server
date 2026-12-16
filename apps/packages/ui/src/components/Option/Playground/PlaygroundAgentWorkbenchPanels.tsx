@@ -230,17 +230,45 @@ export const ConnectedFleetPanel: React.FC = () => {
     [config]
   )
 
+  const updateWorktree = (id: string, changes: Partial<WorktreeSummary>) => {
+    if (!activeWorkspaceId) return
+    const latest = useAgentWorkbenchStore.getState().worktreesByWorkspaceId[activeWorkspaceId]
+    const original = worktrees.find(w => w.worktree_id === id)
+    if (!original || !latest?.includes(original)) return
+    setWorktrees(activeWorkspaceId, latest.map(w => w === original ? { ...w, ...changes } : w))
+  }
+
+  const refreshWorktrees = async (result: { worktree_id: string; status: string }) => {
+    if (!api || !activeWorkspaceId) return
+    const refreshed = await api.listWorkspaceWorktrees(activeWorkspaceId).catch(() => null)
+    if (refreshed && useAgentWorkbenchStore.getState().worktreesByWorkspaceId[activeWorkspaceId] === worktrees) {
+      setWorktrees(activeWorkspaceId, refreshed.worktrees)
+    } else {
+      updateWorktree(result.worktree_id, { status: result.status })
+    }
+    return { refreshFailed: !refreshed }
+  }
+
   return (
     <WorkbenchFleetPanel
+      key={JSON.stringify([activeSessionId, activeWorkspaceId])}
+      disconnected={!api}
       parentSessionId={activeSessionId}
       childrenRuns={childrenRuns}
       worktrees={worktrees}
       usage={activeRun?.usage}
       onCancelChild={async (childId) => {
         if (!api || !activeSessionId) return
-        await api.cancelFleetChild(activeSessionId, childId)
+        const { child } = await api.cancelFleetChild(activeSessionId, childId)
         const refreshed = await api.listFleetChildren(activeSessionId).catch(() => null)
-        if (refreshed) setFleetChildren(activeSessionId, refreshed.children)
+        const latest = useAgentWorkbenchStore.getState().fleetByParentSessionId[activeSessionId]
+        if (refreshed && latest === childrenRuns) {
+          setFleetChildren(activeSessionId, refreshed.children)
+        } else if (latest) {
+          const original = childrenRuns.find(run => run.child_id === childId)
+          setFleetChildren(activeSessionId, latest.map(run => run === original ? child : run))
+        }
+        return { refreshFailed: !refreshed }
       }}
       onSteerChild={async (childId, content) => {
         if (!api || !activeSessionId) return
@@ -253,22 +281,15 @@ export const ConnectedFleetPanel: React.FC = () => {
       onPreviewWorktreeDiff={async (worktreeId) => {
         if (!api || !activeWorkspaceId) return
         const diffed = await api.diffWorkspaceWorktree(activeWorkspaceId, worktreeId)
-        setWorktrees(
-          activeWorkspaceId,
-          worktrees.map((w) => (w.worktree_id === worktreeId ? diffed : w))
-        )
+        updateWorktree(worktreeId, diffed)
       }}
       onApplyWorktree={async (worktreeId, baseCommit) => {
         if (!api || !activeWorkspaceId) return
-        await api.applyWorkspaceWorktree(activeWorkspaceId, worktreeId, baseCommit)
-        const refreshed = await api.listWorkspaceWorktrees(activeWorkspaceId).catch(() => null)
-        if (refreshed) setWorktrees(activeWorkspaceId, refreshed.worktrees)
+        return refreshWorktrees(await api.applyWorkspaceWorktree(activeWorkspaceId, worktreeId, baseCommit))
       }}
       onDiscardWorktree={async (worktreeId) => {
         if (!api || !activeWorkspaceId) return
-        await api.discardWorkspaceWorktree(activeWorkspaceId, worktreeId)
-        const refreshed = await api.listWorkspaceWorktrees(activeWorkspaceId).catch(() => null)
-        if (refreshed) setWorktrees(activeWorkspaceId, refreshed.worktrees)
+        return refreshWorktrees(await api.discardWorkspaceWorktree(activeWorkspaceId, worktreeId))
       }}
     />
   )

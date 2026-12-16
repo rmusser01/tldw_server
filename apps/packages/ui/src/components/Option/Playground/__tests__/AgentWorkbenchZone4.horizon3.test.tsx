@@ -28,6 +28,96 @@ const snapshot = {
 }
 
 describe("Horizon 3.7 Zone 4 Agent Workbench Tabs & Route Consolidation", () => {
+  it.each([
+    ["Cancel", "cancelFleetChild"],
+    ["View Diff", "diffWorkspaceWorktree"],
+    ["Discard", "discardWorkspaceWorktree"],
+    ["Confirm Apply", "applyWorkspaceWorktree"]
+  ] as const)("makes a rejected %s retryable without leaking server text", async (label, method) => {
+    seedFleet()
+    vi.spyOn(AgentWorkbenchApiClient.prototype, method).mockRejectedValue(new AgentWorkbenchApiError("private", 403))
+    render(<ConnectedFleetPanel />)
+    if (label === "Confirm Apply") fireEvent.click(screen.getByText("Apply to Workspace"))
+    fireEvent.click(screen.getByText(label))
+    expect(await screen.findByRole("alert")).toHaveTextContent("permission")
+    expect(screen.getByRole("alert")).not.toHaveTextContent("private")
+    expect(screen.getByText(label)).not.toHaveAttribute("aria-disabled", "true")
+  })
+
+  it("does not restore a stale worktree after a late comparison", async () => {
+    seedFleet()
+    const original = useAgentWorkbenchStore.getState().worktreesByWorkspaceId.ws[0]
+    vi.spyOn(AgentWorkbenchApiClient.prototype, "diffWorkspaceWorktree").mockResolvedValue(original)
+    render(<ConnectedFleetPanel />)
+    fireEvent.click(screen.getByText("View Diff"))
+    useAgentWorkbenchStore.getState().setWorktrees("ws", [{ ...original, status: "discarded" }])
+    await waitFor(() => expect(screen.getByText(/Status: discarded/)).toBeVisible())
+    expect(screen.queryByText("View Diff")).toBeNull()
+  })
+
+  function seedFleet() {
+    const store = useAgentWorkbenchStore.getState()
+    store.setActiveSessionId("s")
+    store.setActiveWorkspaceBinding({ workspaceId: "ws" })
+    store.setFleetChildren("s", [{
+      child_id: "c", parent_session_id: "s", child_session_id: "child",
+      label: "Worker", status: "running", consent_scope: "child_isolated",
+      used_tokens: 0, result_summary: "", created_at: "2026-12-05T00:00:00Z"
+    }])
+    store.setWorktrees("ws", [{
+      worktree_id: "w", workspace_id: "ws", parent_session_id: "s",
+      child_session_id: "child", branch_name: "branch", worktree_path: "/tmp/w",
+      base_commit: "abc", status: "active"
+    }])
+  }
+
+  it("retains rejected instructions and preserves edits during a successful retry", async () => {
+    seedFleet()
+    let finish!: () => void
+    const steer = vi.spyOn(AgentWorkbenchApiClient.prototype, "steerFleetChild")
+      .mockRejectedValueOnce(new AgentWorkbenchApiError("private", 429))
+      .mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({}) }))
+    render(<ConnectedFleetPanel />)
+    const input = screen.getByRole("textbox")
+    const send = screen.getByRole("button", { name: "Steer" })
+    fireEvent.change(input, { target: { value: "check tests" } })
+    fireEvent.click(send)
+    expect(input).toHaveValue("check tests")
+    expect(await screen.findByRole("alert")).toHaveTextContent("Wait a moment")
+    expect(screen.getByRole("alert")).not.toHaveTextContent("private")
+    fireEvent.click(send)
+    fireEvent.click(send)
+    expect(send).toHaveAttribute("aria-busy", "true")
+    expect(steer).toHaveBeenCalledTimes(2)
+    fireEvent.change(input, { target: { value: "next" } })
+    finish()
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("queued"))
+    expect(input).toHaveValue("next")
+  })
+
+  it("keeps confirmed worktree state when the list cannot refresh", async () => {
+    seedFleet()
+    vi.spyOn(AgentWorkbenchApiClient.prototype, "applyWorkspaceWorktree")
+      .mockResolvedValue({ worktree_id: "w", status: "applied", patch_bytes: 12 })
+    vi.spyOn(AgentWorkbenchApiClient.prototype, "listWorkspaceWorktrees")
+      .mockRejectedValue(new Error("private"))
+    render(<ConnectedFleetPanel />)
+    fireEvent.click(screen.getByText("Apply to Workspace"))
+    fireEvent.click(screen.getByText("Confirm Apply"))
+    expect(await screen.findByRole("alert")).toHaveTextContent(/applied.*refresh/i)
+    expect(screen.getByText(/Status: applied/)).toBeVisible()
+    expect(screen.queryByText("Apply to Workspace")).toBeNull()
+  })
+
+  it("disables disconnected actions and explains how to reconnect", () => {
+    seedFleet()
+    connection.available = false
+    render(<ConnectedFleetPanel />)
+    expect(screen.getByText("Cancel")).toBeDisabled()
+    expect(screen.getByText("Discard")).toBeDisabled()
+    expect(screen.getByRole("status")).toHaveTextContent(/connect/i)
+  })
+
   beforeEach(() => {
     useAgentWorkbenchStore.getState().reset()
     browserExecutionHost.resetForTests()

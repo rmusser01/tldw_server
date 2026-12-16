@@ -1,4 +1,18 @@
 {
+  "fleetPanel": {
+    "disconnected": "Connect to the server to manage subagents and worktrees.",
+    "refresh": "Could not refresh the list. Check its status before making more changes.",
+    "steer": "Instruction queued.",
+    "steerFailed": "Could not confirm the instruction.",
+    "cancel": "Cancellation requested.",
+    "cancelFailed": "Could not confirm cancellation.",
+    "preview": "Worktree comparison loaded.",
+    "previewFailed": "Could not load the worktree comparison.",
+    "apply": "Worktree applied.",
+    "applyFailed": "Could not confirm the worktree changes.",
+    "discard": "Worktree discarded.",
+    "discardFailed": "Could not confirm worktree removal."
+  },
   "terminalPanel": {
     "cleanup": "Terminal closed, but some processes may still be running. Check running processes.",
     "disconnected": "Connect to the server to manage terminals.",
