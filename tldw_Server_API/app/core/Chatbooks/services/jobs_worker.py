@@ -44,6 +44,7 @@ from typing import Any
 
 from loguru import logger
 
+import tldw_Server_API.app.core.LLM_Calls.bounded_daemon as bounded_daemon
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import resolve_user_id_value
 from tldw_Server_API.app.core.Chatbooks.chatbook_models import (
     FULL_ACCOUNT_EXPORT_MODE,
@@ -69,7 +70,6 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGD
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerSDK
-from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 
 _CHATBOOKS_DOMAIN = "chatbooks"
 _MAX_HYDRATION_JOB_WARNINGS = 100
@@ -597,7 +597,7 @@ async def _dispatch_job(service: ChatbookService, job: dict[str, Any], payload: 
     if action == OPENWEBUI_ATTACHMENT_HYDRATION_JOB_TYPE:
         # A cancelled to_thread call continues running. Drain it before releasing
         # the attempt, as leased_execution.execute does for imports and exports.
-        return await await_owned_worker(_handle_openwebui_attachment_hydration(service, payload, job))
+        return await bounded_daemon.await_owned_worker(_handle_openwebui_attachment_hydration(service, payload, job))
 
     chatbooks_job_id = str(payload.get("chatbooks_job_id") or "").strip()
     if not chatbooks_job_id:
