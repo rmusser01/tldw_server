@@ -1940,7 +1940,8 @@ async def _build_users_listing(user_id: Any, **options: Any) -> dict[str, Any]:
     the override itself from one snapshot for both discovery and publication, so a denied default model
     cannot hide the provider. All other entries use the server's policy.
     """
-    overrides = _llm_provider_overrides.get_llm_provider_overrides_snapshot()
+    snapshot = _llm_provider_overrides.capture_catalog_snapshot()
+    overrides = snapshot.overrides
     own_keys: dict[str, Any] = {}
     if isinstance(user_id, int):
         for provider in sorted(CLOUD_MODEL_PROVIDERS):
@@ -1954,7 +1955,7 @@ async def _build_users_listing(user_id: Any, **options: Any) -> dict[str, Any]:
         **options, credentials=_ProviderListingCredentials(own_keys=own_keys, overrides=overrides),
     )
     try:
-        _llm_provider_overrides.ensure_catalog_snapshot_healthy()
+        snapshot.ensure_healthy()
         return _llm_provider_overrides.apply_llm_provider_overrides_to_listing(
             listing, overrides=overrides, own_key_providers=frozenset(own_keys),
         )
