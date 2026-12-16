@@ -53,6 +53,117 @@ async def test_no_positive_recheck_preserves_original(monkeypatch, summary) -> N
     assert not result.verification_available
 
 
+@pytest.mark.parametrize(
+    "judgments",
+    [
+        [{"id": "new"}],
+        [{"label": "refuted"}],
+        [{"label": "nei"}],
+        [{"label": "unknown"}],
+        [{"label": ["supported"]}],
+        [{"label": "supported"}, {"label": "refuted"}],
+    ],
+)
+async def test_repair_requires_verdicts_consistent_with_summary(monkeypatch, judgments) -> None:
+    monkeypatch.setattr(pv, "AnswerGenerator", Generator)
+
+    async def run(**kwargs: Any) -> dict:
+        return {"claims": judgments, "summary": dict(GOOD, supported=len(judgments))}
+
+    outcome = await pv.PostGenerationVerifier(claims_runner=run).verify_and_maybe_fix(
+        "question", "original", [], existing_claims=[{"id": "old"}], existing_summary=BAD
+    )
+    assert not outcome.fixed and outcome.new_answer is None
+    assert outcome.failure_code == "invalid_recheck"
+    assert outcome.claims == [{"id": "old"}] and outcome.summary == BAD
+
+
+@pytest.mark.parametrize("answer", [None, [], 7])
+async def test_invalid_regeneration_skips_recheck(monkeypatch, answer) -> None:
+    class InvalidGenerator(Generator):
+        async def generate(self, **kwargs: Any) -> Any:
+            return answer
+
+    async def run(**kwargs: Any) -> dict:
+        raise AssertionError("invalid generation must not reach the recheck")
+
+    monkeypatch.setattr(pv, "AnswerGenerator", InvalidGenerator)
+    outcome = await pv.PostGenerationVerifier(claims_runner=run).verify_and_maybe_fix(
+        "question", "original", [], existing_claims=[{"id": "old"}], existing_summary=BAD
+    )
+    assert not outcome.fixed and outcome.new_answer is None
+    assert outcome.reason == "regen_failed"
+
+
+@pytest.mark.parametrize(
+    "candidate,adopted",
+    [
+        (pv.VerificationOutcome(0, 0, 0, False, reason="no_claims"), False),
+        (pv.VerificationOutcome(0, 1, 0, False, verification_available=False), False),
+        (
+            pv.VerificationOutcome(
+                0.5,
+                2,
+                1,
+                False,
+                claims=[{"label": "supported"}, {"label": "nei"}],
+                summary={"supported": 1, "refuted": 0, "nei": 1},
+            ),
+            False,
+        ),
+        (pv.VerificationOutcome(0, 1, 0, False, claims=[{"label": "refuted"}], summary=GOOD), False),
+        (pv.VerificationOutcome(0, 1, 0, False, claims=[{"label": "supported"}], summary=GOOD), True),
+    ],
+)
+async def test_adaptive_rerun_publishes_only_verified_replacements(
+    monkeypatch: pytest.MonkeyPatch, candidate: pv.VerificationOutcome, adopted: bool
+) -> None:
+    doc = Document(id="1", content="source", metadata={})
+    answers = iter(["Original.", "Replacement."])
+    outcomes = iter([pv.VerificationOutcome(1, 1, 1, False), candidate])
+
+    class Retriever:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        async def retrieve(self, *args: Any, **kwargs: Any) -> list:
+            return [doc]
+
+    class RerunGenerator(Generator):
+        async def generate(self, **kwargs: Any) -> dict:
+            return {"answer": next(answers)}
+
+    class Verifier(Generator):
+        async def verify_and_maybe_fix(self, **kwargs: Any) -> pv.VerificationOutcome:
+            return next(outcomes)
+
+    monkeypatch.setattr(up, "MultiDatabaseRetriever", Retriever)
+    monkeypatch.setattr(up, "AnswerGenerator", RerunGenerator)
+    monkeypatch.setattr(up, "PostGenerationVerifier", Verifier)
+    result = await up.unified_rag_pipeline(
+        query="question",
+        sources=["media_db"],
+        search_mode="fts",
+        enable_cache=False,
+        enable_reranking=False,
+        enable_generation=True,
+        enable_post_verification=True,
+        adaptive_rerun_on_low_confidence=True,
+        low_confidence_behavior="decline",
+    )
+    assert result.metadata["adaptive_rerun"]["adopted"] is adopted
+    if not adopted:
+        assert "Insufficient evidence" in result.generated_answer
+        return
+    assert result.generated_answer == "Replacement."
+    info = result.metadata["post_verification"]
+    assert info["fixed"] and info["unsupported_count"] == 0
+    assert info["original"]["unsupported_count"] == 1
+    assert result.metadata["claims"] == candidate.claims
+    assert result.metadata["factuality"] == GOOD
+    assert result.metadata.get("generation_gate", {}).get("reason") != "nli_low_confidence"
+
+
 async def test_no_factual_claims_is_explicit() -> None:
     outcome = await pv.PostGenerationVerifier().verify_and_maybe_fix(
         "question",
@@ -154,7 +265,7 @@ async def test_request_registry_scopes_claims_and_repair(monkeypatch, case: str)
                 return {"claims": [{"id": "old"}], "summary": BAD}
             if case in {"ask", "decline"}:
                 raise RuntimeError("recheck unavailable")
-            return {"claims": [{"id": "new"}], "summary": GOOD}
+            return {"claims": [{"id": "new", "label": "supported"}], "summary": GOOD}
 
     async def build(self: Any) -> tuple:
         return Claims(), None, {"used": False}
@@ -202,7 +313,7 @@ async def test_request_registry_scopes_claims_and_repair(monkeypatch, case: str)
     assert result.generated_answer == "Repaired."
     assert info["fixed"] and info["unsupported_count"] == 0
     assert info["original"]["unsupported_count"] == 1
-    assert result.metadata["claims"] == [{"id": "new"}]
+    assert result.metadata["claims"] == [{"id": "new", "label": "supported"}]
     assert result.metadata["factuality"] == GOOD
 
 
@@ -249,7 +360,9 @@ async def test_citation_refresh_does_not_repeat_filtering_or_chain_extraction(mo
     document = Document(id="new", content="repaired", metadata={})
     result = SimpleNamespace(documents=[document], errors=[], metadata={}, timings={})
     state = SimpleNamespace(query="question", result=result, top_k=1)
-    citations = SimpleNamespace(academic_citations=["refreshed"], chunk_citations=[], inline_markers={}, citation_map={})
+    citations = SimpleNamespace(
+        academic_citations=["refreshed"], chunk_citations=[], inline_markers={}, citation_map={}
+    )
     generator = SimpleNamespace(
         generate_citations=AsyncMock(return_value=citations), generate_citations_with_chains=AsyncMock()
     )

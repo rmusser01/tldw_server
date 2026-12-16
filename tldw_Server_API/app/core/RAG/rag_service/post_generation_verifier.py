@@ -16,10 +16,10 @@ from __future__ import annotations
 
 import asyncio
 import inspect
-from copy import copy
 import os
 import time
 from collections.abc import Iterator
+from copy import copy
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable, Optional, cast
 
@@ -177,6 +177,20 @@ def _counts(summary: Any) -> tuple[int, int] | None:
             return None
         counts.append(value)
     return sum(counts), counts[1] + counts[2]
+
+
+def recheck_counts(summary: Any, judgments: Any) -> tuple[int, int] | None:
+    """A positive summary must agree with the verdicts for the replacement."""
+    counts = _counts(summary)
+    if counts is None or not isinstance(judgments, list) or not judgments:
+        return None
+    observed = {"supported": 0, "refuted": 0, "nei": 0}
+    for claim in judgments:
+        label = claim.get("label") if isinstance(claim, dict) else None
+        if not isinstance(label, str) or label not in observed:
+            return None
+        observed[label] += 1
+    return counts if all(summary[key] == count for key, count in observed.items()) else None
 
 
 @dataclass
@@ -843,7 +857,7 @@ class PostGenerationVerifier:
                     context = "\n\n".join([getattr(d, "content", "") for d in new_docs])
                     _check_deadline(deadline)
                     maybe = await gen.generate(query=query, context=context, prompt_template=None, max_tokens=500)
-                    new_answer = maybe.get("answer") if isinstance(maybe, dict) else str(maybe)
+                    new_answer = maybe.get("answer") if isinstance(maybe, dict) else maybe
                 else:
                     new_answer = None
             except LLMPolicyRefusal:
@@ -874,15 +888,9 @@ class PostGenerationVerifier:
                 logger.debug(f"Adaptive recheck failed: {_safe_exception_label(e)}")
                 return outcome.unavailable("recheck_failed")
 
-            counts = _counts(sum2)
             judgments = run2.get("claims")
-            if (
-                not counts
-                or not counts[0]
-                or not isinstance(judgments, list)
-                or len(judgments) != counts[0]
-                or not all(isinstance(claim, dict) and claim for claim in judgments)
-            ):
+            counts = recheck_counts(sum2, judgments)
+            if counts is None:
                 return outcome.unavailable("invalid_recheck")
             checked, rejected = counts
             if rejected < checked and rejected / checked <= self._threshold:

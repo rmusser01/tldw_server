@@ -58,7 +58,7 @@ Request-level dominates: `search_mode` (fts|vector|hybrid), `fts_level`, `hybrid
 
 With `enable_post_verification`, targeted media lookups honor the resolved sources, selected media IDs, workspace and index namespace. Requests with keyword, date or knowledge-strip filters reuse the filtered documents. Missing backends and empty searches keep the base evidence.
 
-A repair replaces the answer only after a nonempty set of judgments supports it within the configured threshold. The returned claims, counts and citations describe the replacement. `post_verification.original` preserves the original judgments. A check with no factual claims reports `no_claims`.
+A repair replaces the answer only after a nonempty set of judgments supports it within the configured threshold. Every verdict must be labeled `supported`, `refuted` or `nei`, and their counts must match the recheck summary. The returned claims, counts and citations describe the replacement. `post_verification.original` preserves the original judgments. A check with no factual claims reports `no_claims`. An optional full-pipeline rerun must also produce an available check with at least one supported claim and meet the threshold before it can replace the answer.
 
 `adaptive_time_budget_sec` covers the initial check, rewrites, retrieval, generation and recheck together. Zero skips provider work. Expiry keeps the original answer and reports `time_budget_exhausted` with verification unavailable. A provider call already in flight can finish cleanup after the timeout.
 

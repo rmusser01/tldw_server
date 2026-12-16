@@ -720,7 +720,7 @@ async def test_adaptive_fix_success_metric_fallback_log_redacts_exception_detail
                 "summary": {"supported": 0, "refuted": 1, "nei": 1},
             }
         return {
-            "claims": [{"id": "c1"}],
+            "claims": [{"id": "c1", "label": "supported"}],
             "summary": {"supported": 1, "refuted": 0, "nei": 0},
         }
 
