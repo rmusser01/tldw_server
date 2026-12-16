@@ -37,7 +37,7 @@ import {
 import { WikilinkSuggestionList } from '@/components/Notes/WikilinkSuggestionList'
 import NotesConflictDiffModal from '@/components/Notes/NotesConflictDiffModal'
 import NotesInspectorRail, { type NotesInspectorTab } from '@/components/Notes/NotesInspectorRail'
-import { useComposerCombobox } from '@/hooks/useComposerCombobox'
+import { handleSuggestionKey, isComposerComposing, useComposerCombobox } from '@/hooks/useComposerCombobox'
 import type {
   NoteTask,
   NoteTaskActivityEvent,
@@ -652,7 +652,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
   const [inspectorTab, setInspectorTab] = React.useState<NotesInspectorTab>('all')
   const [richWikilinkQuery, setRichWikilinkQuery] = React.useState<ActiveWikilinkQuery | null>(null)
   const [richWikilinkDismissedKey, setRichWikilinkDismissedKey] = React.useState<string | null>(null)
-  const [richWikilinkIndex, setRichWikilinkIndex] = React.useState(0)
+  const [requestedRichWikilinkIndex, setRichWikilinkIndex] = React.useState(0)
 
   const detectRichWikilink = React.useCallback(() => {
     if (editorDisabled || editorInputMode !== 'wysiwyg') {
@@ -764,40 +764,32 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
       }
     : undefined
 
+  const richWikilinkIndex = Math.min(requestedRichWikilinkIndex, Math.max(0, richWikilinkSuggestions.length - 1))
+  const richWikilinkSuggestionsOpen =
+    Boolean(activeRichWikilink) &&
+    (richWikilinkSuggestions.length > 0 ||
+      Boolean(onCreateNoteFromWikilink && activeRichWikilink?.query.trim()))
+
   const handleRichEditorKeyDown = React.useCallback(
     (event: React.KeyboardEvent<HTMLDivElement>) => {
-      if (activeRichWikilink && richWikilinkSuggestions.length > 0) {
-        if (event.key === 'ArrowDown') {
-          event.preventDefault()
-          setRichWikilinkIndex((current) => (current + 1) % richWikilinkSuggestions.length)
-          return
-        }
-        if (event.key === 'ArrowUp') {
-          event.preventDefault()
-          setRichWikilinkIndex((current) =>
-            current === 0 ? richWikilinkSuggestions.length - 1 : current - 1
-          )
-          return
-        }
-        if (event.key === 'Enter' || event.key === 'Tab') {
-          event.preventDefault()
-          const picked =
-            richWikilinkSuggestions[
-              Math.max(0, Math.min(richWikilinkIndex, richWikilinkSuggestions.length - 1))
-            ]
-          if (picked) applyRichWikilinkSuggestion(picked)
-          return
-        }
-        if (event.key === 'Escape') {
-          event.preventDefault()
-          if (richWikilinkKey) setRichWikilinkDismissedKey(richWikilinkKey)
-          return
-        }
-      }
+      if (editorDisabled || event.defaultPrevented || isComposerComposing(event)) return
+      if (
+        richWikilinkSuggestionsOpen &&
+        handleSuggestionKey(event, {
+          items: richWikilinkSuggestions,
+          activeIndex: richWikilinkIndex,
+          setActiveIndex: setRichWikilinkIndex,
+          select: applyRichWikilinkSuggestion,
+          dismiss: () => {
+            if (richWikilinkKey) setRichWikilinkDismissedKey(richWikilinkKey)
+          }
+        })
+      ) return
       handleWysiwygKeyDown(event)
     },
     [
-      activeRichWikilink,
+      editorDisabled,
+      richWikilinkSuggestionsOpen,
       applyRichWikilinkSuggestion,
       handleWysiwygKeyDown,
       richWikilinkIndex,
@@ -805,11 +797,6 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
       richWikilinkSuggestions,
     ]
   )
-
-  const richWikilinkSuggestionsOpen =
-    Boolean(activeRichWikilink) &&
-    (richWikilinkSuggestions.length > 0 ||
-      Boolean(onCreateNoteFromWikilink && activeRichWikilink?.query.trim()))
 
   // The note textarea points into its [[wikilink]] suggestions; it stays a textbox (AX-12).
   const wikilinkSuggestionsOpen =

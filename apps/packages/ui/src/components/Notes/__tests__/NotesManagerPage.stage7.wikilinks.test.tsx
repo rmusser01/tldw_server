@@ -311,6 +311,50 @@ describe("NotesManagerPage stage 7 wikilinks", { timeout: 60_000 }, () => {
   const getEditor = () =>
     screen.getByPlaceholderText("Write your note here... (Markdown supported)")
 
+  const openWikilink = async (mode: string, value: string) => {
+    renderPage()
+    if (mode === "Markdown") {
+      const textarea = getEditor()
+      fireEvent.change(textarea, { target: { value } })
+      return textarea
+    }
+    fireEvent.click(screen.getByTestId("notes-input-mode-wysiwyg"))
+    const editor = await screen.findByTestId("notes-wysiwyg-editor")
+    editor.focus()
+    editor.textContent = value
+    window.getSelection()?.collapse(editor.firstChild, value.length)
+    fireEvent.keyUp(editor, { key: value.slice(-1) })
+    return editor
+  }
+
+  it.each(["Markdown", "Rich"])("%s preserves native editing keys during wikilink selection", async (mode) => {
+    const editor = await openWikilink(mode, "[[Li")
+    const list = await screen.findByTestId("notes-wikilink-suggestions")
+    expect(list).toHaveTextContent("Linked note")
+    for (const key of [
+      { key: "Enter", isComposing: true },
+      { key: "Escape", keyCode: 229 },
+      { key: "ArrowUp", shiftKey: true },
+      { key: "Tab", shiftKey: true },
+      { key: "Enter", shiftKey: true }
+    ]) {
+      expect(fireEvent.keyDown(editor, key)).toBe(true)
+      expect(list).toBeInTheDocument()
+    }
+    expect(fireEvent.keyDown(editor, { key: "Tab" })).toBe(false)
+    if (mode === "Markdown") expect(editor).toHaveValue("[[Linked note]]")
+    else expect(editor).toHaveTextContent("[[Linked note]]")
+  })
+
+  it.each(["Markdown", "Rich"])("%s dismisses a create-only offer without editing", async (mode) => {
+    const editor = await openWikilink(mode, "[[Novel title")
+    const create = await screen.findByTestId("notes-wikilink-suggestion-create")
+    fireEvent.keyDown(editor, { key: "Escape" })
+    expect(create).not.toBeInTheDocument()
+    if (mode === "Markdown") expect(editor).toHaveValue("[[Novel title")
+    else expect(editor).toHaveTextContent("[[Novel title")
+  })
+
   it("shows wikilink suggestions and inserts selected title", async () => {
     renderPage()
 

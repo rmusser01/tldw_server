@@ -7,6 +7,7 @@ import { requestScopeFields } from '@/services/tldw/domains/service-prompts'
 import { createServicePromptScopeChangedError } from '@/services/tldw/service-prompt-scope-error'
 import { connectionAuthoritiesMatch, deriveConnectionAuthorityId, deriveSingleUserApiKeyCredentialScope } from '@/services/chat-surface-scope'
 import { createNotesGraphAuthorityScope } from './useNotesGraphAuthorityScope'
+import { handleSuggestionKey, isComposerComposing } from '@/hooks/useComposerCombobox'
 import { useDebounce } from '@/hooks/useDebounce'
 import type { NoteListItem } from '@/components/Notes/notes-manager-types'
 import type { ActiveWikilinkQuery, WikilinkCandidate, WikilinkResolutions } from '@/components/Notes/wikilinks'
@@ -409,51 +410,34 @@ export function useNotesWikilinks(deps: UseNotesWikilinksDeps) {
 
   const handleEditorKeyDown = React.useCallback(
     (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
-      if (editorDisabled || event.currentTarget.readOnly || event.nativeEvent.isComposing) return
-      if (!activeWikilinkQuery || wikilinkSuggestions.length === 0) {
-        if (event.key !== 'Enter' || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return
-        const next = continueMarkdownList(content, event.currentTarget.selectionStart, event.currentTarget.selectionEnd)
-        if (!next) return
-        event.preventDefault()
-        setContentDirty(next.content)
-        setEditorCursorIndex(next.cursor)
-        window.requestAnimationFrame(() => {
-          const textarea = contentTextareaRef.current
-          if (!textarea) return
-          textarea.focus({ preventScroll: true })
-          textarea.setSelectionRange(next.cursor, next.cursor)
-          resizeEditorTextarea()
+      if (editorDisabled || event.currentTarget.readOnly || event.defaultPrevented || isComposerComposing(event)) return
+      if (
+        activeWikilinkQuery &&
+        (wikilinkSuggestions.length > 0 || activeWikilinkQuery.query.trim()) &&
+        handleSuggestionKey(event, {
+          items: wikilinkSuggestions,
+          activeIndex: wikilinkSelectionIndex,
+          setActiveIndex: setWikilinkSelectionIndex,
+          select: applyWikilinkSuggestion,
+          dismiss: () => {
+            if (rawWikilinkKey) setDismissedWikilinkKey(rawWikilinkKey)
+          }
         })
-        return
-      }
-      if (event.key === 'ArrowDown') {
-        event.preventDefault()
-        setWikilinkSelectionIndex((current) => (current + 1) % wikilinkSuggestions.length)
-        return
-      }
-      if (event.key === 'ArrowUp') {
-        event.preventDefault()
-        setWikilinkSelectionIndex((current) =>
-          current === 0 ? wikilinkSuggestions.length - 1 : current - 1
-        )
-        return
-      }
-      if (event.key === 'Enter' || event.key === 'Tab') {
-        event.preventDefault()
-        const candidate =
-          wikilinkSuggestions[Math.max(0, Math.min(wikilinkSelectionIndex, wikilinkSuggestions.length - 1))]
-        if (!candidate) return
-        applyWikilinkSuggestion(candidate)
-        return
-      }
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        // Dismiss the suggestion popover in place without jumping the caret backwards.
-        if (rawWikilinkKey) {
-          setDismissedWikilinkKey(rawWikilinkKey)
-        }
-        return
-      }
+      ) return
+
+      if (event.key !== 'Enter' || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return
+      const next = continueMarkdownList(content, event.currentTarget.selectionStart, event.currentTarget.selectionEnd)
+      if (!next) return
+      event.preventDefault()
+      setContentDirty(next.content)
+      setEditorCursorIndex(next.cursor)
+      window.requestAnimationFrame(() => {
+        const textarea = contentTextareaRef.current
+        if (!textarea) return
+        textarea.focus({ preventScroll: true })
+        textarea.setSelectionRange(next.cursor, next.cursor)
+        resizeEditorTextarea()
+      })
     },
     [activeWikilinkQuery, applyWikilinkSuggestion, content, contentTextareaRef, editorDisabled, rawWikilinkKey, resizeEditorTextarea, setContentDirty, setEditorCursorIndex, wikilinkSelectionIndex, wikilinkSuggestions]
   )

@@ -45,7 +45,7 @@ export const useComposerCombobox = ({
 }
 
 /** Check before editing a collapsed draft, navigating suggestions or submitting. */
-export const isComposerComposing = (event: React.KeyboardEvent, typing: boolean) =>
+export const isComposerComposing = (event: React.KeyboardEvent, typing = false) =>
   typing || event.nativeEvent.isComposing || event.keyCode === 229 ||
   event.key === "Process" || event.key === "229"
 
