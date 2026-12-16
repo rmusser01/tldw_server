@@ -3,7 +3,7 @@ import React from "react"
 import { useTranslation } from "react-i18next"
 import { useNavigate } from "react-router-dom"
 
-import { markdownLineToPlainText } from "@/utils/plain-text-preview"
+import { formatNoteSearchExcerpt } from "@/utils/note-search-preview"
 import {
   buildServerChatPath,
   planServerChatNavigation
@@ -33,19 +33,14 @@ const text = (value: unknown): string => (typeof value === "string" ? value.trim
 const snippetText = (snippet: unknown): string => {
   if (!Array.isArray(snippet)) return ""
 
-  const segments = snippet as Array<{ text?: unknown; match?: unknown } | null>
-  const excerpt = segments
-    .map((segment) => typeof segment?.text === "string" ? segment.text : "")
+  const segments = snippet.flatMap(entry =>
+    typeof entry?.text === "string" ? [{ text: entry.text, match: entry.match === true }] : []
+  )
+  return formatNoteSearchExcerpt(segments)
+    .map(segment => segment.text)
     .join("")
     .replace(/\s+/g, " ")
     .trim()
-
-  const plain = markdownLineToPlainText(excerpt)
-  const hidesMatch = segments.some(
-    (segment) => segment?.match === true && !plain.includes(text(segment.text))
-  )
-
-  return plain && !hidesMatch ? plain : excerpt
 }
 
 /**

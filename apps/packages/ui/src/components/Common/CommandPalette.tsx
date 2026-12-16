@@ -1114,7 +1114,12 @@ export function CommandPalette({
                           <div className="flex-1 min-w-0">
                             <div className="font-medium [overflow-wrap:anywhere] sm:truncate">{cmd.label}</div>
                             {cmd.description && (
-                              <div className="text-xs text-text-subtle truncate">
+                              <div className={cn(
+                                "text-xs text-text-subtle",
+                                cmd.category === "note" || cmd.category === "chat"
+                                  ? "[overflow-wrap:anywhere]"
+                                  : "truncate"
+                              )}>
                                 {cmd.description}
                               </div>
                             )}

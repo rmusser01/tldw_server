@@ -104,6 +104,21 @@ describe("CommandPalette chats and notes (XP-06)", () => {
     expect(groupItems("Chats")[0]).toHaveAttribute("data-target-path", "/chat?chat=c0")
   })
 
+  it("wraps chat and note excerpts so a match at the end remains visible", async () => {
+    const excerpt = "https://example.org/" + "x".repeat(80) + "/manual"
+    const input = await renderPalette([
+      { id: "notes", search: async () => [{ ...item("note", "n1"), description: excerpt }] },
+      { id: "chats", search: async () => [{ ...item("chat", "c1"), description: excerpt }] }
+    ])
+    fireEvent.change(input, { target: { value: "manual" } })
+    const descriptions = await screen.findAllByText(excerpt)
+    expect(descriptions).toHaveLength(2)
+    for (const description of descriptions) {
+      expect(description).toHaveClass("[overflow-wrap:anywhere]")
+      expect(description).not.toHaveClass("truncate")
+    }
+  })
+
   it("cancels a search when the query changes", async () => {
     const first = deferred<CommandItem[]>()
     const signals: AbortSignal[] = []
