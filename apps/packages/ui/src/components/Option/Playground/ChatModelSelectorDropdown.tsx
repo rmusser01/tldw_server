@@ -1,3 +1,4 @@
+import { MODEL_SEARCH_INPUT, focusModelSearchOnOpen, handleModelPickerNavigation } from "@/utils/menu-keyboard"
 import { ProviderIcons } from "@/components/Common/ProviderIcon"
 import { Dropdown, Input, Select, Tooltip } from "antd"
 import { ArrowRight, ChevronDown, GitCompare, HelpCircle } from "lucide-react"
@@ -8,35 +9,6 @@ import type { ModelSortMode } from "@/hooks/playground"
 import type { ComposerModelReadiness } from "./hooks/useComposerModelReadiness"
 import { COMPOSER_TOOLBAR_TOKENS } from "@/components/Chat/composer/composer-toolbar-tokens"
 import { useAnnounce } from "@/components/a11y/LiveAnnouncer"
-
-// The search box, not the scope control's radio inputs, takes focus on open.
-const MODEL_SEARCH_INPUT = 'input:not([type="radio"]):not([type="checkbox"])'
-const MODEL_LIST_ITEM = "[role='menuitem']:not([aria-disabled='true'])"
-
-/**
- * ArrowDown from the search box, or from the Sort control while its own
- * options are closed, moves into the model list; ArrowUp on the first model
- * returns to the search (AX-01). Runs in the capture phase, ahead of the
- * controls' own handlers (a closed Select would open on ArrowDown). Returns
- * true when it moved focus.
- */
-const moveBetweenSearchAndList = (popup: HTMLElement, event: React.KeyboardEvent) => {
-  const target = event.target as HTMLElement
-  const first = popup.querySelector<HTMLElement>(MODEL_LIST_ITEM)
-  if (!first || event.altKey || event.ctrlKey || event.metaKey) return false
-  if (event.key === "ArrowDown") {
-    const entry = target.matches(MODEL_SEARCH_INPUT)
-    const listOpen = target.getAttribute("aria-expanded") === "true"
-    if (!entry || listOpen) return false
-    first.focus()
-    return true
-  }
-  if (event.key === "ArrowUp" && target === first) {
-    popup.querySelector<HTMLInputElement>(MODEL_SEARCH_INPUT)?.focus()
-    return true
-  }
-  return false
-}
 
 type ChatModelSelectorDropdownProps = {
   apiModelLabel: string
@@ -113,18 +85,7 @@ export const ChatModelSelectorDropdown = React.memo(
     }
     React.useEffect(() => {
       if (!modelDropdownOpen) return
-      const openingFocus = document.activeElement
-      let current = true
-      const frame = window.requestAnimationFrame(() => {
-        if (!current || !popupRef.current?.isConnected) return
-        const active = document.activeElement
-        if (active !== openingFocus && active !== document.body) return
-        popupRef.current.querySelector<HTMLInputElement>(MODEL_SEARCH_INPUT)?.focus()
-      })
-      return () => {
-        current = false
-        window.cancelAnimationFrame(frame)
-      }
+      return focusModelSearchOnOpen(popupRef)
     }, [modelDropdownOpen])
     // When no model is selected, the provider connection may well be "Healthy",
     // but showing that green badge next to "Select a model" is contradictory —
@@ -233,11 +194,7 @@ export const ChatModelSelectorDropdown = React.memo(
               }
             }}
             className="flex max-h-[calc(100dvh-16px)] min-w-0 flex-col overflow-y-auto rounded-lg border border-border bg-surface shadow-lg"
-            onKeyDownCapture={(event) => {
-              if (!moveBetweenSearchAndList(event.currentTarget, event)) return
-              event.preventDefault()
-              event.stopPropagation()
-            }}
+            onKeyDownCapture={handleModelPickerNavigation}
             onKeyDown={(event) => {
               // Keep Tab available to the search, sort, menu and help controls.
               if (event.key === "Tab") event.stopPropagation()

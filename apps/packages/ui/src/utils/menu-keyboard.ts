@@ -57,3 +57,48 @@ export const dismissMenuOnKeyDown = (
   if (event.key === "Escape") event.preventDefault()
   dismiss()
 }
+
+// Catalog scope radios can precede the search box.
+export const MODEL_SEARCH_INPUT = 'input:not([type="radio"]):not([type="checkbox"])'
+
+/** Capture before a closed Sort select handles ArrowDown by opening its own list. */
+export function handleModelPickerNavigation(event: KeyboardEvent<HTMLElement>): void {
+  if (
+    (event.key !== "ArrowDown" && event.key !== "ArrowUp") ||
+    event.defaultPrevented || event.nativeEvent.isComposing ||
+    event.shiftKey || event.altKey || event.ctrlKey || event.metaKey
+  ) return
+  const popup = event.currentTarget
+  const target = event.target
+  if (!(target instanceof HTMLElement) || !popup.contains(target)) return
+  const first = popup.querySelector<HTMLElement>('[role="menuitem"]:not([aria-disabled="true"])')
+  if (!first) return
+  let destination: HTMLElement | null
+  if (event.key === "ArrowDown") {
+    if (!target.matches(MODEL_SEARCH_INPUT) || target.getAttribute("aria-expanded") === "true") return
+    destination = first
+  } else {
+    if (target !== first) return
+    destination = popup.querySelector<HTMLInputElement>(MODEL_SEARCH_INPUT)
+  }
+  if (!destination) return
+  event.preventDefault()
+  event.stopPropagation()
+  destination.focus()
+}
+
+/** Wait for the dropdown portal without taking focus back from another control. */
+export function focusModelSearchOnOpen(popupRef: { readonly current: HTMLElement | null }) {
+  const openingFocus = document.activeElement
+  let current = true
+  const frame = window.requestAnimationFrame(() => {
+    if (!current || !popupRef.current?.isConnected) return
+    const active = document.activeElement
+    if (active !== openingFocus && active !== document.body) return
+    popupRef.current.querySelector<HTMLInputElement>(MODEL_SEARCH_INPUT)?.focus()
+  })
+  return () => {
+    current = false
+    window.cancelAnimationFrame(frame)
+  }
+}

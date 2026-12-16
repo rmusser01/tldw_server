@@ -1,3 +1,4 @@
+import { focusModelSearchOnOpen, handleModelPickerNavigation } from "@/utils/menu-keyboard"
 import { useChatModelCatalog } from "@/hooks/useChatModelCatalog"
 import {
   Avatar,
@@ -90,29 +91,21 @@ const ModelSelectBase = (
   const [dropdownOpen, setDropdownOpen] = React.useState(false)
   const triggerRef = React.useRef<HTMLButtonElement | null>(null)
   const searchInputRef = React.useRef<InputRef | null>(null)
-  React.useImperativeHandle(
-    ref,
-    () => ({
-      // Opens the picker and puts keyboard focus in its search box (XS-02).
-      // The menu renders in a portal, so focus must land inside it: leaving it
-      // on the trigger strands keyboard users outside the list.
-      openAndFocus: () => {
-        setDropdownOpen(true)
-        let framesLeft = 10
-        const focusSearch = () => {
-          const input = searchInputRef.current
-          if (input) {
-            input.focus({ preventScroll: true })
-            return
-          }
-          framesLeft -= 1
-          if (framesLeft > 0) window.requestAnimationFrame(focusSearch)
-        }
-        window.requestAnimationFrame(focusSearch)
-      }
-    }),
-    []
-  )
+  const popupRef = React.useRef<HTMLDivElement>(null)
+  React.useEffect(() => {
+    if (dropdownOpen) return focusModelSearchOnOpen(popupRef)
+  }, [dropdownOpen])
+  const closePicker = (restoreFocus: boolean) => {
+    setDropdownOpen(false)
+    setSearchQuery("")
+    if (restoreFocus) triggerRef.current?.focus({ preventScroll: true })
+  }
+  React.useImperativeHandle(ref, () => ({
+    openAndFocus: () => {
+      if (dropdownOpen) searchInputRef.current?.focus({ preventScroll: true })
+      else setDropdownOpen(true)
+    }
+  }), [dropdownOpen])
   const { data, isLoading, isError, refetch } = useChatModelCatalog()
 
   const selectedSelection = React.useMemo(
@@ -252,6 +245,9 @@ const ModelSelectBase = (
                 event.preventDefault()
                 event.stopPropagation()
                 toggleFavorite(model.model)
+              }}
+              onKeyDown={(event) => {
+                if (event.key !== "Escape") event.stopPropagation()
               }}
               aria-label={favoriteTitle}
               title={favoriteTitle}
@@ -449,11 +445,11 @@ const ModelSelectBase = (
       {data && data.length > 0 && (
         <Dropdown
           open={dropdownOpen}
+          destroyOnHidden
+          styles={{ root: { maxWidth: "calc(100vw - 16px)", minWidth: 0 } }}
           onOpenChange={(open) => {
-            setDropdownOpen(open)
-            if (!open) {
-              setSearchQuery("")
-            }
+            if (open) setDropdownOpen(true)
+            else closePicker(Boolean(popupRef.current?.contains(document.activeElement)))
           }}
           menu={{
             items: menuItems,
@@ -462,31 +458,47 @@ const ModelSelectBase = (
             selectable: true
           }}
           popupRender={(menu) => (
-            <div className="w-72">
-              <div className="flex items-center gap-2 px-2 py-2 border-b border-border">
+            <div
+              ref={popupRef}
+              className="w-72 max-w-full max-h-[calc(100dvh-16px)] overflow-y-auto"
+              onKeyDownCapture={handleModelPickerNavigation}
+              onKeyDown={(event) => {
+                // Enter selects on keydown. Avoid a native click on the refocused trigger.
+                if (event.key === "Enter" && event.target instanceof HTMLElement &&
+                    event.target.matches('[role="menuitem"]')) event.preventDefault()
+                if (event.key === "Tab") event.stopPropagation()
+                if (event.key === "Escape") {
+                  event.stopPropagation()
+                  closePicker(true)
+                }
+              }}
+              onBlur={(event) => {
+                // A pointer click on the trigger will toggle the dropdown itself.
+                if (event.relatedTarget && event.relatedTarget !== triggerRef.current &&
+                    !event.currentTarget.contains(event.relatedTarget)) closePicker(false)
+              }}
+            >
+              <div className="flex flex-wrap items-center gap-2 px-2 py-2 border-b border-border">
                 <Input
                   ref={searchInputRef}
                   size="small"
+                  aria-label={t("playground:composer.modelSearchLabel", "Search models")}
                   placeholder={t("modelSelect.searchPlaceholder", "Search models")}
                   value={searchQuery}
                   allowClear
-                  className="flex-1"
-                  autoFocus
+                  className="min-w-0 flex-1 basis-32"
                   onChange={(event) => setSearchQuery(event.target.value)}
                   onKeyDown={(event) => {
-                    event.stopPropagation()
-                    // Escape leaves the picker and returns to the chip, so a
-                    // keyboard user is never stranded in the portal (XS-02).
-                    if (event.key === "Escape") {
+                    if (event.key === "Tab" && event.shiftKey) {
                       event.preventDefault()
-                      setDropdownOpen(false)
-                      setSearchQuery("")
-                      triggerRef.current?.focus()
+                      closePicker(true)
                     }
+                    if (event.key !== "Escape") event.stopPropagation()
                   }}
                 />
                 <Select
                   size="small"
+                  aria-label={t("playground:composer.modelSortLabel", "Sort models")}
                   value={sortMode}
                   onChange={(value) => setSortMode(value as ModelSortMode)}
                   options={[
@@ -505,7 +517,9 @@ const ModelSelectBase = (
                     }
                   ]}
                   className="min-w-[120px]"
-                  onKeyDown={(event) => event.stopPropagation()}
+                  onKeyDown={(event) => {
+                    if (event.key !== "Escape") event.stopPropagation()
+                  }}
                 />
               </div>
               <div className="max-h-[420px] overflow-y-auto no-scrollbar">{menu}</div>
@@ -529,6 +543,7 @@ const ModelSelectBase = (
                     : (t("selectAModel") as string)
               }
               hasPopup="menu"
+              ariaExpanded={dropdownOpen}
               dataTestId="chat-model-select"
               className="min-w-0 max-w-full px-2 text-text-muted">
               <LucideBrain className={`${iconClassName} shrink-0`} />
