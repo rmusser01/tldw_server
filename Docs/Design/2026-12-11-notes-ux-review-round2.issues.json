@@ -17,6 +17,7 @@
       "personas": "long-form writer, student",
       "fix": "Allow Rich editing only when the converter round-trips the note; fix converter in Horizon 1",
       "status": "mitigated",
+      "followup_task": "TASK-16452",
       "fixed_in": {
         "task": "TASK-16403",
         "commit": "7d1562b103, f71bac7709"
@@ -403,6 +404,7 @@
       "personas": "PKM user",
       "fix": "Default to most-linked neighbourhood",
       "status": "mitigated",
+      "followup_task": "TASK-16453",
       "fixed_in": {
         "task": "TASK-16204",
         "commit": "7f34f9d929"

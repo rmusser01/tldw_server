@@ -15,6 +15,14 @@ Note:
 - Multi-user: `Authorization: Bearer <JWT>`
 - Standard limits apply; a small per-chat throttle is used by the legacy `/complete` test endpoint.
 
+## Counts and settings
+
+Session detail and metadata updates return the exact number of live messages, including histories longer than 1,000 messages. The list uses one grouped query and retries any missing counts individually without loading message bodies or attachments. Deleted sessions in the list report zero. Set `include_message_counts=false` to skip counting and receive `message_count: null` on each list item.
+
+If counting fails and an exact count is unavailable, the request returns HTTP 500. This also applies to metadata GET and PATCH under `/api/v1/chat/conversations/{conversation_id}` and `/api/v1/chats/conversations/{conversation_id}`. A metadata write may have committed before its response failed. Fetch the current version before retrying.
+
+Session detail and list responses omit `settings` by default. Set `include_settings=true` to receive public settings, or `{}` for a session without saved settings. List requests load settings only for the authorized page, with a default limit of 50 and a maximum of 200.
+
 ## Endpoints
 
 - Create session: `POST /api/v1/chats/`
@@ -35,14 +43,6 @@ Notes
 - Ownership is enforced; only the creator can access their sessions.
 - Use the Messages API to send/edit/delete/search messages in a session.
 - For LLM replies, call `POST /api/v1/chat/completions` with a `conversation_id` and optional `character_id`.
-
-## Counts and settings
-
-Session detail and metadata updates return the exact number of live messages, including histories longer than 1,000 messages. The list uses one grouped query and retries any missing counts individually without loading message bodies or attachments. Deleted sessions in the list report zero. Set `include_message_counts=false` to skip counting and receive `message_count: null` on each list item.
-
-If counting fails and an exact count is unavailable, the request returns HTTP 500. This also applies to metadata GET and PATCH under `/api/v1/chat/conversations/{conversation_id}` and `/api/v1/chats/conversations/{conversation_id}`. A metadata write may have committed before its response failed. Fetch the current version before retrying.
-
-Session detail and list responses omit `settings` by default. Set `include_settings=true` to receive public settings, or `{}` for a session without saved settings. List requests load settings only for the authorized page, with a default limit of 50 and a maximum of 200.
 
 ## Character Chat Settings Fields (Selected)
 

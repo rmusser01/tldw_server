@@ -42,21 +42,30 @@ export function settleCharacterVisualTurn(
     !row?.settled || row.role !== "assistant" || row.parent_id !== inputId ||
     row.id !== resultId || content?.id !== resultId || content.revision !== row.revision ||
     content.message !== evidence.savedText ||
-    (metadata?.generation_status != null && metadata.generation_status !== "complete") ||
-    !Array.isArray(events) || !events.length || events.length > EMOTE_EVENT_LIMIT ||
-    !events.every((event, i) => isValidCharacterEmoteEvent(event) &&
-      event.at_char <= content.message.length &&
-      (!i || event.at_char >= events[i - 1].at_char)) ||
-    metadata?.mood_label !== events.at(-1).state
+    (metadata?.generation_status != null && metadata.generation_status !== "complete")
   ) return turn.cancel()
 
-  if ("streamed" in evidence) {
-    if (events.length !== evidence.streamed.length ||
-        events.some((event, i) => event.state !== evidence.streamed[i].state ||
-          event.at_char !== evidence.streamed[i].at_char)) return turn.cancel()
+  // Tool evidence exists only on the admitted stream. Saved directives describe
+  // the historical portrait and may be absent or disagree with the live cue.
+  if (turn.liveState !== undefined) {
+    if (!("streamed" in evidence) || !content.message.trim()) return turn.cancel()
   } else {
-    if (capture.snapshot.fences.history !== String(evidence.historyVersion)) return turn.cancel()
-    events.forEach((event, i) => turn.event(event, i))
+    if (
+      !Array.isArray(events) || !events.length || events.length > EMOTE_EVENT_LIMIT ||
+      !events.every((event, i) => isValidCharacterEmoteEvent(event) &&
+        event.at_char <= content.message.length &&
+        (!i || event.at_char >= events[i - 1].at_char)) ||
+      metadata?.mood_label !== events.at(-1).state
+    ) return turn.cancel()
+
+    if ("streamed" in evidence) {
+      if (events.length !== evidence.streamed.length ||
+          events.some((event, i) => event.state !== evidence.streamed[i].state ||
+            event.at_char !== evidence.streamed[i].at_char)) return turn.cancel()
+    } else {
+      if (capture.snapshot.fences.history !== String(evidence.historyVersion)) return turn.cancel()
+      events.forEach((event, i) => turn.event(event, i))
+    }
   }
 
   const stillSelected = controller.fence()

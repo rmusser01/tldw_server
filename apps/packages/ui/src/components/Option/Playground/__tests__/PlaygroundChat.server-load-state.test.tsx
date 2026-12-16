@@ -42,6 +42,7 @@ const useMessageOptionState = vi.hoisted(() => ({
     serverChatCharacterId: null,
     serverChatLoadState: "failed",
     serverChatLoadError: "Failed to load conversation.",
+    serverChatLoadRecovery: null as string | null,
     stopStreamingRequest: vi.fn(),
     isEmbedding: false,
     compareMode: false,
@@ -233,12 +234,14 @@ describe("PlaygroundChat selected server chat load state", () => {
       ...useMessageOptionState.value,
       serverChatId: "chat-1",
       serverChatLoadState: "failed",
-      serverChatLoadError: rawError
+      serverChatLoadError: rawError,
+      serverChatLoadRecovery: "Wait a moment and try again."
     }
     useStoreMessageOption.setState({
       serverChatId: "chat-1",
       serverChatLoadState: "failed",
-      serverChatLoadError: rawError
+      serverChatLoadError: rawError,
+      serverChatLoadRecovery: "Wait a moment and try again."
     })
     usePlaygroundSessionStore.setState({ serverChatSelectionIntent: null })
     const openSidebar = vi.fn()
@@ -251,22 +254,30 @@ describe("PlaygroundChat selected server chat load state", () => {
     )
 
     const panel = screen.getByRole("alert")
-    expect(panel).toHaveTextContent("Couldn't load this conversation.")
-    expect(panel).toHaveTextContent("Your messages are safe on the server.")
+    expect(panel).toHaveClass("text-body", "border-danger/30", "bg-danger/5")
+    expect(panel).toHaveTextContent("Could not load this chat.")
+    expect(panel).toHaveTextContent("Wait a moment and try again.")
     const details = within(panel).getByText("Technical details").closest("details")
+    expect(details).toHaveClass("text-caption")
     expect(details).not.toHaveAttribute("open")
-    expect(within(details as HTMLElement).getByText(rawError)).toHaveClass("break-all")
+    expect(within(details as HTMLElement).getByText(rawError)).toHaveClass("font-mono")
 
-    fireEvent.click(within(panel).getByRole("button", { name: "Open another chat" }))
+    const openAnother = within(panel).getByRole("button", { name: "Open another chat" })
+    expect(within(openAnother).getByText("Open another chat")).toHaveClass("text-body")
+    fireEvent.click(openAnother)
     expect(openSidebar).toHaveBeenCalledTimes(1)
     window.removeEventListener("tldw:open-chat-sidebar", openSidebar)
 
-    fireEvent.click(within(panel).getByRole("button", { name: "Retry" }))
+    const retry = within(panel).getByRole("button", { name: "Retry" })
+    expect(retry).toHaveClass("bg-primary", "text-primary-foreground")
+    expect(within(retry).getByText("Retry")).toHaveClass("text-body")
+    fireEvent.click(retry)
     expect(
       usePlaygroundSessionStore.getState().serverChatSelectionIntent?.chatId
     ).toBe("chat-1")
     expect(useStoreMessageOption.getState().serverChatLoadState).toBe("loading")
     expect(useStoreMessageOption.getState().serverChatLoadError).toBeNull()
+    expect(useStoreMessageOption.getState().serverChatLoadRecovery).toBeNull()
   })
 
   it("does not show the no-provider setup banner when usable chat models are present", () => {
