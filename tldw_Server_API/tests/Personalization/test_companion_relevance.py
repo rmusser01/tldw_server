@@ -116,6 +116,7 @@ def test_load_companion_context_falls_back_when_scores_are_weak(
     "query, expected, mode",
     [
         ("Weekly  PLANNING", ["second", "first"], "ranked"),
+        ("weekly review and weekly planning", ["second", "first"], "ranked"),
         ("planning weekly", ["first", "second"], "ranked"),
         ("weekly", ["first", "second"], "ranked"),
         ("unrelated", ["first", "second"], "recent_fallback"),

@@ -18,7 +18,7 @@ def _normalize_text(value: Any) -> str:
 
 def _tokenize(value: Any) -> list[str]:
     text = _normalize_text(value)
-    return [token for token in _TOKEN_RE.findall(text) if len(token) >= 2]
+    return list(dict.fromkeys(token for token in _TOKEN_RE.findall(text) if len(token) >= 2))
 
 
 def _flatten_values(value: Any, *, limit: int = 12) -> list[str]:
