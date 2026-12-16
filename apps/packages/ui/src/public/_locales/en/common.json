@@ -2741,6 +2741,9 @@
   "modelSelect_change": {
     "message": "Change model"
   },
+  "modelSelect_results": {
+    "message": "Model results"
+  },
   "modelSelect_choose": {
     "message": "Choose model"
   },

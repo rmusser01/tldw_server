@@ -143,12 +143,16 @@ export function handlePickerTab(
   close: () => void
 ): void {
   if (event.key !== "Tab" || event.defaultPrevented || !trigger) return
+  // A segmented scope contributes one Tab stop, the checked radio.
   const controls = event.currentTarget.querySelectorAll<HTMLElement>(
-    'input:enabled:not([tabindex="-1"]), button:enabled:not([tabindex="-1"]), a[href], [tabindex="0"]:not(:disabled)'
+    ':is(input, button, a[href], [tabindex="0"]):not(:disabled):not([tabindex="-1"])' +
+      ':not([role="radiogroup"]):not(input[type="radio"]:not(:checked))'
   )
   const boundary = event.shiftKey ? controls[0] : controls[controls.length - 1]
   if (event.target !== boundary) return
   event.stopPropagation()
+  // Backward navigation lands on the trigger. Forward Tab continues past it.
+  if (event.shiftKey) event.preventDefault()
   trigger.focus({ preventScroll: true })
   close()
 }

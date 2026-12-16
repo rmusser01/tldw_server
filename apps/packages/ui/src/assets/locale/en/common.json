@@ -34,6 +34,7 @@
     "retrySave": "Retry saving model",
     "change": "Change model",
     "choose": "Choose model",
+    "results": "Model results",
     "group": {
       "default": "Default",
       "local": "Local"

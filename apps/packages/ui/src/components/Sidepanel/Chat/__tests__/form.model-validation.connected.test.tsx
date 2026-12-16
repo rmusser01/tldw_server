@@ -110,6 +110,11 @@ describe("sidebar model validation in the real Form", () => {
       const search = await screen.findByRole("textbox", { name: "Search models" });
       await waitFor(() => expect(search).toHaveFocus());
       expect(trigger).toHaveAttribute("aria-expanded", "true");
+      expect(trigger).toHaveAttribute("aria-haspopup", "dialog");
+      const dialog = screen.getByRole("dialog", { name: "Choose model" });
+      expect(trigger).toHaveAttribute("aria-controls", dialog.id);
+      expect(dialog).toContainElement(search);
+      expect(dialog).toContainElement(screen.getByRole("menu", { name: "Model results" }));
       const item = screen.getByRole("menuitem", { name: /ready-model/ });
       fireEvent.keyDown(search, { key: "ArrowDown", keyCode: 40, shiftKey: true });
       expect(search).toHaveFocus();
@@ -132,6 +137,7 @@ describe("sidebar model validation in the real Form", () => {
       fireEvent.keyDown(sort, { key: "Escape", keyCode: 27 });
       await waitFor(() => expect(trigger).toHaveFocus());
       expect(trigger).toHaveAttribute("aria-expanded", "false");
+      expect(trigger).not.toHaveAttribute("aria-controls");
       fireEvent.click(trigger);
       const reopened = await screen.findByRole("textbox", { name: "Search models" });
       await waitFor(() => expect(reopened).toHaveFocus());

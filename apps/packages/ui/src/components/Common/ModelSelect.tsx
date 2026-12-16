@@ -89,6 +89,7 @@ const ModelSelectBase = (
     "provider"
   )
   const [searchQuery, setSearchQuery] = React.useState("")
+  const pickerId = React.useId()
   const [dropdownOpen, setDropdownOpen] = React.useState(false)
   const renderFavorite = usePickerFavoriteButton(dropdownOpen)
   const {
@@ -433,6 +434,7 @@ const ModelSelectBase = (
           onOpenChange={onOpenChange}
           menu={{
             items: menuItems,
+            "aria-label": t("modelSelect.results", "Model results"),
             className: `no-scrollbar ${menuDensity === 'compact' ? 'menu-density-compact' : 'menu-density-comfortable'}`,
             selectedKeys: selectedSelection.model ? [getCanonicalModelKey(selectedSelection.model)] : [],
             selectable: true
@@ -440,6 +442,9 @@ const ModelSelectBase = (
           popupRender={(menu) => (
             <div
               {...popupProps}
+              id={pickerId}
+              role="dialog"
+              aria-label={t("modelSelect.choose", "Choose model")}
               className="w-72 max-w-full max-h-[calc(100dvh-16px)] overflow-y-auto"
             >
               <div className="flex flex-wrap items-center gap-2 px-2 py-2 border-b border-border">
@@ -499,7 +504,8 @@ const ModelSelectBase = (
                     ? t("modelSelect.choose", "Choose model")
                     : (t("selectAModel") as string)
               }
-              hasPopup="menu"
+              hasPopup="dialog"
+              ariaControls={dropdownOpen ? pickerId : undefined}
               ariaExpanded={dropdownOpen}
               dataTestId="chat-model-select"
               className="min-w-0 max-w-full px-2 text-text-muted">
