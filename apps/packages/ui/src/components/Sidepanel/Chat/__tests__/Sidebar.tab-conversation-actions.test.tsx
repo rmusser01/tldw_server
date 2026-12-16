@@ -8,7 +8,7 @@ import { LiveAnnouncer } from "@/components/a11y/LiveAnnouncer"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import React from "react"
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import type { SidepanelChatTab } from "@/store/sidepanel-chat-tabs"
 import { SidepanelChatSidebar } from "../Sidebar"
@@ -228,9 +228,6 @@ describe("side-panel tab menu acts on the real conversation (XS-07)", () => {
     io.messageInfo.mockReset()
     io.messageSuccess.mockReset()
     io.messageWarning.mockReset()
-  })
-  afterEach(() => {
-    document.body.innerHTML = ""
   })
 
   const openBulkDialog = async () => {
@@ -916,9 +913,6 @@ describe("side-panel tab menu: visible button and server export (CS-09)", () => 
     io.exportServerChat.mockReset().mockResolvedValue(undefined)
     io.messageError.mockReset()
     io.messageSuccess.mockReset()
-  })
-  afterEach(() => {
-    document.body.innerHTML = ""
   })
 
   it.each(["right-click", "Shift+F10", "ContextMenu"])(
