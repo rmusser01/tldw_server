@@ -554,7 +554,9 @@ def mock_repo(repo, tmp_path):
     async def _owner_db(_owner_user_id):
         return _LiveWorkspaces
 
-    with patch("tldw_Server_API.app.api.v1.endpoints.sharing._get_repo", return_value=repo), \
+    # The cached writer owns a path. Keep its lifetime inside this test's tmp_path.
+    with patch.object(sharing_endpoints, "_cached_audit_service", None), \
+         patch("tldw_Server_API.app.api.v1.endpoints.sharing._get_repo", return_value=repo), \
          patch("tldw_Server_API.app.api.v1.endpoints.sharing.rbac_rate_limit", _no_rate_limit), \
          patch("tldw_Server_API.app.api.v1.endpoints.sharing._verify_workspace_ownership", _noop_verify), \
          patch("tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps.get_chacha_db_for_owner", _owner_db), \
@@ -564,7 +566,11 @@ def mock_repo(repo, tmp_path):
          patch("tldw_Server_API.app.core.DB_Management.db_path_utils.DatabasePaths.get_shared_audit_db_path", return_value=shared_audit_path):
         from tldw_Server_API.app.core.Sharing.share_token_service import ShareTokenService
         mock_ts.return_value = ShareTokenService(repo)
-        yield repo
+        try:
+            yield repo
+        finally:
+            if sharing_endpoints._cached_audit_service is not None:
+                asyncio.run(sharing_endpoints._cached_audit_service.stop())
 
 
 class TestWorkspaceSharing:
