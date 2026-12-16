@@ -140,7 +140,11 @@ class AdminPasswordResetResponse(BaseModel):
 
 
 class AdminMfaRequirementRequest(AdminPrivilegedActionRequest):
-    """Request payload for admin-managed MFA requirement flag."""
+    """Request payload for admin-managed MFA requirement flag.
+
+    While set, the user's password or SSO sign-in answers an MFA challenge that enrols an authenticator when
+    the account has none, and the user cannot turn MFA off. Existing sessions and API keys are not affected.
+    """
 
     require_mfa: bool = True
 
@@ -150,6 +154,7 @@ class AdminMfaRequirementResponse(BaseModel):
 
     user_id: int
     require_mfa: bool
+    mfa_required: bool = Field(description="Sign-in requires MFA through enrollment or admin policy")
     message: str
 
     model_config = ConfigDict(from_attributes=True)
