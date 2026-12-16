@@ -55,7 +55,8 @@ type ExportPage = { items: ExportNote[]; total: number | null };
 type GatherResult = {
   arr: NoteListItem[]
   limitReached: boolean
-  failedBatches: number
+  failure?: { error: unknown }
+  repeatedPage: boolean
   cancelled: boolean
   /** Matching notes the server last reported, or null when it sent no total. */
   expectedTotal: number | null
@@ -80,6 +81,35 @@ const toExportNote = (n: ExportNote): NoteListItem => ({
   updated_at: n?.updated_at,
   keywords: extractKeywords(n),
 });
+
+const buildExportBlob = (format: ExportFormat, arr: NoteListItem[]) => {
+  if (format === 'md') {
+    const md = arr
+      .map((n, idx) => `### ${n.title || `Note ${n.id ?? idx + 1}`}\n\n${String(n.content || '')}`)
+      .join('\n\n---\n\n')
+    return new Blob([md], { type: 'text/markdown;charset=utf-8' })
+  }
+  if (format === 'csv') {
+    const escape = (s: unknown) => '"' + String(s ?? '').replace(/"/g, '""') + '"'
+    const header = ['id','title','content','updated_at','keywords']
+    const rows = [
+      header.join(','),
+      ...arr.map((n) =>
+        [
+          n.id,
+          n.title || '',
+          (n.content || '').replace(/\r?\n/g, '\\n'),
+          n.updated_at || '',
+          (n.keywords || []).join('; ')
+        ]
+          .map(escape)
+          .join(',')
+      )
+    ]
+    return new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8' })
+  }
+  return new Blob([JSON.stringify(arr, null, 2)], { type: 'application/json;charset=utf-8' })
+}
 
 export interface UseNotesExportDeps {
   message: MessageInstance
@@ -163,7 +193,8 @@ export function useNotesExport(deps: UseNotesExportDeps) {
     const arr: NoteListItem[] = []
     const seenIds = new Set<string>()
     let limitReached = false
-    let failedBatches = 0
+    let failure: GatherResult["failure"]
+    let repeatedPage = false
     let fetchedPages = 0
     let expectedTotal: number | null = null
     const q = query.trim()
@@ -174,7 +205,7 @@ export function useNotesExport(deps: UseNotesExportDeps) {
         format,
         fetchedNotes: arr.length,
         fetchedPages,
-        failedBatches,
+        failedBatches: failure ? 1 : 0,
         totalNotes: expectedTotal
       })
     }
@@ -226,7 +257,7 @@ export function useNotesExport(deps: UseNotesExportDeps) {
         } catch (error) {
           if (signal.aborted) break
           if (arr.length === 0) throw error
-          failedBatches += 1
+          failure = { error }
           updateProgress()
           break
         }
@@ -245,6 +276,7 @@ export function useNotesExport(deps: UseNotesExportDeps) {
         if (page.items.length > 0) fetchedPages += 1
         updateProgress()
         offset += EXPORT_PAGE_SIZE
+        repeatedPage = page.items.length > 0 && added === 0
         done =
           page.items.length < EXPORT_PAGE_SIZE ||
           added === 0 ||
@@ -253,7 +285,7 @@ export function useNotesExport(deps: UseNotesExportDeps) {
     } finally {
       if (exportAbortRef.current === controller) exportAbortRef.current = null
     }
-    return { arr, limitReached, failedBatches, cancelled: signal.aborted, expectedTotal }
+    return { arr, limitReached, failure, repeatedPage, cancelled: signal.aborted, expectedTotal }
   }, [effectiveKeywordTokens, fetchFilteredNotesRaw, query])
 
   const maybeConfirmExportPreflight = React.useCallback(
@@ -276,153 +308,80 @@ export function useNotesExport(deps: UseNotesExportDeps) {
     [confirmDanger, filteredCount, hasActiveFilters, listMode, total]
   )
 
-  const maybeWarnExportLimits = React.useCallback(
-    ({ arr, limitReached, failedBatches, expectedTotal }: GatherResult) => {
-      const arrLength = arr.length
-      if (limitReached) {
-        message.warning(`Export limited to ${arrLength} notes. Some notes may be excluded.`)
-      }
-      if (failedBatches > 0) {
-        message.warning(
-          `Export completed with partial data. ${failedBatches} batch${
-            failedBatches === 1 ? '' : 'es'
-          } failed.`
-        )
-      }
-      if (!limitReached && failedBatches === 0 && expectedTotal != null && arrLength < expectedTotal) {
-        message.warning(
-          `Exported ${arrLength} of ${expectedTotal} matching notes. Some notes may be missing.`
-        )
-      }
-    },
-    [message]
-  )
-
-  const reportExportError = React.useCallback((error: unknown) => {
-    const summary = t('option:notesSearch.exportRequestFailed', {
-      defaultValue: 'Could not export notes.'
-    })
-    message.error(formatServerRequestErrorToast(error, summary, t))
-  }, [message, t])
-
-  const exportAll = React.useCallback(async () => {
+  const exportMatching = React.useCallback(async (format: ExportFormat) => {
     try {
-      const allowed = await maybeConfirmExportPreflight('md')
-      if (!allowed) return
-      const gathered = await gatherAllMatching('md')
-      if (gathered.cancelled) { message.info('Export cancelled'); return }
-      const { arr } = gathered
-      if (!arr.length) { message.info('No notes to export'); return }
-      maybeWarnExportLimits(gathered)
-      const md = arr
-        .map((n, idx) => `### ${n.title || `Note ${n.id ?? idx + 1}`}\n\n${String(n.content || '')}`)
-        .join('\n\n---\n\n')
-      const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' })
+      if (!await maybeConfirmExportPreflight(format)) return
+      const { arr, cancelled, failure, repeatedPage, limitReached, expectedTotal } =
+        await gatherAllMatching(format)
+      if (cancelled) {
+        message.info(t('option:notesSearch.exportCancelled', { defaultValue: 'Export cancelled' }))
+        return
+      }
+      const count = arr.length
+      if (!count && expectedTotal) {
+        const summary = t('option:notesSearch.exportRequestFailed', { defaultValue: 'Could not export notes.' })
+        message.error(summary + ' ' + t('option:notesSearch.exportTryAgain', { defaultValue: 'Try exporting again.' }))
+        return
+      }
+      if (!count) {
+        message.info(t('option:notesSearch.exportEmpty', { defaultValue: 'No notes to export' }))
+        return
+      }
+
+      const blob = buildExportBlob(format, arr)
       const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = `notes-export.md`
-      a.click()
-      URL.revokeObjectURL(url)
-      const sizeDisplay = formatFileSize(blob.size)
-      message.success(
-        translateMessage(
-          t,
-          'option:notesSearch.exportSuccess',
-          'Exported {{count}} notes ({{size}})',
-          { count: arr.length, size: sizeDisplay }
-        )
-      )
+      try {
+        const anchor = document.createElement('a')
+        anchor.href = url
+        anchor.download = 'notes-export.' + format
+        anchor.click()
+      } finally {
+        URL.revokeObjectURL(url)
+      }
+
+      const missing = expectedTotal != null && count < expectedTotal
+      if (failure || repeatedPage || limitReached || missing) {
+        const summary = missing
+          ? t('option:notesSearch.exportIncompleteCount', {
+              defaultValue: 'Exported {{count}} of {{total}} matching notes.', count, total: expectedTotal
+            })
+          : t('option:notesSearch.exportIncomplete', {
+              defaultValue: 'The file contains {{count}} notes and may be incomplete.', count
+            })
+        if (failure) {
+          message.warning(formatServerRequestErrorToast(failure.error, summary, t))
+        } else {
+          const recovery = limitReached
+            ? t('option:notesSearch.exportNarrowSearch', { defaultValue: 'Narrow your search to export fewer notes at a time.' })
+            : t('option:notesSearch.exportTryAgain', { defaultValue: 'Try exporting again.' })
+          message.warning(summary + ' ' + recovery)
+        }
+        return
+      }
+
+      const details = { count, size: formatFileSize(blob.size) }
+      const success = {
+        md: ['option:notesSearch.exportSuccess', 'Exported {{count}} notes ({{size}})'],
+        csv: ['option:notesSearch.exportCsvSuccess', 'Exported {{count}} notes as CSV ({{size}})'],
+        json: ['option:notesSearch.exportJsonSuccess', 'Exported {{count}} notes as JSON ({{size}})']
+      } as const
+      const [key, fallback] = success[format]
+      message.success(translateMessage(t, key, fallback, details))
     } catch (error) {
-      reportExportError(error)
+      const summary = t('option:notesSearch.exportRequestFailed', { defaultValue: 'Could not export notes.' })
+      message.error(formatServerRequestErrorToast(error, summary, t))
     } finally {
       setExportProgress(null)
     }
-  }, [gatherAllMatching, maybeConfirmExportPreflight, maybeWarnExportLimits, message, reportExportError, t])
+  }, [gatherAllMatching, maybeConfirmExportPreflight, message, t])
 
-  const exportAllCSV = React.useCallback(async () => {
-    try {
-      const allowed = await maybeConfirmExportPreflight('csv')
-      if (!allowed) return
-      const gathered = await gatherAllMatching('csv')
-      if (gathered.cancelled) { message.info('Export cancelled'); return }
-      const { arr } = gathered
-      if (!arr.length) { message.info('No notes to export'); return }
-      maybeWarnExportLimits(gathered)
-      const escape = (s: any) => '"' + String(s ?? '').replace(/"/g, '""') + '"'
-      const header = ['id','title','content','updated_at','keywords']
-      const rows = [
-        header.join(','),
-        ...arr.map((n) =>
-          [
-            n.id,
-            n.title || '',
-            (n.content || '').replace(/\r?\n/g, '\\n'),
-            n.updated_at || '',
-            (n.keywords || []).join('; ')
-          ]
-            .map(escape)
-            .join(',')
-        )
-      ]
-      const blob = new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8' })
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = `notes-export.csv`
-      a.click()
-      URL.revokeObjectURL(url)
-      const sizeDisplay = formatFileSize(blob.size)
-      message.success(
-        translateMessage(
-          t,
-          'option:notesSearch.exportCsvSuccess',
-          'Exported {{count}} notes as CSV ({{size}})',
-          { count: arr.length, size: sizeDisplay }
-        )
-      )
-    } catch (error) {
-      reportExportError(error)
-    } finally {
-      setExportProgress(null)
-    }
-  }, [gatherAllMatching, maybeConfirmExportPreflight, maybeWarnExportLimits, message, reportExportError, t])
-
-  const exportAllJSON = React.useCallback(async () => {
-    try {
-      const allowed = await maybeConfirmExportPreflight('json')
-      if (!allowed) return
-      const gathered = await gatherAllMatching('json')
-      if (gathered.cancelled) { message.info('Export cancelled'); return }
-      const { arr } = gathered
-      if (!arr.length) { message.info('No notes to export'); return }
-      maybeWarnExportLimits(gathered)
-      const blob = new Blob([JSON.stringify(arr, null, 2)], { type: 'application/json;charset=utf-8' })
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = `notes-export.json`
-      a.click()
-      URL.revokeObjectURL(url)
-      const sizeDisplay = formatFileSize(blob.size)
-      message.success(
-        translateMessage(
-          t,
-          'option:notesSearch.exportJsonSuccess',
-          'Exported {{count}} notes as JSON ({{size}})',
-          { count: arr.length, size: sizeDisplay }
-        )
-      )
-    } catch (error) {
-      reportExportError(error)
-    } finally {
-      setExportProgress(null)
-    }
-  }, [gatherAllMatching, maybeConfirmExportPreflight, maybeWarnExportLimits, message, reportExportError, t])
+  const exportAll = React.useCallback(() => exportMatching('md'), [exportMatching])
+  const exportAllCSV = React.useCallback(() => exportMatching('csv'), [exportMatching])
+  const exportAllJSON = React.useCallback(() => exportMatching('json'), [exportMatching])
 
   const exportSelectedBulk = React.useCallback(() => {
     if (selectedBulkNotes.length === 0) {
-      message.info('No selected notes to export')
+      message.info(t('option:notesSearch.exportSelectionEmpty', { defaultValue: 'No selected notes to export' }))
       return
     }
     const md = selectedBulkNotes

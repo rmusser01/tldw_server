@@ -283,6 +283,7 @@ describe("NotesManagerPage stage 35 export preflight", () => {
         )
       ).toBe(true)
     })
-    expect(mockMessageSuccess).toHaveBeenCalled()
+    await waitFor(() => expect(mockMessageWarning).toHaveBeenCalledTimes(1))
+    expect(mockMessageSuccess).not.toHaveBeenCalled()
   })
 })

@@ -699,6 +699,27 @@
   "notesSearch_exportNoteSuccess": {
     "message": "Exported ({{size}})"
   },
+  "notesSearch_exportCancelled": {
+    "message": "Export cancelled"
+  },
+  "notesSearch_exportEmpty": {
+    "message": "No notes to export"
+  },
+  "notesSearch_exportSelectionEmpty": {
+    "message": "No selected notes to export"
+  },
+  "notesSearch_exportIncompleteCount": {
+    "message": "Exported {{count}} of {{total}} matching notes."
+  },
+  "notesSearch_exportIncomplete": {
+    "message": "The file contains {{count}} notes and may be incomplete."
+  },
+  "notesSearch_exportNarrowSearch": {
+    "message": "Narrow your search to export fewer notes at a time."
+  },
+  "notesSearch_exportTryAgain": {
+    "message": "Try exporting again."
+  },
   "notesSearch_exportSuccess": {
     "message": "Exported {{count}} notes ({{size}})"
   },
