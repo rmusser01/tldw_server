@@ -302,3 +302,43 @@ async def test_replay_secures_source_when_interrupted_before_reservation(callbac
     assert jobs.count_jobs(domain="connectors") == 1
     async with pool.acquire_statement_autocommit() as db:
         assert (await svc.get_source_sync_state(db, source_id=81))["active_job_id"] == str(job["id"])
+
+
+async def test_busy_onedrive_source_does_not_starve_later_source_on_redelivery(callbacks):
+    client, pool, jobs = callbacks
+    async with pool.acquire_statement_autocommit() as db:
+        await db.execute(
+            "INSERT INTO external_accounts(id,user_id,provider,display_name) VALUES (73,44,'onedrive','Docs')"
+        )
+        await db.execute(
+            "INSERT INTO external_sources(id,account_id,provider,remote_id,type) VALUES (83,73,'onedrive','three','folder')"
+        )
+        await svc.upsert_source_sync_state(
+            db, source_id=83, webhook_subscription_id="sub-83", webhook_metadata={"clientState": "other"}
+        )
+
+    assert (await notify(client, "onedrive", "initial")).json()["queued_jobs"] == 1
+    busy = jobs.acquire_next_job(domain="connectors", queue="default", worker_id="busy", lease_seconds=60)
+    url = "/connectors/providers/onedrive/webhook"
+    batch = {
+        "value": [
+            {"subscriptionId": "sub-82", "clientState": "callback-value", "resource": "2"},
+            {"subscriptionId": "sub-83", "clientState": "other", "resource": "3"},
+        ]
+    }
+    for _ in range(2):
+        assert (await client.post(url, json=batch)).status_code == 503
+        independent = jobs.list_jobs(domain="connectors", owner_user_id="44")
+        assert len(independent) == 1
+        assert independent[0]["payload"]["source_id"] == 83
+        submitted = await pool.fetchval("SELECT submitted_job_id FROM external_webhook_receipts WHERE source_id=83")
+        assert submitted == str(independent[0]["id"])
+
+    assert jobs.complete_job(busy["id"], worker_id="busy", lease_id=busy["lease_id"])
+    async with pool.acquire_statement_autocommit() as db:
+        await svc.finish_source_sync_job(db, source_id=82, job_id=str(busy["id"]), outcome="success")
+    retry = await client.post(url, json=batch)
+    assert retry.status_code == 202
+    assert retry.json()["source_ids"] == [82]
+    assert retry.json()["queued_jobs"] == retry.json()["duplicate_notifications"] == 1
+    assert jobs.count_jobs(domain="connectors") == 3
