@@ -143,12 +143,12 @@ describe("usePlaygroundContextItems: each chip opens its Tools row", () => {
     expect(deps.onDisableCompareMode).toHaveBeenCalledOnce()
   })
 
-  it("turns model tools and interactive response off from their ×", () => {
+  it("turns model tools and interactive answer off from their ×", () => {
     const deps = createDeps({ toolChoice: "auto", interactive: { on: true, onToggle: vi.fn() } })
     const modelTools = chip(deps, "modelTools")
     const interactive = chip(deps, "interactive")
     expect(modelTools).toMatchObject({ label: "Model tools", value: "Auto", dismissLabel: "Turn model tools off" })
-    expect(interactive).toMatchObject({ label: "Interactive", dismissLabel: "Turn interactive response off" })
+    expect(interactive).toMatchObject({ label: "Interactive answer", dismissLabel: "Turn interactive answer off" })
     modelTools.onClick?.()
     interactive.onClick?.()
     expect(deps.onFocusToolsRow).toHaveBeenNthCalledWith(1, "modelTools")
