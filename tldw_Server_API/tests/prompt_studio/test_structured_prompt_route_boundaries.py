@@ -518,3 +518,36 @@ def test_invalid_v1_writes_keep_surface_errors(route_client, library_client, cas
     with pytest.raises(InputError) as caught:
         db.create_prompt(project_id=project_id, **payload)
     assert detail in str(caught.value)
+
+
+@pytest.mark.parametrize("surface", ["library", "studio"])
+def test_conversion_rejects_unrenderable_legacy_reference(route_client, library_client, surface):
+    studio, _db, project_id = route_client
+    payload = {"system_prompt": "{topic}", "user_prompt": "Summarize {{topic.name}}"}
+    if surface == "library":
+        response = library_client.post("/api/v1/prompts/convert", json=payload)
+    else:
+        response = studio.post("/api/v1/prompt-studio/prompts/convert", json={"project_id": project_id, **payload})
+
+    assert response.status_code == 400
+    assert "{{name}}" in response.json()["detail"]
+
+
+@pytest.mark.parametrize("operation", ["create", "update"])
+def test_studio_legacy_invalid_reference_returns_input_error_before_write(route_client, operation):
+    studio, db, project_id = route_client
+    base_url = "/api/v1/prompt-studio/prompts"
+    payload = {"user_prompt": "Summarize {{topic.name}}"}
+    if operation == "create":
+        before = _mutation_state(db)
+        response = studio.post(f"{base_url}/create", json={"project_id": project_id, "name": "New", **payload})
+    else:
+        prompt = db.create_prompt(project_id=project_id, name="Existing", system_prompt="Explain {topic}")
+        before = _mutation_state(db)
+        response = studio.put(
+            f"{base_url}/update/{prompt['id']}", json={"change_description": "Change user prompt", **payload}
+        )
+
+    assert response.status_code == 400
+    assert "{{name}}" in response.json()["detail"]
+    assert _mutation_state(db) == before

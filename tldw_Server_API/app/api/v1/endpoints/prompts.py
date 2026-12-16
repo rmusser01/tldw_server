@@ -1435,6 +1435,9 @@ async def convert_prompt_api(
         system_prompt=payload.system_prompt,
         user_prompt=payload.user_prompt,
     )
+    issues = _structured_prompts.validate_prompt_definition(definition)
+    if issues:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=issues[0].message)
     snapshot = render_authored_snapshot(definition)
     return schemas.StructuredPromptConvertResponse(
         prompt_definition=definition.model_dump(),

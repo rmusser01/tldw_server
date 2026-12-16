@@ -282,11 +282,14 @@ def _validate_prompt_content(
     validation_definition = definition.model_copy(
         update={"variables": [variable.model_copy(update={"required": False}) for variable in definition.variables]}
     )
-    assembly = _structured_prompts.assemble_prompt_definition(
-        validation_definition,
-        _validation_variables(validation_definition),
-        extras=extras,
-    )
+    try:
+        assembly = _structured_prompts.assemble_prompt_definition(
+            validation_definition,
+            _validation_variables(validation_definition),
+            extras=extras,
+        )
+    except StructuredPromptAssemblyError as error:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(error)) from error
     messages = assembly.messages
     legacy = assembly.legacy
     if signature is not None:
@@ -943,6 +946,9 @@ async def convert_prompt(
         system_prompt=payload.system_prompt,
         user_prompt=payload.user_prompt,
     )
+    issues = _structured_prompts.validate_prompt_definition(definition)
+    if issues:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=issues[0].message)
     snapshot = render_authored_snapshot(definition)
     response = StructuredPromptConvertResponse(
         prompt_definition=definition.model_dump(),
