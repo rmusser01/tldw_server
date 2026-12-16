@@ -410,6 +410,9 @@ class RegistrationService:
         if not self.db_pool:
             await self.initialize()
 
+        if self.db_pool is None:
+            raise RuntimeError("registration database is unavailable")
+
         # Validate password strength
         self.password_service.validate_password_strength(password, username)
 
