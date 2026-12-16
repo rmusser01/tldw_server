@@ -11,6 +11,7 @@ import time
 import uuid
 from collections import OrderedDict, deque
 from collections.abc import Awaitable, Callable
+from copy import deepcopy
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
@@ -401,7 +402,7 @@ def _acp_record_audit_event(
         event["user_id"],
         event["session_id"],
     )
-    return event
+    return deepcopy(event)
 
 
 def _acp_count_audit_events(*, session_ids: set[str], user_id: int) -> dict[str, int]:
@@ -427,12 +428,13 @@ def _acp_list_audit_events(*, session_id: str) -> list[dict[str, Any]]:
     except Exception:
         logger.warning("ACP audit DB read failed")
     with _ACP_AUDIT_LOCK:
-        events.extend(
-            dict(item)
-            for item in _ACP_AUDIT_EVENTS
-            if str(item.get("session_id")) == str(session_id)
-            and _acp_audit_event_within_retention(item, retention_days=retention_days, now=now_seconds)
-        )
+        cached = list(_ACP_AUDIT_EVENTS)
+    events.extend(
+        deepcopy(item)
+        for item in cached
+        if str(item.get("session_id")) == str(session_id)
+        and _acp_audit_event_within_retention(item, retention_days=retention_days, now=now_seconds)
+    )
 
     deduped: dict[tuple[str, str, str, int, str], dict[str, Any]] = {}
     for event in events:
