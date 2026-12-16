@@ -1,6 +1,6 @@
 import type { ChatMessageView } from "@/services/settings/ui-settings"
 import React from "react"
-import { scheduleFocusFirstVisibleElement } from "@/utils/focus-return"
+import { useMenuTriggerKeys } from "@/components/a11y/useMenuTriggerKeys"
 import { dismissMenuOnKeyDown, moveMenuFocus } from "@/utils/menu-keyboard"
 import type { TFunction } from "i18next"
 import { Popover, Tooltip } from "antd"
@@ -282,20 +282,13 @@ export function MessageActionsBar({
   const [overflowOpen, setOverflowOpen] = React.useState(false)
   const actionTriggerRef = React.useRef<HTMLButtonElement>(null)
   const actionMenuRef = React.useRef<HTMLDivElement>(null)
-  const actionMenuOpenRef = React.useRef(overflowOpen)
-  actionMenuOpenRef.current = overflowOpen
   const actionMenuId = React.useId()
   const changeActionMenu = (open: boolean) => {
     const restoreFocus = !open && actionMenuRef.current?.contains(document.activeElement)
     setOverflowOpen(open)
     if (restoreFocus) actionTriggerRef.current?.focus()
   }
-  React.useEffect(() => {
-    const menu = actionMenuRef.current
-    if (!overflowOpen || !menu) return
-    scheduleFocusFirstVisibleElement(MENU_ITEMS, menu, () =>
-      actionMenuOpenRef.current && actionMenuRef.current === menu && menu.isConnected)
-  }, [overflowOpen])
+  const onTriggerKeyDown = useMenuTriggerKeys(overflowOpen, actionMenuId, MENU_ITEMS)
   const showLeftFeedback = !editMode && showFeedbackControls
   const copyFailedHint = useCopyFailedHint()
 
@@ -729,7 +722,10 @@ export function MessageActionsBar({
                 }}
                 onKeyDown={event => {
                   // Arrow, Home and End move between actions (AX-02).
-                  if (moveMenuFocus(event.currentTarget, event.key)) {
+                  if (event.defaultPrevented || event.nativeEvent.isComposing) return
+                  if (!event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey &&
+                      moveMenuFocus(event.currentTarget, event.key)) {
+                    event.stopPropagation()
                     event.preventDefault()
                     return
                   }
@@ -741,6 +737,7 @@ export function MessageActionsBar({
           >
             <IconButton
               ref={actionTriggerRef}
+              onKeyDown={onTriggerKeyDown}
               ariaLabel={t("common:moreActions", "More actions") as string}
               hasPopup="menu"
               ariaExpanded={overflowOpen}

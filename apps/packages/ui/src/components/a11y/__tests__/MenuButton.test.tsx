@@ -7,7 +7,9 @@ import { MenuButton } from "../MenuButton"
 const menu = {
   items: [
     { key: "unavailable", label: "Unavailable", disabled: true },
-    { key: "available", label: "Available" }
+    { key: "available", label: "Available" },
+    { key: "last", label: "Last" },
+    { key: "disabled", label: "Disabled", disabled: true }
   ]
 }
 
@@ -22,6 +24,23 @@ const renderMenu = (disabled = false) => (
 )
 
 describe("MenuButton", () => {
+  it("opens at either end with unmodified arrows and resets on click", async () => {
+    const user = userEvent.setup()
+    render(renderMenu())
+    const trigger = screen.getByRole("button", { name: "Actions" })
+    trigger.focus()
+    await user.keyboard("{Alt>}{ArrowUp}{/Alt}")
+    expect(trigger).toHaveAttribute("aria-expanded", "false")
+    for (const key of ["ArrowDown", "ArrowUp", "click"]) {
+      if (key === "click") await user.click(trigger)
+      else await user.keyboard(`{${key}}`)
+      const name = key === "ArrowUp" ? "Last" : "Available"
+      await waitFor(() => expect(screen.getByRole("menuitem", { name })).toHaveFocus())
+      await user.keyboard("{Escape}")
+      expect(trigger).toHaveFocus()
+    }
+  })
+
   it.each([false, true])("lets the browser advance from the trigger on Tab (Shift held: %s)", async (shift) => {
     const user = userEvent.setup()
     render(renderMenu())

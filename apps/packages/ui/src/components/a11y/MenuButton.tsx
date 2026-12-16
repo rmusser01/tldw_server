@@ -1,10 +1,11 @@
 import React from "react"
 import { Dropdown, type DropdownProps } from "antd"
 import { ChevronRight } from "lucide-react"
-import { getFirstVisibleFocusableElement } from "@/utils/focus-return"
+import { useMenuTriggerKeys } from "./useMenuTriggerKeys"
 import { dismissMenuOnKeyDown } from "@/utils/menu-keyboard"
 
 type MenuTriggerProps = {
+  onKeyDown: React.KeyboardEventHandler<HTMLElement>
   ref: React.RefCallback<HTMLElement>
   "aria-haspopup": "menu"
   "aria-expanded": boolean
@@ -41,21 +42,11 @@ export function MenuButton({
     if (disabled) setLocalOpen(false)
   }, [disabled])
 
-  React.useEffect(() => {
-    if (!isOpen) return
-    // Cancel focus if the portal closes before its first frame.
-    const frame = requestAnimationFrame(() => {
-      const popup = document.getElementById(menuId)
-      if (!popup) return
-      const focusTarget = getFirstVisibleFocusableElement(
-        ':is([role="menuitem"], [role="menuitemcheckbox"]):not([aria-disabled="true"])',
-        popup
-      ) ?? popup
-      // Focusing during placement must not scroll the page to the portal.
-      focusTarget.focus({ preventScroll: true })
-    })
-    return () => cancelAnimationFrame(frame)
-  }, [isOpen, menuId])
+  const onKeyDown = useMenuTriggerKeys(
+    isOpen,
+    menuId,
+    ':is([role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]):not(:disabled):not([aria-disabled="true"])'
+  )
 
   const changeOpen = (next: boolean) => {
     if (open === undefined) setLocalOpen(next)
@@ -104,6 +95,7 @@ export function MenuButton({
       }}>
       {children({
         ref: setTriggerRef,
+        onKeyDown,
         "aria-haspopup": "menu",
         "aria-expanded": isOpen,
         "aria-controls": isOpen ? menuId : undefined

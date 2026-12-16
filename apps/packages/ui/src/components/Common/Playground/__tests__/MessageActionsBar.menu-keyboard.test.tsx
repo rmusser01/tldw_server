@@ -78,6 +78,23 @@ afterEach(() => {
 })
 
 describe("message More actions menu", () => {
+  it("opens at either end with unmodified arrows and resets on click", async () => {
+    const user = userEvent.setup()
+    mount()
+    const trigger = screen.getByRole("button", { name: "More actions" })
+    trigger.focus()
+    await user.keyboard("{Alt>}{ArrowUp}{/Alt}")
+    expect(trigger).toHaveAttribute("aria-expanded", "false")
+    for (const key of ["ArrowDown", "ArrowUp", "click"]) {
+      if (key === "click") await user.click(trigger)
+      else await user.keyboard(`{${key}}`)
+      const name = key === "ArrowUp" ? "Delete" : "Reply"
+      await waitFor(() => expect(screen.getByRole("menuitem", { name })).toHaveFocus())
+      await user.keyboard("{Escape}")
+      expect(trigger).toHaveFocus()
+    }
+  })
+
   it("is a menu button whose actions are menu items", async () => {
     mount()
     const trigger = screen.getByRole("button", { name: "More actions" })
@@ -103,6 +120,8 @@ describe("message More actions menu", () => {
     const items = within(menu).getAllByRole("menuitem")
     await waitFor(() => expect(items[0]).toHaveFocus())
 
+    expect(fireEvent.keyDown(items[0], { key: "ArrowDown", altKey: true })).toBe(true)
+    expect(items[0]).toHaveFocus()
     fireEvent.keyDown(items[0], { key: "ArrowDown" })
     expect(items[1]).toHaveFocus()
     fireEvent.keyDown(items[1], { key: "End" })

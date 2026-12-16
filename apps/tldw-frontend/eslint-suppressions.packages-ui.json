@@ -143,11 +143,6 @@
       "count": 22
     }
   },
-  "packages/ui/src/components/Common/Playground/MessageActionsBar.tsx": {
-    "react-hooks/refs": {
-      "count": 1
-    }
-  },
   "packages/ui/src/components/Common/Playground/MessageSource.tsx": {
     "@typescript-eslint/no-explicit-any": {
       "count": 5
