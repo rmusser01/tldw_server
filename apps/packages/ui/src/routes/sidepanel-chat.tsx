@@ -3104,12 +3104,12 @@ const SidepanelChatContent = ({
                 <div className="rounded-xl border border-border bg-surface p-3 shadow-sm">
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
-                      <div className="text-[11px] font-semibold uppercase tracking-wide text-text-subtle">
+                      <div className="text-label font-semibold uppercase tracking-wide text-text-subtle">
                         {t("sidepanel:ingest.title", "Media ingest")}
                       </div>
-                      <div className="mt-1 flex items-center gap-2">
+                      <div className="mt-1 flex flex-wrap items-center gap-2">
                         <span
-                          className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] font-semibold ${ingestStatusToneClass}`}
+                          className={`inline-flex min-w-0 [overflow-wrap:anywhere] rounded-full border px-2 py-0.5 text-caption font-semibold ${ingestStatusToneClass}`}
                         >
                           {ingestStatusLabel}
                         </span>

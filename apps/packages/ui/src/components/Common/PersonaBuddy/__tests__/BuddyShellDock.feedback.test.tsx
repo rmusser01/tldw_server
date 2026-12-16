@@ -20,6 +20,8 @@ it("keeps current-session review visible when Buddy is collapsed", () => {
   }
   const { rerender } = render(<BuddyShellDock {...props} />)
   expect(screen.queryByTestId("persona-buddy-popover")).not.toBeInTheDocument()
+  expect(screen.getByTestId("persona-buddy-urgent-badge")).toHaveClass("text-caption")
+  expect(screen.getByTestId("persona-buddy-live-status")).toHaveClass("text-caption")
   expect(screen.getByTestId("persona-buddy-urgent-badge")).toHaveTextContent("1")
   expect(screen.getByTestId("persona-buddy-live-status")).toHaveTextContent("Needs approval")
   rerender(<BuddyShellDock {...props} liveControl={{ ...liveControl, feedback: { ...liveControl.feedback!, sessionId: "old" } }} />)

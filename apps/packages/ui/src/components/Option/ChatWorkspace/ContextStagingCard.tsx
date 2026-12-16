@@ -70,7 +70,7 @@ export const ContextStagingCard = ({
                     {source.title}
                   </span>
                   <div className="flex min-w-0 flex-wrap items-center gap-2">
-                    <span className="rounded-full border border-border bg-surface px-2 py-0.5 text-[11px] font-medium text-text-muted">
+                    <span className="rounded-full border border-border bg-surface px-2 py-0.5 text-caption font-medium text-text-muted">
                       {source.availability}
                     </span>
                     {onRemoveSource ? (

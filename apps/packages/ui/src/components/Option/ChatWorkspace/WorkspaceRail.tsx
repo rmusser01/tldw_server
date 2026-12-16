@@ -17,7 +17,7 @@ export type WorkspaceRailProps = {
 }
 
 const panelClass = "rounded-md border border-border bg-surface px-3 py-2"
-const headingClass = "text-[11px] font-semibold text-text-muted"
+const headingClass = "text-label uppercase font-semibold text-text-muted"
 const buttonClass =
   "inline-flex min-h-11 min-w-11 items-center justify-center break-words rounded-md border border-border px-2.5 py-1 text-xs font-medium !text-text transition-colors hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50 xl:min-h-8"
 
@@ -88,7 +88,7 @@ export const WorkspaceRail = ({
       <section className={panelClass}>
         <label
           htmlFor="chat-workspace-source-filter"
-          className={headingClass}
+          className="text-caption font-semibold text-text-muted"
         >
           Filter sources
         </label>

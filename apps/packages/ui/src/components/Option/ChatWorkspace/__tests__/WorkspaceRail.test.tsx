@@ -184,6 +184,8 @@ describe("WorkspaceRail", () => {
       />
     )
 
+    expect(screen.getByText("Filter sources")).toHaveClass("text-caption")
+    expect(screen.getByRole("heading", { name: "Library" })).toHaveClass("text-label", "uppercase")
     fireEvent.change(screen.getByRole("searchbox", { name: "Filter sources" }), {
       target: { value: "clip" }
     })

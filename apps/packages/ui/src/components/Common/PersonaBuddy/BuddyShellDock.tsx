@@ -271,7 +271,7 @@ export const BuddyShellDock: React.FC<BuddyShellDockProps> = ({
         {liveStatusLabel ? (
           <div
             data-testid="persona-buddy-live-status"
-            className="absolute -bottom-6 left-0 whitespace-nowrap rounded-full border border-border bg-bg/95 px-2 py-0.5 text-[11px] font-medium text-text-muted shadow-sm"
+            className="absolute -bottom-6 left-0 whitespace-nowrap rounded-full border border-border bg-bg/95 px-2 py-0.5 text-caption font-medium text-text-muted shadow-sm"
           >
             {liveStatusLabel}
           </div>
@@ -279,7 +279,7 @@ export const BuddyShellDock: React.FC<BuddyShellDockProps> = ({
         {urgentCount > 0 ? (
           <span
             data-testid="persona-buddy-urgent-badge"
-            className="inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-danger px-1.5 text-[11px] font-semibold text-white"
+            className="inline-flex min-h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-danger px-1.5 text-caption font-semibold text-white"
           >
             {urgentCount}
           </span>
