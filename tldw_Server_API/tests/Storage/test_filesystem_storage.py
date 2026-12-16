@@ -10,6 +10,7 @@ Tests cover:
 - Path validation and sanitization
 """
 import asyncio
+import os
 import tempfile
 from io import BytesIO
 from pathlib import Path, PureWindowsPath
@@ -362,15 +363,16 @@ class TestFileSystemStorageExistsAndDelete:
             full_path = storage_backend.base_path / path
             tombstone = tmp_path / "deleted-file-tombstone"
             tombstone.write_bytes(b"untouched")
-            resolve = type(full_path).resolve
+            real_realpath = os.path.realpath
 
-            def resolve_during_delete(candidate, *, strict=False):
-                if candidate == full_path:
-                    full_path.unlink()
-                    return tombstone
-                return resolve(candidate, strict=strict)
+            def realpath_during_delete(candidate, *args, **kwargs):
+                if os.path.normpath(str(candidate)) == os.path.normpath(str(full_path)):
+                    if full_path.exists():
+                        full_path.unlink()
+                    return str(tombstone)
+                return real_realpath(candidate, *args, **kwargs)
 
-            monkeypatch.setattr(type(full_path), "resolve", resolve_during_delete)
+            monkeypatch.setattr(os.path, "realpath", realpath_during_delete)
             monkeypatch.setattr(filesystem_storage.aiofiles.os, "remove", lambda *_: pytest.fail("absent delete must not perform I/O"))
             assert await storage_backend.delete(path) is False
             assert not full_path.exists()
@@ -408,12 +410,14 @@ class TestFileSystemStorageExistsAndDelete:
                 full_path.symlink_to(outside)
             except (OSError, NotImplementedError):
                 pytest.skip("filesystem does not support file symlinks")
-        resolve = type(full_path).resolve
+        real_realpath = os.path.realpath
 
-        def resolve_outside(candidate, *, strict=False):
-            return outside if candidate == full_path else resolve(candidate, strict=strict)
+        def realpath_outside(candidate, *args, **kwargs):
+            if os.path.normpath(str(candidate)) == os.path.normpath(str(full_path)):
+                return str(outside)
+            return real_realpath(candidate, *args, **kwargs)
 
-        monkeypatch.setattr(type(full_path), "resolve", resolve_outside)
+        monkeypatch.setattr(os.path, "realpath", realpath_outside)
         with pytest.raises(StorageError, match="escapes base directory"):
             asyncio.run(storage_backend.delete("file.pdf"))
         assert full_path.lstat()
@@ -424,18 +428,20 @@ class TestFileSystemStorageExistsAndDelete:
     def test_delete_preserves_validation_failure_when_absence_cannot_be_proven(self, storage_backend, tmp_path, monkeypatch):
         """A permission failure is not evidence that an uncontained leaf disappeared."""
         full_path = storage_backend.base_path / "file.pdf"
-        resolve = type(full_path).resolve
+        real_realpath = os.path.realpath
         lstat = type(full_path).lstat
 
-        def resolve_outside(candidate, *, strict=False):
-            return tmp_path / "outside.pdf" if candidate == full_path else resolve(candidate, strict=strict)
+        def realpath_outside(candidate, *args, **kwargs):
+            if os.path.normpath(str(candidate)) == os.path.normpath(str(full_path)):
+                return str(tmp_path / "outside.pdf")
+            return real_realpath(candidate, *args, **kwargs)
 
         def denied_lstat(candidate, *args, **kwargs):
             if candidate == full_path:
                 raise PermissionError("lookup denied")
             return lstat(candidate, *args, **kwargs)
 
-        monkeypatch.setattr(type(full_path), "resolve", resolve_outside)
+        monkeypatch.setattr(os.path, "realpath", realpath_outside)
         monkeypatch.setattr(type(full_path), "lstat", denied_lstat)
         with pytest.raises(StorageError, match="escapes base directory"):
             asyncio.run(storage_backend.delete("file.pdf"))

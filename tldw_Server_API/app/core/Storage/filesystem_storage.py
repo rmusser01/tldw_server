@@ -309,18 +309,25 @@ class FileSystemStorage(StorageBackend):
         Returns:
             True if the file was deleted, False if it didn't exist
         """
-        full_path = self._key_path(path)
         try:
-            self._validate_path(full_path)
+            full_path = self._key_path(path)
         except StorageError:
             # Windows can resolve a concurrently unlinked leaf to an NTFS tombstone.
-            try:
-                self._validate_path(full_path.parent)
-                full_path.lstat()
-            except FileNotFoundError:
-                return False
-            except (StorageError, OSError, ValueError):
-                pass
+            if isinstance(path, (str, Path)):
+                key_str = str(path)
+                relative = Path(key_str)
+                if "\x00" not in key_str and relative.parts and not relative.anchor and ".." not in relative.parts:
+                    try:
+                        parent = (
+                            self._key_path(str(relative.parent))
+                            if relative.parent.parts
+                            else self._validate_path(self.base_path)
+                        )
+                        (parent / relative.name).lstat()
+                    except FileNotFoundError:
+                        return False
+                    except (StorageError, OSError, ValueError):
+                        pass
             raise
 
         if not full_path.exists():
