@@ -61,7 +61,7 @@ async def test_single_user_fallback_is_the_configured_owner(monkeypatch, service
 @pytest.mark.parametrize("storage", ["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)])
 async def test_evaluation_uses_owner_storage_and_filters_run_reads(storage, request, monkeypatch, owner_storage):
     backend = request.getfixturevalue("pg_restricted_backend") if storage == "postgres" else None
-    monkeypatch.setattr(DB_Manager, "_ensure_content_backend_loaded", lambda: backend)
+    monkeypatch.setattr(DB_Manager, "get_content_backend_instance", lambda: backend)
     for metric in ("relevance", "completeness", "clarity", "accuracy"):
         monkeypatch.setattr(
             unified.ResponseQualityEvaluator,
