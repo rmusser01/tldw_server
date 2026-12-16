@@ -19,6 +19,7 @@ const createProps = (
   isEditingTitle: false,
   onTitleChange: vi.fn(),
   onTitleEditStart: vi.fn(),
+  onTitleCancel: vi.fn(),
   onTitleCommit: vi.fn(),
   onToggleSidebar: vi.fn(),
   sidebarCollapsed: false,

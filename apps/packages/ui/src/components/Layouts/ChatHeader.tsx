@@ -52,6 +52,7 @@ type ChatHeaderProps = {
   isEditingTitle: boolean
   onTitleChange: (value: string) => void
   onTitleEditStart: () => void
+  onTitleCancel: () => void
   onTitleCommit: (value: string) => void | Promise<void>
   onToggleSidebar?: () => void
   sidebarCollapsed?: boolean
@@ -110,6 +111,7 @@ export function ChatHeader({
   isEditingTitle,
   onTitleChange,
   onTitleEditStart,
+  onTitleCancel,
   onTitleCommit,
   onToggleSidebar,
   sidebarCollapsed = false,
@@ -145,6 +147,8 @@ export function ChatHeader({
   onEditFolders
 }: ChatHeaderProps) {
   const [headerMenuOpen, setHeaderMenuOpen] = React.useState(false)
+  const titleButtonRef = React.useRef<HTMLButtonElement>(null)
+  const renameLabel = toText(t("option:header.renameChat", "Rename chat"))
   const conversationHeaderRef = React.useRef<HTMLElement>(null)
   const [notificationPopoverOpen, setNotificationPopoverOpen] =
     React.useState(false)
@@ -749,25 +753,31 @@ export function ChatHeader({
                 <Input
                   size="small"
                   autoFocus
-                  aria-label={toText(
-                    t("option:header.renameConversation", "Rename conversation")
-                  )}
+                  aria-label={renameLabel}
                   placeholder={toText(
                     t("option:header.untitledChat", "Untitled")
                   )}
                   value={chatTitle}
                   onChange={(event) => onTitleChange(event.target.value)}
-                  onPressEnter={() => void onTitleCommit(chatTitle)}
+                  onKeyDown={event => {
+                    if (event.key !== "Escape" && event.key !== "Enter") return
+                    if (event.nativeEvent.isComposing || event.keyCode === 229) return
+                    event.preventDefault()
+                    event.stopPropagation()
+                    if (event.key === "Escape") onTitleCancel()
+                    else void onTitleCommit(chatTitle)
+                    // The trigger remounts only if the edit actually closed.
+                    queueMicrotask(() => titleButtonRef.current?.focus())
+                  }}
                   onBlur={() => void onTitleCommit(chatTitle)}
                 />
               ) : (
                 <button
                   type="button"
+                  ref={titleButtonRef}
                   onClick={onTitleEditStart}
                   className={`block w-full truncate rounded text-left ${focusRingClasses}`}
-                  title={toText(
-                    t("option:header.renameConversation", "Rename conversation")
-                  )}
+                  title={renameLabel}
                 >
                   {chatTitle || t("option:header.untitledChat", "Untitled")}
                 </button>

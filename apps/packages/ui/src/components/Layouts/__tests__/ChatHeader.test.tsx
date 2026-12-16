@@ -57,6 +57,7 @@ const createProps = (
   isEditingTitle: false,
   onTitleChange: vi.fn(),
   onTitleEditStart: vi.fn(),
+  onTitleCancel: vi.fn(),
   onTitleCommit: vi.fn(),
   onToggleSidebar: vi.fn(),
   sidebarCollapsed: false,
@@ -350,6 +351,50 @@ describe("ChatHeader shortcut toggle", () => {
     expect(screen.queryByText("Chat title")).not.toBeInTheDocument()
   })
 
+  it.each(["Escape", "Enter"])("returns focus after title %s and ignores composition", async key => {
+    const props = createProps()
+    function EditableHeader() {
+      const [editing, setEditing] = React.useState(false)
+      return (
+        <ChatHeader
+          {...props}
+          isEditingTitle={editing}
+          onTitleEditStart={() => setEditing(true)}
+          onTitleCancel={() => {
+            props.onTitleCancel()
+            setEditing(false)
+          }}
+          onTitleCommit={value => {
+            props.onTitleCommit(value)
+            setEditing(false)
+          }}
+        />
+      )
+    }
+    render(<EditableHeader />)
+    const title = () => screen.getByRole("button", { name: "Chat title" })
+    expect(title()).toHaveAccessibleDescription("Rename chat")
+    await userEvent.click(title())
+    const field = screen.getByRole("textbox", { name: "Rename chat" })
+    fireEvent.keyDown(field, { key, isComposing: true })
+    expect(props.onTitleCancel).not.toHaveBeenCalled()
+    expect(props.onTitleCommit).not.toHaveBeenCalled()
+    await userEvent.keyboard("{" + key + "}")
+    expect(props.onTitleCancel).toHaveBeenCalledTimes(key === "Escape" ? 1 : 0)
+    expect(props.onTitleCommit).toHaveBeenCalledTimes(key === "Enter" ? 1 : 0)
+    expect(title()).toHaveFocus()
+  })
+
+  it("commits a title on Tab without moving focus back", async () => {
+    const props = createProps()
+    const { rerender } = render(<ChatHeader {...props} isEditingTitle />)
+    await userEvent.tab()
+    const destination = document.activeElement
+    expect(props.onTitleCommit).toHaveBeenCalledExactlyOnceWith("Chat title")
+    rerender(<ChatHeader {...props} />)
+    expect(document.activeElement).toBe(destination)
+  })
+
   it("labels the title editor and keeps an untitled placeholder visible", () => {
     const props = createProps({
       chatTitle: "",
@@ -359,7 +404,7 @@ describe("ChatHeader shortcut toggle", () => {
     render(<ChatHeader {...props} />)
 
     const titleInput = screen.getByRole("textbox", {
-      name: "Rename conversation"
+      name: "Rename chat"
     })
     expect(titleInput).toHaveAttribute("placeholder", "Untitled")
   })

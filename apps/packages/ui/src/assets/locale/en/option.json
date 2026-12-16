@@ -134,6 +134,7 @@
   },
   "buttonRetry": "Retry connection",
   "header": {
+    "renameChat": "Rename chat",
     "activeSessions": "Active sessions",
     "backToHome": "Back to home",
     "notifications": "Notifications",

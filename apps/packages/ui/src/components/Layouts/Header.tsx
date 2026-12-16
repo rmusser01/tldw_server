@@ -479,6 +479,7 @@ export const Header: React.FC<Props> = ({
         isEditingTitle={isEditingTitle}
         onTitleChange={(value) => setTitleEdit({ owner: titleOwner, value })}
         onTitleEditStart={handleTitleEditStart}
+        onTitleCancel={() => setTitleEdit(null)}
         onTitleCommit={handleTitleCommit}
         onToggleSidebar={onToggleSidebar}
         sidebarCollapsed={sidebarCollapsed}

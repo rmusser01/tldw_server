@@ -142,7 +142,7 @@ vi.mock("../ChatHeader", () => ({
     onStartSavedChat,
     onStartTemporaryChat,
     onStartCharacterChat,
-    activeCharacterName, persistenceKind, showChatTitle, chatTitle, isEditingTitle, onTitleChange, onTitleEditStart, onTitleCommit
+    activeCharacterName, persistenceKind, showChatTitle, chatTitle, isEditingTitle, onTitleChange, onTitleEditStart, onTitleCancel, onTitleCommit
   }: {
     onOpenCommandPalette?: () => void
     onStartSavedChat?: () => void
@@ -159,11 +159,12 @@ vi.mock("../ChatHeader", () => ({
     isEditingTitle: boolean
     onTitleChange: (value: string) => void
     onTitleEditStart: () => void
+    onTitleCancel: () => void
     onTitleCommit: (value: string) => void
   }) => (
     <div>
       {showChatTitle && (isEditingTitle ? (
-        <input aria-label="Conversation title" value={chatTitle} onChange={(event) => onTitleChange(event.target.value)} onBlur={() => onTitleCommit(chatTitle)} />
+        <input onKeyDown={event => { if (event.key === "Escape") onTitleCancel() }} aria-label="Conversation title" value={chatTitle} onChange={(event) => onTitleChange(event.target.value)} onBlur={() => onTitleCommit(chatTitle)} />
       ) : (
         <button type="button" onClick={onTitleEditStart}>Rename conversation</button>
       ))}
@@ -315,6 +316,18 @@ describe("Header title recovery", () => {
     fireEvent.change(field, { target: { value: "Title draft" } })
     fireEvent.blur(field)
   }
+
+  it("discards a cancelled title draft without requesting a rename", () => {
+    render(<Header />)
+    const edit = () => fireEvent.click(screen.getByRole("button", { name: "Rename conversation" }))
+    edit()
+    const field = screen.getByRole("textbox", { name: "Conversation title" })
+    fireEvent.change(field, { target: { value: "Discard me" } })
+    fireEvent.keyDown(field, { key: "Escape" })
+    edit()
+    expect(screen.getByRole("textbox", { name: "Conversation title" })).toHaveValue("Saved title")
+    expect(chatTitle.rename).not.toHaveBeenCalled()
+  })
 
   it("shows shared recovery and reopens the submitted title for editing", async () => {
     chatTitle.rename.mockRejectedValueOnce(Object.assign(new Error("private timeout detail"), { status: 504 }))
