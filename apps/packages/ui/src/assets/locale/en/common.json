@@ -98,6 +98,7 @@
   "copyFailedHint": "Select the text and copy it with Ctrl+C (⌘C on a Mac).",
   "table": {
     "copyCsv": "Copy as CSV",
+    "copyCsvFailedHint": "Use Download CSV to save the table.",
     "downloadCsv": "Download CSV",
     "scrollForMore": "Scroll for more columns →",
     "label": "Table",

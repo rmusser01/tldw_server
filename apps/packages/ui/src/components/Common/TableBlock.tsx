@@ -8,6 +8,8 @@ import {
 } from "lucide-react"
 import { FC, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
+import { CopyStatus } from "./CopyStatus"
+import { useCopyFeedback } from "./useCopyFeedback"
 import { IconButton } from "./IconButton"
 import { useArtifactsStore, type ArtifactTableData } from "@/store/artifacts"
 import { useUiModeStore } from "@/store/ui-mode"
@@ -87,9 +89,11 @@ function syncStackedTable(table: HTMLTableElement): void {
 }
 
 export const TableBlock: FC<TableProps> = ({ children, enableArtifactAction = true }) => {
-  const [copyStatus, setCopyStatus] = useState<string>("")
+  const { status, attempt, copied, failed, copy } = useCopyFeedback(3000, children)
   const [artifactOriginId, setArtifactOriginId] = useState<string | null>(null)
   const { t } = useTranslation("common")
+  const copyLabel = t("table.copyCsv", "Copy as CSV")
+  const failureHint = t("table.copyCsvFailedHint", "Use Download CSV to save the table.")
   const ref = useRef<HTMLTableElement>(null)
   const scrollRegionRef = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
@@ -173,13 +177,6 @@ export const TableBlock: FC<TableProps> = ({ children, enableArtifactAction = tr
     })
 
     return csvRows.join("\n")
-  }
-
-  const handleCopyCSV = () => {
-    const csvContent = convertToCSV()
-    navigator.clipboard.writeText(csvContent)
-    setCopyStatus("csv")
-    setTimeout(() => setCopyStatus(""), 3000)
   }
 
   const handleDownloadCSV = () => {
@@ -300,12 +297,12 @@ export const TableBlock: FC<TableProps> = ({ children, enableArtifactAction = tr
                 </button>
               </Tooltip>
             )}
-            <Tooltip title={t('table.copyCsv', 'Copy as CSV')}>
+            <Tooltip title={failed ? failureHint : copyLabel}>
               <IconButton
-                ariaLabel={t('table.copyCsv', 'Copy as CSV') as string}
-                onClick={handleCopyCSV}
+                ariaLabel={copyLabel}
+                onClick={() => void copy(convertToCSV())}
                 className="flex gap-1.5 items-center rounded-lg bg-none p-1 text-xs text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus transition-colors h-11 w-11 sm:h-7 sm:w-7 sm:min-w-0 sm:min-h-0 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11">
-                {copyStatus === "csv" ? (
+                {copied ? (
                   <CopyCheckIcon className="size-4 text-success" />
                 ) : (
                   <CopyIcon className="size-4" />
@@ -336,6 +333,12 @@ export const TableBlock: FC<TableProps> = ({ children, enableArtifactAction = tr
               </Tooltip>
             </ConfigProvider>
           </div>
+          <CopyStatus
+            status={status}
+            attempt={attempt}
+            failureHint={failureHint}
+            className={failed ? "basis-full [overflow-wrap:anywhere]" : "sr-only"}
+          />
         </div>
 
         <div className="relative">
