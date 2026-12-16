@@ -88,6 +88,10 @@ def test_rag_default_requests_inline_citations_without_changing_saved_custom_pro
     assert "Cite supported claims inline using the supplied source numbers, for example [1]." in response.json()["effective_parts"]["template"]
     assert "Keep prerequisites in the sentence" in response.json()["effective_parts"]["template"]
     assert "only points needed to answer" in response.json()["effective_parts"]["template"]
+    template = response.json()["effective_parts"]["template"]
+    assert "cite the passage that names the subject" in template
+    assert "each contributor's own passages" in template
+    assert "Limit negative findings to the supplied excerpts" in template
     custom = {"template": "Custom answer style: {context} / {question}"}
     saved = api_context.client.put(path, json={"parts": custom, "expected_revision": None})
     assert saved.status_code == 200

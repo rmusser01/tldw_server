@@ -25,6 +25,7 @@ from .claims_engine import (
     Claim,
     HybridClaimVerifier,
     policy_list_items,
+    shared_agency_actions,
 )
 
 
@@ -113,12 +114,15 @@ def _evidence_for_unit(unit: dict[str, Any], evidence: Mapping[str, Any]) -> tup
         text = item.get("text")
         if not isinstance(text, str) or not text.strip() or item.get("resolution_error"):
             return [], "", str(item.get("resolution_error") or "citation_not_resolved")
-        documents.append(Document(id=citation_id, content=text, metadata={}, score=0.0))
+        start, end = item.get("start_char"), item.get("end_char")
+        bounds = ([start, end] if type(start) is int and type(end) is int
+                  and 0 <= start < end and end - start == len(text) else None)
+        metadata = {}
+        if bounds and item.get("source_id") and item.get("navigation_version"):
+            metadata = {key: item[key] for key in ("source_id", "navigation_version", "start_char", "end_char")}
+        documents.append(Document(id=citation_id, content=text, metadata=metadata, score=0.0))
         context = item.get("attribution_context")
         if isinstance(context, str) and context:
-            start, end = item.get("start_char"), item.get("end_char")
-            bounds = ([start, end] if type(start) is int and type(end) is int
-                      and 0 <= start < end and end - start == len(text) else None)
             contexts.setdefault(context, {})[citation_id] = bounds
     context_text = "\n\n".join(
         "CITED PASSAGE CONTEXT BINDINGS (use the following context only for these cited IDs; "
@@ -169,11 +173,26 @@ def _measure_text(text: str) -> str:
     return " ".join(visible.split())
 
 
+def _measure_passages(documents: list[Document]) -> list[str]:
+    """Allow a single verbatim proof to straddle contiguous chunks of the same revision."""
+    passages = [_measure_text(doc.content) for doc in documents]
+    positioned = sorted(
+        (doc for doc in documents if doc.metadata.get("start_char") is not None),
+        key=lambda doc: doc.metadata["start_char"],
+    )
+    for left, right in zip(positioned, positioned[1:]):
+        if (left.metadata["end_char"] == right.metadata["start_char"]
+                and left.metadata["source_id"] == right.metadata["source_id"]
+                and left.metadata["navigation_version"] == right.metadata["navigation_version"]):
+            passages.append(_measure_text(left.content + right.content))
+    return passages
+
+
 def _measure_failures(
     measures: list[str], comparisons: list[dict[str, Any]], documents: list[Document],
 ) -> list[str]:
     """Require independent evidence for list items, allowing shared enumerations."""
-    passages = [_measure_text(doc.content) for doc in documents]
+    passages = _measure_passages(documents)
     proofs: dict[str, set[str]] = {measure: set() for measure in measures}
     for item in comparisons:
         measure = item["claim"].strip()
@@ -277,10 +296,32 @@ _TERM_EVIDENCE = re.compile(
 )
 
 
+_REVIEW_OBJECT = re.compile(
+    r"\b(assess|review|audit|screen)(?:es|s|ed|ing)?\s+"
+    r"(?:(bilateral|multilateral|municipal|federal|domestic|foreign)\s+)?"
+    r"(aid|assistance|funding|grants|loans|contracts)\b", re.I,
+)
+
+
+def _widens_review(claim: str, documents: list[Document]) -> bool:
+    """Flag a bare object only when every matching source action names a subset."""
+    for action in _REVIEW_OBJECT.finditer(claim.casefold()):
+        if action[2] or re.match(r"\s+(?:to|for|from|in|that|which|provided|under)\b", claim[action.end():], re.I):
+            continue
+        matches = [source[2] for doc in documents
+                   for source in _REVIEW_OBJECT.finditer(_measure_text(doc.content).casefold())
+                   if (source[1], source[3]) == (action[1], action[3])]
+        if matches and all(matches):
+            return True
+    return False
+
+
 def _qualification_failures(claim: str, documents: list[Document]) -> list[str]:
     """Catch narrow event and modality changes even when the judge approves a paraphrase."""
     if _priority_shift(claim, documents):
         return ["Keep the stated priority attached to its own object"]
+    if _widens_review(claim, documents):
+        return ["Keep the restriction on what is assessed or reviewed"]
     if _SPECIFIC_TERM.search(claim):
         passages = [_measure_text(doc.content) for doc in documents]
         if (any(re.search(r"\ban? (?:president|administration)\b", text, re.I) for text in passages)
@@ -392,6 +433,14 @@ def _strict_response(raw: Any, claim_text: str = "", documents: list[Document] |
         for actor in sorted(set(_SPEAKER.findall(claim_text))):
             if not _speaker_supported(actor, comparisons, documents or []):
                 failed.append(f"No cited quote attributes this statement to {actor}")
+        for actor, action in shared_agency_actions(claim_text):
+            if not any(
+                item["claim"] == action
+                and re.search(r"\b" + re.escape(actor) + r"\b", item["evidence"])
+                and any(_measure_text(item["evidence"]) in _measure_text(doc.content) for doc in documents or [])
+                for item in comparisons
+            ):
+                failed.append(f"Cite the passage assigning this action to {actor}: {action}")
         if not failed:
             anchors = {item["claim"].lstrip("#").strip() for item in comparisons}
             if any(title.strip() not in anchors for title in OBLIGATION_HEADING.findall(claim_text)):

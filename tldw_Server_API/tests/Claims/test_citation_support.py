@@ -737,6 +737,65 @@ def test_shared_subject_prompt_does_not_reassign_an_explicit_actor(sentence, exp
     assert ("ABC should preserve archives" in prompt) is explicit
 
 
+@pytest.mark.parametrize("claim", [
+    "The author says ABC should not intervene, such as by voting, and criticizes the panel.",
+    "ABC should inspect records, audit accounts, and the mayor should preserve archives.",
+    "ABC should publish lists, local reports, and annual reports.",
+])
+def test_ambiguous_lists_do_not_force_an_agency_action(claim: str) -> None:
+    """Leave examples, changes of subject and ordinary objects to semantic review."""
+    from tldw_Server_API.app.core.Claims_Extraction.claims_engine import shared_agency_actions
+
+    assert not shared_agency_actions(claim)
+
+
+@pytest.mark.parametrize(("anchor", "quote", "expected"), [
+    ("ABC should preserve archives", "The mayor should preserve archives", "needs_revision"),
+    ("The mayor should preserve archives", "The mayor should preserve archives", "needs_revision"),
+    ("ABC should preserve archives", "ABC should preserve archives", "needs_revision"),
+    ("ABC should preserve archives", "The mayor directs ABC to preserve archives", "supported"),
+])
+@pytest.mark.asyncio
+async def test_shared_agency_action_requires_its_own_source_actor(anchor, quote, expected):
+    """The model cannot silently replace the subject or invent a matching quote."""
+    source = "ABC should inspect records and audit accounts. The mayor should preserve archives."
+    if quote.startswith("The mayor directs"):
+        source += " " + quote + "."
+
+    async def analyze(*args, **kwargs):
+        raw = response()
+        message = raw["choices"][0]["message"]
+        data = json.loads(message["content"])
+        data["propositions"].append({"claim": anchor, "evidence": quote, "supported": True})
+        message["content"] = json.dumps(data)
+        return raw
+
+    result = await verify_cited_text(
+        "ABC should inspect records, audit accounts, and preserve archives. [P1]",
+        {"P1": {"text": source}}, provider="openai", model="test", analyze_fn=analyze,
+    )
+    assert result["verdict"] == expected
+
+
+@pytest.mark.parametrize(("claim", "source", "expected"), [
+    ("Assess aid through security criteria.", "Assess bilateral aid through security criteria.", "nei"),
+    ("Assessing aid is recommended.", "Assess bilateral aid.", "nei"),
+    ("Review grants.", "Review municipal grants.", "nei"),
+    ("Review grants.", "Review grants. Audit municipal grants.", "supported"),
+    ("Review grants.", "Review municipal grants. Also review grants.", "supported"),
+    ("Review grants to cities.", "Review municipal grants.", "supported"),
+    ("Review bilateral aid.", "Review bilateral aid.", "supported"),
+    ("A summary of grants.", "Review municipal grants.", "supported"),
+])
+def test_review_scope_applies_only_to_the_matching_direct_object(claim, source, expected):
+    """A restricted test cannot be widened by dropping the subset it applies to."""
+    from tldw_Server_API.app.core.Claims_Extraction.citation_support import _strict_response
+    from tldw_Server_API.app.core.Claims_Extraction.claims_engine import Document
+
+    docs = [Document(id="P1", content=source, metadata={}, score=0.0)]
+    assert _strict_response(response(), claim, docs)["label"] == expected
+
+
 def test_uncited_body_with_a_heading_is_one_missing_citation():
     from tldw_Server_API.app.core.Claims_Extraction.citation_support import _units
 
@@ -1055,6 +1114,44 @@ def test_measure_proof_ignores_markdown_but_preserves_object(quote, expected):
     assert _strict_response(raw, "Options include incentives, tariffs, and bans.", docs)["label"] == expected
 
 
+@pytest.mark.parametrize(("change", "expected"), [
+    ({}, "supported"), ({"source_id": "other"}, "needs_revision"),
+    ({"navigation_version": "v2"}, "needs_revision"), ({"start_char": 999}, "needs_revision"),
+    ({"end_char": None}, "needs_revision"), ({"start_char": None}, "needs_revision"),
+])
+@pytest.mark.asyncio
+async def test_measure_quote_can_cross_only_verified_adjacent_ranges(change, expected):
+    """Join a measure that straddles chunks only within the same verified source."""
+    parts = ["Raise tariffs. Provide incentives for local ", "firms. Adopt bans."]
+    evidence = {}
+    offset = 0
+    for index, text in enumerate(parts, 1):
+        evidence[f"P{index}"] = {
+            "text": text, "source_id": "source", "navigation_version": "v1",
+            "start_char": offset, "end_char": offset + len(text),
+        }
+        offset += len(text)
+    evidence["P2"].update(change)
+
+    async def analyze(*args, **kwargs):
+        raw = response()
+        message = raw["choices"][0]["message"]
+        data = json.loads(message["content"])
+        data["propositions"] = [
+            {"claim": item, "evidence": quote, "supported": True}
+            for item, quote in [("incentives", "Provide incentives for local firms"),
+                                ("tariffs", "Raise tariffs"), ("bans", "Adopt bans")]
+        ]
+        message["content"] = json.dumps(data)
+        return raw
+
+    result = await verify_cited_text(
+        "Options include incentives, tariffs, and bans. [P2] [P1]", evidence,
+        provider="openai", model="test", analyze_fn=analyze,
+    )
+    assert result["verdict"] == expected
+
+
 def test_strict_judge_checks_transfer_of_authority_and_excerpt_scope():
     from tldw_Server_API.app.core.Claims_Extraction.claims_engine import HybridClaimVerifier
 
@@ -1110,8 +1207,13 @@ def test_focused_question_does_not_require_exhaustive_chapter_coverage() -> None
     source = "The city should act only after review."
     prompt, _ = build_section_extraction_prompt("Fees", "When?", source, focused_qa=True)
     assert "only points needed to answer" in prompt
+    assert "cite the passage that names the subject" in prompt
+    assert "each contributor's own passages" in prompt
+    assert "Limit negative findings to the supplied excerpts" in prompt
     assert "include each major supported point" not in prompt
-    assert "each major supported point" in build_section_extraction_prompt("Fees", "", source)[0]
+    chapter_prompt, _ = build_section_extraction_prompt("Fees", "", source)
+    assert "each major supported point" in chapter_prompt
+    assert "Limit negative findings to the supplied excerpts" not in chapter_prompt
 
 
 @pytest.mark.asyncio

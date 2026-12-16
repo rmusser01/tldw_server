@@ -344,6 +344,24 @@ _POLICY_LIST = re.compile(
 )
 
 
+_AGENCY_LIST = re.compile(
+    r"\b([A-Z]{2,10}) (should|must|shall) (?!not\b)[a-z]+ [^.!?;\n,]{1,160}, "
+    r"(?!such as\b)[a-z]+ [^.!?;,\n]{1,180}, and "
+    r"((?:preserve|maintain|establish|adopt|appoint|abolish|prohibit|enforce|require|oppose) "
+    r"[^,.!?;\n\[]{1,120})",
+)
+
+
+def shared_agency_actions(text: str) -> list[tuple[str, str]]:
+    """Bind unambiguous directive verbs. Leave possible noun lists to the judge."""
+    actions = []
+    for match in _AGENCY_LIST.finditer(text):
+        if re.search(r"\b(?:should|must|shall|would|could|may|might)\b", text[match.end(2):match.end()]):
+            continue
+        actions.append((match[1], f"{match[1]} {match[2]} {match[3].strip()}"))
+    return actions
+
+
 def policy_list_items(text: str) -> list[str]:
     """Extract simple serial policy lists. Leave nested or ambiguous syntax to the judge."""
     items = []
@@ -1340,11 +1358,21 @@ class HybridClaimVerifier:
                     "activities from the evidence. A requirement restricted to particular activities "
                     "cannot then pass scope_preserved. Evaluate the other claims separately."
                 )
-            # Surface a potentially shared subject without changing the submitted claim.
+            agency_actions = shared_agency_actions(claim_text)
+            for _, action in agency_actions:
+                prompt += (
+                    "\nFor the final action include a proposition whose claim field is exactly "
+                    + json.dumps(action)
+                    + ". Copy a short verbatim clause naming the responsible agency and action "
+                    "in evidence. A proposal assigning this duty to someone else is insufficient."
+                )
+            # Surface other potentially shared subjects without changing the submitted claim.
             for match in re.finditer(
                 r"\b([A-Z][A-Za-z-]{1,40} (?:should|must|shall)) [^.!?;\n,]{1,160}, "
                 r"[^.!?;\n]{1,180}?, and ([a-z]+ [^,.!?;\n\[]{1,120})", claim_text,
             ):
+                if any(action == f"{match[1]} {match[2].strip()}" for _, action in agency_actions):
+                    continue
                 prompt += (
                     "\nCheck the final coordinated action separately. Does the claim say "
                     f"'{match[1]} {match[2].strip()}'? If so, compare that exact actor and action, "

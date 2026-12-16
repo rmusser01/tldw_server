@@ -74,8 +74,11 @@ ANSWER_QUALIFICATIONS = (
 
 FOCUSED_QA_COVERAGE = (
     "Review every numbered passage but include only points needed to answer the question. "
-    "Use one assertion per sentence and cite it locally. Split different speakers or proposals "
-    "into separate sentences. Omit unrelated background and unsupported interpretations. "
+    "Use one self-contained assertion per sentence and cite it locally. If a reference is "
+    "unclear, also cite the passage that names the subject or narrow the claim. "
+    "Separate speakers and proposals. Use each contributor's own passages for their position. "
+    "Limit negative findings to the supplied excerpts. Silence in an excerpt cannot establish "
+    "what an entire chapter or document omits. Omit unrelated background and speculation. "
 )
 
 _RAG_ANSWER_DEFAULT = (
