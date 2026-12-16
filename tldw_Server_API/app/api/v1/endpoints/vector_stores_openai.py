@@ -54,7 +54,10 @@ from tldw_Server_API.app.core.Embeddings.vector_store_batches_db import (
 from tldw_Server_API.app.core.Embeddings.vector_store_meta_db import (
     rename_store as meta_rename_store,
 )
-from tldw_Server_API.app.core.exceptions import InvalidMetadataOrderKeyError
+from tldw_Server_API.app.core.exceptions import (
+    InvalidMetadataOrderKeyError,
+    StoragePathValidationError,
+)
 from tldw_Server_API.app.core.RAG.rag_service.vector_stores.base import (
     VectorStoreAdapter,
     VectorStoreConfig,
@@ -334,7 +337,7 @@ async def _get_adapter_for_user(user: User, embedding_dim: int) -> VectorStoreAd
     if isinstance(config, VectorStoreConfig) and config.store_type == VectorStoreType.PGVECTOR:
         try:
             override = await anyio.to_thread.run_sync(vector_store_tuning.get_ef_search, config)
-        except (ImportError, OSError, sqlite3.Error, ValueError):
+        except (ImportError, OSError, sqlite3.Error, StoragePathValidationError, ValueError):
             raise HTTPException(status_code=503, detail="Vector search settings are unavailable.") from None
         if override is not None:
             apply_override = getattr(adapter, "set_ef_search", None)
@@ -1022,7 +1025,7 @@ async def set_hnsw_ef_search(
         raise HTTPException(status_code=400, detail="HNSW ef_search tuning is supported only for pgvector.")
     try:
         await anyio.to_thread.run_sync(vector_store_tuning.set_ef_search, config, payload.ef_search)
-    except (ImportError, OSError, sqlite3.Error, ValueError):
+    except (ImportError, OSError, sqlite3.Error, StoragePathValidationError, ValueError):
         raise HTTPException(status_code=503, detail="Could not save vector search settings.") from None
     return {
         "ef_search": payload.ef_search,
