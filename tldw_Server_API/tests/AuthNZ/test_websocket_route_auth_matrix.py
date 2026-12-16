@@ -134,7 +134,7 @@ def _with_query(url: str, name: str, value: str) -> str:
     return f"{url}{'&' if '?' in url else '?'}{name}={value}"
 
 
-async def _seed_user_and_tokens() -> tuple[int, str, str, str, str, int, str]:
+async def _seed_user_and_tokens() -> tuple[int, str, str, str, str, int, str, str]:
     from tldw_Server_API.app.core.AuthNZ.api_key_manager import get_api_key_manager, reset_api_key_manager
     from tldw_Server_API.app.core.AuthNZ.database import get_db_pool, reset_db_pool
     from tldw_Server_API.app.core.AuthNZ.jwt_service import get_jwt_service
@@ -161,6 +161,9 @@ async def _seed_user_and_tokens() -> tuple[int, str, str, str, str, int, str]:
     api_keys = await get_api_key_manager()
     api_key = (await api_keys.create_api_key(user_id=user_id, name="ws-matrix", scope="read"))["key"]
     write_key = (await api_keys.create_api_key(user_id=user_id, name="ws-matrix-write", scope="write"))["key"]
+    audio_key = (
+        await api_keys.create_api_key(user_id=user_id, name="ws-matrix-audio", metadata={"max_calls": 5})
+    )["key"]
     # A second real user, for cross-user ownership checks.
     other_id = await create_authnz_test_user(pool, username="ws-matrix-other", email="ws-matrix-other@example.com")
     other_valid = jwt_service.create_access_token(user_id=other_id, username="ws-matrix-other", role="user")
@@ -168,7 +171,7 @@ async def _seed_user_and_tokens() -> tuple[int, str, str, str, str, int, str]:
     await reset_api_key_manager()
     await reset_token_blacklist()
     await reset_db_pool()
-    return user_id, valid, revoked, api_key, write_key, other_id, other_valid
+    return user_id, valid, revoked, api_key, write_key, other_id, other_valid, audio_key
 
 
 def _seed_watchlists_runs(user_id: int) -> None:
@@ -226,7 +229,7 @@ def full_app(tmp_path_factory: pytest.TempPathFactory) -> Iterator[SimpleNamespa
         patch.setenv("MINIMAL_TEST_APP", "0")
         patch.setenv("MINIMAL_TEST_INCLUDE_AUDIO", "1")
         _reset_auth_singletons()
-        user_id, valid, revoked, api_key, write_key, other_id, other_valid = asyncio.run(_seed_user_and_tokens())
+        user_id, valid, revoked, api_key, write_key, other_id, other_valid, audio_key = asyncio.run(_seed_user_and_tokens())
         config._route_toggle_policy.cache_clear()
         app = reload_app_main().app
         _seed_watchlists_runs(user_id)
@@ -242,6 +245,7 @@ def full_app(tmp_path_factory: pytest.TempPathFactory) -> Iterator[SimpleNamespa
             revoked=revoked,
             api_key=api_key,
             write_key=write_key,
+            audio_key=audio_key,
             other_id=other_id,
             other_valid=other_valid,
             workflows_db=workflows_db,
@@ -833,6 +837,146 @@ def test_persona_refuses_an_mcp_issued_token(env: SimpleNamespace) -> None:
 
 
 FIRST_FRAME_ROUTES = [route for route, (_url, style) in ROUTES.items() if style == FIRST_FRAME]
+
+
+AUDIO_STREAMS = [route for route in FIRST_FRAME_ROUTES if route.startswith("/api/v1/audio/")]
+
+
+@pytest.fixture()
+def audio_admissions(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Acknowledge admission at the work boundary without invoking a provider."""
+    from tldw_Server_API.app.api.v1.endpoints.audio import audio_streaming
+
+    users: list[int] = []
+
+    async def admit(websocket: WebSocket, **_kwargs: object) -> bool:
+        users.append(websocket.state.auth_principal.user_id)
+        await websocket.send_json({"type": "admitted"})
+        await websocket.close()
+        return False
+
+    monkeypatch.setattr(audio_streaming, "_guard_audio_ws_work_start", admit)
+    return users
+
+
+@pytest.mark.parametrize("route", AUDIO_STREAMS)
+def test_audio_stream_requires_a_live_account_before_charging(
+    env: SimpleNamespace, route: str, audio_admissions: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A valid signature alone cannot authorize work or consume a scoped call."""
+    from tldw_Server_API.app.core.AuthNZ import quotas
+    from tldw_Server_API.app.core.AuthNZ.jwt_service import get_jwt_service
+    from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
+
+    quota = AsyncMock(return_value=(True, 1))
+    monkeypatch.setattr(quotas, "increment_and_check_jwt_quota", quota)
+    issue = get_jwt_service().create_access_token
+    scoped = issue(env.user_id, "ws-matrix", "user", additional_claims={"max_calls": 5})
+    expired = issue(env.user_id, "ws-matrix", "user", expires_delta=timedelta(minutes=-5))
+    for token in (env.revoked, expired):
+        assert _outcome(env.client, route, headers={"Authorization": f"Bearer {token}"}) == "close 4401"
+
+    row = {"id": env.user_id, "username": "ws-matrix", "is_active": False}
+    monkeypatch.setattr(AuthnzUsersRepo, "get_user_by_id", AsyncMock(return_value=row))
+    assert _outcome(env.client, route, headers={"Authorization": f"Bearer {scoped}"}) == "close 4401"
+    assert audio_admissions == []
+    quota.assert_not_awaited()
+
+    row["is_active"] = True
+    assert _outcome(env.client, route, headers={"Authorization": f"Bearer {scoped}"}, frame=DATA_FRAME) == (
+        "answered admitted"
+    )
+    assert audio_admissions == [env.user_id]
+    quota.assert_awaited_once()
+
+
+@pytest.mark.parametrize("route", AUDIO_STREAMS)
+def test_audio_stream_query_dispatch_and_precedence(
+    env: SimpleNamespace, route: str, audio_admissions: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the winning credential can be charged, regardless of the channel."""
+    from tldw_Server_API.app.core.AuthNZ import quotas
+    from tldw_Server_API.app.core.AuthNZ.jwt_service import get_jwt_service
+
+    monkeypatch.setenv("AUDIO_WS_ALLOW_QUERY_TOKEN_AUTH", "1")
+    jwt_quota = AsyncMock(return_value=(True, 1))
+    key_quota = AsyncMock(return_value=(True, 1))
+    monkeypatch.setattr(quotas, "increment_and_check_jwt_quota", jwt_quota)
+    monkeypatch.setattr(quotas, "increment_and_check_api_key_quota", key_quota)
+    jwt = get_jwt_service().create_access_token(
+        env.user_id, "ws-matrix", "user", additional_claims={"max_calls": 5}
+    )
+    key = env.audio_key
+    with _warnings() as warned:
+        for value, headers, expected in (
+            (jwt, {}, jwt_quota),
+            (key, {}, key_quota),
+            (jwt, {"X-API-KEY": key}, key_quota),
+            (key, {"Authorization": f"Bearer {jwt}"}, jwt_quota),
+        ):
+            jwt_quota.reset_mock()
+            key_quota.reset_mock()
+            url = _with_query(route, "token", value)
+            assert _outcome(env.client, url, headers=headers, frame=DATA_FRAME) == "answered admitted"
+            expected.assert_awaited_once()
+            assert jwt_quota.await_count + key_quota.await_count == 1
+        assert len(_deprecations(warned)) == 2
+        assert all(jwt not in message and key not in message for message in warned)
+
+    for credential, expected in ((jwt, jwt_quota), (key, key_quota)):
+        jwt_quota.reset_mock()
+        key_quota.reset_mock()
+        frame = {"type": "auth", "token": credential}
+        assert _outcome(env.client, route, frame=frame) == "answered admitted"
+        expected.assert_awaited_once()
+        assert jwt_quota.await_count + key_quota.await_count == 1
+
+    jwt_quota.reset_mock()
+    key_quota.reset_mock()
+    valid_query = _with_query(route, "token", key)
+    assert _outcome(env.client, valid_query, headers={"Authorization": f"Bearer {env.revoked}"}) == "close 4401"
+    for invalid in (env.revoked, "invalid-audio-key"):
+        assert _outcome(env.client, _with_query(route, "token", invalid)) == "close 4401"
+    jwt_quota.assert_not_awaited()
+    key_quota.assert_not_awaited()
+    assert audio_admissions == [env.user_id] * 6
+
+
+@pytest.mark.parametrize(
+    "client_ip,entries,allowed",
+    [
+        ("2001:db8::1", "2001:0db8:0000:0000:0000:0000:0000:0001", True),
+        ("2001:0db8:0000:0000:0000:0000:0000:0001", "2001:db8::1", True),
+        ("192.0.2.1", "192.0.2.1", True),
+        ("192.0.2.1", "192.0.2.0/24", True),
+        ("192.0.2.1", "198.51.100.0/24", False),
+        ("192.0.2.1", "invalid", False),
+        ("192.0.2.1", "", True),
+    ],
+)
+def test_audio_stream_single_user_header_and_frame_match_http_allowlist(
+    env: SimpleNamespace,
+    audio_admissions: list[int],
+    monkeypatch: pytest.MonkeyPatch,
+    client_ip: str,
+    entries: str,
+    allowed: bool,
+) -> None:
+    """Canonical IP and CIDR matching applies both before and after WebSocket accept."""
+    from tldw_Server_API.app.core.AuthNZ.ip_allowlist import is_single_user_ip_allowed
+
+    _single_user(monkeypatch, SINGLE_USER_ALLOWED_IPS=entries)
+    assert is_single_user_ip_allowed(client_ip) is allowed
+    client = TestClient(env.app, client=(client_ip, 50000))
+    route = "/api/v1/audio/stream/tts"
+    try:
+        header = _outcome(client, route, headers={"X-API-KEY": SINGLE_USER_KEY}, frame=DATA_FRAME)
+        frame = _outcome(client, route, frame={"type": "auth", "token": SINGLE_USER_KEY})
+    finally:
+        client.close()
+    assert header == ("answered admitted" if allowed else "close 4401")
+    assert frame == ("answered admitted" if allowed else "closed 4401")
+    assert len(audio_admissions) == (2 if allowed else 0)
 
 
 @pytest.mark.parametrize("route", FIRST_FRAME_ROUTES)
