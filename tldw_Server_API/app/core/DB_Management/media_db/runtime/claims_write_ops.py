@@ -6,8 +6,6 @@ import logging
 import sqlite3
 from typing import Any
 
-from loguru import logger
-
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
 from tldw_Server_API.app.core.DB_Management.media_db.runtime import claim_vector_work
