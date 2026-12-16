@@ -4,6 +4,7 @@
 # Imports
 import os
 from collections.abc import Mapping
+from copy import deepcopy
 from pathlib import Path
 from typing import Any, Optional
 
@@ -512,7 +513,7 @@ class TTSConfigManager:
         """Return source tags for the current configuration."""
         if not self._sources:
             self.reload()
-        return dict(self._sources)
+        return deepcopy(self._sources)
 
     def get_provider_config(self, provider: str) -> Optional[ProviderConfig | GatewayConfig]:
         """Get configuration for a specific provider"""

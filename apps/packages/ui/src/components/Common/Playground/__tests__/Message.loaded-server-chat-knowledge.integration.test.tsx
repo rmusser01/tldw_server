@@ -482,14 +482,18 @@ describe.each(surfaces)("$surface Save to Notes in a temporary chat (XP-01)", { 
     expect(within(rendered.container).getByRole("link", { name: "Open note" })).toHaveAttribute("href", "/notes?note=41")
   })
 
-  it("says why a save failed and keeps the answer", async () => {
+  it("gives recovery for an unconfirmed note save and keeps the answer", async () => {
     createNoteMock.mockRejectedValueOnce(new Error("Notes storage is full"))
     renderChat(LiveAnnouncer)
     const assistant = messageCard("assistant")
     openMoreActions(assistant)
     fireEvent.click(within(assistant).getByRole("menuitem", { name: "Save to Notes" }))
-    await waitFor(() => expect(messageApiMock.error).toHaveBeenCalledWith("Notes storage is full"))
-    expect(screen.getByTestId("live-announcer-assertive")).toHaveTextContent("Notes storage is full")
+    await waitFor(() => expect(messageApiMock.error).toHaveBeenCalledWith(
+      "Could not confirm the save to Notes. Check Notes before trying again."
+    ))
+    expect(screen.getByTestId("live-announcer-assertive")).toHaveTextContent(
+      "Could not confirm the save to Notes. Check Notes before trying again."
+    )
     expect(messageApiMock.success).not.toHaveBeenCalled()
     expect(assistant).toHaveTextContent(ANSWER)
   })

@@ -8,9 +8,9 @@ import json
 import os
 import shutil
 import sys
+import types
+import unittest.mock
 from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import Mock
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -49,8 +49,8 @@ def test_report_scans_environment_once_and_refreshes_between_renders(monkeypatch
     from mcp_unified.smoke import reporting
 
     values = [("SHORT_TOKEN", "example-prefix"), ("LONG_TOKEN", "example-prefix-suffix")]
-    items = Mock(return_value=values)
-    monkeypatch.setattr(reporting, "os", SimpleNamespace(environ=SimpleNamespace(items=items)))
+    items = unittest.mock.Mock(return_value=values)
+    monkeypatch.setattr(reporting, "os", types.SimpleNamespace(environ=types.SimpleNamespace(items=items)))
     nested = {"groups": [["ordinary"] * 10 for _ in range(10)]}
     report = reporting.SmokeReport(
         transport="stdio",
@@ -74,8 +74,8 @@ def test_standalone_redaction_scans_once_per_operation(monkeypatch: pytest.Monke
     """Keep tool samples and standalone details bounded."""
     from mcp_unified.smoke import reporting
 
-    items = Mock(return_value=[("TEST_TOKEN", "sample-value")])
-    monkeypatch.setattr(reporting, "os", SimpleNamespace(environ=SimpleNamespace(items=items)))
+    items = unittest.mock.Mock(return_value=[("TEST_TOKEN", "sample-value")])
+    monkeypatch.setattr(reporting, "os", types.SimpleNamespace(environ=types.SimpleNamespace(items=items)))
     payload = {"tools": [{"name": "sample-value"}] * 20, "note": "a" * 15, "extra": ["x", "y"]}
     summary = reporting.summarize_result(payload, max_text_chars=10)
     assert summary["tools_sample"] == ["[redacted]"] * reporting.MAX_SEQUENCE_ITEMS  # nosec B101

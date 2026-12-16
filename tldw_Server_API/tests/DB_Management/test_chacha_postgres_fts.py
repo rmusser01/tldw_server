@@ -32,6 +32,7 @@ def _make_postgres_db() -> CharactersRAGDB:
 
     db.flashcard_store = FlashcardStore(db.ctx)
     db.client_id = "pg-test"
+    db._owner_user_id = db.client_id
     db._local = SimpleNamespace(backend_ref=None)
     db._uses_shared_content_backend = False
     db._backend = MagicMock()

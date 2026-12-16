@@ -455,10 +455,19 @@ async def get_team(
         raise HTTPException(status_code=500, detail="Failed to fetch team") from exc
 
 
-async def _ensure_org_exists(db: Any, org_id: int) -> None:
+async def _ensure_org_exists(db: Any, org_id: int, *, for_update: bool = False) -> None:
+    """Serialize policy changes in the request transaction, even before the STT row exists.
+
+    SQLite write transactions already hold a reservation through BEGIN IMMEDIATE.
+    """
     pg = _is_postgres_connection(db)
     if pg:
-        row = await db.fetchrow("SELECT id FROM organizations WHERE id = $1", org_id)
+        query = (
+            "SELECT id FROM organizations WHERE id = $1 FOR NO KEY UPDATE"
+            if for_update
+            else "SELECT id FROM organizations WHERE id = $1"
+        )
+        row = await db.fetchrow(query, org_id)
     else:
         cur = await db.execute("SELECT id FROM organizations WHERE id = ?", (org_id,))
         row = await cur.fetchone()
@@ -516,7 +525,7 @@ async def update_org_stt_settings(
 ) -> OrganizationSTTSettingsResponse:
     try:
         await admin_scope_service.enforce_admin_org_access(principal, org_id, require_admin=True)
-        await _ensure_org_exists(db, org_id)
+        await _ensure_org_exists(db, org_id, for_update=True)
         repo = AuthnzOrgSttSettingsRepo(db)
         await repo.ensure_tables()
         current = await repo.get_settings(org_id)
@@ -578,6 +587,14 @@ async def get_org_stt_settings(
         raise HTTPException(status_code=500, detail="failed_to_fetch_org_stt_settings") from exc
 
 
+def _unique_metadata_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Reject duplicate keys at every depth instead of silently discarding values."""
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate_metadata_key")
+    return fields
+
+
 async def update_org_watchlists_settings(
     org_id: int,
     payload: OrganizationWatchlistsSettingsUpdate,
@@ -589,7 +606,9 @@ async def update_org_watchlists_settings(
         await admin_scope_service.enforce_admin_org_access(principal, org_id, require_admin=True)
         is_pg = _is_postgres_connection(db)
         if is_pg:
-            row = await db.fetchrow("SELECT metadata FROM organizations WHERE id = $1", org_id)
+            # Read the latest metadata after any earlier writer commits, then hold
+            # this row until the request transaction publishes our merged object.
+            row = await db.fetchrow("SELECT metadata FROM organizations WHERE id = $1 FOR NO KEY UPDATE", org_id)
             meta_raw = row.get("metadata") if row else None
         else:
             cur = await db.execute("SELECT metadata FROM organizations WHERE id = ?", (org_id,))
@@ -597,30 +616,32 @@ async def update_org_watchlists_settings(
             meta_raw = row[0] if row else None
         if not row:
             raise HTTPException(status_code=404, detail="organization_not_found")
-        meta: dict[str, Any]
+        # SQL NULL is the first-use case. Never replace malformed or ambiguous
+        # metadata with an empty object when changing one flag.
         try:
-            meta = json.loads(meta_raw) if meta_raw else {}
+            meta = {} if meta_raw is None else json.loads(meta_raw, object_pairs_hook=_unique_metadata_fields)
             if not isinstance(meta, dict):
-                meta = {}
-        except _ADMIN_ORGS_NONCRITICAL_EXCEPTIONS:
-            meta = {}
+                raise ValueError("expected_organization_object")
+            wl = meta.get("watchlists", {})
+            if not isinstance(wl, dict):
+                raise ValueError("expected_watchlists_object")
+            if payload.require_include_default is not None:
+                wl["require_include_default"] = payload.require_include_default
+                meta["watchlists"] = wl
+            serialized = json.dumps(meta, allow_nan=False)
+        except (ValueError, TypeError, RecursionError) as exc:
+            raise HTTPException(status_code=409, detail="invalid_organization_metadata") from exc
 
-        wl = meta.get("watchlists") if isinstance(meta.get("watchlists"), dict) else {}
-        changed = False
         if payload.require_include_default is not None:
-            wl["require_include_default"] = bool(payload.require_include_default)
-            changed = True
-        if changed:
-            meta["watchlists"] = wl
             if is_pg:
                 await db.execute(
                     "UPDATE organizations SET metadata = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2",
-                    json.dumps(meta), org_id,
+                    serialized, org_id,
                 )
             else:
                 await db.execute(
                     "UPDATE organizations SET metadata = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-                    (json.dumps(meta), org_id),
+                    (serialized, org_id),
                 )
         return OrganizationWatchlistsSettingsResponse(
             org_id=org_id,
