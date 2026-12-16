@@ -277,11 +277,16 @@ def _priority_shift(claim: str, documents: list[Document]) -> bool:
     target = _measure_text(match[1]).casefold()
     if len(target.split()) < 2:
         return False
-    passages = [_measure_text(d.content).casefold() for d in documents]
+    # Keep an initialism inside the priority clause, but preserve sentence
+    # boundaries before a separate recommendation.
+    passages = [
+        re.sub(r"\b(?:[A-Z]\.){2,}(?=\s+[a-z])", lambda m: m[0].replace(".", ""), _measure_text(d.content)).casefold()
+        for d in documents
+    ]
     if not any(target in passage for passage in passages):
         # Compare the object before a purpose or an example. For an inserted
         # modifier require both outer words together elsewhere in the source.
-        target = re.split(r",|\s+(?:to|for|including|with)\s+", target, maxsplit=1)[0]
+        target = re.split(r",|\s+(?:to|for|in|including|with)\s+", target, maxsplit=1)[0]
         words = target.split()
         if len(words) < 2:
             return False
@@ -328,12 +333,25 @@ def _widens_review(claim: str, documents: list[Document]) -> bool:
     return False
 
 
+_PROHIBITION = re.compile(
+    r"\b(?:forbid(?:s|den|ding)?|prohibit(?:s|ed|ing|ion)?|bar(?:s|red|ring)|ban(?:s|ned|ning)?|"
+    r"(?:shall|must|may|can|should)\s+not|cannot|no (?:authority|power)|not (?:permitted|authorized))\b",
+    re.I,
+)
+
+
 def _qualification_failures(claim: str, documents: list[Document]) -> list[str]:
     """Catch narrow event and modality changes even when the judge approves a paraphrase."""
     if _priority_shift(claim, documents):
         return ["Keep the stated priority attached to its own object"]
     if _widens_review(claim, documents):
         return ["Keep the restriction on what is assessed or reviewed"]
+    if re.search(r"\b(?:forbids|prohibits|bars|bans) (?:it|the (?:agency|successor))\b", claim, re.I):
+        source = " ".join(_measure_text(doc.content) for doc in documents)
+        if (re.search(r"\bseparate agenc(?:y|ies)\b", source, re.I)
+                and re.search(r"\blimited (?:to no )?capacity\b", source, re.I)
+                and not _PROHIBITION.search(source)):
+            return ["Cite the prohibition on the successor. Limited capacity alone does not establish it"]
     if _SPECIFIC_TERM.search(claim):
         passages = [_measure_text(doc.content) for doc in documents]
         if (any(re.search(r"\ban? (?:president|administration)\b", text, re.I) for text in passages)

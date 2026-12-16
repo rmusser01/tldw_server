@@ -1082,6 +1082,9 @@ def test_list_evidence_can_span_passages_but_every_quote_must_resolve(second: st
     ("The council uses public libraries. Private partnerships should be prioritized.", "supported"),
     ("The council should prioritize private partnerships to improve efficiency.", "supported"),
     ("The council should prioritize building public libraries and private partnerships.", "supported"),
+    ("Prioritize U.S. private partnerships in transit.", "supported"),
+    ("U.S. private partnerships should be prioritized.", "supported"),
+    ("Prioritize U.S. libraries. Separately, review private partnerships.", "nei"),
 ])
 def test_priority_does_not_transfer_to_an_adjacent_measure(source, expected):
     from tldw_Server_API.app.core.Claims_Extraction.citation_support import _strict_response
@@ -1095,6 +1098,7 @@ def test_priority_does_not_transfer_to_an_adjacent_measure(source, expected):
 @pytest.mark.parametrize(("statement", "expected"), [
     ("Prioritize private technology partnerships, including local firms, to improve service.", "nei"),
     ("Prioritize private transport partnerships to improve service.", "nei"),
+    ("Prioritize private partnerships in transport, including local firms.", "nei"),
     ("Prioritize private partnerships for transport.", "nei"),
     ("Prioritize building public libraries and invest in private partnerships.", "supported"),
     ("Prioritize libraries, including those funded by private partnerships.", "supported"),
@@ -1168,6 +1172,23 @@ async def test_measure_quote_can_cross_only_verified_adjacent_ranges(change, exp
         provider="openai", model="test", analyze_fn=analyze,
     )
     assert result["verdict"] == expected
+
+
+@pytest.mark.parametrize(("detail", "expected"), [
+    ("It should stay in its lane.", "nei"),
+    ("The successor is forbidden to assess costs.", "supported"),
+    ("The separate agency must not assess costs.", "supported"),
+    ("The law prohibits the successor from assessing costs.", "supported"),
+])
+def test_successor_prohibition_requires_more_than_predecessor_capacity(detail: str, expected: str) -> None:
+    """An institutional capacity gap alone cannot confer or withdraw legal authority."""
+    from tldw_Server_API.app.core.Claims_Extraction.citation_support import _strict_response
+    from tldw_Server_API.app.core.Claims_Extraction.claims_engine import Document
+
+    source = "A separate agency should advise. The current office has limited capacity to assess costs. "
+    docs = [Document(id="P1", content=source + detail, metadata={}, score=0.0)]
+    claim = "The proposal creates a successor and forbids it to assess costs."
+    assert _strict_response(response(), claim, docs)["label"] == expected
 
 
 def test_strict_judge_checks_transfer_of_authority_and_excerpt_scope():

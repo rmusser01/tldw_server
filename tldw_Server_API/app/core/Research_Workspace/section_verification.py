@@ -50,8 +50,8 @@ def without_echoed_passages(claim: str, passages: list[str]) -> str:
     return match[1].rstrip() if passages == labels else claim
 
 
-def batch_claim_text(batch: dict[str, Any]) -> str:
-    """Keep every displayed extracted claim field and its actual passage bindings."""
+def batch_claim_text(batch: dict[str, Any], *, repair_resolved: set[str] | None = None) -> str:
+    """Build verification text and optionally repair matching labels in source-checked rows."""
     groups: dict[tuple[str, ...], list[dict[str, Any]]] = {}
     for item in batch.get("evidence", []):
         fields = tuple(str(item.get(key) or "") for key in ("claim", "author", "interpretation", "limitations"))
@@ -61,6 +61,10 @@ def batch_claim_text(batch: dict[str, Any]) -> str:
         # Existing drafts may still contain temporary labels alongside saved evidence IDs.
         text = without_echoed_passages(claim, [item.get("source_span_id", "") for item in items])
         ids = [item["id"] for item in items]
+        if text != claim and repair_resolved is not None and repair_resolved.issuperset(ids):
+            # The offline reader also scans the evidence rows in the rendered report.
+            for item in items:
+                item["claim"] = text
         for label, value in (("Attributed to", author), ("Interpretation", interpretation), ("Limitations", limitations)):
             if value:
                 text += f" {label}: {value}."
@@ -74,8 +78,8 @@ async def verify_section_batches(section: dict[str, Any], snapshot: dict[str, An
     for index, batch in enumerate(section["batches"], 1):
         if batch["status"] != "completed":
             continue
-        batch["verification_text"] = batch_claim_text(batch)
         own_evidence = {item["id"]: evidence[item["id"]] for item in batch.get("evidence", []) if item["id"] in evidence}
+        batch["verification_text"] = batch_claim_text(batch, repair_resolved=set(own_evidence))
         await verify(batch, "claim_verification", batch["verification_text"], own_evidence,
                      f"{section['title']}, extracted claims in portion {index}")
     return evidence
@@ -90,7 +94,12 @@ def evidence_digest(evidence: dict[str, Any]) -> str:
     return hashlib.sha256(serialized.encode()).hexdigest()
 
 
-_SUPPORT_PROTOCOL = "propositions-v20"
+_SUPPORT_PROTOCOL = "propositions-v21"
+
+# The only v21 verifier changes are conditional guards on priority and
+# prohibition language. Keep v20 checks outside both trigger sets, subject
+# to every normal identity, coverage and evidence check below.
+_V21_TRIGGERS = re.compile(r"prioriti|forbids|prohibits|bars|bans", re.I)
 
 
 def _matches_inputs(
@@ -101,8 +110,10 @@ def _matches_inputs(
         validate_claim_verification(report)
     except ValueError:
         return False
+    protocol = report.get("context", {}).get("support_protocol")
+    compatible = protocol == "propositions-v20" and not _V21_TRIGGERS.search(text)
     if (
-        report.get("context", {}).get("support_protocol") != _SUPPORT_PROTOCOL
+        (protocol != _SUPPORT_PROTOCOL and not compatible)
         or not report["findings"] or report["provider"] != provider or report["model"] != model
         or report["text_sha256"] != hashlib.sha256(text.encode()).hexdigest()
         or report.get("evidence_sha256") != evidence_digest(evidence)

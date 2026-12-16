@@ -131,7 +131,7 @@ def report(text, *, status="unsupported", reason="Buying at least 64 is not main
         "findings": [{"id": "C1", "text": text, "start": 0, "end": len(text),
                       "evidence_ids": list(evidence) if evaluated else [], "status": status, "reason": reason}],
         "evidence": {key: {"text_sha256": hashlib.sha256(value["text"].encode()).hexdigest()} for key, value in evidence.items()},
-        "limits": {}, "context": {"support_protocol": "propositions-v20"},
+        "limits": {}, "context": {"support_protocol": "propositions-v21"},
     }
 
 
@@ -265,6 +265,53 @@ def test_changed_source_or_attribution_invalidates_completed_verification():
     assert not verification_is_current(receipt, text, evidence, provider="openai", model="test-model")
 
 
+@pytest.mark.parametrize(("claim", "current"), [
+    ("The city proposes libraries.", True),
+    ("Prioritise public libraries.", False),
+    ("The city prioritizes private partnerships.", False),
+    ("The rule forbids it to decide.", False),
+    ("The proposal bars the successor from deciding.", False),
+    ("The city prohibits the agency from deciding.", False),
+    ("The proposal bans it.", False),
+])
+def test_v20_receipts_recheck_both_v21_rule_families(claim: str, current: bool) -> None:
+    from tldw_Server_API.app.core.Research_Workspace.section_verification import (
+        evidence_digest,
+        verification_is_current,
+    )
+
+    text = claim + " [E1]."
+    evidence = {"E1": {"text": "The city proposes libraries."}}
+    saved = {**report(text, evidence=evidence), "evidence_sha256": evidence_digest(evidence),
+             "context": {"support_protocol": "propositions-v20"}}
+    assert verification_is_current(saved, text, evidence, provider="openai", model="test-model") is current
+    evidence["E1"]["text"] = "Changed."
+    assert not verification_is_current(saved, text, evidence, provider="openai", model="test-model")
+
+
+@pytest.mark.asyncio
+async def test_resumed_passage_labels_are_repaired_in_rendered_evidence() -> None:
+    from unittest.mock import AsyncMock
+
+    from tldw_Server_API.app.core.Research_Workspace.section_summaries import render_section_analysis
+    from tldw_Server_API.app.core.Research_Workspace.section_verification import verify_section_batches
+
+    items = [
+        {"id": f"E1.1.{i}", "quote": letter, "start_char": i - 1, "end_char": i,
+         "claim": "Two points. [P1–P2]", "source_span_id": f"P{i}"}
+        for i, letter in enumerate("ab", 1)
+    ]
+    batch = {"status": "completed", "evidence": items}
+    section = {"source_id": "s", "media_id": 1, "navigation_version": "v1", "title": "Intro",
+               "status": "completed", "batches": [batch], "start_char": 0, "end_char": 2}
+    verify = AsyncMock()
+    await verify_section_batches(section, {"content": "ab"}, verify)
+    assert batch["verification_text"] == "Two points. [E1.1.1] [E1.1.2]"
+    rendered = render_section_analysis({"title": "Draft", "sections": [section]})
+    assert "[P1–P2]" not in rendered
+    assert "[E1.1.2] Two points." in rendered
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status,reason", [("supported", "supported"), ("unsupported", "not entailed"),
     ("contradicted", "contradicted"), ("uncited", "missing_citation"),
@@ -298,7 +345,7 @@ async def test_resume_retains_terminal_receipts_without_rejudging(generation, mo
 
             return await verify_cited_text(
                 text, evidence_by_id, provider="openai", model="test-model", analyze_fn=judge,
-                context={"support_protocol": "propositions-v20"},
+                context={"support_protocol": "propositions-v21"},
             )
         return report(text, status=status, reason=reason, evidence=evidence_by_id)
 
