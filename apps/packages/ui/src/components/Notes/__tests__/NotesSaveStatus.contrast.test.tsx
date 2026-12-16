@@ -1,5 +1,5 @@
 import React from "react"
-import { render, screen } from "@testing-library/react"
+import { fireEvent, render, screen } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 import NotesSaveStatus from "../NotesSaveStatus"
 import type { SaveIndicatorState } from "../notes-manager-types"
@@ -85,4 +85,32 @@ describe("NotesSaveStatus text contrast", () => {
       expect(failures).toEqual([])
     }
   )
+})
+
+const trial = vi.hoisted(() => ({ enabled: false }))
+vi.mock("@plasmohq/storage/hook", () => ({
+  useStorage: (key: string, fallback: unknown) => [
+    key === "ff_workspaceSaveDetails" ? trial.enabled : fallback, vi.fn()
+  ]
+}))
+
+it("keeps the note revision and retry separate from the trial disclosure", async () => {
+  trial.enabled = true
+  try {
+    const retry = vi.fn()
+    const { rerender } = render(<NotesSaveStatus state="error" detail="Version 7" onRetry={retry} />)
+    const status = screen.getByRole("button", { name: "Not saved, needs attention" })
+    fireEvent.click(status)
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("Version 7")
+    expect(retry).not.toHaveBeenCalled()
+    expect(screen.getByRole("status")).toHaveTextContent("Not saved, needs attention")
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+    expect(retry).toHaveBeenCalledOnce()
+    rerender(<NotesSaveStatus state="saved" detail="Version 8" announceSaved={false} />)
+    expect(screen.getByRole("status")).toBeEmptyDOMElement()
+    expect(screen.getByTestId("notes-editor-revision-meta")).toHaveTextContent("Version 8")
+    expect(screen.getByRole("button", { name: "Saved" })).toHaveAttribute("aria-expanded", "false")
+  } finally {
+    trial.enabled = false
+  }
 })

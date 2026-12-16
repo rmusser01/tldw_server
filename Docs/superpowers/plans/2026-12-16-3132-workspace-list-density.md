@@ -22,3 +22,13 @@ Open the Notes results or saved Chat history and activate **Compact rows**. Its 
 4. Record whether participants expect the preference to persist across lists or visits. Record task outcomes without saving personal titles or content.
 
 The prototype stays off pending usability results. The automated checks cover layout and interactions. Participant results and decisions about persistence and rollout remain open.
+
+## Companion trial for save details
+
+TASK-16551 · #3132 S6. This independent prototype reuses the save state each page supplies. It leaves the existing save, retry and announcement logic in place.
+
+In the disposable WebUI profile, run `localStorage.setItem("ff_workspaceSaveDetails", "true")` and reload. Use `localStorage.removeItem("ff_workspaceSaveDetails")` and reload to restore the original headers.
+
+Ask the participant to identify where the current chat and note are saved. Try an acknowledged server save, a temporary chat and an offline note. Check whether participants discover the information button, can read its explanation by touch and keyboard, and distinguish inspecting the status from retrying a save. Verify that Escape closes the explanation without changing the draft. Check the same interactions at narrow widths and high zoom.
+
+Keep the trial off by default pending participant feedback.

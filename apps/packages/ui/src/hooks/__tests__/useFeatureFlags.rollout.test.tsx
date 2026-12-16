@@ -123,3 +123,9 @@ it("keeps the workspace list density trial off by default", () => {
   const { result } = renderHook(() => useFeatureFlag(FEATURE_FLAGS.WORKSPACE_LIST_DENSITY))
   expect(result.current[0]).toBe(false)
 })
+
+it("keeps the shared save detail trial off by default", () => {
+  useStorageMock.mockImplementation((_key: string, fallback: unknown) => [fallback, vi.fn()])
+  const { result } = renderHook(() => useFeatureFlag(FEATURE_FLAGS.WORKSPACE_SAVE_DETAILS))
+  expect(result.current[0]).toBe(false)
+})

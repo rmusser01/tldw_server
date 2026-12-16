@@ -1,3 +1,4 @@
+import { WorkspaceSaveDetails } from "@/components/Common/WorkspaceSaveDetails"
 import React from "react"
 import type { TFunction } from "i18next"
 import { Tooltip, Input, type MenuProps } from "antd"
@@ -652,16 +653,26 @@ export function ChatHeader({
     </>
   )
 
+  const persistenceBadge = (title?: string) => (
+    <span
+      className={`inline-flex max-w-full items-center rounded border px-1.5 py-0.5 text-caption [overflow-wrap:anywhere] ${persistenceBadgeClass}`}
+      title={title}
+      data-testid="chat-header-persistence-badge"
+      data-persistence-kind={resolvedPersistenceKind}
+    >
+      {persistenceBadgeLabel}
+    </span>
+  )
+
   const sessionBadges = showSessionModeBadge ? (
     <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1">
-      <span
-        className={`inline-flex max-w-full items-center rounded border px-1.5 py-0.5 text-caption [overflow-wrap:anywhere] ${persistenceBadgeClass}`}
-        title={persistenceBadgeHelp}
-        data-testid="chat-header-persistence-badge"
-        data-persistence-kind={resolvedPersistenceKind}
+      <WorkspaceSaveDetails
+        key={historyId}
+        detail={persistenceBadgeHelp}
+        fallback={persistenceBadge(persistenceBadgeHelp)}
       >
-        {persistenceBadgeLabel}
-      </span>
+        {persistenceBadge()}
+      </WorkspaceSaveDetails>
       {temporaryChat && canSaveTemporaryChat && onSaveTemporaryChat ? (
         <button
           type="button"

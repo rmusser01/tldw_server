@@ -546,3 +546,30 @@ describe("ChatHeader per-chat actions (CS-09)", () => {
     expect(screen.queryByRole("menuitem", { name: "Add to folder…" })).toBeNull()
   })
 })
+
+const trial = vi.hoisted(() => ({ enabled: false }))
+vi.mock("@plasmohq/storage/hook", () => ({
+  useStorage: (key: string, fallback: unknown) => [
+    key === "ff_workspaceSaveDetails" ? trial.enabled : fallback, vi.fn()
+  ]
+}))
+
+it("lets keyboard users inspect the acknowledged save location in the workspace trial", async () => {
+  trial.enabled = true
+  try {
+    const user = userEvent.setup()
+    render(<ChatHeader {...createProps({ persistenceKind: "server" })} />)
+    const status = screen.getByRole("button", { name: "Saved on server" })
+    expect(status).toHaveAttribute("aria-expanded", "false")
+    status.focus()
+    await user.keyboard("{Enter}")
+    expect(status).toHaveAttribute("aria-expanded", "true")
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("Saved on your tldw server and on this device.")
+    expect(status).toHaveAccessibleDescription("Saved on your tldw server and on this device.")
+    await user.keyboard("{Escape}")
+    expect(status).toHaveFocus()
+    expect(status).toHaveAttribute("aria-expanded", "false")
+  } finally {
+    trial.enabled = false
+  }
+})
