@@ -455,3 +455,80 @@ def test_provider_archive_handoff_skips_archive_parse_for_non_archives() -> None
     assert "unsupported_archive_handoff_result_type" in codes
     assert "archive_payload_missing" not in codes
     assert handoff["archive"] is None
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("status", "private_token_status"),
+        ("warnings.code", "private_token_warning"),
+        ("warnings.message", "private_token_note"),
+        ("blockers.code", "private_token_blocker"),
+        ("blockers.message", "/private/example"),
+        ("warnings.message", "a" * 305 + " localhost"),
+        ("warnings.message", "b" * 10_001),
+    ],
+    ids=["status", "warning-code", "warning-text", "blocker-code", "blocker-path", "late", "oversize"],
+)
+def test_unsafe_provider_diagnostics_block_both_review_results(field: str, value: str) -> None:
+    """Check provider text before truncation, including codes and status."""
+    raw = _valid_portable_archive_envelope()
+    diagnostics = raw["diagnostics"]
+    assert isinstance(diagnostics, dict)
+    section, _, key = field.partition(".")
+    if key:
+        item = {"code": "unsupported", "message": "Check pack"}
+        item[key] = value
+        diagnostics[section] = [item]
+    else:
+        diagnostics[section] = value
+
+    normalized = normalize_provider_result_envelope(raw)
+    handoff = build_provider_archive_import_preview_handoff(
+        raw, user_id="user", request_id="request", preview_id="preview"
+    )
+
+    for result in (normalized, handoff):
+        assert "unsafe_provider_metadata" in _blocker_codes(result)
+        assert value[:30] not in str(result)
+        assert result["diagnostics"]["blockers"] == result["blockers"]
+        assert result["diagnostics"]["warnings"] == result["warnings"]
+    assert normalized["commit_eligible"] is False
+    assert handoff["ready"] is False
+    assert handoff["archive"] is None
+
+
+def test_nested_diagnostic_values_are_not_stringified() -> None:
+    """Malformed fields must not become public text through container repr."""
+    raw = _valid_portable_archive_envelope()
+    raw["diagnostics"] = {
+        "status": ["private_token_status"],
+        "warnings": [{"code": "fallback", "message": {"detail": "private_token_note"}}],
+    }
+    result = normalize_provider_result_envelope(raw)
+    assert "malformed_diagnostics" in _blocker_codes(result)
+    assert "private_token" not in str(result)
+
+
+def test_safe_provider_warnings_preserve_order_and_display_limits() -> None:
+    """Keep the first occurrence of safe codes and allow a review handoff."""
+    raw = _valid_portable_archive_envelope()
+    raw["diagnostics"] = {
+        "status": "a" * 125,
+        "warnings": [
+            {"code": "Preview", "message": "b" * 350},
+            {"code": "second", "message": "Local fallback"},
+            {"code": "preview", "message": "duplicate"},
+        ],
+    }
+    normalized = normalize_provider_result_envelope(raw)
+    handoff = build_provider_archive_import_preview_handoff(
+        raw, user_id="user", request_id="request", preview_id="preview"
+    )
+    assert normalized["diagnostics"]["status"] == "a" * 120
+    assert normalized["warnings"] == handoff["warnings"] == [
+        {"code": "preview", "message": "b" * 300},
+        {"code": "second", "message": "Local fallback"},
+    ]
+    assert normalized["commit_eligible"] is True
+    assert handoff["ready"] is True
