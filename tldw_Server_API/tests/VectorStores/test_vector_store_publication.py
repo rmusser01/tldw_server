@@ -340,3 +340,104 @@ async def test_failed_delete_releases_the_claim(provider, monkeypatch, failure):
     renamed = await api.update_vector_store(dest.id, api.VectorStoreUpdate(name="new"), USER)
     assert renamed.name == "new"
     assert meta.find_store_by_name("7", "new")["id"] == dest.id
+
+
+@pytest.mark.parametrize("issue", ["short_source", "dropped_write", "missing_count", "overrun"])
+async def test_copy_checks_stored_count_before_publication(provider, monkeypatch, issue):
+    """A plausible page total or successful upsert alone does not prove a complete copy."""
+    read = provider.list_vectors_with_embeddings_paginated
+    write = provider.upsert_vectors
+    stats = provider.get_collection_stats
+
+    async def page(name, limit, offset, where):
+        result = await read(name, limit, offset, where)
+        if issue == "short_source":
+            result["total"] = 2
+        if issue == "overrun" and offset == 2:
+            result["items"].append({"id": "extra", "vector": [1, 2]})
+        return result
+
+    attempted = []
+
+    async def upsert(name, *, ids, **kwargs):
+        attempted.extend(ids)
+        if issue != "dropped_write" or ids != ["b"]:
+            await write(name, ids=ids, **kwargs)
+
+    async def measure(name):
+        result = await stats(name)
+        if issue == "missing_count" and name != "legacy":
+            result.pop("count")
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(provider, "list_vectors_with_embeddings_paginated", page)
+        patch.setattr(provider, "upsert_vectors", upsert)
+        patch.setattr(provider, "get_collection_stats", measure)
+        with pytest.raises(HTTPException) as error:
+            await copy()
+        assert error.value.status_code == 500
+    assert "extra" not in attempted
+    assert list(provider.collections) == ["legacy"]
+    assert meta.find_store_by_name("7", "copy") is None
+    retry = await copy()
+    assert provider.records[retry["destination_id"]] == ["a", "b", "c"]
+
+
+async def test_patch_refuses_to_publish_a_stale_snapshot(provider, monkeypatch):
+    """Another worker can finish a rename in the gap before claim acquisition."""
+    store = await create("start")
+    reserve = api._catalog.reserve_store
+
+    def interleaved(uid, sid, name, **kwargs):
+        reserve(uid, sid, "winner", creating=False)
+        committed = {**store.metadata, "name": "winner", "tag": "kept"}
+        provider.collections[sid] = committed.copy()
+        api._catalog.publish_store(uid, sid, committed)
+        reserve(uid, sid, name, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(api._catalog, "reserve_store", interleaved)
+        with pytest.raises(HTTPException) as error:
+            await api.update_vector_store(store.id, api.VectorStoreUpdate(metadata={"edit": 1}), USER)
+        assert error.value.status_code == 409
+    updated = await api.update_vector_store(store.id, api.VectorStoreUpdate(metadata={"edit": 1}), USER)
+    assert updated.name == "winner"
+    assert updated.metadata["tag"] == "kept"
+    assert provider.collections[store.id] == updated.metadata
+
+
+async def test_failed_rename_keeps_writer_claim_until_provider_rollback(provider, monkeypatch):
+    """A second writer cannot be admitted while the first is restoring provider metadata."""
+    store = await create("before")
+    original = provider.get_or_create_collection
+    admitted = []
+
+    def fail(*args):
+        raise RuntimeError("registry unavailable")
+
+    def collection(sid):
+        target = original(sid)
+
+        def modify(*, metadata):
+            if metadata["name"] == "before":
+                try:
+                    api._catalog.reserve_store("7", sid, "other", creating=False)
+                except api._catalog.NameConflict:
+                    admitted.append(False)
+                else:
+                    admitted.append(True)
+                    api._catalog.release_store("7", sid)
+            target.modify(metadata=metadata)
+
+        return SimpleNamespace(modify=modify)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(api._catalog, "publish_store", fail)
+        patch.setattr(provider, "get_or_create_collection", collection)
+        with pytest.raises(HTTPException) as error:
+            await api.update_vector_store(store.id, api.VectorStoreUpdate(name="after"), USER)
+        assert error.value.status_code == 503
+    assert admitted == [False]
+    assert provider.collections[store.id] == store.metadata
+    assert (await api.update_vector_store(store.id, api.VectorStoreUpdate(name="after"), USER)).name == "after"

@@ -380,19 +380,31 @@ def _reserve(uid: str, sid: str, name: str | None, *, creating: bool) -> None:
 
 
 @contextlib.contextmanager
-def _claim(uid: str, sid: str, metadata: dict[str, Any], *, creating: bool) -> Iterator[None]:
-    """Claim first, then commit only after the caller finishes all provider work."""
+def _claim(
+    uid: str, sid: str, metadata: dict[str, Any], *, creating: bool,
+) -> Iterator[contextlib.ExitStack]:
+    """Run provider rollback before releasing the writer slot on failed publication."""
     _reserve(uid, sid, metadata["name"], creating=creating)
     try:
-        yield
-        try:
-            _catalog.publish_store(uid, sid, metadata)
-        except Exception as exc:
-            logger.warning("Failed to publish vector store")
-            raise HTTPException(503, detail="Vector store registry unavailable") from exc
+        with contextlib.ExitStack() as rollback:
+            yield rollback
+            try:
+                _catalog.publish_store(uid, sid, metadata)
+            except Exception as exc:
+                logger.warning("Failed to publish vector store")
+                raise HTTPException(503, detail="Vector store registry unavailable") from exc
+            rollback.pop_all()
     except BaseException:
         _catalog.release_store(uid, sid)
         raise
+
+
+def _restore_metadata(modify: Callable[..., Any], before: dict[str, Any], store_id: str) -> None:
+    """Keep the original publication error if provider compensation also fails."""
+    try:
+        modify(metadata=before)
+    except Exception:  # noqa: BLE001 -- the published registry still has the previous name
+        logger.error("Failed to restore vector store provider metadata {}", store_id)
 
 
 @contextlib.asynccontextmanager
@@ -596,7 +608,8 @@ async def update_vector_store(
         stats = await adapter.get_collection_stats(store_id)
     except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as exc:
         raise HTTPException(404, detail="Vector store not found") from exc
-    original = _projection(store_id, stats, _catalog.details(uid, store_id))
+    saved = _catalog.details(uid, store_id)
+    original = _projection(store_id, stats, saved)
     before = original["metadata"]
     md = {
         **before,
@@ -607,21 +620,16 @@ async def update_vector_store(
         "embedding_dimension": original["dimensions"],
         "owner": uid,
     }
-    modify = None
-    try:
-        with _claim(uid, store_id, md, creating=False):
-            manager = getattr(adapter, "manager", None)
-            if manager is not None:
-                modify = getattr(manager.get_or_create_collection(store_id), "modify", None)
-                if modify is not None:
-                    modify(metadata=md.copy())
-    except BaseException:
-        if modify is not None:
-            try:
-                modify(metadata=before)
-            except Exception:  # noqa: BLE001 - the published registry still has the previous name
-                logger.error("Failed to restore vector store provider metadata {}", store_id)
-        raise
+    with _claim(uid, store_id, md, creating=False) as rollback:
+        # A previous writer may have committed between reading the snapshot and reserving.
+        if _catalog.details(uid, store_id) != saved:
+            raise HTTPException(409, detail="Vector store changed during update")
+        manager = getattr(adapter, "manager", None)
+        if manager is not None:
+            modify = getattr(manager.get_or_create_collection(store_id), "modify", None)
+            if modify is not None:
+                rollback.callback(_restore_metadata, modify, before, store_id)
+                modify(metadata=md.copy())
     return VectorStoreObject(**_projection(store_id, stats, md))
 
 
@@ -867,38 +875,41 @@ async def duplicate_vector_store(
         dimensions=dim,
     )
     async with _staged_store(create_payload, current_user) as dest:
-        upserted, total = await _copy_vector_pages(adapter, store_id, dest.id, current_user, dim)
+        upserted, total = await _copy_vector_pages(
+            adapter, store_id, dest.id, current_user, dim, _as_int(src_stats.get("count")),
+        )
         return {"source_id": store_id, "destination_id": dest.id, "upserted": upserted, "estimated_total": total}
 
 
 async def _copy_vector_pages(
-    adapter: VectorStoreAdapter, store_id: str, dest_id: str, current_user: User, dim: int,
+    adapter: VectorStoreAdapter, store_id: str, dest_id: str, current_user: User, dim: int, total: int | None,
 ) -> tuple[int, int]:
     """Read each source page once and copy its aligned rows to the new store."""
     offset = 0
     step = 1000
     upserted = 0
-    total: int | None = None
     # Prefer adapter helper that returns vectors (works for PG + Chroma)
     dup_fn = getattr(adapter, 'list_vectors_with_embeddings_paginated', None)
     while True:
         try:
             if callable(dup_fn):
                 page = await dup_fn(store_id, step, offset, None)
-                if page.get("total") is not None:
-                    page_total = int(page["total"])
-                    if total is not None and total != page_total:
-                        raise ValueError("Source count changed during copy")
-                    total = page_total
+                page_total = page.get("total")
                 items = page["items"]
             else:
                 collection = adapter.manager.get_or_create_collection(store_id)  # type: ignore[attr-defined]
-                with contextlib.suppress(_VECTORSTORE_NONCRITICAL_EXCEPTIONS):
-                    total = int(collection.count())
+                page_total = collection.count()
                 result = collection.get(limit=step, offset=offset, include=["embeddings", "documents", "metadatas"])
                 items = vector_page_items(result)
+            if page_total is not None:
+                observed = int(page_total)
+                if total is not None and total != observed:
+                    raise ValueError("Source count changed during copy")
+                total = observed
             if not items:
                 break
+            if total is not None and offset + len(items) > total:
+                raise ValueError("Source page exceeds the declared count")
             ids_list = [item["id"] for item in items]
             emb_list = [item["vector"] for item in items]
             if any(not isinstance(vector, list) or len(vector) != dim for vector in emb_list):
@@ -916,11 +927,19 @@ async def _copy_vector_pages(
         upserted += len(emb_list)
         offset += len(ids_list)
         # Some adapters return shorter intermediate pages, even when more rows remain.
-        if offset == total or (not callable(dup_fn) and len(ids_list) < step):
+        if offset == total:
             break
 
     if total is not None and upserted != total:
         raise HTTPException(500, detail="Incomplete source vector pages")
+    # Upsert acknowledgements count attempts. Overlapping pages can overwrite an
+    # earlier ID, so verify the stored cardinality before publishing the name.
+    try:
+        destination = await adapter.get_collection_stats(dest_id)
+    except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as exc:
+        raise HTTPException(500, detail="Could not verify destination vector count") from exc
+    if _as_int(destination.get("count")) != upserted:
+        raise HTTPException(500, detail="Incomplete destination vector store")
     return upserted, upserted if total is None else total
 
 
