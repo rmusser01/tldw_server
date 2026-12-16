@@ -20,6 +20,9 @@ import {
 import { computeResponseDiffPreview } from "./compare-response-diff"
 import type { DynamicUISurface } from "@/types/dynamic-ui"
 
+const compareControlClass =
+  "min-h-7 max-w-full rounded-lg text-control [overflow-wrap:anywhere] [@media(pointer:coarse)]:min-h-11"
+
 type CompareBlock = {
   kind: "compare"
   userIndex: number
@@ -148,13 +151,14 @@ const PerModelMiniComposer: React.FC<{
   }
 
   return (
-    <div className="mt-2 space-y-1 text-[11px]">
-      <form onSubmit={handleSubmit} className="flex items-center gap-2">
+    <div className="mt-2 space-y-1 text-caption">
+      <form onSubmit={handleSubmit} className="flex flex-wrap items-center gap-2">
         <input
-          className="flex-1 rounded border border-border bg-surface px-2 py-1 text-[11px] text-text placeholder:text-text-muted focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
+          className="min-h-8 min-w-0 flex-1 basis-36 rounded-lg [@media(pointer:coarse)]:min-h-11 border border-border bg-surface px-2 py-1 text-control text-text placeholder:text-text-muted focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
           type="text"
           value={value}
           onChange={(e) => setValue(e.target.value)}
+          aria-label={placeholder}
           placeholder={placeholder}
           disabled={disabled}
         />
@@ -162,12 +166,12 @@ const PerModelMiniComposer: React.FC<{
           type="submit"
           disabled={disabled || value.trim().length === 0}
           title={t("common:send", "Send") as string}
-          className="rounded bg-primary px-2 py-1 text-[11px] font-medium text-surface disabled:cursor-not-allowed disabled:opacity-60 hover:bg-primaryStrong">
+          className={`${compareControlClass} bg-primary px-2 py-1 font-medium text-primary-foreground disabled:cursor-not-allowed disabled:opacity-60 hover:bg-primaryStrong`}>
           {t("common:send", "Send")}
         </button>
       </form>
       {helperText ? (
-        <div className="text-[10px] text-text-subtle">{helperText}</div>
+        <div className="text-caption text-text-subtle">{helperText}</div>
       ) : null}
     </div>
   )
@@ -529,7 +533,7 @@ export const PlaygroundCompareCluster = ({
       />
       <div className="ml-0 space-y-2 border-l border-dashed border-border pl-2 sm:ml-10 sm:pl-4">
         <div className="mb-1 flex flex-wrap items-center justify-between gap-2 text-caption text-text-muted">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center rounded-full bg-surface2 px-2 py-0.5 font-medium text-text">
               {t("playground:composer.compareClusterLabel", "Multi-model answers")}
             </span>
@@ -554,7 +558,7 @@ export const PlaygroundCompareCluster = ({
                       "Collapse all alternatives"
                     ) as string)
               }
-              className="font-medium text-primary hover:underline">
+              className={`${compareControlClass} font-medium text-primary hover:underline`}>
               {collapsed
                 ? t(
                     "common:timeline.expandAllAlternatives",
@@ -581,9 +585,10 @@ export const PlaygroundCompareCluster = ({
                   <button
                     key={`filter-${block.clusterId}-${modelKey}`}
                     type="button"
+                    aria-pressed={!isHidden}
                     onClick={() => toggleModelFilter(modelKey)}
                     title={getModelLabel(modelKey)}
-                    className={`inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border px-2 py-0.5 font-medium transition ${
+                    className={`inline-flex min-w-0 items-center gap-1 ${compareControlClass} border px-2 py-0.5 font-medium transition ${
                       isHidden
                         ? "border-border bg-surface text-text-subtle"
                         : "border-primary bg-surface2 text-primaryStrong"
@@ -606,7 +611,7 @@ export const PlaygroundCompareCluster = ({
                     "Show all"
                   ) as string
                 }
-                className="font-medium text-primary hover:underline">
+                className={`${compareControlClass} font-medium text-primary hover:underline`}>
                 {t("playground:composer.compareFilterClear", "Show all")}
               </button>
             ) : null}
@@ -618,6 +623,7 @@ export const PlaygroundCompareCluster = ({
             </span>
             <button
               type="button"
+              aria-pressed={normalizedPreviewEnabled}
               onClick={() => setNormalizedPreviewEnabled(!normalizedPreviewEnabled)}
               title={
                 normalizedPreviewEnabled
@@ -630,7 +636,7 @@ export const PlaygroundCompareCluster = ({
                       "Switch to normalized previews"
                     ) as string)
               }
-              className={`rounded-full border px-2 py-0.5 font-medium transition ${
+              className={`${compareControlClass} border px-2 py-0.5 font-medium transition ${
                 normalizedPreviewEnabled
                   ? "border-primary bg-primary/10 text-primaryStrong"
                   : "border-border bg-surface text-text-muted hover:bg-surface2 hover:text-text"
@@ -645,6 +651,7 @@ export const PlaygroundCompareCluster = ({
             <button
               type="button"
               data-testid={`compare-diff-toggle-${block.clusterId}`}
+              aria-pressed={diffPreviewEnabled}
               onClick={() => setDiffPreviewEnabled(!diffPreviewEnabled)}
               title={
                 diffPreviewEnabled
@@ -657,7 +664,7 @@ export const PlaygroundCompareCluster = ({
                       "Show response differences"
                     ) as string)
               }
-              className={`rounded-full border px-2 py-0.5 font-medium transition ${
+              className={`${compareControlClass} border px-2 py-0.5 font-medium transition ${
                 diffPreviewEnabled
                   ? "border-primary bg-primary/10 text-primaryStrong"
                   : "border-border bg-surface text-text-muted hover:bg-surface2 hover:text-text"
@@ -669,7 +676,7 @@ export const PlaygroundCompareCluster = ({
           </div>
         ) : null}
         {compareFeatureEnabled && clusterSelection.length > 1 ? (
-          <div className="mb-2 flex items-center justify-between text-caption text-text-muted">
+          <div className="mb-2 flex flex-wrap items-center justify-between text-caption text-text-muted">
             <span>
               {t("playground:composer.compareBulkSplitHint", "Selected models: {{count}}", {
                 count: clusterSelection.length
@@ -687,7 +694,7 @@ export const PlaygroundCompareCluster = ({
                   "Open each selected answer as its own chat"
                 ) as string
               }
-              className={`rounded border border-border bg-surface px-2 py-0.5 font-medium text-text hover:bg-surface2 ${
+              className={`${compareControlClass} border border-border bg-surface px-2 py-0.5 font-medium text-text hover:bg-surface2 ${
                 !compareFeatureEnabled ? "cursor-not-allowed opacity-50" : ""
               }`}>
               {t(
@@ -852,21 +859,21 @@ export const PlaygroundCompareCluster = ({
                     )
                 }
               )}
-              className={`rounded-md border border-border bg-surface p-2 shadow-sm ${
+              className={`min-w-0 rounded-lg [overflow-wrap:anywhere] border border-border bg-surface p-2 shadow-sm ${
                 isChosenCard ? "ring-1 ring-success" : ""
               }`}>
               <div
                 data-testid={`compare-model-identity-${block.clusterId}-${modelKey}`}
-                className="mb-2 flex items-center justify-between gap-2 rounded-md border border-border bg-surface2 px-2 py-1 text-[11px]">
-                <div className="flex min-w-0 items-center gap-1.5">
+                className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-surface2 px-2 py-1 text-caption">
+                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                   <ProviderIcons
                     provider={providerKey}
                     className="h-3.5 w-3.5 flex-shrink-0 text-text-subtle"
                   />
-                  <span className="truncate font-semibold text-text">
+                  <span className="text-control font-semibold text-text">
                     {getModelLabel(modelKey)}
                   </span>
-                  <span className="truncate text-[10px] text-text-subtle">
+                  <span className="text-caption text-text-subtle">
                     {providerLabel ||
                       tr(
                         "playground:composer.compareProviderCustom",
@@ -874,22 +881,22 @@ export const PlaygroundCompareCluster = ({
                       )}
                   </span>
                 </div>
-                <span className="rounded-full border border-border bg-surface px-1.5 py-0.5 text-[9px] font-medium text-text-muted">
+                <span className="rounded-full border border-border bg-surface px-1.5 py-0.5 text-caption font-medium text-text-muted">
                   {t("playground:composer.compareModelIdentityTag", "Model")}
                 </span>
               </div>
               {normalizedPreviewEnabled ? (
                 <div
                   data-testid={`compare-normalized-preview-${block.clusterId}-${modelKey}`}
-                  className="mb-2 rounded-md border border-primary/30 bg-primary/5 px-2 py-1.5 text-[11px] text-primaryStrong">
-                  <div className="mb-1 flex items-center justify-between gap-2">
-                    <span className="text-[10px] font-semibold uppercase tracking-wide">
+                  className="mb-2 rounded-md border border-primary/30 bg-primary/5 px-2 py-1.5 text-caption text-primaryStrong">
+                  <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-label font-semibold uppercase tracking-wide">
                       {t(
                         "playground:composer.comparePreviewLabel",
                         "Normalized preview"
                       )}
                     </span>
-                    <span className="text-[10px] text-primaryStrong/80">
+                    <span className="text-caption text-primaryStrong/80">
                       {tr("playground:composer.comparePreviewBudget", "~{{count}} chars", {
                         count: normalizedPreviewBudget
                       })}
@@ -907,9 +914,9 @@ export const PlaygroundCompareCluster = ({
               {diffPreview ? (
                 <div
                   data-testid={`compare-diff-preview-${block.clusterId}-${modelKey}`}
-                  className="mb-2 rounded-md border border-accent/35 bg-accent/5 px-2 py-1.5 text-[11px] text-text">
-                  <div className="mb-1 flex items-center justify-between gap-2">
-                    <span className="text-[10px] font-semibold uppercase tracking-wide text-text">
+                  className="mb-2 rounded-md border border-accent/35 bg-accent/5 px-2 py-1.5 text-caption text-text">
+                  <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-label font-semibold uppercase tracking-wide text-text">
                       {isDiffBaselineCard
                         ? tr(
                             "playground:composer.compareDiffBaselineLabel",
@@ -923,14 +930,14 @@ export const PlaygroundCompareCluster = ({
                             }
                           )}
                     </span>
-                    <span className="text-[10px] text-text-subtle">
+                    <span className="text-caption text-text-subtle">
                       {tr("playground:composer.compareDiffOverlap", "{{percent}}% overlap", {
                         percent: Math.round(diffPreview.overlapRatio * 100)
                       })}
                     </span>
                   </div>
                   {isDiffBaselineCard ? (
-                    <p className="text-[10px] text-text-subtle">
+                    <p className="text-caption text-text-subtle">
                       {tr(
                         "playground:composer.compareDiffBaselineHint",
                         "Other responses are compared against this card."
@@ -940,13 +947,13 @@ export const PlaygroundCompareCluster = ({
                     <div className="space-y-1">
                       {diffPreview.addedHighlights.length > 0 ? (
                         <div className="rounded border border-success/30 bg-success/10 px-2 py-1">
-                          <div className="mb-0.5 text-[10px] font-medium uppercase tracking-wide text-success">
+                          <div className="mb-0.5 text-label font-medium uppercase tracking-wide text-success">
                             {t("playground:composer.compareDiffAddedLabel", "Added")}
                           </div>
                           {diffPreview.addedHighlights.map((entry) => (
                             <p
                               key={`diff-add-${block.clusterId}-${modelKey}-${entry}`}
-                              className="line-clamp-2 text-[11px] text-success">
+                              className="line-clamp-2 text-caption text-success">
                               + {entry}
                             </p>
                           ))}
@@ -954,7 +961,7 @@ export const PlaygroundCompareCluster = ({
                       ) : null}
                       {diffPreview.removedHighlights.length > 0 ? (
                         <div className="rounded border border-warn/30 bg-warn/10 px-2 py-1">
-                          <div className="mb-0.5 text-[10px] font-medium uppercase tracking-wide text-warn">
+                          <div className="mb-0.5 text-label font-medium uppercase tracking-wide text-warn">
                             {t(
                               "playground:composer.compareDiffRemovedLabel",
                               "Removed"
@@ -963,7 +970,7 @@ export const PlaygroundCompareCluster = ({
                           {diffPreview.removedHighlights.map((entry) => (
                             <p
                               key={`diff-remove-${block.clusterId}-${modelKey}-${entry}`}
-                              className="line-clamp-2 text-[11px] text-warn">
+                              className="line-clamp-2 text-caption text-warn">
                               - {entry}
                             </p>
                           ))}
@@ -971,7 +978,7 @@ export const PlaygroundCompareCluster = ({
                       ) : null}
                     </div>
                   ) : (
-                    <p className="text-[10px] text-text-subtle">
+                    <p className="text-caption text-text-subtle">
                       {t(
                         "playground:composer.compareDiffNoChanges",
                         "No meaningful differences in previewed segments."
@@ -1098,8 +1105,8 @@ export const PlaygroundCompareCluster = ({
               />
 
               {threadPreviewItems.length > 1 ? (
-                <div className="mt-2 space-y-1 rounded-md bg-surface2 p-2 text-[11px] text-text">
-                  <div className="mb-0.5 text-[11px] font-medium tracking-wide text-text-subtle">
+                <div className="mt-2 space-y-1 rounded-md bg-surface2 p-2 text-caption text-text">
+                  <div className="mb-0.5 text-caption font-medium tracking-wide text-text-subtle">
                     {t("playground:composer.compareThreadLabel", "Per-model thread")}
                   </div>
                   {threadPreviewItems.map(({ m, idx: threadIndex }) => (
@@ -1130,8 +1137,8 @@ export const PlaygroundCompareCluster = ({
                 onSend={handlePerModelSend}
               />
 
-              <div className="mt-1 flex items-center justify-between text-[11px] text-text-muted">
-                <div className="flex items-center gap-2">
+              <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-caption text-text-muted">
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     onClick={() => {
@@ -1144,7 +1151,7 @@ export const PlaygroundCompareCluster = ({
                         "Open as full chat"
                       ) as string
                     }
-                    className={`text-primary hover:underline ${
+                    className={`${compareControlClass} text-primary hover:underline ${
                       !compareFeatureEnabled
                         ? "cursor-not-allowed opacity-50 no-underline"
                         : ""
@@ -1153,7 +1160,7 @@ export const PlaygroundCompareCluster = ({
                   </button>
                   {tokenLabel ? (
                     <span
-                      className="inline-flex items-center gap-1 text-[10px] text-text-subtle"
+                      className="inline-flex items-center gap-1 text-caption text-text-subtle"
                       aria-label={tokenLabel}>
                       <Hash className="h-3 w-3" aria-hidden="true" />
                       {tokenLabel}
@@ -1161,7 +1168,7 @@ export const PlaygroundCompareCluster = ({
                   ) : null}
                   {costLabel ? (
                     <span
-                      className="inline-flex items-center gap-1 text-[10px] text-text-subtle"
+                      className="inline-flex items-center gap-1 text-caption text-text-subtle"
                       aria-label={tr("playground:composer.compareCost", "Cost: {{cost}}", {
                         cost: costLabel
                       })}>
@@ -1171,14 +1178,14 @@ export const PlaygroundCompareCluster = ({
                   ) : null}
                   {latencyLabel ? (
                     <span
-                      className="inline-flex items-center gap-1 text-[10px] text-text-subtle"
+                      className="inline-flex items-center gap-1 text-caption text-text-subtle"
                       aria-label={t("playground:composer.compareLatency", "Latency")}>
                       <Clock className="h-3 w-3" aria-hidden="true" />
                       {latencyLabel}
                     </span>
                   ) : null}
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   {spawnedHistoryId ? (
                     <button
                       type="button"
@@ -1195,7 +1202,7 @@ export const PlaygroundCompareCluster = ({
                           "Open split chat"
                         ) as string
                       }
-                      className="text-[10px] text-text-muted hover:text-text underline">
+                      className={`${compareControlClass} text-text-muted hover:text-text underline`}>
                       {t("playground:composer.compareSpawnedChat", "Open split chat")}
                     </button>
                   ) : null}
@@ -1219,7 +1226,7 @@ export const PlaygroundCompareCluster = ({
                               "Choose as answer"
                             ) as string)
                       }
-                      className={`rounded px-2 py-0.5 text-[10px] font-medium border transition ${
+                      className={`${compareControlClass} px-2 py-0.5 font-medium border transition ${
                         compareCanonicalByCluster[block.clusterId] === message.id
                           ? "border-success bg-success text-white"
                           : "border-success/40 bg-success/10 text-success"
@@ -1239,7 +1246,7 @@ export const PlaygroundCompareCluster = ({
         })}
 
         {clusterSelection.length > 0 ? (
-          <div className="mt-2 rounded-md border border-border bg-surface2 px-3 py-2 text-[11px] text-text-muted">
+          <div className="mt-2 rounded-lg [overflow-wrap:anywhere] border border-border bg-surface2 px-3 py-2 text-caption text-text-muted">
             <div className="flex flex-wrap items-center gap-2">
               <span className="font-medium">
                 {t("playground:composer.compareSelectedLabel", "Chosen answer:")}
@@ -1248,15 +1255,15 @@ export const PlaygroundCompareCluster = ({
                 {clusterSelection.map((modelKey) => (
                   <span
                     key={`selected-${block.clusterId}-${modelKey}`}
-                    className="rounded-full bg-surface px-2 py-0.5 text-[10px] font-medium text-text shadow-sm">
+                    className="rounded-full bg-surface px-2 py-0.5 text-caption font-medium text-text shadow-sm">
                     {getModelLabel(modelKey)}
                   </span>
                 ))}
               </div>
             </div>
             {clusterActiveModels.length === 1 ? (
-              <div className="mt-2 flex items-center justify-between gap-2">
-                <span className="text-[10px] text-text-muted">
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-caption text-text-muted">
                   {compareModeActive
                     ? t(
                         "playground:composer.compareContinueHint",
@@ -1277,7 +1284,7 @@ export const PlaygroundCompareCluster = ({
                         "Continue with winner"
                       ) as string
                     }
-                    className="rounded border border-primary bg-primary px-2 py-0.5 text-[10px] font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground">
+                    className={`${compareControlClass} border border-primary bg-primary px-2 py-0.5 font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground`}>
                     {t("playground:composer.compareContinueWinner", "Continue with winner")}
                   </button>
                 ) : (
@@ -1291,7 +1298,7 @@ export const PlaygroundCompareCluster = ({
                         "Keep comparing"
                       ) as string
                     }
-                    className={`rounded border border-primary px-2 py-0.5 text-[10px] font-medium ${
+                    className={`${compareControlClass} border border-primary px-2 py-0.5 font-medium ${
                       compareFeatureEnabled
                         ? "border-primary bg-surface text-primary hover:bg-surface2"
                         : "border-primary/40 bg-surface text-text-subtle cursor-not-allowed opacity-60"
@@ -1301,14 +1308,14 @@ export const PlaygroundCompareCluster = ({
                 )}
               </div>
             ) : (
-              <div className="mt-2 text-[10px] text-text-muted">
+              <div className="mt-2 text-caption text-text-muted">
                 {t(
                   "playground:composer.compareActiveModelsHint",
                   "Your next message will be sent to each active model."
                 )}
               </div>
             )}
-            <div className="mt-2 flex items-center gap-2 text-[10px] text-text-subtle">
+            <div className="mt-2 flex flex-wrap items-center gap-2 text-caption text-text-subtle">
               <span className="font-medium">
                 {t(
                   "playground:composer.compareContinuationLabel",
@@ -1340,9 +1347,9 @@ export const PlaygroundCompareCluster = ({
             return null
           }
           return (
-            <div className="mt-3 rounded-md border border-success bg-success/10 px-3 py-2 text-[13px] text-success">
-              <div className="mb-1 flex items-center gap-2 text-[11px] font-medium">
-                <span className="uppercase tracking-wide">
+            <div className="mt-3 rounded-lg [overflow-wrap:anywhere] border border-success bg-success/10 px-3 py-2 text-control text-success">
+              <div className="mb-1 flex flex-wrap items-center gap-2 text-caption font-medium">
+                <span className="text-label uppercase tracking-wide">
                   {t("playground:composer.compareCanonicalLabel", "Chosen answer")}
                 </span>
                 <span className="text-success/80">
