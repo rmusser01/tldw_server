@@ -243,6 +243,9 @@ async def evaluate_questions(
         except QAProviderFailure as exc:
             # A failed call or missing grade is unscored, following the evaluation CLI's existing result contract.
             result.update(score=None, explanation=str(exc))
+        except LLMPolicyRefusal as exc:
+            detail = getattr(exc, "detail", None) or str(exc) or "Provider call failed (LLMPolicyRefusal)"
+            result.update(score=None, explanation=detail)
         return result
 
     for index, row in enumerate(rows, start=1):
