@@ -161,6 +161,7 @@ export function useOwnedQuickNotes() {
       if (createDispatched) {
         const status = (error as { status?: number })?.status
         if (
+          typeof status === "number" &&
           [400, 401, 403, 404, 405, 409, 412, 413, 415, 422, 429].includes(
             status
           )

@@ -227,6 +227,18 @@ describe("clone session scope", () => {
     expect(mocks.clone).not.toHaveBeenCalled()
   })
 
+  it("ignores malformed extension storage events without losing the verified scope", async () => {
+    const { result } = renderHook(() => useSharedWorkspaceClones())
+    await waitFor(() => expect(result.current.status).toBe("ready"))
+    const scope = result.current.scope
+    act(() => {
+      for (const listener of mocks.storageListeners)
+        Reflect.apply(listener, undefined, [null, "local"])
+    })
+    expect(result.current.scope).toEqual(scope)
+    expect(result.current.status).toBe("ready")
+  })
+
   it.each(["local", "session", "sync"])(
     "invalidates on extension %s storage changes and removes its listener",
     async (area) => {
