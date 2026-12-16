@@ -26,7 +26,11 @@ from tldw_Server_API.app.core.Agent_Client_Protocol.hardening import (
     validate_acp_session_launch_inputs,
 )
 from tldw_Server_API.app.core.Agent_Client_Protocol.permission_tiers import determine_permission_tier
-from tldw_Server_API.app.core.Agent_Client_Protocol.prompt_utils import normalize_prompt_content
+from tldw_Server_API.app.core.Agent_Client_Protocol.prompt_utils import (
+    AuthoredPrompt,
+    bounded_json_summary,
+    normalize_prompt_content,
+)
 from tldw_Server_API.app.core.Agent_Client_Protocol.stdio_client import (
     ACPMessage,
     ACPResponseError,
@@ -804,6 +808,43 @@ class ACPGovernanceCoordinator:
                 self._store = None
                 return None
 
+    async def evaluate_prompt(
+        self,
+        session_id: str,
+        prompt: list[dict[str, Any]],
+        metadata: dict[str, Any],
+        authored: AuthoredPrompt | None,
+        *,
+        resolve_mode: Callable[[dict[str, Any]], str],
+        record: Callable[..., None],
+    ) -> dict[str, Any]:
+        """Check each distinct input and owner once within this admitted turn."""
+        contexts = [(prompt, metadata)]
+        if authored is not None:
+            original = {"user_id": authored.user_id, "session_id": session_id}
+            if metadata != original or prompt != authored.prompt:
+                contexts.insert(0, (authored.prompt, original))
+
+        for content, context in contexts:
+            rollout_mode = resolve_mode(context)
+            if rollout_mode == "off":
+                payload = {"action": "allow", "status": "allow", "category": "acp", "rollout_mode": rollout_mode}
+                status = "unknown"
+            else:
+                decision = await self.validate_change(
+                    surface="acp_prompt",
+                    summary=f"session={session_id}; prompt={bounded_json_summary(content)}",
+                    category="acp",
+                    metadata=context,
+                )
+                payload = dict(decision or {})
+                payload.setdefault("rollout_mode", rollout_mode)
+                status = str(payload.get("action") or payload.get("status") or "unknown").strip().lower() or "unknown"
+            record(surface="acp_prompt", category="acp", status=status, rollout_mode=rollout_mode)
+            if self.is_denied_with_enforcement(payload):
+                break
+        return payload
+
     async def validate_change(
         self,
         *,
@@ -1091,6 +1132,7 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
         session_id: str,
         prompt: list[dict[str, Any]],
         *,
+        authored: AuthoredPrompt | None = None,
         user_id: int | None = None,
         metadata: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
@@ -1099,37 +1141,11 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
             metadata=metadata,
             user_id=user_id,
         )
-        rollout_mode = self._resolve_governance_rollout_mode(merged_metadata)
-        if rollout_mode == "off":
-            self._record_governance_check(
-                surface="acp_prompt",
-                category="acp",
-                status="unknown",
-                rollout_mode=rollout_mode,
-            )
-            return {
-                "action": "allow",
-                "status": "allow",
-                "category": "acp",
-                "rollout_mode": rollout_mode,
-            }
-
-        decision = await self._governance.validate_change(
-            surface="acp_prompt",
-            summary=f"session={session_id}; prompt={self._safe_json_summary(prompt)}",
-            category="acp",
-            metadata=merged_metadata,
+        return await self._governance.evaluate_prompt(
+            session_id, prompt, merged_metadata, authored,
+            resolve_mode=self._resolve_governance_rollout_mode,
+            record=self._record_governance_check,
         )
-        payload = dict(decision or {})
-        payload.setdefault("rollout_mode", rollout_mode)
-        status = str(payload.get("action") or payload.get("status") or "unknown").strip().lower() or "unknown"
-        self._record_governance_check(
-            surface="acp_prompt",
-            category="acp",
-            status=status,
-            rollout_mode=rollout_mode,
-        )
-        return payload
 
     async def check_permission_governance(
         self,
@@ -1184,6 +1200,7 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
 
     async def prompt(
         self, session_id: str, prompt: list[dict[str, Any]], *,
+        authored: AuthoredPrompt | None = None,
         on_native_text: Callable[[str], None] | None = None,
         attempt_id: str | None = None,
         command_id: str | None = None,
@@ -1203,7 +1220,10 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
         )
         self._active_prompts[session_id] = operation
         try:
-            governance = await self.check_prompt_governance(session_id, prompt)
+            if authored is None:
+                governance = await self.check_prompt_governance(session_id, prompt)
+            else:
+                governance = await self.check_prompt_governance(session_id, prompt, authored=authored)
             if self._governance.is_denied_with_enforcement(governance):
                 raise ACPGovernanceDeniedError(governance=governance or {})
             if operation.cancelled:

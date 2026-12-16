@@ -5,13 +5,82 @@ Handles @mention resolution for MCP tools.
 from __future__ import annotations
 
 import copy
+import heapq
 import json
 import re
+from dataclasses import dataclass
 from typing import Any
 
 from loguru import logger
 
 from tldw_Server_API.app.core.Agent_Client_Protocol.stdio_client import ACPResponseError
+
+
+@dataclass(frozen=True)
+class AuthoredPrompt:
+    """Original endpoint input, never a pre-authorized decision."""
+
+    prompt: list[dict[str, Any]]
+    user_id: int
+
+
+def _validate_json(value: Any) -> None:
+    """Require JSON-native values without encoding and reparsing large text or media."""
+    if isinstance(value, dict):
+        for key, child in value.items():
+            if not isinstance(key, str):
+                raise ValueError("Non-string JSON key")
+            _validate_json(child)
+    elif isinstance(value, list):
+        for child in value:
+            _validate_json(child)
+    elif not isinstance(value, str):
+        # Keep the encoder's number limits and reject non-finite or coerced values.
+        if value is not None and not isinstance(value, (int, float)):
+            raise ValueError("Non-JSON value")
+        json.dumps(value, allow_nan=False)
+
+
+def bounded_json_summary(payload: Any, *, max_chars: int = 1200) -> str:
+    """Render the sorted JSON prefix, limiting strings before escaping and stopping at the cap."""
+    parts: list[str] = []
+    remaining = max_chars
+
+    def emit(token: str) -> None:
+        nonlocal remaining
+        token = token[:remaining]
+        parts.append(token)
+        remaining -= len(token)
+
+    def visit(value: Any) -> None:
+        if remaining <= 0:
+            return
+        if isinstance(value, dict):
+            emit("{")
+            # Every key consumes at least five characters including its value.
+            for i, key in enumerate(heapq.nsmallest(remaining // 5 + 1, value)):
+                if not remaining:
+                    return
+                if i:
+                    emit(", ")
+                visit(key)
+                emit(": ")
+                visit(value[key])
+            emit("}")
+        elif isinstance(value, (list, tuple)):
+            emit("[")
+            for i, item in enumerate(value):
+                if not remaining:
+                    return
+                if i:
+                    emit(", ")
+                visit(item)
+            emit("]")
+        else:
+            emit(json.dumps(value[:remaining] if isinstance(value, str) else value, default=str))
+
+    visit(payload or {})
+    return "".join(parts)
 
 
 def normalize_prompt_content(prompt: Any) -> list[dict[str, Any]]:
@@ -25,10 +94,8 @@ def normalize_prompt_content(prompt: Any) -> list[dict[str, Any]]:
     if not isinstance(prompt, list) or not prompt:
         raise ACPResponseError(invalid, code=-32602)
     try:
-        encoded = json.dumps(prompt, allow_nan=False)
-        if json.loads(encoded) != prompt:
-            raise ValueError("Prompt contains values requiring JSON coercion")
-    except (TypeError, ValueError) as exc:
+        _validate_json(prompt)
+    except (TypeError, ValueError, RecursionError) as exc:
         raise ACPResponseError(invalid, code=-32602) from exc
 
     blocks: list[dict[str, Any]] = []

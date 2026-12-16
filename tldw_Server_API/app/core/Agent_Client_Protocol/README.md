@@ -65,6 +65,15 @@ Agent_Client_Protocol is the server-side integration layer for ACP-compatible co
 - Permission decisions flow through `permission_decision_service.py` into the `permission_decisions` table, so tool gates can reuse user-scoped allow/deny decisions across requests.
 - Event payloads may carry file paths, terminal fragments, tool arguments, and generated content. New consumers must preserve redaction and audit expectations before fanning events to clients.
 
+### Prompt policy checks
+
+The REST and WebSocket paths pass the authored prompt and caller ID to the runner.
+Each turn checks an unchanged prompt once. Bootstrap, steering, tool hints or an
+owner change require separate decisions for the original and effective inputs.
+An enforced denial at either boundary stops dispatch. Direct calls always check
+their effective input. Diagnostics contain the first 1,200 characters of the
+sorted JSON representation. A shared prefix never establishes prompt equality.
+
 ### Python transport lifetimes
 
 `ACP_RPC_TIMEOUT_SECONDS` bounds an ordinary RPC from write through reply. A
