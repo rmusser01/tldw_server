@@ -19,7 +19,7 @@ from tldw_Server_API.app.core.MCP_unified.modules.implementations.filesystem_rec
     ReadReceiptManager,
 )
 from tldw_Server_API.app.core.MCP_unified.protocol import InvalidParamsException, MCPProtocol, RequestContext
-from tldw_Server_API.app.services.mcp_hub_workspace_root_resolver import (
+from tldw_Server_API.app.core.Sandbox.workspace_root_resolver import (
     McpHubWorkspaceRootResolver,
 )
 
