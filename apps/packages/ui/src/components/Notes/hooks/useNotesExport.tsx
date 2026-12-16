@@ -24,6 +24,7 @@ import {
   type SingleNoteExportFormat,
 } from '../export-utils'
 import { translateMessage } from '@/i18n/translateMessage'
+import { writeClipboardText } from '@/utils/write-clipboard-text'
 import { formatFileSize } from '@/utils/format'
 import { formatServerRequestErrorToast } from '@/utils/server-error-message'
 import type { ConfirmDangerOptions } from '@/components/Common/confirm-danger'
@@ -577,6 +578,10 @@ export function useNotesExport(deps: UseNotesExportDeps) {
     )
   }, [content, editorKeywords, message, printSelected, selectedId, t, title])
 
+  // A pending browser permission prompt can outlive this note or a newer copy.
+  const copyRequest = React.useRef(0)
+  React.useLayoutEffect(() => () => { copyRequest.current += 1 }, [selectedId])
+
   const copySelected = React.useCallback(async (mode: SingleNoteCopyMode = 'content') => {
     const payload = buildSingleNoteCopyText(
       {
@@ -587,11 +592,25 @@ export function useNotesExport(deps: UseNotesExportDeps) {
       },
       mode
     )
+    const request = ++copyRequest.current
     try {
-      await navigator.clipboard.writeText(payload)
-      message.success(mode === 'markdown' ? 'Copied as Markdown' : 'Copied')
-    } catch { message.error('Copy failed') }
-  }, [content, editorKeywords, message, selectedId, title])
+      await writeClipboardText(payload)
+    } catch {
+      if (request !== copyRequest.current) return
+      message.error(mode === 'markdown'
+        ? t('option:notesSearch.copyMarkdownFailed', {
+            defaultValue: "Couldn't copy the note. Choose Export → Markdown (.md) to save it with its title and tags."
+          })
+        : t('option:notesSearch.copyContentFailed', {
+            defaultValue: "Couldn't copy the note. Select the text in the editor and use your browser's Copy command."
+          }))
+      return
+    }
+    if (request !== copyRequest.current) return
+    message.success(mode === 'markdown'
+      ? t('option:notesSearch.copiedMarkdown', { defaultValue: 'Copied note as Markdown.' })
+      : t('option:notesSearch.copiedContent', { defaultValue: 'Copied note content.' }))
+  }, [content, editorKeywords, message, selectedId, t, title])
 
   return {
     exportProgress,
