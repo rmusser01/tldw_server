@@ -155,3 +155,16 @@ def test_quoted_closing_tag_in_reasoning_prose_keeps_draft_hidden() -> None:
     """A balanced quotation in the reasoning must not cut the reasoning short."""
     payload = '<think>The tag "</think>" means stop. Draft [0]</think>[1]'
     assert parse_structured_output(payload) == [1]  # nosec B101
+
+
+@pytest.mark.parametrize("draft", ["[0]", "```json\n[0]\n```"])
+@pytest.mark.parametrize(
+    "phrase",
+    ["literal </think> token", "Use </THINK> to end.", 'say "stop" with </think>', "return [1] after </think>"],
+)
+def test_quoted_phrases_cannot_end_reasoning(phrase: str, draft: str) -> None:
+    """A tag inside an example sentence cannot make a draft visible."""
+    hidden = f'<think>The phrase {json.dumps(phrase)} means stop. Draft {draft}</think>'
+    assert parse_structured_output(hidden + "[1]") == [1]  # nosec B101
+    with pytest.raises(StructuredOutputNoPayloadError):
+        parse_structured_output(hidden)

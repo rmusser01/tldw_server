@@ -66,12 +66,15 @@ class StructuredOutputOptions:
         return str(self.parse_mode or "lenient").strip().lower() == "strict"
 
 
-# Consume escape pairs even in prose so a broken string cannot restart at each
-# escaped quote. A quoted tag can be an example in prose. Other strings must
-# end at a JSON or wrapper boundary, so an unmatched quote in reasoning cannot
-# pair with the opening quote of the answer's first key and hide </think>.
+# Consume escapes so a broken string cannot restart at every escaped quote.
+# A quoted example can contain a literal tag. In prose, reject a closing
+# quote just after a container opener or whitespace. It may be the first
+# key of the visible answer following an unmatched quote in the reasoning.
 _THINK_TOKENS = re.compile(
-    r'\\["\\]|"</?think>"|"(?:[^"\\\x00-\x1f]|\\.)*"(?=\s*(?:[:,\]}]|```|</?think>|$))|</?think>',
+    r'\\["\\]|"</?think>"'
+    r'|"(?:[^"\\\x00-\x1f]|\\.)*'
+    r'(?:"(?=\s*(?:[:,\]}]|```|</?think>|$))|(?<![{\[\s])"(?=\s|[.!?;]))'
+    r'|</?think>',
     re.IGNORECASE,
 )
 
