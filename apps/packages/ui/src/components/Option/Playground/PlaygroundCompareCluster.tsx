@@ -1237,10 +1237,10 @@ export const PlaygroundCompareCluster = ({
                               "Choose as answer"
                             ) as string)
                       }
-                      className={`${compareControlClass} px-2 py-0.5 font-medium border transition ${
+                      className={`${compareControlClass} px-2 py-0.5 font-medium border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2 focus-visible:ring-offset-surface ${
                         compareCanonicalByCluster[block.clusterId] === message.id
-                          ? "border-success bg-success text-white"
-                          : "border-success/40 bg-success/10 text-success"
+                          ? "border-primary bg-primary text-primary-foreground"
+                          : "border-primary bg-surface text-primary hover:bg-surface2"
                       }`}>
                       {compareCanonicalByCluster[block.clusterId] === message.id
                         ? t("playground:composer.compareCanonicalOn", "Chosen")

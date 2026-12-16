@@ -2877,7 +2877,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                         <button
                           type="button"
                           data-testid="playground-image-variant-keep-active"
-                          className={`${variantActionClass} border-success/35 bg-success/10 px-2 py-0.5 font-medium text-success hover:bg-success/15`}
+                          className={`${variantActionClass} border-primary bg-surface px-2 py-0.5 font-medium text-primary hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2 focus-visible:ring-offset-surface`}
                           onClick={() =>
                             props.onKeepImageVariant?.({
                               messageId: props.messageId,

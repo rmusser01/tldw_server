@@ -1128,7 +1128,9 @@ describe("PlaygroundMessage error recovery integration", () => {
       variantIndex: 0
     })
 
-    await user.click(screen.getByTestId("playground-image-variant-keep-active"))
+    const keep = screen.getByTestId("playground-image-variant-keep-active")
+    expect(keep).toHaveClass("text-primary", "focus-visible:ring-focus")
+    await user.click(keep)
     expect(onKeepImageVariant).toHaveBeenCalledWith({
       messageId: "image-assistant",
       variantIndex: 1
