@@ -60,7 +60,7 @@ const QuickChatPopout: React.FC = () => {
   const title = t("option:quickChatHelper.title", "Quick Chat Helper")
   const emptyState = t(
     "option:quickChatHelper.emptyState",
-    "Start a quick side chat to keep your main thread clean."
+    "Ask a question here without adding it to your main chat."
   )
   let notFoundContent: string | undefined
   if (showModelsError) {

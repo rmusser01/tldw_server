@@ -1112,7 +1112,7 @@ export const PlaygroundCompareCluster = ({
               {threadPreviewItems.length > 1 ? (
                 <div className="mt-2 space-y-1 rounded-md bg-surface2 p-2 text-caption text-text">
                   <div className="mb-0.5 text-caption font-medium tracking-wide text-text-subtle">
-                    {t("playground:composer.compareThreadLabel", "Per-model thread")}
+                    {t("playground:composer.compareThreadLabel", "Chat with this model")}
                   </div>
                   {threadPreviewItems.map(({ m, idx: threadIndex }) => (
                     <div

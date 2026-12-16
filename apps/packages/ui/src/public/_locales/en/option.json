@@ -2769,7 +2769,7 @@
     "message": "Send"
   },
   "quickChatHelper_emptyState": {
-    "message": "Start a quick side chat to keep your main thread clean."
+    "message": "Ask a question here without adding it to your main chat."
   },
   "quickChatHelper_popOutButton": {
     "message": "Pop out"

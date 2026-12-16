@@ -245,7 +245,7 @@ describe("CharacterControlsSheet", () => {
     expect(screen.getByText("Plain chat")).toHaveClass("text-body")
     expect(screen.getByText("Overlay")).toHaveClass("text-label")
     expect(screen.getByText("Tracked chats")).toHaveClass("text-label")
-    expect(screen.getByText("Character sessions")).toHaveClass("text-label")
+    expect(screen.getByText("Character chats")).toHaveClass("text-label")
     expect(screen.getByText("Captain Mira")).toHaveClass("text-body")
     expect(screen.getByRole("button", { name: "Apply overlay" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Start tracked character chat" })).toBeInTheDocument()
@@ -259,7 +259,7 @@ describe("CharacterControlsSheet", () => {
     const user = userEvent.setup()
     render(<CharacterControlsSheet />)
     expect(mocks.useHistory).toHaveBeenLastCalledWith("", expect.objectContaining({ filterMode: "character", page: 1, limit: 6 }))
-    await user.click(screen.getByRole("button", { name: "Next sessions page" }))
+    await user.click(screen.getByRole("button", { name: "Next page of chats" }))
     expect(mocks.useHistory).toHaveBeenLastCalledWith("", expect.objectContaining({ filterMode: "character", page: 2, limit: 6 }))
   })
 
@@ -273,9 +273,9 @@ describe("CharacterControlsSheet", () => {
     }))
     const user = userEvent.setup()
     render(<CharacterControlsSheet />)
-    await user.click(screen.getByRole("button", { name: "Next sessions page" }))
+    await user.click(screen.getByRole("button", { name: "Next page of chats" }))
     expect(mocks.useHistory).toHaveBeenLastCalledWith("", expect.objectContaining({ page: 2 }))
-    expect(screen.getByRole("button", { name: "Next sessions page" })).toBeDisabled()
+    expect(screen.getByRole("button", { name: "Next page of chats" })).toBeDisabled()
   })
 
   it("shows loading and failure feedback before claiming there are no sessions", async () => {
@@ -285,14 +285,14 @@ describe("CharacterControlsSheet", () => {
     const user = userEvent.setup()
     const view = render(<CharacterControlsSheet />)
     expect(
-      screen.getByText("Loading character sessions...").closest(".text-caption")
+      screen.getByText("Loading character chats...").closest(".text-caption")
     ).toBeInTheDocument()
-    expect(screen.queryByText("No character sessions yet.")).toBeNull()
+    expect(screen.queryByText("No character chats yet.")).toBeNull()
     state.historyLoading = false
     state.historyStatus = "hard-error"
     view.rerender(<CharacterControlsSheet />)
-    expect(screen.getByRole("alert")).toHaveTextContent("Character sessions could not be loaded.")
-    await user.click(screen.getByRole("button", { name: "Retry character sessions" }))
+    expect(screen.getByRole("alert")).toHaveTextContent("Character chats could not be loaded.")
+    await user.click(screen.getByRole("button", { name: "Retry character chats" }))
     expect(mocks.retryHistory).toHaveBeenCalledOnce()
   })
 
@@ -313,7 +313,7 @@ describe("CharacterControlsSheet", () => {
   it("does not resume a cached session while disconnected", async () => {
     state.connected = false
     render(<CharacterControlsSheet />)
-    expect(screen.getByText("Connect to your server to view character sessions.")).toBeInTheDocument()
+    expect(screen.getByText("Connect to your server to view character chats.")).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Captain Mira" })).toBeDisabled()
     expect(mocks.useHistory).toHaveBeenLastCalledWith("", expect.objectContaining({ enabled: false }))
   })
@@ -340,9 +340,9 @@ describe("CharacterControlsSheet", () => {
     state.historyStatus = "recoverable-error"
     const user = userEvent.setup()
     render(<CharacterControlsSheet />)
-    expect(screen.getByText("Showing character sessions from the last successful refresh.")).toBeInTheDocument()
+    expect(screen.getByText("Showing character chats from the last successful refresh.")).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Captain Mira" })).toBeInTheDocument()
-    await user.click(screen.getByRole("button", { name: "Retry character sessions" }))
+    await user.click(screen.getByRole("button", { name: "Retry character chats" }))
     expect(mocks.retryHistory).toHaveBeenCalledOnce()
   })
 

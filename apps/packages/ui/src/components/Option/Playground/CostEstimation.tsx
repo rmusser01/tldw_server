@@ -276,7 +276,7 @@ export const SessionCostEstimation: React.FC<SessionCostProps> = ({
     <Tooltip
       title={
         <div className="space-y-1 text-xs">
-          <div>{t("playground:cost.sessionStats", "Session Statistics")}</div>
+          <div>{t("playground:cost.sessionStats", "Chat statistics")}</div>
           <div className="flex justify-between gap-4">
             <span className="text-text-muted">Input:</span>
             <span>{totalInput.toLocaleString()} tokens</span>

@@ -177,7 +177,7 @@ describe("QuickChatPopout route identity", () => {
     ).toBeInTheDocument()
     expect(
       screen.getByText(
-        "Start a quick side chat to keep your main thread clean."
+        "Ask a question here without adding it to your main chat."
       )
     ).toBeInTheDocument()
     await waitFor(() =>

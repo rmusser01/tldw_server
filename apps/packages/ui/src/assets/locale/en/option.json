@@ -2873,7 +2873,7 @@
     "title": "Quick Chat Helper",
     "inputPlaceholder": "Ask a quick question...",
     "sendButton": "Send",
-    "emptyState": "Start a quick side chat to keep your main thread clean.",
+    "emptyState": "Ask a question here without adding it to your main chat.",
     "popOutButton": "Pop out",
     "popOutDisabled": "Pop-out is disabled when there are no messages. Start a chat first.",
     "noModelWarning": "Select a model in the main chat or choose one here.",

@@ -3363,7 +3363,7 @@
     "message": "Open each selected answer as its own chat"
   },
   "playground_composer_compareThreadLabel": {
-    "message": "Per-model thread"
+    "message": "Chat with this model"
   },
   "playground_composer_compareThreadShared": {
     "message": "You (shared)"

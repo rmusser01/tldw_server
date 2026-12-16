@@ -334,10 +334,10 @@ export const CharacterControlsSheet = ({
 
       <section className="space-y-2">
         <p className="text-label font-semibold uppercase text-text-subtle">
-          {t("playground:characterRail.characterSessions", "Character sessions")}
+          {t("playground:characterRail.characterSessions", "Character chats")}
         </p>
         {!isConnected ? (
-          <p role="status" className="text-text-muted">{t("playground:characterRail.sessionsOffline", "Connect to your server to view character sessions.")}</p>
+          <p role="status" className="text-text-muted">{t("playground:characterRail.sessionsOffline", "Connect to your server to view character chats.")}</p>
         ) : !owner?.isCurrent() ? (
           <div role="status" className="space-y-2 text-text-muted">
             <p>{verified.verificationState === "pending"
@@ -346,20 +346,20 @@ export const CharacterControlsSheet = ({
             {verified.verificationState === "error" ? <Button variant="outline" onClick={verified.retryVerification}>{t("playground:characterRail.retryVerification", "Retry account verification")}</Button> : null}
           </div>
         ) : history.isLoading || (history.sidebarRefreshState === "idle" && trackedSessions.length === 0) ? (
-          <p role="status" className="text-text-muted">{t("playground:characterRail.sessionsLoading", "Loading character sessions...")}</p>
+          <p role="status" className="text-text-muted">{t("playground:characterRail.sessionsLoading", "Loading character chats...")}</p>
         ) : historyFailed || history.isShowingStaleData ? (
           <div className="space-y-2">
             <p role={trackedSessions.length ? "status" : "alert"} className="text-text-muted">
               {trackedSessions.length
-                ? t("playground:characterRail.sessionsStale", "Showing character sessions from the last successful refresh.")
-                : t("playground:characterRail.sessionsLoadFailed", "Character sessions could not be loaded.")}
+                ? t("playground:characterRail.sessionsStale", "Showing character chats from the last successful refresh.")
+                : t("playground:characterRail.sessionsLoadFailed", "Character chats could not be loaded.")}
             </p>
-            <Button variant="outline" disabled={history.isFetching} onClick={() => void history.refetch()}>{t("playground:characterRail.retrySessions", "Retry character sessions")}</Button>
+            <Button variant="outline" disabled={history.isFetching} onClick={() => void history.refetch()}>{t("playground:characterRail.retrySessions", "Retry character chats")}</Button>
           </div>
         ) : null}
         {isConnected && owner?.isCurrent() && unverifiedSessions ? <div role="alert" className="space-y-2 text-text-muted">
-          <p>{t("playground:characterRail.sessionsUnverified", "Some sessions on this page could not be verified for character chat. Retry to refresh.")}</p>
-          <Button variant="outline" disabled={history.isFetching} onClick={() => void history.refetch()}>{t("playground:characterRail.retrySessions", "Retry character sessions")}</Button>
+          <p>{t("playground:characterRail.sessionsUnverified", "Some chats on this page could not be verified for this character. Retry to refresh.")}</p>
+          <Button variant="outline" disabled={history.isFetching} onClick={() => void history.refetch()}>{t("playground:characterRail.retrySessions", "Retry character chats")}</Button>
         </div> : null}
         {trackedSessions.length > 0 ? (
           <div className="flex flex-col gap-2">
@@ -402,16 +402,16 @@ export const CharacterControlsSheet = ({
           </div>
         ) : isConnected && owner?.isCurrent() && !history.isLoading && !historyFailed && history.sidebarRefreshState === "ready" && history.data.length === 0 ? (
           <p className="text-text-muted">
-            {historyPage > 1 ? t("playground:characterRail.pageEmpty", "No sessions on this page. Return to the previous page.") : t(
+            {historyPage > 1 ? t("playground:characterRail.pageEmpty", "No chats on this page. Return to the previous page.") : t(
               "playground:characterRail.noCharacterSessions",
-              "No character sessions yet."
+              "No character chats yet."
             )}
           </p>
         ) : null}
-        {isConnected && owner?.isCurrent() && (historyPage > 1 || hasNextHistoryPage) ? <nav aria-label={t("playground:characterRail.pagesLabel", "Character sessions pages")} className="flex flex-wrap items-center gap-2">
-          <Button variant="outline" disabled={historyPage === 1} aria-label={t("playground:characterRail.previousPage", "Previous sessions page")} onClick={() => setHistoryPage(historyPage - 1)}>{t("common:previous", "Previous")}</Button>
+        {isConnected && owner?.isCurrent() && (historyPage > 1 || hasNextHistoryPage) ? <nav aria-label={t("playground:characterRail.pagesLabel", "Character chat pages")} className="flex flex-wrap items-center gap-2">
+          <Button variant="outline" disabled={historyPage === 1} aria-label={t("playground:characterRail.previousPage", "Previous page of chats")} onClick={() => setHistoryPage(historyPage - 1)}>{t("common:previous", "Previous")}</Button>
           <span role="status" className="text-text-muted">{t("playground:characterRail.pageLabel", "Page")} {historyPage}</span>
-          <Button variant="outline" disabled={history.isFetching || historyFailed || !hasNextHistoryPage} aria-label={t("playground:characterRail.nextPage", "Next sessions page")} onClick={() => setHistoryPage(historyPage + 1)}>{t("common:next", "Next")}</Button>
+          <Button variant="outline" disabled={history.isFetching || historyFailed || !hasNextHistoryPage} aria-label={t("playground:characterRail.nextPage", "Next page of chats")} onClick={() => setHistoryPage(historyPage + 1)}>{t("common:next", "Next")}</Button>
         </nav> : null}
       </section>
     </div>

@@ -276,6 +276,27 @@ test("checks chat names in shared recovery, Notes links and side panel notices",
   assert.doesNotMatch(result.stderr, /unrelated\.label/)
 })
 
+test("uses chat for saved character chats, Compare and Quick Chat but preserves technical terms", (t) => {
+  const { writeCatalog, lint } = setup(t)
+  writeCatalog("playground", {
+    characterChatSessions: { recent: "Recent sessions for {{name}}" },
+    "characterRail.retry": "Retry character sessions",
+    "characterRail.auth": "Session expired.",
+    composer: { compareThreadLabel: "Per-model thread" },
+    cost: { sessionStats: "Session Statistics" },
+    stt: { title: "Current session transcript" },
+    tts: { status: "Saved only for this session." }
+  })
+  writeCatalog("option", { quickChatHelper: { emptyState: "Keep your main thread clean." } })
+  writeCatalog("common", { modelSettings: { label: "Num Thread" } })
+  const result = lint()
+  assert.equal(result.status, 1, result.stderr)
+  for (const key of ["characterChatSessions.recent", "characterRail.retry", "composer.compareThreadLabel", "cost.sessionStats", "quickChatHelper.emptyState"]) {
+    assert.ok(result.stderr.includes(":" + key + " — Use “chat”"), result.stderr)
+  }
+  assert.doesNotMatch(result.stderr, /stt\.title|tts\.status|modelSettings\.label|characterRail\.auth/)
+})
+
 test("checks Chat timeline labels while allowing technical search help", (t) => {
   const { writeCatalog, lint } = setup(t)
   writeCatalog("common", {

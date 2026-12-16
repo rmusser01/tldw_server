@@ -38,6 +38,15 @@ const terminology = [
   [/\b(?:sidechannels?|cockpits?|checkpoints?|tracked sessions?|context stacks?|(?:context|runtime) rails?|provider routes?|apply overlay|OpenUI|MCP|RAG)\b|^(?:ingest (?:the )?current page|fragments|substring|regex|composition|interpretation|overlay|path|route|scope|turn(?: idle| needs review)?)(?:$|:)/i,
     "Use plain language for the label. Explain the technical term in help or a tooltip."]
 ]
+// Restrict ambiguous terms to the UI where they refer to chat history.
+const characterChatName = /\bsessions\b|\bcharacter (?:chat )?session\b/i
+const chatNames = new Map([
+  ["playground.characterChatSessions", characterChatName],
+  ["playground.characterRail", characterChatName],
+  ["playground.composer", /\bper-model threads?\b/i],
+  ["playground.cost", /\bsession statistics\b/i],
+  ["option.quickChatHelper", /\bmain thread\b/i]
+])
 const noteTagLabel = /^(?:(?:add|assign|browse|filter by|manage|remove|search|comma-separated) )?keywords?(?: filter)?$/i
 const technicalValues = [
   /\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/i,
@@ -60,7 +69,7 @@ function* changedStrings(current, previous, path = []) {
   }
 }
 
-function copyHint(value, namespace) {
+function copyHint(value, namespace, section) {
   const text = value.replace(/\{\{[^{}]*\}\}/g, "").replace(/\s+/g, " ").trim()
   if (technicalValues.some((pattern) => pattern.test(text))) {
     return "Use plain copy. Put technical identifiers, codes and URLs in Details."
@@ -69,7 +78,8 @@ function copyHint(value, namespace) {
   const hint = terminology.find(([pattern]) => pattern.test(label))?.[1]
   if (hint) return hint
   // Voice conversation describes an activity. Check the rest of the same string for chat names.
-  if (/\bconversations?\b/i.test(label.replace(/\b(?:hands-free|voice) conversation\b/gi, ""))) {
+  const objectLabel = label.replace(/\b(?:hands-free|voice) conversation\b/gi, "")
+  if (/\bconversations?\b/i.test(objectLabel) || chatNames.get(namespace + "." + section)?.test(objectLabel)) {
     return "Use “chat” when naming a chat."
   }
   if (namespace === "option" && noteTagLabel.test(label)) {
@@ -118,7 +128,7 @@ function checkCopy(baseRef) {
       if (!inScope || segments.some((segment, index) =>
         supportCopy.test(segment) || (segment.endsWith("Details") && index < segments.length - 1)
       )) continue
-      const hint = copyHint(value, namespace)
+      const hint = copyHint(value, namespace, section)
       if (!hint) continue
       console.error(path + ":" + keys.join(".") + " — " + hint)
       process.exitCode = 1
