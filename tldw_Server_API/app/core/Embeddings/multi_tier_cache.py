@@ -339,7 +339,12 @@ class L2DiskCache:
 
     def get_access_count(self, key: str) -> int:
         """Return the shared access count for a cached item."""
-        return self.index.get(key, {}).get("access_count", 0)
+        try:
+            with self._lock:
+                return self.index.get(key, {}).get("access_count", 0)
+        except (*_CACHE_NONCRITICAL_EXCEPTIONS, sqlite3.Error) as exc:
+            self._report_error("l2_read_error", exc)
+            return 0
 
     def set(
         self, key: str, value: Any, ttl: Optional[int] = None, *, expires_at: float | None = None
@@ -364,22 +369,46 @@ class L2DiskCache:
             self._report_error("l2_write_error", exc)
             return False
 
+    def discard(self, key: str) -> None:
+        """Discard an entry from disk without letting L2 errors abort other tiers."""
+        try:
+            with self._lock:
+                self.index.discard(key)
+        except (*_CACHE_NONCRITICAL_EXCEPTIONS, sqlite3.Error) as exc:
+            self._report_error("l2_delete_error", exc)
+
     def discard_before(self, key: str, started: float) -> None:
         """Discard a superseded value without removing a newer write."""
-        self.index.discard(key, before=started)
+        try:
+            with self._lock:
+                self.index.discard(key, before=started)
+        except (*_CACHE_NONCRITICAL_EXCEPTIONS, sqlite3.Error) as exc:
+            self._report_error("l2_delete_error", exc)
 
     def _get_total_size(self) -> int:
         """Read the shared byte count in constant time."""
-        return self.index.totals()[1]
+        try:
+            return self.index.totals()[1]
+        except (*_CACHE_NONCRITICAL_EXCEPTIONS, sqlite3.Error) as exc:
+            self._report_error("l2_stats_error", exc)
+            return 0
 
     def clear(self) -> None:
         """Clear all disk entries in one transaction."""
-        self.index.clear()
+        try:
+            with self._lock:
+                self.index.clear()
+        except (*_CACHE_NONCRITICAL_EXCEPTIONS, sqlite3.Error) as exc:
+            self._report_error("l2_clear_error", exc)
 
     def get_stats(self) -> dict[str, Any]:
         """Read consistent global occupancy alongside this instance's event counts."""
         with self._lock:
-            count, used = self.index.totals()
+            try:
+                count, used = self.index.totals()
+            except (*_CACHE_NONCRITICAL_EXCEPTIONS, sqlite3.Error) as exc:
+                self._report_error("l2_stats_error", exc)
+                count, used = 0, 0
             requests = self.stats["hits"] + self.stats["misses"]
             hit_rate = self.stats["hits"] / requests * 100 if requests else 0
             return {
@@ -770,7 +799,7 @@ class MultiTierCache:
                 self.l1._remove_entry(key)
 
         # Remove from L2
-        self.l2.index.discard(key)
+        self.l2.discard(key)
 
         # Remove from L3
         if self.l3.enabled and self.l3.redis_client is not None:

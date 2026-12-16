@@ -180,3 +180,48 @@ def test_concurrent_writers_keep_shared_budget(tmp_path: Path) -> None:
     assert sum(worker.stats["evictions"] for worker in workers) == 20
     for key in reopened.index:
         assert reopened.get(key) == [float(key.split("-")[1])]
+
+
+def test_l2_sqlite_errors_do_not_abort_l3_invalidation_clear_or_stats(tmp_path: Path, monkeypatch) -> None:
+    import sqlite3
+
+    multi = cache.MultiTierCache({"l2_dir": str(tmp_path)})
+    deleted: list[str] = []
+    cleared: list[bool] = []
+
+    class _FakeRedis:
+        def delete(self, *keys):
+            deleted.extend(keys)
+
+        def keys(self, _pattern):
+            return [b"emb:k1"]
+
+        def info(self, _section):
+            return {"used_memory": 0}
+
+        def dbsize(self):
+            return 0
+
+    multi.l3.enabled = True
+    multi.l3.redis_client = _FakeRedis()
+    monkeypatch.setattr(multi.l3, "clear", lambda: cleared.append(True))
+
+    def boom(*_args, **_kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(multi.l2.index, "discard", boom)
+    monkeypatch.setattr(multi.l2.index, "clear", boom)
+    monkeypatch.setattr(multi.l2.index, "get", boom)
+    monkeypatch.setattr(multi.l2.index, "totals", boom)
+
+    multi.invalidate("k1")
+    assert deleted == ["emb:k1"]
+
+    multi.clear_all()
+    assert cleared == [True]
+
+    assert multi.l2.get_access_count("k1") == 0
+    multi.l2.discard_before("k1", 10.0)
+    stats = multi.get_statistics()
+    assert stats["l2"]["entries"] == 0
+    assert stats["l2"]["size_gb"] == 0.0
