@@ -2022,6 +2022,7 @@ def test_fetch_content_is_sent_byte_for_byte(body: str | bytes, bounded: bool) -
     from tldw_Server_API.app.core import http_client as hc
 
     sent: list[bytes] = []
+    observed: list[int] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         sent.append(request.content)
@@ -2036,8 +2037,10 @@ def test_fetch_content_is_sent_byte_for_byte(body: str | bytes, bounded: bool) -
                 client=client,
                 content=body,
                 max_response_bytes=16 if bounded else None,
+                on_response_chunk=observed.append if bounded else None,
                 retry=hc.RetryPolicy(attempts=1),
             )
+    assert observed == ([2] if bounded else [])
     assert sent == [body if isinstance(body, bytes) else body.encode("utf-8")]
 
 

@@ -2705,6 +2705,24 @@ def _audio_protocol_frame_for_config(
     return protocol_frame
 
 
+def _observe_unified_final_latency(
+    config: Optional[UnifiedStreamingConfig], final_emit_at: float, eos_detected_at: float
+) -> None:
+    try:
+        from tldw_Server_API.app.core.Metrics import get_metrics_registry
+
+        reg = get_metrics_registry()
+        model = getattr(config, "model", None) or "parakeet"
+        variant = getattr(config, "model_variant", None) or "standard"
+        reg.observe(
+            "stt_final_latency_seconds",
+            max(0.0, final_emit_at - eos_detected_at),
+            labels={"model": str(model), "variant": str(variant), "endpoint": "audio_unified_ws"},
+        )
+    except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS:
+        pass
+
+
 async def _notify_transcript_callback(
     callback: Optional[Callable[..., Awaitable[None]]], *args: Any
 ) -> None:
@@ -3294,20 +3312,7 @@ async def handle_unified_websocket(
             transcript_diarization_status = diarization_status
             transcript_diarization_details = copy.deepcopy(diarization_details)
             diarization_followup_frames: list[dict[str, Any]] = []
-            # Record STT finalization latency metric (commit → final emit)
-            try:
-                from tldw_Server_API.app.core.Metrics import get_metrics_registry
-                reg = get_metrics_registry()
-                # Determine model/variant labels when available
-                _model = getattr(config, "model", None) or "parakeet"
-                _variant = getattr(config, "model_variant", None) or "standard"
-                reg.observe(
-                    "stt_final_latency_seconds",
-                    max(0.0, _final_emit_at - _eos_detected_at),
-                    labels={"model": str(_model), "variant": str(_variant), "endpoint": "audio_unified_ws"},
-                )
-            except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS:
-                pass
+            _observe_unified_final_latency(config, _final_emit_at, _eos_detected_at)
             if insights_engine:
                 try:
                     await insights_engine.on_commit(full_transcript)
