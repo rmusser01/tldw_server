@@ -1,11 +1,13 @@
 """Crash and process boundaries for bounded RAG checkpoint snapshots."""
 
+import asyncio
 import json
 from concurrent.futures import ProcessPoolExecutor
 from multiprocessing import get_context
 
 import pytest
 
+from tldw_Server_API.app.core.RAG.rag_service.batch_progress import BatchProgress
 from tldw_Server_API.app.core.RAG.rag_service.checkpoint import CheckpointManager
 
 
@@ -87,3 +89,45 @@ def test_interrupted_atomic_replace_leaves_a_coherent_retryable_snapshot(tmp_pat
     assert loaded.results == [terminal(1, "error")]
     manager.save_batch_progress(state, [terminal(0), terminal(1)])
     assert manager.load_by_id(state.checkpoint_id).completed_items == 2
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("via_callback", [True, False])
+async def test_cancelled_duplicate_stays_resumable(tmp_path, via_callback):
+    manager = CheckpointManager(tmp_path)
+    state = manager.create("rag_batch", 2, config={"queries": ["again", "again"]})
+    progress = BatchProgress(manager, state)
+    await progress.record(1, "again", None, RuntimeError("completed failure"))
+    with pytest.raises(asyncio.CancelledError):
+        if via_callback:
+            await progress.record(0, "again", None, asyncio.CancelledError())
+        else:
+            await progress.finish([0], [asyncio.CancelledError()])
+
+    retry = BatchProgress(manager, manager.load_by_id(state.checkpoint_id))
+    assert retry.saved == {1}
+    assert await retry.finish([0], [{"errors": []}]) == 0
+    final = manager.load_by_id(state.checkpoint_id)
+    assert [(row["query_index"], row["status"]) for row in final.results] == [(0, "ok"), (1, "error")]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_deferred_and_missing_callbacks_preserve_mapping_failures(tmp_path, monkeypatch):
+    manager = CheckpointManager(tmp_path)
+    state = manager.create("rag_batch", 3, config={"queries": ["same", "other", "same"]})
+    progress = BatchProgress(manager, state)
+
+    def fail_write(*args):
+        raise OSError("temporary write error")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(manager, "save_progress", fail_write)
+        await progress.record(2, "same", {"errors": ["provider failed"]}, None)
+    await progress.record(2, "same", {"errors": []}, None)
+    await progress.record(1, "other", {"errors": []}, None)
+    outcomes = [{"errors": ["provider failed"]}, {"errors": []}, {"errors": []}]
+    assert await progress.finish([0, 1, 2], outcomes) == 2
+    final = manager.load_by_id(state.checkpoint_id)
+    assert [item.get("errors") for item in final.results] == [["batch_query_failed"], None, ["batch_query_failed"]]

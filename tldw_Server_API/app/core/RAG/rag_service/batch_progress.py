@@ -22,10 +22,16 @@ def _checkpoint_error_codes(
 ) -> list[str]:
     """Return bounded error codes for persisted checkpoint results."""
     raw_errors: list[Any]
+    if error is None and isinstance(result, BaseException):
+        error = result
     if error is not None:
+        # Cancellation interrupts the attempt, so the original index remains resumable.
+        if not isinstance(error, Exception):
+            raise error
         raw_errors = [error]
     else:
-        raw_errors = list(getattr(result, "errors", None) or [])
+        errors = result.get("errors") if isinstance(result, dict) else getattr(result, "errors", None)
+        raw_errors = list(errors or [])
 
     codes: list[str] = []
     for raw_error in raw_errors:
@@ -71,8 +77,7 @@ class BatchProgress:
         queries = self.checkpoint.config["queries"]
         for index, result in zip(indices, results, strict=False):
             if index not in self.saved and index not in self.pending:
-                error = result if isinstance(result, BaseException) else None
-                self.pending[index] = _record(index, queries[index], result, error)
+                self.pending[index] = _record(index, queries[index], result, None)
         if self.pending:
             await await_owned_worker(
                 asyncio.to_thread(self.manager.save_batch_progress, self.checkpoint, list(self.pending.values()))

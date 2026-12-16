@@ -232,7 +232,8 @@ def test_rag_batch_resume_with_generation_refuses_an_over_quota_owner(client_wit
     assert calls == []
 
 
-def test_rag_batch_resume_records_errors(client_with_overrides, monkeypatch, tmp_path):
+@pytest.mark.parametrize("as_mapping", [False, True])
+def test_rag_batch_resume_records_errors(client_with_overrides, monkeypatch, tmp_path, as_mapping):
     cp_mod = _set_checkpoint_dir(monkeypatch, tmp_path)
     manager = cp_mod.CheckpointManager()
 
@@ -247,6 +248,8 @@ def test_rag_batch_resume_records_errors(client_with_overrides, monkeypatch, tmp
 
     async def fake_pipeline(query: str, **kwargs):  # noqa: ARG001
         if query == "bad":
+            if as_mapping:
+                return {"query": query, "documents": [], "errors": ["boom"]}
             raise RuntimeError("boom")
         return up.UnifiedSearchResult(documents=[], query=query, errors=[])
 
@@ -270,6 +273,11 @@ def test_rag_batch_resume_records_errors(client_with_overrides, monkeypatch, tmp
     assert bad_entry is not None
     assert bad_entry.get("status") == "error"
     assert bad_entry.get("errors") == ["batch_query_failed"]
+
+    retry = client_with_overrides.post(f"/api/v1/rag/batch/resume/{checkpoint.checkpoint_id}")
+    assert retry.status_code == 200, retry.text
+    assert retry.json()["results"] == []
+    assert (retry.json()["successful"], retry.json()["failed"]) == (1, 1)
 
 
 def test_rag_batch_resume_reuses_shared_batch_resolution(
