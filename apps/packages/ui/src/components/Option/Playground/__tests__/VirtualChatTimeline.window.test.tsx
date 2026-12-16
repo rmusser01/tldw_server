@@ -168,6 +168,38 @@ describe("VirtualChatTimeline windowed rendering (Stage 3, WP-03)", () => {
 })
 
 describe("Chat turn keyboard navigation", () => {
+  it("focuses the named reply when a macro card follows it", () => {
+    render(
+      <VirtualChatTimeline
+        blocks={["Reply"]}
+        getKey={() => "reply"}
+        messageBlocks={new Map([[0, 0]])}
+        log={{
+          label: "Chat messages",
+          busy: false,
+          formatTurnLabel: () => "Chat item 1 of 1"
+        }}
+        renderBlock={() => (
+          <>
+            <article tabIndex={0} aria-label="Assistant message 1 of 1, model Atlas">Reply</article>
+            <div><button>View macro run</button></div>
+          </>
+        )}
+      />
+    )
+    const log = screen.getByRole("log")
+    log.focus()
+    fireEvent.keyDown(log, { altKey: true, key: "ArrowUp" })
+    expect(within(log).getByRole("article", { name: /model Atlas/ })).toHaveFocus()
+  })
+
+  it("leaves Alt+Arrow available when there are no turns", () => {
+    renderTimeline(0)
+    const log = screen.getByRole("log")
+    expect(log).not.toHaveAttribute("aria-keyshortcuts")
+    expect(fireEvent.keyDown(log, { altKey: true, key: "ArrowDown" })).toBe(true)
+  })
+
   it("keeps a rendered reply navigable when search maps it to a later Compare group", () => {
     const blocks = ["Earlier Compare reply", "Compare group"]
     render(
@@ -197,6 +229,7 @@ describe("Chat turn keyboard navigation", () => {
     const log = screen.getByRole("log", { name: "Chat messages" })
     log.focus()
     expect(log).toHaveFocus()
+    expect(log).toHaveAttribute("aria-keyshortcuts", "Alt+ArrowUp Alt+ArrowDown")
 
     const [first, second, last] = within(log).getAllByRole("group")
     const firstMessage = within(first).getByRole("article")

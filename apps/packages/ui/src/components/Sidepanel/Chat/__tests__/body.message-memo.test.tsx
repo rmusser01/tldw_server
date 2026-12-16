@@ -447,6 +447,15 @@ describe("SidePanelBody keyboard reading (N23)", () => {
     sidepanelMessageState.value.serverChatId = null
   })
 
+  it("leaves Alt+Arrow available after clearing the transcript", () => {
+    const { rerenderTranscript } = renderTranscript()
+    sidepanelMessageState.value = { ...sidepanelMessageState.value, messages: [] }
+    rerenderTranscript()
+    const log = screen.getByRole("log", { name: "Chat messages" })
+    expect(log).not.toHaveAttribute("aria-keyshortcuts")
+    expect(fireEvent.keyDown(log, { altKey: true, key: "ArrowUp" })).toBe(true)
+  })
+
   it("advertises the shortcuts and focuses the next or previous message", () => {
     const { onTranscriptNavigate } = renderTranscript()
     const log = screen.getByRole("log", { name: "Chat messages" })

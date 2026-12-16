@@ -10,10 +10,11 @@ const blockSelector = (index: number) =>
   `:scope > [data-timeline-block="${index}"]`
 
 const focusTurn = (turn: HTMLElement) => {
-  const message = turn.querySelector<HTMLElement>(
-    ':scope > :only-child:is(article, [role="article"])[tabindex]'
+  // Macro cards can sit beside a single reply. Compare turns have several articles.
+  const messages = turn.querySelectorAll<HTMLElement>(
+    ':scope > :is(article, [role="article"])'
   )
-  const target = message ?? turn
+  const target = messages.length === 1 && messages[0].hasAttribute("tabindex") ? messages[0] : turn
   target.focus()
 }
 
@@ -165,6 +166,7 @@ export function VirtualChatTimeline<T>({
     }
   }, [cancelPendingReveal, messageBlocks, navigationRef, revealBlock])
 
+  const navigableLog = turnIndices.length > 0
   const handleTurnKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (
       event.defaultPrevented ||
@@ -226,8 +228,9 @@ export function VirtualChatTimeline<T>({
             "aria-live": "polite" as const,
             "aria-relevant": "additions" as const,
             "aria-busy": log.busy || undefined,
-            tabIndex: turnIndices.length > 0 ? 0 : undefined,
-            onKeyDown: handleTurnKeyDown
+            "aria-keyshortcuts": navigableLog ? "Alt+ArrowUp Alt+ArrowDown" : undefined,
+            tabIndex: navigableLog ? 0 : undefined,
+            onKeyDown: navigableLog ? handleTurnKeyDown : undefined
           }
         : {})}
     >
