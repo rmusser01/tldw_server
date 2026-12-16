@@ -277,7 +277,7 @@ def test_require_token_scope_and_get_request_user_record_usage_once(monkeypatch)
     async def _fake_from_pool(cls):
         return _StubUsersRepo()
 
-    monkeypatch.setattr(user_mod, "list_memberships_for_user", _fake_list_memberships_for_user)
+    monkeypatch.setattr(user_mod, "list_active_scope_memberships_for_user", _fake_list_memberships_for_user)
     monkeypatch.setattr(user_mod, "apply_scoped_permissions", _fake_apply_scoped_permissions)
     monkeypatch.setattr(users_repo_mod.AuthnzUsersRepo, "from_pool", _fake_from_pool)
 
