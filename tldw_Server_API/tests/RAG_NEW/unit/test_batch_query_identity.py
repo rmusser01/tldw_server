@@ -86,15 +86,18 @@ async def test_batch_preserves_each_request(
     assert results[1] == _answer("C++")
 
 
+@pytest.mark.parametrize("checkpoint", [False, True])
 async def test_batch_round_robins_topics_without_reusing_answers(
-    dispatch: list[str], monkeypatch: pytest.MonkeyPatch
+    dispatch: list[str], monkeypatch: pytest.MonkeyPatch, checkpoint: bool
 ) -> None:
     async def embeddings(*args: Any, **kwargs: Any) -> list[list[float]]:
         return [[1.0, 0.0], [1.0, 0.0], [0.0, 1.0]]
 
     monkeypatch.setattr(up, "_embed_texts_via_runtime", embeddings)
     queries = ["air travel", "air travel ban", "plants"]
-    results = await up.unified_batch_pipeline(queries, max_concurrent=1)
+    results = await up.unified_batch_pipeline(
+        queries, max_concurrent=1, on_query_done=(lambda *_: None) if checkpoint else None
+    )
     assert dispatch == ["air travel", "plants", "air travel ban"]
     assert results == [_answer(query) for query in queries]
 
@@ -109,9 +112,10 @@ async def test_batch_skips_embedding_when_all_queries_fit(dispatch: list[str], m
     assert results == [_answer("A"), _answer("B"), _answer("A")]
 
 
+@pytest.mark.parametrize("checkpoint", [False, True])
 @pytest.mark.parametrize("cancel_child", [False, True])
-async def test_checkpoint_cancellation_leaves_unfinished_indices_resumable(
-    monkeypatch: pytest.MonkeyPatch, cancel_child: bool
+async def test_batch_cancellation_leaves_unfinished_indices_resumable(
+    monkeypatch: pytest.MonkeyPatch, cancel_child: bool, checkpoint: bool
 ) -> None:
     """A child cancellation must abort and drain the batch, like parent cancellation."""
     monkeypatch.setenv("RAG_BATCH_DISABLE_CLUSTERING", "1")
@@ -137,12 +141,14 @@ async def test_checkpoint_cancellation_leaves_unfinished_indices_resumable(
 
     def record(index: int, *_args: Any) -> None:
         recorded.append(index)
-        completed.set()
 
     monkeypatch.setattr(up, "run_rag_pipeline", run)
     task = asyncio.create_task(
         up.unified_batch_pipeline(
-            ["finished", "interrupted", "waiting"], query_indices=[2, 8, 11], on_query_done=record
+            ["finished", "interrupted", "waiting"],
+            query_indices=[2, 8, 11],
+            on_query_done=record if checkpoint else None,
+            on_progress=lambda *_: completed.set(),
         )
     )
     try:
@@ -156,7 +162,7 @@ async def test_checkpoint_cancellation_leaves_unfinished_indices_resumable(
         if not task.done():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
-    assert recorded == [2]
+    assert recorded == ([2] if checkpoint else [])
     assert sorted(stopped) == ["interrupted", "waiting"]
 
 
@@ -203,3 +209,128 @@ async def test_scheduling_timeout_finishes_embedding_before_fallback(
     assert completed.is_set()
     assert dispatch == queries
     assert results == [_answer(query) for query in queries]
+
+
+@pytest.mark.parametrize("checkpoint", [False, True])
+async def test_cancelled_child_does_not_admit_queued_queries(monkeypatch: pytest.MonkeyPatch, checkpoint: bool) -> None:
+    started = []
+    recorded = []
+
+    async def run(config: up.RagRunConfig) -> UnifiedRAGResponse:
+        query = config.request.query
+        started.append(query)
+        if query == "interrupted":
+            raise asyncio.CancelledError
+        return _answer(query)
+
+    monkeypatch.setattr(up, "run_rag_pipeline", run)
+    with pytest.raises(asyncio.CancelledError):
+        await up.unified_batch_pipeline(
+            ["interrupted", "queued", "queued"],
+            max_concurrent=1,
+            on_query_done=(lambda index, *_: recorded.append(index)) if checkpoint else None,
+        )
+    assert started == ["interrupted"]
+    assert recorded == []
+
+
+@pytest.mark.parametrize("checkpoint", [False, True])
+async def test_progress_observer_preserves_duplicates_and_ordinary_errors(
+    monkeypatch: pytest.MonkeyPatch, checkpoint: bool
+) -> None:
+    progress = []
+
+    async def run(config: up.RagRunConfig) -> UnifiedRAGResponse:
+        if config.request.query == "invalid":
+            raise ValueError("lookup failed")
+        return _answer(config.request.query)
+
+    async def observe(completed: int, total: int) -> None:
+        progress.append((completed, total))
+        if completed == 1:
+            raise RuntimeError("observer unavailable")
+
+    monkeypatch.setattr(up, "run_rag_pipeline", run)
+    results = await up.unified_batch_pipeline(
+        ["valid", "invalid", "valid"],
+        max_concurrent=1,
+        on_progress=observe,
+        on_query_done=(lambda *_: None) if checkpoint else None,
+    )
+    assert results[0] == results[2] == _answer("valid")
+    assert results[1].errors == ["lookup failed"]
+    assert progress == [(1, 3), (2, 3), (3, 3)]
+
+
+@pytest.mark.parametrize("checkpoint", [False, True])
+async def test_repeated_parent_cancellation_joins_provider_cleanup(
+    monkeypatch: pytest.MonkeyPatch, checkpoint: bool
+) -> None:
+    started = asyncio.Event()
+    cleaning = asyncio.Event()
+    release = asyncio.Event()
+    cleaned = asyncio.Event()
+
+    async def run(config: up.RagRunConfig) -> UnifiedRAGResponse:
+        try:
+            started.set()
+            await asyncio.Future()
+        finally:
+            cleaning.set()
+            await release.wait()
+            cleaned.set()
+
+    monkeypatch.setattr(up, "run_rag_pipeline", run)
+    task = asyncio.create_task(
+        up.unified_batch_pipeline(["interrupted"], on_query_done=(lambda *_: None) if checkpoint else None)
+    )
+    try:
+        await asyncio.wait_for(started.wait(), timeout=2)
+        task.cancel()
+        await asyncio.wait_for(cleaning.wait(), timeout=2)
+        task.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=2)
+        assert cleaned.is_set()
+    finally:
+        release.set()
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_child_cancelled_during_checkpoint_stops_admission(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RAG_BATCH_DISABLE_CLUSTERING", "1")
+    saving = asyncio.Event()
+    interrupted = asyncio.Event()
+    started = []
+    recorded = []
+
+    async def run(config: up.RagRunConfig) -> UnifiedRAGResponse:
+        query = config.request.query
+        started.append(query)
+        if query == "interrupted":
+            await saving.wait()
+            interrupted.set()
+            raise asyncio.CancelledError
+        return _answer(query)
+
+    async def record(index: int, *_args: Any) -> None:
+        saving.set()
+        await interrupted.wait()
+        recorded.append(index)
+
+    monkeypatch.setattr(up, "run_rag_pipeline", run)
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(
+            up.unified_batch_pipeline(
+                ["finished", "interrupted", "queued", "finished"],
+                query_indices=[8, 13, 21, 34],
+                max_concurrent=2,
+                on_query_done=record,
+            ),
+            timeout=2,
+        )
+    assert started == ["finished", "interrupted"]
+    assert recorded == [8, 34]

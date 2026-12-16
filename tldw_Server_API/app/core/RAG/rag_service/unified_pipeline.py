@@ -2732,20 +2732,21 @@ async def unified_batch_pipeline(
     Returns:
         List of results in the same order as queries
     """
+    from collections import deque
+
     from tldw_Server_API.app.core.Embeddings.provider_runtime import is_embeddings_refusal
 
     if credential_runtime is not None:
         kwargs["credential_runtime"] = credential_runtime
     max_concurrent = max(1, max_concurrent)
-    semaphore = asyncio.Semaphore(max_concurrent)
 
     # Case, punctuation and spacing may all affect a request. Only identical inputs
     # share work, and neither the scheduling order nor a vector is a result key.
     positions: dict[str, list[int]] = {}
     for index, query in enumerate(queries):
         positions.setdefault(query, []).append(index)
-    scheduled = await _batch_query_order(
-        list(positions), max_concurrent, credential_runtime, kwargs.get("timeout_seconds")
+    remaining = deque(
+        await _batch_query_order(list(positions), max_concurrent, credential_runtime, kwargs.get("timeout_seconds"))
     )
     base_retrieval_plan = kwargs.get("retrieval_plan")
     base_resolved_request = kwargs.get("resolved_request")
@@ -2770,10 +2771,6 @@ async def unified_batch_pipeline(
     async def _process_query(query: str) -> UnifiedPipelineResult:
         return await unified_rag_pipeline(query=query, **_pipeline_kwargs_for_query(query))
 
-    async def _limited_query(query: str) -> UnifiedPipelineResult:
-        async with semaphore:
-            return await _process_query(query)
-
     final_results: dict[int, UnifiedPipelineResult] = {}
     reuse_count = 0
 
@@ -2792,67 +2789,55 @@ async def unified_batch_pipeline(
                 if offset:
                     reuse_count += 1
 
-    if on_query_done is not None:
-        if query_indices is not None and len(query_indices) != len(queries):
-            logger.warning(
-                "unified_batch_pipeline: query_indices length mismatch ({} != {}); ignoring mapping",
-                len(query_indices),
-                len(queries),
-            )
-            query_indices = None
-
-        tasks: dict[asyncio.Task[UnifiedPipelineResult], str] = {}
-        progress_count = 0
+    async def _notify(name: str, callback: Callable[..., Any], *args: Any) -> None:
         try:
-            for query in scheduled:
-                tasks[asyncio.create_task(_limited_query(query))] = query
-            pending = set(tasks)
-            while pending:
-                done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
-                for task in done:
-                    query = tasks[task]
-                    # A cancelled child has no terminal result. Propagate cancellation
-                    # and drain its siblings before the owner releases its resources.
-                    error = task.exception()
-                    _store(query, error if error is not None else task.result())
-                    for index in positions[query]:
+            value = callback(*args)
+            if inspect.isawaitable(value):
+                await value
+        except Exception:  # noqa: BLE001 - observers must not replace a query result with their own failure
+            logger.warning("Batch {} callback failed", name)
+
+    if query_indices is not None and len(query_indices) != len(queries):
+        logger.warning(
+            "unified_batch_pipeline: query_indices length mismatch ({} != {}); ignoring mapping",
+            len(query_indices),
+            len(queries),
+        )
+        query_indices = None
+
+    tasks: dict[asyncio.Task[UnifiedPipelineResult], str] = {}
+    progress_count = 0
+    try:
+        while remaining or tasks:
+            # A child can finish while an async callback runs. Observe it before
+            # admitting more work so cancellation never opens another slot.
+            done = {task for task in tasks if task.done()}
+            if not done:
+                while remaining and len(tasks) < max_concurrent:
+                    query = remaining.popleft()
+                    tasks[asyncio.create_task(_process_query(query))] = query
+                done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+
+            # Publish completed indices from the same turn before propagating
+            # cancellation via task.exception(). Interrupted indices stay resumable.
+            for task in sorted(done, key=lambda child: child.cancelled()):
+                query = tasks.pop(task)
+                error = task.exception()
+                _store(query, error if error is not None else task.result())
+                for index in positions[query]:
+                    if on_query_done is not None:
                         original = query_indices[index] if query_indices is not None else index
                         result = final_results[index] if error is None else None
-                        try:
-                            callback = on_query_done(original, query, result, error)
-                            if inspect.isawaitable(callback):
-                                await callback
-                        except Exception:  # noqa: BLE001 - failure is observational
-                            logger.warning("Batch on_query_done callback failed")
-                        progress_count += 1
-                        if on_progress is not None:
-                            try:
-                                callback = on_progress(progress_count, len(queries))
-                                if inspect.isawaitable(callback):
-                                    await callback
-                            except Exception:  # noqa: BLE001 - failure is observational
-                                logger.warning("Batch on_progress callback failed")
-        except BaseException:
-            for child_task in tasks:
-                if not child_task.done():
-                    child_task.cancel()
-            await await_owned_worker(asyncio.gather(*tasks, return_exceptions=True))
-            raise
-    else:
-        try:
-            from .batch_utils import run_batch
-        except ImportError:
-            outcomes = await asyncio.gather(*(_limited_query(q) for q in scheduled), return_exceptions=True)
-        else:
-            batch = await run_batch(
-                items=scheduled,
-                func=_process_query,
-                max_concurrency=max_concurrent,
-                on_progress=on_progress,
-            )
-            outcomes = batch.ordered_results_with_errors(default=RuntimeError("Missing result"))
-        for query, outcome in zip(scheduled, outcomes, strict=True):
-            _store(query, outcome)
+                        await _notify("on_query_done", on_query_done, original, query, result, error)
+                    progress_count += 1
+                    if on_progress is not None:
+                        await _notify("on_progress", on_progress, progress_count, len(queries))
+    except BaseException:
+        for child_task in tasks:
+            if not child_task.done():
+                child_task.cancel()
+        await await_owned_worker(asyncio.gather(*tasks, return_exceptions=True))
+        raise
 
     if reuse_count:
         try:
