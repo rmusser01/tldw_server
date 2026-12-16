@@ -1,4 +1,5 @@
 import React from "react"
+import { useChatCopy } from "./useChatCopy"
 import { useTranslation } from "react-i18next"
 import {
   Check,
@@ -59,7 +60,7 @@ export const PlaygroundSelectionSideChat: React.FC<
   const [turns, setTurns] = React.useState<SideChatTurn[]>([])
   const [draft, setDraft] = React.useState("")
   const [isStreaming, setIsStreaming] = React.useState(false)
-  const [copiedTurnId, setCopiedTurnId] = React.useState<string | null>(null)
+  const { copiedId, handleCopy } = useChatCopy()
   const generationRef = React.useRef(0)
   const seedKey = seed
     ? `${seed.messageId ?? ""}::${seed.excerpt}`
@@ -225,18 +226,6 @@ export const PlaygroundSelectionSideChat: React.FC<
     void sendQuestion(lastQuestion, priorTurns)
   }
 
-  const handleCopyTurn = async (turn: SideChatTurn) => {
-    try {
-      await navigator.clipboard?.writeText(turn.content)
-      setCopiedTurnId(turn.id)
-      setTimeout(() => {
-        setCopiedTurnId((current) => (current === turn.id ? null : current))
-      }, 1500)
-    } catch {
-      // Ignore clipboard failures.
-    }
-  }
-
   if (!seed) {
     return (
       <div
@@ -349,10 +338,10 @@ export const PlaygroundSelectionSideChat: React.FC<
                       <button
                         type="button"
                         aria-label={t("common:copy", "Copy")}
-                        onClick={() => void handleCopyTurn(turn)}
+                        onClick={() => void handleCopy(turn.id, turn.content)}
                         className="inline-flex size-7 shrink-0 items-center justify-center rounded-lg hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                       >
-                        {copiedTurnId === turn.id ? (
+                        {copiedId === turn.id ? (
                           <Check className="size-3" aria-hidden="true" />
                         ) : (
                           <Copy className="size-3" aria-hidden="true" />

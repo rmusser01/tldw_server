@@ -1,4 +1,5 @@
 {
+  "clipboardDenied": "Couldn't copy. Check clipboard permissions and try again.",
   "scratchWorkspace": {
     "offline": "Connect to the server to create or promote a private scratch workspace.",
     "loading": "Checking the server connection.",

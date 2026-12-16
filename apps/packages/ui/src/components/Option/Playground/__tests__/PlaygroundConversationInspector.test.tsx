@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
 import React from "react"
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react"
+const announce = vi.hoisted(() => vi.fn())
+vi.mock("@/hooks/useAnnounce", () => ({ useAnnounce: () => announce }))
+vi.mock("antd", () => ({ message: { error: vi.fn() } }))
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { PlaygroundConversationInspector } from "../PlaygroundConversationInspector"
@@ -20,6 +23,8 @@ vi.mock("react-i18next", () => ({
 
 describe("Horizon 1.2: 3-View Conversation Inspector (Context | Usage & Cost | Exchange History)", () => {
   afterEach(() => {
+    vi.unstubAllGlobals()
+    announce.mockClear()
     cleanup()
     clearChatRequestDebugHistory()
     setChatRequestDebugEnabled(false)
@@ -58,7 +63,7 @@ describe("Horizon 1.2: 3-View Conversation Inspector (Context | Usage & Cost | E
     }
   ]
 
-  it("switches cleanly between Context, Usage & Cost, and Exchange History views", () => {
+  it("switches cleanly between Context, Usage & Cost, and Exchange History views", async () => {
     render(
       <PlaygroundConversationInspector
         contextContent={<div data-testid="context-slot">Context rail</div>}
@@ -107,6 +112,20 @@ describe("Horizon 1.2: 3-View Conversation Inspector (Context | Usage & Cost | E
     expect(within(items[0]).getByText("Summary See the plan.")).toBeVisible()
     expect(items[0]).not.toHaveTextContent("unfinished")
     expect(items[0]).not.toHaveTextContent("Checking notes")
+    const copy = within(items[0]).getByRole("button", { name: "Copy turn content" })
+    vi.stubGlobal("navigator", { clipboard: undefined })
+    fireEvent.click(copy)
+    await waitFor(() => expect(announce).toHaveBeenCalledWith(
+      "Couldn't copy. Check clipboard permissions and try again.", "assertive"
+    ))
+    expect(copy.querySelector(".lucide-check")).toBeNull()
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal("navigator", { clipboard: { writeText } })
+    fireEvent.click(copy)
+    await waitFor(() => expect(announce).toHaveBeenCalledWith("Copied"))
+    expect(writeText).toHaveBeenCalledWith(sampleMessages[1].message)
+    expect(copy.querySelector(".lucide-check")).toBeInTheDocument()
+
     // Tool call + reasoning indicators visible and expandable
     expect(within(items[0]).getByText(/1 tool call/i)).toBeInTheDocument()
     expect(within(items[0]).getByText(/Thinking/i)).toBeInTheDocument()

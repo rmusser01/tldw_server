@@ -1,5 +1,6 @@
 import React from "react"
 import { toChatTurnPreview } from "@/utils/plain-text-preview"
+import { useChatCopy } from "./useChatCopy"
 import { useTranslation } from "react-i18next"
 import {
   Activity,
@@ -247,7 +248,7 @@ export const PlaygroundConversationInspector: React.FC<
   const [expandedSnapshotKeys, setExpandedSnapshotKeys] = React.useState<
     Record<string, boolean>
   >({})
-  const [copiedId, setCopiedId] = React.useState<string | null>(null)
+  const { copiedId, handleCopy } = useChatCopy()
 
   React.useEffect(() => {
     if (activeView !== "exchanges") return
@@ -266,18 +267,6 @@ export const PlaygroundConversationInspector: React.FC<
       }
     }
   }, [activeView])
-
-  const handleCopy = React.useCallback(async (id: string, text: string) => {
-    try {
-      await navigator.clipboard?.writeText(text)
-      setCopiedId(id)
-      setTimeout(() => {
-        setCopiedId((current) => (current === id ? null : current))
-      }, 1500)
-    } catch {
-      // Clipboard may be unavailable in restricted contexts.
-    }
-  }, [])
 
   const capacityPercent = React.useMemo(() => {
     if (!contextCapacity.maxTokens || contextCapacity.maxTokens <= 0) return 0

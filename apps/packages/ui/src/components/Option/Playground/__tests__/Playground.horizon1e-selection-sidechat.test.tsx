@@ -1,5 +1,8 @@
 // @vitest-environment jsdom
 import React from "react"
+const announce = vi.hoisted(() => vi.fn())
+vi.mock("@/hooks/useAnnounce", () => ({ useAnnounce: () => announce }))
+vi.mock("antd", () => ({ message: { error: vi.fn() } }))
 import {
   act,
   cleanup,
@@ -51,6 +54,8 @@ describe("Horizon 1.5: Transcript Selection Pill & Ephemeral Selection Side-Chat
   })
 
   afterEach(() => {
+    vi.unstubAllGlobals()
+    announce.mockClear()
     cleanup()
     window.getSelection()?.removeAllRanges()
   })
@@ -270,6 +275,20 @@ describe("Horizon 1.5: Transcript Selection Pill & Ephemeral Selection Side-Chat
     expect(screen.getByTestId("sidechat-save-note-button")).toHaveClass("size-7")
     expect(screen.getByRole("button", { name: "Copy" })).toHaveClass("size-7")
     expect(screen.getByRole("button", { name: "Retry" })).toHaveClass("size-7")
+
+    const copy = screen.getByRole("button", { name: "Copy" })
+    vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn().mockRejectedValue(new Error("private")) } })
+    fireEvent.click(copy)
+    await waitFor(() => expect(announce).toHaveBeenCalledWith(
+      "Couldn't copy. Check clipboard permissions and try again.", "assertive"
+    ))
+    expect(copy.querySelector(".lucide-check")).toBeNull()
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal("navigator", { clipboard: { writeText } })
+    fireEvent.click(copy)
+    await waitFor(() => expect(announce).toHaveBeenCalledWith("Copied"))
+    expect(writeText).toHaveBeenCalledWith("Isolated explanation.")
+    expect(copy.querySelector(".lucide-check")).toBeInTheDocument()
 
     // Save side-chat turn to Note preserves seed provenance
     fireEvent.click(screen.getByTestId("sidechat-save-note-button"))
