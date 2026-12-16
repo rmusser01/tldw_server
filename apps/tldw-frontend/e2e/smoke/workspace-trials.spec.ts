@@ -48,6 +48,15 @@ for (const width of [1440, 390]) {
     const density = button('Compact rows');
     await density.press('Space');
     await expect(density).toHaveAttribute('aria-pressed', 'true');
+    const exportButton = button('Export');
+    await exportButton.press('ArrowDown');
+    const exportItem = page.getByRole('menuitem', { name: /Export matching notes as Markdown/ });
+    await expect(exportItem).toBeFocused();
+    if (width === 390) {
+      await expect(page.getByRole('dialog', { name: 'Notes list' }).getByRole('menu')).toBeVisible();
+    }
+    await page.keyboard.press('Escape');
+    await expect(exportButton).toBeFocused();
     await button('Open note Workbench note').press('Enter');
     const title = page.getByRole('textbox', { name: 'Note title' });
     await expect(title).toHaveValue('Workbench note');

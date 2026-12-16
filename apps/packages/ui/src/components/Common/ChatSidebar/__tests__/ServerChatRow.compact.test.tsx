@@ -12,7 +12,8 @@ import type { TFunction } from "i18next"
 
 import type { ServerChatHistoryItem } from "@/hooks/useServerChatHistory"
 
-vi.mock("antd", () => ({
+vi.mock("antd", async (importOriginal) => ({
+  ConfigProvider: (await importOriginal<typeof import("antd")>()).ConfigProvider,
   Dropdown: ({ children }: { children?: React.ReactNode }) => <>{children}</>,
   Tooltip: ({ children }: { children?: React.ReactNode }) => <>{children}</>
 }))

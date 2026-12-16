@@ -29,9 +29,6 @@ export function WorkspaceNewMenu({ collapsed, notesFirst, onNewNote, onNewChat }
   return (
     <MenuButton
       placement="bottomLeft"
-      getPopupContainer={trigger =>
-        trigger.closest<HTMLElement>('[role="dialog"]') ?? trigger.ownerDocument.body
-      }
       menu={{ "aria-label": label, items: notesFirst ? [note, chat] : [chat, note] }}>
       {trigger => (
         <button

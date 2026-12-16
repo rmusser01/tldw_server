@@ -1383,7 +1383,6 @@ export const RagSearchBar: React.FC<Props> = ({
               <Button size="small" onClick={() => { void (async () => { const resolvedPinned = await withFullMediaTextIfAvailable(resultsDisplay.previewItem!); onInsert(formatRagResult(resolvedPinned, "markdown")) })() }}>{t("sidepanel:rag.actions.insert", "Insert")}</Button>
               <Button size="small" onClick={() => resultsDisplay.handleAsk({ content: resultsDisplay.previewItem!.snippet, metadata: { url: resultsDisplay.previewItem!.url, source: resultsDisplay.previewItem!.source, title: resultsDisplay.previewItem!.title } })}>{t("sidepanel:rag.actions.ask", "Ask")}</Button>
               <MenuButton
-                getPopupContainer={(trigger) => trigger.closest<HTMLElement>('[role="dialog"]') ?? trigger.ownerDocument.body}
                 menu={resultsDisplay.copyMenu({
                   content: resultsDisplay.previewItem.snippet,
                   metadata: {

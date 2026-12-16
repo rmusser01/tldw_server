@@ -84,6 +84,7 @@ vi.mock("@tanstack/react-query", async (importOriginal) => {
 })
 
 vi.mock("antd", async (importOriginal) => ({
+  ConfigProvider: (await importOriginal<typeof import("antd")>()).ConfigProvider,
   Tooltip: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   Dropdown: (await importOriginal<typeof import("antd")>()).Dropdown,
   Empty: ({ description }: { description?: React.ReactNode }) => (

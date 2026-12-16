@@ -1,5 +1,5 @@
 import React from "react"
-import { Dropdown, type DropdownProps } from "antd"
+import { ConfigProvider, Dropdown, type DropdownProps } from "antd"
 import { ChevronRight } from "lucide-react"
 import { useMenuTriggerKeys } from "./useMenuTriggerKeys"
 import { dismissMenuOnKeyDown } from "@/utils/menu-keyboard"
@@ -29,6 +29,14 @@ export function MenuButton({
   open,
   placement
 }: MenuButtonProps) {
+  const { getPopupContainer: clientContainer } = React.useContext(ConfigProvider.ConfigContext)
+  // A modal focus trap rejects menu items portaled outside its dialog.
+  const menuContainer = React.useCallback(
+    (trigger: HTMLElement) =>
+      trigger.closest<HTMLElement>('[role="dialog"], dialog') ??
+      clientContainer?.(trigger) ?? trigger.ownerDocument.body,
+    [clientContainer]
+  )
   const generatedId = React.useId()
   const menuId = menu.id ?? generatedId
   const [localOpen, setLocalOpen] = React.useState(false)
@@ -59,7 +67,7 @@ export function MenuButton({
       classNames={classNames}
       destroyOnHidden
       disabled={disabled}
-      getPopupContainer={getPopupContainer}
+      getPopupContainer={getPopupContainer ?? menuContainer}
       open={isOpen}
       placement={placement}
       trigger={["click"]}

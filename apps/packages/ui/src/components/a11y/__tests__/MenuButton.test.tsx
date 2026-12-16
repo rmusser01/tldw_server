@@ -1,4 +1,5 @@
 import React from "react"
+import { ConfigProvider } from "antd"
 import { createEvent, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { describe, expect, it } from "vitest"
@@ -24,6 +25,41 @@ const renderMenu = (disabled = false) => (
 )
 
 describe("MenuButton", () => {
+  it("keeps keyboard focus in the nearest dialog even with a client portal", async () => {
+    const user = userEvent.setup()
+    render(
+      <ConfigProvider getPopupContainer={() => document.body}>
+        <div role="dialog" aria-label="Outer">
+          <div role="dialog" aria-label="Inner">{renderMenu()}</div>
+        </div>
+      </ConfigProvider>
+    )
+    const trigger = screen.getByRole("button", { name: "Actions" })
+    trigger.focus()
+    await user.keyboard("{ArrowDown}")
+    const item = await screen.findByRole("menuitem", { name: "Available" })
+    expect(screen.getByRole("dialog", { name: "Inner" })).toContainElement(item)
+    await waitFor(() => expect(item).toHaveFocus())
+    await user.keyboard("{Escape}")
+    expect(trigger).toHaveFocus()
+  })
+
+  it.each([false, true])("preserves client portals and explicit overrides (override: %s)", async override => {
+    const user = userEvent.setup()
+    render(
+      <ConfigProvider getPopupContainer={() => screen.getByTestId("client")}>
+        <div data-testid="client" />
+        <div data-testid="custom" />
+        <MenuButton menu={menu} getPopupContainer={override ? () => screen.getByTestId("custom") : undefined}>
+          {props => <button {...props} type="button">Actions</button>}
+        </MenuButton>
+      </ConfigProvider>
+    )
+    await user.click(screen.getByRole("button", { name: "Actions" }))
+    const popup = await screen.findByRole("menu")
+    expect(screen.getByTestId(override ? "custom" : "client")).toContainElement(popup)
+  })
+
   it("does not take focus back after the user leaves before the opening frame", async () => {
     render(renderMenu())
     const trigger = screen.getByRole("button", { name: "Actions" })

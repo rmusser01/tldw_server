@@ -21,6 +21,7 @@ vi.mock("react-i18next", () => ({
 }))
 
 vi.mock("antd", async (importOriginal) => ({
+  ConfigProvider: (await importOriginal<typeof import("antd")>()).ConfigProvider,
   Dropdown: (await importOriginal<typeof import("antd")>()).Dropdown,
   Popover: ({
     content,
