@@ -466,6 +466,7 @@
     "followUpResearchUnconfirmed": "Could not confirm the follow-up research run.",
     "reviewFollowUpResearch": "Check linked research runs before starting another.",
     "undoUnconfirmed": "Could not confirm the undo.",
+    "reviewTerminals": "Check the terminal list before trying again.",
     "reviewUndo": "Check what was restored before trying again.",
     "chatRestoreUnconfirmed": "Could not confirm the chat restore.",
     "chatRestoreSyncUnavailable": "Chat restore is unavailable while synchronization is active on this server.",

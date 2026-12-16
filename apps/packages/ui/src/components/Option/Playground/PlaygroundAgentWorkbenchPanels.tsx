@@ -127,7 +127,7 @@ export const ConnectedChangesPanel: React.FC = () => {
 }
 
 export const ConnectedTerminalPanel: React.FC = () => {
-  const { config } = useCanonicalConnectionConfig()
+  const { config, loading } = useCanonicalConnectionConfig()
   const activeWorkspaceId = useAgentWorkbenchStore((s) => s.activeWorkspaceId)
   const activeScratchId = useAgentWorkbenchStore((s) => s.activeScratchId)
   const upsertTerminal = useAgentWorkbenchStore((s) => s.upsertTerminal)
@@ -136,6 +136,9 @@ export const ConnectedTerminalPanel: React.FC = () => {
     [config]
   )
   const effectiveWorkspaceId = activeWorkspaceId || activeScratchId
+  const [revision, retry] = React.useReducer((value: number) => value + 1, 0)
+  const request = useMemo(() => ({ api, effectiveWorkspaceId, revision }), [api, effectiveWorkspaceId, revision])
+  const [loaded, setLoaded] = React.useState<{ request: typeof request; error?: unknown } | null>(null)
 
   useEffect(() => {
     if (!api || !effectiveWorkspaceId) return
@@ -143,7 +146,8 @@ export const ConnectedTerminalPanel: React.FC = () => {
     void api
       .listWorkspaceTerminals(effectiveWorkspaceId)
       .then((res) => {
-        if (cancelled || !Array.isArray(res?.terminals)) return
+        if (cancelled) return
+        if (!Array.isArray(res?.terminals)) throw new Error("Invalid terminal list")
         for (const item of res.terminals) {
           const existing = useAgentWorkbenchStore.getState().terminalsById[item.terminal_id]
           upsertTerminal({
@@ -159,16 +163,23 @@ export const ConnectedTerminalPanel: React.FC = () => {
             scrollback: existing?.scrollback ?? [],
           })
         }
+        setLoaded({ request })
       })
-      .catch(() => undefined)
+      .catch((error: unknown) => {
+        if (!cancelled) setLoaded({ request, error })
+      })
     return () => {
       cancelled = true
     }
-  }, [api, effectiveWorkspaceId, upsertTerminal])
+  }, [api, effectiveWorkspaceId, request, upsertTerminal])
 
   return (
     <WorkbenchTerminalPanel
+      key={effectiveWorkspaceId}
       workspaceId={effectiveWorkspaceId}
+      disconnected={!api && !loading}
+      listing={Boolean(effectiveWorkspaceId && (api ? loaded?.request !== request : loading))}
+      listFailure={loaded?.request === request && "error" in loaded ? { error: loaded.error, retry } : undefined}
       onCreateTerminal={async (wsId) => {
         if (!api) return null
         const created = await api.createWorkspaceTerminal(wsId, { authority_lane: "user_cli" })

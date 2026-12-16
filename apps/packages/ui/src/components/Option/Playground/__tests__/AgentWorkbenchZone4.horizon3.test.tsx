@@ -7,15 +7,15 @@ import { WorkbenchFleetPanel } from "../WorkbenchFleetPanel"
 import { PlaygroundWorkspaceBindingBar } from "../PlaygroundWorkspaceBindingBar"
 import { PlaygroundWorkbenchSlot } from "../PlaygroundWorkbenchSlot"
 import { AgentWorkbenchApiClient, AgentWorkbenchApiError } from "@/services/tldw/domains/agent-workbench-api"
-import { ConnectedChangesPanel, ConnectedFleetPanel } from "../PlaygroundAgentWorkbenchPanels"
+import { ConnectedChangesPanel, ConnectedFleetPanel, ConnectedTerminalPanel } from "../PlaygroundAgentWorkbenchPanels"
 import { buildChatWorkspaceRedirectTarget } from "@/routes/option-chat-workspace"
 import { browserExecutionHost } from "@/services/execution-host/BrowserExecutionHostClient"
 import { useAgentWorkbenchStore } from "@/store/agent-workbench"
 
-const connection = vi.hoisted(() => ({ available: true }))
+const connection = vi.hoisted(() => ({ available: true, config: { serverUrl: "https://example.invalid" } }))
 vi.mock("@/hooks/useCanonicalConnectionConfig", () => ({
   useCanonicalConnectionConfig: () => ({
-    config: connection.available ? { serverUrl: "https://example.invalid" } : null
+    config: connection.available ? connection.config : null
   })
 }))
 
@@ -245,6 +245,102 @@ describe("Horizon 3.7 Zone 4 Agent Workbench Tabs & Route Consolidation", () => 
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(/Undo completed.*refresh/))
     expect(screen.queryByRole("alert")).toBeNull()
     expect(screen.getByRole("button", { name: "Undo file" })).toBeDisabled()
+  })
+
+  it("offers retry instead of reporting an empty workspace after terminal discovery fails", async () => {
+    useAgentWorkbenchStore.getState().setActiveWorkspaceBinding({ workspaceId: "ws" })
+    const list = vi.spyOn(AgentWorkbenchApiClient.prototype, "listWorkspaceTerminals")
+      .mockRejectedValueOnce(new AgentWorkbenchApiError("private", 403))
+      .mockResolvedValueOnce({ workspace_id: "ws", terminals: [] })
+    render(<ConnectedTerminalPanel />)
+    expect(screen.getByRole("status")).toHaveTextContent("Loading terminals")
+    expect(await screen.findByRole("alert")).toHaveTextContent("permission")
+    expect(screen.queryByText(/No active terminal/)).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+    expect(await screen.findByText(/No active terminal/)).toBeTruthy()
+    expect(list).toHaveBeenCalledTimes(2)
+    expect(screen.queryByRole("alert")).toBeNull()
+  })
+
+  it("does not offer a disconnected workspace as an empty terminal list", () => {
+    connection.available = false
+    useAgentWorkbenchStore.getState().setActiveWorkspaceBinding({ workspaceId: "ws" })
+    render(<ConnectedTerminalPanel />)
+    expect(screen.getByRole("button", { name: "New Terminal" })).toBeDisabled()
+    expect(screen.getByRole("status")).toHaveTextContent(/Connect to the server/)
+    expect(screen.queryByText(/No active terminal/)).toBeNull()
+  })
+
+  it("guards pending terminal creation and announces a rejection without backend details", async () => {
+    let fail!: () => void
+    const create = vi.fn(() => new Promise<null>((_, reject) => {
+      fail = () => reject(new AgentWorkbenchApiError("private", 429))
+    }))
+    render(<WorkbenchTerminalPanel workspaceId="ws" onCreateTerminal={create} />)
+    const start = screen.getByRole("button", { name: "New Terminal" })
+    fireEvent.click(start)
+    fireEvent.click(start)
+    expect(create).toHaveBeenCalledOnce()
+    expect(start).toHaveAttribute("aria-busy", "true")
+    fail()
+    expect(await screen.findByRole("alert")).toHaveTextContent("Wait a moment")
+    expect(screen.getByRole("alert")).not.toHaveTextContent("private")
+    expect(start).not.toHaveAttribute("aria-disabled", "true")
+  })
+
+  it("keeps a rejected close attached and reports incomplete cleanup without leaking warnings", async () => {
+    const hostClose = vi.spyOn(browserExecutionHost, "closeTerminal").mockImplementation(() => {})
+    vi.spyOn(browserExecutionHost, "attachTerminal").mockReturnValue(() => {})
+    useAgentWorkbenchStore.getState().upsertTerminal({ workspaceId: "ws", terminalId: "one" })
+    const close = vi.fn()
+      .mockRejectedValueOnce(new AgentWorkbenchApiError("private", 401))
+      .mockResolvedValueOnce({ closed: true, cleanup_complete: false, warning: "private warning" })
+    render(<WorkbenchTerminalPanel workspaceId="ws" onCloseTerminal={close} />)
+    const button = screen.getByRole("button", { name: "Close Terminal" })
+    fireEvent.click(button)
+    expect(await screen.findByRole("alert")).toHaveTextContent("Sign in again")
+    expect(hostClose).not.toHaveBeenCalled()
+    expect(screen.getByLabelText("Terminal command input")).toBeEnabled()
+    fireEvent.click(button)
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(/check running processes/i))
+    expect(screen.getByRole("alert")).not.toHaveTextContent("private")
+    expect(screen.getByLabelText("Terminal command input")).toBeDisabled()
+    expect(screen.queryByText(/Connected \(/)).toBeNull()
+  })
+
+  it("returns keyboard focus after a confirmed close and reports failed interrupts", async () => {
+    vi.spyOn(browserExecutionHost, "attachTerminal").mockReturnValue(() => {})
+    vi.spyOn(browserExecutionHost, "closeTerminal").mockImplementation(() => {})
+    vi.spyOn(browserExecutionHost, "sendTerminalSignal").mockReturnValue(false)
+    useAgentWorkbenchStore.getState().upsertTerminal({ workspaceId: "ws", terminalId: "one" })
+    render(<WorkbenchTerminalPanel workspaceId="ws" onCreateTerminal={vi.fn()}
+      onCloseTerminal={async () => ({ closed: true, cleanup_complete: true })} />)
+    fireEvent.click(screen.getByRole("button", { name: "SIGINT" }))
+    expect(screen.getByRole("alert")).toHaveTextContent("Interrupt not sent")
+    const close = screen.getByRole("button", { name: "Close Terminal" })
+    close.focus()
+    fireEvent.click(close)
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Terminal closed."))
+    expect(screen.getByRole("button", { name: "New Terminal" })).toHaveFocus()
+    expect(screen.queryByRole("alert")).toBeNull()
+  })
+
+  it("keeps unsent drafts and warnings on their original terminal", () => {
+    vi.spyOn(browserExecutionHost, "attachTerminal").mockReturnValue(() => {})
+    vi.spyOn(browserExecutionHost, "sendTerminalInput").mockReturnValue(false)
+    const store = useAgentWorkbenchStore.getState()
+    for (const terminalId of ["one", "two"]) store.upsertTerminal({ workspaceId: "ws", terminalId })
+    render(<WorkbenchTerminalPanel workspaceId="ws" />)
+    const input = screen.getByLabelText("Terminal command input")
+    fireEvent.change(input, { target: { value: "draft" } })
+    fireEvent.click(screen.getByRole("button", { name: "Run" }))
+    expect(input).toHaveValue("draft")
+    expect(screen.getByRole("alert")).toHaveTextContent(/not sent/i)
+    fireEvent.click(screen.getByRole("button", { name: /two/ }))
+    expect(input).toHaveValue("")
+    expect(screen.queryByRole("alert")).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: /one/ }))
+    expect(input).toHaveValue("draft")
   })
 
   it("preserves persistent PTY terminal scrollback across unmount/remount and shows User CLI owner authority", () => {

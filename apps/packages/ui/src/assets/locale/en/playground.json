@@ -1,4 +1,18 @@
 {
+  "terminalPanel": {
+    "cleanup": "Terminal closed, but some processes may still be running. Check running processes.",
+    "disconnected": "Connect to the server to manage terminals.",
+    "loading": "Loading terminals…",
+    "created": "Terminal created.",
+    "createFailed": "Could not confirm terminal creation.",
+    "inputFailed": "Command not sent. Check the terminal connection and try again.",
+    "interruptFailed": "Interrupt not sent. Check the terminal connection and try again.",
+    "closed": "Terminal closed.",
+    "closeFailed": "Could not confirm that the terminal closed.",
+    "listFailed": "Could not load terminals.",
+    "waiting": "Waiting for output…",
+    "stopped": "Terminal stopped."
+  },
   "turnChanges": {
     "conflict": "A file was modified since the turn completed. Review the latest changes before undoing.",
     "undoRefresh": "Undo completed, but the file list could not refresh. Check the files before continuing.",

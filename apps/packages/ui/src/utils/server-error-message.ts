@@ -27,6 +27,7 @@ const requestRecoveryCopy = {
   reviewSyncCopies: "Check both copies before trying again.",
   reviewChatSave: "Check your chat history before trying again.",
   reviewFollowUpResearch: "Check linked research runs before starting another.",
+  reviewTerminals: "Check the terminal list before trying again.",
   reviewUndo: "Check what was restored before trying again.",
   chatRestoreSyncUnavailable: "Chat restore is unavailable while synchronization is active on this server.",
   reviewChatRemoval: "Refresh Chat history and check Trash before trying again.",
