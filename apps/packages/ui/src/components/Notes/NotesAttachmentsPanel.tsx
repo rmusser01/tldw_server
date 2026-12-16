@@ -1,5 +1,6 @@
 import React from "react"
-import { Button, Input, Spin, Typography } from "antd"
+import { MetaText } from "@/components/Common/MetaText"
+import { Button, Input, Spin } from "antd"
 import { Paperclip, RotateCcw, Trash2, Pencil } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
@@ -212,9 +213,9 @@ export const NotesAttachmentsPanel: React.FC<NotesAttachmentsPanelProps> = ({
       data-testid="notes-attachments-panel"
     >
       <div className="flex items-center justify-between gap-2">
-        <Typography.Text className="text-[11px] uppercase tracking-[0.08em] text-text-muted">
+        <span className="text-label uppercase tracking-[0.08em] text-text-muted">
           {t("option:notesSearch.attachmentsHeading", { defaultValue: "Attachments" })}
-        </Typography.Text>
+        </span>
         {onUploadAttachment && (
           <Button
             size="small"
@@ -228,14 +229,14 @@ export const NotesAttachmentsPanel: React.FC<NotesAttachmentsPanelProps> = ({
         )}
       </div>
 
-      <div className="flex items-center gap-1" role="group" aria-label="Attachment filter">
+      <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Attachment filter">
         {(["live", "tombstoned"] as const).map((filter) => (
           <button
             key={filter}
             type="button"
             aria-pressed={stateFilter === filter}
             onClick={() => setStateFilter(filter)}
-            className={`rounded px-2 py-0.5 text-[11px] font-medium ${
+            className={`min-h-7 rounded-lg px-2 py-0.5 text-control font-medium ${
               stateFilter === filter
                 ? "bg-primary text-primary-foreground"
                 : "bg-surface text-text-muted hover:text-text"
@@ -251,7 +252,7 @@ export const NotesAttachmentsPanel: React.FC<NotesAttachmentsPanelProps> = ({
 
       {actionError && (
         <div
-          className="rounded border border-danger/40 bg-danger/10 px-2 py-1 text-[11px] text-danger"
+          className="rounded border border-danger/40 bg-danger/10 px-2 py-1 text-caption text-danger"
           role="alert"
         >
           {actionError}
@@ -259,25 +260,25 @@ export const NotesAttachmentsPanel: React.FC<NotesAttachmentsPanelProps> = ({
       )}
 
       {!isOnline ? (
-        <Typography.Text type="secondary" className="block text-xs text-text-muted">
+        <MetaText className="block">
           {t("option:notesSearch.attachmentsOffline", {
             defaultValue: "Connect to manage note attachments.",
           })}
-        </Typography.Text>
+        </MetaText>
       ) : isLoading ? (
-        <div className="flex items-center gap-2 py-2 text-xs text-text-muted">
+        <div className="flex items-center gap-2 py-2 text-caption text-text-muted">
           <Spin size="small" />
           <span>{t("common:loading.title", { defaultValue: "Loading..." })}</span>
         </div>
       ) : syncUnavailable ? (
-        <Typography.Text type="secondary" className="block text-xs text-text-muted" data-testid="notes-attachments-sync-readonly">
+        <MetaText className="block" data-testid="notes-attachments-sync-readonly">
           {t("option:notesSearch.attachmentsSyncUnavailable", {
             defaultValue:
               "This list needs Sync file storage, which isn't set up on this server. You can still add files from the editor toolbar.",
           })}
-        </Typography.Text>
+        </MetaText>
       ) : permissionDenied ? (
-        <div className="text-xs text-danger" role="alert" data-testid="notes-attachments-permission-denied">
+        <div className="text-caption text-danger" role="alert" data-testid="notes-attachments-permission-denied">
           <span>
             {t("option:notesSearch.attachmentsPermissionDenied", {
               defaultValue: "You do not have permission to view attachments for this note.",
@@ -285,7 +286,7 @@ export const NotesAttachmentsPanel: React.FC<NotesAttachmentsPanelProps> = ({
           </span>
         </div>
       ) : error ? (
-        <div className="text-xs text-danger">
+        <div className="text-caption text-danger">
           <span>
             {t("option:notesSearch.attachmentsLoadError", {
               defaultValue: "Could not load attachments.",
@@ -296,7 +297,7 @@ export const NotesAttachmentsPanel: React.FC<NotesAttachmentsPanelProps> = ({
           </Button>
         </div>
       ) : items.length === 0 ? (
-        <Typography.Text type="secondary" className="block text-xs text-text-muted" data-testid="notes-attachments-empty">
+        <MetaText className="block" data-testid="notes-attachments-empty">
           {stateFilter === "tombstoned"
             ? t("option:notesSearch.attachmentsEmptyDeleted", {
                 defaultValue: "No deleted attachments.",
@@ -304,7 +305,7 @@ export const NotesAttachmentsPanel: React.FC<NotesAttachmentsPanelProps> = ({
             : t("option:notesSearch.attachmentsEmpty", {
                 defaultValue: "No attachments on this note yet.",
               })}
-        </Typography.Text>
+        </MetaText>
       ) : (
         <>
         <ul className="space-y-2" data-testid="notes-attachments-list">
@@ -335,7 +336,7 @@ export const NotesAttachmentsPanel: React.FC<NotesAttachmentsPanelProps> = ({
             return (
               <li
                 key={item.attachment_id}
-                className="rounded border border-border bg-surface p-2 text-xs"
+                className="rounded border border-border bg-surface p-2 text-caption"
                 data-testid={`notes-attachment-item-${item.attachment_id}`}
               >
                 {isRenaming ? (
@@ -363,12 +364,12 @@ export const NotesAttachmentsPanel: React.FC<NotesAttachmentsPanelProps> = ({
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
                       <div className="truncate font-medium text-text">{item.file_name}</div>
-                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-text-muted">
+                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 [overflow-wrap:anywhere] text-caption text-text-muted">
                         {item.size_bytes != null && <span>{formatBytes(item.size_bytes)}</span>}
                         {item.content_type && <span>{item.content_type}</span>}
                         {blobUnavailable && (
                           <span
-                            className="rounded border border-warn/40 bg-warn/10 px-1.5 py-0.5 text-[10px] text-warn"
+                            className="rounded border border-warn/40 bg-warn/10 px-1.5 py-0.5 text-caption text-warn"
                             data-testid="notes-attachment-blob-pending"
                           >
                             {availabilityLabel}

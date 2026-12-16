@@ -1,7 +1,8 @@
 import React from 'react'
+import { MetaText } from '@/components/Common/MetaText'
 import { WorkspaceFrame } from '@/components/Common/WorkspaceFrame'
 import { flushSync } from 'react-dom'
-import { Input, Typography, Button } from 'antd'
+import { Input, Button } from 'antd'
 import type { InputRef } from 'antd'
 import {
   ChevronLeft,
@@ -3321,9 +3322,9 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
         <Input size="small" allowClear placeholder={t('option:notesSearch.searchTipsFilterPlaceholder', { defaultValue: 'Filter tips...' })} value={list.searchTipsQuery} onChange={(event) => list.setSearchTipsQuery(event.target.value)} data-testid="notes-search-tips-filter" />
         <div className="space-y-1">
           {filteredSearchTips.length === 0 ? (
-            <Typography.Text type="secondary" className="block text-[11px] text-text-muted" data-testid="notes-search-tips-empty">
+            <MetaText className="block" data-testid="notes-search-tips-empty">
               {t('option:notesSearch.searchTipsEmpty', { defaultValue: 'No matching tips.' })}
-            </Typography.Text>
+            </MetaText>
           ) : filteredSearchTips.map((tip) => (<div key={tip.id} data-testid={`notes-search-tip-${tip.id}`}>{tip.text}</div>))}
         </div>
       </div>

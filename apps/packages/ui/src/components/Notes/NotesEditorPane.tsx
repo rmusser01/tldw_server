@@ -1391,15 +1391,14 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
             </div>
           )}
           {offlineStatusText && (
-            <Typography.Text
-              type={currentOfflineDraft?.syncState === 'conflict' ? 'danger' : 'secondary'}
+            <span
               className={`block text-caption mt-1 ${
                 currentOfflineDraft?.syncState === 'conflict' ? 'text-danger' : 'text-text-muted'
               }`}
               data-testid="notes-offline-sync-status"
             >
               {offlineStatusText}
-            </Typography.Text>
+            </span>
           )}
           {monitoringNotice && (
             <div
@@ -1653,14 +1652,11 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
           {editorMode === 'preview' ? (
             content.trim().length > 0 ? (
               <div className="flex h-full min-h-0 flex-col">
-                <Typography.Text
-                  type="secondary"
-                  className="block text-caption mb-2 text-text-muted"
-                >
+                <MetaText className="block mb-2">
                   {t('option:notesSearch.previewTitle', {
                     defaultValue: 'Preview (Markdown + LaTeX)'
                   })}
-                </Typography.Text>
+                </MetaText>
                 {usesLargePreviewGuardrails && !largePreviewReady ? (
                   <div
                     className="w-full flex-1 rounded-lg border border-border bg-surface2 p-4"
@@ -1683,15 +1679,12 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                 )}
               </div>
             ) : (
-              <Typography.Text
-                type="secondary"
-                className="block text-caption mt-1 text-text-muted"
-              >
+              <MetaText className="block mt-1">
                 {t('option:notesSearch.emptyPreview', {
                   defaultValue:
                     'Start typing to see a live preview of your note.'
                 })}
-              </Typography.Text>
+              </MetaText>
             )
           ) : editorMode === 'split' ? (
             // Full height only side by side: stacked below lg, the editor and
@@ -1701,14 +1694,11 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
               data-testid="notes-split-grid"
             >
               <div className="flex min-h-0 flex-col">
-                <Typography.Text
-                  type="secondary"
-                  className="block text-caption mb-2 text-text-muted"
-                >
+                <MetaText className="block mb-2">
                   {t('option:notesSearch.editModeLabel', {
                     defaultValue: 'Edit'
                   })}
-                </Typography.Text>
+                </MetaText>
                 {editorInputMode === 'wysiwyg' ? (
                   <div className="relative flex min-h-0 flex-1 flex-col">
                     <div
@@ -1823,14 +1813,11 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                   />
                 ) : content.trim().length > 0 ? (
                   <>
-                    <Typography.Text
-                      type="secondary"
-                      className="block text-caption mb-2 text-text-muted"
-                    >
+                    <MetaText className="block mb-2">
                       {t('option:notesSearch.previewTitle', {
                         defaultValue: 'Preview (Markdown + LaTeX)'
                       })}
-                    </Typography.Text>
+                    </MetaText>
                     {usesLargePreviewGuardrails && !largePreviewReady ? (
                       <div
                         className="w-full flex-1 rounded-lg border border-border bg-surface2 p-4"
@@ -1853,15 +1840,12 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                     )}
                   </>
                 ) : (
-                  <Typography.Text
-                    type="secondary"
-                    className="block text-caption mt-1 text-text-muted"
-                  >
+                  <MetaText className="block mt-1">
                     {t('option:notesSearch.emptyPreview', {
                       defaultValue:
                         'Start typing to see a live preview of your note.'
                     })}
-                  </Typography.Text>
+                  </MetaText>
                 )}
               </div>
             </div>
@@ -1963,33 +1947,27 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
           </>
         )}
         <div className="mt-2 border-t border-border pt-2">
-          <Typography.Text
-            type="secondary"
-            className="text-caption text-text-muted"
-            data-testid="notes-editor-metrics"
-          >
+          <MetaText data-testid="notes-editor-metrics">
             {metricSummaryText}
-          </Typography.Text>
+          </MetaText>
           {provenanceSummaryText && (
-            <Typography.Text
-              type="secondary"
-              className="block text-caption text-text-muted mt-1"
+            <MetaText
+              className="block mt-1"
               data-testid="notes-editor-provenance"
             >
               {provenanceSummaryText}
-            </Typography.Text>
+            </MetaText>
           )}
           {queuedOfflineDraftCount > 0 && (
-            <Typography.Text
-              type="secondary"
-              className="block text-caption text-text-muted mt-1"
+            <MetaText
+              className="block mt-1"
               data-testid="notes-editor-offline-queue-meta"
             >
               {t('option:notesSearch.offlineQueueFooterMeta', {
                 defaultValue: 'Queued offline drafts: {{count}}',
                 count: queuedOfflineDraftCount
               })}
-            </Typography.Text>
+            </MetaText>
           )}
         </div>
         </div>
@@ -2102,14 +2080,14 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                 ) : (
                   <div className="space-y-3" data-testid="notes-graph-relation-panels">
                     <div className="rounded-lg border border-border bg-surface2 p-3">
-                      <Typography.Text
+                      <span
                         className="text-label uppercase text-text-muted"
                         data-testid="notes-related-heading"
                       >
                         {t('option:notesSearch.relatedNotesHeading', {
                           defaultValue: 'Related notes'
                         })}
-                      </Typography.Text>
+                      </span>
                       <Button
                         size="small"
                         className="mt-2"
@@ -2161,24 +2139,20 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                           })}
                         </Button>
                       </div>
-                      <Typography.Text
-                        type="secondary"
-                        className="block mt-2 text-caption text-text-muted"
-                      >
+                      <MetaText className="block mt-2">
                         {t('option:notesSearch.manualLinksHeading', {
                           defaultValue: 'Manual links'
                         })}
-                      </Typography.Text>
+                      </MetaText>
                       {noteRelations.manualLinks.length === 0 ? (
-                        <Typography.Text
-                          type="secondary"
-                          className="block mt-1 text-caption text-text-muted"
+                        <MetaText
+                          className="block mt-1"
                           data-testid="notes-manual-links-empty"
                         >
                           {t('option:notesSearch.manualLinksEmpty', {
                             defaultValue: 'No manual links yet.'
                           })}
-                        </Typography.Text>
+                        </MetaText>
                       ) : (
                         <div className="mt-1 flex flex-wrap gap-1.5" data-testid="notes-manual-links-list">
                           {noteRelations.manualLinks.map((link) => (
@@ -2233,21 +2207,18 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                         </div>
                       )}
                       {noteNeighborsLoading ? (
-                        <Typography.Text
-                          type="secondary"
-                          className="block mt-2 text-caption text-text-muted"
-                        >
+                        <MetaText className="block mt-2">
                           {t('option:notesSearch.relatedNotesLoading', {
                             defaultValue: 'Loading related notes...'
                           })}
-                        </Typography.Text>
+                        </MetaText>
                       ) : noteNeighborsError ? (
                         <div className="mt-2" data-testid="notes-related-error">
-                          <Typography.Text type="danger" className="text-caption">
+                          <span className="text-caption text-danger">
                             {t('option:notesSearch.relatedNotesError', {
                               defaultValue: 'Could not load related notes.'
                             })}
-                          </Typography.Text>
+                          </span>
                           {onRetryNeighbors && (
                             <Button
                               size="small"
@@ -2263,15 +2234,14 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                           )}
                         </div>
                       ) : relatedNotes.length === 0 ? (noteRelations.manualLinks.length > 0 ? null : (
-                        <Typography.Text
-                          type="secondary"
-                          className="block mt-2 text-caption text-text-muted"
+                        <MetaText
+                          className="block mt-2"
                           data-testid="notes-related-empty"
                         >
                           {t('option:notesSearch.relatedNotesEmpty', {
                             defaultValue: 'No related notes yet.'
                           })}
-                        </Typography.Text>
+                        </MetaText>
                       )) : (
                         <div className="mt-2 flex flex-wrap gap-1.5" data-testid="notes-related-list">
                           {relatedNotes.map((note) => (
@@ -2307,43 +2277,38 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                       )}
                     </div>
                     <div className="rounded-lg border border-border bg-surface2 p-3">
-                      <Typography.Text
+                      <span
                         className="text-label uppercase text-text-muted"
                         data-testid="notes-backlinks-heading"
                       >
                         {t('option:notesSearch.backlinksHeading', {
                           defaultValue: 'Backlinks'
                         })}
-                      </Typography.Text>
+                      </span>
                       {noteNeighborsLoading ? (
-                        <Typography.Text
-                          type="secondary"
-                          className="block mt-2 text-caption text-text-muted"
-                        >
+                        <MetaText className="block mt-2">
                           {t('option:notesSearch.backlinksLoading', {
                             defaultValue: 'Loading backlinks...'
                           })}
-                        </Typography.Text>
+                        </MetaText>
                       ) : noteNeighborsError ? (
-                        <Typography.Text
-                          type="danger"
-                          className="block mt-2 text-caption"
+                        <span
+                          className="block mt-2 text-caption text-danger"
                           data-testid="notes-backlinks-error"
                         >
                           {t('option:notesSearch.backlinksError', {
                             defaultValue: 'Could not load backlinks.'
                           })}
-                        </Typography.Text>
+                        </span>
                       ) : noteRelations.backlinks.length === 0 ? (
-                        <Typography.Text
-                          type="secondary"
-                          className="block mt-2 text-caption text-text-muted"
+                        <MetaText
+                          className="block mt-2"
                           data-testid="notes-backlinks-empty"
                         >
                           {t('option:notesSearch.backlinksEmpty', {
                             defaultValue: 'No backlinks yet.'
                           })}
-                        </Typography.Text>
+                        </MetaText>
                       ) : (
                         <div className="mt-2 flex flex-wrap gap-1.5" data-testid="notes-backlinks-list">
                           {noteRelations.backlinks.map((note) => (
@@ -2387,9 +2352,9 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
             selectedId != null && (noteTasks.length > 0 || onOpenTasksWorkspace) ? (
               <div className="rounded-lg border border-border bg-surface2 p-3" data-testid="notes-inspector-tasks">
                 <div className="flex items-center justify-between gap-2">
-                  <Typography.Text className="text-label uppercase text-text-muted">
+                  <span className="text-label uppercase text-text-muted">
                     {t('option:notesSearch.inspectorTasksHeading', { defaultValue: 'Note tasks' })}
-                  </Typography.Text>
+                  </span>
                   <span className="text-caption text-text-muted">{noteTasks.length}</span>
                 </div>
                 <div className="mt-2 flex flex-wrap gap-1.5">

@@ -1,4 +1,5 @@
 import React from "react"
+import { MetaText } from "@/components/Common/MetaText"
 import { Button, Input, Select, Spin, Typography } from "antd"
 import { CheckSquare, ExternalLink, Plus, RefreshCw, Trash2, AlertTriangle } from "lucide-react"
 import { useTranslation } from "react-i18next"
@@ -678,20 +679,20 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
                           data-testid={`notes-task-checkbox-${task.id}`}
                         />
                         <div className="min-w-0">
-                          <div className={`text-sm ${task.status === "done" ? "line-through text-text-muted" : "text-text"}`}>
+                          <div className={`break-words text-body ${task.status === "done" ? "line-through text-text-muted" : "text-text"}`}>
                             {task.text}
                           </div>
-                          <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-text-muted">
+                          <div className="mt-1 flex flex-wrap items-center gap-1.5 text-caption text-text-muted">
                             <button
                               type="button"
                               onClick={() => {
                                 void onSelectNote(task.note_id)
                                 onBackToNotes()
                               }}
-                              className="inline-flex items-center gap-1 text-primary hover:underline"
+                              className="inline-flex min-h-7 max-w-full items-center gap-1 text-start text-control text-primary hover:underline"
                             >
-                              <span>{task.note?.title || `Note ${task.note_id}`}</span>
-                              <ExternalLink className="h-3 w-3" />
+                              <span className="min-w-0 break-words">{task.note?.title || `Note ${task.note_id}`}</span>
+                              <ExternalLink className="h-3 w-3 shrink-0" />
                             </button>
                             {task.metadata?.due_date && (
                               <span className="rounded bg-surface2 px-1.5 py-0.5 border border-border">
@@ -758,7 +759,7 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
                           </Button>
                         )}
                         {isDeleted ? (
-                          <span className="px-1.5 py-0.5 text-[11px] text-text-muted">
+                          <span className="px-1.5 py-0.5 text-caption text-text-muted">
                             {t("option:notesSearch.taskDeletedHint", { defaultValue: "Deleted" })}
                           </span>
                         ) : task.projection_status === "live" || task.projection_status === "unlinked" ? (
@@ -800,11 +801,11 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
             data-testid="notes-task-drifts-panel"
           >
             <div className="flex items-center justify-between gap-2">
-              <Typography.Text strong className="text-xs text-text">
+              <strong className="text-caption text-text">
                 {t("option:notesSearch.taskDriftsHeading", {
                   defaultValue: "Tasks that no longer match their note",
                 })}
-              </Typography.Text>
+              </strong>
               <Button size="small" type="text" onClick={() => setDriftNoteId(null)}>
                 {t("common:close", { defaultValue: "Close" })}
               </Button>
@@ -812,11 +813,11 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
             {driftsQuery.isLoading ? (
               <Spin size="small" />
             ) : drifts.length === 0 ? (
-              <Typography.Text type="secondary" className="block text-xs text-text-muted">
+              <MetaText className="block">
                 {t("option:notesSearch.taskDriftsEmpty", {
                   defaultValue: "Nothing to review for this note.",
                 })}
-              </Typography.Text>
+              </MetaText>
             ) : (
               <div className="space-y-2">
                 {drifts.map((drift) => (
@@ -830,7 +831,7 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
                         {tasks.find((task) => task.id === drift.task_id)?.text ||
                           t("option:notesSearch.taskDriftUnknownTask", { defaultValue: "A task in this note" })}
                       </div>
-                      <div className="text-[11px] text-text-muted">{driftReasonLabel(drift.reason_code)}</div>
+                      <div className="text-caption text-text-muted">{driftReasonLabel(drift.reason_code)}</div>
                     </div>
                     <div className="flex flex-wrap gap-1">
                       {(["keep_task", "accept_markdown", "unlink", "dismiss"] as const).map((action) => (

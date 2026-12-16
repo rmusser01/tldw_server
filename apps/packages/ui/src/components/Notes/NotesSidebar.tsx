@@ -1,6 +1,6 @@
 import React from 'react'
 import type { InputRef } from 'antd'
-import { Input, Pagination, Typography, Select, Button, Tooltip, Popover, Spin } from 'antd'
+import { Input, Pagination, Select, Button, Tooltip, Popover, Spin } from 'antd'
 import {
   Plus as PlusIcon,
   Search as SearchIcon,
@@ -824,9 +824,8 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                         })}
                       </Button>
                     ) : null}
-                    <Typography.Text
-                      type="secondary"
-                      className="block text-caption text-text-muted"
+                    <MetaText
+                      className="block"
                       data-testid="notes-notebook-helper-text"
                     >
                       {selectedNotebook
@@ -843,12 +842,11 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                             defaultValue:
                               'Save the picked tags as a saved filter. A saved filter shows notes that have all of its tags.'
                           })}
-                    </Typography.Text>
+                    </MetaText>
                     {selectedNotebook?.droppedKeywords?.length ? (
                       // An older filter trimmed to the search's 20 tags on load (W7-4).
-                      <Typography.Text
-                        type="secondary"
-                        className="block text-caption text-text-muted"
+                      <MetaText
+                        className="block"
                         data-testid="notes-notebook-trimmed-notice"
                       >
                         {t('option:notesSearch.notebookTrimmedNotice', {
@@ -858,7 +856,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                           max: NOTES_MAX_FILTER_TOKENS,
                           tags: selectedNotebook.droppedKeywords.join(', ')
                         })}
-                      </Typography.Text>
+                      </MetaText>
                     ) : null}
                   </div>
                 )}
@@ -971,15 +969,12 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                         </Tooltip>
                       </div>
                       {availableKeywords.length > 0 && (
-                        <Typography.Text
-                          type="secondary"
-                          className="text-caption text-text-muted"
-                        >
+                        <MetaText>
                           {t('option:notesSearch.keywordsBrowseCount', {
                             defaultValue: '{{count}} available',
                             count: availableKeywords.length
                           })}
-                        </Typography.Text>
+                        </MetaText>
                       )}
                     </div>
                     {activeFilterSummary && (
@@ -1009,15 +1004,14 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                         ) : null}
                       </div>
                     )}
-                    <Typography.Text
-                      type="secondary"
-                      className="block text-caption text-text-muted"
+                    <MetaText
+                      className="block"
                       data-testid="notes-in-note-search-guidance"
                     >
                       {t('option:notesSearch.inNoteSearchGuidance', {
                         defaultValue: 'For in-note search, use browser Ctrl/Cmd+F.'
                       })}
-                    </Typography.Text>
+                    </MetaText>
                     {hasActiveFilters && (
                       <Button
                         size="small"
@@ -1065,14 +1059,11 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                 </>
               ) : (
                 <>
-                  <Typography.Text
-                    type="secondary"
-                    className="text-caption text-text-muted block"
-                  >
+                  <MetaText className="block">
                     {t('option:notesSearch.trashHelpText', {
                       defaultValue: 'Restore notes from trash to edit them again.'
                     })}
-                  </Typography.Text>
+                  </MetaText>
                 </>
               )}
             </div>
@@ -1370,18 +1361,14 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                       className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded border border-border bg-surface px-3 py-2"
                       data-testid="notes-moodboard-pagination"
                     >
-                      <Typography.Text
-                        type="secondary"
-                        className="text-xs text-text-muted"
-                        data-testid="notes-moodboard-page-summary"
-                      >
+                      <MetaText data-testid="notes-moodboard-page-summary">
                         {t('option:notesSearch.moodboardPageSummary', {
                           defaultValue: 'Showing {{start}}-{{end}} of {{total}}',
                           start: moodboardRangeStart,
                           end: moodboardRangeEnd,
                           total
                         })}
-                      </Typography.Text>
+                      </MetaText>
                       <div className="flex items-center gap-2">
                         <Select
                           value={pageSize}
@@ -1414,8 +1401,8 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                             defaultValue: 'Prev'
                           })}
                         </Button>
-                        <Typography.Text
-                          className="text-xs text-text"
+                        <span
+                          className="text-caption text-text"
                           data-testid="notes-moodboard-page-index"
                         >
                           {t('option:notesSearch.pageIndexLabel', {
@@ -1423,7 +1410,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                             page,
                             pages: moodboardTotalPages
                           })}
-                        </Typography.Text>
+                        </span>
                         <Button
                           size="small"
                           onClick={() => setPage((current) => Math.min(moodboardTotalPages, current + 1))}
@@ -1525,12 +1512,12 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
               className="flex-shrink-0 border-t border-border px-4 py-1.5"
               data-testid="notes-sidebar-offline-status"
             >
-              <Typography.Text className="text-caption text-text-muted">
+              <MetaText>
                 {t('option:notesSearch.sidebarOfflineDrafts', {
                   defaultValue: '{{count}} draft(s) pending sync',
                   count: queuedOfflineDraftCount
                 })}
-              </Typography.Text>
+              </MetaText>
             </div>
           )}
 

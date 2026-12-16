@@ -68,20 +68,20 @@ const NotesStudioDiagramCard: React.FC<NotesStudioDiagramCardProps> = ({
       data-testid="notes-studio-diagram-card"
     >
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <h3 className="text-sm font-semibold">
             {t("option:notesSearch.notesStudioDiagramHeading", {
               defaultValue: "Diagram"
             })}
           </h3>
           {manifest?.diagram_type ? (
-            <span className={`rounded-full border px-2 py-0.5 text-[11px] uppercase ${mutedClass} border-current/25`}>
+            <span className={`rounded-full border px-2 py-0.5 text-caption uppercase ${mutedClass} border-current/25`}>
               {manifest.diagram_type}
             </span>
           ) : null}
         </div>
         {onGenerateDiagram ? (
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Select
               size="small"
               className="min-w-[130px]"
@@ -120,7 +120,7 @@ const NotesStudioDiagramCard: React.FC<NotesStudioDiagramCardProps> = ({
         />
       ) : hasStatus ? (
         <p
-          className={`text-xs ${status === "failed" || status === "error" ? "text-danger" : mutedClass}`}
+          className={`text-caption ${status === "failed" || status === "error" ? "text-danger" : mutedClass}`}
           role="status"
           data-testid="notes-studio-diagram-status"
         >
@@ -133,7 +133,7 @@ const NotesStudioDiagramCard: React.FC<NotesStudioDiagramCardProps> = ({
               })}
         </p>
       ) : (
-        <p className={`text-xs ${mutedClass}`} data-testid="notes-studio-diagram-empty">
+        <p className={`text-caption ${mutedClass}`} data-testid="notes-studio-diagram-empty">
           {t("option:notesSearch.notesStudioDiagramEmpty", {
             defaultValue: "Generate a study diagram from this sheet's sections."
           })}

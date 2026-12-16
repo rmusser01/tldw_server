@@ -1,5 +1,5 @@
 import React from 'react'
-import { Button, Typography } from 'antd'
+import { Button } from 'antd'
 import { PanelRightClose } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
@@ -65,9 +65,9 @@ export const NotesInspectorRail: React.FC<NotesInspectorRailProps> = ({
       data-testid="notes-inspector-rail"
     >
       <div className="flex items-center justify-between gap-2">
-        <Typography.Text className="text-[11px] font-semibold uppercase tracking-[0.08em] text-text-muted">
+        <span className="text-label font-semibold uppercase tracking-[0.08em] text-text-muted">
           {t('option:notesSearch.inspectorHeading', { defaultValue: 'Inspector' })}
-        </Typography.Text>
+        </span>
         <Button
           size="small"
           type="text"
@@ -92,7 +92,7 @@ export const NotesInspectorRail: React.FC<NotesInspectorRailProps> = ({
               role="tab"
               aria-selected={effectiveTab === tab.id}
               onClick={() => onTabChange(tab.id)}
-              className={`rounded-md px-2 py-1 text-xs font-medium transition-colors ${
+              className={`min-h-7 rounded-lg px-2 py-1 text-control font-medium transition-colors ${
                 effectiveTab === tab.id
                   ? 'bg-primary text-primary-foreground'
                   : 'bg-surface2 text-text-muted hover:text-text'

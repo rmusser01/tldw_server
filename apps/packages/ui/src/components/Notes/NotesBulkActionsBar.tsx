@@ -1,5 +1,5 @@
 import React from 'react'
-import { Button, Spin, Typography } from 'antd'
+import { Button, Spin } from 'antd'
 import { useTranslation } from 'react-i18next'
 import { useAnnounce } from '@/components/a11y/LiveAnnouncer'
 import type { NotesBulkAction, NotesBulkFailures, NotesBulkProgress } from './hooks/useNotesBulkRun'
@@ -158,12 +158,12 @@ export const NotesBulkActionsBar: React.FC<NotesBulkActionsBarProps> = ({
     >
       {hasSelection && (
         <div className="flex items-center justify-between gap-2">
-          <Typography.Text
-            className="text-xs font-medium text-text"
+          <span
+            className="text-caption font-medium text-text"
             data-testid="notes-bulk-selected-count"
           >
             {countText}
-          </Typography.Text>
+          </span>
           <Button
             size="small"
             type="link"

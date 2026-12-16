@@ -1,5 +1,5 @@
 import React from 'react'
-import { Button, Modal, Spin, Typography } from 'antd'
+import { Button, Modal, Spin } from 'antd'
 import { useTranslation } from 'react-i18next'
 import { fetchNoteDetailSummary, type NoteDetailSummary } from '@/services/notes-workspace'
 import { computeDiffSync } from '@/components/Media/line-diff'
@@ -186,12 +186,12 @@ export const NotesConflictDiffModal: React.FC<NotesConflictDiffModalProps> = ({
             </span>
           </div>
         ) : error ? (
-          <div className="rounded border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger">
+          <div className="rounded border border-danger/40 bg-danger/10 px-3 py-2 text-caption text-danger">
             {error}
           </div>
         ) : remoteNote ? (
           <>
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-text-muted">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-caption text-text-muted">
               <span>
                 {t('option:notesSearch.conflictDiffSummary', {
                   defaultValue: '{{count}} differing line(s) between your draft and the server copy.',
@@ -209,24 +209,24 @@ export const NotesConflictDiffModal: React.FC<NotesConflictDiffModalProps> = ({
             </div>
 
             {titleDiffers && (
-              <div className="grid grid-cols-1 gap-2 rounded border border-warn/40 bg-warn/10 p-2 text-xs md:grid-cols-2">
+              <div className="grid grid-cols-1 gap-2 rounded border border-warn/40 bg-warn/10 p-2 text-caption md:grid-cols-2">
                 <div>
-                  <Typography.Text strong className="block text-[11px] uppercase tracking-wider text-text-muted">
+                  <strong className="block text-label uppercase tracking-wider text-text-muted">
                     {t('option:notesSearch.conflictYourTitle', { defaultValue: 'Your title' })}
-                  </Typography.Text>
-                  <div className="mt-0.5 font-medium text-text">{localTitle || '(Untitled)'}</div>
+                  </strong>
+                  <div className="mt-0.5 break-words font-medium text-text">{localTitle || '(Untitled)'}</div>
                 </div>
                 <div>
-                  <Typography.Text strong className="block text-[11px] uppercase tracking-wider text-text-muted">
+                  <strong className="block text-label uppercase tracking-wider text-text-muted">
                     {t('option:notesSearch.conflictServerTitle', { defaultValue: 'Server title' })}
-                  </Typography.Text>
-                  <div className="mt-0.5 font-medium text-text">{remoteNote.title || '(Untitled)'}</div>
+                  </strong>
+                  <div className="mt-0.5 break-words font-medium text-text">{remoteNote.title || '(Untitled)'}</div>
                 </div>
               </div>
             )}
 
             <div className="max-h-[420px] overflow-auto rounded border border-border">
-              <div className="grid grid-cols-2 border-b border-border bg-surface2 text-[11px] font-semibold uppercase tracking-wider text-text-muted">
+              <div className="grid grid-cols-2 break-words border-b border-border bg-surface2 text-label font-semibold uppercase tracking-wider text-text-muted">
                 <div className="border-r border-border px-3 py-1.5">
                   {t('option:notesSearch.conflictYourVersion', { defaultValue: 'Your version (local)' })}
                 </div>
@@ -234,7 +234,7 @@ export const NotesConflictDiffModal: React.FC<NotesConflictDiffModalProps> = ({
                   {t('option:notesSearch.conflictServerVersion', { defaultValue: 'Server version (latest)' })}
                 </div>
               </div>
-              <div className="divide-y divide-border/50 font-mono text-xs">
+              <div className="divide-y divide-border/50 font-mono text-caption">
                 {diffLines.map((row, index) => (
                   <div
                     key={index}
@@ -249,13 +249,13 @@ export const NotesConflictDiffModal: React.FC<NotesConflictDiffModalProps> = ({
                     }`}
                   >
                     <div className="whitespace-pre-wrap break-words border-r border-border/60 px-2 py-1">
-                      <span className="mr-2 select-none text-[10px] text-text-subtle">
+                      <span className="mr-2 select-none text-caption text-text-subtle">
                         {row.localNumber ?? ''}
                       </span>
                       {row.local ?? ''}
                     </div>
                     <div className="whitespace-pre-wrap break-words px-2 py-1">
-                      <span className="mr-2 select-none text-[10px] text-text-subtle">
+                      <span className="mr-2 select-none text-caption text-text-subtle">
                         {row.remoteNumber ?? ''}
                       </span>
                       {row.remote ?? ''}

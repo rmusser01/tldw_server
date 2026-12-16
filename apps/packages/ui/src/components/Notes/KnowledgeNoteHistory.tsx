@@ -29,7 +29,7 @@ export function KnowledgeNoteHistory({ note }: { note: unknown }) {
     }
   };
   return (
-    <details className="mt-2 text-xs text-text-muted">
+    <details className="mt-2 text-caption text-text-muted">
       <summary className="cursor-pointer font-medium text-text">
         {t("notesSearch.sourceHistory", "Original source history")}
       </summary>
@@ -70,7 +70,7 @@ export function KnowledgeNoteHistory({ note }: { note: unknown }) {
               <span
                 key={`media-${id}`}
                 aria-hidden="true"
-                className="rounded-full border border-border bg-surface2 px-2 py-0.5 text-[11px] text-text"
+                className="max-w-full break-words rounded-full border border-border bg-surface2 px-2 py-0.5 text-caption text-text"
               >
                 {id}
               </span>
@@ -85,7 +85,7 @@ export function KnowledgeNoteHistory({ note }: { note: unknown }) {
               <span
                 key={`note-${id}`}
                 aria-hidden="true"
-                className="rounded-full border border-border bg-surface2 px-2 py-0.5 text-[11px] text-text"
+                className="max-w-full break-words rounded-full border border-border bg-surface2 px-2 py-0.5 text-caption text-text"
               >
                 {id}
               </span>
@@ -113,11 +113,11 @@ export function KnowledgeNoteHistory({ note }: { note: unknown }) {
             <p>{source.excerpt}</p>
             {source.url && (
               <div className="mt-1 flex flex-wrap items-center gap-2">
-                <span className="break-all font-mono text-[11px]">{source.url}</span>
+                <span className="min-w-0 break-all font-mono text-caption">{source.url}</span>
                 <button
                   type="button"
                   onClick={() => void handleCopyUrl(source.url!)}
-                  className="rounded border border-border bg-surface px-1.5 py-0.5 text-[11px] text-text hover:bg-surface2"
+                  className="min-h-7 rounded-lg border border-border bg-surface px-1.5 py-0.5 text-control text-text hover:bg-surface2"
                 >
                   {copiedUrl === source.url
                     ? t("notesSearch.copiedUrl", "Copied")

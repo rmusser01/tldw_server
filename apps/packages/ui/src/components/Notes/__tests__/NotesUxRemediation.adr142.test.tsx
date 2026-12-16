@@ -122,7 +122,9 @@ describe("ADR-142 Notes UX Remediation", () => {
     )
 
     expect(await screen.findByText("Server Title")).toBeInTheDocument()
-    expect(screen.getByText("Server Line 2")).toBeInTheDocument()
+    expect(screen.getByText("Your title")).toHaveClass("text-label", "uppercase")
+    expect(screen.getByText("Server title")).not.toHaveClass("ant-typography")
+    expect(within(screen.getByText("Server Line 2")).getByText("2")).toHaveClass("text-caption")
     expect(screen.getByText("Local Line 2")).toBeInTheDocument()
 
     fireEvent.click(screen.getByTestId("notes-conflict-diff-keep-mine"))
@@ -208,6 +210,8 @@ describe("ADR-142 Notes UX Remediation", () => {
 
     expect(screen.getByTestId("outline-slot")).toBeInTheDocument()
     expect(screen.queryByTestId("links-slot")).not.toBeInTheDocument()
+    expect(screen.getByText("Inspector")).toHaveClass("text-label", "uppercase")
+    expect(screen.getByText("Inspector")).not.toHaveClass("ant-typography")
     const outlineTab = screen.getByTestId("notes-inspector-tab-outline")
     expect(outlineTab).toHaveAttribute("aria-selected", "true")
     expect(outlineTab).toHaveClass("bg-primary", "text-primary-foreground")
@@ -236,10 +240,11 @@ describe("ADR-142 Notes UX Remediation", () => {
     renderWithQuery(<NotesAttachmentsPanel noteId="n-1" isOnline />)
     const activeFilter = screen.getByTestId("notes-attachments-filter-live")
     expect(activeFilter).toHaveAttribute("aria-pressed", "true")
-    expect(activeFilter).toHaveClass("bg-primary", "text-primary-foreground")
+    expect(activeFilter).toHaveClass("bg-primary", "text-primary-foreground", "text-control")
+    expect(screen.getByText("Attachments")).toHaveClass("text-label", "uppercase")
 
     expect(await screen.findByText("diagram.png")).toBeInTheDocument()
-    expect(screen.getByTestId("notes-attachment-blob-pending")).toBeInTheDocument()
+    expect(screen.getByTestId("notes-attachment-blob-pending")).toHaveClass("text-caption")
   })
 
   it("offers Undo after an attachment is deleted (R2-SAF-05)", async () => {

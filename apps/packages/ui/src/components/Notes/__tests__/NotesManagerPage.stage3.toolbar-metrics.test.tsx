@@ -355,6 +355,7 @@ describe("NotesManagerPage stage 3 toolbar and metrics", () => {
     ) as HTMLTextAreaElement
 
     expect(screen.getByTestId("notes-editor-metrics")).toHaveClass("text-caption")
+    expect(screen.getByTestId("notes-editor-metrics")).not.toHaveClass("ant-typography")
     expect(screen.queryByTestId("notes-editor-provenance")).not.toBeInTheDocument()
     expect(screen.getByTestId("notes-editor-metrics")).toHaveTextContent(
       "0 words · 0 chars · 0 mins read"

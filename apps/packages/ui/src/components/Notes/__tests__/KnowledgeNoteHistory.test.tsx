@@ -19,6 +19,7 @@ it("lets keyboard users focus the named history scroll region while references r
   const region = screen.getByRole("region", { name: "Original source history" })
   await user.tab()
   expect(region).toHaveFocus()
-  expect(within(region).getByText("https://example.com/inert")).toBeInTheDocument()
+  expect(within(region).getByText("https://example.com/inert")).toHaveClass("font-mono", "text-caption")
+  expect(within(region).getByRole("button", { name: "Copy URL" })).toHaveClass("text-control")
   expect(within(region).queryByRole("link")).not.toBeInTheDocument()
 })
