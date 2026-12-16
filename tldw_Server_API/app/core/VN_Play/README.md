@@ -20,6 +20,12 @@ VN_Play implements visual novel runtime behavior: save slots, scripted and gener
 - Persist generated outputs and runtime state to `VNPlay_DB`.
 - Use policy and provider adapters for generated character/scene behavior.
 
+## Scene asset selection
+
+`assets.py` indexes approved manifest records by collection and slot for one scene.
+Each directive keeps its original position in the scene seed, even when an earlier
+directive was rejected. Equal ranks preserve manifest or alias traversal order.
+
 ## Module Map
 
 - `service.py` - primary runtime orchestration service.
@@ -32,9 +38,7 @@ VN_Play implements visual novel runtime behavior: save slots, scripted and gener
 - `branch_navigation.py` - choice and branch navigation helpers.
 - `generated_outputs.py` - generated-output persistence helpers.
 - `setup_options.py` - setup option resolution.
-- `assets.py` - scene-local lookup of approved manifest records by collection and slot.
-  Each directive uses its original position in the scene seed. Equal ranks retain
-  manifest or alias traversal order.
+- `assets.py` - runtime asset resolution.
 - `constants.py` and `errors.py` - shared constants and error types.
 
 ## How It Connects

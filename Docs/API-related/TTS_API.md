@@ -101,7 +101,7 @@ OpenRouter's official speech catalog, and is a published top-provider rate,
 not a guarantee of the final bill or the rate on other routes. A live quote
 is ranked only when the row has a valid prompt rate, explicit zero completion,
 and no extra pricing fields. See the
-[setup guide](../STT-TTS/TTS-SETUP-GUIDE.md#compare-speech-rates) for
+[setup guide](https://github.com/rmusser01/tldw_server/blob/dev/Docs/STT-TTS/TTS-SETUP-GUIDE.md#compare-speech-rates) for
 administrator overrides.
 
 For explicit gateway synthesis, successful responses include:
