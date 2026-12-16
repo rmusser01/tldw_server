@@ -6,16 +6,33 @@ import { WorkbenchTerminalPanel } from "../WorkbenchTerminalPanel"
 import { WorkbenchFleetPanel } from "../WorkbenchFleetPanel"
 import { PlaygroundWorkspaceBindingBar } from "../PlaygroundWorkspaceBindingBar"
 import { PlaygroundWorkbenchSlot } from "../PlaygroundWorkbenchSlot"
-import { ConnectedFleetPanel } from "../PlaygroundAgentWorkbenchPanels"
+import { AgentWorkbenchApiClient, AgentWorkbenchApiError } from "@/services/tldw/domains/agent-workbench-api"
+import { ConnectedChangesPanel, ConnectedFleetPanel } from "../PlaygroundAgentWorkbenchPanels"
 import { buildChatWorkspaceRedirectTarget } from "@/routes/option-chat-workspace"
 import { browserExecutionHost } from "@/services/execution-host/BrowserExecutionHostClient"
 import { useAgentWorkbenchStore } from "@/store/agent-workbench"
+
+const connection = vi.hoisted(() => ({ available: true }))
+vi.mock("@/hooks/useCanonicalConnectionConfig", () => ({
+  useCanonicalConnectionConfig: () => ({
+    config: connection.available ? { serverUrl: "https://example.invalid" } : null
+  })
+}))
+
+const snapshot = {
+  id: "diff", workspace_id: "ws", attempt_id: "att", root_path: "/repo",
+  reverted: false, created_at: "2026-12-05T00:00:00Z", feedback: [],
+  files: ["a.ts", "b.ts"].map(path => ({
+    path, old_sha256: "old", new_sha256: "new", patch: "", hunks: [], reverted: false
+  }))
+}
 
 describe("Horizon 3.7 Zone 4 Agent Workbench Tabs & Route Consolidation", () => {
   beforeEach(() => {
     useAgentWorkbenchStore.getState().reset()
     browserExecutionHost.resetForTests()
     vi.restoreAllMocks()
+    connection.available = true
   })
 
   it("hides Changes, Terminal, and Fleet tabs in calm default mode and reveals them when agent workbench is active", () => {
@@ -132,6 +149,102 @@ describe("Horizon 3.7 Zone 4 Agent Workbench Tabs & Route Consolidation", () => 
       expectedNewSha256ByPath: { "src/index.ts": "newsha" },
     })
     expect(screen.getByText(/was modified since the turn completed/)).toBeTruthy()
+  })
+
+  it("replaces raw undo details with recovery specific to the selected file", async () => {
+    const undo = vi.fn()
+      .mockRejectedValueOnce(new AgentWorkbenchApiError("private path", 409, "file_modified_since_turn"))
+      .mockRejectedValueOnce(new AgentWorkbenchApiError("private account", 403))
+    render(<WorkbenchChangesPanel turnDiffs={[snapshot]} onGuardedUndo={undo} />)
+    fireEvent.click(screen.getByRole("button", { name: "Undo file" }))
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Review/)
+    expect(screen.getByRole("alert")).not.toHaveTextContent(/private|409|file_modified/)
+    fireEvent.click(screen.getByRole("button", { name: "b.ts" }))
+    expect(screen.queryByRole("alert")).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "Undo file" }))
+    expect(await screen.findByRole("alert")).toHaveTextContent(/permission/)
+    expect(screen.getByRole("alert")).not.toHaveTextContent("private")
+  })
+
+  it("retains failed feedback for retry and distinguishes a saved comment from a failed refresh", async () => {
+    useAgentWorkbenchStore.getState().setTurnDiff(snapshot)
+    const api = AgentWorkbenchApiClient.prototype
+    const send = vi.spyOn(api, "addTurnDiffFeedback")
+      .mockRejectedValueOnce(new AgentWorkbenchApiError("private", 429))
+      .mockResolvedValueOnce({ id: "comment" })
+    vi.spyOn(api, "getTurnDiff").mockRejectedValue(new Error("private refresh error"))
+    render(<ConnectedChangesPanel />)
+    const input = screen.getByLabelText("Hunk feedback comment")
+    fireEvent.change(input, { target: { value: "Review this" } })
+    const submit = screen.getByRole("button", { name: "Comment" })
+    fireEvent.click(submit)
+    expect(await screen.findByRole("alert")).toHaveTextContent("Wait a moment")
+    expect(input).toHaveValue("Review this")
+    expect(screen.getByRole("alert")).not.toHaveTextContent("private")
+    fireEvent.click(submit)
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(/Comment saved.*refresh/))
+    expect(screen.queryByRole("alert")).toBeNull()
+    expect(input).toHaveValue("")
+    expect(send).toHaveBeenCalledTimes(2)
+  })
+
+  it("keeps a pending draft with its file and ignores duplicate submissions", async () => {
+    let finish!: () => void
+    const send = vi.fn(() => new Promise<void>(resolve => { finish = resolve }))
+    render(<WorkbenchChangesPanel turnDiffs={[snapshot]} onAddFeedback={send} />)
+    const input = screen.getByLabelText("Hunk feedback comment")
+    const submit = screen.getByRole("button", { name: "Comment" })
+    fireEvent.change(input, { target: { value: "First" } })
+    fireEvent.click(submit)
+    fireEvent.click(submit)
+    expect(send).toHaveBeenCalledOnce()
+    fireEvent.click(screen.getByRole("button", { name: "b.ts" }))
+    expect(input).toHaveValue("")
+    fireEvent.change(input, { target: { value: "Second" } })
+    finish()
+    await waitFor(() => expect(submit).not.toHaveAttribute("aria-disabled", "true"))
+    expect(input).toHaveValue("Second")
+    expect(screen.queryByText("Comment saved.")).toBeNull()
+  })
+
+  it("keeps focus available and leaves a newer edit intact while posting", async () => {
+    let finish!: () => void
+    const send = vi.fn(() => new Promise<void>(resolve => { finish = resolve }))
+    render(<WorkbenchChangesPanel turnDiffs={[snapshot]} onAddFeedback={send} />)
+    const input = screen.getByLabelText("Hunk feedback comment")
+    fireEvent.change(input, { target: { value: "First" } })
+    const submit = screen.getByRole("button", { name: "Comment" })
+    submit.focus()
+    fireEvent.click(submit)
+    expect(submit).toHaveAttribute("aria-busy", "true")
+    expect(submit).toHaveFocus()
+    fireEvent.change(input, { target: { value: "Next" } })
+    finish()
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Comment saved."))
+    expect(input).toHaveValue("Next")
+    expect(submit).not.toHaveAttribute("aria-busy", "true")
+  })
+
+  it("does not accept writes without a connection", () => {
+    connection.available = false
+    useAgentWorkbenchStore.getState().setTurnDiff(snapshot)
+    render(<ConnectedChangesPanel />)
+    fireEvent.change(screen.getByLabelText("Hunk feedback comment"), { target: { value: "Draft" } })
+    expect(screen.getByRole("button", { name: "Comment" })).toBeDisabled()
+    expect(screen.getByRole("button", { name: "Undo turn" })).toBeDisabled()
+    expect(screen.getByText(/Connect to the server/)).toBeTruthy()
+  })
+
+  it("reports an accepted undo even if reloading the diff fails", async () => {
+    useAgentWorkbenchStore.getState().setTurnDiff(snapshot)
+    const api = AgentWorkbenchApiClient.prototype
+    vi.spyOn(api, "undoTurnDiff").mockResolvedValue({ attempt_id: "att", reverted_paths: ["a.ts"] })
+    vi.spyOn(api, "getTurnDiff").mockRejectedValue(new Error("private"))
+    render(<ConnectedChangesPanel />)
+    fireEvent.click(screen.getByRole("button", { name: "Undo file" }))
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(/Undo completed.*refresh/))
+    expect(screen.queryByRole("alert")).toBeNull()
+    expect(screen.getByRole("button", { name: "Undo file" })).toBeDisabled()
   })
 
   it("preserves persistent PTY terminal scrollback across unmount/remount and shows User CLI owner authority", () => {

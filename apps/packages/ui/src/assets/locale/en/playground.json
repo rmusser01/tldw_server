@@ -1,4 +1,13 @@
 {
+  "turnChanges": {
+    "conflict": "A file was modified since the turn completed. Review the latest changes before undoing.",
+    "undoRefresh": "Undo completed, but the file list could not refresh. Check the files before continuing.",
+    "undone": "Undo completed.",
+    "commentRefresh": "Comment saved, but the list could not refresh. Check the comments before posting again.",
+    "commented": "Comment saved.",
+    "commentFailed": "Could not confirm the comment. Your draft is still here.",
+    "disconnected": "Connect to the server to undo changes or post comments."
+  },
   "chatToolsReadFailed": "Chat could not load this chat’s instructions and tool settings. Check them before sending. Changes won’t be saved until you reopen the chat.",
   "buddyReactions": {
     "title": "Buddy reactions",

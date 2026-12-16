@@ -4,7 +4,6 @@ import { buildACPClientConfig } from "@/services/acp/connection"
 import { browserExecutionHost } from "@/services/execution-host/BrowserExecutionHostClient"
 import {
   AgentWorkbenchApiClient,
-  AgentWorkbenchApiError,
 } from "@/services/tldw/domains/agent-workbench-api"
 import { useAgentWorkbenchStore } from "@/store/agent-workbench"
 import type { PlaygroundWorkbenchTab } from "./PlaygroundWorkbenchSlot"
@@ -83,9 +82,29 @@ export const ConnectedChangesPanel: React.FC = () => {
   )
   const diffs = useMemo(() => Object.values(turnDiffsByAttemptId), [turnDiffsByAttemptId])
 
+  const refresh = async (attemptId: string, revertedPaths?: string[]) => {
+    const previous = turnDiffsByAttemptId[attemptId]
+    const refreshed = await api?.getTurnDiff(previous.workspace_id, attemptId).catch(() => null)
+    // A reset or a newer snapshot owns the panel now.
+    if (useAgentWorkbenchStore.getState().turnDiffsByAttemptId[attemptId] !== previous) {
+      return { refreshFailed: true }
+    }
+    if (refreshed) {
+      setTurnDiff(refreshed)
+    } else if (revertedPaths?.length) {
+      // The write was accepted. Keep confirmed paths out of subsequent undo actions.
+      const files = previous.files.map(file =>
+        revertedPaths.includes(file.path) ? { ...file, reverted: true } : file
+      )
+      setTurnDiff({ ...previous, files, reverted: files.every(file => file.reverted) })
+    }
+    return { refreshFailed: !refreshed }
+  }
+
   return (
     <WorkbenchChangesPanel
       turnDiffs={diffs}
+      disconnected={!api}
       onAddFeedback={async (params) => {
         if (!api) return
         await api.addTurnDiffFeedback(params.workspaceId, params.attemptId, {
@@ -93,25 +112,15 @@ export const ConnectedChangesPanel: React.FC = () => {
           hunk_index: params.hunkIndex,
           comment: params.comment,
         })
-        const refreshed = await api.getTurnDiff(params.workspaceId, params.attemptId).catch(() => null)
-        if (refreshed) setTurnDiff(refreshed)
+        return refresh(params.attemptId)
       }}
       onGuardedUndo={async (params) => {
         if (!api) return
-        try {
-          await api.undoTurnDiff(params.workspaceId, params.attemptId, {
-            paths: params.paths,
-            expected_new_sha256_by_path: params.expectedNewSha256ByPath,
-          })
-          const refreshed = await api.getTurnDiff(params.workspaceId, params.attemptId).catch(() => null)
-          if (refreshed) setTurnDiff(refreshed)
-          return { conflict: false }
-        } catch (err) {
-          if (err instanceof AgentWorkbenchApiError && err.status === 409) {
-            return { conflict: true, conflictMessage: err.message }
-          }
-          throw err
-        }
+        const result = await api.undoTurnDiff(params.workspaceId, params.attemptId, {
+          paths: params.paths,
+          expected_new_sha256_by_path: params.expectedNewSha256ByPath,
+        })
+        return refresh(params.attemptId, result.reverted_paths)
       }}
     />
   )
