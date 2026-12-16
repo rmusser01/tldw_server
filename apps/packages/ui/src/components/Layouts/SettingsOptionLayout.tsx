@@ -379,7 +379,7 @@ export const SettingsLayout = ({ children }: { children: React.ReactNode }) => {
               <div className="absolute right-4 top-4 flex items-center gap-1 lg:right-0 lg:top-6 lg:translate-x-[-1rem]">
                 <button
                   type="button"
-                  className="inline-flex size-9 items-center justify-center rounded text-text-muted hover:bg-surface2 hover:text-text"
+                  className="inline-flex size-10 items-center justify-center rounded-lg [@media(pointer:coarse)]:size-11 text-text-muted hover:bg-surface2 hover:text-text"
                   onClick={openHelp}
                   aria-label={helpLabel}
                   title={helpLabel}

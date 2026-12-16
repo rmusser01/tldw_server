@@ -101,10 +101,16 @@ const collectCandidates = (source: string, file = "packages/ui/src/fixture.tsx")
   })
   const failure = diagnostics.find(item => item.code === "parse-error")
   if (failure) throw new Error(file + ": " + failure.message)
-  const fontSizes = findings
-    .filter(item => item.rule === "arbitrary-font-size")
+  const scaleViolations = findings
+    .filter(item => {
+      if (item.rule === "arbitrary-font-size") return true
+      // Larger targets include avatar previews and artwork. Keep those in the advisory report.
+      if (item.rule !== "control-height") return false
+      const step = /-([0-9.]+)!?$/.exec(item.value)?.[1]
+      return step !== undefined && Number(step) < 11
+    })
     .map(item => file + ":" + item.line + " " + item.value)
-  return { candidates, fontSizes }
+  return { candidates, scaleViolations }
 }
 
 const generatedSelectors = async (client: string, classes: string[]) => {
@@ -125,19 +131,19 @@ const generatedSelectors = async (client: string, classes: string[]) => {
 }
 
 const scan = (files: string[]) => {
-  const fontSizes: string[] = []
+  const scaleViolations: string[] = []
   const locations = new Map<string, string[]>()
   for (const file of [...files].sort()) {
     const source = readFileSync(path.join(appsRoot, file), "utf8")
     const result = collectCandidates(source, file)
-    fontSizes.push(...result.fontSizes)
+    scaleViolations.push(...result.scaleViolations)
     for (const [name, lines] of result.candidates) {
       const matches = locations.get(name) ?? []
       for (const line of lines) matches.push(file + ":" + line + " " + name)
       locations.set(name, matches)
     }
   }
-  return { locations, fontSizes }
+  return { locations, scaleViolations }
 }
 
 describe("Chat and Notes typography and colour classes", () => {
@@ -147,15 +153,15 @@ describe("Chat and Notes typography and colour classes", () => {
     shared = scan(sharedFiles)
   }, 60_000)
 
-  it("uses the shared type scale in Chat and Notes", () => {
-    expect(shared.fontSizes).toEqual([])
+  it("uses shared type and control sizes in Chat and Notes", () => {
+    expect(shared.scaleViolations).toEqual([])
   })
 
   it.each(["tldw-frontend", "extension"] as const)(
-    "checks the type scale and defined colour utilities for %s",
+    "checks type and control sizes and defined colour utilities for %s",
     async (client) => {
       const local = scan(clientFiles[client])
-      expect(local.fontSizes).toEqual([])
+      expect(local.scaleViolations).toEqual([])
       expect(local.locations.size).toBeGreaterThan(0)
       const candidates = [...new Set([...shared.locations.keys(), ...local.locations.keys()])]
       expect(candidates.length).toBeGreaterThan(10)
@@ -191,8 +197,8 @@ it("checks nested styling props and named colors with bracketed opacity", () => 
     'const view = <Panel {...props} iconClassName="text-missing-icon" className="bg-primary/[0.06] text-[13px]" />',
     'const other = <Panel {...props} panelClassName="bg-surface" />'
   ].join("\n")
-  const { candidates, fontSizes } = collectCandidates(source)
-  expect(fontSizes).toEqual(["packages/ui/src/fixture.tsx:2 text-[13px]"])
+  const { candidates, scaleViolations } = collectCandidates(source)
+  expect(scaleViolations).toEqual(["packages/ui/src/fixture.tsx:2 text-[13px]"])
   expect([...candidates.entries()]).toEqual([
     ["bg-missing-panel/[0.06]", new Set([1])],
     ["text-missing-icon", new Set([2])],
@@ -215,5 +221,18 @@ it("checks Ant Design slot values and skips slot names and overridden classes", 
   ].join("\n")
   expect([...collectCandidates(source).candidates.keys()].sort()).toEqual([
     "bg-missing", "text-body", "text-danger", "text-text"
+  ])
+})
+
+it("flags compact native control drift while preserving larger touch and artwork targets", () => {
+  const source = [
+    '<button className="size-6" />',
+    '<input className="sm:!min-h-9" />',
+    '<select className="h-7 md:h-8 lg:h-10" />',
+    '<button className="size-11 md:h-16"><svg className="size-4" /></button>'
+  ].join("\n")
+  expect(collectCandidates("<>" + source + "</>").scaleViolations).toEqual([
+    "packages/ui/src/fixture.tsx:1 size-6",
+    "packages/ui/src/fixture.tsx:2 sm:!min-h-9"
   ])
 })

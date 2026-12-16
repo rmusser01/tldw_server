@@ -58,10 +58,10 @@ const StarterChoice = ({
               <Tooltip title={starter.license_label} trigger={["hover", "focus", "click"]}>
                 {/* The Tooltip clears aria-describedby on its own child while
                     closed, so it wraps the button rather than being it. */}
-                <span className="inline-flex">
+                <span className="inline-flex shrink-0">
                   <button
                     type="button"
-                    className="inline-flex size-6 items-center justify-center rounded text-text-muted hover:text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
+                    className="inline-flex size-7 items-center justify-center rounded-lg [@media(pointer:coarse)]:size-11 text-text-muted hover:text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
                     aria-label={`${t("buddyManagement.licenceInfo", { defaultValue: "Artwork licence" })}: ${starter.title}`}
                     aria-describedby={licenceId}
                   >

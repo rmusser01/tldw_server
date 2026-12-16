@@ -1009,7 +1009,7 @@ export const WorkspaceChatPanel = ({
           <div className="flex justify-end">
             <button
               type="submit"
-              className="inline-flex min-h-11 items-center rounded-md bg-primaryStrong px-4 py-2 text-sm font-medium transition-colors hover:bg-primaryStrong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50 xl:min-h-9"
+              className="inline-flex min-h-11 items-center rounded-lg bg-primaryStrong px-4 py-2 text-sm font-medium transition-colors hover:bg-primaryStrong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50 xl:min-h-10 xl:[@media(pointer:coarse)]:min-h-11"
               style={{ color: primaryForeground }}
               disabled={sendDisabled}
               aria-label="Send message"
