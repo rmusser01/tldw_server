@@ -13,7 +13,7 @@ from typing import Annotated, Any, Callable, Optional
 
 #
 # 3rd-party imports
-from cachetools import TLRUCache  # type: ignore[import-untyped]
+from cachetools import TLRUCache  # type: ignore[import-untyped]  # Project dependencies omit cachetools stubs.
 from fastapi import Depends, Header, HTTPException, Request, Response, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from loguru import logger
