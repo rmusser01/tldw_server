@@ -21,15 +21,6 @@ Define, run, and monitor multi‑step workflows. Includes definition/versioning,
   - RBAC checks on run listing and control; optional virtual keys for scheduled runs; audit events on key lifecycle operations.
   - Webhook DLQ replay and artifact GC both append workflow evidence events (`webhook_delivery` and `artifact_gc`).
 
-### Calling a saved workflow
-
-A `workflow_call` step takes the saved definition's numeric `workflow_id` as a string and an optional `inputs` mapping. The child uses the parent run's database, tenant and user. The engine pins the selected definition's version and snapshot before dispatch. Missing, inactive and inaccessible definitions return `workflow_not_found`. Recursive calls return `workflow_call_cycle`.
-
-- With `wait: true` (the default), the parent runs the child inline and receives its `run_id`, `status`, `outputs` and `result`. A failed child fails the calling step. A cancellation or timeout while waiting cancels the child. Set `timeout_seconds` in the config to change the default 300-second wait. The enclosing step timeout still applies.
-- With `wait: false`, the engine submits the child to the workflow scheduler and returns `run_id`, `status: submitted` and `async: true`. After submission the child runs independently. Use its run ID to follow its outcome.
-
-Automatic retries of the same step run reuse the recorded child ID.
-
 ### Media workflow inputs
 
 `GET /api/v1/workflows/step-types` publishes the worker schemas for the following media steps.
@@ -55,6 +46,15 @@ Related Endpoints (file:line)
 
 Related Schemas
 - tldw_Server_API/app/api/v1/schemas/workflows.py:1 (definitions, runs, events)
+
+### Calling a saved workflow
+
+A `workflow_call` step takes the saved definition's numeric `workflow_id` as a string and an optional `inputs` mapping. The child uses the parent run's database, tenant and user. The engine pins the selected definition's version and snapshot before dispatch. Missing, inactive and inaccessible definitions return `workflow_not_found`. Recursive calls return `workflow_call_cycle`.
+
+- With `wait: true` (the default), the parent runs the child inline and receives its `run_id`, `status`, `outputs` and `result`. A failed child fails the calling step. A cancellation or timeout while waiting cancels the child. Set `timeout_seconds` in the config to change the default 300-second wait. The enclosing step timeout still applies.
+- With `wait: false`, the engine submits the child to the workflow scheduler and returns `run_id`, `status: submitted` and `async: true`. After submission the child runs independently. Use its run ID to follow its outcome.
+
+Automatic retries of the same step run reuse the recorded child ID.
 
 ## Grading quiz answers
 
