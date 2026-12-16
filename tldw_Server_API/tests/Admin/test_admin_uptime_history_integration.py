@@ -192,3 +192,58 @@ async def test_large_read_window_and_invalid_retention(client: httpx.AsyncClient
     response = await client.get(f"{BASE}/uptime-history", params={"range_days": 10**12})
     assert response.json()["services"]["Database"][0]["probes"] == 1
     assert await service.cleanup_old_probes(keep_days=10**12) == 0
+
+
+async def test_fractional_cutoff_matches_utc_text_precision(
+    pool: database.DatabasePool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Equivalent UTC instants must survive reads and cleanup regardless of fractional precision."""
+    now = NOW.replace(microsecond=100000)
+    monkeypatch.setattr(history, "datetime", Mock(now=lambda tz: now))
+    service = history.AdminUptimeHistoryService(pool)
+    boundary = now - timedelta(days=1)
+    for stamp, status in (
+        (boundary.isoformat(timespec="milliseconds"), "healthy"),
+        (boundary.isoformat(), "healthy"),
+        (boundary.replace(microsecond=0).isoformat().replace("+00:00", "Z"), "down"),
+        (boundary.replace(microsecond=99000).isoformat(timespec="milliseconds").replace("+00:00", "Z"), "down"),
+    ):
+        await pool.execute(
+            "INSERT INTO admin_dependency_health_history(service_name, checked_at, status) VALUES (?, ?, ?)",
+            "Database",
+            datetime.fromisoformat(stamp) if pool.pool is not None else stamp,
+            status,
+        )
+
+    expected = [{"bucket": "2026-05-19 00:00:00", "uptime_pct": 100.0, "probes": 2}]
+    assert await service.get_all_services_uptime(range_days=1) == {"Database": expected}
+    assert await service.cleanup_old_probes(keep_days=1) == 2
+    assert await service.get_uptime_history("Database", range_days=2) == expected
+
+
+async def test_probe_timestamp_inputs_share_utc_day(pool: database.DatabasePool) -> None:
+    """A naive UTC timestamp and its offset-aware equivalent fall in the same daily bucket."""
+    service = history.AdminUptimeHistoryService(pool)
+    for stamp in (datetime(2026, 5, 19, 23, 30), datetime.fromisoformat("2026-05-20T00:30:00+01:00")):
+        await service.record_probe(service_name="Database", status="healthy", checked_at=stamp)
+    assert await service.get_uptime_history("Database", range_days=10**12) == [
+        {"bucket": "2026-05-19 00:00:00", "uptime_pct": 100.0, "probes": 2},
+    ]
+
+
+async def test_buckets_straddling_epoch_are_ordered(pool: database.DatabasePool) -> None:
+    """SQLite integer truncation must not merge the last second of 1969 with 1970."""
+    service = history.AdminUptimeHistoryService(pool)
+    epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
+    for stamp in (epoch, epoch - timedelta(microseconds=1)):
+        await service.record_probe(service_name="Database", status="healthy", checked_at=stamp)
+    result = await service.get_uptime_history("Database", range_days=10**12, bucket_hours=6)
+    assert [row["bucket"] for row in result] == ["1969-12-31 18:00:00", "1970-01-01 00:00:00"]
+
+
+@pytest.mark.parametrize("hours", [0, -1])
+async def test_history_requires_a_positive_bucket(pool: database.DatabasePool, hours: int) -> None:
+    """Invalid buckets must fail consistently even when the service has no samples."""
+    service = history.AdminUptimeHistoryService(pool)
+    with pytest.raises(ValueError, match="positive"):
+        await service.get_uptime_history("empty", bucket_hours=hours)

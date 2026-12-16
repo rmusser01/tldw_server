@@ -14,7 +14,9 @@ def _postgres(pool: DatabasePool) -> bool:
 
 def _sqlite_timestamp(instant: datetime) -> str:
     """Match SQLite CURRENT_TIMESTAMP in UTC while retaining fractional seconds."""
-    return instant.astimezone(timezone.utc).replace(tzinfo=None).isoformat(sep=" ")
+    stamp = instant.astimezone(timezone.utc).replace(tzinfo=None).isoformat(sep=" ")
+    # A cutoff ending in .100000 must also include an existing .1 or .100 row.
+    return stamp.rstrip("0") if instant.microsecond else stamp
 
 
 async def insert_probe(
@@ -27,6 +29,8 @@ async def insert_probe(
     checked_at: datetime,
 ) -> None:
     """Store the observation time using the backend's native timestamp representation."""
+    if checked_at.tzinfo is None:
+        checked_at = checked_at.replace(tzinfo=timezone.utc)
     await pool.execute(
         """
         INSERT INTO admin_dependency_health_history
@@ -61,17 +65,24 @@ async def probe_buckets(
             """,
             (service_name, timedelta(hours=bucket_hours), cutoff),
         )
-    # Migration 081 defaults to a space separator. Older record_probe writes
-    # used ISO UTC with T and +00:00. Normalize both without rounding to milliseconds.
+    # Migration 081 defaults to a space separator. Older UTC writes use T
+    # with +00:00 or Z. Keep fractions for the cutoff but drop them before
+    # strftime can round a late probe into the next day. SQLite's signed
+    # remainder needs normalizing to round down on both sides of the epoch.
     return await pool.fetchall(
         """
+        WITH samples AS (
+            SELECT service_name, status, ? AS target, ? AS span,
+                   CAST(strftime('%s', substr(checked_at, 1, 19)) AS INTEGER) AS epoch
+            FROM admin_dependency_health_history
+            WHERE rtrim(replace(replace(checked_at, 'T', ' '), '+00:00', ''), 'Z') >= ?
+        )
         SELECT service_name,
-               datetime((CAST(strftime('%s', substr(checked_at, 1, 19)) AS INTEGER) / ?2) * ?2, 'unixepoch') AS bucket,
+               datetime(epoch - ((epoch % span + span) % span), 'unixepoch') AS bucket,
                COUNT(*) AS probes,
                SUM(CASE WHEN status = 'healthy' THEN 1 ELSE 0 END) AS healthy_count
-        FROM admin_dependency_health_history
-        WHERE (?1 IS NULL OR service_name = ?1)
-          AND replace(replace(checked_at, 'T', ' '), '+00:00', '') >= ?3
+        FROM samples
+        WHERE target IS NULL OR service_name = target
         GROUP BY service_name, bucket
         ORDER BY service_name, bucket
         """,
@@ -87,7 +98,7 @@ async def delete_old_probes(pool: DatabasePool, cutoff: datetime) -> int:
         result = await pool.execute(
             """
             DELETE FROM admin_dependency_health_history
-            WHERE replace(replace(checked_at, 'T', ' '), '+00:00', '') < ?
+            WHERE rtrim(replace(replace(checked_at, 'T', ' '), '+00:00', ''), 'Z') < ?
             """,
             (_sqlite_timestamp(cutoff),),
         )

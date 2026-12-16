@@ -66,6 +66,8 @@ class AdminUptimeHistoryService:
         self, service_name: str | None, range_days: int, bucket_hours: int
     ) -> dict[str, list[dict[str, Any]]]:
         """Collect the ordered aggregate rows by service, retaining the public bucket shape."""
+        if bucket_hours <= 0:
+            raise ValueError("Uptime bucket hours must be positive")
         rows = await store.probe_buckets(
             await self._get_pool(),
             service_name=service_name,

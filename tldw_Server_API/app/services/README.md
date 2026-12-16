@@ -25,7 +25,8 @@ dependency once. There is no independent polling schedule. After sending the
 live response, FastAPI saves the service name, status, latency and report time
 in the AuthNZ database. A failed write emits a warning and allows the remaining
 samples to proceed. A process exit before the write can lose that observation.
-Raw probe errors stay out of history.
+Raw probe errors stay out of history. Probe times without a zone are interpreted
+as UTC. Times with an explicit offset are grouped by the equivalent UTC instant.
 
 `GET /api/v1/admin/dependencies/uptime-history` returns daily UTC buckets for
 the last `range_days` days (non-negative, default 30), optionally filtered by `service`.
