@@ -245,6 +245,37 @@ def test_unset_template_overlap_is_clamped_once_before_reporting(catalog):
     assert data["chunks"][1]["text"] == "two three four"
 
 
+def test_apply_explicit_none_overrides_preserve_aliases_clamp_and_engine(catalog):
+    """Explicit None values in override_options must not break alias sync, overlap clamp, or sibling keys."""
+    client, save = catalog
+    save(
+        chunking={
+            "method": "json",
+            "config": {"max_size": 20, "overlap": 10, "chunkable_key": "items", "engine": "heuristic"},
+        }
+    )
+    response = client.post(
+        APPLY,
+        json={
+            "template_name": NAME,
+            "text": json.dumps({"items": [1, 2, 3, 4]}),
+            "override_options": {
+                "max_size": 3,
+                "overlap": None,
+                "json_chunkable_data_key": None,
+                "engine": None,
+                "proposition_engine": "llm",
+            },
+        },
+    )
+    assert response.status_code == 200, response.text
+    applied = response.json()["metadata"]["applied_options"]
+    assert applied["max_size"] == 3
+    assert applied["overlap"] == 2
+    assert applied["proposition_engine"] == "llm"
+    assert [json.loads(row)["items"] for row in response.json()["chunks"]] == [[1, 2, 3], [2, 3, 4], [3, 4], [4]]
+
+
 @given(
     chunks=st.lists(st.text(max_size=8), max_size=20),
     min_size=st.integers(0, 15),

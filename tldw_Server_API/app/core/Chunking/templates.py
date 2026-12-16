@@ -106,6 +106,7 @@ def resolve_chunk_options(
     defaults: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Apply explicit request values last, including zero and False."""
+    explicit = {k: v for k, v in overrides.items() if v is not None}
     options = {
         "method": method,
         "max_size": 400,
@@ -113,14 +114,14 @@ def resolve_chunk_options(
         **(operation.get("config") or {}),
         **(operation.get("params") or {}),
         **{k: v for k, v in operation.items() if k not in {"config", "params"}},
-        **{k: v for k, v in overrides.items() if v is not None},
+        **explicit,
     }
     # Preserve the chunker's clamp when the default overlap exceeds a small window.
     maximum = options["max_size"] = int(options["max_size"])
     overlap = int(options.get("overlap", 50))
     if maximum <= 0 or overlap < 0:
         raise ValueError("Invalid template size or overlap")
-    if "overlap" not in options or ("max_size" in overrides and "overlap" not in overrides):
+    if "overlap" not in options or ("max_size" in explicit and "overlap" not in explicit):
         overlap = min(overlap, maximum - 1)
     options["overlap"] = overlap
     # A saved strategy-native alias must not shadow its public request spelling.
@@ -133,9 +134,9 @@ def resolve_chunk_options(
         ("proposition_engine", "engine"),
         ("proposition_prompt_profile", "prompt_profile"),
     ):
-        if public in overrides and native in options:
+        if public in explicit and native in options:
             options[native] = options[public]
-        elif native in overrides and public in options:
+        elif native in explicit and public in options:
             options[public] = options[native]
     options["hierarchical"] = _coerce_bool_option(
         options.get("hierarchical"), default=bool(options.get("hierarchical_template"))

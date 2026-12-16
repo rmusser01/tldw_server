@@ -250,7 +250,9 @@ def _prepare_saved_template(
     operation = next(stage.operations[0] for stage in template.stages if stage.name == "chunk")
     step_options = {}
     for layer in (operation.get("config") or {}, operation.get("params") or {}, operation, overrides):
-        engine = layer.get("engine", layer.get("proposition_engine"))
+        engine = layer.get("proposition_engine")
+        if engine is None:
+            engine = layer.get("engine")
         if engine is not None:
             options["proposition_engine"] = engine
         steps = layer.get("llm_options_for_internal_steps")
