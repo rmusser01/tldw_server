@@ -1634,10 +1634,16 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
         // whose account or server changed, stay in review.
         // A Stop before any text keeps the question for dev's saved-question
         // retry, instead of a kept turn with no reply to show (CM-02).
-        const stoppedBeforeReply =
-          !scopeInvalidated && historyTurn.persistence !== "server" && Boolean(historyTurn.admission) &&
+        const stoppedAfterAdmission =
+          !scopeInvalidated && Boolean(historyTurn.admission) &&
           !replyCompleted && !fullText.trim() && signal.aborted &&
           params.wasStoppedByUser?.() === true
+        const stoppedBeforeReply = historyTurn.persistence !== "server" && stoppedAfterAdmission
+        // Keep the admitted input visible without claiming the server settled its reply.
+        const stoppedNativeQuestion =
+          stoppedAfterAdmission && historyTurn.persistence === "server" &&
+          !historyTurn.serverOwned && !historyTurn.resultId && !historyTurn.existingSelection &&
+          !historyTurn.retryAdmission
         const outcome: HistoryTurnOutcome | undefined =
           historyTurn.serverOwned || scopeInvalidated
             ? undefined
@@ -1665,7 +1671,7 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
         try {
           await historyTurn.recover(
             {
-              content: stoppedBeforeReply ? "" : fullText,
+              content: stoppedBeforeReply || stoppedNativeQuestion ? "" : fullText,
               assistantId: resolvedAssistantMessageId,
               createdAt,
               outcome,
@@ -1691,6 +1697,8 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
           setMessagesWithTransition(prev => prev.filter(row =>
             row.id !== resolvedAssistantMessageId &&
             (historyTurn.existingSelection || historyTurn.retryAdmission || row.id !== resolvedUserMessageId)))
+          if (stoppedNativeQuestion)
+            return chatSubmitSkipped("Request cancelled", { questionKept: true })
           if (isAbort) return chatSubmitSkipped("Request cancelled")
           return {
             ...chatSubmitFailed(e instanceof Error ? e.message : "Server response outcome unknown"),

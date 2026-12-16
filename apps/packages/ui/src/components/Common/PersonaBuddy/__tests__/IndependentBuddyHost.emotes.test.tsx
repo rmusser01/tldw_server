@@ -6,7 +6,8 @@ import { useStoreMessageOption } from "@/store/option"
 import { useGuideSlot } from "../guide-slot"
 import {
   beginCharacterVisualTurn,
-  retireCharacterVisualTurn
+  retireCharacterVisualTurn,
+  shareableCharacterStates
 } from "@/services/character-visual-state"
 import { chatDraftOwnerKey } from "@/utils/chat-draft-owner"
 
@@ -217,6 +218,7 @@ it.each(["static", "reduced"])("requires an authored PNG in %s mode", async (mod
     )
   }
   await mount()
+  expect(shareableCharacterStates(ownerKey, "chat", "42")).toEqual(["embarrassed", "grin", "sad_smile"])
   await send(["embarrassed", "wave"])
   expect(frame()).toBe("embarrassed")
   mocks.fetchWithAuth.mockImplementation(async (path: string) =>
