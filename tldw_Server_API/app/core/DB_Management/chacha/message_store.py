@@ -3727,6 +3727,10 @@ class MessageStore:
                 rows = self._ctx.get_connection().execute(sqlite_query, tuple(params_list)).fetchall()
             return [dict(row) for row in rows]
         except sqlite3.Error as exc:
+            # A malformed expression such as a bare AND has no page of hits after
+            # normalization. Only that syntax failure can safely yield a zero count.
+            if count_only and isinstance(exc, sqlite3.OperationalError) and "fts5: syntax error" in str(exc).lower():
+                return []
             raise CharactersRAGDBError(f"Message search failed: {exc}") from exc  # noqa: TRY003
         except CharactersRAGDBError as e:
             logger.error("Error searching messages for content '{}': {}", safe_search_term, e)

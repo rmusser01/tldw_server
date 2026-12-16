@@ -251,3 +251,31 @@ async def test_message_search_total_is_independent_of_offset(chats):
         assert invalid_page["messages"] == []
         assert invalid_page["total"] == invalid_page["pagination"]["total"] == 0
     assert seen == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("offset", [0, 20])
+async def test_message_search_does_not_guess_a_total_on_count_failure(chats, monkeypatch, offset: int) -> None:
+    """A failed count after a successful search must not turn real matches into a zero total."""
+    from fastapi import HTTPException
+
+    from tldw_Server_API.app.api.v1.endpoints import character_messages
+
+    def fail_count(_query: str, _conversation_id: str) -> int:
+        raise character_messages.CharactersRAGDBError("count unavailable")
+
+    assert chats.alice.search_messages_by_content("private", chats.conversation)
+    monkeypatch.setattr(chats.alice, "count_messages_by_content", fail_count)
+    with pytest.raises(HTTPException) as failure:
+        await character_messages.search_messages(
+            chat_id=chats.conversation,
+            query="private",
+            limit=2,
+            offset=offset,
+            scope_type=None,
+            workspace_id=None,
+            db=chats.alice,
+            current_user=SimpleNamespace(id=int(ALICE)),
+        )
+    assert failure.value.status_code == 500
+    assert "count unavailable" not in failure.value.detail
