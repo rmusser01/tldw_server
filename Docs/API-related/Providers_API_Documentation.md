@@ -163,6 +163,9 @@ llama.cpp capability example:
 Each catalog request uses one snapshot of provider overrides. If policy hides the default model, the catalog
 uses the first visible model as the default, or returns `null` if none remain. When the model list is restricted,
 the per-provider `tokenizers` map contains only visible models and is `null` when no entries remain.
+Models introduced by a configured override or by the allowlist for an empty configuration also appear in
+`models_info` and `/llm/models/metadata`. For Anthropic, dotted and dashed model IDs match the same model
+in configured filters, rankings and defaults. The default uses the spelling returned by the provider.
 
 If discovery outlasts the original snapshot’s maximum age, the request falls back to the local catalog and
 reports `credential_store_unavailable`. A concurrent refresh supplies the next request with fresh policy
