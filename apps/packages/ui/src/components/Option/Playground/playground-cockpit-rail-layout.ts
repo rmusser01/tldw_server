@@ -1,3 +1,4 @@
+import { isPanelDismissKey } from "@/hooks/usePopoverDialog"
 import React from "react"
 
 /**
@@ -223,7 +224,7 @@ export const useCockpitRails = ({
   /** Escape inside an overlay closes it, and only it. */
   const overlayKeyDown =
     (rail: CockpitRail) => (event: React.KeyboardEvent<HTMLElement>) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return
+      if (!isPanelDismissKey(event)) return
       event.preventDefault()
       event.stopPropagation()
       closeRail(rail)

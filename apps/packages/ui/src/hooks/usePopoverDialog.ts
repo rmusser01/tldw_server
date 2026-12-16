@@ -1,4 +1,15 @@
 import React from "react"
+import { isComposerComposing } from "./useComposerCombobox"
+
+export function isPanelDismissKey(event: React.KeyboardEvent | KeyboardEvent) {
+  return event.key === "Escape" && !event.defaultPrevented && !isComposerComposing(event) &&
+    !(event.target instanceof Element && event.target.closest('[role="combobox"][aria-expanded="true"]'))
+}
+
+// Ant's portal listens on window and checks isComposing but misses key code 229.
+export function keepImeEscapeInDialog(event: React.KeyboardEvent) {
+  if (event.key === "Escape" && isComposerComposing(event)) event.stopPropagation()
+}
 
 /** Keyboard behavior for nonmodal popovers containing form controls. */
 export function usePopoverDialog(
@@ -29,13 +40,10 @@ export function usePopoverDialog(
   }, [open, initialFocus])
 
   const onKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
-    if (!open || event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing) return
+    if (!open || !isPanelDismissKey(event)) return
     // A portaled picker bubbles through React even outside the dialog DOM.
     const target = event.target
-    if (target instanceof Element && (
-      !event.currentTarget.contains(target) ||
-      target.closest('[role="combobox"][aria-expanded="true"]')
-    )) return
+    if (target instanceof Element && !event.currentTarget.contains(target)) return
     event.preventDefault()
     event.stopPropagation()
     onOpenChange(false)

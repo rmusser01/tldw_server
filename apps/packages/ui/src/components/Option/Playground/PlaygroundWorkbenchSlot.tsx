@@ -1,3 +1,4 @@
+import { isPanelDismissKey, keepImeEscapeInDialog } from "@/hooks/usePopoverDialog";
 import React from "react";
 import { WorkspaceSkipLink } from "@/components/Common/WorkspaceFrame";
 import { Drawer, Tooltip } from "antd";
@@ -94,7 +95,7 @@ export const PlaygroundWorkbenchSlot: React.FC<PlaygroundWorkbenchSlotProps> = (
       return;
     }
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) {
+      if (!isPanelDismissKey(event)) {
         return;
       }
       const target = event.target as HTMLElement | null;
@@ -343,6 +344,7 @@ export const PlaygroundWorkbenchSlot: React.FC<PlaygroundWorkbenchSlotProps> = (
               ? "playground-mobile-artifacts-sheet"
               : "playground-workbench-slot"
           }
+          onKeyDown={keepImeEscapeInDialog}
           data-workbench-tab={activeTab}
           className="flex h-full min-h-0 flex-col bg-surface text-text"
         >

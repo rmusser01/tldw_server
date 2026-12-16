@@ -1,3 +1,4 @@
+import { isPanelDismissKey, keepImeEscapeInDialog } from "@/hooks/usePopoverDialog"
 import React from "react"
 import { Button, Input, Modal, Skeleton, Switch } from "antd"
 import { useTranslation } from "react-i18next"
@@ -395,7 +396,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
   React.useEffect(() => {
     if (!open || saving) return
     const handleEscape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.isComposing) return
+      if (!isPanelDismissKey(event)) return
       const content = contentRef.current
       const dialog = content?.closest('[role="dialog"]')
       const target = event.target instanceof Element ? event.target : null
@@ -1215,7 +1216,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
       }
       title={t("playground:composer.characterScene", "Character & scene")}>
       {modalContextHolder}
-      <div ref={contentRef} className="min-w-0 space-y-4 break-words text-body" data-testid="role-play-setup-drawer">
+      <div ref={contentRef} onKeyDown={keepImeEscapeInDialog} className="min-w-0 space-y-4 break-words text-body" data-testid="role-play-setup-drawer">
         {loading && !sceneDraft ? (
           <div role="status" aria-live="polite">
             <Skeleton active />

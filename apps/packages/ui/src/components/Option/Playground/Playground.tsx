@@ -1,3 +1,5 @@
+import { useWorkspaceSearchInput } from "@/hooks/useWorkspaceSearchInput";
+import { isComposerComposing } from "@/hooks/useComposerCombobox";
 import { useConnectionState } from "@/hooks/useConnectionState";
 import { requestSettingsNavigation } from "@/utils/settings-return";
 import { ConnectionPhase } from "@/types/connection";
@@ -832,6 +834,10 @@ const PlaygroundContent = () => {
   const [debouncedSearchQuery, setDebouncedSearchQuery] = React.useState("");
   const [threadSearchActiveIndex, setThreadSearchActiveIndex] =
     React.useState(0);
+  const threadSearchInput = useWorkspaceSearchInput(threadSearchQuery, (query) => {
+    setThreadSearchQuery(query);
+    setThreadSearchActiveIndex(0);
+  });
   const [playgroundReady, setPlaygroundReady] = React.useState(false);
   const initializePlaygroundRef = React.useRef(false);
   const initializePlaygroundCallbackRef = React.useRef<
@@ -2636,6 +2642,7 @@ const PlaygroundContent = () => {
     if (typeof window === "undefined") return;
 
     const handleShortcut = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || isComposerComposing(event)) return;
       const editableTarget = isEditableTarget(event.target);
       const targetElement =
         event.target instanceof Element ? event.target : document.activeElement;
@@ -4611,15 +4618,11 @@ const PlaygroundContent = () => {
                     />
                     <input
                       ref={threadSearchInputRef}
-                      value={threadSearchQuery}
+                      {...threadSearchInput}
                       aria-label={t(
                         "playground:search.placeholder",
                         "Search messages in this chat",
                       ) as string}
-                      onChange={(event) => {
-                        setThreadSearchQuery(event.target.value);
-                        setThreadSearchActiveIndex(0);
-                      }}
                       onKeyDown={(event) => {
                         if (event.key === "Enter") {
                           event.preventDefault();

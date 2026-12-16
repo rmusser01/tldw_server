@@ -14,6 +14,7 @@ import {
   SidebarServerChatButton,
   waitFor
 } from "./harness/playground-harness"
+import { fireEvent } from "@testing-library/react"
 import { beforeEach, describe, expect, it } from "vitest"
 
 const transcript = () => screen.getByRole("log", { name: "Chat messages" })
@@ -84,6 +85,19 @@ describe("Playground in-thread search (CS-11)", { timeout: 60_000 }, () => {
     const input = await screen.findByPlaceholderText("Search messages in this chat")
     await view.user.type(input, "rollout")
     await waitFor(() => expect(marks()).toContain("rollout"), HARNESS_WAIT)
+
+    for (const flags of [{ isComposing: true }, { keyCode: 229 }]) {
+      for (const key of ["Enter", "Escape"]) {
+        expect(fireEvent.keyDown(input, { key, ...flags })).toBe(true)
+        expect(input).toHaveFocus()
+      }
+    }
+    fireEvent.compositionStart(input)
+    fireEvent.change(input, { target: { value: "Part 17" } })
+    expect(fireEvent.keyDown(input, { key: "Escape" })).toBe(true)
+    expect(input).toHaveFocus()
+    fireEvent.compositionEnd(input)
+    await waitFor(() => expect(marks()).toContain("Part 17"), HARNESS_WAIT)
 
     await view.user.keyboard("{Escape}")
 

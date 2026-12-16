@@ -1,4 +1,5 @@
 import React from 'react'
+import { isComposerComposing } from '@/hooks/useComposerCombobox'
 import type { MarkdownToolbarAction } from '../notes-manager-utils'
 
 type FormattingKeyEvent = Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey'>
@@ -28,7 +29,7 @@ export const useNotesFormattingKeyDown = <E extends HTMLElement>(
   React.useCallback(
     (event: React.KeyboardEvent<E>) => {
       const target = event.currentTarget as E & { readOnly?: boolean }
-      const action = event.nativeEvent.isComposing || target.readOnly
+      const action = isComposerComposing(event) || target.readOnly
         ? null
         : notesFormattingActionForKey(event)
       if (action) {

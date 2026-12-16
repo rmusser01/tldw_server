@@ -540,6 +540,19 @@ describe("conversation setup identity", () => {
     ).toBeInTheDocument();
   });
 
+  it("keeps Escape with the IME while editing scene notes", async () => {
+    const { onClose } = renderDrawer()
+    const notes = await screen.findByRole("textbox", { name: "Scene notes" })
+    notes.focus()
+    for (const flags of [{ isComposing: true, keyCode: 27 }, { keyCode: 229 }]) {
+      expect(fireEvent.keyDown(notes, { key: "Escape", ...flags })).toBe(true)
+      expect(notes).toHaveFocus()
+      expect(onClose).not.toHaveBeenCalled()
+    }
+    fireEvent.keyDown(notes, { key: "Escape", keyCode: 27 })
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
+  })
+
   it("discards on Escape when a shell capture listener blocks bubble handlers", async () => {
     const shellCapture = (event: KeyboardEvent) => {
       if (event.key === "Escape") event.stopPropagation();

@@ -134,7 +134,9 @@ it("lets an expanded picker handle Escape before closing More tools", async () =
   expect(trigger).toHaveAttribute("aria-controls", dialog.id)
   await waitFor(() => expect(dialog).toHaveFocus())
   fireEvent.keyDown(screen.getByRole("combobox"), { key: "Escape" })
-  fireEvent.keyDown(dialog, { key: "Escape", isComposing: true })
+  for (const flags of [{ isComposing: true }, { keyCode: 229 }]) {
+    expect(fireEvent.keyDown(dialog, { key: "Escape", ...flags })).toBe(true)
+  }
   expect(props.onToolsPopoverChange).not.toHaveBeenCalled()
   fireEvent.keyDown(dialog, { key: "Escape" })
   expect(props.onToolsPopoverChange).toHaveBeenCalledWith(false)

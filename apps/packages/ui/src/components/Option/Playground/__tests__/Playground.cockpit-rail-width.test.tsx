@@ -233,7 +233,6 @@ describe("Playground cockpit rails by available width", () => {
   it("moves focus into an overlay it opens, and Escape closes it back to its tab", () => {
     const onRight = vi.fn()
     const windowKeys = vi.fn()
-    window.addEventListener("keydown", windowKeys)
     render(<StatefulShell width={800} onRight={onRight} />)
     fireEvent.click(screen.getByRole("button", { name: "Hide context" }))
 
@@ -242,6 +241,11 @@ describe("Playground cockpit rails by available width", () => {
     expect(overlay).toHaveAttribute("data-placement", "overlay")
     expect(overlay).toContainElement(document.activeElement as HTMLElement)
 
+    for (const flags of [{ isComposing: true }, { keyCode: 229 }]) {
+      expect(fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Escape", ...flags })).toBe(true)
+    }
+    expect(overlay).toContainElement(document.activeElement as HTMLElement)
+    window.addEventListener("keydown", windowKeys)
     fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Escape" })
 
     expect(onRight).toHaveBeenLastCalledWith(false)

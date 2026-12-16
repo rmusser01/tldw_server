@@ -1,3 +1,4 @@
+import { isPanelDismissKey } from "@/hooks/usePopoverDialog";
 import React from "react";
 import {
   PanelLeftClose,
@@ -223,46 +224,22 @@ export const PlaygroundCockpitShell = ({
           leftRailVisible,
           rightRailVisible,
         );
+  const dismissMobilePanel = React.useCallback((event: KeyboardEvent | React.KeyboardEvent) => {
+    if (!visibleMobilePanel || !isPanelDismissKey(event)) return;
+    if (event.target instanceof Element && event.target.closest(
+      '[role="dialog"], [aria-modal="true"], [role="listbox"], [role="menu"]',
+    )) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const triggerId = visibleMobilePanel === "context" ? mobileContextButtonId : mobileRuntimeButtonId;
+    document.getElementById(triggerId)?.focus();
+    setMobilePanel(null);
+  }, [mobileContextButtonId, mobileRuntimeButtonId, setMobilePanel, visibleMobilePanel]);
   React.useEffect(() => {
-    if (
-      typeof window === "undefined" ||
-      !renderMobileSurface ||
-      focusMode ||
-      !visibleMobilePanel
-    ) {
-      return;
-    }
-    const onWindowKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) {
-        return;
-      }
-      const target = event.target as HTMLElement | null;
-      if (
-        target?.closest?.(
-          '[role="dialog"], [aria-modal="true"], [role="listbox"], [role="menu"]',
-        )
-      ) {
-        return;
-      }
-      event.preventDefault();
-      event.stopPropagation();
-      const triggerId =
-        visibleMobilePanel === "context"
-          ? mobileContextButtonId
-          : mobileRuntimeButtonId;
-      document.getElementById(triggerId)?.focus();
-      setMobilePanel(null);
-    };
-    window.addEventListener("keydown", onWindowKeyDown);
-    return () => window.removeEventListener("keydown", onWindowKeyDown);
-  }, [
-    focusMode,
-    mobileContextButtonId,
-    mobileRuntimeButtonId,
-    renderMobileSurface,
-    setMobilePanel,
-    visibleMobilePanel,
-  ]);
+    if (!renderMobileSurface || focusMode || !visibleMobilePanel) return;
+    window.addEventListener("keydown", dismissMobilePanel);
+    return () => window.removeEventListener("keydown", dismissMobilePanel);
+  }, [dismissMobilePanel, focusMode, renderMobileSurface, visibleMobilePanel]);
   const mobilePanelSummary =
     visibleMobilePanel === "context"
       ? t(
@@ -490,14 +467,7 @@ export const PlaygroundCockpitShell = ({
             aria-describedby={mobilePanelSummaryId}
             hidden={!leftRailVisible || visibleMobilePanel !== "context"}
             aria-hidden={!leftRailVisible || visibleMobilePanel !== "context"}
-            onKeyDown={(event) => {
-              if (event.key === "Escape") {
-                event.preventDefault();
-                event.stopPropagation();
-                document.getElementById(mobileContextButtonId)?.focus();
-                setMobilePanel(null);
-              }
-            }}
+            onKeyDown={dismissMobilePanel}
             style={mobilePanelStyle}
             className={`absolute inset-x-0 top-full z-30 max-h-[65dvh] overflow-y-auto border-b border-border bg-surface px-3 pb-3 shadow-lg ${SHORT_VIEWPORT_OVERLAY_PANEL} ${
               !leftRailVisible || visibleMobilePanel !== "context"
@@ -517,14 +487,7 @@ export const PlaygroundCockpitShell = ({
             aria-describedby={mobilePanelSummaryId}
             hidden={!rightRailVisible || visibleMobilePanel !== "runtime"}
             aria-hidden={!rightRailVisible || visibleMobilePanel !== "runtime"}
-            onKeyDown={(event) => {
-              if (event.key === "Escape") {
-                event.preventDefault();
-                event.stopPropagation();
-                document.getElementById(mobileRuntimeButtonId)?.focus();
-                setMobilePanel(null);
-              }
-            }}
+            onKeyDown={dismissMobilePanel}
             style={mobilePanelStyle}
             className={`absolute inset-x-0 top-full z-30 max-h-[65dvh] overflow-y-auto border-b border-border bg-surface px-3 pb-3 shadow-lg ${SHORT_VIEWPORT_OVERLAY_PANEL} ${
               !rightRailVisible || visibleMobilePanel !== "runtime"

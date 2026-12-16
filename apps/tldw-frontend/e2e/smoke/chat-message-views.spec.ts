@@ -266,3 +266,25 @@ test('keyboard readers can enter either end of a virtualized chat and follow its
   await expect(composer).toBeFocused();
   await expect(composer).toHaveValue('Keep this draft');
 });
+
+test('composing a search keeps the chat search field open until the candidate is committed', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await prepare(page, 'light');
+  const trigger = page.getByRole('button', { name: 'Search this chat', exact: true });
+  await trigger.click();
+  const input = page.getByRole('textbox', { name: 'Search messages in this chat' });
+  await expect(input).toBeFocused();
+  await input.dispatchEvent('compositionstart');
+  await input.fill('original publication');
+  for (const key of ['Enter', 'Escape']) {
+    const keptDefault = await input.evaluate((element, key) =>
+      element.dispatchEvent(new KeyboardEvent('keydown', { key, keyCode: 229, bubbles: true, cancelable: true })), key);
+    expect(keptDefault).toBe(true);
+    await expect(input).toBeFocused();
+  }
+  await input.dispatchEvent('compositionend', { data: 'original publication' });
+  await expect(page.getByRole('log').locator('mark').filter({ hasText: 'original publication' })).toBeVisible();
+  await input.press('Escape');
+  await expect(input).toBeHidden();
+  await expect(trigger).toBeFocused();
+});
