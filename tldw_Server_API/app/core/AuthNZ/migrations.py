@@ -419,7 +419,7 @@ _PASSWORD_RESET_TOKENS_TABLE_SQL = """
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
         )
-    """
+    """  # nosec B105 - table definition only, no password or token value
 
 
 def migration_011_add_enhanced_auth_tables(conn: sqlite3.Connection) -> None:

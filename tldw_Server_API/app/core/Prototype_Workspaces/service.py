@@ -6,6 +6,8 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
+from loguru import logger
+
 from tldw_Server_API.app.core.AuthNZ.repos.prototype_workspaces_repo import (
     PrototypeWorkspacesRepo,
 )
@@ -503,18 +505,22 @@ class PrototypeWorkspaceService:
         if validator is None:
             return None
 
-        candidate = None
-        if hasattr(validator, "validate_publish_candidate"):
-            candidate = validator.validate_publish_candidate(**kwargs)
-        elif hasattr(validator, "validate"):
-            candidate = validator.validate(**kwargs)
-        elif callable(validator):
-            candidate = validator(**kwargs)
-        else:
-            return None
+        try:
+            if hasattr(validator, "validate_publish_candidate"):
+                candidate = validator.validate_publish_candidate(**kwargs)
+            elif hasattr(validator, "validate"):
+                candidate = validator.validate(**kwargs)
+            elif callable(validator):
+                candidate = validator(**kwargs)
+            else:
+                return None
 
-        if inspect.isawaitable(candidate):
-            candidate = await candidate
+            if inspect.isawaitable(candidate):
+                candidate = await candidate
+        except Exception as exc:  # noqa: BLE001 - validators may raise their own exception types
+            # A callback failure supplies no verdict and must not be mapped to a route error.
+            logger.bind(error_type=type(exc).__name__).warning("Prototype publish validator unavailable")
+            return None
 
         if isinstance(candidate, bool):
             return {"ok": candidate}

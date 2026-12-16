@@ -394,17 +394,30 @@ class TestPrototypeWorkspaceEndpoints:
         schema = test_app.openapi()["components"]["schemas"]["PrototypeWorkspaceCreateRequest"]
         assert set(schema["properties"]["creation_source"]["enum"]) == {"prompt", "template", "existing_workspace"}
 
-    def test_approval_without_validator_keeps_request_pending(self, client, test_services, monkeypatch):
-        """Exercise the production service factory with only the store and preview broker supplied."""
+    @pytest.mark.parametrize("failure", ["missing", "sync", "async", "permission"])
+    def test_unavailable_validator_keeps_request_pending(self, client, test_services, monkeypatch, failure):
+        """No verdict leaves the same request available for review after recovery."""
         from tldw_Server_API.app.api.v1.endpoints import prototype_workspaces as endpoints
+
+        def broken_validator(**kwargs: Any) -> None:
+            if failure == "permission":
+                raise PermissionError("validator storage offline")
+            raise ValueError("validator configuration missing")
+
+        async def slow_validator(**kwargs: Any) -> None:
+            raise TimeoutError("validator timed out")
 
         workspace, _, _, request = _seed_pending_promotion_request(
             test_services, title="No validator", share_link_id=91, snapshot_id="candidate-no-validator"
         )
-        monkeypatch.setattr(endpoints, "_get_service", test_services.service_factory)
-        review = client.post(
-            f"/api/v1/prototype-promotions/{request['id']}/review", json={"decision": "approve"}
-        )
+        url = f"/api/v1/prototype-promotions/{request['id']}/review"
+        with monkeypatch.context() as patch:
+            if failure == "missing":
+                patch.setattr(endpoints, "_get_service", test_services.service_factory)
+            else:
+                validator = slow_validator if failure == "async" else broken_validator
+                patch.setattr(test_services.service, "_publish_validator", validator)
+            review = client.post(url, json={"decision": "approve"})
         assert review.status_code == 200
         result = review.json()
         assert result["status"] == "failed"
@@ -419,6 +432,9 @@ class TestPrototypeWorkspaceEndpoints:
         ):
             assert detail[key] == workspace[key]
         assert detail["promotion_requests"][0]["status"] == "pending"
+
+        retry = client.post(url, json={"decision": "approve"})
+        assert retry.json()["status"] == "promoted"  # nosec B101 - pytest assertion
 
     def test_owner_can_create_workspace_and_request_branch_session(self, client: TestClient) -> None:
         created = client.post(

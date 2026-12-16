@@ -138,7 +138,7 @@ Server-side validation binds the request to:
 
 The owner or a designated promoter can approve or reject a request.
 
-The default API service has no publish validator. Approval then returns HTTP 200 with `status` set to `failed` and `failure_code` set to `publish_validation_unavailable`. The request remains pending, so the reviewer can retry with a configured validator. The server leaves the existing canonical preview and last-known-good snapshot unchanged.
+The default API service has no publish validator. Approval then returns HTTP 200 with `status` set to `failed` and `failure_code` set to `publish_validation_unavailable`. If a configured validator raises an exception before returning a verdict, the API reports the same unavailable result. In either case the request remains pending, so the reviewer can retry after the validator recovers. The server leaves the existing canonical preview and last-known-good snapshot unchanged.
 
 The configured validator must return `true` or an object with `"ok": true`. Negative or malformed verdicts yield `publish_validation_failed` and reject the request without promoting the candidate.
 
