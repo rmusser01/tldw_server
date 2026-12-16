@@ -548,7 +548,7 @@ class ACPRuntimePolicySupportMixin:
                     expires_at=expires_at,
                 )
         except Exception:
-            pass
+            logger.debug("ACP could not save the pending decision")
 
     async def _resolve_persisted_decision(self, request_id: str, *, status: str) -> None:
         try:
@@ -557,7 +557,7 @@ class ACPRuntimePolicySupportMixin:
             if db is not None and hasattr(db, "resolve_pending_decision"):
                 db.resolve_pending_decision(request_id, status=status)
         except Exception:
-            pass
+            logger.debug("ACP could not update the stored decision status")
 
     async def _evaluate_tool_hooks(
         self,
@@ -1567,7 +1567,7 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
                     await _publish_acp_bus_event(session_id, "plan_update", plan_snap)
                     await self._broadcast_to_session(session_id, plan_snap)
             except Exception:
-                pass
+                logger.debug("ACP could not publish the plan update")
 
         # Queue update for polling clients
         self._updates[str(session_id)].append(bounded_session_update_payload(params))
