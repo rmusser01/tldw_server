@@ -122,6 +122,7 @@ def test_most_specific_applicable_domain_and_path_win(tmp_path, monkeypatch, rev
     monkeypatch.setattr(settings, "is_single_user_mode", lambda: True)
     scraper = enhanced.EnhancedWebScraper(config={})
     scraper.cookie_manager = enhanced.CookieManager(tmp_path / "jar.json")
+    scraper.deduplicator = enhanced.ContentDeduplicator(tmp_path / "hashes.json")
     records = [
         (
             "example.test",
@@ -220,6 +221,7 @@ async def test_fake_transports_exclude_parent_host_only_and_retain_child_scope(m
     monkeypatch.setattr(settings, "is_single_user_mode", lambda: True)
     scraper = enhanced.EnhancedWebScraper(config={})
     scraper.cookie_manager = enhanced.CookieManager(tmp_path / "jar.json")
+    scraper.deduplicator = enhanced.ContentDeduplicator(tmp_path / "hashes.json")
     scraper.cookie_manager.add_cookies(
         "example.com",
         [
