@@ -32,15 +32,10 @@ def test_domain_and_content_filters():
 @pytest.mark.unit
 @pytest.mark.asyncio
 async def test_robots_filter_mocked(monkeypatch):
-    # Force egress allow
+    from tldw_Server_API.app.core.Security import egress
     from tldw_Server_API.app.core.Web_Scraping import filters as filt_mod
 
-    monkeypatch.setattr(
-        filt_mod,
-        "evaluate_url_policy",
-        lambda url: SimpleNamespace(allowed=True),
-        raising=False,
-    )
+    monkeypatch.setattr(egress, "evaluate_url_policy", lambda url: egress.URLPolicyResult(True))
 
     # Provide a deterministic robots.txt that disallows everything
     def fake_http_fetch(url, method="GET", backend="httpx", timeout=5.0, allow_redirects=True):
@@ -52,8 +47,10 @@ async def test_robots_filter_mocked(monkeypatch):
     monkeypatch.setattr(filt_mod, "http_fetch", fake_http_fetch, raising=False)
 
     rf = RobotsFilter(user_agent="TestBot/1.0", ttl_seconds=1)
-    allowed = await rf.allowed("https://example.com/private")
-    assert allowed is False
+    assert await rf.allowed("https://example.com/private") is False
+    result = await rf.check("https://example.com/private")
+    assert not result.allowed
+    assert result.status == "disallowed"
 
 
 @pytest.mark.unit
@@ -67,6 +64,7 @@ async def test_robots_filter_reports_egress_error_when_policy_evaluation_fails(m
     monkeypatch.setattr(eg, "evaluate_url_policy", raise_eval_error, raising=False)
 
     rf = RobotsFilter(user_agent="TestBot/1.0", ttl_seconds=1)
+    assert await rf.allowed("https://example.com/private") is False
     result = await rf.check("https://example.com/private")
 
     assert result.allowed is False
