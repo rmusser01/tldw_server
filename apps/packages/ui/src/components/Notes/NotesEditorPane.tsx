@@ -885,7 +885,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
       data-testid={testId}
     >
       <React.Suspense fallback={null}>
-        <LazyMarkdownPreview content={previewContent} size="sm" variant="document" />
+        <LazyMarkdownPreview content={previewContent} size="sm" variant="document" headingOffset={1} />
       </React.Suspense>
     </div>
   )

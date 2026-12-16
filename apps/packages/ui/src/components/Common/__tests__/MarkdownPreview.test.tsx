@@ -21,6 +21,11 @@ beforeAll(async () => {
   await import("../Markdown")
 })
 
+it("preserves authored heading levels outside a nested preview", async () => {
+  render(<MarkdownPreview content="# Title" variant="document" />)
+  expect(await screen.findByRole("heading", { level: 1, name: "Title" })).toBeInTheDocument()
+})
+
 it("keeps the same Markdown semantics in Chat and Notes previews", async () => {
   const content = [
     "```c",

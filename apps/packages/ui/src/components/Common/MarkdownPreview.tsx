@@ -9,13 +9,15 @@ export interface MarkdownPreviewProps {
   className?: string
   size?: "xs" | "sm" | "base"
   variant?: MarkdownVariant
+  headingOffset?: number
 }
 
 export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
   content,
   className = "",
   size = "sm",
-  variant
+  variant,
+  headingOffset
 }) => {
   const sizeClass = size === "xs" ? "prose-xs" : size === "sm" ? "prose-sm" : ""
 
@@ -26,6 +28,7 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
         <Markdown
           message={content}
           variant={variant}
+          headingOffset={headingOffset}
           enableCodeArtifactActions={false}
           className={`prose ${sizeClass} break-words dark:prose-invert max-w-none prose-p:leading-relaxed prose-pre:p-0 dark:prose-dark [&_.task-list-item]:list-none [&_.task-list-item]:pl-0 ${className}`}
         />
