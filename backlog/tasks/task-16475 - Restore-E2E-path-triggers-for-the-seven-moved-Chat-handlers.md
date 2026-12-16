@@ -24,6 +24,7 @@ The TASK-15721 RAG gate checks reproduced a classifier regression on dev. The mo
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Exposed by TASK-15721.2619 and TASK-15721.2620 verification. Reproduce the existing failing test, add exact paths following the adjacent entries, then run classifier and workflow contracts. ADR assessment reviewed Docs/ADR/README.md including proposed ADR-115. No ADR required because the existing gate policy and job topology stay unchanged.
 Reproduced test_every_moved_endpoint_file_still_enables_e2e on c56e1e7fdd. Seven paths were absent. Added those exact entries in Helper_Scripts/ci/path_classifier.py. Comparing each of the 77 tracked Chat files individually changed only those seven E2E flags. The existing moved-file regression now passes. The classifier and license-first workflow contract suites passed all 342 tests with no skips. Ruff lint, scoped formatting and Bandit passed. Whole-file formatting would reflow two unrelated expressions outside this change.
+Draft https://github.com/rmusser01/tldw_server/pull/5819 targets dev. The local pre-push gate passed. Repeated both contract suites after applying the CI changes from #5745 and #5767 together in a temporary Git index. All 342 passed.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
