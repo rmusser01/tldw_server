@@ -1,10 +1,6 @@
 import React from "react"
 
-/**
- * Small square icon button used in the composer bottom bar (attach, voice,
- * prompt library, slash commands). 28×28 by default; compact density picks
- * 24×24.
- */
+/** Composer actions keep a 44px hit target on touch screens in both densities. */
 
 export interface IconButtonProps {
   /** Required — short label for screen readers + title tooltip. */
@@ -27,10 +23,10 @@ export const IconButton: React.FC<IconButtonProps> = ({
   disabled = false,
   density = "desktop",
 }) => {
-  const size = density === "compact" ? "w-6 h-6 text-xs" : "w-7 h-7 text-sm"
+  const size = density === "compact" ? "size-7 text-caption" : "size-8 text-control"
   const baseCls =
-    `inline-flex items-center justify-center ${size} rounded-sm font-mono transition-colors ` +
-    "border border-transparent"
+    `inline-flex shrink-0 items-center justify-center ${size} [@media(pointer:coarse)]:size-11 rounded-lg font-mono transition-colors ` +
+    "border border-transparent focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus"
   const stateCls = active
     ? "text-primary border-primary/40 bg-primary/10"
     : "text-text-muted hover:text-text hover:border-border"

@@ -676,3 +676,21 @@ it("reports type drift on nested styling props while respecting JSX overrides", 
     ["arbitrary-font-size", "sm:text-[14px]"]
   ])
 })
+
+it("checks concatenated class strings without treating dynamic fragments as complete utilities", () => {
+  const source = [
+    'const size = compact ? "size-6" : "size-8"',
+    'const button = `inline-flex ${size} ` +',
+    '  "text-" + "[13px] " + prefix + "bg-black " +',
+    '  ("min-h-9 " + "text-white")',
+    'const view = <button className={button} />'
+  ]
+  const result = analyze(source.join("\n"))
+  expect(result.findings.map(f => [f.value, f.line, f.column])).toEqual([
+    ["size-6", 1, source[0].indexOf("size-6") + 1],
+    ["text-[13px]", 3, source[2].indexOf("text-") + 1],
+    ["min-h-9", 4, source[3].indexOf("min-h-9") + 1],
+    ["text-white", 4, source[3].indexOf("text-white") + 1]
+  ])
+  expect(result.diagnostics.map(d => d.code)).toEqual(["dynamic-styling"])
+})

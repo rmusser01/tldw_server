@@ -1,3 +1,4 @@
+import { toolbar } from "@/styles/tokens/toolbar"
 import React from "react"
 
 /**
@@ -31,7 +32,7 @@ export const BriefField: React.FC<BriefFieldProps> = ({
   "aria-label": ariaLabel,
 }) => {
   const baseCls =
-    "inline-flex items-center gap-2 px-2 py-1.5 rounded-md font-mono text-caption " +
+    "inline-flex items-center gap-2 px-2 py-1.5 rounded-lg font-mono text-caption " +
     "border bg-surface text-text-muted transition-colors"
   const stateCls = active
     ? "border-primary/40 bg-primary/[0.06]"
@@ -55,7 +56,7 @@ export const BriefField: React.FC<BriefFieldProps> = ({
     return (
       <button
         type="button"
-        className={`${cls} text-left`}
+        className={`${cls} ${toolbar.targetHeight} min-w-0 max-w-full text-left`}
         onClick={onClick}
         aria-label={ariaLabel}
         aria-pressed={active}

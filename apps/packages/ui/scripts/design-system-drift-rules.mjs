@@ -533,6 +533,10 @@ export function analyzeDriftSource({ path, source, authority, onUtility }) {
       return value.kind === ts.SyntaxKind.FalseKeyword || value.kind === ts.SyntaxKind.NullKeyword || ts.isVoidExpression(value)
     }
 
+    function isAddition(node) {
+      return ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken
+    }
+
     function classExpression(node, visited = new Set(), mode = "classes", separators = classWhitespace) {
       node = unwrap(node)
       if (!node) return
@@ -589,22 +593,37 @@ export function analyzeDriftSource({ path, source, authority, onUtility }) {
             else classes(name, i => key.getStart(ast) + i, owner(key), separators)
           }
         }
-      } else if (ts.isTemplateExpression(node)) {
-        const fragments = [node.head, ...node.templateSpans.map(span => span.literal)]
-        // Keep delimiter state across interpolation holes without treating their text as static.
+      } else if (ts.isTemplateExpression(node) || isAddition(node)) {
+        // Split only after reassembling static text. Dynamic holes can be
+        // checked independently only when they occupy a whole class token.
         const holes = new Map()
         const offsets = []
         let value = ""
-        for (let i = 0; i < fragments.length; i++) {
-          if (i) {
-            holes.set(value.length, node.templateSpans[i - 1].expression)
-            value += "\0"
-            offsets.push(fragments[i].getStart(ast))
-          }
-          const text = stringContent(fragments[i])
+        function appendText(fragment) {
+          const text = stringContent(fragment)
           value += text.value
           for (let j = 0; j < text.value.length; j++) offsets.push(text.offsetAt(j))
         }
+        function appendHole(expression) {
+          holes.set(value.length, expression)
+          value += "\0"
+          offsets.push(expression.getStart(ast))
+        }
+        function append(part) {
+          part = unwrap(part)
+          if (isAddition(part)) {
+            append(part.left)
+            append(part.right)
+          } else if (ts.isTemplateExpression(part)) {
+            appendText(part.head)
+            for (const span of part.templateSpans) {
+              appendHole(span.expression)
+              appendText(span.literal)
+            }
+          } else if (ts.isStringLiteralLike(part)) appendText(part)
+          else appendHole(part)
+        }
+        append(node)
         let standalone = 0
         classes(value, index => offsets[index], owner(node), separators, part => {
           for (let i = part.value.indexOf("\0"); i !== -1; i = part.value.indexOf("\0", i + 1)) {
@@ -618,7 +637,7 @@ export function analyzeDriftSource({ path, source, authority, onUtility }) {
           }
           return false
         })
-        if (standalone !== holes.size) unresolved(node, "class template")
+        if (standalone !== holes.size) unresolved(node, "class expression")
       } else if (![ts.SyntaxKind.FalseKeyword, ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.NullKeyword, ts.SyntaxKind.NumericLiteral].includes(node.kind)) unresolved(node, "class")
     }
 
