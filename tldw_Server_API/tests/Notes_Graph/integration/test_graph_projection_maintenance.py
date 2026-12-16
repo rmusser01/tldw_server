@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseBackend
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.Notes_Graph.projection_service import (
     NoteGraphProjectionService,
@@ -88,6 +91,33 @@ def test_direct_write_recovery_is_bounded_resumable_and_generation_safe(
     assert graph_db.note_graph_projection_store.list_outgoing(SOURCE_ID) == (TARGET_ID,)
     assert graph_db.note_graph_projection_store.count_dirty() == 0
     assert service.process_dirty(limit=1) == 0
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("batch_limit", [1, 0], ids=["success", "error"])
+def test_postgres_maintenance_returns_checkout_before_worker_thread_exits(
+    pg_restricted_backend: DatabaseBackend, batch_limit: int
+) -> None:
+    """A cached handle must not pin a pool slot on a long-lived executor thread."""
+    db = CharactersRAGDB(":memory:", "1", backend=pg_restricted_backend, owner_user_id="1")
+    db.close_connection()
+    pool = pg_restricted_backend.get_pool()
+    with (
+        ThreadPoolExecutor(max_workers=1) as executor,
+        patch.object(pool, "get_connection", wraps=pool.get_connection) as take,
+        patch.object(pool, "return_connection", wraps=pool.return_connection) as release,
+    ):
+        try:
+            future = executor.submit(run_notes_graph_projection_maintenance_once, db, batch_limit=batch_limit)
+            if batch_limit:
+                assert future.result() == 0
+            else:
+                with pytest.raises(ValueError, match="limit must be between"):
+                    future.result()
+            assert take.call_count > 0
+            assert release.call_count == take.call_count
+        finally:
+            executor.submit(db.close_connection).result()
 
 
 def test_owner_scoped_maintenance_entrypoint_processes_one_bounded_batch(
