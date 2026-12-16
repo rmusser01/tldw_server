@@ -1,3 +1,4 @@
+import { TabletopScene } from "./TabletopScene"
 import { SharedCampaign } from "./SharedCampaign"
 import { CustomRules } from "./CustomRules"
 import React, { useState, useSyncExternalStore } from "react"
@@ -87,7 +88,11 @@ function Campaigns() {
           )}
         </div>
       </header>
-      <SharedCampaign />
+      <SharedCampaign
+        renderBoard={(view, refresh) => (
+          <TabletopScene view={view} refresh={refresh} />
+        )}
+      />
       <ReadStatus query={campaigns} label="campaigns" />
       {showCreate ? (
         <CampaignForm
@@ -239,7 +244,9 @@ function Sessions({ campaign }: { campaign: RpgCampaign }) {
   const detail = useRpgRead(
     ["session", active?.id],
     (signal) => rpg.session(active!.id, signal),
-    !!active
+    !!active,
+    false,
+    campaign.status === "active" && active?.status === "active" ? 5000 : false
   )
   const session = detail.data
   const archived = campaign.status === "archived"
@@ -346,8 +353,13 @@ function Sessions({ campaign }: { campaign: RpgCampaign }) {
             )}
           </div>
           {write.issue}
-          <div
+          <SessionBoard
             key={session.id}
+            session={session}
+            readOnly={archived || session.status !== "active"}
+          />
+          <div
+            key={"play-" + session.id}
             className="grid min-w-0 items-start gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(18rem,22rem)]"
           >
             <SessionJournal
@@ -362,6 +374,35 @@ function Sessions({ campaign }: { campaign: RpgCampaign }) {
         </>
       )}
     </>
+  )
+}
+
+function SessionBoard({
+  session,
+  readOnly
+}: {
+  session: RpgSession
+  readOnly: boolean
+}) {
+  const snapshot = useRpgRead(
+    ["snapshot", session.id, session.current_snapshot_version],
+    (signal) =>
+      rpg.snapshot(session.id, session.current_snapshot_version, signal),
+    true,
+    true
+  )
+  const state = snapshot.data?.snapshot
+  if (!state) return null
+  return (
+    <fieldset className="min-w-0" disabled={snapshot.isPlaceholderData}>
+      <TabletopScene
+        session={session}
+        actors={state.actors}
+        board={state.board}
+        encounter={state.encounter}
+        readOnly={readOnly}
+      />
+    </fieldset>
   )
 }
 

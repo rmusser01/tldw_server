@@ -330,6 +330,8 @@ class RPGService:
             for event in events
         ]
         for event in normalized:
+            if event["event_type"].startswith("board.") and source_type != "user":
+                raise RPGValidationError("board_requires_user")
             if event["event_type"] == "table.message":
                 data = event["event_payload"]
                 if (

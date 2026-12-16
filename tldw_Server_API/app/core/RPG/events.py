@@ -16,6 +16,8 @@ from tldw_Server_API.app.core.RPG.encounters import ENCOUNTER_FIELDS
 _REQUIRED_EVENT_IDS = {
     **dict.fromkeys(ENCOUNTER_FIELDS, "encounter_id"),
     "actor.upserted": "actor_id",
+    "board.set": "board_id",
+    "board.moved": "board_id",
     "clock.updated": "clock_id",
     "faction.upserted": "faction_id",
     "inventory.item.upserted": "item_id",

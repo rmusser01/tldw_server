@@ -433,3 +433,14 @@ class RPGPlayerAction(BaseModel):
     actor_id: str = Field(min_length=1, max_length=120)
     text: str = Field(min_length=1, max_length=1000)
     expected_last_event_sequence: int = Field(ge=0)
+
+
+class RPGPlayerMove(BaseModel):
+    """One assigned token on the current shared map."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    board_id: str = Field(min_length=1, max_length=120)
+    actor_id: str = Field(min_length=1, max_length=120)
+    x: int = Field(ge=0, lt=20)
+    y: int = Field(ge=0, lt=20)
+    expected_last_event_sequence: int = Field(ge=0)

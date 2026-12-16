@@ -20,7 +20,23 @@ export type PartyRoster = {
   version: number
   members: PartyMember[]
 }
+export type BoardToken = {
+  actor_id: string
+  label: string
+  x: number
+  y: number
+  hidden: boolean
+}
+export type SceneBoard = {
+  board_id: string
+  name: string
+  width: number
+  height: number
+  terrain: string[]
+  tokens: BoardToken[]
+}
 export type PartyView = {
+  board?: SceneBoard | null
   owner_id: number
   session_id: number
   role: "spectator" | "player"
@@ -130,6 +146,18 @@ export const rpg = {
     }),
   shared: (owner: number, id: number, signal: AbortSignal) =>
     read<PartyView>(`/api/v1/rpg/shared/${owner}/sessions/${id}`, signal),
+  move: (key: string, view: PartyView, actorId: string, x: number, y: number) =>
+    write(
+      `/api/v1/rpg/shared/${view.owner_id}/sessions/${view.session_id}/moves`,
+      key,
+      {
+        board_id: view.board?.board_id,
+        actor_id: actorId,
+        x,
+        y,
+        expected_last_event_sequence: view.last_event_sequence
+      }
+    ),
   action: (key: string, view: PartyView, actorId: string, text: string) =>
     write(
       `/api/v1/rpg/shared/${view.owner_id}/sessions/${view.session_id}/actions`,

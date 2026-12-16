@@ -1690,6 +1690,7 @@ export type ApiPath =
   | "/api/v1/rpg/sessions/{session_id}/snapshot/rebuild"
   | "/api/v1/rpg/shared/{owner_id}/sessions/{session_id}"
   | "/api/v1/rpg/shared/{owner_id}/sessions/{session_id}/actions"
+  | "/api/v1/rpg/shared/{owner_id}/sessions/{session_id}/moves"
   | "/api/v1/sandbox/workspaces/{workspace_id}/diagnostics"
   | "/api/v1/scheduled-tasks"
   | "/api/v1/scheduled-tasks/capabilities"

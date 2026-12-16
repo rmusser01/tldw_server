@@ -217,10 +217,30 @@ function setup({ empty = false, adapter = "fate" } = {}) {
   }
 }
 
-const button = (name: string) => screen.findByRole("button", { name })
+// Campaign, session and snapshot requests finish in separate render cycles.
+const button = (name: string) =>
+  screen.findByRole("button", { name }, { timeout: 5000 })
 beforeEach(() => vi.resetAllMocks())
 
 describe("RPG session workspace", () => {
+  it("receives a newer snapshot while the GM is watching the map", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] })
+    try {
+      const { mount, advance, writes } = setup()
+      mount()
+      await screen.findByText(/Snapshot 3/)
+      expect(await button("Create map")).toBeEnabled()
+      advance()
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5000)
+      })
+      await screen.findByText(/Snapshot 4/)
+      expect(writes).toHaveLength(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it("starts a new campaign and fresh session using only the keyboard", async () => {
     const { mount, writes, user } = setup({ empty: true })
     mount()

@@ -38,11 +38,11 @@ Status: Complete
 
 ## Stage 5 — Player experience
 
-Status: In Progress
+Status: Complete
 
-Follow the remaining task dependencies, one tested increment per feature. Start with the workspace, then character sheets, GM turns and encounters. Continue through summaries, custom systems, multiplayer and tabletop. Each has its own acceptance tests in Backlog. Design the shared ownership boundary before implementing multiplayer. Verify the complete browser flow against the server with a mocked model and two users.
+Follow the remaining task dependencies, one tested increment per feature. Start with the workspace, then character sheets, GM turns and encounters. Continue through summaries, custom systems, multiplayer and tabletop. Each has its own acceptance tests in Backlog. Design the shared ownership boundary before implementing multiplayer. Verify the browser flow, model receipts and per-account server permissions. The Chromium workflow runs with a mocked API. Separate FastAPI tests exercise the server with mocked model output and multiple test principals. A single end-to-end deployment with two live accounts remains unverified.
 
-ADR check — ADR required: yes. Docs/ADR/334-rpg-roleplay-link.md defines explicit consent and receipt ownership for linked turns.
+ADR check — ADR required: yes. [ADR-334](../../ADR/334-rpg-roleplay-link.md) defines explicit consent and receipt ownership for linked turns. [ADR-335](../../ADR/335-rpg-explicit-party-projection.md) defines membership and the shared view.
 
 ### Workspace (TASK-16465)
 
@@ -61,4 +61,8 @@ ADR check — ADR required: yes. Docs/ADR/334-rpg-roleplay-link.md defines expli
 - [x] Test a recap generated from committed event ranges, then edit, accept and carry it to the next session. Check stale versions and context limits.
 - [x] Pin validated declarative rules definitions. Verify a second version leaves existing sessions and their replay unchanged.
 - [x] Specify membership and field visibility before sharing state. Test distinct users and revocation on every read and write path.
-- [ ] Build token movement on the same shared authorization and event contract. Verify keyboard input, stale moves, reconnect and GM privacy.
+- [x] Build token movement on the same shared authorization and event contract. Verify keyboard input, stale moves, reconnect and GM privacy.
+
+### Workspace verification
+
+Chromium exercised keyboard entry at a 390-pixel viewport, saved a note and a character token, and verified their positions after reload. The component suites cover each workspace tool. Server tests cover separate player stores, conflicting actions through independent database connections, hidden tokens, replay and revocation. The linked chat tests use a mock model.

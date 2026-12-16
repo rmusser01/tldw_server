@@ -9,7 +9,7 @@ from tldw_Server_API.app.core.RPG.service import RPGService
 
 
 class PartyService:
-    """All methods operate on a GM-owned repository. Only view and action accept guests."""
+    """All methods operate on a GM-owned repository. Guests can view, post and move."""
 
     def __init__(self, gm: RPGService):
         self.gm = gm
@@ -60,8 +60,10 @@ class PartyService:
             member = self._member(sid, uid)
             current = self.gm.get_snapshot(sid)
             state = current.snapshot
-            actors = {}
-            for key in member["actor_ids"]:
+            public = [token for token in state.board.get("tokens", []) if token["hidden"] is False]
+            actors = {token["actor_id"]: {"name": token["label"]} for token in public}
+            authors = {m["actor_id"] for m in state.table_messages if m["actor_id"] != "GM"}
+            for key in (set(member["actor_ids"]) | authors) - actors.keys():
                 name = state.actors.get(key, {}).get("name")
                 actors[key] = {"name": name if isinstance(name, str) else key}
             encounter = state.encounter if state.encounter.get("active") else {}
@@ -69,6 +71,7 @@ class PartyService:
             return {
                 "owner_id": self.owner, "session_id": sid, "role": member["role"],
                 "actor_ids": member["actor_ids"], "actors": actors,
+                "board": {**state.board, "tokens": public} if state.board else None,
                 "messages": state.table_messages, "last_event_sequence": current.last_event_sequence,
                 "round": encounter.get("round"), "current": turn if turn in actors else None,
             }
@@ -87,4 +90,28 @@ class PartyService:
                 "message_id": message_id, "actor_id": actor_id, "text": text,
             }}
             result = self.gm.record_events(sid, [event], "user", sequence, operation, participant_id=uid)
+            return {"sequence_number": result.committed_events[0].sequence_number}
+
+
+    def move(
+        self, sid: int, uid: int, board_id: str, actor_id: str, x: int, y: int, sequence: int, key: str,
+    ) -> dict[str, Any]:
+        """Serialize each player move with grants, revocations and encounter turns."""
+        with self.gm.repo.party_write(self.owner, sid):
+            member = self._member(sid, uid)
+            if member["role"] != "player" or actor_id not in member["actor_ids"]:
+                raise RPGNotFoundError("shared_session_unavailable")
+            state = self.gm.get_snapshot(sid).snapshot
+            if (
+                state.board.get("board_id") != board_id
+                or not any(t["actor_id"] == actor_id and not t["hidden"] for t in state.board["tokens"])
+                or (state.encounter.get("active") and state.encounter["current"] != actor_id)
+            ):
+                raise RPGNotFoundError("shared_session_unavailable")
+            if not key.strip():
+                raise RPGValidationError("idempotency_key_required")
+            event = {"event_type": "board.moved", "event_payload": {
+                "board_id": board_id, "actor_id": actor_id, "x": x, "y": y,
+            }}
+            result = self.gm.record_events(sid, [event], "user", sequence, f"move:{uid}:{key}", participant_id=uid)
             return {"sequence_number": result.committed_events[0].sequence_number}

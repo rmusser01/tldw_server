@@ -294,10 +294,19 @@ describe("Shared session", () => {
     }
   )
 
-  it("clears shared content immediately when action access is revoked", async () => {
+  it("keeps the table readable when the player lacks permission to write", async () => {
     await join()
     change("Public action", "Wait.")
     request.mockRejectedValueOnce({ status: 403 })
+    fireEvent.click(button("Send action"))
+    expect(await screen.findByRole("alert")).toHaveTextContent("permission")
+    expect(screen.getByText("You reach the bridge.")).toBeVisible()
+  })
+
+  it("clears shared content immediately when action access is revoked", async () => {
+    await join()
+    change("Public action", "Wait.")
+    request.mockRejectedValueOnce({ status: 404 })
     fireEvent.click(button("Send action"))
     await screen.findByRole("alert")
     expect(screen.queryByText("You reach the bridge.")).toBeNull()

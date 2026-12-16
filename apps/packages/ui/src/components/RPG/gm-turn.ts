@@ -31,17 +31,21 @@ const conclusion = z.strictObject({
   events: z.array(event).max(5)
 })
 const check_label = text(160)
-const dc = z.number().int().min(0).max(100)
 const ladder_target = z.number().int().min(-4).max(12)
 const sheet = { check_label, actor_id: id, attribute: text(80) }
-const d20 = z.union([
-  z.strictObject({ ...sheet, dc }),
-  z.strictObject({
-    check_label,
-    dc,
-    modifier: z.number().int().min(-100).max(100)
-  })
-])
+function difficulty(maximum: number) {
+  const dc = z.number().int().min(0).max(maximum)
+  return z.union([
+    z.strictObject({ ...sheet, dc }),
+    z.strictObject({
+      check_label,
+      dc,
+      modifier: z.number().int().min(-100).max(100)
+    })
+  ])
+}
+const d20 = difficulty(100)
+const custom = difficulty(2100)
 const fate = z.union([
   z.strictObject({ ...sheet, ladder_target }),
   z.strictObject({
@@ -68,7 +72,7 @@ export function parseGmReply(raw: string, adapter: string, rolled: boolean) {
     z
       .strictObject({
         narration,
-        check: adapter === "fate" ? fate : d20
+        check: adapter === "fate" ? fate : adapter === "custom" ? custom : d20
       })
       .safeParse(data).data ?? null
   )

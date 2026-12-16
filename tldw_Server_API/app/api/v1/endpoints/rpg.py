@@ -42,6 +42,7 @@ from tldw_Server_API.app.api.v1.schemas.rpg_schemas import (
     RPGEventsListResponse,
     RPGPartyGrant,
     RPGPlayerAction,
+    RPGPlayerMove,
     RPGProposalApplyRequest,
     RPGProposalListResponse,
     RPGProposalRejectRequest,
@@ -1018,5 +1019,19 @@ def post_player_action(
     try:
         return party.action(session_id, _owner_user_id(current_user), request.actor_id, request.text,
                             request.expected_last_event_sequence, idempotency_key)
+    except Exception as exc:
+        raise _map_error(exc) from exc
+
+
+@router.post("/shared/{owner_id}/sessions/{session_id}/moves", dependencies=_write_dependencies(RPG_SESSIONS_MANAGE))
+def move_player_token(
+    session_id: int, request: RPGPlayerMove, party: PartyService = Depends(_shared_party),
+    current_user: User = Depends(get_request_user),
+    idempotency_key: str = Header(alias="Idempotency-Key", max_length=200),
+) -> dict[str, Any]:
+    """Move a visible token controlled by the authenticated player."""
+    try:
+        return party.move(session_id, _owner_user_id(current_user), request.board_id, request.actor_id,
+                          request.x, request.y, request.expected_last_event_sequence, idempotency_key)
     except Exception as exc:
         raise _map_error(exc) from exc

@@ -31,6 +31,7 @@ Allow additional systems and homebrew mechanics alongside the bundled adapters.
 RPG gameplay roadmap step 10 of 12. Dependencies track the requested delivery order.
 ADR assessment: Use ADR-333 to pin a validated rules definition at session creation. No code execution or plugin loader. ADR-069 and ADR-325 govern the API and UI. Plan: Docs/superpowers/plans/2026-12-15-rpg-gameplay.md. Design: Docs/Design/RPG-gameplay.md.
 ADR required: no. Uses the existing per-owner event log, ADR-333 replay boundary, ADR-069 API types and ADR-325 frontend checks. Verification: 35 custom and bundled sheet cases, 29 context and custom cases, an HTTP lifecycle test and 77 UI tests passed. 21 scoped TS files clean. Bandit, ESLint and Ruff passed. OpenAPI regenerated.
+Review follow-up with TASK-16472. Support targets through 2100 for the largest custom dice pool with a modifier. The built-in d20 adapters still cap targets at 100. Added request, custom sheet and GM parsing tests. The frontend cases passed and the full RPG backend run includes the 20d100 regression.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

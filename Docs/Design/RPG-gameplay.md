@@ -1,18 +1,18 @@
 # RPG gameplay and continuity
 
-The user wants a text adventure that remembers a party between sessions. The delivery order is the twelve linked RPG tasks, beginning at TASK-16461. A GM can select an exact committed checkpoint, continue in a new session, consult the current state while talking to a saved character, then check an action and decide which changes become history.
+A campaign keeps party and world state between sessions. The delivery order is the twelve linked RPG tasks, beginning at TASK-16461. A GM can select an exact committed checkpoint, continue in a new session, consult the current state while talking to a saved character, then check an action and decide which changes become history.
 
 ## Continuation
 
 Add an optional `continue_from` object to session creation. It contains a positive `session_id` and nonnegative `expected_snapshot_version`. Check the source in the creation transaction, after checking for a retry. It must belong to this user and campaign and use the same rules adapter and version. A different campaign is indistinguishable from a missing session. A stale checkpoint or incompatible system returns 409. Omission preserves the old empty session and request hash.
 
-Copy the current scene, actors, resources, clocks, quests, NPCs, inventory, locations, factions and unresolved rulings into version zero. Leave the previous session’s notes, dice, references, recap, pending proposals, chat and authority settings behind. Current campaign rule sources still apply. Session events start at sequence one. Version zero is immutable and includes the source ID and version in its diagnostics. Rebuilds reduce the new session's event log from that baseline with no further reads from the original. The cost is one extra copy of the durable state per continuation.
+Copy the current scene, actors, resources, clocks, quests, NPCs, inventory, locations, factions, unresolved rulings, accepted narrative memory, the active encounter, pinned custom rules and the board into version zero. Leave the previous session’s notes, dice, references, recap, pending proposals, chat and authority settings behind. Current campaign rule sources still apply. Session events start at sequence one. Version zero is immutable and includes the source ID and version in its diagnostics. Rebuilds reduce the new session's event log from that baseline with no further reads from the original. The cost is one extra copy of the durable state per continuation.
 
 ## Chat and gameplay
 
 A saved roleplay chat is an explicit, owner-checked binding. Only a deliberate RPG turn may pass the linked session to a model. Keep ordinary roleplay requests unchanged. Treat user-supplied world data as context, account for it in the existing prompt budget, and separate model proposals from user-authored events. No generated prose grants permission to commit a change.
 
-Prefer relevant entities in a bounded context. Expose the existing dice and check resolvers to REST clients and MCP tools with a stored result on retries. The initial WebUI must make the selected campaign, character and session visible. Later work can build on this contract in the order recorded in Backlog.
+Prefer relevant entities in a bounded context. Expose the existing dice and check resolvers to REST clients and MCP tools with a stored result on retries. The WebUI shows the selected campaign, character and session.
 
 ADR check — ADR required: yes. [ADR-333](../ADR/333-rpg-session-continuation.md) proposes the durable replay boundary. [ADR-069](../ADR/069-frontend-api-contract-package.md) governs API artifacts.
 
@@ -45,3 +45,9 @@ Campaign settings retain up to 100 named immutable definitions. A new session co
 ## Shared campaigns
 
 The GM invites an existing account into one session at a time and assigns its character IDs. Spectators can only read. A player posts a public action as an assigned character. The GM can privately record information and separately address the table. Concurrent requests carry the current event sequence. A replay retains the same player identity and operation key. A revoked player loses both read and write access. Use a dedicated projection of shared play for guests. ADR required and proposed in [ADR-335](../ADR/335-rpg-explicit-party-projection.md).
+
+## Virtual tabletop
+
+An owner publishes a bounded terrain grid with actor tokens in a `board.set` event. Players can move a visible, assigned token on their turn. Check membership under the same lock as a public message and require the observed session sequence. A `board.moved` event records the new coordinates. Replay validates the geometry and actor references without consulting mutable membership. Private tokens stay in the GM snapshot. Public labels and recent table speakers identify shared turns without exposing other character fields. An active tab polls every five seconds and reuses the session snapshot version. Pending map edits detect conflicting board changes.
+
+ADR-333 governs the continued board and ADR-335 governs player admission and visibility. No additional storage or ownership decision is required.

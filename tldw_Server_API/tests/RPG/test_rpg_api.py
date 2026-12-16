@@ -1197,6 +1197,12 @@ def test_authenticated_party_invite_action_and_revoke(monkeypatch, tmp_path):
     change = {"user_id": 52, "actor_ids": ["p"], "role": "player", "expected_version": roster["version"]}
     invited = client.post(session + "/party", json=change, headers=_headers(**{"Idempotency-Key": "invite"}))
     assert invited.status_code == 200, invited.text
+    board = {"board_id": "reef", "name": "Coast", "width": 3, "height": 3, "terrain": ["..."] * 3,
+             "tokens": [{"actor_id": "p", "x": 0, "y": 1, "label": "Pip", "hidden": False}]}
+    scene = {"event_type": "board.set", "event_payload": board}
+    placed = client.post(session + "/events", headers=_headers(**{"Idempotency-Key": "map"}),
+                         json={"events": [scene], "expected_last_event_sequence": 1})
+    assert placed.status_code == 200, placed.text
     caller.id = caller.id_int = 52
     view = client.get(shared, headers=_headers())
     assert view.status_code == 200 and "SECRET" not in view.text
@@ -1204,10 +1210,16 @@ def test_authenticated_party_invite_action_and_revoke(monkeypatch, tmp_path):
     for suffix in ("/snapshot", "/events", "/party", "/proposals", "/rules-packs", "/recap?start=1&end=1"):
         assert client.get(session + suffix, headers=_headers()).status_code == 404, suffix
     assert client.post(session + "/context", json={}, headers=_headers()).status_code == 404
-    message = {"actor_id": "p", "text": "Go north", "expected_last_event_sequence": 1}
+    message = {"actor_id": "p", "text": "Go north", "expected_last_event_sequence": 2}
     key = _headers(**{"Idempotency-Key": "move"})
     assert client.post(shared + "/actions", headers=key, json=message).status_code == 200
+    move = {"actor_id": "p", "board_id": "reef", "x": 1, "y": 0, "expected_last_event_sequence": 3}
+    assert client.post(shared + "/moves", headers=key, json=move | {"y": True}).status_code == 422
+    moved = client.post(shared + "/moves", headers=key, json=move)
+    assert moved.status_code == 200, moved.text
+    assert client.get(shared, headers=_headers()).json()["board"]["tokens"][0]["x"] == 1
     caller.id = caller.id_int = 53
+    assert client.post(shared + "/moves", headers=key, json=move).status_code == 404
     assert client.get(shared, headers=_headers()).status_code == 404
     caller.id = caller.id_int = 51
     revoke = dict(change, role="revoke", actor_ids=[], expected_version=invited.json()["version"])

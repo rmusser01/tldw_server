@@ -399,7 +399,7 @@ function Actions({
               ))}
             </select>
           </label>
-          <Integer label="Target" name="target" max={100} value={10} />
+          <Integer label="Target" name="target" max={2100} value={10} />
           <label className="col-span-2">
             Check label
             <input

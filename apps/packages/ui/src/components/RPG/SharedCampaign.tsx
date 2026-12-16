@@ -344,7 +344,10 @@ function SharedView({
             try {
               await rpg.action(key, view, actor, text)
             } catch (error) {
-              if (accessLost(error)) setDenied(true)
+              // A read-only account may still be a valid participant.
+              if (record(error) && Number(error.status) === 403) {
+                void query.refetch()
+              } else if (accessLost(error)) setDenied(true)
               throw error
             }
           }}

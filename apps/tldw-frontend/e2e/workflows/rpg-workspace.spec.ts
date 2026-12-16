@@ -28,6 +28,7 @@ test('create and resume a campaign with a keyboard at phone width', async ({ pag
   let created = false;
   let playing = false;
   const events: object[] = [];
+  let board: unknown;
   const list = (items: object[]) => ({ items, total_count: items.length, limit: 50, offset: 0 });
   await page.route('**/api/v1/rpg/**', async (route) => {
     const request = route.request();
@@ -67,21 +68,24 @@ test('create and resume a campaign with a keyboard at phone width', async ({ pag
         return send({
           snapshot_version: events.length,
           last_event_sequence: events.length,
-          snapshot: { actors: { a: { name: 'Mira' } } },
+          snapshot: { board, actors: { a: { name: 'Mira' } } },
         });
       case 'sessions/2/proposals':
         return send(list([]));
-      case 'sessions/2/events':
+      case 'sessions/2/events': {
         if (!post) return send({ items: events });
         expect(request.postDataJSON().expected_last_event_sequence).toBe(events.length);
+        const event = request.postDataJSON().events[0];
+        if (event.event_type === 'board.set') board = event.event_payload;
         events.push({
-          ...request.postDataJSON().events[0],
-          sequence_number: 1,
+          ...event,
+          sequence_number: events.length + 1,
           source_type: 'user',
         });
         session.current_snapshot_version++;
         session.last_event_sequence++;
         return send({ committed_events: events, proposal: null });
+      }
       default:
         return route.fulfill({ status: 404 });
     }
@@ -100,8 +104,19 @@ test('create and resume a campaign with a keyboard at phone width', async ({ pag
   await page.getByLabel('Session note').fill('Meet at the lighthouse');
   await page.getByRole('button', { name: 'Save note' }).press('Enter');
   await expect.poll(() => events.length).toBe(1);
+  await expect(page.getByText(/Snapshot 1 · 1 event/)).toBeVisible();
+  const createMap = page.getByRole('button', { name: 'Create map' });
+  await expect(createMap).toBeEnabled();
+  await createMap.press('Enter');
+  await page.getByLabel('Map name').fill('Lighthouse reef');
+  await page.getByLabel('Place token').selectOption('a');
+  await page.getByRole('gridcell', { name: /^C2/ }).press('Enter');
+  await expect(page.getByRole('gridcell', { name: /^C2.*Mira/ })).toBeVisible();
+  await page.getByRole('button', { name: 'Save map' }).press('Enter');
+  await expect.poll(() => events.length).toBe(2);
   await page.reload({ waitUntil: 'domcontentloaded' });
   await expect(page.getByText('Meet at the lighthouse', { exact: true })).toBeVisible();
+  await expect(page.getByRole('gridcell', { name: /^C2.*Mira/ })).toBeVisible();
   await expect
     .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
     .toBeLessThanOrEqual(390);

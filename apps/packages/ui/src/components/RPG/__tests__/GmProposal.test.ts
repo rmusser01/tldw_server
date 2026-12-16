@@ -1,3 +1,4 @@
+import { parseGmReply } from "../gm-turn"
 import { expect, it, vi } from "vitest"
 import { rpg, type RpgSession } from "@/services/tldw/rpg"
 
@@ -25,4 +26,13 @@ it("queues a saved GM interpretation with its original message and session seque
       events
     }
   })
+})
+
+it("accepts a large pool target only for a custom system", () => {
+  const payload = JSON.stringify({
+    narration: "Roll to cross",
+    check: { check_label: "Fly", dc: 1000, modifier: 0 }
+  })
+  expect(parseGmReply(payload, "custom", false)).toBeTruthy()
+  expect(parseGmReply(payload, "dnd5e_srd", false)).toBeNull()
 })

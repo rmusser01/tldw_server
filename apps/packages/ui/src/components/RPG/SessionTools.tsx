@@ -95,7 +95,8 @@ function State({
         "rolls",
         "actors",
         "encounter",
-        "memory"
+        "memory",
+        "board"
       ].includes(key) &&
       value &&
       Object.keys(value).length > 0
@@ -264,7 +265,7 @@ function Dice({ session }: { session: RpgSession }) {
                 type="number"
                 required
                 min={fate ? -4 : 0}
-                max={fate ? 12 : 100}
+                max={fate ? 12 : session.custom_rules ? 2100 : 100}
                 defaultValue={fate ? 2 : 10}
               />
             </label>

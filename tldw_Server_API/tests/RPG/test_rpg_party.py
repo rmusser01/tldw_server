@@ -47,6 +47,7 @@ def test_party_rights_projection_and_revocation(party):
     shared.action(sid, 2, "a", "Find the boat", 3, "message")
     shared.action(sid, 2, "a", "Find the boat", 3, "message")
     assert len(shared.view(sid, 3)["messages"]) == 1
+    assert shared.view(sid, 3)["actors"] == {"a": {"name": "Ari"}}
     with pytest.raises(RPGConflictError):
         shared.action(sid, 2, "a", "Other turn", 3, "other")
     assert gm.list_events(sid)[-1].source_actor_id == "user:2"

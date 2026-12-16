@@ -131,6 +131,7 @@ class RPGSnapshotState:
     notes: list[dict[str, Any]] = field(default_factory=list)
     recap: str = ""
     memory: list[dict[str, Any]] = field(default_factory=list)
+    board: dict[str, Any] = field(default_factory=dict)
     table_messages: list[dict[str, Any]] = field(default_factory=list)
     custom_rules: dict[str, Any] | None = None
     quests: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -144,7 +145,7 @@ class RPGSnapshotState:
     def for_continuation(self) -> RPGSnapshotState:
         """Project durable party and world data for serialization into a new session."""
         return RPGSnapshotState(
-            memory=self.memory, custom_rules=self.custom_rules,
+            board=self.board, memory=self.memory, custom_rules=self.custom_rules,
             encounter=self.encounter if self.encounter.get("active") else {},
             scene=self.scene, actors=self.actors, resources=self.resources,
             clocks=self.clocks, quests=self.quests, npcs=self.npcs,

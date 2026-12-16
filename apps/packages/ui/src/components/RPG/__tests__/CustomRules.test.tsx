@@ -235,6 +235,7 @@ describe("Custom party", () => {
     party({ a: hero })
     fireEvent.click(screen.getByText("Morgan"))
     set("Sheet attribute", "Sea lore")
+    expect(screen.getByLabelText("Target")).toHaveAttribute("max", "2100")
     set("Target", "6")
     set("Check label", "Find reef")
     click("Roll check")

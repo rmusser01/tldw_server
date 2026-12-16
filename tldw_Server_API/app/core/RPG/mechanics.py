@@ -34,7 +34,9 @@ class CheckRequest(BaseModel):
     check_label: str = Field(min_length=1, max_length=160)
     roll_expression: str | None = Field(default=None, min_length=1, max_length=40)
     modifier: int | None = Field(default=None, ge=-100, le=100)
-    dc: int | None = Field(default=None, ge=0, le=100)
+    # The largest homebrew pool is 20d100 plus a modifier of 100.
+    # Built-in systems enforce their own narrower targets in the adapter.
+    dc: int | None = Field(default=None, ge=0, le=2100)
     skill_bonus: int | None = Field(default=None, ge=-8, le=12)
     ladder_target: int | None = Field(default=None, ge=-4, le=12)
 

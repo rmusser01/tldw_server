@@ -1,8 +1,8 @@
-# RPG Runtime
+# RPG workspace and runtime
 
-The RPG runtime is a backend harness for tabletop roleplaying sessions. It stores campaigns, sessions, append-only events, cached snapshots, and reviewable state-change proposals in each user's ChaChaNotes database through `RPGRepository`.
+Open `/rpg` in the WebUI to run a campaign. Choose D&D 5e SRD, Pathfinder 2e or Fate Core. Add characters, run an encounter, share a map or link a saved character chat for optional GM assistance. Custom rules support games based on dice totals.
 
-It is not a virtual tabletop. It does not manage battle maps, tokens, token movement, lighting, walls, shared canvas rendering, or FoundryVTT-style scene automation. The runtime is intended to help reference rules, maintain structured session state, prepare bounded context for inference, and route state changes through explicit authority rules.
+The API stores campaigns, sessions, append-only events, snapshots and reviewable proposals in the owner's ChaChaNotes database through `RPGRepository`. Shared sessions give guests a limited view. See [Web workspace](#web-workspace), [Shared play](#shared-play) and [Virtual tabletop](#virtual-tabletop).
 
 ## Storage Model
 
@@ -33,13 +33,13 @@ Omit `continue_from` to start fresh. Both sessions must belong to the same owner
 and campaign and use the same adapter version. A changed checkpoint returns 409.
 The new session starts at event sequence zero. Its immutable snapshot zero stores
 the current scene, party, resources, inventory, NPCs, quests, clocks, locations,
-factions and open rulings. Its diagnostics identify the checkpoint. Notes, rolls,
+factions, open rulings, campaign memory, custom rules, the active encounter and the map. Its diagnostics identify the checkpoint. Notes, rolls,
 references, proposals, chat links and permissions stay local. Rebuilds start from
 this baseline and replay only the new session's events.
 
 ## Events And Snapshots
 
-Committed session state is derived from append-only events. Supported event types include scene, actor, NPC, quest, inventory, location, faction, clock, roll, note, rule reference, and ruling updates. Each event has:
+Committed session state is derived from append-only events. Supported event types include scene, actor, NPC, quest, inventory, location, faction, clock, roll, note, rule reference, ruling, encounter, accepted recap, public table message and board updates. Each event has:
 
 - `event_type`
 - `event_payload`
@@ -116,9 +116,9 @@ Review the resulting pending proposal through the usual apply/reject routes.
 
 ## Context Builder
 
-`RPGService.build_context()` creates bounded text context for inference. It combines the title, adapter, scene, recent notes and optional rules evidence with committed actors, quests, inventory, clocks, locations, factions, resources, NPCs and rulings. Query matches come first. Remaining records interleave by section and stable ID. Records that cannot fit are skipped whole and reported in the omission diagnostics. The context size is bounded between 1,000 and 24,000 characters, and diagnostics report truncation, returned character count, rules result count, and omitted sections.
+`RPGService.build_context()` creates bounded text context for inference. It combines the title, adapter or custom rules, scene, active encounter, recent table messages, accepted memory, recent notes and optional rules evidence with committed actors, quests, inventory, clocks, locations, factions, resources, NPCs and rulings. Query matches come first. Remaining records interleave by section and stable ID. Records that cannot fit are skipped whole and reported in the omission diagnostics. The context size is bounded between 1,000 and 24,000 characters, and diagnostics report truncation, returned character count, rules result count, and omitted sections.
 
-This context is intended for reference/orchestration and DM-assistant workflows. It is not a live game renderer.
+The map is available in the snapshot. The prompt builder omits map geometry and token positions.
 
 ## REST Surface
 
@@ -149,6 +149,12 @@ The REST router is registered under `/api/v1/rpg`. Current endpoints:
 | GET | `/sessions/{session_id}/rules-packs` | `rpg.sessions.read` + `media.read` | List session rules-pack refs |
 | PUT | `/sessions/{session_id}/rules-packs` | `rpg.sessions.manage` + `media.read` | Replace session rules-pack refs wholesale |
 | POST | `/sessions/{session_id}/context` | `rpg.sessions.read` + `rpg.rules.read` + `media.read` | Build bounded context for inference |
+| GET | `/sessions/{session_id}/recap` | `rpg.sessions.read` | Draft a recap for an inclusive event range |
+| GET | `/sessions/{session_id}/party` | `rpg.campaigns.read` + `rpg.sessions.read` | Read the roster as GM |
+| POST | `/sessions/{session_id}/party` | `rpg.campaigns.manage` + `rpg.sessions.manage` | Change one grant as GM |
+| GET | `/shared/{owner_id}/sessions/{session_id}` | `rpg.sessions.read` and membership | Read shared play |
+| POST | `/shared/{owner_id}/sessions/{session_id}/actions` | `rpg.sessions.manage` and player grant | Post a table message |
+| POST | `/shared/{owner_id}/sessions/{session_id}/moves` | `rpg.sessions.manage` and player grant | Move a visible assigned token |
 | GET | `/sessions/{session_id}/snapshot` | `rpg.sessions.read` | Current snapshot state, or a historical one via `?version=` |
 | POST | `/sessions/{session_id}/snapshot/rebuild` | `rpg.sessions.manage` | Rebuild the snapshot by replaying the full event log |
 | GET | `/sessions/{session_id}/proposals` | `rpg.proposals.review` | List a session's proposals with optional `status` filter |
@@ -188,20 +194,9 @@ MCP rules-pack ref tools expose the same whole-list replacement model as REST. G
 
 MCP write calls enforce a 256-character idempotency key limit. MCP rules/context queries share the 500-character query limit, lookup answer options support `mode`, `provider`, `model`, `temperature`, and `max_tokens`, context requests share the 1,000 to 24,000 character output bound, and proposal review notes share the 2,000-character limit. `mode="answer"` additionally requires `chat.completions` and a trusted MCP host marker that chat-generation token-scope, budget, and rate-limit controls have already run; otherwise it fails before lookup and does not call an LLM.
 
-## Current Non-Goals
+## Scope
 
-This runtime does not currently provide:
-
-- map, grid, token, wall, lighting, or shared tabletop rendering features
-- campaign, session, event, or proposal deletion (archive/status changes only)
-- MCP list/read/discovery tools matching the Phase-1 REST routes (Phase 3)
-- snapshot compaction or pruning of historical snapshot versions
-- a dedicated WebUI
-- bundled long-form rules prose
-- broad retrieval fallback outside attached rules sources
-- autonomous model state commits by default
-
-Those boundaries are intentional for this backend-first harness. The runtime should remain generic enough to support multiple TTRPG systems while letting tldw_server handle inference, retrieval, session memory, and reviewable orchestration.
+Archive a campaign or session to retain history. The runtime keeps historical snapshots and event records. It has no hard-delete or compaction controls. MCP supports the operations listed above. Use the REST endpoints for campaign browsing and shared play.
 
 ## Web workspace
 
@@ -270,12 +265,27 @@ The read-only route `GET /api/v1/rpg/sessions/{id}/recap?start=1&end=10` returns
 
 Use **Custom rules** on a campaign to define a named version for future sessions. Each character has 1–12 named attributes (−20 to 20), a level, abilities and a points pool. A check rolls the chosen dice, adds the selected attribute or manual modifier and compares the result to the target using the configured direction. This is a declarative subset for games based on totals. Scripts, arbitrary formulas and automatic feat effects are outside its scope.
 
-For API clients, PATCH the campaign with the expected version and a definition such as `{"expected_version":1,"custom_rules":{"name":"Tidekeepers","version":1,"dice":"2d6","attributes":["Wind","Water"],"comparison":"at_least"}}`. Dice are limited to 1–20 dice of 2–100 sides. Use `at_most` to succeed on a low result. Use a new version to change a rule. Previously selected versions remain immutable and may be reselected using the same definition. Sending null selects the base game again. Session snapshots pin the selected rules, including across continuations and rebuilds. Custom games can use attached rule sources. Built-in references are omitted.
+For API clients, PATCH the campaign with the expected version and a definition such as `{"expected_version":1,"custom_rules":{"name":"Tidekeepers","version":1,"dice":"2d6","attributes":["Wind","Water"],"comparison":"at_least"}}`. Dice are limited to 1–20 dice of 2–100 sides. Custom targets run from 0 to 2,100 to allow for a full pool and bonus. Built-in d20 targets remain 0–100. Use `at_most` to succeed on a low result. Use a new version to change a rule. Previously selected versions remain immutable and may be reselected using the same definition. Sending null selects the base game again. Session snapshots pin the selected rules, including across continuations and rebuilds. Custom games can use attached rule sources. Built-in references are omitted.
 
 ## Shared play
 
-In multi-user mode, the session owner is the GM. Open the party manager, enter another existing local account's numeric ID, and invite a spectator or assign one or more actors to a player. Give them the displayed owner/session code separately. No invitation message is sent. Each new session needs its own grants. Guests enter the code in the RPG workspace. Revocation or archiving blocks further access. Polling stops displaying a revoked view once the next access check fails.
+In multi-user mode, the session owner is the GM. Open **Manage party**, enter another existing local account's numeric ID, and invite a spectator or assign one or more actors to a player. Give them the displayed owner/session code separately. No invitation message is sent. Each new session needs its own grants. Guests enter the code in the RPG workspace. They also need the server permission `rpg.sessions.read` to view and `rpg.sessions.manage` to act. Active views check for changes about every five seconds while the tab is in front. Revocation or archiving blocks further access. Polling stops displaying a revoked view once the next access check fails.
 
-The GM's chat, sheets, raw journal, internal events, pending changes, rules, recaps and model context stay private. A guest can see the recent 50 table messages, assigned character labels, round and own turn status. Public messages include the sender's actor ID, so choose IDs suitable for sharing. Players can speak as an assigned actor. Spectators cannot write. The shared view exposes the event cursor so clients can detect changes. The owner may use the separate public message control to address the party.
+The GM's chat, sheets, raw journal, internal events, pending changes, rules, recaps and model context stay private. A guest sees up to 50 public table messages, names of assigned characters and public speakers, the round, the shared map and the current actor when publicly identified or assigned. The map hides private tokens. Hiding a token does not erase public messages or revoke a character assignment. Public messages include the sender's actor ID, so choose IDs suitable for sharing. Players can speak as an assigned actor. Spectators cannot write. The shared view exposes the event cursor so clients can detect changes. The owner may use the separate public message control to address the party.
 
 Use GET/POST on `/api/v1/rpg/sessions/{id}/party` to read or modify membership. Guests read `/api/v1/rpg/shared/{owner_id}/sessions/{id}` and post to its `/actions` child. Writes require an idempotency key and current version or event sequence. The server rechecks membership before retries and isolates each participant's operation keys.
+
+## Virtual tabletop
+
+1. Open a session with at least one character. Choose **Create map**, enter a name and set the grid size. Each dimension can be 3–20 squares.
+2. Pick **Grass**, **Water**, **Mountain** or **Wall** and paint cells. Use **Place token** to select a character, then click a square or use the arrow keys and Enter. A map supports up to 50 tokens and one token per character. Multiple characters can share a square.
+3. Mark private tokens hidden before choosing **Save map**. Everyone invited can see the map name, terrain and visible token IDs, labels and coordinates. The GM can edit terrain or move any token. A player can move a visible assigned token. During an encounter the player must also have the current turn.
+4. Select a token and its destination to move. Terrain is visual. The group adjudicates distance, obstacles and line of sight. A continued session inherits the saved map. Invite players again for the new session.
+
+The owner records `board.set` and `board.moved` through the events endpoint. A board has `board_id`, `name`, `width`, `height`, a `terrain` string per row and `tokens` with `actor_id`, `label`, `x`, `y` and `hidden`. Use `.`, `~`, `^` and `#` for grass, water, mountain and wall. The top-left square A1 is (0, 0). For example, a player's move to C2 uses the shared moves endpoint with an `Idempotency-Key` and the following body.
+
+```json
+{"board_id":"harbor","actor_id":"pilot","x":2,"y":1,"expected_last_event_sequence":14}
+```
+
+Refresh after a conflict and review the updated board before moving again. On a lost response, retry with the same key and body.

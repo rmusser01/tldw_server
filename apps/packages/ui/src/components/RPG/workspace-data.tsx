@@ -20,13 +20,15 @@ export function useRpgRead<T>(
   key: readonly unknown[],
   read: (signal: AbortSignal) => Promise<T>,
   enabled = true,
-  keepPrevious = false
+  keepPrevious = false,
+  refetchInterval: number | false = false
 ) {
   return useQuery({
     queryKey: ["rpg", getAuthConnectionRevision(), ...key],
     queryFn: ({ signal }) => read(signal),
     retry: false,
     gcTime: 0,
+    refetchInterval,
     placeholderData: keepPrevious ? (previous) => previous : undefined,
     enabled
   })
