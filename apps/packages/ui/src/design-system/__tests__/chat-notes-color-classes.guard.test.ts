@@ -21,23 +21,58 @@ const testDir = path.dirname(fileURLToPath(import.meta.url))
 const srcRoot = path.resolve(testDir, "../..")
 const appsRoot = path.resolve(srcRoot, "../../..")
 
-const roots = [
+const sharedRoots = [
   "components/Chat", "components/Notes", "components/Sidepanel/Chat",
   "components/Option/Playground", "components/Option/ChatWorkspace",
   "components/Common/Playground", "components/Common/ChatSidebar",
   "components/Common/NotesDock", "components/Common/PromptAssist",
-  "components/Common/PersonaBuddy", "components/Layouts"
+  "components/Common/PersonaBuddy", "components/Layouts", "components/Sidepanel/Notes",
+  "components/Common/QuickChatHelper", "components/Folders", "components/a11y"
 ]
 
-const sourceFiles = [
-  ...roots.flatMap(root => readdirSync(path.join(srcRoot, root), { recursive: true, encoding: "utf8" })
-    .filter(file => /\.tsx?$/.test(file) && !/(?:__tests__|\.(?:test|spec|stories)\.)/.test(file))
-    .map(file => path.join(root, file))),
-  ...readdirSync(path.join(srcRoot, "components/Common"))
-    .filter(file => /^(?:Chat|CharacterSelect|AssistantSelect|ModelSelect|McpToolSelector|Markdown|CodeBlock|TableBlock|PromptSelect).*\.tsx$/.test(file))
-    .map(file => "components/Common/" + file),
-  "routes/option-notes.tsx", "routes/option-chat.tsx", "routes/option-chat-workspace.tsx", "routes/sidepanel-chat.tsx"
+const filesUnder = (root: string) =>
+  readdirSync(path.join(appsRoot, root), { recursive: true, encoding: "utf8" })
+    .filter(file => /\.(?:tsx?|html)$/.test(file) && !/(?:__tests__|\.(?:test|spec|stories)\.)/.test(file))
+    .map(file => root + "/" + file)
+
+const commonPrefixes = [
+  "Chat", "CharacterSelect", "AssistantSelect", "ModelSelect", "McpToolSelector", "Markdown",
+  "CodeBlock", "TableBlock", "PromptSelect", "PromptSearch", "PageHelpModal", "HighlightedCode",
+  "ManagedMarkdownImage", "MyChatIdentityMenu", "CodeCopyButton"
 ]
+
+const sharedFiles = [
+  ...sharedRoots.flatMap(root => filesUnder("packages/ui/src/" + root)),
+  ...readdirSync(path.join(srcRoot, "components/Common"))
+    .filter(file => file.endsWith(".tsx") && commonPrefixes.some(prefix => file.startsWith(prefix)))
+    .map(file => "packages/ui/src/components/Common/" + file),
+  "packages/ui/src/components/Common/Settings/CurrentChatModelSettings.tsx",
+  "packages/ui/src/components/Option/Sidebar.tsx",
+  "packages/ui/src/entries/shared/AppShell.tsx",
+  ...["option-notes", "option-chat", "option-chat-workspace", "option-quick-chat-popout", "sidepanel-chat"]
+    .map(route => "packages/ui/src/routes/" + route + ".tsx")
+]
+
+const clientFiles = {
+  "tldw-frontend": [
+    ...filesUnder("tldw-frontend/pages/chat"),
+    ...filesUnder("tldw-frontend/components/chat"),
+    "tldw-frontend/pages/notes.tsx",
+    "tldw-frontend/pages/chat-workspace.tsx",
+    "tldw-frontend/pages/quick-chat-popout.tsx",
+    "tldw-frontend/components/ChatPageContent.tsx",
+    "tldw-frontend/components/layout/WebLayout.tsx",
+    "tldw-frontend/components/ui/ChatComposer.tsx",
+    "tldw-frontend/components/ui/ChatMessageList.tsx"
+  ],
+  extension: [
+    ...["options", "sidepanel"].flatMap(entry => [
+      ...filesUnder("extension/entrypoints/" + entry),
+      ...filesUnder("packages/ui/src/entries/" + entry),
+      "packages/ui/src/entries/shared/" + entry + "-app.tsx"
+    ])
+  ]
+}
 
 const authority = buildTokenAuthority({
   sources: TOKEN_SOURCE_PATHS.map(file => ({
@@ -48,12 +83,12 @@ const authority = buildTokenAuthority({
 // Tailwind resolves overloaded prefixes like text-sm and border-solid too.
 // Check complete named utilities, leaving arbitrary values to the advisory report.
 const COLOR_UTILITY =
-  /^(?:bg|text|border|ring|outline|fill|stroke|divide|placeholder|from|via|to|accent|caret|decoration|shadow)-[a-zA-Z][\w-]*(?:\/[\d.]+)?$/
+  /^(?:bg|text|border|ring|outline|fill|stroke|divide|placeholder|from|via|to|accent|caret|decoration|shadow)-[a-zA-Z][\w-]*(?:\/(?:[\d.]+|\[[\d.]+%?\]))?$/
 
-const collectCandidates = (source: string, file = "fixture.tsx") => {
+const collectCandidates = (source: string, file = "packages/ui/src/fixture.tsx") => {
   const candidates = new Map<string, Set<number>>()
   const { diagnostics } = analyzeDriftSource({
-    path: "apps/packages/ui/src/" + file, source, authority,
+    path: "apps/" + file, source, authority,
     onUtility(base: string, line: number) {
       if (!COLOR_UTILITY.test(base)) return
       const lines = candidates.get(base) ?? new Set<number>()
@@ -83,29 +118,41 @@ const generatedSelectors = async (client: string, classes: string[]) => {
   return selectors
 }
 
-describe("Chat and Notes colour classes", () => {
+const scan = (files: string[]) => {
   const locations = new Map<string, string[]>()
-  beforeAll(() => {
-    for (const file of sourceFiles.sort()) {
-      const source = readFileSync(path.join(srcRoot, file), "utf8")
-      for (const [name, lines] of collectCandidates(source, file)) {
-        const matches = locations.get(name) ?? []
-        for (const line of lines) matches.push(file + ":" + line + " " + name)
-        locations.set(name, matches)
-      }
+  for (const file of [...files].sort()) {
+    const source = readFileSync(path.join(appsRoot, file), "utf8")
+    for (const [name, lines] of collectCandidates(source, file)) {
+      const matches = locations.get(name) ?? []
+      for (const line of lines) matches.push(file + ":" + line + " " + name)
+      locations.set(name, matches)
     }
+  }
+  return locations
+}
+
+describe("Chat and Notes colour classes", () => {
+  let shared: ReturnType<typeof scan>
+  beforeAll(() => {
+    shared = scan(sharedFiles)
   }, 60_000)
 
-  it.each(["tldw-frontend", "extension"])(
+  it.each(["tldw-frontend", "extension"] as const)(
     "uses only colour utilities that the %s theme defines",
     async (client) => {
-      const candidates = [...locations.keys()]
+      const local = scan(clientFiles[client])
+      expect(local.size).toBeGreaterThan(0)
+      const candidates = [...new Set([...shared.keys(), ...local.keys()])]
       expect(candidates.length).toBeGreaterThan(10)
-      const selectors = await generatedSelectors(client, [...candidates, "bg-missing-cc12", "bg-primary/10"])
+      const selectors = await generatedSelectors(client, [
+        ...candidates, "bg-missing-cc12", "bg-primary/10", "bg-missing-cc12/[0.06]", "bg-primary/[0.06]"
+      ])
       expect(selectors.has("bg-missing-cc12")).toBe(false)
       expect(selectors.has("bg-primary/10")).toBe(true)
+      expect(selectors.has("bg-missing-cc12/[0.06]")).toBe(false)
+      expect(selectors.has("bg-primary/[0.06]")).toBe(true)
       const missing = candidates.filter(name => !selectors.has(name))
-      expect(missing.flatMap(name => locations.get(name))).toEqual([])
+      expect(missing.flatMap(name => [...(shared.get(name) ?? []), ...(local.get(name) ?? [])])).toEqual([])
     },
     30_000
   )
@@ -120,5 +167,36 @@ it("collects static class tokens without treating prose or imports as utilities"
   ].join("\n")
   expect([...collectCandidates(source).keys()].sort()).toEqual([
     "bg-popover", "border-surface", "ring-offset-missing/50", "text-primaryStrong", "text-text-muted"
+  ])
+})
+
+it("checks nested styling props and named colors with bracketed opacity", () => {
+  const source = [
+    'const props = { panelClassName: "hover:bg-missing-panel/[0.06]", label: "bg-title" }',
+    'const view = <Panel {...props} iconClassName="text-missing-icon" className="bg-primary/[0.06] text-[13px]" />',
+    'const other = <Panel {...props} panelClassName="bg-surface" />'
+  ].join("\n")
+  expect([...collectCandidates(source).entries()]).toEqual([
+    ["bg-missing-panel/[0.06]", new Set([1])],
+    ["text-missing-icon", new Set([2])],
+    ["bg-primary/[0.06]", new Set([2])],
+    ["bg-surface", new Set([3])]
+  ])
+})
+
+it("reads extension HTML classes without scanning script strings", () => {
+  const html = '<!doctype html>\n<body class="bg-bg dark:text-missing"><script>const label = "text-ignore"</script></body>'
+  expect([...collectCandidates(html, "extension/entrypoints/sidepanel/index.html")]).toEqual([
+    ["bg-bg", new Set([2])], ["text-missing", new Set([2])]
+  ])
+})
+
+it("checks Ant Design slot values and skips slot names and overridden classes", () => {
+  const source = [
+    'const slots = { root: "bg-old", body: "text-body" }',
+    'const view = <Drawer classNames={{ ...slots, root: "bg-missing", "border-slot": active ? "text-danger" : "text-text" }} />'
+  ].join("\n")
+  expect([...collectCandidates(source).keys()].sort()).toEqual([
+    "bg-missing", "text-body", "text-danger", "text-text"
   ])
 })

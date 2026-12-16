@@ -629,3 +629,13 @@ const badge = cva('', {...{...replaced}})`
     expect(result.diagnostics).toEqual([expect.objectContaining({severity: "coverage", code: "dynamic-styling"})])
   })
 })
+
+it("reports type drift on nested styling props while respecting JSX overrides", () => {
+  const result = analyze([
+    'const props = { panelClassName: "text-[17px]", label: "text-[22px]" }',
+    'const view = <Panel {...props} panelClassName="text-body" iconClassName="sm:text-[14px]" />'
+  ].join("\n"))
+  expect(result.findings.map(f => [f.rule, f.value])).toEqual([
+    ["arbitrary-font-size", "sm:text-[14px]"]
+  ])
+})

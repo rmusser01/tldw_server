@@ -30,7 +30,8 @@ const allowed = new Set([
 ])
 const colorFunctions = new Set(["rgb", "rgba", "hsl", "hsla", "hwb", "lab", "lch", "oklab", "oklch", "color", "color-mix", "light-dark"])
 const compositions = new Set(["cn", "clsx", "classNames", "cva"])
-const jsxStylingProps = new Set(["className", "class", "style"])
+const isJsxStylingProp = name =>
+  name === "class" || name === "className" || name === "classNames" || name === "style" || name.endsWith("ClassName")
 const classWhitespace = /[ \t\n\r\f]/
 const layoutProperty = /^(?:(?:min-|max-)?(?:width|height|inline-size|block-size)|(?:margin|padding|inset)(?:-(?:top|right|bottom|left|inline|block)(?:-(?:start|end))?)?|(?:row-|column-)?gap|top|right|bottom|left|z-index|grid-template(?:-columns|-rows|-areas)?)$/
 const radiusProperty = /^border-(?:(?:top-left|top-right|bottom-left|bottom-right|start-start|start-end|end-start|end-end)-)?radius$/
@@ -115,7 +116,7 @@ export function analyzeDriftSource({ path, source, authority, onUtility }) {
   const result = { findings: [], definitions: [...definitions].sort((a, b) => a.start - b.start || a.end - b.end), diagnostics: [] }
   const seen = new Set()
   const scriptKind = /\.(?:tsx|jsx|js)$/.test(path) ? ts.ScriptKind.TSX : ts.ScriptKind.TS
-  const ast = path.endsWith(".css") ? null : ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, scriptKind)
+  const ast = /\.(?:css|html)$/.test(path) ? null : ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, scriptKind)
   const lineStarts = [0]
   if (!ast) for (let i = 0; i < source.length; i++) if (source[i] === "\n") lineStarts.push(i + 1)
   function location(offset) {
@@ -310,7 +311,18 @@ export function analyzeDriftSource({ path, source, authority, onUtility }) {
     }
   }
 
-  if (!ast) {
+  if (path.endsWith(".html")) {
+    // JSDOM parses markup without executing scripts or loading external resources.
+    const dom = new JSDOM(source, { includeNodeLocations: true })
+    for (const element of dom.window.document.querySelectorAll("[class]")) {
+      const attr = dom.nodeLocation(element)?.attrs?.class
+      if (!attr) continue
+      const value = element.getAttribute("class")
+      const index = source.slice(attr.startOffset, attr.endOffset).indexOf(value)
+      classes(value, i => index < 0 ? attr.startOffset : attr.startOffset + index + i, element.localName)
+    }
+    dom.window.close()
+  } else if (!ast) {
     try {
       const root = postcss.parse(source, { from: path })
       const cssOwner = node => {
@@ -471,7 +483,7 @@ export function analyzeDriftSource({ path, source, authority, onUtility }) {
             properties.clear()
             unknown = true
           } else {
-            if (context === "JSX prop" && jsxStylingProps.has(name)) jsxPropertyMembers.add(prop)
+            if (context === "JSX prop" && isJsxStylingProp(name)) jsxPropertyMembers.add(prop)
             properties.set(name, prop)
           }
         }
@@ -530,7 +542,9 @@ export function analyzeDriftSource({ path, source, authority, onUtility }) {
         for (const [name, prop] of effectiveProperties(node, visited).properties) {
           if (!ts.isPropertyAssignment(prop) && !ts.isShorthandPropertyAssignment(prop)) { unresolved(prop, "class map"); continue }
           const value = ts.isPropertyAssignment(prop) ? prop.initializer : prop.name
-          if (mode === "options") {
+          // Ant Design classNames maps semantic slots to classes, unlike a cn() condition map.
+          if (mode === "slots") classExpression(value, nextVisited, "slots", separators)
+          else if (mode === "options") {
             if (name === "variants") classExpression(value, nextVisited, "variants", separators)
             else if (name === "compoundVariants") classExpression(value, nextVisited, "compound", separators)
           } else if (mode === "variants") classExpression(value, nextVisited, "variant-values", separators)
@@ -629,11 +643,11 @@ export function analyzeDriftSource({ path, source, authority, onUtility }) {
           const spread = effectiveProperties(prop.expression, new Set(), "JSX prop")
           if (spread.unknown) properties.clear()
           for (const [name, member] of spread.properties) {
-            if (jsxStylingProps.has(name)) properties.set(name, member)
+            if (isJsxStylingProp(name)) properties.set(name, member)
           }
         } else {
           const name = prop.name.getText(ast)
-          if (jsxStylingProps.has(name)) properties.set(name, prop)
+          if (isJsxStylingProp(name)) properties.set(name, prop)
         }
       }
       for (const [name, prop] of properties) {
@@ -646,6 +660,7 @@ export function analyzeDriftSource({ path, source, authority, onUtility }) {
         else if (ts.isShorthandPropertyAssignment(prop)) value = prop.name
         else { unresolved(prop, "JSX prop"); continue }
         if (name === "style") styleExpression(value)
+        else if (name === "classNames") classExpression(value, new Set(), "slots")
         else classExpression(value)
       }
     }
@@ -661,7 +676,7 @@ export function analyzeDriftSource({ path, source, authority, onUtility }) {
       let parent = call.parent
       for (; parent; parent = parent.parent) {
         if (jsxPropertyMembers.has(parent) || ts.isJsxSpreadAttribute(parent) ||
-          ts.isJsxAttribute(parent) && jsxStylingProps.has(parent.name.getText(ast))) break
+          ts.isJsxAttribute(parent) && isJsxStylingProp(parent.name.getText(ast))) break
       }
       if (!parent) classExpression(call)
     }
