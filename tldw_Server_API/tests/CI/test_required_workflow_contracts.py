@@ -1690,6 +1690,7 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
             "tldw_Server_API/tests/Workspaces/test_workspace_note_edits.py",
             "tldw_Server_API/tests/Workspaces/test_workspace_migration_creation.py",
             "tldw_Server_API/tests/Workspaces/test_research_quick_note_links.py",
+            "tldw_Server_API/tests/Workspaces/test_workspace_probe_concurrency.py",
             "tldw_Server_API/tests/Workspaces/test_workspace_research_runs.py",
             "tldw_Server_API/tests/Workspaces/test_workspace_source_preview.py",
             "tldw_Server_API/tests/Workspaces/test_workspace_source_saved_views_api.py",
@@ -1697,7 +1698,6 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
             "tldw_Server_API/tests/Workspaces/test_scratch_diff_pty_worktree_horizon3.py",
             "tldw_Server_API/tests/Workspaces/test_workspace_instructions_and_rls_horizon3.py",
             "tldw_Server_API/tests/Workspaces/test_workspace_tool_preview.py",
-            "tldw_Server_API/tests/Workspaces/test_workspace_probe_concurrency.py",
             "tldw_Server_API/tests/Workspaces/test_workspace_upsert_owner_boundary.py",
         }
         auth_db_files = {
