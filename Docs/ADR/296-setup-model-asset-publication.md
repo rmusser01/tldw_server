@@ -22,6 +22,8 @@ Setup keeps the lock and its versioned inventory in `.tldw-setup-assets/<destina
 
 An ordinary retry repairs missing or truncated managed files and carries independent additions into a repaired voice tree. Operators can explicitly force a full replacement or a different source. A nonempty file or tree without a matching inventory keeps the pre-upgrade offline skip behavior. This preserves externally installed ONNX variants. A pre-upgrade partial copy without an inventory needs an explicit forced refresh. File-size checks establish structural completeness and do not authenticate upstream content.
 
+On POSIX, a directory listing can open the old tree just before the exchange and read its entries afterwards. Setup keeps the displaced voice tree under the destination's metadata directory until the next populated-directory refresh. Under the publication lock, it reclaims only directories bearing its previous-generation marker. This costs space for one extra voice tree. A handle held across multiple refreshes has no snapshot guarantee. Single model files and Windows publication retain their existing cleanup behavior.
+
 ## Alternatives considered
 
 | Approach | Tradeoff |

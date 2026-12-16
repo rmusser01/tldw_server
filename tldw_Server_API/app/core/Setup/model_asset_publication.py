@@ -176,6 +176,30 @@ def _preserve_additions(old: Path, staged: Path, managed: dict[str, int]) -> Non
             raise ValueError(f"Cannot preserve special operator asset: {relative}")
 
 
+def _exchange_preserving_readers(staged: Path, destination: Path) -> None:
+    """Keep one displaced POSIX tree for readers that opened it before the exchange."""
+    state = staged.parent.parent
+    owner = b"tldw-setup-previous-v1"
+    for previous in state.glob("*.previous"):
+        marker = previous / "setup-owner"
+        if previous.is_symlink() or marker.is_symlink():
+            continue
+        if marker.is_file() and marker.read_bytes() == owner:
+            shutil.rmtree(previous)
+
+    # Prepare the exchange outside the temporary stage. Even a process exit immediately
+    # after the swap must leave the old directory entries intact for open handles.
+    previous = Path(tempfile.mkdtemp(dir=state, suffix=".previous"))
+    incoming = previous / "asset"
+    try:
+        (previous / "setup-owner").write_bytes(owner)
+        staged.rename(incoming)
+        _exchange(incoming, destination)
+    except OSError:
+        shutil.rmtree(previous)
+        raise
+
+
 def _publish_tree(staged: Path, destination: Path) -> None:
     if destination.is_dir() and not any(destination.iterdir()):
         # POSIX replaces an empty directory. Windows requires an empty target to be removed first.
@@ -189,7 +213,10 @@ def _publish_tree(staged: Path, destination: Path) -> None:
             return
         os.replace(staged, destination)
     elif destination.exists():
-        _exchange(staged, destination)
+        if os.name == "posix":
+            _exchange_preserving_readers(staged, destination)
+        else:
+            _exchange(staged, destination)
     else:
         os.replace(staged, destination)
 

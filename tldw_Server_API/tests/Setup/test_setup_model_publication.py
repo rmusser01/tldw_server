@@ -219,6 +219,7 @@ def test_native_exchange_error_keeps_prior_inventory_and_live_tree(tmp_path, hub
         failed.setattr(publication, "_exchange", unavailable)
         with pytest.raises(OSError, match="cannot exchange"):
             fetch("tree", dest)
+    assert not list(tmp_path.rglob("*.previous"))
     assert (dest / "one.bin").read_bytes() == b"voice one"
     fetch("tree", dest)
     assert len(calls) == 2
@@ -294,6 +295,33 @@ def test_native_process_lock_and_orphan_recovery(tmp_path, hub, crash):
     assert log.read_text().splitlines() == ["first"]
     assert (dest / "two.bin").read_bytes() == b"voice two"
     assert not list(tmp_path.rglob("*.stage"))
+
+
+@pytest.mark.skipif(os.listdir not in os.supports_fd, reason="Directory handles require POSIX listdir")
+def test_open_directory_survives_refresh_and_only_one_previous_tree_is_retained(tmp_path, hub, monkeypatch):
+    """A reader may open the directory before the swap and enumerate it after cleanup."""
+    cache, _calls = hub
+    dest = tmp_path / "voices"
+    fetch("tree", dest)
+    state = tmp_path / ".tldw-setup-assets" / "voices"
+    unrelated = state / "user.previous"
+    unrelated.mkdir()
+    (unrelated / "keep").touch()
+    (tmp_path / "marker").write_bytes(b"tldw-setup-previous-v1")
+    (unrelated / "setup-owner").symlink_to(tmp_path / "marker")
+    monkeypatch.setenv("TLDW_SETUP_FORCE_DOWNLOADS", "1")
+    for before, after in [("one.bin", "three.bin"), ("three.bin", "four.bin")]:
+        (cache / "voices" / before).rename(cache / "voices" / after)
+        fd = os.open(dest, os.O_RDONLY)
+        try:
+            fetch("tree", dest)
+            assert set(os.listdir(fd)) == {before, "two.bin"}
+        finally:
+            os.close(fd)
+        assert set(os.listdir(dest)) == {after, "two.bin"}
+        assert (unrelated / "keep").is_file()
+        assert len(list(state.rglob("two.bin"))) == 1
+        assert not list(state.glob("*.stage"))
 
 
 def test_readers_always_see_an_entire_generation_during_native_directory_swap(tmp_path, hub, monkeypatch):
