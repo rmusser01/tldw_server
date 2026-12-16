@@ -106,6 +106,9 @@ export interface VNAssetItem {
   generation_job_id?: string | null;
   depth_kind?: string | null;
   parent_item_id?: number | null;
+  has_alpha?: boolean | null;
+  trim_status?: string;
+  crop_box?: Record<string, number> | null;
 }
 
 export interface VNAssetGenerationRequest {

@@ -62,8 +62,8 @@ async def _record_dict_response_usage(
     provider_name: str,
     model_name: str,
     started_at: float,
-) -> None:
-    """Record token and durable usage for one validated dict response."""
+) -> int:
+    """Record usage once and return the same token count for settlement."""
 
     from tldw_Server_API.app.core.Chat.chat_service import (
         _CHAT_NONCRITICAL_EXCEPTIONS,
@@ -71,8 +71,10 @@ async def _record_dict_response_usage(
         _extract_text_from_content,
     )
 
+    total = 0
     choices = response.get("choices")
     usage = _llm_usage_normalizer.usage_with_service_tier(response)  # OpenAI reports service_tier beside usage
+    normalized_usage = None
     if usage:
         try:
             normalized_usage = _llm_usage_normalizer.normalize_llm_usage(
@@ -80,8 +82,18 @@ async def _record_dict_response_usage(
                 usage=usage if isinstance(usage, dict) else None,
                 choices=choices if isinstance(choices, list) else None,
             )
+        except _CHAT_NONCRITICAL_EXCEPTIONS:
+            return total
+
+    # A zero-only usage block cannot account for a completed durable turn.
+    # Choose the estimate before emitting metrics or recording usage.
+    if normalized_usage is not None and (
+        normalized_usage.total_tokens > 0 or not cst.selected_durable_text_only
+    ):
+        try:
             prompt_tokens = normalized_usage.input_tokens
             completion_tokens = normalized_usage.output_tokens
+            total = normalized_usage.total_tokens
             cst.metrics.track_tokens(
                 prompt_tokens=prompt_tokens,
                 completion_tokens=completion_tokens,
@@ -113,7 +125,7 @@ async def _record_dict_response_usage(
                 latency_ms=int((_time.time() - started_at) * 1000),
                 prompt_tokens=prompt_tokens,
                 completion_tokens=completion_tokens,
-                total_tokens=normalized_usage.total_tokens,
+                total_tokens=total,
                 request_id=(
                     cst.request.headers.get("X-Request-ID") if cst.request else None
                 )
@@ -130,7 +142,7 @@ async def _record_dict_response_usage(
             )
         except _CHAT_NONCRITICAL_EXCEPTIONS:
             pass
-        return
+        return total
 
     try:
         try:
@@ -143,6 +155,7 @@ async def _record_dict_response_usage(
             if response_choices
             else max(0, len(_extract_text_from_content(content)) // 4)
         )
+        total = int(prompt_tokens + completion_tokens)
         cst.metrics.track_tokens(
             prompt_tokens=int(prompt_tokens),
             completion_tokens=int(completion_tokens),
@@ -173,7 +186,7 @@ async def _record_dict_response_usage(
             latency_ms=int((_time.time() - started_at) * 1000),
             prompt_tokens=int(prompt_tokens),
             completion_tokens=int(completion_tokens),
-            total_tokens=int(prompt_tokens + completion_tokens),
+            total_tokens=total,
             request_id=(cst.request.headers.get("X-Request-ID") if cst.request else None)
             or (_chat_exceptions.get_request_id() or None),
             conversation_id=(
@@ -187,6 +200,7 @@ async def _record_dict_response_usage(
         )
     except _CHAT_NONCRITICAL_EXCEPTIONS:
         pass
+    return total
 
 
 async def _record_provider_use_after_cancel(cst: "NonStreamCall", result: Any) -> None:

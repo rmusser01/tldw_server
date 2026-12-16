@@ -789,7 +789,7 @@ async def test_main_loads_the_override_store_before_taking_jobs(authnz_users_db,
             order.append("run")
 
     monkeypatch.setattr(overrides, "standalone_llm_provider_overrides", lambda: _RecordingStore(order))
-    monkeypatch.setattr(gateway_hooks, "register_moderation_gateway_hooks", lambda: order.append("hooks"))
+    monkeypatch.setattr(gateway_hooks, "register_moderation_gateway_hooks", lambda *, worker: order.append("hooks" if worker else "api"))
     monkeypatch.setattr(jobs_worker, "WorkerSDK", _SDK)
     monkeypatch.setattr(jobs_worker, "_jobs_manager", lambda: object())
 
@@ -891,7 +891,7 @@ async def test_main_stops_before_the_store_when_the_api_users_db_is_missing(auth
 
     order: list[str] = []
     monkeypatch.setattr(overrides, "standalone_llm_provider_overrides", lambda: _RecordingStore(order))
-    monkeypatch.setattr(gateway_hooks, "register_moderation_gateway_hooks", lambda: None)
+    monkeypatch.setattr(gateway_hooks, "register_moderation_gateway_hooks", lambda *, worker: None)
     monkeypatch.setattr(jobs_worker, "_jobs_manager", lambda: pytest.fail("a job manager was built"))
     messages: list[str] = []
     sink = loguru_logger.add(lambda message: messages.append(str(message)), level="ERROR")
@@ -929,7 +929,7 @@ async def test_main_fails_closed_when_the_store_raises(authnz_users_db, monkeypa
 
     authnz_users_db.touch()
     monkeypatch.setattr(overrides, "standalone_llm_provider_overrides", _UnreadableStore)
-    monkeypatch.setattr(gateway_hooks, "register_moderation_gateway_hooks", lambda: None)
+    monkeypatch.setattr(gateway_hooks, "register_moderation_gateway_hooks", lambda *, worker: None)
     monkeypatch.setattr(jobs_worker, "WorkerSDK", lambda *_a, **_k: pytest.fail("the worker SDK was built"))
     monkeypatch.setattr(jobs_worker, "_jobs_manager", lambda: object())
     messages: list[str] = []
