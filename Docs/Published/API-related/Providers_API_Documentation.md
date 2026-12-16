@@ -158,6 +158,32 @@ llama.cpp capability example:
   change it. A request without credentials, and a user with no such key, get the server's listing.
 - The same applies to `/llm/providers/{provider_name}`, `/llm/models` and `/llm/models/metadata`.
 
+#### When provider overrides take effect
+
+Each catalog request uses one snapshot of provider overrides. If policy hides the default model, the catalog
+uses the first visible model as the default, or returns `null` if none remain. When the model list is restricted,
+the per-provider `tokenizers` map contains only visible models and is `null` when no entries remain.
+
+If discovery outlasts the original snapshot’s maximum age, the request falls back to the local catalog and
+reports `credential_store_unavailable`. A concurrent refresh supplies the next request with fresh policy
+without extending the previous request’s deadline.
+
+An admin override PUT changes only the supplied fields. Supplying `config` replaces that object. An empty
+`allowed_models` list clears the allowlist. Set `clear_api_key` to `true` to remove the stored key and its
+hint. If concurrent changes prevent a credential update, the server returns `409`. Read the current override
+before retrying.
+
+An admin write refreshes the worker that handled it. Other workers refresh from the shared AuthNZ database
+every 5 seconds by default (`TLDW_LLM_PROVIDER_OVERRIDE_REFRESH_INTERVAL_SECONDS`), plus the time to load the
+snapshot. A read can also trigger a background refresh once that interval has elapsed. The default database
+read timeout is 10 seconds (`TLDW_LLM_PROVIDER_OVERRIDE_REFRESH_TIMEOUT_SECONDS`).
+
+Workers refuse calls that depend on policy until the first successful load, after a failed refresh, or when
+a snapshot reaches its maximum age (30 seconds by default, `TLDW_LLM_PROVIDER_OVERRIDE_MAX_STALE_SECONDS`,
+always at least the refresh interval). A successful read of an empty table clears the overrides. An admin
+read or write that cannot verify the refreshed policy returns `503`. A write may already have committed,
+so check the current override before retrying it.
+
 ### 3) GET /api/v1/llm/providers/{provider_name}
 - Summary: Details for a single provider.
 - Path params: `provider_name` (e.g., `openai`, `anthropic`)

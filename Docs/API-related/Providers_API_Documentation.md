@@ -161,8 +161,8 @@ llama.cpp capability example:
 #### When provider overrides take effect
 
 Each catalog request uses one snapshot of provider overrides. If policy hides the default model, the catalog
-uses the first visible model as the default, or returns `null` if none remain. The per-provider `tokenizers`
-map contains only visible models and is `null` when no tokenizer entries remain.
+uses the first visible model as the default, or returns `null` if none remain. When the model list is restricted,
+the per-provider `tokenizers` map contains only visible models and is `null` when no entries remain.
 
 If discovery outlasts the original snapshot’s maximum age, the request falls back to the local catalog and
 reports `credential_store_unavailable`. A concurrent refresh supplies the next request with fresh policy
