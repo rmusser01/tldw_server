@@ -25,6 +25,8 @@ XLSX cells accept strings, finite numbers within the workbook range, booleans an
 
 In `[Image-Generation]`, `acquisition_max_bytes` defaults to 16 MiB (16777216 bytes). This limit applies independently to each provider JSON response, downloaded or local image, decoded payload and converted file. Allow room for base64 and JSON overhead when configuring providers that return embedded images. Raster dimensions must fit `max_pixels` and the shared 16777216-pixel ceiling.
 
+Generated PNGs must end with a complete IEND chunk and its valid checksum. A CMYK JPEG can be returned unchanged for JPEG output or converted to RGB for PNG output.
+
 The separate `inline_max_bytes` setting defaults to 4000000 bytes for images. Durable workflow files may exceed this threshold. The public image export endpoint still requires inline delivery. Raising its threshold alone cannot increase the acquisition limit.
 
 ## Verification

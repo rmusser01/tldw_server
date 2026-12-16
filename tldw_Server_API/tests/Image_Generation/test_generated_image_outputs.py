@@ -139,6 +139,18 @@ def test_provider_raster_and_mime_match_request(make_backend, module, actual, cl
 
 
 @pytest.mark.parametrize("module", PROVIDERS)
+def test_cmyk_jpeg_is_converted_to_rgb_png(make_backend, module):
+    """A supported JPEG can be encoded in a color space PNG cannot store."""
+    source = io.BytesIO()
+    Image.new("CMYK", (3, 2), (0, 255, 255, 0)).save(source, format="JPEG")
+    backend, _ = make_backend(module, source.getvalue(), "image/png")
+    result = backend.generate(request_for(backend, "png"))
+    with Image.open(io.BytesIO(result.content)) as image:
+        assert (result.content_type, image.format, image.mode) == ("image/png", "PNG", "RGB")  # nosec B101 - pytest result
+        assert image.getpixel((0, 0)) == (255, 0, 0)  # nosec B101 - verify color after conversion
+
+
+@pytest.mark.parametrize("module", PROVIDERS)
 def test_matching_signature_alone_cannot_publish_an_image(make_backend, module):
     backend, _ = make_backend(module, raster("PNG")[:45], "image/png")
     with pytest.raises(ImageGenerationError, match="invalid image content"):
@@ -172,6 +184,8 @@ def test_provider_precedence_and_ignored_text(make_backend, module):
         {"images": ["data:image/png;base64,***"]},
         {"message": {"content": "no image"}},
         {"images": [data_url(raster("PNG")[:45])]},
+        {"images": [data_url(raster("PNG")[:-1])]},
+        {"images": [data_url(raster("PNG")[:-4] + bytes(4))]},
     ],
 )
 @pytest.mark.asyncio

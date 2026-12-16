@@ -23,6 +23,10 @@ except Exception:  # pragma: no cover - optional dependency guard
     Image = None  # type: ignore
 
 
+# Pillow stops verification at IEND before checking its fixed zero length and CRC.
+_PNG_END_CHUNK = b"\x00\x00\x00\x00IEND\xae\x42\x60\x82"
+
+
 def decode_data_url(data_url: str, *, max_bytes: int | None = None) -> tuple[bytes, str]:
     header, _, encoded = data_url.partition(",")
     if not header.startswith("data:"):
@@ -163,7 +167,7 @@ def validate_and_convert_image_output(
     if requested_format not in formats:
         raise ImageGenerationError(f"unsupported output format: {requested_format}")
     actual = format_from_bytes(content)
-    if actual is None:
+    if actual is None or (actual == "png" and not content.endswith(_PNG_END_CHUNK)):
         raise ImageGenerationError("invalid image content")
     if Image is None:
         raise ImageGenerationError("Pillow is required for image validation")
@@ -182,7 +186,7 @@ def validate_and_convert_image_output(
             image.load()
             if requested_format == actual:
                 return content, content_type_for_format(actual)
-            if requested_format == "jpg" and image.mode != "RGB":
+            if image.mode == "CMYK" or (requested_format == "jpg" and image.mode != "RGB"):
                 image = image.convert("RGB")
             elif requested_format == "png" and image.mode == "P":
                 image = image.convert("RGBA")
