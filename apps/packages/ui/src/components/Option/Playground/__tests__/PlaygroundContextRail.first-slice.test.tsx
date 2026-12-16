@@ -262,9 +262,12 @@ describe("PlaygroundContextRail first-slice controls", () => {
     renderRail({ compositionPreviewSummary: compositionSummary() });
     const rail = screen.getByTestId("playground-context-rail");
     for (const title of ["Instructions", "Sources", "Conversation"]) {
+      expect(within(rail).getByRole("heading", { name: title })).toHaveClass("text-body");
       const toggle = within(rail).getByRole("button", {
         name: `Collapse ${title}`,
       });
+      expect(toggle).toHaveClass("min-h-11");
+      expect(within(toggle).getByText(title)).toHaveClass("break-words");
       const panel = document.getElementById(
         toggle.getAttribute("aria-controls")!,
       );

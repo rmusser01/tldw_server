@@ -9,7 +9,7 @@ export type CockpitRailTone =
 export const cockpitRailStyles = {
   stack: "flex min-w-0 flex-col text-sm",
   section: "min-w-0 border-b border-border/70 pb-4 pt-2 last:border-b-0",
-  heading: "text-sm font-semibold text-text",
+  heading: "text-body font-semibold text-text",
   value: "mt-1 text-sm font-medium text-text",
   muted: "mt-1 text-xs text-text-muted",
   action:
