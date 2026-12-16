@@ -9,6 +9,7 @@ import { useWorkspaceChatCheckpoint } from "@/hooks/chat/useWorkspaceChatCheckpo
 import type { HistoryTurnRecovery } from "@/db/dexie/types"
 import {
   type ChatSubmitResult,
+  chatSubmitFailed,
   isChatSubmitSuccess,
   normalizeChatSubmitResult
 } from "@/hooks/chat/chat-action-utils"
@@ -32,7 +33,7 @@ import type {
   EffectiveWorkspaceAssistantDefault,
   WorkspacePersonaMemoryMode
 } from "@/types/workspace"
-import { sanitizeServerErrorMessage } from "@/utils/server-error-message"
+import { describeWorkspaceChatError } from "@/utils/server-error-message"
 import { isGreetingMessageType } from "@/utils/character-greetings"
 
 import { ContextStagingCard } from "./ContextStagingCard"
@@ -211,6 +212,8 @@ export const WorkspaceChatPanel = ({
   const { t } = useTranslation("playground")
   const transcriptLabel = workspaceName ? `${workspaceName} chat` : "Workspace chat"
   const composerRef = React.useRef<HTMLTextAreaElement>(null)
+  const modelGroupRef = React.useRef<HTMLDivElement>(null)
+  const reloadModelsRef = React.useRef<HTMLButtonElement>(null)
   const retryModelRef = React.useRef<HTMLSelectElement>(null)
   const retryModelId = React.useId()
   const requestInFlight = React.useRef(false)
@@ -246,7 +249,7 @@ export const WorkspaceChatPanel = ({
     ? "#ffffff"
     : "#000000"
   const [modelsLoading, setModelsLoading] = React.useState(false)
-  const [modelsError, setModelsError] = React.useState<string | null>(null)
+  const [modelFailure, setModelFailure] = React.useState<{ error: unknown } | null>(null)
   const [detailRunId, setDetailRunId] = React.useState<string | null>(null)
   const normalizedWorkspaceId = React.useMemo(
     () => normalizeWorkspaceId(workspaceId),
@@ -429,29 +432,41 @@ export const WorkspaceChatPanel = ({
       return
     }
     setSettledAttempt(null)
-    setSendError(intentionalSkip ? null : result.status === "failed" ? result.errorMessage || "Send failed" : result.status === "skipped" ? result.reason : null)
+    const interrupted = !unreplacedTurn && turn.assistant?.generationInfo?.streamTransportInterrupted === true
+    let guidance: string | null = null
+    if (result.status === "failed") guidance = result.recoveryMessage?.trim() || null
+    if (!guidance && !intentionalSkip) {
+      if (interrupted) {
+        guidance = t("common:requestError.workspaceInterrupted", { defaultValue: "The reply was interrupted. Review the partial reply before trying again." })
+      } else if (result.status === "failed" || result.status === "skipped") {
+        guidance = describeWorkspaceChatError("send", result.status === "failed" ? result.errorMessage : result.reason, t)
+      }
+    }
+    setSendError(guidance)
     setFailedTurn(capturedTurn)
-  }, [assistantKey, messages, normalizedWorkspaceId, serverChatId, settledAttempt])
+  }, [assistantKey, messages, normalizedWorkspaceId, serverChatId, settledAttempt, t])
 
   React.useEffect(() => {
-    if (!modelPickerOpen) return
+    if (!modelPickerOpen || !modelsLoading) return
     let cancelled = false
-    setModelsLoading(true)
-    setModelsError(null)
+    modelGroupRef.current?.focus()
+    setModelFailure(null)
     setRetryModels([])
-    void fetchChatModels({ returnEmpty: true }).then((models) => {
+    void fetchChatModels({ requireFresh: true }).then((models) => {
       if (!cancelled) setRetryModels(models)
     }).catch((error) => {
-      if (!cancelled) setModelsError(sanitizeServerErrorMessage(error, "Unable to load models"))
+      if (!cancelled) setModelFailure({ error })
     }).finally(() => {
       if (!cancelled) setModelsLoading(false)
     })
     return () => { cancelled = true }
-  }, [modelPickerOpen])
+  }, [modelPickerOpen, modelsLoading])
 
   React.useEffect(() => {
-    if (modelPickerOpen && !modelsLoading) retryModelRef.current?.focus()
-  }, [modelPickerOpen, modelsLoading])
+    if (!modelPickerOpen || modelsLoading || document.activeElement !== modelGroupRef.current) return
+    const target = retryModels.length ? retryModelRef.current : reloadModelsRef.current
+    target?.focus()
+  }, [modelPickerOpen, modelsLoading, retryModels])
 
   React.useEffect(() => {
     onRuntimeStateChange?.({
@@ -603,10 +618,13 @@ export const WorkspaceChatPanel = ({
       }
       if (activeTurnRef.current !== attempt) return
       if (!attempt.request.requestOverrides.requestScope) {
-        setSendError(sanitizeServerErrorMessage(error, "Unable to resolve the server and account. Reconnect and retry."))
+        setSendError(describeWorkspaceChatError("scope", error, t))
         return
       }
-      setSettledAttempt({ attempt, result: { status: "failed", errorMessage: "Send failed" } })
+      setSettledAttempt({
+        attempt,
+        result: chatSubmitFailed("Send failed", { recoveryMessage: describeWorkspaceChatError("send", error, t) })
+      })
     } finally {
       if (!attempt || activeTurnRef.current === attempt) requestInFlight.current = false
       if (activeTurnRef.current === attempt) setPreparationPending(false)
@@ -633,6 +651,7 @@ export const WorkspaceChatPanel = ({
     setDraft,
     stagedSources,
     trimmedDraft,
+    t,
     temporaryChat,
     usingWorkspaceAssistant
   ])
@@ -690,8 +709,8 @@ export const WorkspaceChatPanel = ({
         regenerateFromMessage: failedAssistant,
         serverChatIdOverride: attempt.conversationId
       }))
-    } catch {
-      result = { status: "failed", errorMessage: "Send failed" }
+    } catch (error) {
+      result = chatSubmitFailed("Send failed", { recoveryMessage: describeWorkspaceChatError("send", error, t) })
     } finally {
       if (activeTurnRef.current === attempt) {
         requestInFlight.current = false
@@ -721,6 +740,7 @@ export const WorkspaceChatPanel = ({
           failedTurn?.request.requestOverrides.currentChatModelSettings.apiProvider ?? "",
           failedTurn?.request.requestOverrides?.selectedModel ?? ""
         ]))
+        setModelsLoading(true)
         setModelPickerOpen(true)
       }
     },
@@ -841,6 +861,8 @@ export const WorkspaceChatPanel = ({
         {modelPickerOpen && ownsFailedTurn && !usesProtectedRecovery ? (
           <div
             role="group"
+            ref={modelGroupRef}
+            tabIndex={-1}
             aria-label="Failed request model"
             className="flex flex-wrap items-end gap-2"
             onKeyDown={(event) => {
@@ -889,9 +911,27 @@ export const WorkspaceChatPanel = ({
                 composerRef.current?.focus()
               }}
             ><X size={18} aria-hidden="true" /></button>
-            {modelsLoading ? <p role="status" className="w-full text-sm">Loading models</p> : null}
-            {modelsError || (!modelsLoading && retryModels.length === 0) ? (
-              <p role="status" className="w-full text-sm">{modelsError || "No models available"}</p>
+            {modelsLoading ? (
+              <p role="status" className="w-full text-sm">
+                {t("common:requestError.workspaceLoadingModels", { defaultValue: "Loading models" })}
+              </p>
+            ) : retryModels.length === 0 ? (
+              <>
+                <p role="status" className="w-full break-words text-sm">
+                  {modelFailure
+                    ? describeWorkspaceChatError("models", modelFailure.error, t)
+                    : t("common:requestError.workspaceNoModels", { defaultValue: "No models available." })}
+                </p>
+                <button
+                  type="button"
+                  ref={reloadModelsRef}
+                  disabled={recoveryDisabled}
+                  onClick={() => setModelsLoading(true)}
+                  className="min-h-11 rounded-lg border border-border px-3 text-sm disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                >
+                  {t("common:requestError.workspaceReloadModels", { defaultValue: "Reload models" })}
+                </button>
+              </>
             ) : null}
           </div>
         ) : null}

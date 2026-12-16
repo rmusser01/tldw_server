@@ -743,6 +743,24 @@
   "requestError_macroMergeRecovery": {
     "message": "Review the individual branch results."
   },
+  "requestError_workspaceScopeFailed": {
+    "message": "Could not verify the server and account."
+  },
+  "requestError_workspaceInterrupted": {
+    "message": "The reply was interrupted. Review the partial reply before trying again."
+  },
+  "requestError_workspaceModelsFailed": {
+    "message": "Could not load models."
+  },
+  "requestError_workspaceReloadModels": {
+    "message": "Reload models"
+  },
+  "requestError_workspaceNoModels": {
+    "message": "No models available."
+  },
+  "requestError_workspaceLoadingModels": {
+    "message": "Loading models"
+  },
   "requestError_chatRequestFailed": {
     "message": "Could not complete the chat request."
   },

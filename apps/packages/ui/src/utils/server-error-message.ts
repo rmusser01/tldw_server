@@ -950,6 +950,18 @@ export const describeChatRequestError = (error: unknown, translate: RequestError
     defaultValue: "Could not complete the chat request."
   }), translate)
 
+export const describeWorkspaceChatError = (
+  action: "send" | "scope" | "models",
+  error: unknown,
+  translate: RequestErrorTranslator
+): string => {
+  if (action === "send") return describeChatRetryRefusal(error, translate) ?? describeChatRequestError(error, translate)
+  const summary = action === "scope"
+    ? translate("common:requestError.workspaceScopeFailed", { defaultValue: "Could not verify the server and account." })
+    : translate("common:requestError.workspaceModelsFailed", { defaultValue: "Could not load models." })
+  return formatServerRequestErrorToast(error, summary, translate)
+}
+
 export const describeChatRequestScopeChange = (
   error: unknown,
   translate: RequestErrorTranslator,

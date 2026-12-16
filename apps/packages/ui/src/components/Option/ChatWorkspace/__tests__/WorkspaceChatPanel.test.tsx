@@ -72,12 +72,6 @@ vi.mock("@/hooks/useMessageOption", () => ({
     chatHookState.useMessageOption(...args)
 }))
 
-vi.mock("@/hooks/chat/chat-action-utils", () => ({
-  isChatSubmitSuccess: (result: { status: string }) => result.status === "submitted",
-  normalizeChatSubmitResult: (result?: { status: string }) =>
-    result ?? { status: "submitted" }
-}))
-
 vi.mock("@/services/chat-macros", () => ({
   cancelChatMacroRun: (...args: unknown[]) =>
     macroServiceMocks.cancelChatMacroRun(...args),
@@ -243,6 +237,9 @@ describe("WorkspaceChatPanel", () => {
 
   afterEach(() => vi.unstubAllGlobals())
 
+  const failedSendCopy = "Could not complete the chat request. Try again."
+  const interruptedCopy = "The reply was interrupted. Review the partial reply before trying again."
+
   const failWorkspaceTurn = () => {
     chatHookState.onSubmit.mockImplementationOnce(async (request) => {
       chatHookState.value.messages = [
@@ -401,7 +398,7 @@ describe("WorkspaceChatPanel", () => {
     expect(screen.queryByText("Sending")).not.toBeInTheDocument()
     expect(composer).toHaveValue("Preserved request")
     expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled()
-    expect(screen.getByRole("alert")).toHaveTextContent("Scope lookup unavailable")
+    expect(screen.getByRole("alert")).toHaveTextContent("Could not verify the server and account. Try again.")
     expect(chatHookState.onSubmit).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole("button", { name: "Send message" }))
     await waitFor(() => expect(chatHookState.onSubmit).toHaveBeenCalledTimes(1))
@@ -482,7 +479,7 @@ describe("WorkspaceChatPanel", () => {
       backendAvailable onClearStagedSources={vi.fn()} onRuntimeStateChange={onRuntimeStateChange} />)
     fireEvent.change(screen.getByRole("textbox", { name: "Chat workspace message" }), { target: { value: "Retry this" } })
     fireEvent.click(screen.getByRole("button", { name: "Send message" }))
-    await screen.findByText("Provider unavailable")
+    await screen.findByText(failedSendCopy)
     fireEvent.click(screen.getByRole("button", { name: "Switch model" }))
     await screen.findByRole("option", { name: "Gemma (ollama)" })
     fireEvent.change(screen.getByRole("combobox", { name: "Retry model" }), { target: { value: JSON.stringify(["ollama", "ollama/gemma"]) } })
@@ -523,7 +520,7 @@ describe("WorkspaceChatPanel", () => {
       onClearStagedSources={vi.fn()} backendAvailable />)
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "Original question" } })
     fireEvent.click(screen.getByRole("button", { name: "Send message" }))
-    await screen.findByText("Provider unavailable")
+    await screen.findByText(failedSendCopy)
 
     resolveServicePromptScope.mockResolvedValue({
       config: { serverUrl: "https://other.example.test", authMode: "multi-user" },
@@ -579,7 +576,7 @@ describe("WorkspaceChatPanel", () => {
     )
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "Original question" } })
     fireEvent.click(screen.getByRole("button", { name: "Send message" }))
-    await screen.findByText("Provider unavailable")
+    await screen.findByText(failedSendCopy)
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "New unsent draft" } })
     chatHookState.value.selectedModel = "global-model-changed"
     rerender(
@@ -616,7 +613,7 @@ describe("WorkspaceChatPanel", () => {
     expect(screen.getByRole("textbox")).toHaveValue("New unsent draft")
     expect(clearStaged).not.toHaveBeenCalled()
     finishRetry({ status: "submitted" })
-    await waitFor(() => expect(screen.queryByText("Provider unavailable")).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByText(failedSendCopy)).not.toBeInTheDocument())
     expect(screen.getByRole("textbox")).toHaveValue("New unsent draft")
     expect(clearStaged).not.toHaveBeenCalled()
   })
@@ -627,7 +624,7 @@ describe("WorkspaceChatPanel", () => {
       onClearStagedSources={vi.fn()} backendAvailable />)
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "Original question" } })
     fireEvent.click(screen.getByRole("button", { name: "Send message" }))
-    await screen.findByText("Provider unavailable")
+    await screen.findByText(failedSendCopy)
     modelSettings.temperature = 0.9
     fireEvent.click(screen.getByRole("button", { name: "Switch model" }))
     const selector = await screen.findByRole("combobox", { name: "Retry model" })
@@ -662,7 +659,7 @@ describe("WorkspaceChatPanel", () => {
       onClearStagedSources={vi.fn()} backendAvailable />)
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "Original question" } })
     fireEvent.click(screen.getByRole("button", { name: "Send message" }))
-    await screen.findByText("Connection dropped")
+    await screen.findByText(interruptedCopy)
     const originalMessages = [...chatHookState.value.messages]
     const originalOverrides = getSubmitPayload().requestOverrides
     chatHookState.onSubmit.mockImplementationOnce(async () => {
@@ -677,8 +674,8 @@ describe("WorkspaceChatPanel", () => {
       fireEvent.click(screen.getByRole("button", { name: "Retry with selected model" }))
     } else fireEvent.click(screen.getByRole("button", { name: "Retry same model" }))
 
-    if (failure === "cancelled") await waitFor(() => expect(screen.queryByText("Connection dropped")).not.toBeInTheDocument())
-    else await screen.findByText(failure === "throws" ? "Send failed" : "Conversation lookup failed (503)")
+    if (failure === "cancelled") await waitFor(() => expect(screen.queryByText(interruptedCopy)).not.toBeInTheDocument())
+    else await screen.findByText(failedSendCopy)
     expect(chatHookState.value.messages).toEqual(originalMessages)
     expect(screen.getAllByText("Partial workspace answer")).toHaveLength(1)
     fireEvent.click(screen.getByRole("button", { name: "Retry same model" }))
@@ -696,7 +693,7 @@ describe("WorkspaceChatPanel", () => {
       onClearStagedSources={vi.fn()} backendAvailable />)
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "Original question" } })
     fireEvent.click(screen.getByRole("button", { name: "Send message" }))
-    await screen.findByText("Provider unavailable")
+    await screen.findByText(failedSendCopy)
     chatHookState.onSubmit.mockImplementationOnce(async (request) => {
       chatHookState.value.messages = [...request.messages!, {
         id: "replacement-assistant", isBot: true, message: "New partial answer", parentMessageId: "user-failed",
@@ -707,7 +704,7 @@ describe("WorkspaceChatPanel", () => {
       return status === "submitted" ? { status: "submitted" } : { status: "failed", errorMessage: "Connection dropped" }
     })
     fireEvent.click(screen.getByRole("button", { name: "Retry same model" }))
-    await waitFor(() => expect(screen.queryByText("Provider unavailable")).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByText(failedSendCopy)).not.toBeInTheDocument())
     expect(chatHookState.value.messages.map((message) => message.id)).toEqual(["user-failed", "replacement-assistant"])
     expect(screen.getAllByText("New partial answer")).toHaveLength(1)
   })
@@ -718,7 +715,7 @@ describe("WorkspaceChatPanel", () => {
       onClearStagedSources={vi.fn()} backendAvailable />)
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "Original question" } })
     fireEvent.click(screen.getByRole("button", { name: "Send message" }))
-    await screen.findByText("Provider unavailable")
+    await screen.findByText(failedSendCopy)
     fireEvent.click(screen.getByRole("button", { name: "Switch model" }))
     const selector = await screen.findByRole("combobox", { name: "Retry model" })
     expect(screen.getByRole("group", { name: "Failed request model" })).toHaveClass("flex-wrap")
@@ -755,7 +752,7 @@ describe("WorkspaceChatPanel", () => {
     const { rerender } = render(<WorkspaceChatPanel {...props} />)
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "Original question" } })
     fireEvent.click(screen.getByRole("button", { name: "Send message" }))
-    await screen.findByText("Provider unavailable")
+    await screen.findByText(failedSendCopy)
     chatHookState.value.serverChatId = "different-conversation"
     rerender(<WorkspaceChatPanel {...props} />)
     const retry = screen.queryByRole("button", { name: "Retry same model" })
@@ -764,6 +761,63 @@ describe("WorkspaceChatPanel", () => {
       fireEvent.click(retry)
     }
     expect(chatHookState.onSubmit).toHaveBeenCalledTimes(1)
+  })
+
+  it("publishes the recovery guidance instead of the diagnostic", async () => {
+    const onRuntimeStateChange = vi.fn()
+    chatHookState.onSubmit.mockResolvedValueOnce({
+      status: "failed", errorMessage: "private diagnostic", recoveryMessage: "Review the saved question."
+    })
+    render(<WorkspaceChatPanel workspaceId="workspace-1" stagedSources={[]} backendAvailable
+      onClearStagedSources={vi.fn()} onRuntimeStateChange={onRuntimeStateChange} />)
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Keep this" } })
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }))
+    expect(await screen.findByRole("alert")).toHaveTextContent("Review the saved question.")
+    expect(onRuntimeStateChange).toHaveBeenCalledWith(expect.objectContaining({ sendError: "Review the saved question." }))
+    expect(JSON.stringify(onRuntimeStateChange.mock.calls)).not.toContain("private diagnostic")
+  })
+
+  it("reloads a failed list without disclosing diagnostics or losing the staged draft", async () => {
+    fetchChatModels.mockRejectedValueOnce({ status: 403, message: "private diagnostic" })
+      .mockResolvedValueOnce([{ model: "available" }])
+    failWorkspaceTurn()
+    const clear = vi.fn()
+    render(<WorkspaceChatPanel workspaceId="workspace-1" stagedSources={staged}
+      onClearStagedSources={clear} backendAvailable />)
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Original question" } })
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Switch model" }))
+    await screen.findByText("Could not load models. Your account does not have permission for this action.")
+    expect(screen.queryByText(/private diagnostic/)).not.toBeInTheDocument()
+    const reload = screen.getByRole("button", { name: "Reload models" })
+    expect(fetchChatModels).toHaveBeenCalledWith({ requireFresh: true })
+    expect(reload).toHaveFocus()
+    fireEvent.click(reload)
+    await screen.findByRole("option", { name: "available" })
+    expect(screen.getByRole("combobox")).toHaveFocus()
+    expect(screen.getByRole("textbox")).toHaveValue("Original question")
+    expect(clear).not.toHaveBeenCalled()
+    expect(chatHookState.onSubmit).toHaveBeenCalledTimes(1)
+  })
+
+  it("ignores a late model list after closing and reopening the picker", async () => {
+    let resolveList!: (models: { model: string }[]) => void
+    fetchChatModels.mockReturnValueOnce(new Promise((resolve) => { resolveList = resolve }))
+      .mockResolvedValueOnce([])
+    failWorkspaceTurn()
+    render(<WorkspaceChatPanel workspaceId="workspace-1" stagedSources={[]}
+      onClearStagedSources={vi.fn()} backendAvailable />)
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Question" } })
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }))
+    const switchModel = await screen.findByRole("button", { name: "Switch model" })
+    fireEvent.click(switchModel)
+    fireEvent.keyDown(screen.getByRole("group", { name: "Failed request model" }), { key: "Escape" })
+    expect(screen.getByRole("textbox")).toHaveFocus()
+    fireEvent.click(switchModel)
+    await screen.findByText("No models available.")
+    await act(async () => resolveList([{ model: "stale" }]))
+    expect(screen.queryByRole("option", { name: "stale" })).not.toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Reload models" })).toHaveFocus()
   })
 
   it("keeps duplicate model IDs distinct and overrides the failed request provider locally", async () => {
@@ -776,7 +830,7 @@ describe("WorkspaceChatPanel", () => {
       onClearStagedSources={vi.fn()} backendAvailable />)
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "Original question" } })
     fireEvent.click(screen.getByRole("button", { name: "Send message" }))
-    await screen.findByText("Provider unavailable")
+    await screen.findByText(failedSendCopy)
     fireEvent.click(screen.getByRole("button", { name: "Switch model" }))
     const openai = await screen.findByRole<HTMLOptionElement>("option", { name: "shared-model (openai)" })
     const ollama = screen.getByRole<HTMLOptionElement>("option", { name: "shared-model (ollama)" })
@@ -797,7 +851,7 @@ describe("WorkspaceChatPanel", () => {
     const { rerender } = render(<WorkspaceChatPanel {...props} />)
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "Original question" } })
     fireEvent.click(screen.getByRole("button", { name: "Send message" }))
-    await screen.findByText("Provider unavailable")
+    await screen.findByText(failedSendCopy)
     modelSettings.apiProvider = "anthropic"
     rerender(<WorkspaceChatPanel {...props} />)
     fireEvent.click(screen.getByRole("button", { name: "Retry same model" }))
@@ -851,7 +905,7 @@ describe("WorkspaceChatPanel", () => {
     const { rerender } = render(<WorkspaceChatPanel {...props} />)
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "Original question" } })
     fireEvent.click(screen.getByRole("button", { name: "Send message" }))
-    await screen.findByText("Preflight failed")
+    await screen.findByText(failedSendCopy)
     expect(screen.getByRole("button", { name: "Retry same model" })).toBeEnabled()
     chatHookState.value.serverChatId = "unrelated-later-conversation"
     rerender(<WorkspaceChatPanel {...props} />)
@@ -913,7 +967,7 @@ describe("WorkspaceChatPanel", () => {
       onClearStagedSources={vi.fn()} backendAvailable />)
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "Original question" } })
     fireEvent.click(screen.getByRole("button", { name: "Send message" }))
-    await screen.findByText("Provider unavailable")
+    await screen.findByText(failedSendCopy)
     fireEvent.click(screen.getByRole("button", { name: "Retry same model" }))
     await waitFor(() => expect(chatHookState.onSubmit).toHaveBeenCalledTimes(2))
     expect(chatHookState.onSubmit.mock.calls[1][0]).toMatchObject({
@@ -930,7 +984,7 @@ describe("WorkspaceChatPanel", () => {
     const { rerender } = render(<WorkspaceChatPanel {...props} />)
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "Original question" } })
     fireEvent.click(screen.getByRole("button", { name: "Send message" }))
-    await screen.findByText("Provider unavailable")
+    await screen.findByText(failedSendCopy)
     chatHookState.value.messages = chatHookState.value.messages.map((message) => ({
       ...message, id: `other-${message.id}`, parentMessageId: message.isBot ? "other-user-failed" : null
     }))
@@ -1475,7 +1529,7 @@ describe("WorkspaceChatPanel", () => {
     })
     fireEvent.click(screen.getByRole("button", { name: "Send with staged context" }))
 
-    await screen.findByText("network")
+    await screen.findByText(failedSendCopy)
     expect(screen.getByRole("textbox", { name: "Chat workspace message" })).toHaveValue("Keep this draft")
     expect(onClearStagedSources).not.toHaveBeenCalled()
   })
@@ -1502,9 +1556,9 @@ describe("WorkspaceChatPanel", () => {
     })
     fireEvent.click(screen.getByRole("button", { name: "Send with staged context" }))
 
-    await screen.findByText("network")
+    await screen.findByText(failedSendCopy)
     expect(onRuntimeStateChange).toHaveBeenCalledWith(
-      expect.objectContaining({ sendError: "network" })
+      expect.objectContaining({ sendError: failedSendCopy })
     )
   })
 
@@ -1553,7 +1607,7 @@ describe("WorkspaceChatPanel", () => {
     })
     fireEvent.click(screen.getByRole("button", { name: "Send with staged context" }))
 
-    await screen.findByText("Send failed")
+    await screen.findByText(failedSendCopy)
     expect(screen.getByRole("textbox", { name: "Chat workspace message" })).toHaveValue("Keep this draft")
     expect(onClearStagedSources).not.toHaveBeenCalled()
   })
