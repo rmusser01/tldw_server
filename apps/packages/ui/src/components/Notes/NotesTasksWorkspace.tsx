@@ -4,6 +4,7 @@ import { Button, Input, Select, Spin, Typography } from "antd"
 import { CheckSquare, ExternalLink, Plus, RefreshCw, Trash2, AlertTriangle } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { describeNoteTaskWriteError } from "@/utils/server-error-message"
 import { useAnnounce } from "@/components/a11y/LiveAnnouncer"
 import {
   createNoteTask,
@@ -183,11 +184,8 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
       setNewTaskPriority("")
       setNewTaskEstimate("")
       await refreshTasks(newTaskNoteId)
-    } catch (err: any) {
-      setActionError(
-        err?.message ||
-          t("option:notesSearch.taskCreateError", { defaultValue: "Could not create task." })
-      )
+    } catch (error) {
+      setActionError(describeNoteTaskWriteError(error, "taskCreateUnconfirmed", t))
     } finally {
       setCreating(false)
     }
@@ -212,11 +210,8 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
           : t("option:notesSearch.taskReopenedAnnouncement", { defaultValue: "Task reopened." })
       )
       await refreshTasks(task.note_id)
-    } catch (err: any) {
-      setActionError(
-        err?.message ||
-          t("option:notesSearch.taskToggleError", { defaultValue: "Could not update task status." })
-      )
+    } catch (error) {
+      setActionError(describeNoteTaskWriteError(error, "taskStatusUnconfirmed", t))
     } finally {
       setBusyTaskId(null)
     }
@@ -240,11 +235,8 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
       })
       setEditingTaskId(null)
       await refreshTasks(task.note_id)
-    } catch (err: any) {
-      setActionError(
-        err?.message ||
-          t("option:notesSearch.taskUpdateError", { defaultValue: "Could not save task changes." })
-      )
+    } catch (error) {
+      setActionError(describeNoteTaskWriteError(error, "taskUpdateUnconfirmed", t))
     } finally {
       setBusyTaskId(null)
     }
@@ -261,11 +253,8 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
         ...(recordOnly ? { record_only: true } : {}),
       })
       await refreshTasks(task.note_id)
-    } catch (err: any) {
-      setActionError(
-        err?.message ||
-          t("option:notesSearch.taskDeleteError", { defaultValue: "Could not delete task." })
-      )
+    } catch (error) {
+      setActionError(describeNoteTaskWriteError(error, "taskDeleteUnconfirmed", t))
     } finally {
       setBusyTaskId(null)
     }
@@ -309,11 +298,8 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
         expected_note_version: noteVersion,
       })
       await refreshTasks(task.note_id)
-    } catch (err: any) {
-      setActionError(
-        err?.message ||
-          t("option:notesSearch.taskRelinkError", { defaultValue: "Could not relink task." })
-      )
+    } catch (error) {
+      setActionError(describeNoteTaskWriteError(error, "taskRelinkUnconfirmed", t))
     } finally {
       setBusyTaskId(null)
     }
@@ -346,11 +332,8 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
     try {
       await reconcileNoteTasks(noteId)
       await refreshTasks(noteId)
-    } catch (err: any) {
-      setActionError(
-        err?.message ||
-          t("option:notesSearch.taskReconcileError", { defaultValue: "Could not re-check this note's tasks." })
-      )
+    } catch (error) {
+      setActionError(describeNoteTaskWriteError(error, "taskRecheckUnconfirmed", t))
     }
   }
 
@@ -371,13 +354,8 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
         expected_task_head_hash: drift.task_head_hash ?? null,
       })
       await refreshTasks(drift.note_id)
-    } catch (err: any) {
-      setActionError(
-        err?.message ||
-          t("option:notesSearch.taskDriftResolveError", {
-            defaultValue: "Could not apply that choice.",
-          })
-      )
+    } catch (error) {
+      setActionError(describeNoteTaskWriteError(error, "taskChoiceUnconfirmed", t))
     } finally {
       setBusyTaskId(null)
     }

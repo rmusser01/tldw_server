@@ -714,7 +714,7 @@
   },
   "packages/ui/src/components/Notes/NotesManagerPage.tsx": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 26
+      "count": 24
     },
     "no-restricted-imports": {
       "count": 1
@@ -726,11 +726,6 @@
   "packages/ui/src/components/Notes/NotesSidebar.tsx": {
     "react-hooks/refs": {
       "count": 9
-    }
-  },
-  "packages/ui/src/components/Notes/NotesTasksWorkspace.tsx": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 7
     }
   },
   "packages/ui/src/components/Notes/NotesTrashSearch.tsx": {

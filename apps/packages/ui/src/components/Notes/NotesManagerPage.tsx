@@ -28,7 +28,7 @@ import { useServerCapabilities } from '@/hooks/useServerCapabilities'
 import { tldwClient } from '@/services/tldw/TldwApiClient'
 import { tldwAuth } from '@/services/tldw/TldwAuth'
 import { useAntdMessage } from '@/hooks/useAntdMessage'
-import { describeNotesAttachmentUploadFailures, describeNotesTrashError, describeUndoRequestError, formatServerRequestErrorToast, UndoOutcomeError } from '@/utils/server-error-message'
+import { describeNotesAttachmentUploadFailures, describeNoteTaskWriteError, describeNotesTrashError, describeUndoRequestError, formatServerRequestErrorToast, UndoOutcomeError } from '@/utils/server-error-message'
 import { useAntdModal } from '@/hooks/useAntdModal'
 import { useUndoNotification } from '@/hooks/useUndoNotification'
 import { useStoreMessageOption, type Message as ChatMessage } from "@/store/option"
@@ -3057,13 +3057,14 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
             defaultValue: 'Updated Studio diagram.'
           })
         )
-      } catch (error: any) {
-        message.error(
-          error?.message ||
-            t('option:notesSearch.notesStudioDiagramUpdateError', {
-              defaultValue: 'Could not update Studio diagram.'
-            })
-        )
+      } catch (error) {
+        message.error(formatServerRequestErrorToast(
+          error,
+          t('option:notesSearch.requestErrors.studioDiagramUnconfirmed', { defaultValue: 'Could not confirm the diagram update.' }),
+          t,
+          'reviewSavedReplyNote',
+          { connectionRecovery: 'reviewSavedReplyNote' }
+        ))
       } finally {
         setNotesStudioDiagramGenerating(false)
       }
@@ -3082,13 +3083,8 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
           defaultValue: 'Note tasks reconciled.'
         })
       )
-    } catch (error: any) {
-      message.error(
-        error?.message ||
-          t('option:notesSearch.taskReconcileError', {
-            defaultValue: 'Could not reconcile note tasks.'
-          })
-      )
+    } catch (error) {
+      message.error(describeNoteTaskWriteError(error, 'taskRecheckUnconfirmed', t))
     } finally {
       setTasksReconciling(false)
     }

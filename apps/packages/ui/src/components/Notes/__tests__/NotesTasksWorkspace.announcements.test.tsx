@@ -96,14 +96,21 @@ describe("Notes Tasks status announcements", () => {
     expect(screen.getByTestId("live-announcer-polite")).toBe(region)
   })
 
-  it("shows the inline error when the server rejects a change", async () => {
-    const error = "The task changed. Refresh and try again."
-    const user = renderTasks(vi.fn().mockRejectedValue(new Error(error)))
+  it.each([
+    [{ status: 409 }, "The task changed. Refresh Tasks and check the note before trying again."],
+    [{ status: 412, code: "request_config_scope_changed" }, "The active server or account changed. Reopen the page and try again."],
+    [{ status: 503 }, "Check Tasks and the note before trying again."],
+    [{ status: 403 }, "Your account does not have permission for this action."]
+  ] as const)("explains a failed status change without announcing success for %j", async (failure, advice) => {
+    const error = Object.assign(new Error("private detail"), failure)
+    const user = renderTasks(vi.fn().mockRejectedValue(error))
     const task = await screen.findByRole("checkbox", { name: "Review the draft" })
 
     await user.click(task)
 
-    expect(await screen.findByRole("alert")).toHaveTextContent(error)
+    const alert = await screen.findByRole("alert")
+    expect(alert).toHaveTextContent("Could not confirm the task status. " + advice)
+    expect(alert).not.toHaveTextContent("private detail")
     expect(task).not.toBeChecked()
     expect(screen.getByTestId("live-announcer-polite")).toBeEmptyDOMElement()
   })

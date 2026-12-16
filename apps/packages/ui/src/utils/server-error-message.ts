@@ -45,6 +45,8 @@ const requestRecoveryCopy = {
   chooseLinkableNoteTitle: "Choose a title that can be used in a link and try again.",
   checkRenamedNote: "Reload Notes and check whether the renamed note is still available.",
   checkNoteAvailability: "Reload Notes and check whether this note is still available.",
+  reviewNoteTasks: "Check Tasks and the note before trying again.",
+  noteTaskChanged: "The task changed. Refresh Tasks and check the note before trying again.",
   reviewNotesTrash: "Refresh Trash and check which notes remain before trying again.",
   reloadNoteCollections: "Reload Collections before trying again.",
   reviewNoteCollectionChange: "Reload Collections and check what changed before trying again.",
@@ -382,6 +384,27 @@ export const describeWikilinkRewriteError = (error: unknown, summary: string, tr
   const recovery = wikilinkRecoveryByDetail.get(normalizeRawError(details)) ??
     wikilinkRecoveryByDetail.get(normalizeRawError(error)) ?? "reviewWikilinks"
   return formatServerRequestErrorToast(error, summary, translate, recovery, { connectionRecovery: "reviewWikilinks" })
+}
+
+const taskWriteSummaries = {
+  taskCreateUnconfirmed: "Could not confirm the task was created.",
+  taskStatusUnconfirmed: "Could not confirm the task status.",
+  taskUpdateUnconfirmed: "Could not confirm the task update.",
+  taskDeleteUnconfirmed: "Could not confirm the task was deleted.",
+  taskRelinkUnconfirmed: "Could not confirm the task was linked again.",
+  taskRecheckUnconfirmed: "Could not confirm the results of the task check.",
+  taskChoiceUnconfirmed: "Could not confirm that your choice was applied."
+} as const
+
+export const describeNoteTaskWriteError = (
+  error: unknown,
+  action: keyof typeof taskWriteSummaries,
+  translate: RequestErrorTranslator
+): string => {
+  const summary = translate(`option:notesSearch.requestErrors.${action}`, { defaultValue: taskWriteSummaries[action] })
+  const { status } = classifyBackendUnreachableError(error)
+  const recovery = status === 409 ? "noteTaskChanged" : "reviewNoteTasks"
+  return formatServerRequestErrorToast(error, summary, translate, recovery, { connectionRecovery: "reviewNoteTasks" })
 }
 
 export const describeNotesTrashError = (
