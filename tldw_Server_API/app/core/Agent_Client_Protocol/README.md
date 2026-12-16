@@ -59,12 +59,6 @@ Agent_Client_Protocol is the server-side integration layer for ACP-compatible co
 - Session output is normalized into ACP event objects in `events.py`, published through `SessionEventBus`, and consumed by audit, checkpoint, metrics, replay, SSE, and WebSocket consumers under `consumers/`.
 - Scheduled ACP runs use the core Scheduler handler `app/core/Scheduler/handlers/acp.py`; keep that payload contract aligned with the endpoint run creation path.
 
-### State And Data
-
-- Durable session, run, checkpoint, replay, and permission decision state lives in `DB_Management/ACP_Sessions_DB.py`; do not add side stores for ACP lifecycle data without also updating migration and persistence tests.
-- Permission decisions flow through `permission_decision_service.py` into the `permission_decisions` table, so tool gates can reuse user-scoped allow/deny decisions across requests.
-- Event payloads may carry file paths, terminal fragments, tool arguments, and generated content. New consumers must preserve redaction and audit expectations before fanning events to clients.
-
 ### Prompt policy checks
 
 The REST and WebSocket paths pass the authored prompt and caller ID to the runner.
@@ -73,6 +67,12 @@ owner change require separate decisions for the original and effective inputs.
 An enforced denial at either boundary stops dispatch. Direct calls always check
 their effective input. Diagnostics contain the first 1,200 characters of the
 sorted JSON representation. A shared prefix never establishes prompt equality.
+
+### State And Data
+
+- Durable session, run, checkpoint, replay, and permission decision state lives in `DB_Management/ACP_Sessions_DB.py`; do not add side stores for ACP lifecycle data without also updating migration and persistence tests.
+- Permission decisions flow through `permission_decision_service.py` into the `permission_decisions` table, so tool gates can reuse user-scoped allow/deny decisions across requests.
+- Event payloads may carry file paths, terminal fragments, tool arguments, and generated content. New consumers must preserve redaction and audit expectations before fanning events to clients.
 
 ### Python transport lifetimes
 
