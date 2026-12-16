@@ -121,6 +121,36 @@ The v11 verification protocol retains the 16,000-character limit for cited passa
 
 Planning reports potential endpoint-request counts, not billable provider-call counts. Each check may evaluate multiple cited text units, and uncited or unresolvable units may require no provider call. Shared verification limits can leave units explicitly uncovered. Provider usage is unavailable unless the public response exposes it; do not infer zero usage from its absence.
 
+### Check decision consistency
+
+The [consistency fixture](../../Helper_Scripts/Evals/configs/political_pdf_consistency.v1.json) has six pairs of statements. The citation is identical within each pair. The wording changes the decision maker, eligible group, force of a recommendation, duration, audit target or workforce criterion. These are provisional source judgments. Keep the original controls and held-out labels for comparison.
+
+Set the following field in a copy of your local configuration. Use one verifier per comparison and keep the same upload and source revision for both attempts.
+
+```json
+"verification_regressions": {
+  "path": "Helper_Scripts/Evals/configs/political_pdf_consistency.v1.json",
+  "sha256": "00f0160d61e67b90bdc92a7f9ded2dd54c0e617d874b56f445ae7ec265ed86fa"
+}
+```
+
+Both runs below incur provider calls. Give them fresh directories. The shell retains either run's failure status while still collecting the second observation.
+
+```bash
+result=0
+for run in first second; do
+  python -m Helper_Scripts.Evals.run_political_pdf_eval run \
+    --config .tmp/political-evals/consistency.json \
+    --run-dir ".tmp/political-evals/$run" \
+    --stages source,verification_regressions --execute || result=1
+done
+python -m Helper_Scripts.Evals.claims_consistency \
+  .tmp/political-evals/first .tmp/political-evals/second || result=1
+exit "$result"
+```
+
+The offline comparison checks first attempts only. It rejects different fixtures, submitted inputs, missing cases and shared first attempts. It exits nonzero if an approval changes or a pair is incomplete. A change between two rejection labels is reported separately. Keep both individual reports because two wrong answers also agree. The comparison sees the client request, so record the running server revision and provider settings separately. A model change or a server update between calls makes this a comparison of configurations.
+
 ## Summaries and existing jobs
 
 For a fresh comparison, wait for the upload and background indexing to finish. Read navigation again before selecting sections. A background change to the Media version can make an earlier selection stale. Use a new workspace and output job, preserve first attempts and record any recovery separately.
