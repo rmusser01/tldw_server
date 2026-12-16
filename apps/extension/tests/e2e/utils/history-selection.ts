@@ -381,7 +381,9 @@ export async function largeLegacyReview(page: Page, fullTip = false, bubble = fa
     await expect(page.getByTestId('chat-message').first()).toBeVisible()
     await transcript.evaluate(element => { const scroller = element.closest('.overflow-y-auto') ?? element; scroller.scrollTop = scroller.scrollHeight })
     await expect(page.locator('[data-message-id="legacy-19999"][data-testid="chat-message"]')).toBeVisible()
-    await page.keyboard.press('Control+f')
+    // The composer keeps native Find. Send the shortcut from a non-editable control.
+    await page.getByRole('button', { name: 'Search this chat', exact: true }).press('Control+f')
+    await expect(page.getByRole('textbox', { name: 'Search messages in this chat' })).toBeFocused()
     await page.getByPlaceholder('Search messages in this chat').fill('Legacy row 12345')
     await expect(page.locator('[data-message-id="legacy-12345"][data-testid="chat-message"]')).toBeVisible()
     await page.evaluate(() => window.dispatchEvent(new CustomEvent('tldw:timeline-action', { detail: { action: 'edit', historyId: 'h1-source', messageId: 'legacy-42' } })))
