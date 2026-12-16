@@ -286,3 +286,85 @@ func unconfirmedGuestShutdownIsRetryable(canRequest: Bool) throws {
     #expect(fixture.registry.status(vmID: "slow") == nil)
     #expect(!FileManager.default.fileExists(atPath: fixture.provider.disks[0].path))
 }
+
+@Test func terminalStoppedStatesIncludeStoppedAndErrorOnly() {
+    #expect(isTerminalStoppedState(.stopped))
+    #expect(isTerminalStoppedState(.error))
+    #expect(!isTerminalStoppedState(.running))
+    #expect(!isTerminalStoppedState(.paused))
+    #expect(!isTerminalStoppedState(.starting))
+    #expect(!isTerminalStoppedState(.stopping))
+}
+
+@Test func stalledGuestEscalatesToForcedStopAfterGracePeriod() throws {
+    let queue = DispatchQueue(label: "test.vz.force-escalate")
+    var state: VZVirtualMachine.State = .running
+    var requested = 0
+    var forced = 0
+    try confirmVMStop(
+        on: queue,
+        timeoutSeconds: 1.0,
+        gracePeriodSeconds: 0.05,
+        isStopped: { isTerminalStoppedState(state) },
+        requestIfPossible: {
+            requested += 1
+            return true
+        },
+        forceStopIfPossible: { completion in
+            forced += 1
+            queue.asyncAfter(deadline: .now() + 0.02) {
+                state = .stopped
+                completion(nil)
+            }
+            return true
+        }
+    )
+    #expect(requested == 1)
+    #expect(forced == 1)
+    #expect(state == .stopped)
+}
+
+@Test func unrequestableVMForcesStopImmediatelyAndAcceptsErrorState() throws {
+    let queue = DispatchQueue(label: "test.vz.force-immediate")
+    var state: VZVirtualMachine.State = .paused
+    var forced = 0
+    try confirmVMStop(
+        on: queue,
+        timeoutSeconds: 1.0,
+        gracePeriodSeconds: 0.5,
+        isStopped: { isTerminalStoppedState(state) },
+        requestIfPossible: { false },
+        forceStopIfPossible: { completion in
+            forced += 1
+            queue.async {
+                state = .error
+                completion(nil)
+            }
+            return true
+        }
+    )
+    #expect(forced == 1)
+    #expect(state == .error)
+}
+
+@Test func failedForceStopThrowsStopUnconfirmedWhenStillRunning() throws {
+    let queue = DispatchQueue(label: "test.vz.force-fail")
+    var forced = 0
+    #expect(throws: VZLinuxVMManagerError.self) {
+        try confirmVMStop(
+            on: queue,
+            timeoutSeconds: 0.5,
+            gracePeriodSeconds: 0.02,
+            isStopped: { false },
+            requestIfPossible: { false },
+            forceStopIfPossible: { completion in
+                forced += 1
+                queue.async {
+                    completion(TestBootDriverError.bootFailed)
+                }
+                return true
+            }
+        )
+    }
+    #expect(forced == 1)
+}

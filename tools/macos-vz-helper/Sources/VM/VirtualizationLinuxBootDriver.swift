@@ -17,16 +17,30 @@ enum VirtualizationLinuxBootDriverError: Error {
     case startTimedOut(String)
 }
 
+func isTerminalStoppedState(_ state: VZVirtualMachine.State) -> Bool {
+    state == .stopped || state == .error
+}
+
 /// Wait outside the VZ queue so it can deliver guest shutdown transitions.
 /// Leave headroom inside the helper client's five-second transport deadline.
+/// When cooperative shutdown cannot be requested or does not complete within
+/// `gracePeriodSeconds`, escalate to a forced stop if provided.
 func confirmVMStop(
     on queue: DispatchQueue,
     timeoutSeconds: TimeInterval = 3,
+    gracePeriodSeconds: TimeInterval? = nil,
     isStopped: () -> Bool,
-    requestIfPossible: () throws -> Bool
+    requestIfPossible: () throws -> Bool,
+    forceStopIfPossible: ((@escaping (Error?) -> Void) -> Bool)? = nil
 ) throws {
-    let deadline = DispatchTime.now() + timeoutSeconds
+    let clampedTimeout = max(timeoutSeconds, 0)
+    let now = DispatchTime.now()
+    let deadline = now + clampedTimeout
+    let effectiveGrace = gracePeriodSeconds.map { max(0, min($0, clampedTimeout)) }
+        ?? min(1.0, clampedTimeout / 2)
+    let forceDeadline = now + effectiveGrace
     var requested = false
+    var forceAttempted = false
     while true {
         let stopped = try queue.sync {
             if isStopped() { return true }
@@ -34,6 +48,43 @@ func confirmVMStop(
             return false
         }
         if stopped { return }
+
+        if let forceStop = forceStopIfPossible,
+           !forceAttempted,
+           (!requested || DispatchTime.now() >= forceDeadline) {
+            forceAttempted = true
+            let semaphore = DispatchSemaphore(value: 0)
+            let resultLock = NSLock()
+            var forceError: Error?
+            var alreadyStopped = false
+            let startedForce = queue.sync { () -> Bool in
+                if isStopped() {
+                    alreadyStopped = true
+                    return false
+                }
+                return forceStop { error in
+                    resultLock.lock()
+                    forceError = error
+                    resultLock.unlock()
+                    semaphore.signal()
+                }
+            }
+            if alreadyStopped { return }
+            if startedForce {
+                if semaphore.wait(timeout: deadline) == .timedOut {
+                    if queue.sync(execute: isStopped) { return }
+                    throw VZLinuxVMManagerError.stopUnconfirmed
+                }
+                resultLock.lock()
+                let error = forceError
+                resultLock.unlock()
+                if queue.sync(execute: isStopped) { return }
+                if error != nil {
+                    throw VZLinuxVMManagerError.stopUnconfirmed
+                }
+            }
+        }
+
         guard DispatchTime.now() < deadline else { throw VZLinuxVMManagerError.stopUnconfirmed }
         Thread.sleep(forTimeInterval: 0.02)
     }
@@ -81,10 +132,19 @@ private final class VZVirtualMachineController: VirtualMachineControlling {
         }
         try confirmVMStop(
             on: queue,
-            isStopped: { self.machine.state == .stopped },
+            isStopped: { isTerminalStoppedState(self.machine.state) },
             requestIfPossible: {
                 guard self.machine.canRequestStop else { return false }
-                try self.machine.requestStop()
+                do {
+                    try self.machine.requestStop()
+                    return true
+                } catch {
+                    return false
+                }
+            },
+            forceStopIfPossible: { completion in
+                guard self.machine.canStop else { return false }
+                self.machine.stop(completionHandler: completion)
                 return true
             }
         )
