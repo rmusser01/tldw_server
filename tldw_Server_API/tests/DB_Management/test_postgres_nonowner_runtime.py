@@ -190,6 +190,30 @@ def test_migrated_media_passes_actual_startup_validation_as_nonowner(migrated_ru
     assert flags and not any(flags.values())  # nosec B101
 
 
+def test_missing_chat_metadata_requires_owner_repair(migrated_runtime):
+    """The runtime must decline a missing table, then reopen after owner repair and grants."""
+    f = migrated_runtime
+    with f.admin.transaction() as conn:
+        conn.execute("DROP TABLE message_metadata")
+    with pytest.raises(CharactersRAGDBError, match="schema-owner"):
+        CharactersRAGDB(":memory:", client_id="101", backend=f.backend)
+    assert not f.admin.table_exists("message_metadata")  # nosec B101 - verify no runtime DDL
+
+    owner = DatabaseBackendFactory.create_backend(f.owner.config)
+    try:
+        repaired = CharactersRAGDB(":memory:", client_id="101", backend=owner)
+        repaired.close_all_connections()
+    finally:
+        owner.get_pool().close_all()
+    with f.admin.transaction() as conn:
+        conn.execute(sql.SQL("GRANT SELECT ON message_metadata TO {}").format(sql.Identifier(f.role)))
+    reopened = CharactersRAGDB(":memory:", client_id="101", backend=f.backend)
+    try:
+        assert reopened.get_message_metadata("missing") is None  # nosec B101
+    finally:
+        reopened.close_all_connections()
+
+
 def test_migrated_chacha_supports_nonowner_runtime_as_connected_control(migrated_runtime):
     """The same role can use the existing catalog-verified ChaCha path."""
     f = migrated_runtime
@@ -201,6 +225,33 @@ def test_migrated_chacha_supports_nonowner_runtime_as_connected_control(migrated
         assert db.get_note_by_id(created)["content"] == "New note after migration"  # nosec B101
     finally:
         db.close_all_connections()
+
+
+def test_migrated_chat_runtime_requires_order_writer_grants_and_respects_document_rls(migrated_runtime):
+    """Use the real DML-only role for both Chat storage contracts."""
+    f = migrated_runtime
+    db = CharactersRAGDB(":memory:", client_id="101", owner_user_id="101", backend=f.backend)
+    try:
+        conversation = db.add_conversation({"title": "Migrated document chat"})
+        store = db.conversation_store
+        record = store.document_chat_record(db.get_conversation_by_id(conversation))
+        store.attach_document_chat(conversation, owner_id="101", media_uuid="doc", expected_record=record)
+        message = db.add_message({"conversation_id": conversation, "sender": "user", "content": "Saved question"})
+        assert store.get_document_chat_link(conversation, owner_id="101", media_uuid="doc") is not None
+        assert f.backend.execute(
+            "SELECT EXISTS(SELECT 1 FROM message_insertion_order WHERE message_id = %s)", (message,),
+        ).scalar
+        with scoped_context(user_id=202, org_ids=[], team_ids=[], is_admin=False):
+            assert not f.backend.execute(
+                "SELECT EXISTS(SELECT 1 FROM document_chat_links WHERE conversation_id = %s)", (conversation,),
+            ).scalar
+    finally:
+        db.close_connection()
+
+    with f.admin.transaction() as connection:
+        connection.execute(sql.SQL("REVOKE INSERT ON message_insertion_order FROM {}").format(sql.Identifier(f.role)))
+    with pytest.raises(CharactersRAGDBError, match="schema owner.*message insertion order"):
+        CharactersRAGDB(":memory:", client_id="101", owner_user_id="101", backend=f.backend)
 
 
 @pytest.mark.asyncio

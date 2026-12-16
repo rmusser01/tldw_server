@@ -2,15 +2,28 @@ import { readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ESLint } from 'eslint'
+import { frozenUiFiles } from '../eslint.config.mjs'
 
 const frontendRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const scopes = ['packages/ui/src', 'tldw-frontend/pages']
 // Vendored, minified assets; eslint.config.mjs ignores the same directory.
 const vendored = ['packages/ui/src/public']
 const hookRules = ['react-hooks/purity', 'react-hooks/static-components', 'react-hooks/use-memo']
+// Newly promoted hooks and type-safety rules (ADR-325): required to stay enabled as "error",
+// pre-existing counts frozen in eslint-suppressions.packages-ui.json, inline disables require "-- <reason>".
+const ratchetedHookRules = ['react-hooks/set-state-in-effect', 'react-hooks/immutability', 'react-hooks/refs']
+const ratchetedTypeRules = ['@typescript-eslint/no-explicit-any']
+const testPathPattern = /(?:^|\/)__tests__\/|\.(?:test|spec)\.[^/]+$/
 const sizeRules = ['max-lines', 'max-lines-per-function']
 // An inline disable of these rules must say why ("-- <reason>"): it is a reviewed exception.
-const reasonedRules = [...hookRules, ...sizeRules, 'no-restricted-imports', 'no-restricted-syntax']
+const reasonedRules = [
+  ...hookRules,
+  ...ratchetedHookRules,
+  ...ratchetedTypeRules,
+  ...sizeRules,
+  'no-restricted-imports',
+  'no-restricted-syntax'
+]
 // The suppressions file may never freeze these: hook errors get fixed, and a frozen file's
 // size ceiling is raised only by a reviewed "bump:" in eslint.config.mjs.
 const unfreezable = [...hookRules, ...sizeRules]
@@ -78,9 +91,17 @@ export async function checkSharedHooks({
       failures.push({ filePath, message: 'Source file is not covered by ESLint' })
       continue
     }
-    for (const ruleId of hookRules) {
+    for (const ruleId of [...hookRules, ...ratchetedHookRules]) {
       if (config.rules?.[ruleId]?.[0] !== 2) {
         failures.push({ filePath, ruleId, message: 'Hook rule must remain enabled as an error' })
+      }
+    }
+    const rel = path.relative(appsRoot, filePath).split(path.sep).join('/')
+    if (!testPathPattern.test(rel)) {
+      for (const ruleId of ratchetedTypeRules) {
+        if (config.rules?.[ruleId]?.[0] !== 2) {
+          failures.push({ filePath, ruleId, message: 'Ratcheted type rule must remain enabled as an error' })
+        }
       }
     }
   }
@@ -150,6 +171,47 @@ export async function checkSharedHooks({
   // A frozen file that moved shows up as a gone entry plus "new" errors in a file with none.
   for (const failure of gone.length ? unfrozen : []) {
     failure.hint = [failure.hint, renameHint].filter(Boolean).join('; ')
+  }
+  // Auto-shrink ceiling check for frozen monoliths (ADR-325): if a frozen file has shrunk
+  // below its declared max-lines ceiling, fail so the ceiling is tightened in eslint.config.mjs.
+  const presentFrozen = Object.entries(frozenUiFiles)
+    .map(([relFromUi, [declaredMaxLines]]) => {
+      const key = `packages/ui/src/${relFromUi}`
+      const fullPath = path.join(appsRoot, key)
+      return linted.has(key) ? { key, fullPath, declaredMaxLines } : null
+    })
+    .filter(Boolean)
+  if (presentFrozen.length) {
+    const lineCounter = new ESLint({
+      cwd: appsRoot,
+      overrideConfigFile: configFile,
+      overrideConfig: [
+        {
+          files: presentFrozen.map(({ key }) => key),
+          rules: {
+            'max-lines': ['error', { max: 0, skipBlankLines: true, skipComments: true }]
+          }
+        }
+      ]
+    })
+    const ceilingByPath = new Map(presentFrozen.map(({ fullPath, key, declaredMaxLines }) => [path.resolve(fullPath), { key, declaredMaxLines }]))
+    for (const result of await lineCounter.lintFiles(presentFrozen.map(({ fullPath }) => fullPath))) {
+      const meta = ceilingByPath.get(path.resolve(result.filePath))
+      if (!meta) continue
+      const maxLinesMsg = result.messages.find((m) => m.ruleId === 'max-lines')
+      const match = maxLinesMsg?.message.match(/File has too many lines \((\d+)\)/)
+      if (!match) continue
+      const actualLines = Number(match[1])
+      if (actualLines < meta.declaredMaxLines) {
+        failures.push({
+          filePath: result.filePath,
+          ruleId: 'max-lines',
+          line: 1,
+          column: 1,
+          message: `Stale monolith ceiling: ${meta.key} is now ${actualLines} code lines (${meta.declaredMaxLines} ceiling); tighten frozenUiFiles in apps/tldw-frontend/eslint.config.mjs`
+        })
+      }
+    }
   }
   return { fileCount: files.length, failures, suppressedCount }
 }

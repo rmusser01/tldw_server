@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react"
 import { useTldwApiClient } from "@/hooks/useTldwApiClient"
+import type { ServicePromptRequestScope } from "@/services/tldw/domains/service-prompts"
 import type { WorkspaceApiResponse, WorkspaceContextResponse } from "@/services/tldw/domains/workspace-api"
 
 type Detail = { directory: AbortSignal; version: number; context: WorkspaceContextResponse | null }
@@ -8,7 +9,8 @@ const MAX_REQUESTS = 4
 /** Fetch selected details, or scan the filtered candidates for their actual attention state. */
 export function useWorkspaceDirectoryDetails(
   wanted: WorkspaceApiResponse[],
-  directory: AbortSignal | null
+  directory: AbortSignal | null,
+  requestScope: ServicePromptRequestScope | undefined
 ) {
   const api = useTldwApiClient()
   const [details, setDetails] = useState(new Map<string, Detail>())
@@ -29,7 +31,7 @@ export function useWorkspaceDirectoryDetails(
   }, [directory])
 
   useEffect(() => {
-    if (!directory || directory.aborted) return
+    if (!directory || directory.aborted || !requestScope) return
     const requests = pending.current
     const versions = new Map(wanted.map(({ id, version }) => [id, version]))
     for (const [id, request] of requests) {
@@ -49,12 +51,12 @@ export function useWorkspaceDirectoryDetails(
         requests.delete(id)
         setDetails(previous => new Map(previous).set(id, { directory, version, context }))
       }
-      void api.getWorkspaceContext(id, { signal: controller.signal }).then(
+      void api.getWorkspaceContext(id, { signal: controller.signal, requestScope }).then(
         context => finish(context?.workspace_id === id ? context : null),
         () => finish(null)
       )
     }
-  }, [api, details, directory, wanted])
+  }, [api, details, directory, requestScope, wanted])
 
   const retry = (ids: string[]) => setDetails(previous => {
     const next = new Map(previous)
