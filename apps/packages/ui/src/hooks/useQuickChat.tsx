@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef } from "react"
+import { useTranslation } from "react-i18next"
+import { describeChatRequestError, formatServerRequestErrorToast } from "@/utils/server-error-message"
 import { useStorage } from "@plasmohq/storage/hook"
 import { useSelectedModel } from "@/hooks/chat/useSelectedModel"
 import { watchChatAccountChanges } from "@/services/chat-account-boundary"
@@ -35,6 +37,7 @@ export type QuickChatSendOptions = {
 }
 
 export const useQuickChat = () => {
+  const { t } = useTranslation(["option", "common"])
   const { selectedModel } = useSelectedModel()
   const [quickChatStrictDocsOnly] = useStorage<boolean>(
     "quickChatStrictDocsOnly",
@@ -91,6 +94,7 @@ export const useQuickChat = () => {
       addMessage("assistant", "")
 
       setIsStreaming(true)
+      const chunks: string[] = []
 
       try {
         if (mode === "docs_rag") {
@@ -127,6 +131,10 @@ export const useQuickChat = () => {
         const currentMessages = useQuickChatStore.getState().messages
         const chatHistory: ChatMessage[] = currentMessages
           .slice(0, -1) // Exclude the empty assistant placeholder
+          // A failed exchange stays visible locally, but its prompt must not be resent.
+          .filter((msg, index, history) =>
+            !msg.failure && !(msg.role === "user" && history[index + 1]?.failure)
+          )
           .map((msg: QuickChatMessage) =>
             msg.role === "user"
               ? { role: "user", content: msg.content }
@@ -147,8 +155,6 @@ export const useQuickChat = () => {
           stream: true
         }
 
-        const chunks: string[] = []
-
         // Stream the response
         for await (const chunk of quickChatService.streamMessage(
           chatHistory,
@@ -167,18 +173,17 @@ export const useQuickChat = () => {
           return
         }
 
-        if (mode === "docs_rag") {
-          console.error("Quick chat docs RAG error:", error)
-          updateLastMessage(
-            "I could not query documentation right now. Try again, or switch to Browse Guides for curated workflow help."
-          )
-          return
-        }
-
-        console.error("Quick chat error:", error)
-        const errorMessage =
-          error instanceof Error ? error.message : "An error occurred"
-        updateLastMessage(`Error: ${errorMessage}`)
+        const failure = mode === "docs_rag"
+          ? formatServerRequestErrorToast(
+              error,
+              t("option:quickChatHelper.docsSearchFailed", {
+                defaultValue: "Could not search the documentation."
+              }),
+              t,
+              "browseQuickChatGuides"
+            )
+          : describeChatRequestError(error, t)
+        updateLastMessage(chunks.join(""), failure)
       } finally {
         if (isCurrent()) {
           ragControllerRef.current = null
@@ -195,6 +200,7 @@ export const useQuickChat = () => {
       quickChatStrictDocsOnly,
       quickChatWorkflowGuides,
       updateLastMessage,
+      t,
       setIsStreaming
     ]
   )

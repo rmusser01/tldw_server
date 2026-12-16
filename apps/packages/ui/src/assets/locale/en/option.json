@@ -2814,6 +2814,7 @@
     "uploadFailedDescription": "Failed to upload file. Please try again."
   },
   "quickChatHelper": {
+    "docsSearchFailed": "Could not search the documentation.",
     "tooltip": "Quick Chat Helper",
     "tooltipFloating": "Open Quick Chat Helper",
     "tooltipSidebar": "Open Quick Chat Helper (sidebar)",

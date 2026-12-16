@@ -67,13 +67,19 @@ export const QuickChatMessage: React.FC<Props> = ({
                   enableMermaidDiagrams={
                     message.role !== "user" &&
                     renderMermaidDiagrams !== false &&
-                    !showStreamingCursor
+                    !showStreamingCursor &&
+                    !message.failure
                   }
                 />
               </React.Suspense>
             ) : showStreamingCursor ? (
               <span className="inline-block animate-pulse">▋</span>
             ) : null}
+            {message.failure && (
+              <p className="mt-1 text-sm text-error [overflow-wrap:anywhere]">
+                {message.failure}
+              </p>
+            )}
           </div>
         )}
       </div>

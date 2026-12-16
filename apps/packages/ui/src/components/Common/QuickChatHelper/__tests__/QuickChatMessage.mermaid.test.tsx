@@ -43,6 +43,17 @@ describe("QuickChatMessage Mermaid rendering gates", () => {
     storageState.values.clear()
   })
 
+  it("keeps recovery text out of Markdown and disables diagrams on interrupted replies", async () => {
+    const failure = "Try again."
+    render(<QuickChatMessage message={{ ...assistantMessage, failure }} />)
+    expect(screen.getByText(failure)).toBeVisible()
+    await screen.findByTestId("mock-markdown")
+    expect(markdownCalls[0]).toMatchObject({
+      message: assistantMessage.content,
+      enableMermaidDiagrams: false
+    })
+  })
+
   it("enables Mermaid for a completed assistant message by default", async () => {
     render(<QuickChatMessage message={assistantMessage} />)
 

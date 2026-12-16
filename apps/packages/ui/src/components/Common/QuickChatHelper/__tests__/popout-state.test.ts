@@ -57,6 +57,13 @@ describe("quick chat popout state", () => {
     expect(parsed?.messages).toHaveLength(1)
   })
 
+  it("rejects malformed recovery content in transferred messages", () => {
+    expect(parseQuickChatPopoutState({
+      messages: [{ id: "1", role: "assistant", content: "", timestamp: 1, failure: {} }],
+      ownerId: "Alice"
+    }, "Alice")).toBeNull()
+  })
+
   it("rejects invalid popout state payloads", () => {
     const parsed = parseQuickChatPopoutState(
       {

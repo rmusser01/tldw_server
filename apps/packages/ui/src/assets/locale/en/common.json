@@ -558,6 +558,7 @@
     "chatMessageNotAdded": "Your message wasn't added to the chat.",
     "connection": "Check the server connection and try again.",
     "retry": "Try again.",
+    "browseQuickChatGuides": "Try again or switch to Browse Guides.",
     "reattach": "Remove the file and attach it again.",
     "attachmentCheckFailed": "Could not check this attachment."
   },

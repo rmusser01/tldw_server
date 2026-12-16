@@ -16,6 +16,7 @@ const requestRecoveryCopy = {
   scopeChanged: "The active server or account changed. Reopen the page and try again.",
   connection: "Check the server connection and try again.",
   retry: "Try again.",
+  browseQuickChatGuides: "Try again or switch to Browse Guides.",
   reattach: "Remove the file and attach it again.",
   checkCharacterFile: "Check that the file is a valid character card, or choose another file.",
   reviewCharacterImport: "Check the character list before importing again.",
