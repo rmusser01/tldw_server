@@ -50,7 +50,7 @@ def sanitize_candidate_url(raw_url: str | None) -> tuple[str | None, bool]:
         return None, False
 
     parsed = checked_urlsplit(raw_url)
-    if parsed is None or parsed.scheme not in {"http", "https"}:
+    if parsed is None or parsed.scheme not in {"http", "https"} or not parsed.netloc:
         return None, False
     if url_path_has_unsafe_material(parsed.path):
         return None, True

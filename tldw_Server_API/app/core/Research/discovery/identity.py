@@ -115,10 +115,11 @@ def checked_urlsplit(value: str) -> SplitResult | None:
     try:
         parsed = urlsplit(value)
         if parsed.scheme in {"http", "https"}:
-            if not parsed.hostname:
-                return None
-            # Reading the port validates both its syntax and its range.
-            _ = parsed.port
+            if parsed.netloc or value.lstrip().lower().startswith(("http://", "https://")):
+                if not parsed.hostname:
+                    return None
+                # Reading the port validates both its syntax and its range.
+                _ = parsed.port
         return parsed
     except ValueError:
         return None
@@ -142,7 +143,7 @@ def canonicalize_url(value: Any) -> str | None:
         return None
 
     parsed = checked_urlsplit(text)
-    if parsed is None or parsed.scheme not in {"http", "https"}:
+    if parsed is None or parsed.scheme not in {"http", "https"} or not parsed.netloc:
         return None
 
     netloc = http_authority(parsed, omit_default_port=True)
@@ -233,7 +234,7 @@ def has_unsafe_url_path_material(value: Any) -> bool:
     parsed = checked_urlsplit(text)
     if parsed is None:
         return True
-    if parsed.scheme not in {"http", "https"}:
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         return False
     return url_path_has_unsafe_material(parsed.path)
 
@@ -762,7 +763,7 @@ def _is_unsafe_url_like_value(value: str) -> bool:
     parsed = checked_urlsplit(text)
     if parsed is None:
         return True
-    if parsed.scheme not in {"http", "https"}:
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         return False
     return bool(
         parsed.query

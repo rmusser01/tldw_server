@@ -543,8 +543,14 @@ def test_malformed_authority_is_omitted_from_identity_metadata_and_candidates():
     for raw in ("https://[broken/paper", "https://invalid:bad/paper", "https://host／other/paper"):
         assert canonicalize_url(raw) is None
         assert has_unsafe_url_path_material(raw)
-        assert safe_provider_metadata({"link": raw, "name": "kept"}) == {"name": "kept"}
+        assert safe_provider_metadata({"href": raw, "name": "kept"}) == {"name": "kept"}
         assert sanitize_candidate_url(raw) == (None, False)
+
+    for prose in ("HTTP: The Definitive Guide", "HTTPS: Transport Security"):
+        assert canonicalize_url(prose) is None
+        assert not has_unsafe_url_path_material(prose)
+        assert safe_provider_metadata({"title": prose}) == {"title": prose}
+        assert sanitize_candidate_url(prose) == (None, False)
 
 
 def test_ipv6_authority_preserves_brackets_and_display_port():
