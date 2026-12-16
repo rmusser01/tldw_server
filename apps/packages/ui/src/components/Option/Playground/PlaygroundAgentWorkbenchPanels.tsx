@@ -1,4 +1,7 @@
 import React, { useEffect, useMemo } from "react"
+import { useTranslation } from "react-i18next"
+import { useAnnounce } from "@/components/a11y/LiveAnnouncer"
+import { formatServerRequestErrorToast } from "@/utils/server-error-message"
 import { useCanonicalConnectionConfig } from "@/hooks/useCanonicalConnectionConfig"
 import { buildACPClientConfig } from "@/services/acp/connection"
 import { browserExecutionHost } from "@/services/execution-host/BrowserExecutionHostClient"
@@ -298,7 +301,7 @@ export const ConnectedFleetPanel: React.FC = () => {
 export const ConnectedWorkspaceBindingBar: React.FC<{ sessionKey: string }> = ({
   sessionKey,
 }) => {
-  const { config } = useCanonicalConnectionConfig()
+  const { config, loading } = useCanonicalConnectionConfig()
   const activeWorkspaceId = useAgentWorkbenchStore((s) => s.activeWorkspaceId)
   const activeScratchId = useAgentWorkbenchStore((s) => s.activeScratchId)
   const setActiveWorkspaceBinding = useAgentWorkbenchStore((s) => s.setActiveWorkspaceBinding)
@@ -308,8 +311,67 @@ export const ConnectedWorkspaceBindingBar: React.FC<{ sessionKey: string }> = ({
     [config]
   )
 
+  const { t } = useTranslation(["playground", "common"])
+  const announce = useAnnounce()
+  const [pending, setPending] = React.useState(false)
+  const [error, setError] = React.useState("")
+  const request = React.useRef<symbol | null>(null)
+
+  useEffect(() => {
+    setPending(false)
+    setError("")
+    return () => {
+      request.current = null
+    }
+  }, [sessionKey, api, activeWorkspaceId, activeScratchId])
+
+  const submitScratch = async (name?: string) => {
+    if (!api || loading || request.current) return
+    const submission = Symbol()
+    request.current = submission
+    setPending(true)
+    setError("")
+    try {
+      if (activeScratchId && name) {
+        const promoted = await api.promoteScratchWorkspace(activeScratchId, name)
+        if (request.current !== submission) return
+        if (!promoted.workspace_id || promoted.scratch_id !== activeScratchId || promoted.status !== "promoted") {
+          throw new Error("Invalid scratch promotion")
+        }
+        setActiveWorkspaceBinding({ workspaceId: promoted.workspace_id, scratchId: null, scratchRootPath: null })
+        announce(t("playground:scratchWorkspace.promoted", "Workspace promoted and selected."))
+      } else {
+        const created = await api.createScratchWorkspace(sessionKey)
+        if (request.current !== submission) return
+        if (!created.scratch_id || !created.root_path || created.status !== "active") {
+          throw new Error("Invalid scratch workspace")
+        }
+        setActiveWorkspaceBinding({ workspaceId: null, scratchId: created.scratch_id, scratchRootPath: created.root_path })
+        setAgentModeEnabled(true)
+        announce(t("playground:scratchWorkspace.created", "Private scratch workspace ready."))
+      }
+    } catch (cause) {
+      if (request.current !== submission) return
+      const summary = activeScratchId
+        ? t("playground:scratchWorkspace.promoteFailed", "Could not confirm workspace promotion.")
+        : t("playground:scratchWorkspace.createFailed", "Could not confirm scratch workspace creation.")
+      setError(formatServerRequestErrorToast(cause, summary, t, "reviewWorkspaces", { connectionRecovery: "reviewWorkspaces" }))
+    } finally {
+      if (request.current === submission) {
+        request.current = null
+        setPending(false)
+      }
+    }
+  }
+
   return (
     <PlaygroundWorkspaceBindingBar
+      key={sessionKey}
+      scratchError={error}
+      scratchPending={pending}
+      scratchUnavailable={loading
+        ? t("playground:scratchWorkspace.loading", "Checking the server connection.")
+        : !api ? t("playground:scratchWorkspace.offline", "Connect to the server to create or promote a private scratch workspace.") : undefined}
       workspaces={
         activeWorkspaceId
           ? [{ id: activeWorkspaceId, name: activeWorkspaceId, rootReady: true }]
@@ -321,27 +383,8 @@ export const ConnectedWorkspaceBindingBar: React.FC<{ sessionKey: string }> = ({
         setActiveWorkspaceBinding({ workspaceId: wsId })
         if (wsId) setAgentModeEnabled(true)
       }}
-      onStartScratch={async () => {
-        setAgentModeEnabled(true)
-        if (!api) {
-          setActiveWorkspaceBinding({ scratchId: `scratch_${sessionKey.slice(0, 8)}` })
-          return
-        }
-        const created = await api.createScratchWorkspace(sessionKey)
-        setActiveWorkspaceBinding({
-          scratchId: created.scratch_id,
-          scratchRootPath: created.root_path,
-        })
-      }}
-      onPromoteScratch={async (workspaceName) => {
-        if (!api || !activeScratchId) return
-        const promoted = await api.promoteScratchWorkspace(activeScratchId, workspaceName)
-        setActiveWorkspaceBinding({
-          workspaceId: promoted.workspace_id,
-          scratchId: null,
-          scratchRootPath: null,
-        })
-      }}
+      onStartScratch={() => void submitScratch()}
+      onPromoteScratch={(name) => void submitScratch(name)}
     />
   )
 }

@@ -27,6 +27,7 @@ const requestRecoveryCopy = {
   reviewSyncCopies: "Check both copies before trying again.",
   reviewChatSave: "Check your chat history before trying again.",
   reviewFollowUpResearch: "Check linked research runs before starting another.",
+  reviewWorkspaces: "Check your workspaces before trying again.",
   reviewFleet: "Check the subagent or worktree status before trying again.",
   reviewTerminals: "Check the terminal list before trying again.",
   reviewUndo: "Check what was restored before trying again.",

@@ -29,6 +29,9 @@ export interface PlaygroundWorkspaceBindingBarProps {
   sources?: WorkspaceSourceCandidate[]
   sendWithStagedContext?: boolean
   onSelectWorkspace?: (workspaceId: string | null) => void
+  scratchPending?: boolean
+  scratchUnavailable?: string
+  scratchError?: string
   onStartScratch?: () => void
   onPromoteScratch?: (workspaceName: string) => void
   onToggleSourceStage?: (sourceId: string) => void
@@ -47,6 +50,9 @@ export const PlaygroundWorkspaceBindingBar: React.FC<PlaygroundWorkspaceBindingB
   sources = [],
   sendWithStagedContext = true,
   onSelectWorkspace,
+  scratchPending = false,
+  scratchUnavailable,
+  scratchError,
   onStartScratch,
   onPromoteScratch,
   onToggleSourceStage,
@@ -55,6 +61,34 @@ export const PlaygroundWorkspaceBindingBar: React.FC<PlaygroundWorkspaceBindingB
 }) => {
   const [sourceQuery, setSourceQuery] = useState("")
   const [promoteName, setPromoteName] = useState("")
+
+  const selector = React.useRef<HTMLSelectElement>(null)
+  const nameInput = React.useRef<HTMLInputElement>(null)
+  const scratchButton = React.useRef<HTMLButtonElement>(null)
+  const previousScratch = React.useRef(activeScratchId)
+
+  React.useEffect(() => {
+    if (scratchPending || previousScratch.current === activeScratchId) return
+    previousScratch.current = activeScratchId
+    setPromoteName("")
+    // Follow the action only if its button disappeared while it had focus.
+    if (scratchButton.current && !scratchButton.current.isConnected && document.activeElement === document.body) {
+      const target = activeScratchId ? nameInput : selector
+      target.current?.focus()
+    }
+    scratchButton.current = null
+  }, [activeScratchId, scratchPending])
+
+  const scratchAction = (submit: () => void) => ({
+    disabled: !!scratchUnavailable,
+    "aria-disabled": scratchPending || undefined,
+    "aria-busy": scratchPending,
+    onClick: (event: React.MouseEvent<HTMLButtonElement>) => {
+      if (scratchPending || scratchUnavailable) return
+      scratchButton.current = document.activeElement === event.currentTarget ? event.currentTarget : null
+      submit()
+    }
+  })
 
   const activeWorkspace = useMemo(
     () => workspaces.find((w) => w.id === activeWorkspaceId) || null,
@@ -105,6 +139,8 @@ export const PlaygroundWorkspaceBindingBar: React.FC<PlaygroundWorkspaceBindingB
 
       <div className="flex flex-wrap items-center gap-1.5">
         <select
+          ref={selector}
+          disabled={scratchPending}
           aria-label="Select workspace"
           value={activeWorkspaceId || ""}
           onChange={(e) => onSelectWorkspace?.(e.target.value || null)}
@@ -121,7 +157,7 @@ export const PlaygroundWorkspaceBindingBar: React.FC<PlaygroundWorkspaceBindingB
         {onStartScratch && !activeScratchId ? (
           <button
             type="button"
-            onClick={onStartScratch}
+            {...scratchAction(onStartScratch)}
             className="inline-flex min-h-8 items-center gap-1 rounded-md border border-border bg-surface2 px-2 py-1 font-medium text-text hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
           >
             <FolderPlus className="size-3.5 text-primary" aria-hidden="true" />
@@ -134,6 +170,8 @@ export const PlaygroundWorkspaceBindingBar: React.FC<PlaygroundWorkspaceBindingB
         <div className="flex flex-wrap items-center gap-1.5 rounded-md border border-border bg-surface2 p-2">
           <input
             type="text"
+            ref={nameInput}
+            readOnly={scratchPending}
             value={promoteName}
             onChange={(e) => setPromoteName(e.target.value)}
             placeholder="Name to promote scratch..."
@@ -142,16 +180,19 @@ export const PlaygroundWorkspaceBindingBar: React.FC<PlaygroundWorkspaceBindingB
           />
           <button
             type="button"
-            onClick={() => {
-              onPromoteScratch(promoteName.trim() || "Promoted Scratch")
-              setPromoteName("")
-            }}
+            {...scratchAction(() => onPromoteScratch(promoteName.trim() || "Promoted Scratch"))}
             className="inline-flex min-h-8 items-center gap-1 rounded-md bg-primary px-2.5 py-1 font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
           >
             <Sparkles className="size-3" aria-hidden="true" />
             Promote
           </button>
         </div>
+      ) : null}
+
+      {scratchUnavailable ? (
+        <div role="status" className="[overflow-wrap:anywhere]">{scratchUnavailable}</div>
+      ) : scratchError ? (
+        <div role="alert" className="text-danger [overflow-wrap:anywhere]">{scratchError}</div>
       ) : null}
 
       {/* Filterable Source Staging Browser (migrated from /chat-workspace) */}

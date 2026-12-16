@@ -1,13 +1,14 @@
 import React from "react"
+import { LiveAnnouncer } from "@/components/a11y/LiveAnnouncer"
 import { describe, expect, it, vi, beforeEach } from "vitest"
-import { render, screen, fireEvent, waitFor } from "@testing-library/react"
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react"
 import { WorkbenchChangesPanel } from "../WorkbenchChangesPanel"
 import { WorkbenchTerminalPanel } from "../WorkbenchTerminalPanel"
 import { WorkbenchFleetPanel } from "../WorkbenchFleetPanel"
 import { PlaygroundWorkspaceBindingBar } from "../PlaygroundWorkspaceBindingBar"
 import { PlaygroundWorkbenchSlot } from "../PlaygroundWorkbenchSlot"
 import { AgentWorkbenchApiClient, AgentWorkbenchApiError } from "@/services/tldw/domains/agent-workbench-api"
-import { ConnectedChangesPanel, ConnectedFleetPanel, ConnectedTerminalPanel } from "../PlaygroundAgentWorkbenchPanels"
+import { ConnectedChangesPanel, ConnectedFleetPanel, ConnectedWorkspaceBindingBar, ConnectedTerminalPanel } from "../PlaygroundAgentWorkbenchPanels"
 import { buildChatWorkspaceRedirectTarget } from "@/routes/option-chat-workspace"
 import { browserExecutionHost } from "@/services/execution-host/BrowserExecutionHostClient"
 import { useAgentWorkbenchStore } from "@/store/agent-workbench"
@@ -28,6 +29,97 @@ const snapshot = {
 }
 
 describe("Horizon 3.7 Zone 4 Agent Workbench Tabs & Route Consolidation", () => {
+  it("waits for the workspace selector to be enabled before moving focus after promotion", () => {
+    const props = {
+      workspaces: [{ id: "ws", name: "Project" }],
+      activeWorkspaceId: null, activeScratchId: "s", onPromoteScratch: vi.fn()
+    }
+    const { rerender } = render(<PlaygroundWorkspaceBindingBar {...props} />)
+    const promote = screen.getByText("Promote")
+    promote.focus()
+    fireEvent.click(promote)
+    const bound = { ...props, activeWorkspaceId: "ws", activeScratchId: null }
+    rerender(<PlaygroundWorkspaceBindingBar {...bound} scratchPending />)
+    expect(screen.getByRole("combobox")).toBeDisabled()
+    rerender(<PlaygroundWorkspaceBindingBar {...bound} />)
+    expect(screen.getByRole("combobox")).toHaveFocus()
+  })
+
+  it("keeps the current workspace when creation returns an incomplete binding", async () => {
+    useAgentWorkbenchStore.getState().setActiveWorkspaceBinding({ workspaceId: "current" })
+    vi.spyOn(AgentWorkbenchApiClient.prototype, "createScratchWorkspace").mockResolvedValue({
+      scratch_id: "", root_path: "", session_key: "chat", expires_at: "", status: "active"
+    })
+    render(<ConnectedWorkspaceBindingBar sessionKey="chat" />)
+    fireEvent.click(screen.getByText("Private Scratch"))
+    expect(await screen.findByRole("alert")).toHaveTextContent("Check your workspaces")
+    expect(screen.getByRole("combobox")).toHaveValue("current")
+    expect(useAgentWorkbenchStore.getState().activeScratchId).toBeNull()
+  })
+
+  it("keeps scratch creation offline until the server can confirm a binding", () => {
+    connection.available = false
+    render(<ConnectedWorkspaceBindingBar sessionKey="chat" />)
+    expect(screen.getByText("Private Scratch")).toBeDisabled()
+    expect(screen.getByRole("status")).toHaveTextContent(/connect/i)
+    expect(useAgentWorkbenchStore.getState().activeScratchId).toBeNull()
+  })
+
+  it("announces confirmed bindings and keeps the promotion name after a rejection", async () => {
+    const api = AgentWorkbenchApiClient.prototype
+    const create = vi.spyOn(api, "createScratchWorkspace")
+      .mockRejectedValueOnce(new AgentWorkbenchApiError("private", 403))
+      .mockResolvedValueOnce({
+        scratch_id: "s", root_path: "/tmp/s", session_key: "chat", expires_at: "", status: "active"
+      })
+    const promote = vi.spyOn(api, "promoteScratchWorkspace")
+      .mockRejectedValueOnce(new AgentWorkbenchApiError("private", 429))
+      .mockResolvedValueOnce({
+        scratch_id: "s", workspace_id: "ws", root_id: "r", root_path: "/tmp/s", status: "promoted"
+      })
+    render(<LiveAnnouncer><ConnectedWorkspaceBindingBar sessionKey="chat" /></LiveAnnouncer>)
+    const start = screen.getByText("Private Scratch")
+    start.focus()
+    fireEvent.click(start)
+    fireEvent.click(start)
+    expect(start).toHaveAttribute("aria-busy", "true")
+    expect(create).toHaveBeenCalledOnce()
+    expect(await screen.findByRole("alert")).toHaveTextContent("permission")
+    expect(useAgentWorkbenchStore.getState().agentModeEnabled).toBe(false)
+    fireEvent.click(start)
+    const input = await screen.findByLabelText("Promoted workspace name")
+    expect(input).toHaveFocus()
+    expect(screen.getByTestId("live-announcer-polite")).toHaveTextContent("Private scratch workspace ready")
+    fireEvent.change(input, { target: { value: "  Project  " } })
+    const save = screen.getByText("Promote")
+    save.focus()
+    fireEvent.click(save)
+    fireEvent.click(save)
+    expect(promote).toHaveBeenCalledOnce()
+    expect(promote).toHaveBeenCalledWith("s", "Project")
+    expect(await screen.findByRole("alert")).toHaveTextContent("Wait a moment")
+    expect(screen.getByRole("alert")).not.toHaveTextContent("private")
+    expect(input).toHaveValue("  Project  ")
+    expect(save).toHaveFocus()
+    fireEvent.click(save)
+    await waitFor(() => expect(screen.getByRole("combobox")).toHaveValue("ws"))
+    expect(screen.getByRole("combobox")).toHaveFocus()
+    expect(screen.getByTestId("live-announcer-polite")).toHaveTextContent("Workspace promoted")
+    expect(useAgentWorkbenchStore.getState().activeScratchId).toBeNull()
+  })
+
+  it("ignores scratch creation after switching chats", async () => {
+    vi.spyOn(AgentWorkbenchApiClient.prototype, "createScratchWorkspace").mockResolvedValue({
+      scratch_id: "old", root_path: "/tmp/s", session_key: "old", expires_at: "", status: "active"
+    })
+    const { rerender } = render(<ConnectedWorkspaceBindingBar sessionKey="old" />)
+    fireEvent.click(screen.getByText("Private Scratch"))
+    rerender(<ConnectedWorkspaceBindingBar sessionKey="new" />)
+    await act(async () => {})
+    expect(useAgentWorkbenchStore.getState().activeScratchId).toBeNull()
+    expect(screen.getByText("Private Scratch")).toBeEnabled()
+  })
+
   it.each([
     ["Cancel", "cancelFleetChild"],
     ["View Diff", "diffWorkspaceWorktree"],

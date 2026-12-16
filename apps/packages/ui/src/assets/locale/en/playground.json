@@ -1,4 +1,12 @@
 {
+  "scratchWorkspace": {
+    "offline": "Connect to the server to create or promote a private scratch workspace.",
+    "loading": "Checking the server connection.",
+    "created": "Private scratch workspace ready.",
+    "promoted": "Workspace promoted and selected.",
+    "createFailed": "Could not confirm scratch workspace creation.",
+    "promoteFailed": "Could not confirm workspace promotion."
+  },
   "fleetPanel": {
     "disconnected": "Connect to the server to manage subagents and worktrees.",
     "refresh": "Could not refresh the list. Check its status before making more changes.",
