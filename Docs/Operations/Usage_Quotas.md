@@ -81,13 +81,6 @@ Days and months are calendar UTC. With the switch on and the key unset, nothing 
 | `limits.audio_concurrent_streams` | Audio streaming sessions open at once: `/audio/stream/transcribe`, `/audio/chat/stream`, `/audio/stream/tts`, `/audio/stream/tts/realtime`, the realtime speech sockets, and `POST /audio/chat` | The same leases | Refused when the stream starts. `/audio/stream/transcribe`: an error frame `Concurrent streams limit reached (N)`, then close code 1000. `/audio/chat/stream`, `/audio/stream/tts` and `/audio/stream/tts/realtime`: the same message in an error frame, then close code 4003 (1008 with `AUDIO_WS_QUOTA_CLOSE_1008`). The realtime speech sockets: close code 4003 before the socket is accepted, with no error frame. `POST /audio/chat`: HTTP 429 with the same message |
 | `limits.audio_concurrent_transcriptions` | Direct transcriptions running at once (`/audio/transcriptions`, `/audio/translations`) | The same leases | HTTP 429 `Concurrent transcription limit reached (N)`, with `RateLimit-*`, `X-RateLimit-*` and `Retry-After` headers |
 
-**Daily RAG query units** (`/api/v1/rag`). Search, simple search and advanced search count one unit each.
-A stream counts once when accepted, even if interrupted. A batch checks its full size and counts each query
-in the returned batch, including individual errors. Ablation checks four units up front and counts each
-pipeline that returns a result, so an interruption after two runs costs two units. Answer generation
-has separate LLM limits. A refusal before retrieval costs zero query units. Counters also run when
-enforcement is off. Hosted requests charge the organization that admitted the work.
-
 What `limits.llm_tokens_per_month`, `limits.llm_cost_per_day_usd` and `limits.llm_cost_per_month_usd` count:
 
 - The monthly count includes every LLM chat call recorded for the user, not just chat completions: RAG generation, character chat, summarization, evaluations and other calls made during a request. Users reach a token limit sooner than before.
@@ -139,6 +132,13 @@ What `limits.llm_tokens_per_month`, `limits.llm_cost_per_day_usd` and `limits.ll
 - **Run workers inside the server.** A job worker started as its own process (`python -m ...`) has no accounting loop, so its synchronous LLM calls are neither checked nor recorded; the first one logs a warning. A media ingest job's check when it starts still runs, on that process's own loop. Workers run inside the server process by default.
 - **What the check costs.** With quotas off, nothing. With quotas on and no LLM limit for the user, nothing once the user's limits are cached (for a minute). With a limit set, the counters are read for each call that a request boundary did not already admit, so a job that makes hundreds of calls makes hundreds of small indexed reads. While the user's limits cannot be read (the AuthNZ database is down), every call tries again and logs a warning.
 - **The profile reports it.** `GET /api/v1/users/me/profile?sections=quotas` has an `llm` block with tokens used this month, spend today and this month, and each limit that is set. The figures are the ones the limits count, so they leave out calls on the user's own key.
+
+**Daily RAG query units** (`/api/v1/rag`). Search, simple search and advanced search count one unit each.
+A stream counts once when accepted, even if interrupted. A batch checks its full size and counts each query
+in the returned batch, including individual errors. Ablation checks four units up front and counts each
+pipeline that returns a result, so an interruption after two runs costs two units. Answer generation
+has separate LLM limits. A refusal before retrieval costs zero query units. Counters also run when
+enforcement is off. Hosted requests charge the organization that admitted the work.
 
 ### Concurrency limits
 
