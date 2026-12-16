@@ -47,6 +47,12 @@ export const resolveRequestTimeout = (
 ): number => {
   if (override && override > 0) return override
   const p = path
+  if (/^[^?#]*\/api\/v1\/chats\/[^/?#]+\/complete-v2\/?(?:[?#]|$)/.test(p)) {
+    // Character turns wait for model generation, even with a saved 10s general timeout.
+    const chatTimeout = Number(cfg?.chatRequestTimeoutMs)
+    if (chatTimeout > 0) return chatTimeout
+    return Math.max(GENERATION_REQUEST_TIMEOUT_DEFAULT_MS, Number(cfg?.requestTimeoutMs) || 0)
+  }
   if (p.includes("/api/v1/chat/completions")) {
     return Number(cfg?.chatRequestTimeoutMs) > 0
       ? Number(cfg?.chatRequestTimeoutMs)
