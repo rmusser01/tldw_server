@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -42,6 +43,23 @@ class SandboxHandle:
     ssh_endpoint: str | None = None
 
 
+async def _drain_task(
+    task: asyncio.Task[Any],
+    *,
+    on_cancel: Callable[[], None] | None = None,
+) -> asyncio.CancelledError | None:
+    """Wait for a task to finish even if repeated cancellations arrive."""
+    cancellation: asyncio.CancelledError | None = None
+    while not task.done():
+        try:
+            await asyncio.wait({task})
+        except asyncio.CancelledError as exc:
+            cancellation = exc
+            if on_cancel is not None:
+                on_cancel()
+    return cancellation
+
+
 class SandboxBridge:
     """Adapt SandboxService without blocking the ACP event loop."""
 
@@ -52,18 +70,17 @@ class SandboxBridge:
         """Transfer the session to the caller only after the run has been admitted."""
         cancelled = threading.Event()
         operation = asyncio.create_task(asyncio.to_thread(self._provision, request, cancelled))
-        cancellation = None
         # Cancellation cannot stop a service thread. Drain it before giving up
         # ownership, including when another cancellation arrives during cleanup.
-        while not operation.done():
-            try:
-                await asyncio.wait({operation})
-            except asyncio.CancelledError as exc:
-                cancellation = exc
-                cancelled.set()
+        cancellation = await _drain_task(operation, on_cancel=cancelled.set)
         if cancellation is not None:
             if not operation.cancelled() and operation.exception() is None:
-                await asyncio.to_thread(self._discard, operation.result().sandbox_session_id)
+                cleanup = asyncio.create_task(
+                    asyncio.to_thread(self._discard, operation.result().sandbox_session_id)
+                )
+                cleanup_cancellation = await _drain_task(cleanup)
+                if cleanup_cancellation is not None:
+                    cancellation = cleanup_cancellation
             raise cancellation
         return operation.result()
 
@@ -104,6 +121,8 @@ class SandboxBridge:
             )
             if run.phase in {RunPhase.failed, RunPhase.killed, RunPhase.timed_out}:
                 raise RuntimeError(f"Sandbox run {run.id} ended during provisioning ({run.phase.value})")
+            if cancelled.is_set():
+                raise asyncio.CancelledError
             return SandboxHandle(
                 sandbox_session_id=session.id,
                 run_id=run.id,

@@ -237,3 +237,49 @@ async def test_teardown_reports_a_destroy_failure(service, runner, provision_req
         with pytest.raises(RuntimeError, match="close failed"):
             await bridge.teardown(handle)
     assert await bridge.teardown(handle) is True
+
+
+async def test_second_cancellation_during_cleanup_still_drains_destroy(
+    service, runner, provision_request, monkeypatch
+):
+    loop = asyncio.get_running_loop()
+    run_entered = asyncio.Event()
+    release_run = threading.Event()
+    destroy_entered = asyncio.Event()
+    release_destroy = threading.Event()
+    destroyed = []
+    original_destroy = service.destroy_session
+
+    def slow_run(run_id, spec, workspace):
+        loop.call_soon_threadsafe(run_entered.set)
+        if not release_run.wait(timeout=5):
+            raise TimeoutError("runner blocked")
+        return RunStatus(id=run_id, phase=RunPhase.completed, exit_code=0)
+
+    def slow_destroy(session_id):
+        loop.call_soon_threadsafe(destroy_entered.set)
+        if not release_destroy.wait(timeout=5):
+            raise TimeoutError("destroy blocked")
+        destroyed.append(session_id)
+        return original_destroy(session_id)
+
+    runner.side_effect = slow_run
+    monkeypatch.setattr(service, "destroy_session", slow_destroy)
+
+    task = asyncio.create_task(SandboxBridge(service).provision(provision_request))
+    try:
+        await asyncio.wait_for(run_entered.wait(), timeout=3)
+        task.cancel()
+        release_run.set()
+        await asyncio.wait_for(destroy_entered.wait(), timeout=3)
+        # Deliver a second cancellation while cleanup is in flight.
+        task.cancel()
+        await asyncio.sleep(0)
+        assert not task.done()
+    finally:
+        release_run.set()
+        release_destroy.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert len(destroyed) == 1
+    assert service.get_session(destroyed[0]) is None
