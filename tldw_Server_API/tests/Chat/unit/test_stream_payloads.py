@@ -205,3 +205,34 @@ async def test_split_initial_control_stays_out_of_chat_and_summary(monkeypatch, 
     assert saved == [("ok", None, None)]
     assert "".join(summarize(monkeypatch, chunks)) == "ok"
     assert "".join(summarize(monkeypatch, [control, DONE])) == control
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad_bytes", [b"\xff", b"\xe7"])
+async def test_selected_chat_rejects_invalid_utf8_inside_a_text_event(bad_bytes):
+    handler = su.StreamingResponseHandler("conv", "model")
+    handler.selected_text_event_is_supported = lambda data: True
+
+    async def stream():
+        yield event(choice("bad")).encode().replace(b"bad", bad_bytes)
+        yield DONE
+
+    frames = "".join([frame async for frame in handler.safe_stream_generator(stream())])
+    assert handler.error_occurred
+    assert '"error"' in frames
+    assert "\\ufffd" not in frames.lower() and "\ufffd" not in frames
+
+
+@pytest.mark.asyncio
+async def test_selected_chat_reassembles_split_multibyte_text():
+    handler = su.StreamingResponseHandler("conv", "model")
+    handler.selected_text_event_is_supported = lambda data: True
+
+    async def stream():
+        for byte in event(choice("猫")).encode():
+            yield bytes([byte])
+        yield DONE
+
+    frames = [frame async for frame in handler.safe_stream_generator(stream())]
+    assert not handler.error_occurred
+    assert any("猫" in frame or "\\u732b" in frame for frame in frames)
