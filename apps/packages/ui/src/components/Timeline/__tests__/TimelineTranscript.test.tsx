@@ -1,6 +1,6 @@
 import React from "react"
 import { ConfigProvider } from "antd"
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { createInstance } from "i18next"
 import { I18nextProvider } from "react-i18next"
 import { afterEach, beforeAll, expect, it, vi } from "vitest"
@@ -37,7 +37,7 @@ vi.mock("@/db/dexie/schema", () => ({
       where: () => ({ equals: (id: string) => ({ toArray: async () => id !== "chat"
         ? repeated.filter(row => row.history_id === id) : [
         { id: "a", role: "user", createdAt: 1, content: "Explain", history_id: "chat" },
-        { id: "b", role: "assistant", name: "Cedar", modelName: "Cedar", metadataExtra: { model_id: "tldw:Atlas" }, createdAt: 2, parent_message_id: "a", content: "# First", history_id: "chat" },
+        { id: "b", role: "assistant", name: "Cedar", modelName: "Cedar", metadataExtra: { model_id: "tldw:Atlas" }, createdAt: 2, parent_message_id: "a", content: "<think>scratchpad</think>\n# First\n\n**Plan** with `code`\n\n![chart](https://example.org/chart.png)", history_id: "chat" },
         { id: "c", role: "assistant", modelId: "tldw:Birch", createdAt: 3, parent_message_id: "a", content: "**Second**", history_id: "chat" }
       ] }) })
     }
@@ -50,6 +50,37 @@ beforeAll(async () => {
   await i18n.init({ lng: "en", resources: {}, interpolation: { escapeValue: false } })
 })
 afterEach(() => useTimelineStore.getState().closeTimeline())
+
+it("keeps message formatting and search highlights when switching from details to reading mode", async () => {
+  await useTimelineStore.getState().openTimeline("chat", "b")
+  render(
+    <ConfigProvider theme={{ token: { motion: false } }}>
+      <I18nextProvider i18n={i18n}><TimelineModal /></I18nextProvider>
+    </ConfigProvider>
+  )
+  const details = screen.getByRole("region", { name: "Message content" })
+  await within(details).findByRole("heading", { level: 3, name: "First" })
+  expect(within(details).getByText("code").tagName).toBe("CODE")
+  expect(details.querySelector("img")).toBeNull()
+  expect(details).not.toHaveTextContent("scratchpad")
+  const input = screen.getByRole("textbox", { name: "Search messages" })
+  fireEvent.change(input, { target: { value: "Plan" } })
+  await screen.findByText("1 match")
+  expect(details.querySelector("strong mark")).toHaveTextContent("Plan")
+  fireEvent.click(screen.getByRole("button", { name: "Close message details" }))
+  expect(details).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole("button", { name: "Messages" }))
+  const list = screen.getByRole("region", { name: "Timeline messages" })
+  await waitFor(() => expect(list.querySelector("strong mark")).toHaveTextContent("Plan"))
+  expect(list).not.toHaveTextContent("scratchpad")
+  act(() => useTimelineStore.getState().setSearchMode("regex"))
+  fireEvent.change(input, { target: { value: "Fi.st" } })
+  await waitFor(() => expect(list.querySelector("h3 mark")).toHaveTextContent("First"))
+  expect(list.querySelector("strong mark")).toBeNull()
+  fireEvent.change(input, { target: { value: "scratchpad" } })
+  await screen.findByText("No matches")
+  expect(within(list).queryByRole("article")).toBeNull()
+})
 
 it("keeps separate speakers and occurrences while joining corresponding branch copies", async () => {
   await useTimelineStore.getState().openTimeline("branch")
@@ -131,6 +162,7 @@ it("reads timeline messages, alternatives and matching results without the canva
   fireEvent.change(screen.getByRole("textbox", { name: "Search messages" }), { target: { value: "Second" } })
   await waitFor(() => expect(within(list).getAllByRole("article")).toHaveLength(1))
   expect(within(list).getByRole("article")).toHaveAccessibleName(/Birch.*1 of 1/)
+  await waitFor(() => expect(list.querySelector("strong mark")).toHaveTextContent("Second"))
   fireEvent.click(toggle)
   expect(screen.getByText("Graph canvas")).toBeVisible()
 })

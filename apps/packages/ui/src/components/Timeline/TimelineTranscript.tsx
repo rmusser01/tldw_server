@@ -6,6 +6,7 @@ import { useChatTurnSizes } from '@/hooks/useChatTurnSizes'
 import type { TimelineGraph, TimelineNode } from '@/services/timeline'
 import { useTimelineStore } from '@/store/timeline'
 import { formatChatMessageAuthorName } from '@/utils/chat-model-label'
+import { useTimelineHighlights } from './useTimelineHighlights'
 import { TimelineMessageActions } from './NodeInfoPanel'
 
 function MessageActions({ node }: { node: TimelineNode }) {
@@ -40,7 +41,7 @@ function MessageActions({ node }: { node: TimelineNode }) {
 export const TimelineTranscript = React.memo(function TimelineTranscript({ graph }: { graph: TimelineGraph }) {
   const { t } = useTranslation('common')
   const sizes = useChatTurnSizes()
-  const matches = useTimelineStore(state => state.highlightedNodeIds)
+  const matches = useTimelineHighlights()
   const filtering = useTimelineStore(state => Boolean(state.searchQuery.trim()))
   // Keep chronological order, including replies collapsed in the graph.
   const turns = React.useMemo(() => graph.nodes.filter(node =>
@@ -79,6 +80,7 @@ export const TimelineTranscript = React.memo(function TimelineTranscript({ graph
             )}
             <MarkdownPreview
               content={node.content}
+              searchQuery={matches.get(node.id)}
               nestHeadings
               size={size ? 'base' : 'sm'}
               className={size}

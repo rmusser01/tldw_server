@@ -1343,6 +1343,12 @@
   "timeline_transcript": {
     "message": "Timeline messages"
   },
+  "timeline_content": {
+    "message": "Message content"
+  },
+  "timeline_closeDetails": {
+    "message": "Close message details"
+  },
   "timeline_alternative": {
     "message": "Alternative reply"
   },

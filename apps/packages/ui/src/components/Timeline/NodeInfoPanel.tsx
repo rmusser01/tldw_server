@@ -5,8 +5,9 @@
  * Includes message content, metadata, and action buttons.
  */
 
-import React, { useMemo } from 'react'
-import DOMPurify from 'dompurify'
+import React from 'react'
+import { MarkdownPreview } from '@/components/Common/MarkdownPreview'
+import { useTimelineHighlights } from './useTimelineHighlights'
 import { Button, Typography, Tag, Tooltip, Space, Divider } from 'antd'
 import {
   CloseOutlined,
@@ -21,12 +22,12 @@ import {
 } from '@ant-design/icons'
 import { useTranslation } from 'react-i18next'
 import { useTimelineStore } from '@/store/timeline'
-import { timelineSearch, type TimelineNode } from '@/services/timeline'
+import type { TimelineNode } from '@/services/timeline'
 import { db } from '@/db/dexie/schema'
 import { TIMELINE_ACTION_EVENT, type TimelineAction } from '@/utils/timeline-actions'
 import { useAntdMessage } from '@/hooks/useAntdMessage'
 
-const { Text, Paragraph } = Typography
+const { Text } = Typography
 
 // ============================================================================
 // Component
@@ -37,20 +38,9 @@ export const NodeInfoPanel: React.FC = () => {
     if (!s.selectedNodeId) return null
     return s.getNodeById(s.selectedNodeId) || null
   })
-  const searchQuery = useTimelineStore((s) => s.searchQuery)
+  const highlights = useTimelineHighlights()
   const selectNode = useTimelineStore((s) => s.selectNode)
   const { t } = useTranslation(['common'])
-
-  // Get highlighted content if search is active
-  const highlightedContent = useMemo(() => {
-    if (!node || !searchQuery) return null
-
-    const fragments = timelineSearch.parseQueryFragments(searchQuery)
-    if (fragments.length === 0) return null
-
-    // highlightMatches escapes node.content and only injects <mark> tags.
-    return timelineSearch.highlightMatches(node.content, fragments)
-  }, [node, searchQuery])
 
   if (!node) return null
 
@@ -87,6 +77,7 @@ export const NodeInfoPanel: React.FC = () => {
         <Button
           type="text"
           icon={<CloseOutlined />}
+          aria-label={t('common:timeline.closeDetails', { defaultValue: 'Close message details' })}
           onClick={() => selectNode(null)}
           size="small"
         />
@@ -112,21 +103,17 @@ export const NodeInfoPanel: React.FC = () => {
       <Divider className="my-3" />
 
       {/* Content */}
-      <div className="flex-1 overflow-y-auto max-h-[300px]">
-        {highlightedContent ? (
-          <div
-            className="text-sm leading-relaxed"
-            role="region"
-            aria-label={t('common:nodeContent', { defaultValue: 'Node content' })}
-            dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(highlightedContent) }}
-          />
-        ) : (
-          <Paragraph
-            className="whitespace-pre-wrap break-words !mb-0 text-sm leading-relaxed"
-          >
-            {node.content}
-          </Paragraph>
-        )}
+      <div
+        role="region"
+        aria-label={t('common:timeline.content', { defaultValue: 'Message content' })}
+        className="min-w-0 flex-1 overflow-y-auto max-h-[300px] [overflow-wrap:anywhere]"
+      >
+        <MarkdownPreview
+          content={node.content}
+          searchQuery={highlights.get(node.id)}
+          nestHeadings
+          allowExternalImages={false}
+        />
       </div>
 
       <Divider className="my-3" />

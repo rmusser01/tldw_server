@@ -11,6 +11,7 @@
  * - Swipes (multiple AI responses to same parent) shown as expandable node groups
  */
 
+import { isReasoningStarted, removeReasoning } from '@/libs/reasoning'
 import { resolveStoredReplyModel } from '@/utils/chat-model-label'
 import { Message, HistoryInfo } from '@/db/dexie/types'
 import { db } from '@/db/dexie/schema'
@@ -226,7 +227,9 @@ export class TimelineGraphBuilder {
         id: nodeId,
         type: isSwipe ? 'swipe' : 'message',
         depth,
-        content: message.content,
+        content: message.role === 'assistant' && isReasoningStarted(message.content)
+          ? removeReasoning(message.content)
+          : message.content,
         role: message.role as 'user' | 'assistant' | 'system',
         timestamp: message.createdAt,
         history_ids: [message.history_id],
