@@ -1648,6 +1648,10 @@ class ConnectorSourceNotFound(ConnectorServiceError, TransactionPassthroughError
     """The requested source is absent or does not belong to this owner."""
 
 
+class ConnectorJobQuotaExceeded(ConnectorServiceError):
+    """The daily limit permits only a replay of an existing connector job."""
+
+
 class ConnectorJobConflict(ConnectorServiceError, TransactionPassthroughError):
     """A concurrent reservation cannot be matched to a live source job."""
 

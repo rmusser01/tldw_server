@@ -228,6 +228,7 @@ async def admission(sqlite_db, tmp_path, monkeypatch):
     transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         yield SimpleNamespace(
+            app=app,
             jobs=LocalJobs(),
             source=source["id"],
             db=sqlite_db,
@@ -279,6 +280,71 @@ async def test_reservation_failure_and_request_replay_converge(admission, monkey
     assert job["payload"]["source_id"] == admission.source
     assert admission.jobs.get_job(int(job_id), owner_user_id="8") is None
     assert admission.jobs.count_jobs(domain="connectors", owner_user_id="7") == 1
+
+
+@pytest.mark.integration
+async def test_interrupted_admission_can_replay_at_daily_limit(admission, monkeypatch):
+    from tldw_Server_API.app.api.v1.endpoints import connectors
+
+    admission.app.dependency_overrides[connectors.get_org_policy_from_principal] = lambda: {
+        "quotas_per_role": {"member": {"max_jobs_per_day": 1}}
+    }
+
+    async def unavailable(*args, **kwargs):
+        raise RuntimeError("source database unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(svc, "reserve_source_sync_job", unavailable)
+        first = await admission.client.post(admission.url, headers=admission.headers)
+    assert first.status_code == 503
+    assert admission.jobs.count_jobs(domain="connectors", owner_user_id="7") == 1
+
+    fresh = await admission.client.post(admission.url, headers={"X-Request-ID": "new-import"})
+    assert fresh.status_code == 429
+    retry = await admission.client.post(admission.url, headers=admission.headers)
+    assert retry.status_code == 200
+    state = await svc.get_source_sync_state(admission.db, source_id=admission.source)
+    assert state["active_job_id"] == retry.json()["id"]
+    assert admission.jobs.get_job(int(retry.json()["id"]), owner_user_id="7")["request_id"] == "stable-import"
+    again = await admission.client.post(admission.url, headers=admission.headers)
+    assert again.status_code == 200 and again.json()["id"] == retry.json()["id"]
+    assert admission.jobs.cancel_job(int(retry.json()["id"]))
+    terminal = await admission.client.post(admission.url, headers=admission.headers)
+    assert terminal.status_code == 200 and terminal.json()["status"] == "canceled"
+    fresh = await admission.client.post(admission.url, headers={"X-Request-ID": "new-import"})
+    assert fresh.status_code == 429
+    assert admission.jobs.count_jobs(domain="connectors", owner_user_id="7") == 1
+
+
+@pytest.mark.parametrize("processing", [False, True])
+@pytest.mark.integration
+async def test_interrupted_admission_replay_only_retires_queued_loser(admission, monkeypatch, processing):
+    orphaned = []
+
+    async def unavailable(db, *, source_id, job_id):
+        orphaned.append(int(job_id))
+        raise RuntimeError("source database unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(svc, "reserve_source_sync_job", unavailable)
+        first = await admission.client.post(admission.url, headers=admission.headers)
+    assert first.status_code == 503
+    winner = await admission.client.post(admission.url, headers={"X-Request-ID": "competing-import"})
+    assert winner.status_code == 200
+    if processing:
+        row = admission.jobs.acquire_next_job(
+            domain="connectors", queue="default", lease_seconds=60, worker_id="worker"
+        )
+        assert row["id"] == orphaned[0]
+    retry = await admission.client.post(admission.url, headers=admission.headers)
+    if processing:
+        assert retry.status_code == 409 and "id" not in retry.json()
+        assert admission.jobs.get_job(orphaned[0], owner_user_id="7")["status"] == "processing"
+    else:
+        assert retry.status_code == 200
+        assert retry.json()["id"] == winner.json()["id"]
+        assert admission.jobs.get_job(orphaned[0], owner_user_id="7")["status"] == "cancelled"
+    assert admission.jobs.get_job(int(winner.json()["id"]), owner_user_id="7")["status"] == "queued"
 
 
 @pytest.mark.integration

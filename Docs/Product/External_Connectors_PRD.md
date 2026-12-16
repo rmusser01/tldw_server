@@ -116,7 +116,7 @@ Base prefix: `/api/v1/connectors`
 - GET `/sources` → list sources for current user.
 - POST `/sources/{source_id}/import` → admit an import or return the current job for this source.
   - The returned `ImportJob.id` is the numeric Jobs ID as a string. The same owner can query it via `GET /jobs/{job_id}`.
-  - Reuse the same `X-Request-ID` when retrying an uncertain admission. The Jobs insert may have committed before the source reservation failed.
+  - Reuse the same `X-Request-ID` when retrying an uncertain admission. The Jobs insert may have committed before the source reservation failed. The same request can recover that job even if it used the last daily quota slot. New requests at the limit return 429.
   - A missing or inaccessible source returns 404. A competing reservation that cannot be resolved returns 409. An unavailable backend returns 503.
 - GET `/jobs/{job_id}` → job status/details.
 - GET `/admin/policy` (admin) → org policy

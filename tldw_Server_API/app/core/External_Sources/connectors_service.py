@@ -22,6 +22,7 @@ from tldw_Server_API.app.core.External_Sources.zotero import ZoteroConnector
 from tldw_Server_API.app.core.config_sections.auth import load_auth_config
 from tldw_Server_API.app.core.exceptions import (
     ConnectorJobConflict,
+    ConnectorJobQuotaExceeded,
     ConnectorServiceError,
     ConnectorSourceNotFound,
     TransactionPassthroughError,
@@ -2517,7 +2518,14 @@ def _read_source_job(jm: JobManager, job_id: int, *, user_id: int, source_id: in
 
 
 def _admit_source_job(
-    jm: JobManager, *, user_id: int, source_id: int, request_id: str | None, job_type: str
+    jm: JobManager,
+    *,
+    user_id: int,
+    source_id: int,
+    request_id: str | None,
+    job_type: str,
+    active: dict[str, Any] | None,
+    replay_only: bool,
 ) -> dict[str, Any]:
     """Resolve a lost Jobs reply by the same scoped key used for atomic admission."""
     payload: dict[str, Any] = {"source_id": source_id, "user_id": user_id}
@@ -2532,15 +2540,26 @@ def _admit_source_job(
         "owner_user_id": str(user_id),
         "idempotency_key": key,
     }
-    try:
-        admitted = jm.create_job(**scope, payload=payload, request_id=request_id, priority=5)
-    except Exception:
-        if not key:
-            raise
-        recovered = jm.get_job_or_archived_by_idempotency_key(**scope)
-        if not recovered or recovered.get("archived"):
-            raise
-        admitted = recovered
+    if active and key and all(active.get(field) == value for field, value in scope.items()):
+        return active
+    if replay_only or active:
+        # A committed insert may have consumed the last quota slot or lost the
+        # source to another request. Reconcile it without admitting new work.
+        admitted = jm.get_job_or_archived_by_idempotency_key(**scope) if key else None
+        if not admitted or admitted.get("archived"):
+            if active and not replay_only:
+                return active
+            raise ConnectorJobQuotaExceeded("Daily import quota reached")
+    else:
+        try:
+            admitted = jm.create_job(**scope, payload=payload, request_id=request_id, priority=5)
+        except Exception:
+            if not key:
+                raise
+            recovered = jm.get_job_or_archived_by_idempotency_key(**scope)
+            if not recovered or recovered.get("archived"):
+                raise
+            admitted = recovered
     # No UUID-only acknowledgements. The status route reads the numeric Jobs ID.
     row = _read_source_job(jm, int(admitted["id"]), user_id=user_id, source_id=source_id)
     if not row or row.get("uuid") != admitted.get("uuid") or row.get("job_type") != job_type:
@@ -2570,6 +2589,7 @@ async def create_import_job(
     *,
     request_id: str | None = None,
     job_type: str = "import",
+    replay_only: bool = False,
 ) -> dict[str, Any]:
     """Admit connector work or return a verified job already serving this source."""
     try:
@@ -2578,6 +2598,7 @@ async def create_import_job(
 
         pool = await get_db_pool()
         jm = await asyncio.to_thread(JobManager)
+        active = None
         async with pool.transaction() as db:
             if not await get_source_by_id(db, user_id, source_id):
                 raise ConnectorSourceNotFound("Source not found")
@@ -2587,13 +2608,22 @@ async def create_import_job(
                 active = await asyncio.to_thread(
                     _read_source_job, jm, int(active_id), user_id=user_id, source_id=source_id
                 )
-                if active and _job_is_active(active):
-                    return _format_connectors_job(active, source_id=source_id, default_type=job_type)
-                await finish_source_sync_job(db, source_id=source_id, job_id=active_id, outcome="cleared")
+                if not _job_is_active(active):
+                    await finish_source_sync_job(db, source_id=source_id, job_id=active_id, outcome="cleared")
+                    active = None
 
         job = await asyncio.to_thread(
-            _admit_source_job, jm, user_id=user_id, source_id=source_id, request_id=request_id, job_type=job_type
+            _admit_source_job,
+            jm,
+            user_id=user_id,
+            source_id=source_id,
+            request_id=request_id,
+            job_type=job_type,
+            active=active,
+            replay_only=replay_only,
         )
+        if active and (active["uuid"] == job["uuid"] or not _job_is_active(job)):
+            return _format_connectors_job(active, source_id=source_id, default_type=job_type)
         # An idempotent replay can already be terminal. Never put it back in the worker's slot.
         if _job_is_active(job):
             job_id = str(job["id"])
