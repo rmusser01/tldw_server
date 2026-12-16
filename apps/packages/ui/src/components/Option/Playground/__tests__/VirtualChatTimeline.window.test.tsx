@@ -316,6 +316,24 @@ describe("Chat turn keyboard navigation", () => {
     expect(renderedIndexes.size).toBeLessThan(60)
   })
 
+  it.each(["article", "action"])("keeps the focused %s mounted while scrolling, then releases it", async (target) => {
+    const { parent, refreshMessages } = renderTimeline()
+    const log = screen.getByRole("log")
+    const focused = target === "article"
+      ? within(log).getByText("row-0")
+      : within(log).getByRole("button", { name: "Reply to this model" })
+    focused.focus()
+    parent.scrollTop = 10_000_000
+    fireEvent.scroll(parent)
+
+    await within(log).findByText("row-999")
+    expect(focused).toHaveFocus()
+    expect(within(log).getAllByRole("group").length).toBeLessThan(60)
+    screen.getByRole("button", { name: "Outside transcript" }).focus()
+    refreshMessages()
+    await waitFor(() => expect(focused).not.toBeInTheDocument())
+  })
+
   it("keeps outside focus if the reader leaves before the destination mounts", async () => {
     const { parent } = renderTimeline()
     const log = screen.getByRole("log", { name: "Chat messages" })

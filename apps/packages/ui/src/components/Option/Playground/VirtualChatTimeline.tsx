@@ -91,25 +91,26 @@ export function VirtualChatTimeline<T>({
     getScrollElement: () => scrollParentRef?.current ?? null,
     getItemKey: getKey,
     rangeExtractor: (range) => {
-      const retainedKeys = new Set(
-        Array.from(
-          container?.querySelectorAll("[data-chat-message-editor]") ??
-            []
-        ).map(
-          (editor) =>
-            editor.closest<HTMLElement>("[data-timeline-key]")?.dataset
-              .timelineKey
-        )
-      )
       const indexes = new Set(defaultRangeExtractor(range))
-      // Resolve retained DOM identity against this render's current block map.
-      // An editor from a removed/replaced owner cannot retain an old index.
-      for (
-        let index = 0;
-        retainedKeys.size > 0 && index < blocks.length;
-        index++
-      ) {
-        if (retainedKeys.has(getKey(index))) indexes.add(index)
+      const movedKeys = new Set<string>()
+      const retain = (element: Element | null) => {
+        const row = element?.closest<HTMLElement>("[data-timeline-key]")
+        if (!row || row.parentElement !== container) return
+        const index = Number(row.dataset.timelineBlock)
+        const key = row.dataset.timelineKey
+        if (key === undefined) return
+        // Resolve by identity after a reorder, without scanning the entire
+        // transcript on every scroll while focus stays in an unchanged row.
+        if (index < blocks.length && getKey(index) === key) indexes.add(index)
+        else movedKeys.add(key)
+      }
+      if (container) {
+        container.querySelectorAll("[data-chat-message-editor]").forEach(retain)
+        // Recycling a focused row drops focus outside the transcript shortcuts.
+        retain(container.ownerDocument.activeElement)
+      }
+      for (let index = 0; movedKeys.size && index < blocks.length; index++) {
+        if (movedKeys.delete(getKey(index))) indexes.add(index)
       }
       return [...indexes].sort((a, b) => a - b)
     },

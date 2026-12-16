@@ -157,3 +157,66 @@ test('message view options stay on screen with reduced motion', async ({ page })
   await roleplay.click();
   await expect(page.locator('[data-testid="chat-message"][data-role="assistant"]')).toHaveAttribute('data-message-view', 'conversation');
 });
+
+test('keyboard readers can enter either end of a virtualized chat and follow its outline', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await prepare(page, 'light');
+  await page.evaluate(() => {
+    const store = (window as unknown as { __tldw_useStoreMessageOption: typeof useStoreMessageOption }).__tldw_useStoreMessageOption;
+    const [question, answer] = store.getState().messages;
+    store.getState().setMessages(Array.from({ length: 120 }, (_, index) => ({
+      ...(index % 2 ? answer : question),
+      id: 'turn-' + index,
+      message: index % 2 ? '# Evidence ' + index + '\n\n## Details ' + index : 'Question ' + index,
+      createdAt: 1792785600000 + index * 1000,
+      sources: [],
+      metadataExtra: index % 2 ? { model_id: 'tldw:recorded-model' } : undefined
+    })));
+  });
+
+  const skip = page.getByRole('link', { name: 'Skip to messages' });
+  const log = page.getByRole('log', { name: 'Chat messages' });
+  const enter = async () => {
+    await skip.focus();
+    await skip.press('Enter');
+    await expect(log).toBeFocused();
+    await expect(log).toHaveAttribute('aria-keyshortcuts', 'Alt+ArrowUp Alt+ArrowDown');
+  };
+  await enter();
+  await page.keyboard.press('Alt+ArrowUp');
+  const last = log.getByRole('article', { name: 'Assistant message 120 of 120, model recorded-model', exact: true });
+  await expect(last).toBeFocused();
+  await expect(last).toBeInViewport();
+  await expect(last.getByRole('heading', { level: 2, name: /^Reply from .+, / })).toHaveCount(1);
+  await expect(last.getByRole('heading', { level: 3, name: 'Evidence 119' })).toBeVisible();
+  await expect(last.getByRole('heading', { level: 4, name: 'Details 119' })).toBeVisible();
+
+  const first = log.getByRole('article', { name: 'User message 1 of 120', exact: true });
+  await expect(first).toHaveCount(0);
+  await enter();
+  await page.keyboard.press('Alt+ArrowDown');
+  await expect(first).toBeFocused();
+  await expect(first).toBeInViewport();
+  await expect(first.getByRole('heading', { level: 2, name: /^You, / })).toHaveCount(1);
+
+  // Scrolling away must not drop focus on the body when the window recycles rows.
+  await log.evaluate(element => {
+    const viewport = element.closest('.overflow-y-auto');
+    if (!viewport) throw new Error('Missing transcript scroll container');
+    viewport.scrollTop = viewport.scrollHeight;
+  });
+  await expect(last).toBeInViewport();
+  await expect(first).toBeFocused();
+  await page.keyboard.press('Alt+ArrowDown');
+  const second = log.getByRole('article', { name: 'Assistant message 2 of 120, model recorded-model' });
+  await expect(second).toBeFocused();
+  await expect(second).toBeInViewport();
+  await page.keyboard.press('Alt+ArrowUp');
+  await expect(first).toBeFocused();
+  const composer = page.getByTestId('chat-input');
+  await composer.fill('Keep this draft');
+  await composer.press('Alt+ArrowUp');
+  await expect(composer).toBeFocused();
+  await expect(composer).toHaveValue('Keep this draft');
+});
