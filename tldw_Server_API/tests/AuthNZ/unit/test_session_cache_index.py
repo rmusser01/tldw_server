@@ -129,3 +129,55 @@ async def test_cache_disconnect_during_hint_check_still_uses_database(manager, m
     result = await manager.validate_session("presented")
     assert result is not None and result["id"] == 1
     repo.fetch_session_for_validation_by_token_hash.assert_awaited_once_with(current)
+
+
+async def test_concurrent_legacy_token_validation_accepts_already_normalized_session(manager, monkeypatch):
+    """A second concurrent validator losing the normalization CAS succeeds when the DB holds token_hash_primary."""
+    repo = AsyncMock()
+    monkeypatch.setattr(sessions, "AuthnzSessionsRepo", lambda _: repo)
+    primary = manager.hash_token("valid-access")
+    rotated = manager.hash_token("rotated-access")
+    legacy = "legacy-hash-for-valid-access"
+    monkeypatch.setattr(manager, "_token_hash_candidates", lambda _: [primary, legacy])
+    expires = future()
+
+    async def lookup_by_hash(token_hash):
+        if token_hash == legacy:
+            return {
+                "id": 1,
+                "user_id": 7,
+                "token_hash": legacy,
+                "user_active": True,
+                "revoked_at": None,
+                "expires_at": expires,
+            }
+        return None
+
+    repo.fetch_session_for_validation_by_token_hash.side_effect = lookup_by_hash
+    # First concurrent request won the CAS; second sees normalized=False.
+    repo.normalize_session_token_hash.return_value = False
+    repo.fetch_session_for_validation_by_id.return_value = {
+        "id": 1,
+        "user_id": 7,
+        "token_hash": primary,
+        "user_active": True,
+        "revoked_at": None,
+        "expires_at": expires,
+    }
+
+    result = await manager.validate_session("valid-access")
+    assert result is not None and result["id"] == 1
+    assert result["token_hash"] == primary
+    assert f"session:{primary}" in manager.redis_client.kv
+
+    # If instead the row was rotated to a different token, losing the CAS still rejects.
+    repo.fetch_session_for_validation_by_id.return_value = {
+        "id": 1,
+        "user_id": 7,
+        "token_hash": rotated,
+        "user_active": True,
+        "revoked_at": None,
+        "expires_at": expires,
+    }
+    manager.redis_client.kv.clear()
+    assert await manager.validate_session("valid-access") is None

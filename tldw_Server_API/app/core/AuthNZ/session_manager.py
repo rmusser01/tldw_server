@@ -1394,8 +1394,19 @@ class SessionManager:
                         new_token_hash=token_hash_primary,
                     )
                     if not normalized:
-                        return None
-                    session_data["token_hash"] = token_hash_primary
+                        current = await repo.fetch_session_for_validation_by_id(session_data["id"])
+                        current_hash = current.get("token_hash") if current else None
+                        if (
+                            not current
+                            or not bool(current.get("user_active"))
+                            or bool(current.get("revoked_at"))
+                            or not isinstance(current_hash, str)
+                            or not hmac.compare_digest(current_hash, token_hash_primary)
+                        ):
+                            return None
+                        session_data = current
+                    else:
+                        session_data["token_hash"] = token_hash_primary
                     cache_normalize_required = True
                 except _SESSION_MANAGER_NONCRITICAL_EXCEPTIONS as normalize_exc:
                     logger.warning(
