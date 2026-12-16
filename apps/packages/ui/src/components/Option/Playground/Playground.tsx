@@ -4305,7 +4305,7 @@ const PlaygroundContent = () => {
                 <div className="inline-flex flex-wrap items-center justify-center gap-2">
                   <button
                     type="button"
-                    className="inline-flex items-center gap-2 rounded-full border border-primary bg-surface2 px-3 py-1 text-[11px] font-medium text-primaryStrong hover:bg-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                    className="inline-flex min-h-8 items-center gap-2 rounded-lg border border-primary bg-surface2 px-3 py-1 text-control [@media(pointer:coarse)]:min-h-11 font-medium text-primaryStrong hover:bg-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                     title={t(
                       "playground:composer.compareBreadcrumb",
                       "Back to comparison chat",
@@ -4329,7 +4329,7 @@ const PlaygroundContent = () => {
                   {branchForkPointLabel && (
                     <span
                       data-testid="playground-branch-fork-point"
-                      className="inline-flex items-center rounded-full border border-border bg-surface2 px-2 py-0.5 text-[10px] text-text-muted"
+                      className="inline-flex items-center rounded-full border border-border bg-surface2 px-2 py-0.5 text-caption text-text-muted"
                     >
                       {branchForkPointLabel}
                     </span>
@@ -4337,7 +4337,7 @@ const PlaygroundContent = () => {
                   {branchDepthLabel && (
                     <span
                       data-testid="playground-branch-depth"
-                      className="inline-flex items-center rounded-full border border-border bg-surface2 px-2 py-0.5 text-[10px] text-text-muted"
+                      className="inline-flex items-center rounded-full border border-border bg-surface2 px-2 py-0.5 text-caption text-text-muted"
                     >
                       {branchDepthLabel}
                     </span>
@@ -4350,9 +4350,9 @@ const PlaygroundContent = () => {
               <div
                 role="group"
                 aria-label={toText(t("playground:regions.viewToolbar", "Conversation view"))}
-                className={`mx-auto flex min-h-11 w-full ${chatContentWidthClassName} items-center justify-between gap-2 text-xs text-text-muted`}
+                className={`mx-auto flex min-h-11 w-full ${chatContentWidthClassName} flex-wrap items-center justify-between gap-2 text-caption text-text-muted`}
               >
-                <div className="flex min-w-0 items-center gap-1.5">
+                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                   <MessageViewSelect value={messageView} onChange={setMessageView} />
                   <span
                     data-testid="playground-active-chat-mode"
@@ -4382,7 +4382,7 @@ const PlaygroundContent = () => {
                     nonLatestBranchState.latestTipId && (
                       <span
                         data-testid="playground-non-latest-branch-pill"
-                        className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border bg-surface2 px-2 py-0.5 text-[11px] text-text-muted"
+                        className="inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-lg border border-border bg-surface2 px-2 py-0.5 text-caption text-text-muted"
                       >
                         <span>
                           {t(
@@ -4400,7 +4400,7 @@ const PlaygroundContent = () => {
                               message_id: nonLatestBranchState.latestTipId,
                             });
                           }}
-                          className="font-medium text-primaryStrong underline hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus rounded"
+                          className="min-h-7 rounded-lg text-control font-medium text-primaryStrong underline hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus [@media(pointer:coarse)]:min-h-11"
                         >
                           {t(
                             "playground:branch.returnToLatest",
@@ -4410,7 +4410,7 @@ const PlaygroundContent = () => {
                       </span>
                     )}
                 </div>
-                <div className="flex items-center gap-1.5">
+                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                   <button
                     type="button"
                     data-testid="playground-chat-layout-mode-trigger"
@@ -4545,7 +4545,7 @@ const PlaygroundContent = () => {
                       !activeArtifact && !artifactsOpen
                         ? "hidden sm:inline-flex"
                         : "inline-flex"
-                    } min-h-11 items-center gap-1.5 rounded-md px-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus ${
+                    } min-h-11 max-w-full flex-wrap items-center gap-1.5 rounded-lg px-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus ${
                       !activeArtifact && !artifactsOpen
                         ? "cursor-not-allowed text-text-muted opacity-55"
                         : "text-text-muted hover:bg-surface2 hover:text-text"
@@ -4556,7 +4556,7 @@ const PlaygroundContent = () => {
                     {artifactUnreadCount > 0 && (
                       <span
                         data-testid="playground-artifacts-unread"
-                        className="rounded-full bg-primary px-1.5 py-0.5 text-[10px] font-semibold text-primary-foreground"
+                        className="rounded-full bg-primary px-1.5 py-0.5 text-caption font-semibold text-primary-foreground"
                       >
                         {toText(
                           t(
@@ -4572,7 +4572,7 @@ const PlaygroundContent = () => {
                     {artifactPinnedCount > 0 && (
                       <span
                         data-testid="playground-artifacts-pinned"
-                        className="rounded-full border border-border bg-surface px-1.5 py-0.5 text-[10px] font-medium text-text-subtle"
+                        className="rounded-full border border-border bg-surface px-1.5 py-0.5 text-caption font-medium text-text-subtle"
                       >
                         {toText(
                           t(
@@ -4588,7 +4588,7 @@ const PlaygroundContent = () => {
                     {artifactHistoryCount > 0 && (
                       <span
                         data-testid="playground-artifacts-count"
-                        className="rounded-full border border-border bg-surface px-1.5 py-0.5 text-[10px] text-text-subtle"
+                        className="rounded-full border border-border bg-surface px-1.5 py-0.5 text-caption text-text-subtle"
                       >
                         {toText(
                           t(
@@ -4608,7 +4608,7 @@ const PlaygroundContent = () => {
                 <div
                   className={`mx-auto mt-1 flex w-full ${chatContentWidthClassName} flex-wrap items-center gap-2 rounded-md border border-border bg-surface2 px-2 py-1`}
                 >
-                  <div className="relative min-w-[200px] flex-1">
+                  <div className="relative min-w-0 flex-1 basis-[200px]">
                     <Search
                       className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-text-subtle"
                       aria-hidden="true"
@@ -4634,11 +4634,11 @@ const PlaygroundContent = () => {
                         "playground:search.placeholder",
                         "Search messages in this conversation",
                       )}
-                      className="min-h-11 w-full rounded border border-border bg-surface pl-7 pr-2 text-xs text-text placeholder:text-text-subtle focus:outline-none focus-visible:ring-2 focus-visible:ring-focus sm:h-8 sm:min-h-8"
+                      className="min-h-11 w-full rounded-lg border border-border bg-surface pl-7 pr-2 text-control text-text placeholder:text-text-subtle focus:outline-none focus-visible:ring-2 focus-visible:ring-focus sm:h-8 sm:min-h-8"
                     />
                   </div>
                   <span
-                    className="rounded-full border border-border bg-surface px-2 py-0.5 text-[10px] text-text-subtle"
+                    className="rounded-full border border-border bg-surface px-2 py-0.5 text-caption text-text-subtle"
                     aria-live="polite"
                   >
                     {threadSearchMatches.length > 0
@@ -4661,7 +4661,7 @@ const PlaygroundContent = () => {
                     type="button"
                     onClick={() => stepThreadSearchMatch(-1)}
                     disabled={threadSearchMatches.length === 0}
-                    className={`min-h-11 rounded border px-2.5 py-0.5 text-xs font-medium sm:min-h-7 sm:px-2 sm:text-[10px] ${
+                    className={`min-h-11 rounded-lg border px-2.5 py-0.5 text-control font-medium sm:min-h-7 sm:px-2 [@media(pointer:coarse)]:min-h-11 ${
                       threadSearchMatches.length === 0
                         ? "cursor-not-allowed border-border bg-surface text-text-subtle opacity-60"
                         : "border-border bg-surface text-text hover:bg-surface2"
@@ -4673,7 +4673,7 @@ const PlaygroundContent = () => {
                     type="button"
                     onClick={() => stepThreadSearchMatch(1)}
                     disabled={threadSearchMatches.length === 0}
-                    className={`min-h-11 rounded border px-2.5 py-0.5 text-xs font-medium sm:min-h-7 sm:px-2 sm:text-[10px] ${
+                    className={`min-h-11 rounded-lg border px-2.5 py-0.5 text-control font-medium sm:min-h-7 sm:px-2 [@media(pointer:coarse)]:min-h-11 ${
                       threadSearchMatches.length === 0
                         ? "cursor-not-allowed border-border bg-surface text-text-subtle opacity-60"
                         : "border-border bg-surface text-text hover:bg-surface2"
@@ -4685,7 +4685,7 @@ const PlaygroundContent = () => {
                     type="button"
                     onClick={closeThreadSearch}
                     title={t("common:close", "Close") as string}
-                    className="inline-flex min-h-11 items-center rounded border border-border bg-surface px-2.5 py-0.5 text-xs font-medium text-text hover:bg-surface2 sm:min-h-7 sm:px-2 sm:text-[10px]"
+                    className="inline-flex min-h-11 items-center rounded-lg border border-border bg-surface px-2.5 py-0.5 text-control font-medium text-text hover:bg-surface2 sm:min-h-7 sm:px-2 [@media(pointer:coarse)]:min-h-11"
                   >
                     <X className="mr-1 h-3 w-3" aria-hidden="true" />
                     {t("common:close", "Close")}
@@ -4695,7 +4695,7 @@ const PlaygroundContent = () => {
               {compactFeatureNoticeVisible && (
                 <div
                   data-testid="playground-mobile-parity-notice"
-                  className={`mx-auto mt-1 w-full ${chatContentWidthClassName} rounded-md border border-warn/30 bg-warn/10 px-2 py-1 text-[10px] text-warn`}
+                  className={`mx-auto mt-1 w-full ${chatContentWidthClassName} rounded-md border border-warn/30 bg-warn/10 px-2 py-1 text-caption text-warn`}
                 >
                   {t(
                     "playground:regions.compactFeatureNotice",

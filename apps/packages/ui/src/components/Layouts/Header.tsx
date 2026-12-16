@@ -608,11 +608,11 @@ export const Header: React.FC<Props> = ({
               <span className="text-xs font-semibold text-text">
                 {t("playground:header.shareRoleLabel", "Access role")}
               </span>
-              <span className="rounded-full border border-border bg-surface px-2 py-0.5 text-[11px] font-medium text-text-muted">
+              <span className="rounded-full border border-border bg-surface px-2 py-0.5 text-caption font-medium text-text-muted">
                 {t("playground:header.shareRoleView", "Read-only viewer")}
               </span>
             </div>
-            <p className="mt-1 text-[11px] text-text-muted">
+            <p className="mt-1 text-caption text-text-muted">
               {t(
                 "playground:header.shareRoleDescription",
                 "Recipients can view messages, citations, and artifacts, but cannot send, edit, or delete."
@@ -691,7 +691,7 @@ export const Header: React.FC<Props> = ({
               <span className="text-xs font-medium text-text">
                 {t("playground:header.shareExisting", "Share links")}
               </span>
-              <span className="text-[11px] text-text-muted">
+              <span className="text-caption text-text-muted">
                 {t("playground:header.shareActiveCount", "{{count}} active", {
                   count: activeShareCount
                 })}
@@ -733,7 +733,7 @@ export const Header: React.FC<Props> = ({
                           {link.id.slice(0, 8)}
                         </span>
                         <span
-                          className={`rounded-full border px-2 py-0.5 text-[10px] ${
+                          className={`rounded-full border px-2 py-0.5 text-caption ${
                             active
                               ? "border-primary/30 bg-primary/10 text-primaryStrong"
                               : "border-border bg-surface2 text-text-muted"
@@ -742,7 +742,7 @@ export const Header: React.FC<Props> = ({
                           {statusText}
                         </span>
                       </div>
-                      <div className="mt-1 text-[11px] text-text-muted">
+                      <div className="mt-1 text-caption text-text-muted">
                         {t("playground:header.shareExpiresAt", "Expires: {{value}}", {
                           value: new Date(link.expires_at).toLocaleString()
                         })}

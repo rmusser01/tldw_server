@@ -53,6 +53,9 @@ describe("Playground in-thread search (CS-11)", { timeout: 60_000 }, () => {
     await view.user.click(button)
 
     const input = await screen.findByPlaceholderText("Search messages in this conversation")
+    expect(input).toHaveClass("text-control", "min-h-11", "rounded-lg")
+    expect(input.parentElement).toHaveClass("min-w-0")
+    expect(screen.getByRole("button", { name: "Previous" })).toHaveClass("text-control")
     await waitFor(() => expect(input).toHaveFocus())
     expect(button).toHaveAttribute("aria-expanded", "true")
   })

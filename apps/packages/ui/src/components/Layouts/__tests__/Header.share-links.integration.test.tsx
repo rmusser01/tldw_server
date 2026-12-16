@@ -447,6 +447,7 @@ describe("Header share links integration", () => {
     expect(screen.getByTestId("chat-share-role-scope")).toHaveTextContent(
       "Read-only viewer"
     )
+    expect(screen.getByText("Read-only viewer")).toHaveClass("text-caption")
     expect(screen.getByTestId("chat-share-role-scope")).toHaveTextContent(
       "cannot send, edit, or delete"
     )

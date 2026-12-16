@@ -435,7 +435,7 @@ export function ChatHeader({
           {notificationState === "active" && (notificationCount ?? 0) > 0 && (
             <span
               aria-hidden="true"
-              className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-bold text-primary-foreground"
+              className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-caption font-bold text-primary-foreground"
             >
               {notificationCount! > 99 ? "99+" : notificationCount}
             </span>
@@ -655,7 +655,7 @@ export function ChatHeader({
   const sessionBadges = showSessionModeBadge ? (
     <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1">
       <span
-        className={`inline-flex shrink-0 items-center rounded border px-1.5 py-0.5 text-[11px] ${persistenceBadgeClass}`}
+        className={`inline-flex max-w-full items-center rounded border px-1.5 py-0.5 text-caption [overflow-wrap:anywhere] ${persistenceBadgeClass}`}
         title={persistenceBadgeHelp}
         data-testid="chat-header-persistence-badge"
         data-persistence-kind={resolvedPersistenceKind}
@@ -667,7 +667,7 @@ export function ChatHeader({
           type="button"
           data-testid="chat-header-save-temporary-chat"
           onClick={onSaveTemporaryChat}
-          className={`inline-flex shrink-0 items-center rounded border border-border bg-surface px-2 py-0.5 text-[11px] font-medium text-text hover:bg-surface2 ${focusRingClasses}`}
+          className={`inline-flex min-h-7 max-w-full items-center rounded-lg border border-border bg-surface px-2 py-0.5 text-control [overflow-wrap:anywhere] [@media(pointer:coarse)]:min-h-11 font-medium text-text hover:bg-surface2 ${focusRingClasses}`}
           title={toText(
             t(
               "playground:header.saveTemporaryChatHelp",
@@ -680,7 +680,7 @@ export function ChatHeader({
       ) : null}
       {activeCharacterName ? (
         <span
-          className={`${showChatTitle ? "hidden sm:inline-flex" : "inline-flex"} max-w-[180px] items-center gap-1 rounded border border-primary/40 bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-text`}
+          className={`${showChatTitle ? "hidden sm:inline-flex" : "inline-flex"} max-w-[180px] items-center gap-1 rounded border border-primary/40 bg-primary/10 px-2 py-0.5 text-caption font-medium text-text`}
           title={toText(
             t(
               "playground:header.modeCharacterHelp",
@@ -697,7 +697,7 @@ export function ChatHeader({
       ) : null}
       {shareStatusLabel ? (
         <span
-          className="inline-flex max-w-full items-center gap-1 rounded border border-primary/40 bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-text sm:max-w-[220px]"
+          className="inline-flex max-w-full items-center gap-1 rounded border border-primary/40 bg-primary/10 px-2 py-0.5 text-caption font-medium text-text sm:max-w-[220px]"
           title={shareButtonLabel}
           data-testid="chat-header-share-status"
         >
@@ -773,7 +773,7 @@ export function ChatHeader({
           {sessionBadges}
           {parentChatTitle != null && onOpenParentChat ? (
             <p
-              className="flex min-w-0 max-w-full items-center gap-1 text-[11px] text-text-muted"
+              className="flex min-w-0 max-w-full items-center gap-1 text-caption text-text-muted"
               data-testid="chat-header-parent-chat"
             >
               <span className="shrink-0">
@@ -789,7 +789,7 @@ export function ChatHeader({
                       toText(t("option:header.untitledChat", "Untitled"))
                   } as any)
                 )}
-                className={`inline-flex min-w-0 items-center gap-1 rounded text-text-muted underline-offset-2 hover:text-text hover:underline ${focusRingClasses}`}
+                className={`inline-flex min-h-7 min-w-0 items-center gap-1 rounded-lg text-control text-text-muted underline-offset-2 hover:text-text hover:underline ${focusRingClasses}`}
               >
                 <CornerUpLeft className="size-3 shrink-0" aria-hidden="true" />
                 <span className="truncate">
@@ -969,7 +969,7 @@ export function ChatHeader({
                     "Temporary chat (on this device)"
                   ) as string
                 }
-                className={`hidden items-center justify-center rounded-md px-2 py-1.5 text-[11px] font-medium text-text-muted hover:bg-surface2 hover:text-text sm:inline-flex ${focusRingClasses}`}
+                className={`hidden min-h-8 items-center justify-center rounded-lg px-2 py-1.5 text-control [@media(pointer:coarse)]:min-h-11 font-medium text-text-muted hover:bg-surface2 hover:text-text sm:inline-flex ${focusRingClasses}`}
                 title={t(
                   "playground:header.newTemporaryChat",
                   "Temporary chat (on this device)"
@@ -992,7 +992,7 @@ export function ChatHeader({
                     "Character chat"
                   ) as string
                 }
-                className={`hidden items-center justify-center rounded-md px-2 py-1.5 text-[11px] font-medium text-text-muted hover:bg-surface2 hover:text-text sm:inline-flex ${focusRingClasses}`}
+                className={`hidden min-h-8 items-center justify-center rounded-lg px-2 py-1.5 text-control [@media(pointer:coarse)]:min-h-11 font-medium text-text-muted hover:bg-surface2 hover:text-text sm:inline-flex ${focusRingClasses}`}
                 title={t(
                   "playground:header.newCharacterChat",
                   "Character chat"

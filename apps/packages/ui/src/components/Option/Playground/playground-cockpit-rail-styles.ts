@@ -25,8 +25,8 @@ export const cockpitRailStyles = {
   tag: "rounded border border-border/70 bg-surface2 px-2 py-0.5",
   inlineTag:
     "flex items-center gap-1 rounded border border-border/70 bg-surface2 px-2 py-0.5",
-  pill: "shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-semibold",
-  smallPill: "rounded-full border px-1.5 py-0.5 text-[10px]",
+  pill: "max-w-full rounded-full border px-2 py-0.5 text-caption [overflow-wrap:anywhere] font-semibold",
+  smallPill: "max-w-full [overflow-wrap:anywhere] rounded-full border px-1.5 py-0.5 text-caption",
 };
 
 export const cockpitRailDisabledActionClass = `${cockpitRailStyles.action} disabled:cursor-not-allowed disabled:opacity-55 disabled:hover:bg-surface2`;

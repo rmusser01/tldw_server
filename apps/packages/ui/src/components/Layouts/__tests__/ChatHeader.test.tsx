@@ -262,6 +262,7 @@ describe("ChatHeader shortcut toggle", () => {
     render(<ChatHeader {...createProps({ temporaryChat: false })} />)
 
     const badge = screen.getByTestId("chat-header-persistence-badge")
+    expect(badge).toHaveClass("text-caption", "max-w-full")
     expect(badge).toHaveTextContent("Saved on this device")
     expect(badge).toHaveAttribute(
       "title",

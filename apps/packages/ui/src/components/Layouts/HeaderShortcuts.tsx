@@ -587,7 +587,7 @@ export function HeaderShortcuts({
                               )}
                             </span>
                             {ri.item.shortcutIndex != null && (
-                              <kbd className="ml-auto shrink-0 rounded border border-border bg-surface2 px-1 py-0 text-[10px] text-text-subtle sm:px-1.5 sm:py-0.5 sm:text-xs">
+                              <kbd className="ml-auto shrink-0 rounded border border-border bg-surface2 px-1 py-0 text-caption text-text-subtle sm:px-1.5 sm:py-0.5">
                                 {META_LABEL}
                                 {ri.item.shortcutIndex}
                               </kbd>
