@@ -4,7 +4,7 @@ Additional endpoints for managing the enhanced web scraping service.
 Provides job management, status checking, and service control.
 """
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from loguru import logger
@@ -15,6 +15,9 @@ from tldw_Server_API.app.core.Metrics import get_metrics_registry
 from tldw_Server_API.app.core.Security.url_validation import assert_url_safe
 from tldw_Server_API.app.core.Web_Scraping.jobs.projections import public_progress
 from tldw_Server_API.app.services.enhanced_web_scraping_service import is_platform_admin
+
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.Web_Scraping.enhanced_web_scraping import CookieManager
 
 router = APIRouter(
     prefix="/web-scraping",
@@ -182,31 +185,43 @@ async def get_scraping_progress(
         raise HTTPException(status_code=500, detail="Failed to get scraping progress") from e
 
 
+async def _admin_cookie_manager(current_user: User) -> "CookieManager":
+    """Authorize before initializing the service or accessing a stored profile."""
+    if not is_platform_admin(current_user) or current_user.id is None:
+        raise HTTPException(status_code=403, detail="Platform administrator required")
+    service = _enhanced_web_scraping_service.get_web_scraping_service()
+    if not service._initialized:
+        await service.initialize()
+    if service.scraper is None:
+        raise HTTPException(status_code=503, detail="Service not initialized")
+    manager = service.scraper.cookie_manager.for_owner(current_user.id)
+    if manager is None:
+        raise HTTPException(status_code=403, detail="Cookie profile unavailable")
+    return manager
+
+
 @router.get("/cookies/{domain}")
 async def get_cookies_for_domain(
     domain: str,
     current_user: User = Depends(get_request_user)
 ) -> dict[str, Any]:
     """
-    Get stored cookies for a specific domain.
+    List stored cookie names for an exact domain in the requesting administrator’s profile.
 
     Args:
         domain: The domain to get cookies for
 
     Returns:
-        List of cookies for the domain
+        Cookie names only. Stored values are never returned.
     """
     try:
-        service = _enhanced_web_scraping_service.get_web_scraping_service()
-        if not service._initialized:
-            await service.initialize()
-
-        cookies = service.scraper.cookie_manager.get_cookies(f"https://{domain}")
+        manager = await _admin_cookie_manager(current_user)
+        cookies = manager.registered_names(domain)
 
         return {
             "domain": domain,
-            "cookies": cookies or [],
-            "cookie_count": len(cookies) if cookies else 0
+            "cookies": cookies,
+            "cookie_count": len(cookies)
         }
     except _WEB_SCRAPING_ENDPOINT_EXCEPTIONS as e:
         logger.error("Failed to get cookies for domain")
@@ -232,11 +247,8 @@ async def set_cookies_for_domain(
         Success status
     """
     try:
-        service = _enhanced_web_scraping_service.get_web_scraping_service()
-        if not service._initialized:
-            await service.initialize()
-
-        service.scraper.cookie_manager.add_cookies(domain, cookies)
+        manager = await _admin_cookie_manager(current_user)
+        manager.add_cookies(domain, cookies)
 
         return {
             "status": "success",

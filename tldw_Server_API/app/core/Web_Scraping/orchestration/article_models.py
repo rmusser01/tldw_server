@@ -6,11 +6,11 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Any
-from urllib.parse import urlsplit
 
 from tldw_Server_API.app.core.Web_Scraping.scraper_router import DEFAULT_HANDLER
 from tldw_Server_API.app.core.Web_Scraping.ua_profiles import build_browser_headers
 
+from ..cookie_scope import browser_cookies, with_route_cookies
 from ..runtime.browser_document import DEFAULT_MAX_ARTICLE_BYTES as DEFAULT_MAX_ARTICLE_BYTES
 
 DEFAULT_MAX_BROWSER_TRANSFER_BYTES = 67_108_864
@@ -324,20 +324,11 @@ class ArticlePlan:
 
     def for_enhanced_browser(self, custom_cookies: Sequence[Mapping[str, Any]]) -> ArticlePlan:
         """Bind enhanced settings without changing the standalone direct profile."""
-        merged = {str(c["name"]): dict(c) for c in custom_cookies if "name" in c and "value" in c}
-        merged.update({str(k): {"name": str(k), "value": str(v)} for k, v in self.cookies.items()})
-        parsed = urlsplit(self.url)
-        target = f"{parsed.scheme}://{parsed.netloc}/"
-        for cookie in merged.values():
-            if "url" not in cookie:
-                if cookie.get("domain"):
-                    cookie.setdefault("path", "/")
-                else:
-                    cookie["url"] = target
+        prepared = browser_cookies(self.url, with_route_cookies(custom_cookies, self.cookies))
         return replace(
             self,
             browser=replace(
-                self.browser, custom_cookies=tuple(merged.values()), extra_headers=self.headers, proxies=self.proxies
+                self.browser, custom_cookies=tuple(prepared), extra_headers=self.headers, proxies=self.proxies
             ),
         )
 
