@@ -586,8 +586,10 @@ class PGVectorAdapter(VectorStoreAdapter):
             where_sql, params = '', []
         ob, order_params = self._metadata_order_expression(order_by)
         odir = 'ASC' if str(order_dir).lower() == 'asc' else 'DESC'
+        # The optional vector codec may not be registered on every pooled connection.
+        # PostgreSQL real arrays preserve vector elements and decode with either driver.
         rows = await self._query(
-            f"SELECT id, content, metadata, embedding FROM {tbl}{where_sql} ORDER BY {ob} {odir} LIMIT %s OFFSET %s",  # nosec B608
+            f"SELECT id, content, metadata, embedding::real[] FROM {tbl}{where_sql} ORDER BY {ob} {odir} LIMIT %s OFFSET %s",  # nosec B608
             tuple(params + order_params + [int(limit), int(offset)]),
         )
         items = []
