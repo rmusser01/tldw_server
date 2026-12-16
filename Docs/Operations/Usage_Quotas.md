@@ -83,7 +83,7 @@ Days and months are calendar UTC. With the switch on and the key unset, nothing 
 
 Direct transcription and translation uploads reserve the measured duration before inference. The ledger counts each started second. An in-flight reservation reduces the available daily balance across workers and WebSocket sessions. A successful upload keeps that charge. Failure or cancellation releases it against the original UTC day. Reusing a client request ID starts a separate upload.
 
-Streaming transcription and audio chat charge metered frames as they arrive. A buffered frame counts when processing resumes. Dropped frames do not count. Each connection carries any unused fraction of a paid second into the next frame until UTC midnight. A retry of the same ledger operation counts once. Hosted organization billing uses a separate counter.
+Streaming transcription and audio chat charge metered frames as they arrive. A buffered frame counts when processing resumes. Dropped frames do not count. If the connection is cancelled while admission is pending, the ledger releases that frame’s charge before the cancellation propagates. Each connection carries any unused fraction of a paid second into the next frame until UTC midnight. A retry of the same ledger operation counts once. Hosted organization billing uses a separate counter.
 
 What `limits.llm_tokens_per_month`, `limits.llm_cost_per_day_usd` and `limits.llm_cost_per_month_usd` count:
 

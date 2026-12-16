@@ -587,18 +587,26 @@ async def reserve_daily_minutes(
 ) -> tuple[bool, AudioMinutesReservation | None]:
     """Pre-charge HTTP work, returning a refund handle only for a new charge."""
     # The ledger stores whole seconds. A short upload still uses a second.
-    minutes = math.ceil(round(minutes * 60.0, 9)) / 60.0
+    units = math.ceil(round(minutes * 60.0, 9))
+    allowed, _, reservation = await _reserve_audio_seconds(user_id, units, operation_id=operation_id)
+    return allowed, reservation
+
+
+async def _reserve_audio_seconds(
+    user_id: int, units: int, *, operation_id: str
+) -> tuple[bool, float | None, AudioMinutesReservation | None]:
+    """Refund an upload or stream frame cancelled while admission is pending."""
     reservation = AudioMinutesReservation()
     try:
         # Cancellation can race a committed insertion. Finish publishing its
         # row ID into the handle before unwinding the request.
-        allowed, _ = await await_cancellation_safe_cleanup(
-            consume_daily_minutes(user_id, minutes, operation_id=operation_id, reservation=reservation)
+        allowed, remaining = await await_cancellation_safe_cleanup(
+            consume_daily_minutes(user_id, units / 60.0, operation_id=operation_id, reservation=reservation)
         )
     except asyncio.CancelledError:
         await reservation.release()
         raise
-    return allowed, reservation if reservation._charge is not None else None
+    return allowed, remaining, reservation if reservation._charge is not None else None
 
 
 class StreamMinuteMeter:
@@ -627,10 +635,12 @@ class StreamMinuteMeter:
         # Bounded fail-open consumes the frame too, so a DB outage must
         # not let a later frame reuse the preceding fraction.
         self.credit_seconds = 0.0
-        allowed, remaining = await consume_daily_minutes(
-            self.user_id, units / 60.0, operation_id=f"audio-frame:{self.stream_id}:{self.sequence}"
+        allowed, remaining, reservation = await _reserve_audio_seconds(
+            self.user_id, units, operation_id=f"audio-frame:{self.stream_id}:{self.sequence}"
         )
         if allowed:
+            if reservation is not None:
+                reservation.settle()
             self.credit_seconds = units - needed
         return allowed, remaining
 
@@ -672,16 +682,22 @@ async def consume_daily_minutes(
     entry = _build_audio_minutes_entry(user_id=int(user_id), units=units, operation_id=operation_id or op_id)
     cap_units = _audio_minutes_units(float(limit)) if limit is not None else None
 
+    # A zero cap admits an existing operation but never a new charge.
+    effective_cap = 0 if monthly_exhausted else cap_units
     try:
-        if cap_units is None and reservation is None and not monthly_exhausted:
-            await ledger.add(entry)
+        if effective_cap is None:
+            if reservation is None:
+                await ledger.add(entry)
+            else:
+                entry_id = await ledger.add_with_id(entry)
+                if entry_id is not None:
+                    reservation._charge = (ledger, entry, entry_id)
             return True, None
 
-        # A zero cap admits an existing operation but never a new charge.
         # HTTP reservations and metered frames must take the same DB lock.
         consume = getattr(ledger, "consume_if_within_cap", None)
         if callable(consume):
-            result = await consume(entry, daily_cap=0 if monthly_exhausted else cap_units)
+            result = await consume(entry, daily_cap=effective_cap)
             if not result.allowed:
                 period = "monthly_minutes" if monthly_exhausted else "daily_minutes"
                 _metrics_increment("audio_quota_violations_total", {"type": period})
@@ -695,9 +711,6 @@ async def consume_daily_minutes(
         # Compatibility path for lightweight counters without the atomic API.
         if monthly_exhausted:
             return False, 0.0
-        if cap_units is None:
-            await ledger.add(entry)
-            return True, None
         consume_lock = await _get_audio_minutes_consume_lock(int(user_id))
         try:
             async with consume_lock:
@@ -705,7 +718,7 @@ async def consume_daily_minutes(
                     entity_scope="user",
                     entity_value=str(int(user_id)),
                     category="minutes",
-                    daily_cap=cap_units,
+                    daily_cap=effective_cap,
                 )
                 if units > remaining_units:
                     _metrics_increment("audio_quota_violations_total", {"type": "daily_minutes"})

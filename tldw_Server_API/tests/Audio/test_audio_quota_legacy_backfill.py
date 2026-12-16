@@ -353,7 +353,8 @@ async def test_minute_reservation_release_and_retry_across_midnight(
 
 
 @pytest.mark.asyncio
-async def test_minute_reservation_cancel_after_commit(sqlite_audio_pool, monkeypatch):
+@pytest.mark.parametrize("source", ["upload", "stream", "unlimited_stream"])
+async def test_minute_reservation_cancel_after_commit(sqlite_audio_pool, monkeypatch, source):
     """A cancelled waiter can still release an insertion committed by the DB."""
     import asyncio
     from unittest.mock import AsyncMock
@@ -361,7 +362,10 @@ async def test_minute_reservation_cancel_after_commit(sqlite_audio_pool, monkeyp
     from tldw_Server_API.app.core.Usage import audio_quota as quota
 
     ledger = await quota._require_daily_ledger()
-    original = ledger.consume_if_within_cap
+    unlimited = source == "unlimited_stream"
+    # Uncapped accounts insert without scanning the day's previous frames.
+    method = "add_with_id" if unlimited else "consume_if_within_cap"
+    original = getattr(ledger, method)
     committed, publish = asyncio.Event(), asyncio.Event()
 
     async def delayed(*args, **kwargs):
@@ -370,15 +374,24 @@ async def test_minute_reservation_cancel_after_commit(sqlite_audio_pool, monkeyp
         await publish.wait()
         return result
 
-    monkeypatch.setattr(ledger, "consume_if_within_cap", delayed)
-    monkeypatch.setattr(quota, "get_limits_for_user", AsyncMock(return_value={"daily_minutes": 1}))
-    task = asyncio.create_task(quota.reserve_daily_minutes(7, 1, operation_id="cancel"))
+    monkeypatch.setattr(ledger, method, delayed)
+    limit = None if unlimited else 1
+    monkeypatch.setattr(quota, "get_limits_for_user", AsyncMock(return_value={"daily_minutes": limit}))
+    task: asyncio.Task[object]
+    if source != "upload":
+        task = asyncio.create_task(quota.StreamMinuteMeter(7).consume(60))
+    else:
+        task = asyncio.create_task(quota.reserve_daily_minutes(7, 1, operation_id="cancel"))
     await asyncio.wait_for(committed.wait(), timeout=3)
     task.cancel()
     publish.set()
     with pytest.raises(asyncio.CancelledError):
         await task
     assert await quota.get_daily_minutes_used(7) == 0  # nosec B101
+    # An interrupted admission leaves the full minute available on reconnect.
+    balance = await quota.StreamMinuteMeter(7).consume(60)
+    assert balance == (True, None if unlimited else 0.0)  # nosec B101 - pytest assertion.
+    assert await quota.get_daily_minutes_used(7) == 1  # nosec B101 - pytest assertion.
 
 
 @pytest.mark.asyncio
