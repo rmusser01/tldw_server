@@ -1041,7 +1041,7 @@ export function CommandPalette({
             aria-label={t("common:commandPalette.searchCommands", "Search commands")}
             placeholder={t("common:commandPalette.placeholder", "Search commands, settings, and prompts…")}
             className={cn(
-              "min-w-0 flex-1 rounded-md bg-transparent text-base text-text placeholder:text-text-subtle",
+              "min-h-8 min-w-0 flex-1 rounded-lg bg-transparent text-base text-text placeholder:text-text-subtle",
               focusRingClasses
             )}
             autoComplete="off"

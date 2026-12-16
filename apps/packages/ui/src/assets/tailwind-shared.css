@@ -420,7 +420,7 @@ body {
 
   /* ===== Button variants (custom components only) ===== */
   [data-button-style="square"]  .tldw-btn { border-radius: var(--radius-sm); }
-  [data-button-style="rounded"] .tldw-btn { border-radius: var(--radius-md); }
+  [data-button-style="rounded"] .tldw-btn { border-radius: var(--radius-lg); }
   [data-button-style="pill"]    .tldw-btn { border-radius: 9999px; }
 
   /* ===== Input variants (custom components only) ===== */

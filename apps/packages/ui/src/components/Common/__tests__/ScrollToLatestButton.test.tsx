@@ -30,6 +30,7 @@ describe("ScrollToLatestButton", () => {
     render(<ScrollToLatestButton onClick={vi.fn()} replyInProgress />)
 
     expect(screen.getByText("Reply in progress")).toBeVisible()
+    expect(screen.getByText("Reply in progress")).toHaveClass("[overflow-wrap:anywhere]")
     expect(
       screen.getByRole("button", { name: /reply in progress.*scroll to latest/i })
     ).toBeInTheDocument()
@@ -41,7 +42,7 @@ describe("ScrollToLatestButton", () => {
     expect(
       screen.getByRole("button", { name: /new messages below.*scroll to latest/i })
     ).toBeInTheDocument()
-    expect(screen.getByTestId("scroll-to-latest-new-dot")).toBeInTheDocument()
+    expect(screen.getByTestId("scroll-to-latest-new-dot")).toHaveClass("right-0", "top-0")
   })
 
   it("sits at the right edge rather than centred over the conversation", () => {

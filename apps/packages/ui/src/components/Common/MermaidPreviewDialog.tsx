@@ -211,7 +211,7 @@ export const MermaidPreviewDialog: React.FC<MermaidPreviewDialogProps> = ({
                 aria-label="Zoom out"
                 disabled={!hasGeneratedSvg || zoom <= MIN_ZOOM}
                 onClick={handleZoomOut}
-                className="inline-flex size-8 items-center justify-center rounded text-text-muted hover:bg-surface2 hover:text-text disabled:cursor-not-allowed disabled:opacity-50"
+                className="inline-flex size-8 items-center justify-center rounded-lg text-text-muted hover:bg-surface2 hover:text-text disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <ZoomOutIcon className="size-4" />
               </button>
@@ -222,7 +222,7 @@ export const MermaidPreviewDialog: React.FC<MermaidPreviewDialogProps> = ({
                 aria-label="Zoom in"
                 disabled={!hasGeneratedSvg || zoom >= MAX_ZOOM}
                 onClick={handleZoomIn}
-                className="inline-flex size-8 items-center justify-center rounded text-text-muted hover:bg-surface2 hover:text-text disabled:cursor-not-allowed disabled:opacity-50"
+                className="inline-flex size-8 items-center justify-center rounded-lg text-text-muted hover:bg-surface2 hover:text-text disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <ZoomInIcon className="size-4" />
               </button>
@@ -233,7 +233,7 @@ export const MermaidPreviewDialog: React.FC<MermaidPreviewDialogProps> = ({
                 aria-label="Reset zoom and pan"
                 disabled={!hasGeneratedSvg}
                 onClick={handleReset}
-                className="inline-flex size-8 items-center justify-center rounded text-text-muted hover:bg-surface2 hover:text-text disabled:cursor-not-allowed disabled:opacity-50"
+                className="inline-flex size-8 items-center justify-center rounded-lg text-text-muted hover:bg-surface2 hover:text-text disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <RotateCcwIcon className="size-4" />
               </button>
@@ -243,7 +243,7 @@ export const MermaidPreviewDialog: React.FC<MermaidPreviewDialogProps> = ({
                 type="button"
                 aria-label="Copy Mermaid source"
                 onClick={handleCopySource}
-                className="inline-flex size-8 items-center justify-center rounded text-text-muted hover:bg-surface2 hover:text-text"
+                className="inline-flex size-8 items-center justify-center rounded-lg text-text-muted hover:bg-surface2 hover:text-text"
               >
                 {copied ? (
                   <CopyCheckIcon className="size-4 text-success" />
@@ -258,7 +258,7 @@ export const MermaidPreviewDialog: React.FC<MermaidPreviewDialogProps> = ({
                   type="button"
                   aria-label="Download Mermaid SVG"
                   onClick={handleDownloadSvg}
-                  className="inline-flex size-8 items-center justify-center rounded text-text-muted hover:bg-surface2 hover:text-text"
+                  className="inline-flex size-8 items-center justify-center rounded-lg text-text-muted hover:bg-surface2 hover:text-text"
                 >
                   <DownloadIcon className="size-4" />
                 </button>
@@ -269,7 +269,7 @@ export const MermaidPreviewDialog: React.FC<MermaidPreviewDialogProps> = ({
                 type="button"
                 aria-label="Close Mermaid preview"
                 onClick={onClose}
-                className="inline-flex size-8 items-center justify-center rounded text-text-muted hover:bg-surface2 hover:text-text"
+                className="inline-flex size-8 items-center justify-center rounded-lg text-text-muted hover:bg-surface2 hover:text-text"
               >
                 <XIcon className="size-4" />
               </button>

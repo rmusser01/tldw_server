@@ -198,7 +198,7 @@ export const MermaidDiagramBlock: React.FC<MermaidDiagramBlockProps> = ({
                     type="button"
                     aria-label="View Mermaid diagram"
                     onClick={handleOpenArtifact}
-                    className="inline-flex size-8 items-center justify-center rounded text-text-muted hover:bg-surface hover:text-text"
+                    className="inline-flex size-8 items-center justify-center rounded-lg text-text-muted hover:bg-surface hover:text-text"
                   >
                     <ExpandIcon className="size-4" />
                   </button>
@@ -212,7 +212,7 @@ export const MermaidDiagramBlock: React.FC<MermaidDiagramBlockProps> = ({
                     setHasMountedPreview(true)
                     setPreviewOpen(true)
                   }}
-                  className="inline-flex size-8 items-center justify-center rounded text-text-muted hover:bg-surface hover:text-text"
+                  className="inline-flex size-8 items-center justify-center rounded-lg text-text-muted hover:bg-surface hover:text-text"
                 >
                   <EyeIcon className="size-4" />
                 </button>
@@ -223,7 +223,7 @@ export const MermaidDiagramBlock: React.FC<MermaidDiagramBlockProps> = ({
                     type="button"
                     aria-label="Download Mermaid SVG"
                     onClick={handleDownloadSvg}
-                    className="inline-flex size-8 items-center justify-center rounded text-text-muted hover:bg-surface hover:text-text"
+                    className="inline-flex size-8 items-center justify-center rounded-lg text-text-muted hover:bg-surface hover:text-text"
                   >
                     <DownloadIcon className="size-4" />
                   </button>
@@ -234,7 +234,7 @@ export const MermaidDiagramBlock: React.FC<MermaidDiagramBlockProps> = ({
                   type="button"
                   aria-label="Copy Mermaid source"
                   onClick={handleCopySource}
-                  className="inline-flex size-8 items-center justify-center rounded text-text-muted hover:bg-surface hover:text-text"
+                  className="inline-flex size-8 items-center justify-center rounded-lg text-text-muted hover:bg-surface hover:text-text"
                 >
                   {copied ? (
                     <CopyCheckIcon className="size-4 text-success" />

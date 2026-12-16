@@ -705,9 +705,8 @@ export function analyzeDriftSource({ path, source, authority, onUtility }) {
       if (!clause || clause.isTypeOnly) continue
       const source = statement.moduleSpecifier.text
       const target = source.startsWith(".") ? posix.join(posix.dirname(path), source) : source
-      const icon = target === "@/components/Common/IconButton" ||
-        target === "apps/packages/ui/src/components/Common/IconButton"
-      if (icon && clause.name) controlImports.add(clause.name.text)
+      const shared = /^(?:@|apps\/packages\/ui\/src)\/components\/Common\/(IconButton|Button)$/.exec(target)?.[1]
+      if (shared && clause.name) controlImports.add(clause.name.text)
       const bindings = clause.namedBindings
       if (!bindings) continue
       if (ts.isNamespaceImport(bindings)) {
@@ -717,7 +716,7 @@ export function analyzeDriftSource({ path, source, authority, onUtility }) {
       for (const specifier of bindings.elements) {
         if (specifier.isTypeOnly) continue
         const name = (specifier.propertyName ?? specifier.name).text
-        if ((source === "antd" && antControls.has(name)) || (icon && name === "IconButton")) {
+        if ((source === "antd" && antControls.has(name)) || name === shared) {
           controlImports.add(specifier.name.text)
         }
       }

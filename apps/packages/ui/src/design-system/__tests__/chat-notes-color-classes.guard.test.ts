@@ -11,6 +11,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import postcss from "postcss"
 import tailwindcss from "tailwindcss"
+import ts from "typescript"
 import { beforeAll, describe, expect, it } from "vitest"
 
 import { analyzeDriftSource, controlHeightPx } from "../../../scripts/design-system-drift-rules.mjs"
@@ -43,12 +44,32 @@ const commonPrefixes = [
 
 const knowledgeFiles = filesUnder("packages/ui/src/components/Knowledge")
 
-const sharedFiles = [
+// Include shared controls used by these surfaces, even behind a lazy host.
+// Stay within Common's top level so unrelated feature directories keep their own scope.
+const commonRoot = "packages/ui/src/components/Common"
+const commonNames = readdirSync(path.join(appsRoot, commonRoot)).filter(name => name.endsWith(".tsx"))
+const commonComponents = new Set(commonNames.map(name => commonRoot + "/" + name))
+
+function withCommonComponents(entries: string[]) {
+  const files = new Set(entries)
+  for (const file of files) {
+    const source = readFileSync(path.join(appsRoot, file), "utf8")
+    for (const { fileName } of ts.preProcessFile(source, true, true).importedFiles) {
+      const target = fileName.startsWith(".")
+        ? path.posix.join(path.posix.dirname(file), fileName)
+        : fileName.replace(/^@\//, "packages/ui/src/")
+      const component = target.endsWith(".tsx") ? target : target + ".tsx"
+      if (commonComponents.has(component)) files.add(component)
+    }
+  }
+  return [...files]
+}
+
+const sharedFiles = withCommonComponents([
   ...knowledgeFiles,
   ...sharedRoots.flatMap(root => filesUnder("packages/ui/src/" + root)),
-  ...readdirSync(path.join(srcRoot, "components/Common"))
-    .filter(file => file.endsWith(".tsx") && commonPrefixes.some(prefix => file.startsWith(prefix)))
-    .map(file => "packages/ui/src/components/Common/" + file),
+  ...commonNames.filter(file => commonPrefixes.some(prefix => file.startsWith(prefix)))
+    .map(file => commonRoot + "/" + file),
   ...filesUnder("packages/ui/src/components/Common/Settings/tabs"),
   ...[
     "CurrentChatModelSettings", "ActorEditor", "ActorTokens", "DictionaryDebugPanel",
@@ -58,7 +79,7 @@ const sharedFiles = [
   "packages/ui/src/entries/shared/AppShell.tsx",
   ...["option-notes", "option-chat", "option-chat-workspace", "option-quick-chat-popout", "sidepanel-chat"]
     .map(route => "packages/ui/src/routes/" + route + ".tsx")
-]
+])
 
 const clientFiles = {
   "tldw-frontend": [
@@ -403,4 +424,27 @@ it("checks imported Ant and shared icon controls without matching similarly name
     file + ":12 size-6",
     file + ":13 rounded-sm"
   ].sort())
+})
+
+it("follows shared controls from Chat and Notes through lazy and relative imports", () => {
+  for (const name of ["CommandPaletteHost", "CommandPalette", "Button", "MermaidDiagramBlock", "ScrollToLatestButton", "SelectedModelSaveFeedback"]) {
+    expect(sharedFiles).toContain("packages/ui/src/components/Common/" + name + ".tsx")
+  }
+})
+
+it("checks the shared Button through default, named and relative imports", () => {
+  const file = "packages/ui/src/components/Common/Playground/Action.tsx"
+  const source = [
+    'import Primary from "@/components/Common/Button"',
+    'import { Button as Action } from "../Button"',
+    'import { Button } from "./other/Button"',
+    'const view = <>',
+    '<Primary className="min-h-9" />',
+    '<Action className="rounded-md" />',
+    '<Button className="h-6" />',
+    '</>'
+  ].join("\n")
+  expect(collectCandidates(source, file).scaleViolations).toEqual([
+    file + ":5 min-h-9", file + ":6 rounded-md"
+  ])
 })
