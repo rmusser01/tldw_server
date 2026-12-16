@@ -864,14 +864,46 @@ class Chunker:
                 cfg = o_cfg
         return func, cfg
 
+    def _provider_credentials_signature(self, handle: Any) -> Any:
+        """Hash inspectable credential handle fields or fail closed for opaque handles."""
+        if handle is None or isinstance(handle, (str, int, float, bool)):
+            return handle
+        if isinstance(handle, dict):
+            return self._cache_digest(handle)
+        missing = object()
+        credential_fields: dict[str, Any] = {}
+        for attr in (
+            "provider",
+            "api_key",
+            "trusted_endpoint",
+            "endpoint_provenance",
+            "auth_source",
+            "credential_source",
+            "app_config",
+        ):
+            value = getattr(handle, attr, missing)
+            if value is not missing:
+                credential_fields[attr] = value
+        if credential_fields:
+            return self._cache_digest((type(handle).__qualname__, credential_fields))
+        # Unknown opaque handles have no inspectable identity; fail closed rather
+        # than relying on id(handle), which CPython reuses after GC.
+        return secrets.token_hex(32)
+
     def _get_llm_signature(self, *, llm_call_func: Any = _LLM_UNSET, llm_config: Any = _LLM_UNSET) -> str:
         """Produce a stable signature for the current LLM hook/config."""
         func = getattr(self, "llm_call_func", None) if llm_call_func is _LLM_UNSET else llm_call_func
         cfg = getattr(self, "llm_config", None) if llm_config is _LLM_UNSET else llm_config
-        # Provider handles intentionally share a redacted repr. Keep calls scoped
-        # by their handle as well as their explicit provider, key and prompt fields.
-        handle = cfg.get("provider_credentials") if isinstance(cfg, dict) else None
-        return self._cache_digest((id(func), id(handle), cfg))
+        # Provider handles intentionally share a redacted repr. Hash their
+        # transport/credential identity fields without retaining them, and fail
+        # closed for unknown opaque handles so GC address reuse never collides.
+        if isinstance(cfg, dict) and "provider_credentials" in cfg:
+            handle_sig = self._provider_credentials_signature(cfg["provider_credentials"])
+            cfg_for_digest: Any = {k: v for k, v in cfg.items() if k != "provider_credentials"}
+        else:
+            handle_sig = None
+            cfg_for_digest = cfg
+        return self._cache_digest((id(func), handle_sig, cfg_for_digest))
 
     def _get_cache_key(self, text: str, method: str, max_size: int,
                       overlap: int, language: str, options: dict, *,

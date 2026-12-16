@@ -55,13 +55,62 @@ def test_opaque_handles_and_uncacheable_contexts_do_not_share_keys() -> None:
         def __repr__(self) -> str:
             return "<redacted>"
 
-    first, second = Handle(), Handle()
+    class CredentialHandle:
+        def __init__(
+            self,
+            *,
+            provider: str = "openai",
+            api_key: str = "synthetic-alpha",
+            trusted_endpoint: str = "https://api.example.test",
+            endpoint_provenance: str = "server_config",
+            auth_source: str = "byok",
+            credential_source: str = "user",
+            app_config: dict | None = None,
+        ) -> None:
+            self.provider = provider
+            self.api_key = api_key
+            self.trusted_endpoint = trusted_endpoint
+            self.endpoint_provenance = endpoint_provenance
+            self.auth_source = auth_source
+            self.credential_source = credential_source
+            self.app_config = app_config
+
+        def __repr__(self) -> str:
+            return "ProviderCallCredentials(provider='openai', credentials=[REDACTED])"
+
     chunker = Chunker()
-    config = {"provider_credentials": first}
-    key = chunker._get_llm_signature(llm_config=config)
-    assert chunker._get_llm_signature(llm_config=config) == key
-    assert chunker._get_llm_signature(llm_config={"provider_credentials": second}) != key
-    assert Chunker()._get_llm_signature(llm_config=config) != key
+
+    # Inspectable credential handles reuse keys for identical content and stay
+    # isolated across sequential lifetimes even when CPython reuses object ids.
+    key_alpha = chunker._get_llm_signature(llm_config={"provider_credentials": CredentialHandle(api_key="alpha")})
+    key_alpha_repeat = chunker._get_llm_signature(
+        llm_config={"provider_credentials": CredentialHandle(api_key="alpha")}
+    )
+    assert key_alpha_repeat == key_alpha
+    assert "alpha" not in key_alpha
+    assert Chunker()._get_llm_signature(llm_config={"provider_credentials": CredentialHandle(api_key="alpha")}) != key_alpha
+
+    sequential_keys = [
+        chunker._get_llm_signature(
+            llm_config={"provider_credentials": CredentialHandle(api_key=f"secret-{idx}")}
+        )
+        for idx in range(6)
+    ]
+    assert len(set(sequential_keys)) == 6
+    assert (
+        chunker._get_llm_signature(
+            llm_config={"provider_credentials": CredentialHandle(trusted_endpoint="https://alt.example.test")}
+        )
+        != key_alpha
+    )
+
+    # Unknown opaque handles with no inspectable credential attributes fail closed
+    # across sequential lifetimes rather than relying on GC-reused id().
+    opaque_keys = [
+        chunker._get_llm_signature(llm_config={"provider_credentials": Handle()})
+        for _ in range(6)
+    ]
+    assert len(set(opaque_keys)) == 6
 
     recursive = {}
     recursive["self"] = recursive
