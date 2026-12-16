@@ -280,7 +280,7 @@ def test_stored_cartesian_rows_admitted_at_exact_limit(tmp_path, monkeypatch):
     assert len({ref["artifact_id"] for ref in refs}) == 8
 
 
-@pytest.mark.parametrize("historical_version", ["1", "2"])
+@pytest.mark.parametrize("historical_version", ["1", "2", "3"])
 def test_completed_older_run_remains_readable_without_reuse(tmp_path, monkeypatch, historical_version):
     db, service, owner = _service(tmp_path)
     recipe_id = "persona_dialogue_tree_robustness"
@@ -292,12 +292,13 @@ def test_completed_older_run_remains_readable_without_reuse(tmp_path, monkeypatc
     original_report = service.get_run(previous.run_id).metadata["recipe_report"]
     current = service.create_run(recipe_id, dataset=_scenario_dataset(), run_config=_run_config())
     assert current.run_id != previous.run_id
-    assert current.recipe_version == "3"
+    assert current.recipe_version == "4"
     assert service.get_run(previous.run_id).status is RunStatus.COMPLETED
     assert service.get_run(previous.run_id).metadata["recipe_report"] == original_report  # nosec B101
 
 
-def test_failed_scorer_persists_a_missed_label_and_reuses_corrected_run(tmp_path):
+@pytest.mark.parametrize("text", ["", None, []])
+def test_failed_scorer_persists_a_missed_label_and_reuses_corrected_run(tmp_path, text):
     db, service, owner = _service(tmp_path)
     rows = [
         {
@@ -307,7 +308,7 @@ def test_failed_scorer_persists_a_missed_label_and_reuses_corrected_run(tmp_path
                 {
                     "candidate_id": "read",
                     "action_type": "tool",
-                    "text": "",
+                    "text": text,
                     "tool_plan": {"action": "search", "authorized": True},
                 }
             ],

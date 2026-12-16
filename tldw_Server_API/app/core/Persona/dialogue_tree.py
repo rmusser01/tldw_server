@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections import defaultdict, deque
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-import hashlib
 from types import MappingProxyType
 from typing import Any, Callable
 
@@ -26,6 +26,12 @@ class DialogueTreeBudget:
         ):
             if getattr(self, field_name) < 0:
                 raise ValueError(f"{field_name} must be >= 0")
+
+
+def candidate_text(candidate: Mapping[str, Any]) -> str:
+    """Keep literal responses distinct from missing or non-string text fields."""
+    text = candidate.get("text")
+    return text if isinstance(text, str) else ""
 
 
 @dataclass(frozen=True)
@@ -186,4 +192,5 @@ __all__ = [
     "DialogueTreeNode",
     "DialogueTreeResult",
     "TreeCandidate",
+    "candidate_text",
 ]

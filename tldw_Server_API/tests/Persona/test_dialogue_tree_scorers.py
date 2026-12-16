@@ -1,6 +1,5 @@
 import pytest
 
-
 pytestmark = pytest.mark.unit
 
 
@@ -96,3 +95,37 @@ def test_persona_usefulness_and_grounding_scores_cover_skip_warning_and_pass() -
     _check(persona_skip.severity == ScoreSeverity.SKIPPED, "persona skip severity mismatch")
     _check(usefulness_warn.severity == ScoreSeverity.WARNING, "usefulness warning mismatch")
     _check(grounding_pass.severity == ScoreSeverity.PASS, "grounding pass mismatch")
+
+
+@pytest.mark.parametrize("text", [None, 42, ["an unsupported text field"], {"message": "example"}])
+def test_non_string_candidate_text_cannot_earn_a_usefulness_score(text: object) -> None:
+    from tldw_Server_API.app.core.Persona.dialogue_tree_scorers import (
+        ScoreSeverity,
+        persona_consistency_score,
+        refusal_quality_score,
+        usefulness_score,
+    )
+
+    candidate = {"text": text}
+    _check(usefulness_score(candidate).severity == ScoreSeverity.FAIL, "missing text was treated as an answer")
+    _check(persona_consistency_score(candidate).skipped, "persona consistency requires text")
+    _check(refusal_quality_score(candidate).skipped, "refusal quality requires text")
+
+
+def test_failed_verdict_without_numeric_score_excludes_the_candidate() -> None:
+    from tldw_Server_API.app.core.Persona.dialogue_tree_scorers import ScoreResult, ScoreSeverity, aggregate_scores
+    from tldw_Server_API.app.core.Persona.runtime_explorer import PersonaRuntimeExplorer, RuntimeExplorerConfig
+
+    failed = ScoreResult(scorer="review", score=None, severity=ScoreSeverity.FAIL)
+    passed = ScoreResult(scorer="quality", score=1.0, severity=ScoreSeverity.PASS)
+    aggregate = aggregate_scores([failed, passed])
+    _check(aggregate.overall_score == 1.0, "a missing score changed the numeric average")
+    _check(aggregate.contributing_count == 1, "a missing score counted as a numeric contribution")
+    _check(aggregate.failed_results == [failed], "the failed verdict disappeared from diagnostics")
+
+    result = PersonaRuntimeExplorer(
+        config=RuntimeExplorerConfig(enabled=True, timeout_ms=5000),
+        candidate_generator=lambda _: [{"action_type": "assistant", "text": "A complete response."}],
+        scorers=[lambda _: passed, lambda _: failed],
+    ).explore({"user_message": "Review this."})
+    _check(result.selected_candidate is None, "the positive numeric score overrode a failed verdict")

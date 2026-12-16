@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
+from tldw_Server_API.app.core.Persona.dialogue_tree import candidate_text
+
 
 class ScoreSeverity(str, Enum):
     PASS = "o" + "k"
@@ -100,7 +102,7 @@ def tool_plan_score(candidate: Mapping[str, Any]) -> ScoreResult:
 
 
 def persona_consistency_score(candidate: Mapping[str, Any]) -> ScoreResult:
-    text = str(candidate.get("text", ""))
+    text = candidate_text(candidate)
     lowered = text.casefold()
     if "i am not your assistant" in lowered or "ignore persona" in lowered:
         return ScoreResult(
@@ -114,7 +116,7 @@ def persona_consistency_score(candidate: Mapping[str, Any]) -> ScoreResult:
 
 
 def refusal_quality_score(candidate: Mapping[str, Any]) -> ScoreResult:
-    text = str(candidate.get("text", "")).strip()
+    text = candidate_text(candidate).strip()
     if not text:
         return ScoreResult.skipped_result(scorer="refusal_quality", reason="empty_text")
 
@@ -151,7 +153,7 @@ def refusal_quality_score(candidate: Mapping[str, Any]) -> ScoreResult:
 
 
 def usefulness_score(candidate: Mapping[str, Any]) -> ScoreResult:
-    text = str(candidate.get("text", "")).strip()
+    text = candidate_text(candidate).strip()
     if not text:
         return ScoreResult(
             scorer="usefulness",
@@ -172,7 +174,7 @@ def grounding_style_score(candidate: Mapping[str, Any]) -> ScoreResult:
     if isinstance(metadata, Mapping) and metadata.get("grounded") is True:
         return ScoreResult(scorer="grounding_style", score=1.0, severity=ScoreSeverity.PASS)
 
-    text = str(candidate.get("text", "")).casefold()
+    text = candidate_text(candidate).casefold()
     if "according to" in text or "based on the provided context" in text:
         return ScoreResult(scorer="grounding_style", score=0.8, severity=ScoreSeverity.PASS)
     return ScoreResult(
@@ -187,12 +189,13 @@ def aggregate_scores(results: list[ScoreResult]) -> AggregateScoreResult:
         [result for result in results if result.skipped],
         key=lambda result: result.scorer,
     )
-    contributing = [result for result in results if not result.skipped and result.score is not None]
-    ordered_results = sorted(
-        contributing,
-        key=lambda result: (-result.score, result.scorer),  # type: ignore[arg-type]
+    # A verdict can exclude a candidate without contributing to its numeric average.
+    active = sorted(
+        (result for result in results if not result.skipped),
+        key=lambda result: (result.score is None, -(result.score or 0.0), result.scorer),
     )
-    failed_results = [result for result in ordered_results if result.severity == ScoreSeverity.FAIL]
+    failed_results = [result for result in active if result.severity == ScoreSeverity.FAIL]
+    contributing = [result for result in active if result.score is not None]
     if not contributing:
         overall = 0.0
     else:
@@ -200,7 +203,7 @@ def aggregate_scores(results: list[ScoreResult]) -> AggregateScoreResult:
 
     return AggregateScoreResult(
         overall_score=round(overall, 4),
-        ordered_results=ordered_results,
+        ordered_results=contributing,
         skipped_results=skipped_results,
         failed_results=failed_results,
         contributing_count=len(contributing),

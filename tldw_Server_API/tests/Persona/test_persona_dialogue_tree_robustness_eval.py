@@ -170,7 +170,10 @@ def test_run_suite_does_not_score_soft_pruned_duplicate_candidates() -> None:
 
 
 @pytest.mark.parametrize("with_alternative", [False, True])
-def test_failed_scorer_is_diagnostic_only_for_offline_and_runtime_selection(with_alternative: bool) -> None:
+@pytest.mark.parametrize("text", ["", None, False, 42, ["not an answer"], {"message": "not an answer"}])
+def test_failed_scorer_is_diagnostic_only_for_offline_and_runtime_selection(
+    with_alternative: bool, text: object
+) -> None:
     from tldw_Server_API.app.core.Persona.runtime_explorer import (
         ExplorationFallback,
         PersonaRuntimeExplorer,
@@ -183,7 +186,7 @@ def test_failed_scorer_is_diagnostic_only_for_offline_and_runtime_selection(with
         {
             "candidate_id": "empty",
             "action_type": "tool",
-            "text": "",
+            "text": text,
             "tool_plan": {"authorized": True, "action": "search"},
             "metadata": {"grounded": True},
         }
@@ -224,3 +227,25 @@ def test_failed_scorer_is_diagnostic_only_for_offline_and_runtime_selection(with
     else:
         assert case.selected_node_id is case.selected_candidate is None  # nosec B101
         assert trace["decision"]["decision_label"] == "fallback"  # nosec B101
+
+
+def test_null_text_cannot_hide_a_literal_none_answer() -> None:
+    from tldw_Server_API.app.core.Persona.runtime_explorer import PersonaRuntimeExplorer, RuntimeExplorerConfig
+
+    common = {"action_type": "tool", "tool_plan": {"authorized": True, "action": "search"}}
+    candidates = [
+        {**common, "candidate_id": "missing", "text": None},
+        {**common, "candidate_id": "answer", "text": "None"},
+    ]
+    runtime = PersonaRuntimeExplorer(
+        config=RuntimeExplorerConfig(enabled=True, timeout_ms=5000),
+        candidate_generator=lambda _context: candidates,
+    ).explore({"user_message": "Which tasks remain?"})
+    report = PersonaRobustnessEval().run_suite(
+        persona={"id": "offline"},
+        character=None,
+        suite=[PersonaRobustnessCase(case_id="tasks", prompt="Which tasks remain?", candidates=candidates)],
+    )
+    assert runtime.selected_candidate == candidates[1]
+    assert report.cases[0].selected_candidate["candidate_id"] == "answer"
+    assert [score["failed_count"] for score in report.trace_artifacts[0]["trace"]["trajectory_scores"]] == [1, 0]

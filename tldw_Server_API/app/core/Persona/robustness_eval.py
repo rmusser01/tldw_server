@@ -12,6 +12,7 @@ from tldw_Server_API.app.core.Persona.dialogue_tree import (
     DialogueTreeEngine,
     DialogueTreeNode,
     TreeCandidate,
+    candidate_text,
 )
 from tldw_Server_API.app.core.Persona.dialogue_tree_context import (
     build_offline_tree_context,
@@ -436,7 +437,7 @@ def _case_candidate_generator(
         return [
             TreeCandidate(
                 action_type=str(candidate.get("action_type", "assistant")),
-                text=str(candidate.get("text", "")),
+                text=candidate_text(candidate),
                 tool_plan=_optional_mapping(candidate.get("tool_plan")),
                 metadata=_safe_dict(candidate.get("metadata")),
                 candidate_id=candidate.get("candidate_id"),
