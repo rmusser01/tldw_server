@@ -146,3 +146,14 @@ test('switching views preserves messages, drafts and explicit source disclosure'
   await expect(page.getByRole('combobox', { name: 'Message view', exact: true })).toBeVisible();
   await expect(page.getByRole('combobox', { name: 'Message view', exact: true }).locator('..')).toContainText('Research');
 });
+
+test('message view options stay on screen with reduced motion', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await prepare(page, 'light');
+  await page.getByRole('combobox', { name: 'Message view', exact: true }).press('ArrowDown');
+  const roleplay = page.getByRole('option', { name: /^Roleplay/ });
+  await expect(roleplay).toBeInViewport({ ratio: 1 });
+  await roleplay.click();
+  await expect(page.locator('[data-testid="chat-message"][data-role="assistant"]')).toHaveAttribute('data-message-view', 'conversation');
+});

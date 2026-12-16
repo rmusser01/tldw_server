@@ -1614,6 +1614,11 @@ a[href]:focus-visible:not([class*="focus:"]):not([class*="focus-visible:"]) {
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
+
+  /* Even a brief transition on inset coordinates skews popup measurement. */
+  .ant-select-dropdown {
+    transition: none !important;
+  }
 }
 
 /* At high desktop zoom, keep the transcript and Send visible together.
