@@ -29,8 +29,10 @@ from mcp_unified.storage.models import (
 
 from .credential_grants import (
     GatewayCredentialGrantManagementError,
-    credential_slot_missing,
     reject_secret_looking_metadata,
+)
+from .credential_grants import (
+    credential_slot_missing as _credential_slot_missing,
 )
 
 SNAPSHOT_SCHEMA = "mcp_unified.gateway.config_snapshot"
@@ -311,7 +313,7 @@ class GatewayConfigSnapshotManager:
                     f"External server not found: {grant.external_server_id}",
                     reason_code="config_snapshot_invalid_reference",
                 )
-            if credential_slot_missing(server, grant.credential_slot):
+            if _credential_slot_missing(server, grant.credential_slot):
                 raise GatewayConfigSnapshotManagementError(
                     "Credential grant references a missing external server slot",
                     reason_code="config_snapshot_invalid_reference",
