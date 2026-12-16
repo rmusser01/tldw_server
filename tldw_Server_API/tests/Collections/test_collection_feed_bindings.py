@@ -129,18 +129,18 @@ async def test_disabled_subscription_does_not_start_a_first_run(db, monkeypatch)
 @pytest.mark.asyncio
 async def test_feed_filter_and_hydration_are_bounded_to_page(db, monkeypatch):
     """Check mixed historical settings, missing jobs, ordering and query count."""
-    job = db.create_job(
-        name="Feed",
-        description=None,
-        scope_json=None,
-        schedule_expr="0 1 * * *",
-        schedule_timezone="UTC",
-        active=True,
-        max_concurrency=None,
-        per_host_delay_ms=None,
-        retry_policy_json=None,
-        output_prefs_json=json.dumps({"collections_schedule": {"promoted": True, "promoted_at": "2026"}}),
-    )
+    job_options = {
+        "name": "Feed",
+        "description": None,
+        "schedule_expr": "0 1 * * *",
+        "schedule_timezone": "UTC",
+        "active": True,
+        "max_concurrency": None,
+        "per_host_delay_ms": None,
+        "retry_policy_json": None,
+        "output_prefs_json": json.dumps({"collections_schedule": {"promoted": True, "promoted_at": "2026"}}),
+    }
+    job = db.create_job(scope_json=None, **job_options)
     variants = [
         json.dumps({"collections_origin": "feed", "collections_feed_job_id": job.id}),
         json.dumps({"collections": {"origin": "feed", "job_id": str(job.id)}}),
@@ -165,22 +165,9 @@ async def test_feed_filter_and_hydration_are_bounded_to_page(db, monkeypatch):
         )
     expected = [i for i in reversed(range(10_000)) if i % len(variants) < 4]
     source = db.get_source_by_url(f"https://example.org/{expected[0]}")
-    linked = db.create_job(
-        collections_feed=source,
-        name="Feed",
-        description=None,
-        scope_json=json.dumps({"sources": [source.id]}),
-        schedule_expr="0 1 * * *",
-        schedule_timezone="UTC",
-        active=True,
-        max_concurrency=None,
-        per_host_delay_ms=None,
-        retry_policy_json=None,
-        output_prefs_json=json.dumps({"collections_schedule": {"promoted": True, "promoted_at": "2026"}}),
-    )
-    db.update_source(source.id, {"settings_json": json.dumps({
-        "collections_origin": "feed", "collections_feed_job_id": linked.id,
-    })})
+    linked = db.create_job(collections_feed=source, scope_json=json.dumps({"sources": [source.id]}), **job_options)
+    settings = {"collections_origin": "feed", "collections_feed_job_id": linked.id}
+    db.update_source(source.id, {"settings_json": json.dumps(settings)})
     db.set_source_tags(source.id, ["Daily"])
     # A saved job ID alone cannot establish ownership of a different feed.
     for marker in (0, 3):
@@ -257,8 +244,13 @@ def test_feed_creation_preserves_a_deleted_sources_history_and_undo(db):
     db.delete_source_reversible(old.id, undo_window_seconds=60)
     with db.transaction() as conn:
         new = db.create_collection_feed_source(
-            name="new", url="https://example.org/new", source_type="feed", active=True,
-            tags=["new"], watchlist_id=second.id, connection=conn,
+            name="new",
+            url="https://example.org/new",
+            source_type="feed",
+            active=True,
+            tags=["new"],
+            watchlist_id=second.id,
+            connection=conn,
         )
     assert new.id != old.id  # nosec B101
     assert not db.has_seen_item(new.id, "old article")  # nosec B101
