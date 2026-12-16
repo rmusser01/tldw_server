@@ -12,8 +12,11 @@ Covers:
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -345,3 +348,49 @@ async def test_batched_rbac_check_keys_by_user_and_fails_safe() -> None:
     assert await batched("bob", Resource.TOOL, Action.EXECUTE, "t1") is False
     assert await batched("boom", Resource.TOOL, Action.EXECUTE, "t1") is False
     assert policy.resolved_users == ["alice", "bob", "boom"]
+
+
+@pytest.mark.asyncio
+async def test_execution_started_during_discovery_uses_live_permissions() -> None:
+    """A separate tools/call task must not inherit the listing's permission view."""
+    pool = FakeRBACPool(role_permissions={"modules.read", "tools.execute:summary"})
+    protocol = MCPProtocol()
+    protocol.rbac_policy = AuthNZRBAC(db_pool=pool)
+    module = _RBACToolModule(ModuleConfig(name=_MODULE_ID))
+    protocol.module_registry = SimpleNamespace(
+        get_all_modules=AsyncMock(return_value={_MODULE_ID: module}),
+        find_module_for_tool=AsyncMock(return_value=None),
+    )
+    listed_context = RequestContext(request_id="list", user_id=_USER_ID)
+    live_context = RequestContext(request_id="call", user_id=_USER_ID)
+    call = MCPRequest(method="tools/call", params={"name": "summary"}, id="call")
+    decisions = []
+
+    async def load_tools() -> list[dict[str, Any]]:
+        # Module visibility has already resolved the listing's permissions.
+        pool.overrides["tools.execute:summary"] = 0
+        decisions.append(await asyncio.create_task(protocol._check_authorization(call, live_context)))
+        return [{"name": "summary", "inputSchema": {"type": "object"}}]
+
+    module.get_tools = AsyncMock(side_effect=load_tools)
+    first = await protocol._handle_tools_list({}, listed_context)
+    assert first["tools"][0]["canExecute"] is True
+    assert decisions == [False]
+    second = await protocol._handle_tools_list({}, listed_context)
+    assert second["tools"][0]["canExecute"] is False
+
+
+@pytest.mark.asyncio
+async def test_listing_respects_custom_scalar_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Embedders can supply their own scalar check even with a batch-capable policy."""
+    protocol = MCPProtocol()
+    pool = FakeRBACPool(is_admin=True)
+    protocol.rbac_policy = AuthNZRBAC(db_pool=pool)
+    module = _RBACToolModule(ModuleConfig(name=_MODULE_ID))
+    protocol.module_registry = SimpleNamespace(get_all_modules=AsyncMock(return_value={_MODULE_ID: module}))
+    custom_check = AsyncMock(return_value=False)
+    monkeypatch.setattr(protocol, "_rbac_check", custom_check)
+    result = await protocol._handle_tools_list({}, RequestContext(request_id="list", user_id=_USER_ID))
+    assert result["tools"] == []
+    custom_check.assert_awaited_once()
+    assert not pool.calls
