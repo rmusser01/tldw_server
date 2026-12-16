@@ -1,6 +1,6 @@
 import { useHorizontalTabs } from "@/components/a11y/useHorizontalTabs"
 import { Dropdown, Input, Tooltip } from "antd"
-import type { InputRef } from "antd"
+import { usePickerOpeningFocus } from "@/hooks/playground/useSearchablePicker"
 import { useStorage } from "@plasmohq/storage/hook"
 import React from "react"
 import { Check, Search, Star, UserCircle2, X } from "lucide-react"
@@ -259,7 +259,6 @@ export const AssistantSelect: React.FC<Props> = ({
   const [favoriteCharacters, setFavoriteCharacters] = useStorage<
     FavoriteCharacter[]
   >("favoriteCharacters", [])
-  const searchInputRef = React.useRef<InputRef | null>(null)
   const triggerButtonRef = React.useRef<HTMLButtonElement | null>(null)
   const returnFocusSelectorRef = React.useRef<string | null>(null)
   const eventOpenIntentRef = React.useRef(false)
@@ -404,33 +403,7 @@ export const AssistantSelect: React.FC<Props> = ({
     }
   }, [invalidateSelectionLifetime, publishSelectionModeIntent, selectionModePreference])
 
-  React.useEffect(() => {
-    if (!open || typeof window === "undefined") return
-
-    let frameId: number | null = null
-    let attempts = 0
-    let cancelled = false
-    const focusWhenReady = () => {
-      if (cancelled) return
-      if (searchInputRef.current) {
-        searchInputRef.current.focus()
-        return
-      }
-      if (attempts < 10) {
-        attempts += 1
-        frameId = window.requestAnimationFrame(focusWhenReady)
-      }
-    }
-
-    frameId = window.requestAnimationFrame(focusWhenReady)
-
-    return () => {
-      cancelled = true
-      if (frameId !== null) {
-        window.cancelAnimationFrame(frameId)
-      }
-    }
-  }, [open])
+  const onTriggerKeyDown = usePickerOpeningFocus(open, popupRef, "[data-picker-result]:enabled")
 
   const catalogOwnerIsCurrent = assistantMeta?.isCurrent
   React.useLayoutEffect(() => {
@@ -1127,7 +1100,6 @@ export const AssistantSelect: React.FC<Props> = ({
       className="w-[320px] max-w-[calc(100vw-2rem)] max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-lg border border-border bg-surface text-text shadow-lg">
       <div className="border-b border-border p-2">
         <Input
-          ref={searchInputRef}
           aria-label={searchLabel}
           placeholder={searchLabel}
           prefix={<Search className="size-4 text-text-subtle" />}
@@ -1213,6 +1185,7 @@ export const AssistantSelect: React.FC<Props> = ({
       <Tooltip title={buttonLabel}>
         <button
           ref={triggerButtonRef}
+          onKeyDown={onTriggerKeyDown}
           type="button"
           data-testid="character-select"
           className={`inline-flex items-center gap-2 ${className}`.trim()}

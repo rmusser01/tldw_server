@@ -1165,6 +1165,21 @@ describe("AssistantSelect behavior", () => {
     expect(trigger).toHaveAttribute("aria-expanded", "false")
   })
 
+  it.each([["ArrowDown", "Alpha"], ["ArrowUp", "Beta"]])("opens with %s on %s", async (key, name) => {
+    const user = userEvent.setup()
+    renderAssistantSelect()
+    const trigger = screen.getByTestId("character-select")
+    trigger.focus()
+    await user.keyboard("{Shift>}{ArrowDown}{/Shift}")
+    expect(trigger).toHaveAttribute("aria-expanded", "false")
+    await user.keyboard("{" + key + "}")
+    const choice = await screen.findByRole("button", { name })
+    await waitFor(() => expect(choice).toHaveFocus())
+    await user.keyboard("{Escape}")
+    await waitFor(() => expect(trigger).toHaveFocus())
+    expect(mocks.setSelectedAssistant).not.toHaveBeenCalled()
+  })
+
   it("moves between picker search and matching choices without selecting or favoriting", async () => {
     const user = userEvent.setup()
     renderAssistantSelect()

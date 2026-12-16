@@ -226,6 +226,32 @@ describe("CharacterSelect assistant picker", () => {
     })
   })
 
+  it.each([
+    ["characters-list", "ArrowDown", "First"],
+    ["characters-list", "ArrowUp", "Second"],
+    ["persona-profiles", "ArrowDown", "First"],
+    ["persona-profiles", "ArrowUp", "Second"],
+    ["characters-list", "ArrowUp", ""]
+  ])("opens %s with %s on %s or search when empty", async (list, key, name) => {
+    const characters = list === "characters-list"
+    mocks.setCapabilities({ hasCharacters: characters, hasPersona: !characters })
+    mocks.useQuery.mockImplementation(({ queryKey }) => ({
+      data: name && queryKey[0] === list ? [{ id: "one", name: "First" }, { id: "two", name: "Second" }] : []
+    }))
+    const select = vi.fn()
+    render(<CharacterSelect selectedCharacterId={null} setSelectedCharacterId={select} />)
+    const trigger = screen.getByTestId("chat-character-select")
+    trigger.focus()
+    fireEvent.keyDown(trigger, { key })
+    const target = name
+      ? await screen.findByRole(characters ? "menuitem" : "button", { name: new RegExp(name) })
+      : await screen.findByRole("textbox", { name: /Search characters/ })
+    await waitFor(() => expect(target).toHaveFocus())
+    fireEvent.keyDown(target, { key: "Escape" })
+    await waitFor(() => expect(trigger).toHaveFocus())
+    expect(select).not.toHaveBeenCalled()
+  })
+
   it("navigates character results without activating setup actions or selecting favorites", async () => {
     const user = userEvent.setup()
     const select = vi.fn()

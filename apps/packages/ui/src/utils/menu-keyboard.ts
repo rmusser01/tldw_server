@@ -61,10 +61,24 @@ export const dismissMenuOnKeyDown = (
 // Catalog scope radios can precede the search box.
 export const PICKER_SEARCH_INPUT = 'input:not([type="radio"]):not([type="checkbox"])'
 
+function pickerResult(
+  popup: HTMLElement,
+  selector = '[role="menuitem"]',
+  edge: "first" | "last" = "first"
+) {
+  const results = popup.querySelectorAll<HTMLElement>(selector)
+  for (let i = 0; i < results.length; i++) {
+    const result = results[edge === "first" ? i : results.length - 1 - i]
+    const item = result.closest<HTMLElement>('[role="menuitem"]') ?? result
+    if (!item.matches(':disabled, [aria-disabled="true"]')) return item
+  }
+  return null
+}
+
 /** Capture before a closed Sort select handles ArrowDown by opening its own list. */
 export function handlePickerNavigation(
   event: KeyboardEvent<HTMLElement>,
-  resultSelector = '[role="menuitem"]:not([aria-disabled="true"])'
+  resultSelector?: string
 ): void {
   if (
     (event.key !== "ArrowDown" && event.key !== "ArrowUp") ||
@@ -75,8 +89,7 @@ export function handlePickerNavigation(
   const target = event.target
   if (!(target instanceof HTMLElement) || !popup.contains(target)) return
   // Some menus put setup actions before the first matching result.
-  const result = popup.querySelector<HTMLElement>(resultSelector)
-  const first = result?.closest<HTMLElement>('[role="menuitem"]') ?? result
+  const first = pickerResult(popup, resultSelector)
   if (!first) return
   let destination: HTMLElement | null
   if (event.key === "ArrowDown") {
@@ -95,22 +108,28 @@ export function handlePickerNavigation(
 /** Wait for the dropdown portal without taking focus back from another control. */
 export function focusPickerOnOpen(
   popupRef: { readonly current: HTMLElement | null },
-  edge: "first" | "last" | null
+  edge: "first" | "last" | null,
+  resultSelector?: string
 ) {
   const openingFocus = document.activeElement
   let current = true
-  const frame = window.requestAnimationFrame(() => {
-    if (!current || !popupRef.current?.isConnected) return
+  let attempts = 0
+  let frame: number
+  const focusWhenReady = () => {
+    if (!current) return
     const active = document.activeElement
     if (active !== openingFocus && active !== document.body) return
     const popup = popupRef.current
-    const items = edge
-      ? popup.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled):not([aria-disabled="true"])')
-      : null
-    const item = items?.item(edge === "last" ? items.length - 1 : 0)
+    if (!popup?.isConnected) {
+      // Externally opened pickers can take several frames to mount their portal.
+      if (++attempts <= 10) frame = window.requestAnimationFrame(focusWhenReady)
+      return
+    }
+    const item = edge && pickerResult(popup, resultSelector, edge)
     const target = item ?? popup.querySelector<HTMLInputElement>(PICKER_SEARCH_INPUT)
     target?.focus()
-  })
+  }
+  frame = window.requestAnimationFrame(focusWhenReady)
   return () => {
     current = false
     window.cancelAnimationFrame(frame)

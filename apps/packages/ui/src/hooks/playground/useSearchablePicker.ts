@@ -3,14 +3,18 @@ import { useMenuArrowOpen } from "@/hooks/useMenuArrowOpen"
 import { focusPickerOnOpen, handlePickerNavigation, handlePickerTab, preventPickerReopen } from "@/utils/menu-keyboard"
 
 /** A click opens on search. Arrow keys open at either end of the result list. */
-export function usePickerOpeningFocus(open: boolean, popupRef: React.RefObject<HTMLDivElement | null>) {
+export function usePickerOpeningFocus(
+  open: boolean,
+  popupRef: React.RefObject<HTMLDivElement | null>,
+  resultSelector?: string
+) {
   const { edgeRef, onTriggerKeyDown } = useMenuArrowOpen(open)
   React.useEffect(() => {
     if (!open) return
-    const cancel = focusPickerOnOpen(popupRef, edgeRef.current)
+    const cancel = focusPickerOnOpen(popupRef, edgeRef.current, resultSelector)
     edgeRef.current = null
     return cancel
-  }, [open, popupRef, edgeRef])
+  }, [open, popupRef, edgeRef, resultSelector])
   return onTriggerKeyDown
 }
 
@@ -23,7 +27,7 @@ export function useSearchablePicker(
 ) {
   const triggerRef = React.useRef<HTMLButtonElement>(null)
   const popupRef = React.useRef<HTMLDivElement>(null)
-  const onTriggerKeyDown = usePickerOpeningFocus(open, popupRef)
+  const onTriggerKeyDown = usePickerOpeningFocus(open, popupRef, resultSelector)
   React.useEffect(() => {
     if (!open) resetSearch("")
   }, [open, resetSearch])

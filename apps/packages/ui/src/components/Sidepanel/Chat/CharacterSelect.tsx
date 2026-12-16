@@ -188,6 +188,7 @@ export const CharacterSelect: React.FC<Props> = ({
   )
   const {
     triggerRef,
+    onTriggerKeyDown,
     popupProps,
     onOpenChange,
     onSearchKeyDown,
@@ -1744,6 +1745,7 @@ export const CharacterSelect: React.FC<Props> = ({
         <Tooltip title={pickerLabel}>
           <IconButton
             ref={triggerRef}
+            onKeyDown={onTriggerKeyDown}
             ariaLabel={pickerLabel}
             hasPopup="dialog"
             ariaExpanded={dropdownOpen}
