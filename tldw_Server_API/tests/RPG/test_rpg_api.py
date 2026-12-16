@@ -1053,3 +1053,25 @@ def test_rpg_roll_and_check_routes() -> None:
     assert resolved.json()["result"]["mechanics"] == "fate"
     assert client.post(base + "/checks", headers=headers, json=check).json() == resolved.json()
     assert len(client.get(base + "/snapshot", headers=_headers()).json()["snapshot"]["rolls"]) == 2
+
+
+def test_context_prioritizes_relevant_world_entities_with_a_strict_budget():
+    """Large records cannot crowd out smaller, relevant state in the API response."""
+    client = TestClient(app)
+    _, session_id = _create_campaign_and_session(client, "bounded-context")
+    url = f"/api/v1/rpg/sessions/{session_id}"
+    response = client.post(
+        f"{url}/events", headers=_headers(**{"Idempotency-Key": "crowd"}),
+        json={"expected_last_event_sequence": 0, "events": [
+            {"event_type": "actor.upserted", "event_payload": {"actor_id": "a", "bio": "a" * 9000}},
+            {"event_type": "quest.upserted", "event_payload": {"quest_id": "q", "title": "Lighthouse watch"}},
+            {"event_type": "inventory.item.upserted", "event_payload": {"item_id": "i", "name": "Lighthouse key"}},
+        ]},
+    )
+    assert response.status_code == 200, response.text
+    request = {"query": "lighthouse", "max_chars": 1000}
+    first, second = [client.post(f"{url}/context", headers=_headers(), json=request).json() for _ in range(2)]
+    assert first["text"] == second["text"]
+    assert len(first["text"]) <= 1000
+    assert "Lighthouse watch" in first["text"] and "Lighthouse key" in first["text"]
+    assert "actors" in first["diagnostics"]["omitted_sections"]

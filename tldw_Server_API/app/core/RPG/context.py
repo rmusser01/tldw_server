@@ -75,7 +75,7 @@ class SessionContextBuilder:
         append_line(f"RPG session: {session_title}", "header")
         append_line(f"Rules adapter: {adapter_key}", "header")
 
-        scene_summary = str(snapshot.scene.get("summary") or "").strip()
+        scene_summary = str(snapshot.scene.get("summary") or snapshot.scene.get("title") or "").strip()
         if scene_summary:
             append_line(f"Scene: {scene_summary}", "scene")
 

@@ -411,3 +411,10 @@ def test_context_budget_is_hard_for_arbitrary_state(limit: int, name: str, query
     assert len(result.text) <= limit
     assert result.diagnostics["returned_chars"] == len(result.text)
     assert result.diagnostics["truncated"] == (result.diagnostics["original_chars"] > limit)
+
+
+def test_title_only_workspace_scene_is_visible_to_roleplay():
+    """A scene created with only a title is still useful to linked chat."""
+    state = RPGSnapshotState(scene={"scene_id": "one", "title": "The glass port"})
+    result = SessionContextBuilder(1000).build("fate", "Crossing", state, [])
+    assert "Scene: The glass port" in result.text

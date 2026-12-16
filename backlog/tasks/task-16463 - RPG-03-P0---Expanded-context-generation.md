@@ -31,6 +31,7 @@ Give the model the relevant gameplay state within a bounded context.
 RPG gameplay roadmap step 3 of 12. Dependencies track the requested delivery order.
 ADR required: no. Extends the existing bounded RPG context builder without changing persistence or ownership.
 ADR required: no. The established context projection remains owner-scoped and bounded. Verification: 16 context tests including randomized Unicode and budgets passed, plus the linked character flow with a mocked provider. Ruff, diff check and application Bandit passed.
+REST bounded context regression passed. 17 context tests passed, including title-only scenes from the workspace. Bandit and Ruff checked the runtime changes.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
