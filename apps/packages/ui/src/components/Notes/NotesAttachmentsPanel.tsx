@@ -4,6 +4,7 @@ import { Button, Input, Spin } from "antd"
 import { Paperclip, RotateCcw, Trash2, Pencil } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { formatServerRequestErrorToast } from "@/utils/server-error-message"
 import { useUndoNotification } from "@/hooks/useUndoNotification"
 import {
   deleteCanonicalNoteAttachment,
@@ -91,6 +92,12 @@ export const NotesAttachmentsPanel: React.FC<NotesAttachmentsPanelProps> = ({
         /sync|unavailable|not enabled|not active|inactive/i.test(errorText))
   )
 
+  const reportWriteError = (cause: unknown, summary: string) => {
+    setActionError(formatServerRequestErrorToast(cause, summary, t, "reviewNoteAttachments", {
+      connectionRecovery: "reviewNoteAttachments"
+    }))
+  }
+
   const invalidate = async () => {
     await queryClient.invalidateQueries({ queryKey: ["notes-canonical-attachments", noteId] })
   }
@@ -105,13 +112,8 @@ export const NotesAttachmentsPanel: React.FC<NotesAttachmentsPanelProps> = ({
       setRenamingId(null)
       setRenameDraft("")
       await invalidate()
-    } catch (err: any) {
-      setActionError(
-        err?.message ||
-          t("option:notesSearch.attachmentRenameError", {
-            defaultValue: "Could not rename attachment.",
-          })
-      )
+    } catch (cause) {
+      reportWriteError(cause, t("option:notesSearch.requestErrors.attachmentRenameUnconfirmed", { defaultValue: "Could not confirm the attachment was renamed." }))
     } finally {
       setBusyId(null)
     }
@@ -135,13 +137,8 @@ export const NotesAttachmentsPanel: React.FC<NotesAttachmentsPanelProps> = ({
           await invalidate()
         },
       })
-    } catch (err: any) {
-      setActionError(
-        err?.message ||
-          t("option:notesSearch.attachmentDeleteError", {
-            defaultValue: "Could not delete attachment.",
-          })
-      )
+    } catch (cause) {
+      reportWriteError(cause, t("option:notesSearch.requestErrors.attachmentDeleteUnconfirmed", { defaultValue: "Could not confirm the attachment was deleted." }))
     } finally {
       setBusyId(null)
     }
@@ -154,13 +151,8 @@ export const NotesAttachmentsPanel: React.FC<NotesAttachmentsPanelProps> = ({
     try {
       await restoreCanonicalNoteAttachment(noteId, item.attachment_id, item.etag)
       await invalidate()
-    } catch (err: any) {
-      setActionError(
-        err?.message ||
-          t("option:notesSearch.attachmentRestoreError", {
-            defaultValue: "Could not restore attachment.",
-          })
-      )
+    } catch (cause) {
+      reportWriteError(cause, t("option:notesSearch.requestErrors.attachmentRestoreUnconfirmed", { defaultValue: "Could not confirm the attachment was restored." }))
     } finally {
       setBusyId(null)
     }
@@ -195,13 +187,12 @@ export const NotesAttachmentsPanel: React.FC<NotesAttachmentsPanelProps> = ({
       setExtraItems((prev) => [...prev, ...nextRows])
       setExtraCursor(nextPage?.next_cursor ?? null)
       setExtraHasMore(Boolean(nextPage?.has_more && nextPage?.next_cursor))
-    } catch (err: any) {
-      setActionError(
-        err?.message ||
-          t("option:notesSearch.attachmentsLoadError", {
-            defaultValue: "Could not load more attachments.",
-          })
-      )
+    } catch (cause) {
+      setActionError(formatServerRequestErrorToast(
+        cause,
+        t("option:notesSearch.requestErrors.loadMoreAttachments", { defaultValue: "Could not load more attachments." }),
+        t
+      ))
     } finally {
       setLoadingMore(false)
     }
@@ -287,10 +278,12 @@ export const NotesAttachmentsPanel: React.FC<NotesAttachmentsPanelProps> = ({
         </div>
       ) : error ? (
         <div className="text-caption text-danger">
-          <span>
-            {t("option:notesSearch.attachmentsLoadError", {
-              defaultValue: "Could not load attachments.",
-            })}
+          <span role="alert">
+            {formatServerRequestErrorToast(
+              error,
+              t("option:notesSearch.requestErrors.loadAttachments", { defaultValue: "Could not load attachments." }),
+              t
+            )}
           </span>
           <Button size="small" type="link" onClick={() => void refetch()}>
             {t("option:notesSearch.relatedNotesRetry", { defaultValue: "Retry" })}
@@ -343,6 +336,7 @@ export const NotesAttachmentsPanel: React.FC<NotesAttachmentsPanelProps> = ({
                   <div className="flex items-center gap-1">
                     <Input
                       size="small"
+                      aria-label={t("option:notesSearch.attachmentRenameAria", { defaultValue: "Rename attachment" })}
                       value={renameDraft}
                       onChange={(e) => setRenameDraft(e.target.value)}
                       onPressEnter={() => void handleRenameSubmit(item)}

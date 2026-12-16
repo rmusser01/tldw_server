@@ -247,6 +247,44 @@ describe("ADR-142 Notes UX Remediation", () => {
     expect(screen.getByTestId("notes-attachment-blob-pending")).toHaveClass("text-caption")
   })
 
+  it("announces a failed comparison and keeps both version choices disabled", async () => {
+    mockBgRequest.mockRejectedValue({ status: 412, code: "request_config_scope_changed", message: "private detail" })
+    render(
+      <NotesConflictDiffModal
+        open noteId="n-1" localTitle="Local" localContent="Unsaved"
+        onClose={vi.fn()} onKeepMine={vi.fn()} onTakeTheirs={vi.fn()}
+      />
+    )
+    const alert = await screen.findByRole("alert")
+    expect(alert).toHaveTextContent("Could not load the server version for comparison. The active server or account changed.")
+    expect(alert).not.toHaveTextContent("private detail")
+    expect(screen.getByTestId("notes-conflict-diff-keep-mine")).toBeDisabled()
+    expect(screen.getByTestId("notes-conflict-diff-take-theirs")).toBeDisabled()
+  })
+
+  it.each([
+    ["Delete attachment", "Could not confirm the attachment was deleted."],
+    ["Restore", "Could not confirm the attachment was restored."],
+    ["Rename attachment", "Could not confirm the attachment was renamed."],
+    ["Load more attachments", "Could not load more attachments."]
+  ])("explains %s failures without exposing the response", async (action, summary) => {
+    mockBgRequest.mockResolvedValueOnce({
+      items: [{ attachment_id: "file-1", file_name: "diagram.png", deleted: action === "Restore", etag: "v1" }],
+      next_cursor: "next", has_more: true
+    }).mockRejectedValue({ status: 500, message: "private detail" })
+    renderWithQuery(<NotesAttachmentsPanel noteId="n-1" isOnline />)
+    fireEvent.click(await screen.findByRole("button", { name: action }))
+    if (action === "Rename attachment") {
+      fireEvent.change(screen.getByRole("textbox", { name: "Rename attachment" }), { target: { value: "figure.png" } })
+      fireEvent.click(screen.getByRole("button", { name: "Save" }))
+    }
+    const alert = await screen.findByRole("alert")
+    expect(alert).toHaveTextContent(summary)
+    expect(alert).toHaveTextContent(action === "Load more attachments" ? "Try again." : "Check Active and Deleted before trying again.")
+    expect(alert).not.toHaveTextContent("private detail")
+    if (action === "Rename attachment") expect(screen.getByRole("textbox", { name: "Rename attachment" })).toHaveValue("figure.png")
+  })
+
   it("offers Undo after an attachment is deleted (R2-SAF-05)", async () => {
     const attachment = {
       attachment_id: "att-1",

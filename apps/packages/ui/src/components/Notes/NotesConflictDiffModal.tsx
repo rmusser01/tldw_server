@@ -2,6 +2,7 @@ import React from 'react'
 import { Button, Modal, Spin } from 'antd'
 import { useTranslation } from 'react-i18next'
 import { fetchNoteDetailSummary, type NoteDetailSummary } from '@/services/notes-workspace'
+import { formatServerRequestErrorToast } from '@/utils/server-error-message'
 import { computeDiffSync } from '@/components/Media/line-diff'
 
 export interface NotesConflictDiffModalProps {
@@ -72,12 +73,12 @@ export const NotesConflictDiffModal: React.FC<NotesConflictDiffModalProps> = ({
   loadServerNote = fetchNoteDetailSummary,
 }) => {
   const { t } = useTranslation(['option', 'common'])
-  const tRef = React.useRef(t)
-  tRef.current = t
   const loadServerNoteRef = React.useRef(loadServerNote)
-  loadServerNoteRef.current = loadServerNote
+  React.useEffect(() => {
+    loadServerNoteRef.current = loadServerNote
+  }, [loadServerNote])
   const [loading, setLoading] = React.useState(false)
-  const [error, setError] = React.useState<string | null>(null)
+  const [error, setError] = React.useState<{ cause: unknown } | null>(null)
   const [comparison, setRemoteNote] = React.useState<{
     noteId: string | number
     title: string
@@ -103,14 +104,8 @@ export const NotesConflictDiffModal: React.FC<NotesConflictDiffModalProps> = ({
           last_modified: res?.last_modified || null,
         })
       })
-      .catch((err: any) => {
-        if (!active) return
-        setError(
-          err?.message ||
-            tRef.current('option:notesSearch.conflictDiffLoadError', {
-              defaultValue: 'Could not load the server version for comparison.',
-            })
-        )
+      .catch((cause: unknown) => {
+        if (active) setError({ cause })
       })
       .finally(() => {
         if (active) setLoading(false)
@@ -186,8 +181,14 @@ export const NotesConflictDiffModal: React.FC<NotesConflictDiffModalProps> = ({
             </span>
           </div>
         ) : error ? (
-          <div className="rounded border border-danger/40 bg-danger/10 px-3 py-2 text-caption text-danger">
-            {error}
+          <div role="alert" className="rounded border border-danger/40 bg-danger/10 px-3 py-2 text-caption text-danger">
+            {formatServerRequestErrorToast(
+              error.cause,
+              t('option:notesSearch.requestErrors.compareNote', {
+                defaultValue: 'Could not load the server version for comparison.',
+              }),
+              t
+            )}
           </div>
         ) : remoteNote ? (
           <>

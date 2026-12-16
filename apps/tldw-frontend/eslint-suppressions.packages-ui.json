@@ -694,19 +694,6 @@
       "count": 2
     }
   },
-  "packages/ui/src/components/Notes/NotesAttachmentsPanel.tsx": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 4
-    }
-  },
-  "packages/ui/src/components/Notes/NotesConflictDiffModal.tsx": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 1
-    },
-    "react-hooks/refs": {
-      "count": 2
-    }
-  },
   "packages/ui/src/components/Notes/NotesGraphCanvas.tsx": {
     "react-hooks/refs": {
       "count": 6

@@ -52,6 +52,7 @@ const requestRecoveryCopy = {
   reviewNoteCollectionChange: "Reload Collections and check what changed before trying again.",
   chooseSmallerNoteAttachment: "Choose a smaller file.",
   chooseNoteAttachment: "Check the file or choose a different one.",
+  reviewNoteAttachments: "Check Active and Deleted before trying again.",
   reviewNoteAttachmentUpload: "Use Insert uploaded attachment to check before uploading again.",
   allowMicrophone: "Allow microphone access in your browser, then try again.",
   chooseMicrophone: "Connect a microphone or choose another input, then try again.",
