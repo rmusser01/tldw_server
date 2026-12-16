@@ -705,6 +705,7 @@ export const ChatSettings = () => {
           }
         />
         <SettingRow
+          wrapControl
           label={t(
             "generalSettings.settings.quickChatDocsScope.namespace.label",
             "Quick Chat project docs namespace"
@@ -720,7 +721,7 @@ export const ChatSettings = () => {
           onReset={() => void setQuickChatDocsNamespace("")}
           control={
             <Input
-              className="w-[260px]"
+              className="w-[260px] max-w-full"
               value={quickChatNamespaceInputValue}
               onChange={(event) => setQuickChatDocsNamespace(event.target.value)}
               placeholder={QUICK_CHAT_DEFAULT_PROJECT_DOCS_NAMESPACE}
@@ -733,6 +734,7 @@ export const ChatSettings = () => {
           }
         />
         <SettingRow
+          wrapControl
           label={t(
             "generalSettings.settings.quickChatDocsScope.mediaIds.label",
             "Quick Chat project docs media IDs"
@@ -745,7 +747,7 @@ export const ChatSettings = () => {
           onReset={() => void setQuickChatDocsMediaIdsRaw([])}
           control={
             <Input
-              className="w-[320px]"
+              className="w-[320px] max-w-full"
               value={quickChatMediaIdsInputValue}
               onChange={(event) =>
                 setQuickChatDocsMediaIdsRaw(event.target.value)
@@ -763,7 +765,7 @@ export const ChatSettings = () => {
           }
         />
         {quickChatStrictEnabled && quickChatParsedMediaIds.length > 0 ? (
-          <p className="px-1 text-[11px] text-text-muted">
+          <p className="px-1 text-caption [overflow-wrap:anywhere] text-text-muted">
             {t(
               "generalSettings.settings.quickChatDocsScope.mediaIds.applied",
               {
@@ -998,8 +1000,8 @@ export const ChatSettings = () => {
           )}
         </p>
         <div className="mt-2 grid gap-2 md:grid-cols-2">
-          <div className="rounded-md border border-border bg-surface p-2">
-            <p className="mb-1 text-[11px] font-semibold text-text-muted">
+          <div className="min-w-0 rounded-md border border-border bg-surface p-2">
+            <p className="mb-1 text-caption [overflow-wrap:anywhere] font-semibold text-text-muted">
               {t(
                 "generalSettings.settings.chatRichTextMode.previewSafeTitle",
                 "Safe Markdown"
@@ -1012,8 +1014,8 @@ export const ChatSettings = () => {
               allowExternalImages={false}
             />
           </div>
-          <div className="rounded-md border border-border bg-surface p-2">
-            <p className="mb-1 text-[11px] font-semibold text-text-muted">
+          <div className="min-w-0 rounded-md border border-border bg-surface p-2">
+            <p className="mb-1 text-caption [overflow-wrap:anywhere] font-semibold text-text-muted">
               {t(
                 "generalSettings.settings.chatRichTextMode.previewStCompatTitle",
                 "SillyTavern-compatible"
