@@ -73,6 +73,7 @@ This checklist covers frontend-only release readiness for the Next.js web UI. Us
 - [ ] Focus states are visible and consistent.
 - [ ] Color contrast meets WCAG AA for critical UI elements.
 - [ ] Verify that dialogs, toasts, and alerts are announced or discoverable for assistive tech.
+- [ ] Run the [Chat screen reader smoke test](../../Docs/Development/Chat_Screen_Reader_Smoke.md) on `/chat` and record the speech and focus results.
 
 ---
 
