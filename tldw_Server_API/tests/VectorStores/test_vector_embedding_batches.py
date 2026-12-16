@@ -245,3 +245,11 @@ def test_previous_chroma_rows_override_fallback_but_conflict_with_bad_declaratio
         adapter.search.assert_not_awaited()
         adapter.upsert_vectors.assert_not_awaited()
     collection.modify.assert_not_called()
+
+
+@pytest.mark.parametrize("invalid", ["NaN", "Infinity", "-Infinity"])
+def test_nonfinite_query_is_rejected_before_search(store, invalid):
+    response = store.client.post("/vector_stores/store/query", json={"vector": [1, invalid]})
+    assert response.status_code == 400, response.text
+    store.adapter.search.assert_not_awaited()
+    store.provider.assert_not_awaited()

@@ -677,6 +677,10 @@ async def delete_vector_store(
     return {"id": store_id, "deleted": True}
 
 
+class _StoreDimensionError(HTTPException):
+    """Public dimension errors that can also be included in an import receipt."""
+
+
 async def _store_dimension(adapter: VectorStoreAdapter, store_id: str) -> int | None:
     """Prefer durable declarations and reject contradictory evidence before vector I/O."""
     try:
@@ -691,14 +695,14 @@ async def _store_dimension(adapter: VectorStoreAdapter, store_id: str) -> int | 
             declared = _as_int((stats.get("metadata") or {}).get("embedding_dimension"))
             observed = _as_int(stats.get("dimension")) if stats.get("count") else None
     except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as exc:
-        raise HTTPException(503, detail="Could not verify vector store dimensions") from exc
+        raise _StoreDimensionError(503, detail="Could not verify vector store dimensions") from exc
 
     if declared is None:
         declared = _STORE_DIMENSIONS.get(store_id)
     if (declared is not None and declared <= 0) or (observed is not None and observed <= 0):
-        raise HTTPException(409, detail="Invalid vector store dimensions")
+        raise _StoreDimensionError(409, detail="Invalid vector store dimensions")
     if declared is not None and observed is not None and declared != observed:
-        raise HTTPException(409, detail="Stored vectors disagree with the declared dimension")
+        raise _StoreDimensionError(409, detail="Stored vectors disagree with the declared dimension")
     return declared or observed
 
 
@@ -1297,6 +1301,8 @@ async def query_vectors(
         # Validate empty vector upfront
         if len(payload.vector) == 0:
             raise HTTPException(status_code=400, detail="Vector must be non-empty")
+        if not all(math.isfinite(value) for value in payload.vector):
+            raise HTTPException(400, detail="Vector values must be finite")
         qvec = payload.vector
     elif payload.query:
         # Embed the text query
@@ -1542,6 +1548,7 @@ _EXISTING_EMBEDDINGS_PAGE_SIZE = 128
 
 async def _copy_media_embedding_page(
     source: Collection, media_id: str | int, offset: int, adapter: VectorStoreAdapter, store_id: str,
+    expected_width: int | _StoreDimensionError | None,
 ) -> int:
     """Copy one Chroma page, releasing its matrix before the next source read."""
     page = source.get(
@@ -1554,10 +1561,16 @@ async def _copy_media_embedding_page(
     if any((len(column) if column is not None else 0) != count for column in (embeddings, documents, metadatas)):
         raise ValueError("Incomplete existing media embedding page")
     if count:
-        vectors = embeddings.tolist() if hasattr(embeddings, "tolist") else embeddings
-        # This import owns the adapter; validate against the stored vectors even
-        # when the request supplied a model default for a different dimension.
-        adapter.config.embedding_dim = len(vectors[0])
+        if isinstance(expected_width, _StoreDimensionError):
+            raise expected_width
+        values = embeddings.tolist() if hasattr(embeddings, "tolist") else embeddings
+        vectors = validated_embedding_vectors(values, expected=count)
+        if vectors is None:
+            raise ValueError("Invalid existing media embedding page")
+        width = len(vectors[0])
+        if expected_width is not None and width != expected_width:
+            raise _StoreDimensionError(422, detail=f"Stored vector length {width} != store dimension {expected_width}")
+        adapter.config.embedding_dim = width
         await adapter.upsert_vectors(store_id, ids=ids, vectors=vectors, documents=documents, metadatas=metadatas)
     return count
 
@@ -1597,6 +1610,15 @@ async def _import_existing_media_embeddings(
             adapter = await _get_adapter_for_user(current_user, dimension)
             resources.push_async_callback(adapter.close)
             await adapter.initialize()
+            # Probe before taking the source storage session. Chroma reads the
+            # destination on a separate thread that may need the same lock.
+            expected_width: int | _StoreDimensionError | None
+            try:
+                expected_width = await _store_dimension(adapter, store_id)
+            except _StoreDimensionError as exc:
+                # A missing source or empty selection is a successful no-op.
+                # Surface a failed probe before the first nonempty write.
+                expected_width = exc
             source = resources.enter_context(_media_embedding_source(adapter, uid))
             if source is not None:
                 for media_id in media_ids:
@@ -1605,8 +1627,12 @@ async def _import_existing_media_embeddings(
                         offset = 0
                         while True:
                             anyio.from_thread.check_cancelled()
-                            count = await _copy_media_embedding_page(source, stored_id, offset, adapter, store_id)
+                            count = await _copy_media_embedding_page(
+                                source, stored_id, offset, adapter, store_id, expected_width
+                            )
                             if count:
+                                # An empty, undeclared legacy store takes the first accepted width.
+                                expected_width = adapter.config.embedding_dim
                                 copied += count
                                 _vector_store_batches_db.update_batch(batch_id, user_id=uid, upserted=copied)
                             if count < _EXISTING_EMBEDDINGS_PAGE_SIZE:
@@ -1614,7 +1640,11 @@ async def _import_existing_media_embeddings(
                             offset += count
         _vector_store_batches_db.update_batch(batch_id, user_id=uid, status="completed", upserted=copied)
     except (Exception, asyncio.CancelledError) as exc:
+        status_code = 500
         error = "Existing media embedding import failed"
+        if isinstance(exc, _StoreDimensionError):
+            status_code = exc.status_code
+            error = str(exc.detail)
         try:
             _vector_store_batches_db.update_batch(batch_id, user_id=uid, status="failed", upserted=copied, error=error)
         except Exception:  # noqa: BLE001 - preserve the import error if its separate ledger is unavailable
@@ -1627,13 +1657,14 @@ async def _import_existing_media_embeddings(
                 copied,
             )
             raise
-        logger.exception(
-            "Existing media embedding import failed for batch {} (store {}, upserted={})",
-            batch_id,
-            store_id,
-            copied,
-        )
-        raise HTTPException(500, detail={
+        if status_code == 500:
+            logger.exception(
+                "Existing media embedding import failed for batch {} (store {}, upserted={})",
+                batch_id,
+                store_id,
+                copied,
+            )
+        raise HTTPException(status_code, detail={
             "status": "failed", "error": error, "store_id": store_id, "batch_id": batch_id, "upserted": copied,
         }) from exc
     return {"store_id": store_id, "batch_id": batch_id, "upserted": copied}
