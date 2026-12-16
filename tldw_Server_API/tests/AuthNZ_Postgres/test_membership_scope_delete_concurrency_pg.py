@@ -1000,12 +1000,24 @@ async def test_org_delete_bounds_retries_and_maps_only_after_each_rollback(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("legacy_status", [False, True])
 async def test_opposite_ownership_transfers_recheck_locked_owner_without_deadlock(
     test_db_pool,
     monkeypatch: pytest.MonkeyPatch,
+    legacy_status: bool,
 ) -> None:
+    from tldw_Server_API.app.core.AuthNZ.profile_user_write_guard import _execute_membership_scope_sql
+
     prefix = f"owner_race_{uuid.uuid4().hex[:8]}"
     ids = await _create_org_fixture(test_db_pool, prefix)
+    if legacy_status:
+        async with test_db_pool.transaction() as conn:
+            await _execute_membership_scope_sql(
+                conn,
+                "UPDATE public.org_members SET status = ' AcTiVe ' WHERE org_id = $1 AND role = 'member'",
+                ids["org"],
+                backend="postgres",
+            )
     repo = AuthnzOrgsTeamsRepo(
         _FirstUserLockBarrierPool(test_db_pool, _TwoPartyGate())
     )
@@ -1051,9 +1063,14 @@ async def test_opposite_ownership_transfers_recheck_locked_owner_without_deadloc
     assert winning_owner in (ids["first"], ids["second"])
     assert await test_db_pool.fetchval(
         "SELECT COUNT(*) FROM public.org_members "
-        "WHERE org_id = $1 AND role = 'owner' AND status = 'active'",
+        "WHERE org_id = $1 AND role = 'owner'",
         ids["org"],
     ) == 1
+    assert await test_db_pool.fetchval(
+        "SELECT user_id FROM public.org_members WHERE org_id = $1 AND role = 'owner' "
+        "AND LOWER(TRIM(status)) = 'active'",
+        ids["org"],
+    ) == winning_owner
     assert await test_db_pool.fetchval(
         "SELECT role FROM public.org_members WHERE org_id = $1 AND user_id = $2",
         ids["org"],

@@ -366,7 +366,7 @@ async def transfer_ownership(
     ctx: OrgContext = Depends(require_org_owner()),
     principal: AuthPrincipal = Depends(get_auth_principal),
 ):
-    """Transfer organization ownership to another member. Requires owner role."""
+    """Allow the owner or a platform administrator to transfer ownership to an active member."""
     db_pool = await get_db_pool()
     repo = _orgs_teams_repo.AuthnzOrgsTeamsRepo(db_pool=db_pool)
 
@@ -397,21 +397,20 @@ async def transfer_ownership(
             detail="New owner must be a different user than the current owner",
         )
 
-    # Verify new owner is a member
-    new_owner_membership = await repo.get_org_member(ctx.org_id, body.new_owner_user_id)
-    if not new_owner_membership:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="New owner must be an existing member of the organization",
-        )
-
     try:
+        if body.new_owner_user_id <= 0:
+            raise MembershipTargetNotFound()
         org = await repo.transfer_organization_ownership(
             org_id=ctx.org_id,
             new_owner_user_id=body.new_owner_user_id,
             current_owner_user_id=current_owner_user_id,
             context=_membership_context(principal, ctx),
         )
+    except MembershipTargetNotFound as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="New owner must be an existing member of the organization",
+        ) from exc
     except _MEMBERSHIP_CONTROL_ERRORS as exc:
         raise _membership_control_http_exception(exc) from exc
 
