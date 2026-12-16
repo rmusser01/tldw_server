@@ -137,8 +137,6 @@ def _matches_allow_catalog(tool_name: str, allow_catalog: list[str] | None) -> b
         token = str(pattern or "").strip()
         if not token:
             continue
-        if token == "*":
-            return True
         if token.endswith("*"):
             if tool_name.startswith(token[:-1]):
                 return True
@@ -274,12 +272,10 @@ async def execute_assistant_tool_calls(
     for idx, entry in enumerate(raw_calls):
         tool_call_id, tool_name, arguments, skip_reason = _normalize_tool_call(entry, idx, max_tool_calls=cap)
 
-        if skip_reason:
-            results.append(_skipped_record(tool_call_id, tool_name, skip_reason))
+        if skip_reason or tool_name is None or arguments is None:
+            reason = skip_reason or "Malformed tool call"
+            results.append(_skipped_record(tool_call_id, tool_name, reason))
             continue
-
-        assert tool_name is not None
-        assert arguments is not None
 
         if not _matches_allow_catalog(tool_name, allow_catalog):
             deny_msg = f"Tool '{tool_name}' not permitted by chat tool allow-catalog"

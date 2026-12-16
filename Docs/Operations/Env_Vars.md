@@ -512,6 +512,12 @@ Config file support (optional):
 - `PERSONA_IOO_BUDGET_AUTO_REDUCTION_FACTOR`: Multiplicative downshift applied when auto-adjust triggers (default `0.75`, clamped to `0.10..0.95`).
 - `PERSONA_IOO_BUDGET_AUTO_MIN_TOKENS`: Lower bound for auto-adjusted persona exemplar budget (default `240`, clamped to `1..20000`).
 
+### Upgrading Chat tool retries
+
+Chat now hashes the full call identity and canonical arguments into a 69-character idempotency key. A retry across this upgrade can execute a tool twice because a result cached under the old key will not match. The same risk applies to a rollback.
+
+Before switching versions, pause new Chat requests that can run tools and let in-flight calls and pending retries finish on their original version. Avoid routing retries between versions. If the outcome of a previous call is unknown, check the tool’s recorded outcome before retrying any action with side effects.
+
 ### Provider call and stream capacity
 
 - `CHAT_SYNC_ADAPTER_MAX_WORKERS`: Process-local cap for credential-bearing synchronous provider adapter calls (default `32`). Saturation fails closed before dispatch.

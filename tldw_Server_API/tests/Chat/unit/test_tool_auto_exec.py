@@ -34,7 +34,8 @@ class _StubExecutor:
 
 @pytest.mark.asyncio
 @pytest.mark.unit
-async def test_execute_assistant_tool_calls_success_with_idempotency() -> None:
+@pytest.mark.parametrize("catalog", [["notes.*"], ["*"]])
+async def test_execute_assistant_tool_calls_success_with_idempotency(catalog: list[str]) -> None:
     stub = _StubExecutor()
     tool_calls = [
         {
@@ -53,7 +54,7 @@ async def test_execute_assistant_tool_calls_success_with_idempotency() -> None:
         client_id="client-a",
         max_tool_calls=3,
         timeout_ms=5000,
-        allow_catalog=["notes.*"],
+        allow_catalog=catalog,
         attach_idempotency=True,
         idempotency_seed="conv-123",
         tool_executor=stub,
@@ -68,7 +69,7 @@ async def test_execute_assistant_tool_calls_success_with_idempotency() -> None:
     assert batch.results[0].ok is True
     assert batch.results[0].tool_name == "notes.search"
     assert batch.results[0].idempotency_key is not None
-    assert stub.calls[0]["allowed_tools"] == ["notes.*"]
+    assert stub.calls[0]["allowed_tools"] == catalog
     assert batch.tool_messages()[0]["role"] == "tool"
     assert batch.event_payload()["tool_results"][0]["ok"] is True
 
