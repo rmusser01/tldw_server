@@ -8,6 +8,7 @@ Covers:
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -244,7 +245,8 @@ class TestExecuteDsrErasure:
     @pytest.fixture()
     def mock_dsr_repo(self):
         repo = MagicMock()
-        repo.update_request_status = AsyncMock(return_value={"id": 1, "status": "completed"})
+        repo.erasure_guard.return_value = nullcontext()
+        repo.update_request_status = AsyncMock(return_value={})
         return repo
 
     def test_execute_dsr_erasure_exists(self):
@@ -323,9 +325,7 @@ class TestExecuteDsrErasure:
             assert "/private/dsr.db" not in repr(result)
 
             final_status_call = mock_dsr_repo.update_request_status.call_args_list[-1]
-            assert final_status_call.kwargs["notes"] == (
-                "Erasure errors: {'notes': 'Erasure handler failed'}"
-            )
+            assert final_status_call.kwargs["errors"] == {"notes": "Erasure handler failed"}
         finally:
             svc._ERASURE_HANDLERS.update(original)
 
@@ -350,10 +350,12 @@ class TestExecuteDsrErasure:
             )
 
             calls = mock_dsr_repo.update_request_status.call_args_list
-            assert len(calls) == 2
+            assert len(calls) == 3
             assert calls[0].args == (7, "executing")
             assert calls[1].args[0] == 7
-            assert calls[1].args[1] == "completed"
+            assert calls[1].args[1] == "executing"
+            assert calls[1].kwargs["completed"] == {"media_records": 0}
+            assert calls[2].args == (7, "completed")
         finally:
             svc._ERASURE_HANDLERS.update(original)
 

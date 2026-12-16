@@ -2,10 +2,14 @@ from __future__ import annotations
 
 import contextlib
 import json
+import sqlite3
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
+import aiosqlite
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
@@ -20,6 +24,10 @@ class DataSubjectRequestConflict(TransactionPassthroughError):
 
     def __init__(self) -> None:
         super().__init__("client_request_id_conflict")
+
+
+class ErasureConflict(TransactionPassthroughError):
+    """The recorded selection is not available for this execution."""
 
 
 @dataclass
@@ -223,64 +231,130 @@ class AuthnzDataSubjectRequestsRepo:
             logger.error(f"AuthnzDataSubjectRequestsRepo.get_request_by_id failed: {exc}")
             raise
 
+    @contextlib.asynccontextmanager
+    async def erasure_guard(self, request_id: int) -> AsyncIterator[Any]:
+        """A live connection owns the work, independent of the durable checkpoints.
+
+        Match backup execution's session lock and SQLite sidecar. A slow handler
+        cannot lose a lease to a retry, and process exit releases the lock.
+        """
+        if self._is_postgres_backend():
+            key = f"admin-dsr:{request_id}"
+            async with self.db_pool.acquire() as conn:
+                if not await conn.fetchval("SELECT pg_try_advisory_lock(hashtextextended($1, 0))", key):
+                    raise ErasureConflict
+                try:
+                    yield conn
+                finally:
+                    await conn.fetchval("SELECT pg_advisory_unlock(hashtextextended($1, 0))", key)
+            return
+
+        db_path = self.db_pool._sqlite_fs_path
+        memory = not db_path or db_path == ":memory:"
+        name = (
+            f"file:dsr-{request_id}?mode=memory&cache=shared"
+            if memory
+            else f"{Path(str(db_path)).resolve()}.dsr-{request_id}.lock"
+        )
+        async with aiosqlite.connect(name, uri=memory, timeout=0) as guard:
+            try:
+                await guard.execute("BEGIN IMMEDIATE")
+            except sqlite3.OperationalError as exc:
+                if (getattr(exc, "sqlite_errorcode", 0) & 255) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                    raise ErasureConflict from exc
+                raise
+            yield None
+
     async def update_request_status(
         self,
         request_id: int,
         new_status: str,
         *,
-        notes: str | None = None,
-    ) -> dict[str, Any] | None:
-        """Update the status (and optionally notes) of a DSR record.
+        connection: Any,
+        user_id: int,
+        categories: list[str],
+        completed: dict[str, int] | None = None,
+        errors: dict[str, str] | None = None,
+    ) -> dict[str, int]:
+        """Claim or checkpoint only the recorded, immutable erasure selection.
 
-        Returns the updated record as a dict, or None if *request_id* does not
-        exist.  Raises ``ValueError`` when *new_status* is not one of the
-        recognised lifecycle states.
+        Reuse the PostgreSQL session holding the guard. SQLite takes the AuthNZ
+        writer only for a short checkpoint, never across a category handler.
         """
-        if new_status not in self._VALID_STATUSES:
-            raise ValueError(
-                f"Invalid DSR status '{new_status}'. "
-                f"Must be one of: {', '.join(sorted(self._VALID_STATUSES))}"
-            )
-
-        try:
-            async with self.db_pool.transaction() as conn:
-                if self._is_postgres_backend():
-                    if notes is not None:
-                        row = await conn.fetchrow(
-                            "UPDATE data_subject_requests SET status = $1, notes = $2 WHERE id = $3 RETURNING *",
-                            new_status,
-                            notes,
-                            request_id,
-                        )
-                    else:
-                        row = await conn.fetchrow(
-                            "UPDATE data_subject_requests SET status = $1 WHERE id = $2 RETURNING *",
-                            new_status,
-                            request_id,
-                        )
-                    return self._normalize_record(row) if row else None
-
-                if notes is not None:
-                    await conn.execute(
-                        "UPDATE data_subject_requests SET status = ?, notes = ? WHERE id = ?",
-                        (new_status, notes, request_id),
-                    )
-                else:
-                    await conn.execute(
-                        "UPDATE data_subject_requests SET status = ? WHERE id = ?",
-                        (new_status, request_id),
-                    )
-                cursor = await conn.execute(
-                    "SELECT * FROM data_subject_requests WHERE id = ?",
-                    (request_id,),
+        if new_status not in {"executing", "completed", "failed"}:
+            raise ValueError("Invalid erasure status")
+        pg = self._is_postgres_backend()
+        if pg and connection is None:
+            raise ErasureConflict
+        transaction = connection.transaction() if pg else self.db_pool.transaction()
+        async with transaction as local:
+            if pg:
+                row = await connection.fetchrow(
+                    "SELECT * FROM data_subject_requests WHERE id = $1 FOR UPDATE", request_id
                 )
+            else:
+                cursor = await local.execute("SELECT * FROM data_subject_requests WHERE id = ?", (request_id,))
                 row = await cursor.fetchone()
-                return self._normalize_record(row) if row else None
-        except ValueError:
-            raise
-        except Exception as exc:
-            logger.error(f"AuthnzDataSubjectRequestsRepo.update_request_status failed: {exc}")
-            raise
+            record = self._normalize_record(row)
+            if (
+                record.get("request_type") != "erasure"
+                or record.get("resolved_user_id") != user_id
+                or record.get("selected_categories") != categories
+                or not categories
+                or len(set(categories)) != len(categories)
+            ):
+                raise ErasureConflict
+
+            previous = record["status"]
+            # Public records omit the intake scope. Preserve the stored binding
+            # and original requester notes across every erasure checkpoint.
+            metadata = load_json(row["coverage_metadata"], dict)
+            progress = metadata.get("erasure")
+            if previous in {"executing", "failed"} and progress is None:
+                # Pre-upgrade attempts have no receipts. They may have already
+                # committed side effects or may still have an unguarded writer.
+                raise ErasureConflict
+            if completed is None:
+                if previous not in {"recorded", "failed", "executing"} or new_status != "executing":
+                    raise ErasureConflict
+            elif previous != "executing":
+                raise ErasureConflict
+
+            identity = {"user_id": user_id, "categories": categories}
+            if progress is not None and (not isinstance(progress, dict) or progress.get("selection") != identity):
+                raise ErasureConflict
+            saved = progress.get("completed") if progress else {}
+            if not isinstance(saved, dict):
+                raise ErasureConflict
+            if completed is None:
+                completed = saved
+            if (
+                not saved.items() <= completed.items()
+                or not completed.keys() <= set(categories)
+                or any(type(n) is not int or n < 0 for n in completed.values())
+                or (new_status == "completed" and completed.keys() != set(categories))
+            ):
+                raise ErasureConflict
+
+            metadata["erasure"] = {"selection": identity, "completed": completed}
+            if errors:
+                metadata["erasure"]["errors"] = errors
+            params = (new_status, json.dumps(metadata), request_id, previous)
+            if pg:
+                updated = await connection.fetchval(
+                    "UPDATE data_subject_requests SET status=$1, coverage_metadata=$2::jsonb "
+                    "WHERE id=$3 AND status=$4 RETURNING id", *params,
+                )
+                if updated is None:
+                    raise ErasureConflict
+            else:
+                cursor = await local.execute(
+                    "UPDATE data_subject_requests SET status=?, coverage_metadata=? "
+                    "WHERE id=? AND status=?", params,
+                )
+                if cursor.rowcount != 1:
+                    raise ErasureConflict
+            return dict(completed)
 
     async def list_requests(
         self,

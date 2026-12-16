@@ -140,7 +140,7 @@ async def test_chat_erasure_keeps_unbound_receipt_tombstone(
 ) -> None:
     """Erasure follows immutable receipt ownership even after Sync changes device."""
     if creation_db.backend_type.value != "sqlite":
-        pytest.skip("The data-subject eraser operates on a SQLite per-user file")
+        pytest.skip("Verifies receipt tombstones by reopening the per-user SQLite file")
     result = _start(creation_db)
     cid = result.conversation["id"]
     receipt_before = _receipt(creation_db)
@@ -236,7 +236,7 @@ async def test_chat_erasure_failure_rolls_back_messages_and_receipt_reference(
 ) -> None:
     """The file-based eraser cannot commit messages before a failed conversation delete."""
     if creation_db.backend_type.value != "sqlite":
-        pytest.skip("The data-subject eraser operates on a SQLite per-user file")
+        pytest.skip("Injects a SQLite-only RAISE(ABORT) trigger and reopens the file")
     cid = _start(creation_db).conversation["id"]
     creation_db.add_message({"conversation_id": cid, "sender": "user", "content": "Retained on rollback"})
     with creation_db.transaction() as conn:

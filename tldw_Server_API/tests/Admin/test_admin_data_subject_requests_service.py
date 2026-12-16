@@ -278,9 +278,14 @@ async def test_notes_erasure_runs_semantic_path_without_generic_embeddings(monke
         def __init__(self) -> None:
             self.statuses: list[str] = []
 
-        async def update_request_status(self, _request_id, status, notes=None):
+        def erasure_guard(self, _request_id):
+            from contextlib import nullcontext
+            return nullcontext()
+
+        async def update_request_status(self, _request_id, status, notes=None, **kwargs):
             del notes
             self.statuses.append(status)
+            return {}
 
     monkeypatch.setitem(service._ERASURE_HANDLERS, "notes", _notes)
     monkeypatch.setitem(service._ERASURE_HANDLERS, "embeddings", _embeddings)
@@ -295,7 +300,7 @@ async def test_notes_erasure_runs_semantic_path_without_generic_embeddings(monke
 
     assert result["status"] == "completed"
     assert calls == ["notes"]
-    assert repo.statuses == ["executing", "completed"]
+    assert repo.statuses == ["executing", "executing", "completed"]
 
 
 @pytest.mark.asyncio
