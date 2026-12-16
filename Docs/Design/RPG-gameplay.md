@@ -33,3 +33,7 @@ Opting into the GM mode uses the existing roleplay model, admission, history and
 Use the session event log for encounter transitions. One encounter may be active. Its state has a stable encounter ID, ordered actor IDs, the current actor, the round, unavailable actors and timed conditions. Require an existing actor for each participant and at least one available actor while the encounter runs. Availability is explicit. Reaching zero in an arbitrary game resource cannot imply removal from play across every rules system. Conditions expire on round boundaries. Spending a resource changes the sheet in the same event. Continue the active encounter with the party. Retry checks precede state-dependent reduction, so a repeated start or spend returns the original receipt without spending resources again.
 
 ADR check — the existing ADR-333 immutable baseline, ADR-334 chat binding and ADR-325 frontend checks cover these changes. No new database or provider policy is introduced.
+
+## Narrative memory
+
+An authenticated user may draft a deterministic summary of up to 100 committed events. Exclude recap events from subsequent drafts. Only acceptance by a user creates a new memory entry. The event cursor protects against edits after generation. Maintain the latest four accepted ranges in the snapshot, replacing older entries for an identical source and range. This is part of the durable projection under ADR-333. No new architecture decision is required.

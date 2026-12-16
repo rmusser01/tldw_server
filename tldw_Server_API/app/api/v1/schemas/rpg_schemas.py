@@ -399,3 +399,13 @@ class RPGSnapshotRebuildResponse(BaseModel):
     event_count: int
     replayed: bool
     diagnostics: dict[str, Any]
+
+
+class RPGRecapDraft(BaseModel):
+    """An editable draft and the event cursor used to build it."""
+
+    source_session_id: int
+    start: int
+    end: int
+    text: str
+    base_event_sequence: int

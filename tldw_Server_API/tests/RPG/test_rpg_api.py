@@ -1118,3 +1118,27 @@ def test_encounter_commands_are_reviewable_and_replay_safe():
     })
     assert invalid.status_code == 400, invalid.text
     assert client.get(base + "/snapshot", headers=_headers()).json()["snapshot"]["encounter"]["round"] == 1
+
+
+def test_recap_endpoint_only_drafts_committed_events():
+    """Draft generation is read-only and its cursor is usable for reviewed acceptance."""
+    client = TestClient(app)
+    _, sid = _create_campaign_and_session(client, "recap")
+    base = f"/api/v1/rpg/sessions/{sid}"
+    path = base + "/recap?start=1&end=1"
+    assert client.get(path, headers=_headers()).status_code == 400
+    event = {"event_type": "note.added", "event_payload": {"note_id": "dock", "text": "Beyond the harbor"}}
+    result = client.post(base + "/events", headers=_headers(**{"Idempotency-Key": "play"}),
+                         json={"events": [event], "expected_last_event_sequence": 0})
+    assert result.status_code == 200, result.text
+    response = client.get(path, headers=_headers())
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert "Beyond the harbor" in payload["text"]
+    cursor = payload.pop("base_event_sequence")
+    assert cursor == 1
+    reviewed = {"event_type": "recap.accepted", "event_payload": dict(payload, recap_id="first", text="At sea")}
+    result = client.post(base + "/events", headers=_headers(**{"Idempotency-Key": "accept"}),
+                         json={"events": [reviewed], "expected_last_event_sequence": cursor})
+    assert result.status_code == 200, result.text
+    assert client.get(base + "/snapshot", headers=_headers()).json()["snapshot"]["memory"] == [reviewed["event_payload"]]

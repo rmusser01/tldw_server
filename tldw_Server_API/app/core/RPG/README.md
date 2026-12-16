@@ -259,3 +259,9 @@ Clients use the normal events endpoint. Each command requires the same `encounte
 | encounter.ended | None |
 
 Only active encounters carry over to a new session. The current actor, remaining conditions and turn order are included in the bounded session context when they fit.
+
+## Campaign recaps
+
+In **Campaign memory**, choose a range of up to 100 committed events. Generate a local draft, edit it and accept it. Drafts are deterministic extracts. They require no model credentials and do not spend tokens. Refresh a stale draft before accepting it. Replacing a range updates the memory entry and retains both versions in history.
+
+The read-only route `GET /api/v1/rpg/sessions/{id}/recap?start=1&end=10` returns an inclusive range, source session, text, and base event sequence. Accept the reviewed text with a `recap.accepted` event using the returned sequence, a new `recap_id` and the same source and range. The most recent four accepted ranges, each at most 2,400 characters, travel with the campaign checkpoint. Ordinary notes and unreviewed suggestions stay behind.

@@ -1681,6 +1681,7 @@ export type ApiPath =
   | "/api/v1/rpg/sessions/{session_id}/proposals"
   | "/api/v1/rpg/sessions/{session_id}/proposals/{proposal_id}/apply"
   | "/api/v1/rpg/sessions/{session_id}/proposals/{proposal_id}/reject"
+  | "/api/v1/rpg/sessions/{session_id}/recap"
   | "/api/v1/rpg/sessions/{session_id}/rolls"
   | "/api/v1/rpg/sessions/{session_id}/rules-packs"
   | "/api/v1/rpg/sessions/{session_id}/rules/lookup"

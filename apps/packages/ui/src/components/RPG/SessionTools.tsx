@@ -1,3 +1,4 @@
+import { CampaignRecap } from "./CampaignRecap"
 import { EncounterTracker } from "./EncounterTracker"
 import { CharacterSheets } from "./CharacterSheets"
 import { record, Roll } from "./Roll"
@@ -85,7 +86,9 @@ function State({
   const data = snapshot.data?.snapshot ?? {}
   const sections = Object.entries(data).filter(
     ([key, value]) =>
-      !["scene", "notes", "rolls", "actors", "encounter"].includes(key) &&
+      !["scene", "notes", "rolls", "actors", "encounter", "memory"].includes(
+        key
+      ) &&
       value &&
       Object.keys(value).length > 0
   )
@@ -109,6 +112,11 @@ function State({
             session={session}
             actors={data.actors}
             encounter={data.encounter}
+            readOnly={readOnly}
+          />
+          <CampaignRecap
+            session={session}
+            memory={data.memory}
             readOnly={readOnly}
           />
         </fieldset>

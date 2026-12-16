@@ -23,6 +23,7 @@ _REQUIRED_EVENT_IDS = {
     "note.added": "note_id",
     "npc.upserted": "npc_id",
     "quest.upserted": "quest_id",
+    "recap.accepted": "recap_id",
     "roll.recorded": "roll_id",
     "rule.reference.added": "reference_id",
     "ruling.added": "ruling_id",

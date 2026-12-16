@@ -82,6 +82,7 @@ def test_supported_event_registry_exposes_v1_core_event_types():
             "note.added",
             "npc.upserted",
             "quest.upserted",
+            "recap.accepted",
             "roll.recorded",
             "rule.reference.added",
             "ruling.added",

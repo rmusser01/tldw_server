@@ -37,6 +37,10 @@ def reduce_event(snapshot: RPGSnapshotState, event: dict[str, Any]) -> RPGSnapsh
 
     if event_type in ENCOUNTER_FIELDS:
         return reduce_encounter(snapshot, event_type, payload)
+    if event_type == "recap.accepted":
+        fields = ("source_session_id", "start", "end")
+        prior = [item for item in snapshot.memory if any(item[k] != payload[k] for k in fields)]
+        return replace(snapshot, memory=_appended(prior[-3:], payload))
     if event_type == "scene.updated":
         return replace(snapshot, scene={**deepcopy(snapshot.scene), **deepcopy(payload)})
     if event_type == "actor.upserted":

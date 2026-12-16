@@ -58,7 +58,7 @@ ADR check — ADR required: yes. Docs/ADR/334-rpg-roleplay-link.md defines expli
 
 ### Campaign extensions (TASK-16469 to TASK-16472)
 
-- [ ] Test a recap generated from committed event ranges, then edit, accept and carry it to the next session. Check stale versions and context limits.
+- [x] Test a recap generated from committed event ranges, then edit, accept and carry it to the next session. Check stale versions and context limits.
 - [ ] Pin validated declarative rules definitions. Verify a second version leaves existing sessions and their replay unchanged.
 - [ ] Specify membership and field visibility before sharing state. Test distinct users and revocation on every read and write path.
 - [ ] Build token movement on the same shared authorization and event contract. Verify keyboard input, stale moves, reconnect and GM privacy.

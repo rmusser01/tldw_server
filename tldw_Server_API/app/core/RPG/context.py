@@ -87,6 +87,10 @@ class SessionContextBuilder:
             if rank < 0:
                 append_line(line, section)
 
+        for item in reversed(snapshot.memory):
+            label = f"Recap (session {item['source_session_id']}, events {item['start']}–{item['end']})"
+            append_line(f"{label}: {item['text']}", "memory")
+
         if snapshot.notes:
             notes_open = append_line("Recent notes:", "notes")
             for note in snapshot.notes[-5:]:

@@ -152,6 +152,14 @@ export const rpg = {
       `/api/v1/rpg/sessions/${id}/snapshot?version=${version}`,
       signal
     ),
+  recap: (id: number, start: number, end: number, signal: AbortSignal) =>
+    read<{
+      source_session_id: number
+      start: number
+      end: number
+      text: string
+      base_event_sequence: number
+    }>(`/api/v1/rpg/sessions/${id}/recap?start=${start}&end=${end}`, signal),
   events: (id: number, after: number, limit: number, signal: AbortSignal) =>
     read<{ items: RpgLogEntry[] }>(
       `/api/v1/rpg/sessions/${id}/events?after_sequence=${after}&limit=${limit}`,

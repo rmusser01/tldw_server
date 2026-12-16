@@ -42,6 +42,7 @@ from tldw_Server_API.app.api.v1.schemas.rpg_schemas import (
     RPGProposalApplyRequest,
     RPGProposalListResponse,
     RPGProposalRejectRequest,
+    RPGRecapDraft,
     RPGRecordEventsRequest,
     RPGRecordEventsResponse,
     RPGRulesLookupRequest,
@@ -917,5 +918,21 @@ def resolve_checks(
     """Resolve and persist session checks with a durable retry receipt."""
     try:
         return RollResponse.model_validate(service.resolve_roll(session_id, request, "user", idempotency_key))
+    except Exception as exc:
+        raise _map_error(exc) from exc
+
+
+@router.get(
+    "/sessions/{session_id}/recap",
+    response_model=RPGRecapDraft,
+    dependencies=_read_dependencies(RPG_SESSIONS_READ),
+)
+def draft_recap(
+    session_id: int, start: int = Query(ge=1), end: int = Query(ge=1),
+    service: RPGService = Depends(_service),
+) -> RPGRecapDraft:
+    """Draft a recap without modifying the session."""
+    try:
+        return RPGRecapDraft.model_validate(service.draft_recap(session_id, start, end))
     except Exception as exc:
         raise _map_error(exc) from exc

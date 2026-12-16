@@ -26,6 +26,7 @@ from tldw_Server_API.app.core.RPG.models import (
     RPGSnapshotState,
 )
 from tldw_Server_API.app.core.RPG.proposals import RPGProposalRecord
+from tldw_Server_API.app.core.RPG.recaps import summarize, validate_recap
 from tldw_Server_API.app.core.RPG.reducer import reduce_events
 from tldw_Server_API.app.core.RPG.rules.adapters import RuleAdapterRegistry, build_default_adapter_registry
 from tldw_Server_API.app.core.RPG.rules.answering import RulesAnswerOptions
@@ -320,6 +321,8 @@ class RPGService:
             for event in events
         ]
         for event in normalized:
+            if event["event_type"] == "recap.accepted":
+                validate_recap(event["event_payload"], session_id, expected_last_event_sequence, source_type)
             if event["event_type"] == "actor.upserted" and "sheet" in event["event_payload"]:
                 self.adapter_registry.get(session.adapter_key).validate_actor(event["event_payload"])
         decisions = [
@@ -512,6 +515,17 @@ class RPGService:
             session_id=session_id,
         )
         return session, pending_proposal_count
+
+    def draft_recap(self, session_id: int, start: int, end: int) -> dict[str, Any]:
+        """Draft a deterministic, editable recap of an inclusive range without committing it."""
+        session = self.repo.get_session(self.owner_user_id, session_id)
+        if not 1 <= start <= end <= session.last_event_sequence or end - start >= 100:
+            raise RPGValidationError("invalid_recap_range")
+        events = self.list_events(session_id, after_sequence=start - 1, limit=end - start + 1)
+        return {
+            "source_session_id": session_id, "start": start, "end": end,
+            "text": summarize(events), "base_event_sequence": session.last_event_sequence,
+        }
 
     def list_events(
         self,
