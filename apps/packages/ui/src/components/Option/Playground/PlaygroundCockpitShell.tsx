@@ -21,6 +21,8 @@ export type PlaygroundCockpitMobilePanel = "context" | "runtime" | null;
 
 export type PlaygroundCockpitShellProps = {
   mode: PlaygroundCockpitMode;
+  chatRegionId?: string;
+  workbenchOpen?: boolean;
   activeSurface?: "desktop" | "mobile";
   themedBackdrop?: boolean;
   leftRailVisible?: boolean;
@@ -131,6 +133,8 @@ const buildModeSummaryKey = (
 
 export const PlaygroundCockpitShell = ({
   mode,
+  chatRegionId,
+  workbenchOpen,
   activeSurface,
   themedBackdrop = false,
   leftRailVisible = true,
@@ -154,7 +158,8 @@ export const PlaygroundCockpitShell = ({
   const focusMode = mode === "focus";
   // Width-aware rails (CO-04): measure the body, and when only one rail
   // fits, show the one opened last. The saved preferences stay as they are.
-  const mainId = React.useId();
+  const fallbackId = React.useId();
+  const mainId = chatRegionId ?? fallbackId;
   const bodyRef = React.useRef<HTMLDivElement | null>(null);
   const {
     layout: railLayout,
@@ -350,17 +355,22 @@ export const PlaygroundCockpitShell = ({
         {
           targetId: mainId,
           label: t("cockpit.skipToChat", "Skip to chat"),
-          onClick: (event) => {
-            event.preventDefault();
+          onClick: () => {
             if (!focusMode) {
               if (renderMobileSurface && !hideMobileRailBar && visibleMobilePanel) {
                 setMobilePanel(null);
               }
               if (renderDesktopSurface) dismissOverlay();
             }
-            document.getElementById(mainId)?.focus();
           },
         },
+        ...(workbenchOpen && chatRegionId && activeSurface === "desktop" && !focusMode
+          ? [{
+              targetId: chatRegionId + "-workbench",
+              label: t("cockpit.skipToWorkbench", "Skip to workbench"),
+              onClick: dismissOverlay,
+            }]
+          : []),
       ]}
       data-testid="playground-cockpit-shell"
       data-mode={mode}
@@ -579,7 +589,7 @@ export const PlaygroundCockpitShell = ({
           role="region"
           aria-label={t("cockpit.chat", "Chat")}
           data-testid="playground-cockpit-main"
-          className={`min-h-0 min-w-0 overflow-hidden ${
+          className={`min-h-0 min-w-0 overflow-hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus ${
             themedBackdrop ? "bg-transparent" : "bg-bg"
           } ${
             focusMode

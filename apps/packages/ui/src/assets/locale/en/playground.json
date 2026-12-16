@@ -1457,6 +1457,8 @@
   },
   "cockpit": {
     "skipToChat": "Skip to chat",
+    "skipToWorkbench": "Skip to workbench",
+    "backToChat": "Back to chat",
     "chat": "Chat",
     "chatStatus": "Chat status",
     "layoutControls": "Chat layout controls",

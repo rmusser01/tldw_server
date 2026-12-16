@@ -1,4 +1,5 @@
 import React from "react";
+import { WorkspaceSkipLink } from "@/components/Common/WorkspaceFrame";
 import { Drawer, Tooltip } from "antd";
 import {
   FileCode2,
@@ -27,6 +28,7 @@ export type PlaygroundWorkbenchWidth = "standard" | "wide";
 
 export type PlaygroundWorkbenchSlotProps = {
   activeTab: PlaygroundWorkbenchTab | null;
+  chatRegionId?: string;
   onTabChange: (tab: PlaygroundWorkbenchTab | null) => void;
   widthMode?: PlaygroundWorkbenchWidth;
   onWidthModeChange?: (mode: PlaygroundWorkbenchWidth) => void;
@@ -56,6 +58,7 @@ export type PlaygroundWorkbenchSlotProps = {
  */
 export const PlaygroundWorkbenchSlot: React.FC<PlaygroundWorkbenchSlotProps> = ({
   activeTab,
+  chatRegionId,
   onTabChange,
   widthMode = "standard",
   onWidthModeChange,
@@ -354,16 +357,24 @@ export const PlaygroundWorkbenchSlot: React.FC<PlaygroundWorkbenchSlotProps> = (
 
   return (
     <aside
+      id={chatRegionId && chatRegionId + "-workbench"}
+      tabIndex={-1}
       data-testid="playground-workbench-slot"
       data-workbench-tab={activeTab}
       data-workbench-width={widthMode}
       aria-label={t("playground:workbench.landmark", "Chat workbench") as string}
-      className={`hidden h-full min-h-0 shrink-0 flex-col border-l border-border bg-surface text-text lg:flex ${
+      className={`relative hidden h-full min-h-0 shrink-0 flex-col focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus border-l border-border bg-surface text-text lg:flex ${
         widthMode === "wide"
           ? "w-[min(640px,55vw)] max-w-[calc(100vw-520px)] min-w-[360px]"
           : "w-[360px] min-w-[320px] max-w-[42vw]"
       }`}
     >
+      {chatRegionId && (
+        <WorkspaceSkipLink
+          targetId={chatRegionId}
+          label={t("playground:cockpit.backToChat", "Back to chat")}
+        />
+      )}
       {headerBar}
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
         {activeContent}

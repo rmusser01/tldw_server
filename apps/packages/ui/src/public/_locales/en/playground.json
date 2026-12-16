@@ -2981,6 +2981,15 @@
   "composer_compareNoticesExpand": {
     "message": "{{count}} more notes"
   },
+  "cockpit_skipToChat": {
+    "message": "Skip to chat"
+  },
+  "cockpit_skipToWorkbench": {
+    "message": "Skip to workbench"
+  },
+  "cockpit_backToChat": {
+    "message": "Back to chat"
+  },
   "cockpit_chatStatus": {
     "message": "Chat status"
   },

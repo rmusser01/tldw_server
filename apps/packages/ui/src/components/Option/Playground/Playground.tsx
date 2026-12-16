@@ -605,6 +605,7 @@ const PlaygroundContent = () => {
     useStorage<PlaygroundWorkbenchTab | null>("playgroundWorkbenchTab", null);
   const [workbenchWidth, setWorkbenchWidth] =
     useStorage<PlaygroundWorkbenchWidth>("playgroundWorkbenchWidth", "standard");
+  const chatRegionId = React.useId();
   const inspectTriggerRef = React.useRef<HTMLButtonElement | null>(null);
   const sideChatTriggerRef = React.useRef<HTMLButtonElement | null>(null);
   const [sideChatSeed, setSideChatSeed] =
@@ -4261,6 +4262,8 @@ const PlaygroundContent = () => {
 
       <div className="relative z-10 flex h-full min-h-0 w-full">
         <PlaygroundCockpitShell
+          chatRegionId={chatRegionId}
+          workbenchOpen={normalizedWorkbenchTab !== null}
           mode={normalizedChatLayoutMode}
           activeSurface={isDesktopViewport ? "desktop" : "mobile"}
           themedBackdrop={Boolean(chatBackgroundImage)}
@@ -4838,6 +4841,7 @@ const PlaygroundContent = () => {
         </PlaygroundCockpitShell>
         {!focusModeActive && (
           <PlaygroundWorkbenchSlot
+            chatRegionId={chatRegionId}
             activeTab={normalizedWorkbenchTab}
             onTabChange={handleWorkbenchTabChange}
             widthMode={workbenchWidth === "wide" ? "wide" : "standard"}
