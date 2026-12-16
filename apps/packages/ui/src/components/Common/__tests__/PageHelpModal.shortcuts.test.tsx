@@ -296,6 +296,18 @@ describe("PageHelpModal shortcuts", () => {
     expect(within(dialog).getByText("Switch model")).toBeVisible()
   })
 
+  it.each(["full", "sidepanel"] as const)("documents Alt+Up and Alt+Down in %s Chat", async (scope) => {
+    render(
+      <MemoryRouter initialEntries={["/chat"]}>
+        <PageHelpModalHost scope={scope} />
+      </MemoryRouter>
+    )
+    act(() => window.dispatchEvent(new CustomEvent("tldw:open-shortcuts-modal")))
+    const dialog = await screen.findByRole("dialog", { name: "Page Help" })
+    const label = within(dialog).getByText("Previous or next message (focus Chat messages)")
+    expect(within(label.parentElement!).getByText("Alt + ↑ / ↓")).toBeVisible()
+  })
+
   it("omits sidebar and Quick Chat commands when their hosts are unavailable", async () => {
     render(
       <MemoryRouter initialEntries={["/chat"]}>

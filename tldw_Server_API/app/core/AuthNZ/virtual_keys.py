@@ -106,26 +106,6 @@ async def summarize_usage_for_key_month(key_id: int) -> dict[str, Any]:
     return out
 
 
-def budget_exceeded_reasons(limits: dict[str, Any] | None, day: dict[str, Any], month: dict[str, Any]) -> list[str]:
-    """Compare the supplied usage with the inclusive thresholds for a virtual key."""
-    if not limits or not limits.get("is_virtual"):
-        return []
-    reasons = []
-    d_tok = limits.get("llm_budget_day_tokens")
-    if d_tok is not None and day["tokens"] >= int(d_tok):
-        reasons.append(f"day_tokens_exceeded:{day['tokens']}/{d_tok}")
-    d_usd = limits.get("llm_budget_day_usd")
-    if d_usd is not None and day["usd"] >= float(d_usd):
-        reasons.append(f"day_usd_exceeded:{day['usd']}/{d_usd}")
-    m_tok = limits.get("llm_budget_month_tokens")
-    if m_tok is not None and month["tokens"] >= int(m_tok):
-        reasons.append(f"month_tokens_exceeded:{month['tokens']}/{m_tok}")
-    m_usd = limits.get("llm_budget_month_usd")
-    if m_usd is not None and month["usd"] >= float(m_usd):
-        reasons.append(f"month_usd_exceeded:{month['usd']}/{m_usd}")
-    return reasons
-
-
 async def is_key_over_budget(key_id: int) -> dict[str, Any]:
     """
     Determine whether the given API key has exceeded any configured consumption limits for its current day and rolling 30-day window.
@@ -149,3 +129,23 @@ async def is_key_over_budget(key_id: int) -> dict[str, Any]:
     result = {"over": len(reasons) > 0, "reasons": reasons, "day": day, "month": month, "limits": limits}
     _debug_log(f"VK over_budget check: key_id={key_id} -> {result}")
     return result
+
+
+def budget_exceeded_reasons(limits: dict[str, Any] | None, day: dict[str, Any], month: dict[str, Any]) -> list[str]:
+    """Compare the supplied usage with the inclusive thresholds for a virtual key."""
+    if not limits or not limits.get("is_virtual"):
+        return []
+    reasons = []
+    d_tok = limits.get("llm_budget_day_tokens")
+    if d_tok is not None and day["tokens"] >= int(d_tok):
+        reasons.append(f"day_tokens_exceeded:{day['tokens']}/{d_tok}")
+    d_usd = limits.get("llm_budget_day_usd")
+    if d_usd is not None and day["usd"] >= float(d_usd):
+        reasons.append(f"day_usd_exceeded:{day['usd']}/{d_usd}")
+    m_tok = limits.get("llm_budget_month_tokens")
+    if m_tok is not None and month["tokens"] >= int(m_tok):
+        reasons.append(f"month_tokens_exceeded:{month['tokens']}/{m_tok}")
+    m_usd = limits.get("llm_budget_month_usd")
+    if m_usd is not None and month["usd"] >= float(m_usd):
+        reasons.append(f"month_usd_exceeded:{month['usd']}/{m_usd}")
+    return reasons

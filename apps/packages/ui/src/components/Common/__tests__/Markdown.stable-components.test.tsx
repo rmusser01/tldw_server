@@ -242,7 +242,7 @@ describe("Markdown re-render stability", () => {
       />
     )
     expect(container.querySelector("li mark")).toBeNull()
-    expect(container.querySelector("pre")).not.toBeNull()
+    expect(container.querySelector("pre.prism-code > code")).not.toBeNull()
     expect(container.querySelector("img")).toBeNull()
     expect(container.textContent).toContain("Image: Chart")
 
@@ -256,8 +256,8 @@ describe("Markdown re-render stability", () => {
     )
 
     expect(container.querySelector("li mark")?.textContent).toBe("find")
-    expect(container.querySelector("pre")).toBeNull()
-    expect(container.textContent).toContain("const a = 1")
+    expect(container.querySelector("pre.prism-code")).toBeNull()
+    expect(container.querySelector("pre > code")?.textContent).toBe("const a = 1")
     expect(container.querySelector("img")?.getAttribute("src")).toBe(
       "https://example.com/chart.png"
     )
