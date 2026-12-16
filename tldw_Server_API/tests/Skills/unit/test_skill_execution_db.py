@@ -147,6 +147,18 @@ def test_sqlite_close_failure_preserves_body_error(path, monkeypatch):
     assert "private-close" not in "".join(messages)
 
 
+def test_sqlite_rejects_incompatible_pool_before_checkout(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A generic pool cannot guarantee a bounded SQLite checkout and strict release."""
+    provision(path)
+    pool = Mock()
+    monkeypatch.setattr(chacha.SQLiteBackend, "get_pool", lambda self: pool)
+
+    with pytest.raises(chacha.CharactersRAGDBError, match="Unsupported SQLite connection pool"):
+        with skill_execution_database(7, path, remaining=lambda: 0.25):
+            pytest.fail("unexpected checkout")
+    pool.get_connection.assert_not_called()
+
+
 def test_budgeted_sqlite_checkout_keeps_pool_functions(path):
     provision(path)
     with skill_execution_database(7, path, remaining=lambda: 0.25) as db:

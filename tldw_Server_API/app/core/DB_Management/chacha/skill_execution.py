@@ -12,6 +12,7 @@ from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management import ChaChaNotes_DB as chacha
 from tldw_Server_API.app.core.DB_Management.backends.postgresql_backend import PostgreSQLConnectionPool
+from tldw_Server_API.app.core.DB_Management.backends.sqlite_backend import SQLiteConnectionPool
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import (
     attach_prepared_checkout,
     chacha_operation,
@@ -140,6 +141,8 @@ def skill_execution_database(
             raise chacha.CharactersRAGDBError("Owner database changed.")
 
         pool = backend.get_pool()
+        if not isinstance(pool, SQLiteConnectionPool):
+            raise chacha.CharactersRAGDBError("Unsupported SQLite connection pool.")
         failed = False
         try:
             if remaining is not None:
