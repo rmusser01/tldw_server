@@ -168,7 +168,7 @@ def _available_slots(admin_user_id: int, operation: str) -> list[Path]:
             expiries.append(expiry)
     if not slots:
         exc = BundleRateLimitError("rate_limit_exceeded")
-        exc.retry_after = math.ceil(min(expiries) - now)  # type: ignore[attr-defined]
+        exc.retry_after = math.ceil(min(expiries) - now)  # type: ignore[attr-defined]  # The HTTP handler reads this optional retry hint.
         raise exc
     return slots
 
