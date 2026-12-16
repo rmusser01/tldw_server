@@ -1,3 +1,4 @@
+import { WorkspaceFilterChips } from "@/components/Common/WorkspaceFilterChips"
 import { useWorkspaceListDensity } from "@/components/Common/WorkspaceListDensity"
 import React from "react"
 import { useTranslation } from "react-i18next"
@@ -135,6 +136,7 @@ export function ServerChatList({
     "playground",
     "dataTables"
   ])
+  const filterId = React.useId()
   const density = useWorkspaceListDensity()
   const announce = useAnnounce()
   const message = useAnnouncingMessage(staticMessage)
@@ -1553,54 +1555,65 @@ export function ServerChatList({
     />
   )
 
+  const filterOptions = [
+    {
+      value: "all",
+      label: t("common:chatSidebar.filter.allChats", {
+        defaultValue: "All Chats"
+      })
+    },
+    {
+      value: "character",
+      label: t("common:chatSidebar.filter.characterChats", {
+        defaultValue: "Character Chats"
+      })
+    },
+    {
+      value: "non_character",
+      label: t("common:chatSidebar.filter.nonCharacterChats", {
+        defaultValue: "Non-Character Chats"
+      })
+    },
+    {
+      value: "archived",
+      label: t("common:chatSidebar.filter.archived", {
+        defaultValue: "Archived"
+      })
+    },
+    {
+      value: "trash",
+      label: t("common:chatSidebar.filter.trash", {
+        defaultValue: "Trash"
+      })
+    }
+  ] satisfies { value: SidebarServerChatFilterValue; label: string }[]
+  const activeFilter = filterOptions.find(option => option.value === chatTypeFilter && option.value !== "all")
+  // Keep the focused selector mounted when a cleared filter brings back results.
   const filterControl = (
-    <div className="px-2 pt-1">
-      <label id="chat-sidebar-type-filter-label" className="sr-only">
+    <div key="chat-type-filter" className="px-2 pt-1">
+      <label id={`${filterId}-label`} className="sr-only">
         {t("common:chatSidebar.filter.label", {
           defaultValue: "Chat type filter"
         })}
       </label>
       <Select<SidebarServerChatFilterValue>
+        id={filterId}
         value={chatTypeFilter}
         onChange={(value) => {
           void setChatTypeFilter(value)
         }}
         size="small"
         className="w-full"
-        aria-labelledby="chat-sidebar-type-filter-label"
-        options={[
-          {
-            value: "all",
-            label: t("common:chatSidebar.filter.allChats", {
-              defaultValue: "All Chats"
-            })
-          },
-          {
-            value: "character",
-            label: t("common:chatSidebar.filter.characterChats", {
-              defaultValue: "Character Chats"
-            })
-          },
-          {
-            value: "non_character",
-            label: t("common:chatSidebar.filter.nonCharacterChats", {
-              defaultValue: "Non-Character Chats"
-            })
-          },
-          {
-            value: "archived",
-            label: t("common:chatSidebar.filter.archived", {
-              defaultValue: "Archived"
-            })
-          },
-          {
-            value: "trash",
-            label: t("common:chatSidebar.filter.trash", {
-              defaultValue: "Trash"
-            })
-          }
-        ]}
+        aria-labelledby={`${filterId}-label`}
+        options={filterOptions}
       />
+      {activeFilter && (
+        <WorkspaceFilterChips
+          labels={[activeFilter.label]}
+          onRemove={() => void setChatTypeFilter("all")}
+          focusFilter={() => document.getElementById(filterId)?.focus()}
+        />
+      )}
       {density.toggle}
     </div>
   )

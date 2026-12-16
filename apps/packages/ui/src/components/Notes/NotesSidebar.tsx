@@ -1,3 +1,4 @@
+import { WorkspaceFilterChips } from '@/components/Common/WorkspaceFilterChips'
 import React from 'react'
 import { stripKnowledgeNoteProvenance } from '@/utils/knowledge-note-provenance'
 import { toPlainPreview } from '@/utils/plain-text-preview'
@@ -424,6 +425,9 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
     ],
     picked: keywordTokens
   })
+  // Only picked tags beyond the saved filter and Inbox can be removed here.
+  const removableTags = tagLimit.tokens.slice(tagLimit.tokens.length - tagLimit.pickedApplied)
+    .map(token => keywordTokens.find(tag => tag.trim().toLowerCase() === token) ?? token)
   // With no rows yet, "0 total" would be wrong while the first page loads (NL-16).
   // A refetch of a loaded empty list keeps its count.
   const isLoadingFirstRows = isFetching && filteredCount === 0 && (isPlaceholderData || !listLoaded)
@@ -661,6 +665,16 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                       {...{ [NOTES_SEARCH_INPUT_ATTR]: '' }}
                     />
                   </div>
+                  {removableTags.length > 0 && listViewMode !== 'moodboard' && listViewMode !== 'tasks' && (
+                    <WorkspaceFilterChips
+                      labels={removableTags}
+                      onRemove={label => handleKeywordFilterChange(keywordTokens.filter(
+                        tag => tag.trim().toLowerCase() !== label.trim().toLowerCase()
+                      ))}
+                      focusFilter={() => offCanvas.asideRef.current
+                        ?.querySelector<HTMLInputElement>(`[${NOTES_SEARCH_INPUT_ATTR}]`)?.focus()}
+                    />
+                  )}
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-caption text-text-muted">
                       {t('option:notesSearch.sortLabel', { defaultValue: 'Sort' })}

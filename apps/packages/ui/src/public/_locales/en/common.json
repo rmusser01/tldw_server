@@ -1556,6 +1556,12 @@
   "featureHints_modelSettings_description": {
     "message": "Fine-tune temperature, context length, and other model settings."
   },
+  "activeWorkspaceFilters": {
+    "message": "Active filters"
+  },
+  "removeWorkspaceFilter": {
+    "message": "Remove filter {{title}}"
+  },
   "compactRows": {
     "message": "Compact rows"
   },

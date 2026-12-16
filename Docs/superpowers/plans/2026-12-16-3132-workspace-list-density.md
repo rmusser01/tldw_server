@@ -48,3 +48,15 @@ TASK-16566 · #3132 S6. In a disposable WebUI profile, run `localStorage.setItem
 Ask participants to start a note and a chat from each page using the expanded rail, collapsed rail and narrow drawer. Observe whether they find both actions, understand why the current page’s action comes first and can dismiss the menu by keyboard. Check that Notes keeps chat history out of the rail. Try starting a second note with a draft in progress and cancelling a temporary chat reset. Confirm that cancellation keeps the drawer open and preserves the chat.
 
 Keep the menu off by default pending participant feedback.
+
+## Companion trial for active filters
+
+TASK-16582 · #3132 S6. ADR required: no. The trial uses each list’s existing filter state and changes no storage or API contract.
+
+In a disposable WebUI profile, run `localStorage.setItem("ff_workspaceFilterChips", "true")` and reload. Remove the setting with `localStorage.removeItem("ff_workspaceFilterChips")` and reload after the trial.
+
+- In Notes, search and pick two tags. Collapse Filters. Ask the participant to drop one tag while keeping the search and the other tag. Check focus after removing the first and last chip. Try a saved filter and verify its required tags stay in place.
+- In saved Chat history, search and select Archived. Ask the participant to return to All Chats without clearing the search. Check whether the remove button and the type selector convey their different actions.
+- Repeat with a keyboard and screen reader, long tag names, light and dark themes, and a narrow touch screen. Check that labels wrap, the results remain reachable, and focus returns to the selector or search field.
+
+Keep the trial off by default pending participant feedback.

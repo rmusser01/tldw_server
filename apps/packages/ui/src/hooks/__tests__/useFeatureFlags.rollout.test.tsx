@@ -141,3 +141,9 @@ it("keeps the shared New menu trial off by default", () => {
   const { result } = renderHook(() => useFeatureFlag(FEATURE_FLAGS.WORKSPACE_NEW_MENU))
   expect(result.current[0]).toBe(false)
 })
+
+it("keeps the workspace filter chips trial off by default", () => {
+  useStorageMock.mockImplementation((_key: string, fallback: unknown) => [fallback, vi.fn()])
+  const { result } = renderHook(() => useFeatureFlag(FEATURE_FLAGS.WORKSPACE_FILTER_CHIPS))
+  expect(result.current[0]).toBe(false)
+})

@@ -53,6 +53,7 @@ const mocks = vi.hoisted(() => ({
   pins: [] as string[],
   realRow: false,
   densityTrial: false,
+  chipTrial: false,
   connected: true,
   ownerCurrent: true,
   verificationState: "ready" as "ready" | "pending" | "error",
@@ -98,14 +99,14 @@ vi.mock("antd", () => ({
     <input {...props} />
   ),
   Modal: ({ open, children, title, onOk, onCancel }: { open?: boolean; children?: React.ReactNode; title?: string; onOk?: () => void; onCancel?: () => void }) => open ? <div role="dialog" aria-label={title}>{children}<button onClick={onOk}>Confirm deletion</button><button onClick={onCancel}>Cancel</button></div> : null,
-  Select: () => <div data-testid="chat-filter-select" />,
+  Select: ({ id }: { id?: string }) => <select id={id} data-testid="chat-filter-select" />,
   message: antdMessage
 }))
 
 vi.mock("@plasmohq/storage/hook", () => ({
   useStorage: (key: string) => key === "ff_workspaceListDensity"
     ? [mocks.densityTrial, vi.fn()]
-    : [mocks.pins, mocks.setPinnedChatIds]
+    : key === "ff_workspaceFilterChips" ? [mocks.chipTrial, vi.fn()] : [mocks.pins, mocks.setPinnedChatIds]
 }))
 
 vi.mock("wxt/browser", () => ({
@@ -259,6 +260,7 @@ import { usePlaygroundSessionStore } from "@/store/playground-session"
 beforeEach(() => {
   mocks.realRow = false
   mocks.densityTrial = false
+  mocks.chipTrial = false
   mocks.connected = true
   mocks.ownerCurrent = true
   mocks.verificationState = "ready"
@@ -333,6 +335,29 @@ describe("Server chat history list (CS-08, CS-10)", () => {
 
   afterEach(() => {
     vi.useRealTimers()
+  })
+
+  it("clears the active type and returns focus without clearing the chat search", () => {
+    showHistory([])
+    mocks.chatTypeFilter = "archived"
+    const clearSearch = vi.fn()
+    const panel = <ServerChatList searchQuery="trip" onClearSearch={clearSearch} />
+    const { rerender } = render(panel)
+    expect(screen.queryByRole("button", { name: "Remove filter Archived" })).toBeNull()
+    mocks.chipTrial = true
+    rerender(<ServerChatList searchQuery="trip" onClearSearch={clearSearch} />)
+    const remove = screen.getByRole("button", { name: "Remove filter Archived" })
+    remove.focus()
+    fireEvent.click(remove)
+    expect(mocks.setChatTypeFilter).toHaveBeenCalledWith("all")
+    expect(clearSearch).not.toHaveBeenCalled()
+    expect(screen.getByTestId("chat-filter-select")).toHaveFocus()
+    mocks.chatTypeFilter = "all"
+    showHistory([createChat({ title: "Trip plan" })])
+    rerender(panel)
+    expect(screen.getByText("Select Trip plan")).toBeInTheDocument()
+    expect(screen.getByTestId("chat-filter-select")).toHaveFocus()
+    expect(screen.queryByRole("button", { name: /^Remove filter / })).toBeNull()
   })
 
   it("changes saved chat row spacing without replacing the selected chat", () => {

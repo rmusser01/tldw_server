@@ -793,6 +793,8 @@
     "restoreItemsFailed_one": "Could not restore {{count}} item.",
     "restoreItemsFailed_other": "Could not restore {{count}} items."
   },
+  "activeWorkspaceFilters": "Active filters",
+  "removeWorkspaceFilter": "Remove filter {{title}}",
   "compactRows": "Compact rows",
   "chatSidebar": {
     "chatFoldersUpdated": "Chat folders updated.",
