@@ -475,7 +475,8 @@ def test_publication_keeps_writer_exclusion_between_context_check_and_insert(tmp
 
 
 @pytest.mark.parametrize("scope", ["chapter", "project"])
-def test_analysis_reads_bounded_prefix_twice_and_rejects_content_change(mdb, scope):
+@pytest.mark.parametrize("body_field", ["content_json", "content_plain"])
+def test_analysis_reads_bounded_prefix_twice_and_rejects_content_change(mdb, scope, body_field):
     project = mdb.create_project("Novel")
     chapter = mdb.create_chapter(project, "Opening")
     scene = mdb.create_scene(chapter, project, title="Long", content_plain="雪" * 50000, content_json="{}")
@@ -493,7 +494,9 @@ def test_analysis_reads_bounded_prefix_twice_and_rejects_content_change(mdb, sco
     reads = [sql.lower() for sql in queries if "from manuscript_scenes" in sql.lower()]
     assert len([sql for sql in reads if "substr(" in sql]) == 2
     assert not any("content_json" in sql or "select *" in sql for sql in reads)
-    mdb.update_scene(scene, {"content_json": '{"type":"doc"}'}, mdb.get_scene(scene)["version"])
+    # The edited text is beyond the prompt prefix. Both edits preserve the word count.
+    new_body = '{"type":"doc"}' if body_field == "content_json" else "雪" * 49999 + "雨"
+    mdb.update_scene(scene, {body_field: new_body}, mdb.get_scene(scene)["version"])
     with pytest.raises(ConflictError):
         mdb.publish_analyses(context, [("pacing", {}, None)], provider=None, model=None)
 

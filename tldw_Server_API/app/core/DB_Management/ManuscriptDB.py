@@ -22,7 +22,6 @@ optimistic-locking and soft-delete conventions.
 
 import hashlib  # noqa: E402
 import json  # noqa: E402
-import sqlite3  # noqa: E402
 import uuid  # noqa: E402
 from collections.abc import Mapping, Sequence  # noqa: E402
 from dataclasses import dataclass  # noqa: E402
@@ -89,9 +88,9 @@ _UPDATABLE_PROJECT_COLS = frozenset({
     "synopsis", "target_word_count", "word_count",
     "settings",  # mapped to settings_json by update_project()
 })
-_UPDATABLE_PART_COLS = frozenset({"title", "sort_order", "synopsis", "word_count"})
+_UPDATABLE_PART_COLS = frozenset({"title", "sort_order", "synopsis"})
 _UPDATABLE_CHAPTER_COLS = frozenset({
-    "title", "status", "sort_order", "synopsis", "pov_character_id", "word_count", "part_id",
+    "title", "status", "sort_order", "synopsis", "pov_character_id", "part_id",
 })
 _UPDATABLE_SCENE_COLS = frozenset({
     "title", "content_json", "content_plain", "status",
@@ -403,7 +402,7 @@ class ManuscriptDBHelper:
             params: tuple[Any, ...] = (entity_id,)
         else:
             deleted_clause = " AND deleted = ?"
-            params = (entity_id, 1 if deleted else 0)
+            params = (entity_id, deleted)
         row = conn.execute(
             f"SELECT * FROM {table} WHERE id = ?{deleted_clause}",  # nosec B608
             params,
@@ -960,7 +959,7 @@ class ManuscriptDBHelper:
 
             cur = conn.execute(
                 "UPDATE manuscript_parts "
-                "SET deleted = 1, last_modified = ?, version = ?, client_id = ? "
+                "SET deleted = 1, word_count = 0, last_modified = ?, version = ?, client_id = ? "
                 "WHERE id = ? AND version = ? AND deleted = 0",
                 (now, next_version, self._client_id, part_id, expected_version),
             )
@@ -973,7 +972,7 @@ class ManuscriptDBHelper:
 
             # Cascade to child chapters
             conn.execute(
-                "UPDATE manuscript_chapters SET deleted = 1, last_modified = ?, client_id = ? "
+                "UPDATE manuscript_chapters SET deleted = 1, word_count = 0, version = version + 1, last_modified = ?, client_id = ? "
                 "WHERE part_id = ? AND deleted = 0",
                 (now, self._client_id, part_id),
             )
@@ -984,15 +983,15 @@ class ManuscriptDBHelper:
                     batch = chapter_ids[i:i + _BATCH]
                     placeholders = ", ".join("?" for _ in batch)
                     conn.execute(
-                        "UPDATE manuscript_scenes SET deleted = 1, last_modified = ?, client_id = ? "
+                        "UPDATE manuscript_scenes SET deleted = 1, version = version + 1, last_modified = ?, client_id = ? "
                         f"WHERE chapter_id IN ({placeholders}) AND deleted = 0",  # nosec B608
                         (now, self._client_id, *batch),
                     )
                 for chapter_id in chapter_ids:
                     self._mark_analyses_stale_in_txn(conn, "chapter", chapter_id)
 
-            if part_row is not None:
-                self._mark_analyses_stale_in_txn(conn, "project", part_row["project_id"])
+            self._adjust_word_count(conn, "manuscript_projects", part_row["project_id"], -part_row["word_count"], now)
+            self._mark_analyses_stale_in_txn(conn, "project", part_row["project_id"])
 
     # ------------------------------------------------------------------
     # Chapters
@@ -1124,6 +1123,11 @@ class ManuscriptDBHelper:
                     entity_id=chapter_id,
                 )
 
+            if "part_id" in updates and updates["part_id"] != current_row["part_id"]:
+                count = current_row["word_count"]
+                self._adjust_word_count(conn, "manuscript_parts", current_row["part_id"], -count, now)
+                self._adjust_word_count(conn, "manuscript_parts", updates["part_id"], count, now)
+
     def soft_delete_chapter(self, chapter_id: str, expected_version: int) -> None:
         """Soft-delete a chapter with optimistic locking.
 
@@ -1142,7 +1146,7 @@ class ManuscriptDBHelper:
             )
             cur = conn.execute(
                 "UPDATE manuscript_chapters "
-                "SET deleted = 1, last_modified = ?, version = ?, client_id = ? "
+                "SET deleted = 1, word_count = 0, last_modified = ?, version = ?, client_id = ? "
                 "WHERE id = ? AND version = ? AND deleted = 0",
                 (now, next_version, self._client_id, chapter_id, expected_version),
             )
@@ -1155,14 +1159,16 @@ class ManuscriptDBHelper:
 
             # Cascade to child scenes
             conn.execute(
-                "UPDATE manuscript_scenes SET deleted = 1, last_modified = ?, client_id = ? "
+                "UPDATE manuscript_scenes SET deleted = 1, version = version + 1, last_modified = ?, client_id = ? "
                 "WHERE chapter_id = ? AND deleted = 0",
                 (now, self._client_id, chapter_id),
             )
 
             self._mark_analyses_stale_in_txn(conn, "chapter", chapter_id)
-            if chapter_row is not None:
-                self._mark_analyses_stale_in_txn(conn, "project", chapter_row["project_id"])
+            delta = -chapter_row["word_count"]
+            self._adjust_word_count(conn, "manuscript_parts", chapter_row["part_id"], delta, now)
+            self._adjust_word_count(conn, "manuscript_projects", chapter_row["project_id"], delta, now)
+            self._mark_analyses_stale_in_txn(conn, "project", chapter_row["project_id"])
 
     # ------------------------------------------------------------------
     # Scenes
@@ -1210,7 +1216,7 @@ class ManuscriptDBHelper:
                     status, now, now, self._client_id,
                 ),
             )
-            self._propagate_word_counts(conn, chapter_id, project_id)
+            self._adjust_scene_ancestors(conn, chapter_id, project_id, wc, now)
             self._mark_scene_family_analyses_stale_in_txn(
                 conn,
                 chapter_id=chapter_id,
@@ -1269,7 +1275,7 @@ class ManuscriptDBHelper:
 
         # If content_plain changed, recompute word count
         if "content_plain" in updates:
-            updates["word_count"] = _word_count(updates["content_plain"])
+            updates = {**updates, "word_count": _word_count(updates["content_plain"])}
 
         set_parts: list[str] = []
         params: list[Any] = []
@@ -1301,9 +1307,18 @@ class ManuscriptDBHelper:
                     entity_id=scene_id,
                 )
 
-            # Propagate if the scene body changed.
+            delta = updates["word_count"] - current_row["word_count"] if "word_count" in updates else 0
+            if delta:
+                self._adjust_scene_ancestors(conn, current_row["chapter_id"], current_row["project_id"], delta, now)
+            elif any(key in updates and updates[key] != current_row[key] for key in ("content_plain", "content_json")):
+                # Analysis tracks the chapter revision. A body edit can leave the count unchanged.
+                conn.execute(
+                    "UPDATE manuscript_chapters SET version = version + 1, last_modified = ?, client_id = ? "
+                    "WHERE id = ?",
+                    (now, self._client_id, current_row["chapter_id"]),
+                )
+            # A content edit also invalidates analysis when its length is unchanged.
             if "content_plain" in updates or "content_json" in updates:
-                self._propagate_word_counts(conn, current_row["chapter_id"], current_row["project_id"])
                 self._mark_scene_family_analyses_stale_in_txn(
                     conn,
                     scene_id=scene_id,
@@ -1339,7 +1354,7 @@ class ManuscriptDBHelper:
             )
 
             if row:
-                self._propagate_word_counts(conn, row["chapter_id"], row["project_id"])
+                self._adjust_scene_ancestors(conn, row["chapter_id"], row["project_id"], -row["word_count"], now)
                 self._mark_scene_family_analyses_stale_in_txn(
                     conn,
                     scene_id=scene_id,
@@ -2044,6 +2059,7 @@ class ManuscriptDBHelper:
                                 entity_id=entity_id,
                             )
                 elif normalized_type == "scene":
+                    self._fetch_entity_row(conn, "project", row["project_id"], deleted=False)
                     parent = self._fetch_entity_row(conn, "chapter", row["chapter_id"], deleted=False)
                     if parent["project_id"] != row["project_id"]:
                         raise ConflictError(
@@ -2071,7 +2087,7 @@ class ManuscriptDBHelper:
                     entity_id=entity_id,
                 )
             if normalized_type == "scene":
-                self._propagate_word_counts(conn, row["chapter_id"], row["project_id"])
+                self._adjust_scene_ancestors(conn, row["chapter_id"], row["project_id"], row["word_count"], now)
                 self._mark_scene_family_analyses_stale_in_txn(
                     conn,
                     scene_id=entity_id,
@@ -2103,68 +2119,24 @@ class ManuscriptDBHelper:
     # Word-count propagation
     # ------------------------------------------------------------------
 
-    def _propagate_word_counts(self, conn: sqlite3.Connection, chapter_id: str, project_id: str) -> None:
-        """Cascade word counts: scenes -> chapter -> part (if any) -> project.
-
-        Must be called inside an existing transaction (receives the connection).
-        Bumps ``version`` and ``client_id`` on each parent so that optimistic
-        locking and sync triggers stay consistent with other mutations.
-        """
-        now = self._now()
-
-        # 1. Chapter word count = SUM of its non-deleted scenes
-        ch_wc_row = conn.execute(
-            "SELECT COALESCE(SUM(word_count), 0) AS wc "
-            "FROM manuscript_scenes WHERE chapter_id = ? AND deleted = 0",
-            (chapter_id,),
-        ).fetchone()
-        ch_wc = int(ch_wc_row["wc"]) if ch_wc_row else 0
-
-        conn.execute(
-            "UPDATE manuscript_chapters "
-            "SET word_count = ?, last_modified = ?, version = version + 1, client_id = ? "
-            "WHERE id = ?",
-            (ch_wc, now, self._client_id, chapter_id),
-        )
-
-        # 2. Determine if the chapter belongs to a part
-        ch_row = conn.execute(
-            "SELECT part_id FROM manuscript_chapters WHERE id = ?",
-            (chapter_id,),
-        ).fetchone()
-        part_id = ch_row["part_id"] if ch_row else None
-
-        if part_id:
-            # Part word count = SUM of its non-deleted chapters
-            part_wc_row = conn.execute(
-                "SELECT COALESCE(SUM(word_count), 0) AS wc "
-                "FROM manuscript_chapters WHERE part_id = ? AND deleted = 0",
-                (part_id,),
-            ).fetchone()
-            part_wc = int(part_wc_row["wc"]) if part_wc_row else 0
-
+    def _adjust_word_count(self, conn: Any, table: str, entity_id: str | None, delta: int, now: str) -> None:
+        """Apply a known descendant delta to one ancestor within the project write transaction."""
+        if entity_id and delta:
+            if table not in {"manuscript_chapters", "manuscript_parts", "manuscript_projects"}:
+                raise ValueError(f"Unknown word-count table: {table}")
             conn.execute(
-                "UPDATE manuscript_parts "
-                "SET word_count = ?, last_modified = ?, version = version + 1, client_id = ? "
-                "WHERE id = ?",
-                (part_wc, now, self._client_id, part_id),
+                f"UPDATE {table} SET word_count = word_count + ?, version = version + 1, "  # nosec B608
+                "last_modified = ?, client_id = ? WHERE id = ?",
+                (delta, now, self._client_id, entity_id),
             )
 
-        # 3. Project word count = SUM of its non-deleted scenes
-        #    (authoritative count from scenes, not double-counting via chapters/parts)
-        proj_wc_row = conn.execute(
-            "SELECT COALESCE(SUM(word_count), 0) AS wc "
-            "FROM manuscript_scenes WHERE project_id = ? AND deleted = 0",
-            (project_id,),
-        ).fetchone()
-        proj_wc = int(proj_wc_row["wc"]) if proj_wc_row else 0
-
-        conn.execute(
-            "UPDATE manuscript_projects "
-            "SET word_count = ?, last_modified = ?, version = version + 1, client_id = ? "
-            "WHERE id = ?",
-            (proj_wc, now, self._client_id, project_id),
-        )
+    def _adjust_scene_ancestors(self, conn: Any, chapter_id: str, project_id: str, delta: int, now: str) -> None:
+        """Update the chapter, its optional part, and the project without reading sibling scenes."""
+        if delta:
+            chapter = conn.execute("SELECT part_id FROM manuscript_chapters WHERE id = ?", (chapter_id,)).fetchone()
+            self._adjust_word_count(conn, "manuscript_chapters", chapter_id, delta, now)
+            self._adjust_word_count(conn, "manuscript_parts", chapter["part_id"], delta, now)
+            self._adjust_word_count(conn, "manuscript_projects", project_id, delta, now)
 
     # ------------------------------------------------------------------
     # Project structure
@@ -2364,6 +2336,9 @@ class ManuscriptDBHelper:
             stale_project_ids: set[str] = set()
             stale_chapter_ids: set[str] = set()
 
+            # The API accepts multiple moves of the same chapter in one batch.
+            part_by_chapter = {row["id"]: row["part_id"] for row in current_rows} if entity_type == "chapter" else {}
+            part_deltas: dict[str, int] = {}
             for item, row in zip(items, current_rows, strict=True):
                 item_id = item["id"]
                 sort_order = item["sort_order"]
@@ -2373,18 +2348,26 @@ class ManuscriptDBHelper:
                 version_params = (expected_version,) if expected_version is not None else ()
 
                 if entity_type == "chapter" and "part_id" in item:
+                    old_part = part_by_chapter[item_id]
+                    new_part = item["part_id"]
+                    if old_part != new_part:
+                        if old_part:
+                            part_deltas[old_part] = part_deltas.get(old_part, 0) - row["word_count"]
+                        if new_part:
+                            part_deltas[new_part] = part_deltas.get(new_part, 0) + row["word_count"]
+                        part_by_chapter[item_id] = new_part
                     cur = conn.execute(
                         f"UPDATE {table} SET sort_order = ?, part_id = ?, "  # nosec B608
-                        "last_modified = ?, version = version + 1 "
+                        "last_modified = ?, client_id = ?, version = version + 1 "
                         f"WHERE id = ? AND deleted = 0{version_clause}",
-                        (sort_order, item["part_id"], now, item_id) + version_params,
+                        (sort_order, item["part_id"], now, self._client_id, item_id) + version_params,
                     )
                 else:
                     cur = conn.execute(
                         f"UPDATE {table} SET sort_order = ?, "  # nosec B608
-                        "last_modified = ?, version = version + 1 "
+                        "last_modified = ?, client_id = ?, version = version + 1 "
                         f"WHERE id = ? AND deleted = 0{version_clause}",
-                        (sort_order, now, item_id) + version_params,
+                        (sort_order, now, self._client_id, item_id) + version_params,
                     )
 
                 if cur.rowcount == 0:
@@ -2403,6 +2386,8 @@ class ManuscriptDBHelper:
                 else:
                     stale_project_ids.add(row["project_id"])
 
+            for part_id, delta in part_deltas.items():
+                self._adjust_word_count(conn, "manuscript_parts", part_id, delta, now)
             for chapter_id in stale_chapter_ids:
                 self._mark_analyses_stale_in_txn(conn, "chapter", chapter_id)
             for project_id in stale_project_ids:
@@ -3674,8 +3659,8 @@ class ManuscriptDBHelper:
             ).fetchall()
             texts = {row["id"]: row["excerpt"] or "" for row in rows}
             for key in batch:
-                # Body edits (including JSON-only changes) bump the chapter
-                # revision via _propagate_word_counts. Scene title edits do not.
+                # update_scene advances the chapter revision for body edits, including
+                # JSON-only changes, while a cosmetic scene title edit leaves it intact.
                 identity = (key["id"], key["chapter_id"], key["version"])
                 digest.update(json.dumps(identity).encode("ascii"))
                 part = ("\n\n" if parts else "") + texts[key["id"]]
