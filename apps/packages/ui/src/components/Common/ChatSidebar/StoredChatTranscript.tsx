@@ -3,7 +3,7 @@ import { useChatTurnSizes } from "@/hooks/useChatTurnSizes";
 import { Image } from "antd";
 import { useTranslation } from "react-i18next";
 import type { Message } from "@/db/dexie/types";
-import { formatChatMessageAuthorName } from "@/utils/chat-model-label";
+import { formatChatMessageAuthorName, resolveStoredReplyModel } from "@/utils/chat-model-label";
 import { ChatTranscriptLog, ChatTranscriptTurn } from "@/components/Common/ChatTranscriptLog";
 import { MarkdownPreview } from "@/components/Common/MarkdownPreview";
 
@@ -56,7 +56,7 @@ export function StoredChatTranscript({ messages }: { messages: readonly Message[
           defaultValue: row.role,
         });
         const model = row.role === "assistant"
-          ? formatChatMessageAuthorName(row.modelName || row.modelId)
+          ? formatChatMessageAuthorName(resolveStoredReplyModel(row))
           : "";
         const name = row.role === "assistant"
           ? formatChatMessageAuthorName(row.name)

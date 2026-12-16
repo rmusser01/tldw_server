@@ -17,6 +17,23 @@ beforeAll(async () => {
   await i18n.init({ lng: "en", resources: {}, interpolation: { escapeValue: false } })
 })
 
+it("names stored replies with the recorded model and keeps placeholders out of the outline", () => {
+  const base = { history_id: "chat", createdAt: 1, role: "assistant", name: "Cedar", content: "Text" }
+  const messages = [
+    { ...base, id: "1", modelName: "Cedar", metadataExtra: { model_id: "tldw:recorded" }, generationInfo: { model: "old" } },
+    { ...base, id: "2", modelId: "requested", generationInfo: { routing: { resolved_model: "tldw:routed" } } },
+    { ...base, id: "3", modelName: "tldw:auto", modelId: "unknown" },
+    { ...base, id: "4", role: "user", name: "You", metadataExtra: { model_id: "irrelevant" } }
+  ]
+  render(<I18nextProvider i18n={i18n}><StoredChatTranscript messages={messages} /></I18nextProvider>)
+  const turns = screen.getAllByRole("article")
+  expect(turns[0]).toHaveAccessibleName(/Cedar, recorded, .*1 of 4/)
+  expect(turns[1]).toHaveAccessibleName(/Cedar, routed, .*2 of 4/)
+  expect(turns[2]).not.toHaveAccessibleName(/auto|unknown/)
+  expect(turns[3]).not.toHaveAccessibleName(/irrelevant/)
+  expect(screen.getAllByRole("heading", { level: 2 })[0]).toHaveTextContent("Cedar, recorded")
+})
+
 it("applies reading sizes to stored user and assistant Markdown only", async () => {
   const messages = ["user", "assistant", "system", "tool"].map(role => ({
     role, id: role, history_id: "chat", createdAt: 1, name: role, content: "**" + role + " text**"

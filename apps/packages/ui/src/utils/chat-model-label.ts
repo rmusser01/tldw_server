@@ -101,3 +101,54 @@ export const formatChatMessageAuthorName = (name: unknown): string => {
   if (!/^tldw:/i.test(raw) && !parts.provider) return raw
   return removeModelSuffix(parts.modelId.replace(ACCOUNT_MODEL_PATH, ""))
 }
+
+export const validReplyModelId = (value: unknown): string | undefined => {
+  const model =
+    typeof value === "string" ? value.trim() : ""
+  if (
+    model &&
+    [...model].length <= 256 &&
+    !/[\p{C}\p{Z}]/u.test(model.replaceAll(" ", ""))
+  )
+    return model
+}
+
+/** A router can record both the requested model and the one that answered. */
+export const resolveReplyModel = (
+  savedModel: unknown,
+  generationInfo: unknown,
+  ...legacy: unknown[]
+): string | undefined => {
+  const info = generationInfo as Record<string, unknown> | undefined
+  const routing = info?.routing as Record<string, unknown> | undefined
+  for (const candidate of [
+    savedModel,
+    info?.resolved_model,
+    info?.resolvedModel,
+    routing?.resolved_model,
+    routing?.resolvedModel,
+    info?.model,
+    info?.model_name,
+    routing?.model,
+    ...legacy
+  ]) {
+    const id = validReplyModelId(candidate)
+    if (!id) continue
+    const label = formatChatMessageAuthorName(id).toLowerCase()
+    if (!label || label === "auto" || label === "unknown") continue
+    return candidate === savedModel ? id : removeModelSuffix(id.replace(ACCOUNT_MODEL_PATH, ""))
+  }
+}
+
+export const resolveStoredReplyModel = (row: {
+  metadataExtra?: Record<string, unknown>
+  generationInfo?: unknown
+  modelName?: string
+  modelId?: string
+  name?: string
+}) => resolveReplyModel(
+  row.metadataExtra?.model_id,
+  row.generationInfo,
+  row.modelName === row.name ? undefined : row.modelName,
+  row.modelId
+)

@@ -11,6 +11,7 @@
  * - Swipes (multiple AI responses to same parent) shown as expandable node groups
  */
 
+import { resolveStoredReplyModel } from '@/utils/chat-model-label'
 import { Message, HistoryInfo } from '@/db/dexie/types'
 import { db } from '@/db/dexie/schema'
 
@@ -225,7 +226,9 @@ export class TimelineGraphBuilder {
         message_ids: [message.id],
         is_current: message.history_id === currentHistoryId,
         sender_name: message.name,
-        model: message.modelName || message.modelId,
+        model: message.role === 'assistant'
+          ? resolveStoredReplyModel(message)
+          : message.modelName || message.modelId,
         has_swipes: this.hasSwipes(message.id, swipeGroups),
         swipe_count: this.getSwipeCount(message.id, swipeGroups),
         is_swipe: isSwipe,

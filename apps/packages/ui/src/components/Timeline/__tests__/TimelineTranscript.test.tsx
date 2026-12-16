@@ -20,7 +20,7 @@ vi.mock("@/db/dexie/schema", () => ({
     messages: {
       where: () => ({ equals: () => ({ toArray: async () => [
         { id: "a", role: "user", createdAt: 1, content: "Explain", history_id: "chat" },
-        { id: "b", role: "assistant", modelName: "Atlas", createdAt: 2, parent_message_id: "a", content: "# First", history_id: "chat" },
+        { id: "b", role: "assistant", name: "Cedar", modelName: "Cedar", metadataExtra: { model_id: "tldw:Atlas" }, createdAt: 2, parent_message_id: "a", content: "# First", history_id: "chat" },
         { id: "c", role: "assistant", modelId: "tldw:Birch", createdAt: 3, parent_message_id: "a", content: "**Second**", history_id: "chat" }
       ] }) })
     }
@@ -52,7 +52,7 @@ it("reads timeline messages, alternatives and matching results without the canva
   const turns = within(list).getAllByRole("article")
   expect(turns).toHaveLength(3)
   expect(turns[0]).toHaveAccessibleName(/You.*1 of 3/)
-  expect(turns[1]).toHaveAccessibleName(/Assistant.*Atlas.*2 of 3/)
+  expect(turns[1]).toHaveAccessibleName(/Assistant.*Cedar, Atlas.*2 of 3/)
   expect(turns[2]).toHaveAccessibleName(/Assistant.*Birch.*3 of 3/)
   expect(within(list).getAllByRole("heading", { level: 2 })).toHaveLength(3)
   await within(list).findByRole("heading", { level: 3, name: "First" })

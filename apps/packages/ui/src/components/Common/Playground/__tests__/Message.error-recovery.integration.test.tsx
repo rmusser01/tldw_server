@@ -1616,7 +1616,7 @@ describe("PlaygroundMessage recorded response presentation", () => {
           totalMessages={16}
           name="Iris"
           modelName="Iris"
-          generationInfo={{ model: "older-model" }}
+          generationInfo={{ model: "older-model", resolved_model: "older-resolved-model" }}
           metadataExtra={{ model_id: "custom_openai_api:recorded-model", generation_status: "complete" }}
         />
       )
@@ -1628,6 +1628,15 @@ describe("PlaygroundMessage recorded response presentation", () => {
       expect(reply).toHaveFocus()
     }
   )
+
+  it.each([
+    { model: "requested", resolved_model: "tldw:actual" },
+    { model_name: "auto", routing: { resolvedModel: "tldw:actual" } },
+    { model: "requested", resolvedModel: "", routing: { resolved_model: "tldw:actual" } }
+  ])("announces the routed reply model instead of the request: %j", generationInfo => {
+    render(<PlaygroundMessage {...baseProps} generationInfo={generationInfo} />)
+    expect(screen.getByRole("article")).toHaveAccessibleName("Assistant message 1 of 1, model actual")
+  })
 
   it("includes the model saved by older routing metadata in the reply label", () => {
     render(

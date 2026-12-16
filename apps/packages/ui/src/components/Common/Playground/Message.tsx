@@ -23,9 +23,7 @@ import { useTranslation } from "react-i18next"
 import { useTTS, type TtsClipMeta } from "@/hooks/useTTS"
 import { useChatMoodBadgePreference } from "@/hooks/useChatMoodBadgePreference"
 import { tagColors } from "@/utils/color"
-import { removeModelSuffix } from "@/db/dexie/models"
-import { formatChatMessageAuthorName } from "@/utils/chat-model-label"
-import { isAutoModelId } from "@/utils/resolve-api-provider"
+import { formatChatMessageAuthorName, resolveReplyModel } from "@/utils/chat-model-label"
 import {
   parseReasoning, isReasoningStarted, isReasoningOnlyResponse, MISSING_FINAL_ANSWER_MESSAGE
 } from "@/libs/reasoning"
@@ -664,22 +662,10 @@ const PlaygroundMessageImpl = (props: Props) => {
   const savedPartialCopy = savedPartialStatus
     ? savedPartialStatusCopy[savedPartialStatus]
     : liveOutputLimited ? savedPartialStatusCopy.lengthLive : null
-  const resolvedResponseModel = React.useMemo(() => {
-    if (savedGeneration?.model) return savedGeneration.model
-    const info = props.generationInfo as Record<string, unknown> | undefined
-    if (!info) return null
-    const raw =
-      info.model ??
-      info.model_name ??
-      info.resolved_model ??
-      info.resolvedModel ??
-      (info.routing as Record<string, unknown> | undefined)?.resolved_model ??
-      (info.routing as Record<string, unknown> | undefined)?.model
-    if (typeof raw !== "string" || raw.trim().length === 0) return null
-    return removeModelSuffix(
-      raw.trim().replace(/accounts\/[^/]+\/models\//g, "")
-    )
-  }, [props.generationInfo, savedGeneration])
+  const resolvedResponseModel = React.useMemo(
+    () => resolveReplyModel(savedGeneration?.model, props.generationInfo),
+    [props.generationInfo, savedGeneration?.model]
+  )
   const messageUsage = React.useMemo(
     () => resolveMessageUsage(props.generationInfo),
     [props.generationInfo]
@@ -2513,9 +2499,7 @@ const PlaygroundMessageImpl = (props: Props) => {
   const replyModelLabel = messageRole === "assistant"
     ? formatChatMessageAuthorName(resolvedResponseModel)
     : ""
-  const articleAriaLabel = replyModelLabel &&
-    replyModelLabel.toLowerCase() !== "unknown" &&
-    !isAutoModelId(replyModelLabel)
+  const articleAriaLabel = replyModelLabel
     ? t("playground:replyModelAriaLabel", "{{message}}, model {{model}}", {
         message: messageAriaLabel,
         model: replyModelLabel
