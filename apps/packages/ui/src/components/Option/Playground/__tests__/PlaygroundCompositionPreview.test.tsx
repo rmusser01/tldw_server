@@ -126,9 +126,9 @@ describe("PlaygroundCompositionPreview", () => {
     expect(within(region).getByText("Prompt")).toHaveClass("text-label");
     expect(within(region).getByText("Research brief")).toHaveClass("text-body");
     expect(within(region).getByText("System prompt")).toHaveClass("text-caption");
-    expect(within(region).getByText("Show composition details")).toHaveClass(
-      "text-caption",
-    );
+    const label = within(region).getByText("Show composition details");
+    expect(label.closest("button")).toHaveClass("text-control");
+    expect(label).not.toHaveClass("text-caption");
     expect(within(region).getByText("Research Persona")).toBeInTheDocument();
     expect(within(region).getAllByText("openai:gpt-4.1-mini")).toHaveLength(2);
     expect(
@@ -173,9 +173,12 @@ describe("PlaygroundCompositionPreview", () => {
 
     expect(screen.queryByText("Launch notes")).not.toBeInTheDocument();
 
-    fireEvent.click(
-      screen.getByRole("button", { name: "Show composition details" }),
+    const toggle = screen.getByRole("button", { name: "Show composition details" });
+    expect(toggle).toHaveClass("min-h-11", "sm:min-h-8", "rounded-lg", "text-control");
+    expect(screen.getByRole("button", { name: "Collapse Request preview" })).toHaveClass(
+      "h-11", "w-11", "sm:h-8", "sm:w-8", "rounded-lg",
     );
+    fireEvent.click(toggle);
 
     expect(screen.getByText("Context stack")).toHaveClass("text-label");
     expect(screen.getByText("Context footprint")).toHaveClass("text-label");

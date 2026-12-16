@@ -341,6 +341,12 @@ describe("PlaygroundContextRail first-slice controls", () => {
       },
     });
 
+    for (const name of ["Clear instructions", "Clear files", "Add sources from Search & Context"]) {
+      expect(screen.getByRole("button", { name })).toHaveClass(
+        "min-h-11", "sm:min-h-8", "[@media(pointer:coarse)]:min-h-11",
+        "rounded-lg", "text-control", "[overflow-wrap:anywhere]",
+      );
+    }
     fireEvent.click(screen.getByRole("button", { name: "Clear instructions" }));
     fireEvent.click(
       screen.getByRole("button", { name: "Add sources from Search & Context" }),
@@ -433,7 +439,9 @@ describe("PlaygroundContextRail first-slice controls", () => {
       ],
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Disable web search" }));
+    const disable = screen.getByRole("button", { name: "Disable web search" });
+    expect(disable).toHaveClass("h-11", "w-11", "sm:h-8", "sm:w-8", "rounded-lg");
+    fireEvent.click(disable);
     expect(onRemove).toHaveBeenCalledTimes(1);
   });
 

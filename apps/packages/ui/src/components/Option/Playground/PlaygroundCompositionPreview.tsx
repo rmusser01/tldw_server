@@ -245,7 +245,7 @@ export const PlaygroundCompositionPreview = ({
 
         <button
           type="button"
-          className={`mt-2 max-w-full gap-1 text-left ${cockpitRailStyles.action}`}
+          className={`mt-2 text-left ${cockpitRailStyles.action}`}
           aria-expanded={open}
           aria-controls={panelId}
           onClick={() => setOpen((value) => !value)}
@@ -255,7 +255,7 @@ export const PlaygroundCompositionPreview = ({
           ) : (
             <ChevronDown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           )}
-          <span className="min-w-0 break-words text-caption">{detailButtonLabel}</span>
+          <span className="min-w-0 break-words">{detailButtonLabel}</span>
         </button>
 
         {open ? (

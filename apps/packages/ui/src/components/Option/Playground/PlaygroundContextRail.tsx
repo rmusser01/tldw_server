@@ -391,7 +391,7 @@ export const PlaygroundContextRail = ({
                       {source.onOpen ? (
                         <button
                           type="button"
-                          className={cockpitRailStyles.clearAction}
+                          className={cockpitRailStyles.sourceAction}
                           aria-label={openLabel}
                           title={openLabel}
                           onClick={source.onOpen}
@@ -402,7 +402,7 @@ export const PlaygroundContextRail = ({
                       {source.onRemove ? (
                         <button
                           type="button"
-                          className={cockpitRailStyles.clearAction}
+                          className={cockpitRailStyles.sourceAction}
                           aria-label={removeLabel}
                           title={removeLabel}
                           onClick={source.onRemove}
