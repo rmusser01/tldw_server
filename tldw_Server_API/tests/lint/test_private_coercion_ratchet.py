@@ -193,7 +193,6 @@ PRIVATE_COERCER_BASELINE: dict[str, int] = {
     "tldw_Server_API/app/core/Web_Scraping/extraction/pipeline.py": 1,
     "tldw_Server_API/app/core/Web_Scraping/extraction/strategies/cluster.py": 1,
     "tldw_Server_API/app/core/Workflows/adapters/integration/messaging.py": 2,
-    "tldw_Server_API/app/core/Workflows/adapters/rag/search.py": 1,
     "tldw_Server_API/app/core/Workspaces/status_projection.py": 2,
     "tldw_Server_API/app/core/config.py": 6,
     "tldw_Server_API/app/core/startup_preflight.py": 1,
