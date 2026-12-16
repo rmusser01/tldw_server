@@ -38,6 +38,16 @@ use which RBAC scopes, roles, and rate-limit resources.
   snapshot/export workflows.
 - Logging helpers add request IDs to privilege operations.
 
+## Report size and freshness
+
+- Scoped requests select members before loading accounts, assigned roles and
+  grants. Summary reads recheck the effective grants and membership so that
+  expiry and direct edits take effect even within the cache TTL. Cache hits
+  skip deriving feature flags, scopes and buckets for those accounts.
+- Detail totals count every matching user and route method. Only the requested
+  window is expanded in user, scope, route and method order. The result window
+  and stored snapshot details remain capped at 50,000 rows.
+
 ## Extension Points
 
 - Add derived views in `service.py` when an admin UI needs a new rollup.
@@ -53,6 +63,7 @@ use which RBAC scopes, roles, and rate-limit resources.
   `tests/Privileges/test_privilege_schema_aliases.py`.
 - Cache/snapshot behavior: `tests/Privileges/test_privilege_cache.py` and
   `tests/Privileges/test_privilege_snapshot_retention.py`.
+- Scoped reads and bounded detail generation: `tests/Privileges/test_privilege_scoped_pages.py`.
 
 ## Gotchas
 

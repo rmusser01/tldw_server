@@ -16,11 +16,13 @@ from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
 from tldw_Server_API.app.core.AuthNZ.privilege_catalog import PrivilegeCatalog, ScopeEntry, load_catalog
 from tldw_Server_API.app.core.AuthNZ.settings import is_single_user_mode, is_single_user_profile_mode
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import get_single_user_instance
+from tldw_Server_API.app.core.DB_Management import privilege_map_reads as reads
 from tldw_Server_API.app.core.PrivilegeMaps.cache import get_privilege_cache
 from tldw_Server_API.app.core.PrivilegeMaps.introspection import (
     RouteMetadata,
     collect_privilege_route_registry,
 )
+from tldw_Server_API.app.core.PrivilegeMaps.snapshots import MAX_SNAPSHOT_DETAIL_ROWS
 from tldw_Server_API.app.core.PrivilegeMaps.trends import PrivilegeTrendStore, get_privilege_trend_store
 
 RESOURCE_FALLBACK = "uncategorized"
@@ -114,20 +116,24 @@ class PrivilegeMapService:
         except _PRIVILEGE_MAP_COERCE_EXCEPTIONS:
             return "static"
 
-    def _compute_user_signature(self, users: Sequence[dict[str, Any]]) -> str:
-        serializable: list[dict[str, Any]] = []
-        for user in sorted(users, key=lambda u: str(u.get("id"))):
-            serializable.append(
-                {
-                    "id": str(user.get("id")),
-                    "roles": sorted(user.get("roles", [])),
-                    "permissions": sorted(user.get("permissions", [])),
-                    "scopes": sorted(user.get("allowed_scopes", [])),
-                    "feature_flags": sorted(user.get("feature_flags", [])),
-                }
-            )
-        payload = json.dumps(serializable, sort_keys=True, separators=(",", ":"))
-        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    @staticmethod
+    def _compute_user_signature(
+        users: Sequence[dict[str, Any]], memberships: Sequence[dict[str, Any]] = ()
+    ) -> str:
+        # The cache generation alone does not account for time-based expirations.
+        # Accounts arrive in ID order, with sorted effective roles and grants.
+        digest = hashlib.sha256()
+        for user in users:
+            digest.update(repr((
+                user["id"], user.get("username"), user["roles"],
+                user["permissions"], user.get("denied_permissions"),
+            )).encode())
+        for membership in memberships:
+            digest.update(repr((
+                membership["team_id"], membership["user_id"],
+                membership.get("team_name"), membership.get("org_id"),
+            )).encode())
+        return digest.hexdigest()
 
     def _summary_cache_key(
         self,
@@ -183,10 +189,9 @@ class PrivilegeMapService:
         since: datetime | None,
         org_id: str | None = None,
     ) -> dict[str, Any]:
-        users = await self._fetch_users()
-        if org_id:
-            users = await self._filter_users_for_org(users, org_id=org_id)
-        users_signature = self._compute_user_signature(users)
+        users = await self._scoped_users(org_id=org_id, expand=False)
+        memberships = await self._fetch_team_memberships(org_id=org_id) if group_by == "team" else []
+        users_signature = self._compute_user_signature(users, memberships)
         cache_key = self._summary_cache_key(
             scope="org",
             group_by=group_by,
@@ -199,10 +204,11 @@ class PrivilegeMapService:
             base_payload = self._coerce_summary_payload(cached)
         else:
             generated_at = self._normalize_timestamp(datetime.now(timezone.utc))
+            self._expand_users(users)
             if group_by == "resource":
                 buckets = self._group_by_resource(users)
             elif group_by == "team":
-                buckets = await self._group_by_team(users)
+                buckets = self._group_by_team(users, memberships)
             else:
                 buckets = self._group_by_role(users)
             base_payload = {
@@ -262,23 +268,21 @@ class PrivilegeMapService:
         role_filter: str | None,
         org_id: str | None = None,
     ) -> dict[str, Any]:
-        users = await self._fetch_users()
-        if org_id:
-            users = await self._filter_users_for_org(users, org_id=org_id)
-        items = self._build_detail_items(
+        users = await self._scoped_users(org_id=org_id)
+        return self._paginate_detail(
             users,
+            page=page,
+            page_size=page_size,
             resource_filter=resource,
             dependency_filter=dependency,
             role_filter=role_filter,
         )
-        return self._paginate_detail(items, page=page, page_size=page_size)
 
     async def get_team_summary(
         self,
         *, team_id: str, group_by: str, include_trends: bool, since: datetime | None
     ) -> dict[str, Any]:
-        users = await self._fetch_users()
-        team_users = await self._filter_users_for_team(users, team_id=team_id)
+        team_users = await self._scoped_users(team_id=team_id, expand=False)
         users_signature = self._compute_user_signature(team_users)
         cache_key = self._summary_cache_key(
             scope="team",
@@ -292,6 +296,7 @@ class PrivilegeMapService:
             base_payload = self._coerce_summary_payload(cached)
         else:
             generated_at = self._normalize_timestamp(datetime.now(timezone.utc))
+            self._expand_users(team_users)
             if group_by == "resource":
                 buckets = self._group_by_resource(team_users)
             else:
@@ -353,16 +358,15 @@ class PrivilegeMapService:
         dependency: str | None,
         role_filter: str | None,
     ) -> dict[str, Any]:
-        users = await self._fetch_users()
-        team_users = await self._filter_users_for_team(users, team_id=team_id)
-        items = self._build_detail_items(
+        team_users = await self._scoped_users(team_id=team_id)
+        return self._paginate_detail(
             team_users,
+            page=page,
+            page_size=page_size,
             resource_filter=resource,
             dependency_filter=dependency,
             role_filter=role_filter,
-            restrict_to_team=team_id,
         )
-        return self._paginate_detail(items, page=page, page_size=page_size)
 
     async def get_user_detail(
         self,
@@ -372,12 +376,10 @@ class PrivilegeMapService:
         page_size: int,
         resource: str | None,
     ) -> dict[str, Any]:
-        users = await self._fetch_users()
-        filtered = [u for u in users if str(u["id"]) == str(user_id)]
+        filtered = await self._fetch_users(user_ids={str(user_id)})
         if not filtered:
             logger.debug("Privilege detail requested for unknown user_id={}", user_id)
-        items = self._build_detail_items(filtered, resource_filter=resource)
-        return self._paginate_detail(items, page=page, page_size=page_size)
+        return self._paginate_detail(filtered, page=page, page_size=page_size, resource_filter=resource)
 
     async def get_self_map(
         self,
@@ -385,8 +387,7 @@ class PrivilegeMapService:
         user_id: str,
         resource: str | None,
     ) -> dict[str, Any]:
-        users = await self._fetch_users()
-        filtered = [u for u in users if str(u["id"]) == str(user_id)]
+        filtered = await self._fetch_users(user_ids={str(user_id)})
         items = self._build_detail_items(filtered, resource_filter=resource)
         condensed_items = [
             {
@@ -424,20 +425,21 @@ class PrivilegeMapService:
         team_id: str | None,
         user_ids: Sequence[str] | None,
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-        users = await self._fetch_users()
         if target_scope == "team":
             if not team_id:
                 raise ValueError("team_id required for team scope snapshot")
-            users = await self._filter_users_for_team(users, team_id=team_id)
+            users = await self._scoped_users(team_id=team_id)
         elif target_scope == "org":
             if not org_id:
                 raise ValueError("org_id required for org scope snapshot")
-            users = await self._filter_users_for_org(users, org_id=org_id)
+            users = await self._scoped_users(org_id=org_id)
         elif target_scope == "user":
             target_ids = {str(uid) for uid in (user_ids or []) if uid}
             if not target_ids:
                 raise ValueError("user_ids required for user scope snapshot")
-            users = [user for user in users if str(user.get("id")) in target_ids]
+            users = await self._fetch_users(user_ids=target_ids)
+        else:
+            users = await self._fetch_users()
 
         scope_ids: set[str] = set()
         sensitivity_breakdown: dict[str, int] = defaultdict(int)
@@ -476,7 +478,7 @@ class PrivilegeMapService:
             users,
             resource_filter=resource,
             role_filter=role_filter,
-            restrict_to_team=restrict_to_team,
+            limit=MAX_SNAPSHOT_DETAIL_ROWS,
         )
 
     # --------------------------------------------------------------------- #
@@ -531,14 +533,35 @@ class PrivilegeMapService:
             description=scope.description,
         )
 
-    async def _fetch_users(self) -> list[dict[str, Any]]:
+    async def _scoped_users(
+        self, *, org_id: str | None = None, team_id: str | None = None, expand: bool = True
+    ) -> list[dict[str, Any]]:
+        if team_id is not None:
+            members = await self._fetch_team_memberships(team_id=team_id)
+        elif org_id:
+            members = await self._fetch_org_memberships(org_id=org_id)
+        else:
+            return await self._fetch_users(expand=expand)
+        return await self._fetch_users(user_ids={str(m["user_id"]) for m in members}, expand=expand)
+
+    def _expand_users(self, users: list[dict[str, Any]]) -> None:
+        """Derive the catalog projections only when detail or an uncached summary needs them."""
+        for user in users:
+            if "allowed_scopes" in user:
+                continue
+            user["feature_flags"] = self._feature_flags_for_user(user["roles"], user["permissions"])
+            user["allowed_scopes"] = self._resolve_scopes_for_user(
+                user["roles"], user["permissions"], denied_permissions=user["denied_permissions"]
+            )
+
+    async def _fetch_users(
+        self, *, user_ids: set[str] | None = None, expand: bool = True
+    ) -> list[dict[str, Any]]:
+        if user_ids is not None and not user_ids:
+            return []
         try:
             pool: DatabasePool = await get_db_pool()
-            rows = await pool.fetchall(
-                "SELECT id, username, role, is_active FROM users ORDER BY id"
-            )
-            if not rows:
-                raise ValueError("No users returned")
+            rows = await reads.accounts(pool, user_ids)
 
             base_users: dict[str, dict[str, Any]] = {}
             for row in rows:
@@ -558,34 +581,14 @@ class PrivilegeMapService:
                 }
 
             if not base_users:
+                if user_ids is not None and (rows or not is_single_user_mode()):
+                    return []
                 raise ValueError("No active users found")
 
             await self._hydrate_roles_and_permissions(pool, base_users)
-            users: list[dict[str, Any]] = []
-            for payload in base_users.values():
-                roles = payload.get("roles") or [payload.get("primary_role")]
-                roles = sorted({role for role in roles if role})
-                permissions = {perm for perm in payload.get("permissions", set()) if perm}
-                denied_permissions = {perm for perm in payload.get("denied_permissions", set()) if perm}
-                feature_flags = self._feature_flags_for_user(roles, permissions)
-                allowed_scopes = self._resolve_scopes_for_user(
-                    roles,
-                    permissions,
-                    denied_permissions=denied_permissions,
-                )
-                primary_role = roles[0] if roles else payload.get("primary_role", "user")
-                users.append(
-                    {
-                        "id": payload["id"],
-                        "username": payload["username"],
-                        "primary_role": primary_role,
-                        "roles": roles,
-                        "permissions": sorted(permissions),
-                        "feature_flags": feature_flags,
-                        "allowed_scopes": allowed_scopes,
-                        "denied_permissions": sorted(denied_permissions),
-                    }
-                )
+            users = list(base_users.values())
+            if expand:
+                self._expand_users(users)
             return users
         except _PRIVILEGE_MAP_NONCRITICAL_EXCEPTIONS as exc:
             if not is_single_user_mode():
@@ -595,6 +598,8 @@ class PrivilegeMapService:
 
         # Fallback: single-user-style profile or empty DB
         single_user = get_single_user_instance()
+        if user_ids is not None and str(single_user.id) not in user_ids:
+            return []
         default_role = (
             "admin"
             if is_single_user_profile_mode()
@@ -616,18 +621,11 @@ class PrivilegeMapService:
             }
         ]
 
-    async def _fetch_team_memberships(self) -> list[dict[str, Any]]:
+    async def _fetch_team_memberships(
+        self, *, team_id: str | None = None, org_id: str | None = None
+    ) -> list[dict[str, Any]]:
         try:
-            pool: DatabasePool = await get_db_pool()
-            rows = await pool.fetchall(
-                """
-                SELECT tm.team_id, tm.user_id, tm.role AS membership_role,
-                       tm.status AS membership_status,
-                       t.name AS team_name, t.org_id, t.is_active AS team_is_active
-                FROM team_members tm
-                JOIN teams t ON tm.team_id = t.id
-                """
-            )
+            rows = await reads.team_members(await get_db_pool(), team_id=team_id, org_id=org_id)
             memberships: list[dict[str, Any]] = []
             for row in rows:
                 record = self._row_to_dict(row)
@@ -642,18 +640,9 @@ class PrivilegeMapService:
             logger.debug("Unable to load team memberships: {}", exc)
             return []
 
-    async def _fetch_org_memberships(self) -> list[dict[str, Any]]:
+    async def _fetch_org_memberships(self, *, org_id: str) -> list[dict[str, Any]]:
         try:
-            pool: DatabasePool = await get_db_pool()
-            rows = await pool.fetchall(
-                """
-                SELECT om.org_id, om.user_id, om.role AS membership_role,
-                       om.status AS membership_status,
-                       o.is_active AS org_is_active
-                FROM org_members om
-                JOIN organizations o ON om.org_id = o.id
-                """
-            )
+            rows = await reads.org_members(await get_db_pool(), org_id)
             memberships: list[dict[str, Any]] = []
             for row in rows:
                 record = self._row_to_dict(row)
@@ -668,52 +657,15 @@ class PrivilegeMapService:
             logger.debug("Unable to load org memberships: {}", exc)
             return []
 
-    async def _filter_users_for_team(
-        self,
-        users: list[dict[str, Any]],
-        *,
-        team_id: str,
-    ) -> list[dict[str, Any]]:
-        memberships = await self._fetch_team_memberships()
-        user_ids = {
-            str(m["user_id"])
-            for m in memberships
-            if str(m.get("team_id")) == str(team_id)
-        }
-        if not user_ids:
-            return []
-        return [user for user in users if str(user["id"]) in user_ids]
-
-    async def _filter_users_for_org(
-        self,
-        users: list[dict[str, Any]],
-        *,
-        org_id: str,
-    ) -> list[dict[str, Any]]:
-        memberships = await self._fetch_org_memberships()
-        user_ids = {
-            str(m["user_id"])
-            for m in memberships
-            if str(m.get("org_id")) == str(org_id)
-        }
-        if not user_ids:
-            return []
-        return [user for user in users if str(user["id"]) in user_ids]
-
     async def _hydrate_roles_and_permissions(
         self,
         pool: DatabasePool,
         base_users: dict[str, dict[str, Any]],
     ) -> None:
+        ids = [user["id"] for user in base_users.values()]
         role_assignments: dict[str, set[str]] = defaultdict(set)
         try:
-            rows = await pool.fetchall(
-                """
-                SELECT ur.user_id, r.name AS role_name, ur.expires_at
-                FROM user_roles ur
-                JOIN roles r ON ur.role_id = r.id
-                """
-            )
+            rows = await reads.assignments(pool, ids)
             for row in rows:
                 record = self._row_to_dict(row)
                 if not record:
@@ -729,16 +681,14 @@ class PrivilegeMapService:
         except _PRIVILEGE_MAP_NONCRITICAL_EXCEPTIONS as exc:
             logger.debug("Unable to load role assignments: {}", exc)
 
+        names: set[str] = set()
+        for user_id, user in base_users.items():
+            user["roles"] = sorted(role_assignments[user_id]) or [user["primary_role"]]
+            user["primary_role"] = user["roles"][0]
+            names.update(user["roles"])
         role_permissions: dict[str, set[str]] = defaultdict(set)
         try:
-            rows = await pool.fetchall(
-                """
-                SELECT r.name AS role_name, p.name AS permission_name
-                FROM role_permissions rp
-                JOIN roles r ON rp.role_id = r.id
-                JOIN permissions p ON rp.permission_id = p.id
-                """
-            )
+            rows = await reads.role_permissions(pool, sorted(names))
             for row in rows:
                 record = self._row_to_dict(row)
                 if not record:
@@ -753,13 +703,7 @@ class PrivilegeMapService:
         user_permissions_allow: dict[str, set[str]] = defaultdict(set)
         user_permissions_deny: dict[str, set[str]] = defaultdict(set)
         try:
-            rows = await pool.fetchall(
-                """
-                SELECT up.user_id, p.name AS permission_name, up.granted, up.expires_at
-                FROM user_permissions up
-                JOIN permissions p ON up.permission_id = p.id
-                """
-            )
+            rows = await reads.direct_permissions(pool, ids)
             for row in rows:
                 record = self._row_to_dict(row)
                 if not record:
@@ -778,15 +722,14 @@ class PrivilegeMapService:
             logger.debug("Unable to load direct user permissions: {}", exc)
 
         for user_id, payload in base_users.items():
-            roles = sorted(role_assignments.get(user_id, set())) or [payload.get("primary_role")]
-            payload["roles"] = roles
+            roles = payload["roles"]
             perms: set[str] = set(user_permissions_allow.get(user_id, set()))
             for role in roles:
                 perms.update(role_permissions.get(role, set()))
             denied_permissions = set(user_permissions_deny.get(user_id, set()))
             perms.difference_update(denied_permissions)
-            payload["permissions"] = perms
-            payload["denied_permissions"] = denied_permissions
+            payload["permissions"] = sorted(perms)
+            payload["denied_permissions"] = sorted(denied_permissions)
 
     def _feature_flags_for_user(
         self,
@@ -905,10 +848,15 @@ class PrivilegeMapService:
             )
         return results
 
-    async def _group_by_team(self, users: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        memberships = await self._fetch_team_memberships()
+    def _group_by_team(
+        self, users: list[dict[str, Any]], memberships: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        by_id = {str(user["id"]): user for user in users}
         by_team: dict[str, dict[str, Any]] = {}
         for entry in memberships:
+            user = by_id.get(str(entry["user_id"]))
+            if user is None:
+                continue
             team_id = str(entry.get("team_id"))
             team = by_team.setdefault(
                 team_id,
@@ -922,18 +870,15 @@ class PrivilegeMapService:
                 },
             )
             team["users"].add(str(entry.get("user_id")))
-            user = next((u for u in users if str(u["id"]) == str(entry.get("user_id"))), None)
-            if user:
-                team_scopes = set(user.get("allowed_scopes", set()))
-                team["scopes"].update(team_scopes)
-                for scope_id in team_scopes:
-                    scope_entry = self._scope_lookup.get(scope_id)
-                    if not scope_entry:
-                        continue
-                    for route_meta in self._routes_for_scope(scope_entry):
-                        for method in route_meta.methods_or_any:
-                            team["endpoints"].add((route_meta.path, method))
-
+            team_scopes = set(user.get("allowed_scopes", set()))
+            team["scopes"].update(team_scopes)
+            for scope_id in team_scopes:
+                scope_entry = self._scope_lookup.get(scope_id)
+                if not scope_entry:
+                    continue
+                for route_meta in self._routes_for_scope(scope_entry):
+                    for method in route_meta.methods_or_any:
+                        team["endpoints"].add((route_meta.path, method))
         buckets: list[dict[str, Any]] = []
         for team in by_team.values():
             endpoint_count = len(team["endpoints"]) if team["endpoints"] else len(team["scopes"])
@@ -1014,104 +959,102 @@ class PrivilegeMapService:
         resource_filter: str | None,
         dependency_filter: str | None = None,
         role_filter: str | None = None,
-        restrict_to_team: str | None = None,
+        limit: int | None = None,
     ) -> list[dict[str, Any]]:
-        items: list[dict[str, Any]] = []
-        resource_filter_lower = resource_filter.lower() if resource_filter else None
-        dependency_filter_lower = dependency_filter.lower() if dependency_filter else None
-        normalized_role_filter = self._normalize_role_name(role_filter) if role_filter else None
-        for user in users:
-            role = user.get("primary_role") or "user"
-            if normalized_role_filter and self._normalize_role_name(role) != normalized_role_filter:
-                continue
-            allowed_scopes = user.get("allowed_scopes", set())
-            feature_flags = user.get("feature_flags", set())
-            for scope in self.catalog.scopes:
-                route_entries = self._routes_for_scope(scope)
-                for route_meta in route_entries:
-                    tag_values: list[str] = list(scope.resource_tags or [])
-                    tag_values.extend(list(route_meta.tags or ()))
-                    if not tag_values:
-                        tag_values = [RESOURCE_FALLBACK]
-                    if resource_filter_lower and resource_filter_lower not in {t.lower() for t in tag_values}:
-                        continue
-                    normalized_tag_values = list(dict.fromkeys(tag_values))
-                    for method in route_meta.methods_or_any:
-                        status = "allowed"
-                        blocked_reason = None
-                        if scope.feature_flag_id and scope.feature_flag_id not in feature_flags:
-                            status = "blocked"
-                            blocked_reason = "feature_flag_disabled"
-                        elif scope.id not in allowed_scopes:
-                            status = "blocked"
-                            blocked_reason = "missing_scope"
-
-                        dependency_entries = [
-                            {
-                                "id": dep.id,
-                                "type": dep.type,
-                                "module": dep.module,
-                            }
-                            for dep in route_meta.dependencies
-                        ]
-                        rate_limit_entries = [
-                            {
-                                "id": f"ratelimit.{resource}",
-                                "type": "rate_limit",
-                                "module": None,
-                            }
-                            for resource in route_meta.rate_limit_resources
-                        ]
-                        if dependency_filter_lower:
-                            candidate_ids = {entry["id"].lower() for entry in dependency_entries}
-                            candidate_ids.update(entry["id"].lower() for entry in rate_limit_entries)
-                            if dependency_filter_lower not in candidate_ids:
-                                continue
-
-                        dependency_payload = dependency_entries + rate_limit_entries
-                        source_module = None
-                        if route_meta.endpoint:
-                            source_module = route_meta.endpoint.rsplit(".", 1)[0]
-
-                        if len(items) >= MAX_DETAIL_ROWS:
-                            logger.warning(
-                                "Privilege detail generation reached configured cap of {} rows",
-                                MAX_DETAIL_ROWS,
-                            )
-                            return items
-
-                        items.append(
-                            {
-                                "user_id": str(user.get("id")),
-                                "user_name": user.get("username") or "",
-                                "role": role,
-                                "endpoint": route_meta.path,
-                                "method": method,
-                                "privilege_scope_id": scope.id,
-                                "feature_flag_id": scope.feature_flag_id,
-                                "sensitivity_tier": scope.sensitivity_tier,
-                                "ownership_predicates": scope.ownership_predicates or [],
-                                "status": status,
-                                "blocked_reason": blocked_reason,
-                                "dependencies": dependency_payload,
-                                "dependency_sources": list(route_meta.dependency_sources),
-                                "rate_limit_class": scope.rate_limit_class,
-                                "rate_limit_resources": list(route_meta.rate_limit_resources),
-                                "source_module": source_module,
-                                "summary": route_meta.summary or route_meta.description or scope.description,
-                                "tags": normalized_tag_values,
-                            }
-                        )
+        total, items = self._detail_window(
+            users, start=0, stop=MAX_DETAIL_ROWS if limit is None else min(MAX_DETAIL_ROWS, limit),
+            resource_filter=resource_filter, dependency_filter=dependency_filter, role_filter=role_filter,
+        )
+        if total > len(items):
+            logger.warning("Privilege detail generation capped at {} of {} rows", len(items), total)
         return items
+
+    def _detail_window(
+        self,
+        users: Sequence[dict[str, Any]],
+        *,
+        start: int,
+        stop: int,
+        resource_filter: str | None,
+        dependency_filter: str | None,
+        role_filter: str | None,
+    ) -> tuple[int, list[dict[str, Any]]]:
+        """Match each dimension once, then expand only the requested user-major range."""
+        if role_filter:
+            role = self._normalize_role_name(role_filter)
+            users = [u for u in users if self._normalize_role_name(u.get("primary_role")) == role]
+        if not users:
+            return 0, []
+        resource = resource_filter.lower() if resource_filter else None
+        dependency = dependency_filter.lower() if dependency_filter else None
+        routes: list[tuple[ScopeEntry, RouteMetadata, str, list[str]]] = []
+        for scope in self.catalog.scopes:
+            for route in self._routes_for_scope(scope):
+                tags = list(dict.fromkeys([*(scope.resource_tags or ()), *route.tags])) or [RESOURCE_FALLBACK]
+                if resource and resource not in {t.lower() for t in tags}:
+                    continue
+                if dependency:
+                    candidates = {d.id.lower() for d in route.dependencies}
+                    candidates.update(f"ratelimit.{r}".lower() for r in route.rate_limit_resources)
+                    if dependency not in candidates:
+                        continue
+                routes.extend((scope, route, method, tags) for method in route.methods_or_any)
+
+        total = len(users) * len(routes)
+        items = []
+        for index in range(start, min(stop, total)):
+            user_index, route_index = divmod(index, len(routes))
+            items.append(self._detail_item(users[user_index], *routes[route_index]))
+        return total, items
+
+    @staticmethod
+    def _detail_item(
+        user: dict[str, Any], scope: ScopeEntry, route: RouteMetadata, method: str, tags: list[str]
+    ) -> dict[str, Any]:
+        """Expand the route metadata for one retained detail."""
+        blocked_reason = None
+        if scope.feature_flag_id and scope.feature_flag_id not in user.get("feature_flags", ()):
+            blocked_reason = "feature_flag_disabled"
+        elif scope.id not in user.get("allowed_scopes", ()):
+            blocked_reason = "missing_scope"
+        dependencies: list[dict[str, str | None]] = [
+            {"id": d.id, "type": d.type, "module": d.module} for d in route.dependencies
+        ]
+        dependencies.extend(
+            {"id": f"ratelimit.{r}", "type": "rate_limit", "module": None}
+            for r in route.rate_limit_resources
+        )
+        return {
+            "user_id": str(user.get("id")),
+            "user_name": user.get("username") or "",
+            "role": user.get("primary_role") or "user",
+            "endpoint": route.path,
+            "method": method,
+            "privilege_scope_id": scope.id,
+            "feature_flag_id": scope.feature_flag_id,
+            "sensitivity_tier": scope.sensitivity_tier,
+            "ownership_predicates": scope.ownership_predicates or [],
+            "status": "blocked" if blocked_reason else "allowed",
+            "blocked_reason": blocked_reason,
+            "dependencies": dependencies,
+            "dependency_sources": list(route.dependency_sources),
+            "rate_limit_class": scope.rate_limit_class,
+            "rate_limit_resources": list(route.rate_limit_resources),
+            "source_module": route.endpoint.rsplit(".", 1)[0] if route.endpoint else None,
+            "summary": route.summary or route.description or scope.description,
+            "tags": tags,
+        }
 
     def _paginate_detail(
         self,
-        items: Sequence[dict[str, Any]],
+        users: Sequence[dict[str, Any]],
         *,
         page: int,
         page_size: int,
+        resource_filter: str | None,
+        dependency_filter: str | None = None,
+        role_filter: str | None = None,
     ) -> dict[str, Any]:
-        total_items = len(items)
         if page_size > MAX_DETAIL_ROWS:
             raise PaginationLimitExceeded("Requested page_size exceeds maximum allowed rows.")
         if page_size <= 0:
@@ -1121,8 +1064,10 @@ class PrivilegeMapService:
         start = (page - 1) * page_size
         if start >= MAX_DETAIL_ROWS:
             raise PaginationLimitExceeded("Requested pagination exceeds allowed result window.")
-        end = min(start + page_size, len(items))
-        paginated = items[start:end]
+        total_items, paginated = self._detail_window(
+            users, start=start, stop=min(start + page_size, MAX_DETAIL_ROWS),
+            resource_filter=resource_filter, dependency_filter=dependency_filter, role_filter=role_filter,
+        )
         total_pages = (total_items + page_size - 1) // page_size
         return {
             "catalog_version": self.catalog.version,

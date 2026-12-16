@@ -198,11 +198,12 @@ class PrivilegeSnapshotStore:
         scope_index = self._build_scope_index(summary)
         now_iso = self._to_iso(datetime.now(timezone.utc))
 
-        detail_payload: list[dict[str, Any]] = []
+        detail_payload: Sequence[dict[str, Any]] = ()
         if detail_items is not None:
             # Clamp to prevent runaway storage; log if truncated.
-            detail_payload = list(detail_items)[:MAX_SNAPSHOT_DETAIL_ROWS]
+            detail_payload = detail_items
             if len(detail_items) > MAX_SNAPSHOT_DETAIL_ROWS:
+                detail_payload = detail_items[:MAX_SNAPSHOT_DETAIL_ROWS]
                 logger.warning(
                     'Truncated snapshot detail rows for {} to {} entries',
                     snapshot_id,
