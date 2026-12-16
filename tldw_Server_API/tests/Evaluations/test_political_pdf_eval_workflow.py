@@ -858,6 +858,17 @@ def test_fixed_source_audited_regression_uses_actual_verifier_without_generation
     comparison = compare_runs(tmp_path / "run", tmp_path / "second")
     assert comparison["evaluated_pairs"] == int(status in {"supported", "unsupported", "contradicted"})
     assert comparison["approval_flips"] == 0
+
+    # A copied first attempt is still the same observation after reserialization or a retry.
+    first_log = tmp_path / "run" / "attempts.jsonl"
+    second_log = tmp_path / "second" / "attempts.jsonl"
+    rows = [json.loads(line) for line in first_log.read_text().splitlines()]
+    retry = [dict(row, attempt=2) for row in rows if row["stage"] == "verification_regression"]
+    for records in (rows, rows + retry):
+        second_log.write_text("".join(json.dumps(row, sort_keys=True) + "\n" for row in records))
+        assert first_log.read_bytes() != second_log.read_bytes()
+        with pytest.raises(ValueError, match="duplicate ledger"):
+            compare_runs(tmp_path / "run", tmp_path / "second")
     fixture.write_text(fixture.read_text() + " ")
     with pytest.raises(ValueError, match="fingerprint"):
         runner_module.load_plan(strict_config)
