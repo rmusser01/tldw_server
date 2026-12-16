@@ -1262,3 +1262,21 @@ def test_note_worker_repair_does_not_revert_intervening_native_edit(
     assert result.conflict_count == 1
     assert store.get_object_state("dataset-1", "notes.note", "note-1") == base
     assert [item.conflict_type for item in store.list_conflicts("dataset-1")] == ["whole_object_conflict"]
+
+
+def test_same_version_trash_with_changed_content_cannot_accept_a_peer_edit(
+    sync_service: SyncV2Service, chacha_db: CharactersRAGDB,
+) -> None:
+    _push_one(sync_service, _note_envelope())
+    base = sync_service.store.get_object_state("dataset-1", "notes.note", "note-1")
+    assert base is not None
+    chacha_db.soft_delete_note(note_id="note-1", expected_version=base.object_revision)
+    with chacha_db.transaction() as conn:
+        conn.execute("UPDATE notes SET content = ? WHERE id = ?", ("replacement", "note-1"))
+
+    _push_one(sync_service, _successor(base, "peer"))
+
+    row = chacha_db.get_note_by_id("note-1", include_deleted=True)
+    assert row is not None and row["deleted"] and row["content"] == "replacement"
+    assert sync_service.store.get_object_state("dataset-1", "notes.note", "note-1") == base
+    assert [item.conflict_type for item in sync_service.store.list_conflicts("dataset-1")] == ["whole_object_conflict"]

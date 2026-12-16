@@ -522,6 +522,28 @@ class NoteStore:
             and {key: row[key] for key in ("title", "content", "conversation_id", "message_id")} == payload
         )
 
+    def require_restore_source(
+        self,
+        conn: sqlite3.Connection | BackendConnectionWrapper,
+        *,
+        note_id: str,
+        version: int,
+        payload: Mapping[str, object],
+        replay_timestamp: str | None = None,
+    ) -> bool:
+        """Lock the exact Trash source, or recognize this restore's committed postimage."""
+        row = self._locked_source_row(conn, note_id)
+        if row is not None:
+            if self._matches_captured_source(row, version, True, payload):
+                return True
+            if (
+                replay_timestamp
+                and self._matches_captured_source(row, version + 1, False, payload)
+                and self._timestamps_equal(row["last_modified"], replay_timestamp)
+            ):
+                return False
+        raise CapturedNoteSourceChanged("Restore source changed", entity="notes", entity_id=note_id)
+
     def verify_first_link_source(
         self,
         *,
@@ -572,6 +594,7 @@ class NoteStore:
         dataset_id: str,
         note_id: str,
         parent_version: int,
+        active_parent_payload: Mapping[str, object] | None,
         successor_identity: tuple[object, ...],
     ) -> Iterator[bool]:
         """Check the product base and commit one rolling receipt with the edit.
@@ -591,7 +614,12 @@ class NoteStore:
         if prior is not None and prior["request_fingerprint"] == self._successor_receipt(successor_identity, before):
             yield False
             return
-        if before["version"] != parent_version:
+        # A local move to Trash advances only the product version. Sync still
+        # owns the live head until a purge publishes its tombstone or a peer edits it.
+        if before["version"] != parent_version and not (
+            active_parent_payload is not None
+            and self._matches_captured_source(before, parent_version + 1, True, active_parent_payload)
+        ):
             raise SyncNoteSourceChanged("Sync Note parent has changed", entity="notes")
         yield True
         after = self._locked_source_row(conn, note_id)
@@ -3800,7 +3828,7 @@ class NoteStore:
             f"SELECT id, version, last_modified FROM notes WHERE deleted = ?{age_clause}{owner_clause} "  # nosec B608 - fixed SQL fragments; values stay bound.
             f"ORDER BY {order_column} ASC, id ASC{limit_clause}"
         )
-        cursor = self._ctx.execute_query(query, tuple(params))
+        cursor = self._ctx.execute_query(query, tuple(params), read_only=True)
         return [
             {"id": str(row["id"]), "version": int(row["version"]), "last_modified": row["last_modified"]}
             for row in cursor.fetchall()

@@ -1766,6 +1766,10 @@ class PromptStudioDatabase:
             client_id=client_id,
         )
 
+    def inherited_training(self, source: dict[str, Any]) -> list[dict[str, Any]]:
+        """Collect training fingerprints from the authorized source's live parent chain."""
+        return PromptVersionsRepository(self._impl).inherited_training(source)
+
     def get_prompt_version_snapshot(self, prompt_id: int) -> dict[str, Any]:
         """Return the live source row for detached editing."""
         return PromptVersionsRepository(self._impl).source_snapshot(prompt_id)
