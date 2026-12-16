@@ -163,8 +163,10 @@ async def test_pg_bootstrap_emits_admin_perf_indexes(
         async def execute(self, query: str, *args: object) -> None:
             self.executed_sql.append(str(query))
 
-        async def fetchval(self, query: str, *args: object) -> bool:
+        async def fetchval(self, query: str, *args: object) -> bool | None:
             del args
+            if "to_regclass($1)" in query:
+                return None
             return query == POSTGRES_AUTH_MIGRATION_AUTHORITY_SQL
 
     from tldw_Server_API.app.core.AuthNZ import pg_migrations_extra
