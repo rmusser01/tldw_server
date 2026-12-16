@@ -129,16 +129,29 @@ class ModelFailureDomain(str, Enum):
     SHARED_INFRASTRUCTURE = "shared_infrastructure"
 
 
+class ModelResponseIssue(str, Enum):
+    """Optional bounded detail for invalid responses, without provider text."""
+
+    ENVELOPE_TOO_LARGE = "envelope_too_large"
+    UNEXPECTED_TOOL_CALL = "unexpected_tool_call"
+    OUTPUT_TOO_LARGE = "output_too_large"
+
+
 class ModelCompletionFailure(RuntimeError):
     """Sanitized model-completion failure with stable trusted provenance."""
 
-    __slots__ = ("code", "domain")
+    __slots__ = ("code", "domain", "response_issue")
 
-    def __init__(self, code: str, domain: ModelFailureDomain) -> None:
+    def __init__(
+        self, code: str, domain: ModelFailureDomain, *, response_issue: ModelResponseIssue | None = None
+    ) -> None:
         if type(code) is not str or _FAILURE_CODE_PATTERN.fullmatch(code) is None:
             raise ValueError("code must be a stable failure code")
         if not isinstance(domain, ModelFailureDomain):
             raise TypeError("domain must be a ModelFailureDomain")
+        if response_issue is not None and type(response_issue) is not ModelResponseIssue:
+            raise TypeError("response_issue must be a ModelResponseIssue")
+        self.response_issue = response_issue
         self.code = code
         self.domain = domain
         super().__init__(code)
@@ -203,4 +216,5 @@ __all__ = [
     "ModelCompletionResult",
     "ModelFailureDomain",
     "ModelInvocationIdentity",
+    "ModelResponseIssue",
 ]

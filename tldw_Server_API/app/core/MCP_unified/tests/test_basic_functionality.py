@@ -771,6 +771,14 @@ async def test_server_initialize_single_flight(monkeypatch):
 class TestEndToEnd:
     """End-to-end integration tests"""
 
+    @pytest.fixture(autouse=True)
+    def isolated_registry(self, monkeypatch):
+        """Do not share registrations across test loops during deferred shutdown."""
+        from tldw_Server_API.app.core.MCP_unified.adapters import tldw_runtime
+
+        registry = ModuleRegistry()
+        monkeypatch.setattr(tldw_runtime, "get_module_registry", lambda: registry)
+
     async def test_tool_execution_flow(self):
         """Test complete tool execution flow"""
         # Create and initialize server

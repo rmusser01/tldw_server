@@ -435,7 +435,7 @@ def test_gateway_cli_show_preset_reports_full_builtin_profile(
     ).replace(tzinfo=timezone.utc)
     assert _parse_cli_timestamp(profile["created_at"]) == expected_timestamp
     assert _parse_cli_timestamp(profile["updated_at"]) == expected_timestamp
-    assert policy["capabilities"] == ["code_search", "filesystem.read", "docs.read"]
+    assert policy["capabilities"] == ["code_search", "filesystem.read", "docs.read", "code_intelligence.lsp"]
     assert policy["resource_constraints"] == {}
     assert profile["provenance"]["source"] == "builtin_preset"
 

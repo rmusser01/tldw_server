@@ -1,9 +1,18 @@
 """Shared Skill registry ownership must survive another user's filesystem sync."""
 
+import inspect
+import time
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import Mock
+
 import pytest
 
+from tldw_Server_API.app.core.Context_Integrity.models import ContextIntegrityBootState
+from tldw_Server_API.app.core.Context_Integrity.resolver import ContextIntegrityResolver
+from tldw_Server_API.app.core.DB_Management import ChaChaNotes_DB as chacha
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.Skills.execution_snapshot import _SnapshotError, load_skill_run_snapshot
 from tldw_Server_API.app.core.Skills.skills_service import SkillsService
 
 pytestmark = pytest.mark.integration
@@ -34,6 +43,156 @@ def skill_owners(pg_restricted_backend, tmp_path):
 def registry(service, name):
     with service.db.transaction():
         return service.db.get_skill_registry(name, include_deleted=True)
+
+
+@pytest.fixture
+def load_snapshot(skill_owners, pg_restricted_backend, monkeypatch):
+    alice, _ = skill_owners
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(alice.base_path.parent.resolve()))
+    monkeypatch.setattr(chacha, "get_content_backend", lambda config: pg_restricted_backend)
+    resolver = ContextIntegrityResolver(ContextIntegrityBootState("enforce", False, None, None))
+
+    def load(service, content, timeout=5):
+        directory = service.skills_dir / "review"
+        directory.mkdir(exist_ok=True)
+        raw = f"---\ncontext: fork\n---\n{content}".encode()
+        (directory / "SKILL.md").write_bytes(raw)
+        resolver.approve_asset_digest(
+            service._skill_asset_id("review"), digest=service._skill_digest("review", {"SKILL.md": raw})
+        )
+        return load_skill_run_snapshot(
+            user_id=service.user_id,
+            db_path=service.base_path.resolve() / "ChaChaNotes.db",
+            name="review",
+            resolver=resolver,
+            deadline=time.monotonic() + timeout,
+        )
+
+    return load
+
+
+def test_execution_snapshots_keep_same_name_revisions_owner_scoped(skill_owners, load_snapshot):
+    alice, bob = skill_owners
+    load = load_snapshot
+    assert load(alice, "first").version == 1
+    assert load(bob, "second").content == "second"
+    before = registry(bob, "review")
+    assert load(alice, "updated").version == 2
+    assert registry(bob, "review") == before
+    assert registry(alice, "review")["uuid"] != before["uuid"]
+
+
+def test_successful_snapshot_resets_deadline_for_next_borrower(skill_owners, load_snapshot, pg_restricted_backend):
+    pool = pg_restricted_backend.get_pool()
+    load_snapshot(skill_owners[0], "first", timeout=1)
+    with pool.connection() as conn:
+        assert conn.operation_deadline is None
+        assert conn.execute("SELECT 1 AS ok").fetchone()["ok"] == 1
+        if "timeout" in inspect.signature(conn.notifies).parameters:
+            assert not list(conn.notifies(timeout=0))
+
+
+def test_registry_verified_once_per_snapshot(skill_owners, load_snapshot, monkeypatch):
+    from tldw_Server_API.app.core.DB_Management.chacha import skill_registry_schema
+
+    verify = Mock(wraps=skill_registry_schema.verify_postgres_skill_registry)
+    monkeypatch.setattr(skill_registry_schema, "verify_postgres_skill_registry", verify)
+    for count, content in enumerate(("first", "first", "updated"), start=1):
+        load_snapshot(skill_owners[0], content)
+        assert verify.call_count == count
+
+
+@pytest.mark.parametrize("phase", ["scope", "owner", "late", "reset"])
+def test_snapshot_budget_covers_postgres_io(phase, skill_owners, load_snapshot, pg_restricted_backend, monkeypatch):
+    from tldw_Server_API.app.core.DB_Management.backends import postgresql_backend as pg
+
+    alice, _ = skill_owners
+    load_snapshot(alice, "first")
+    pool = pg_restricted_backend.get_pool()
+    apply_scope = pool._apply_scope_settings
+    original_reset = pg._reset_pooled_connection
+    original_update = CharactersRAGDB.update_skill_registry
+    delayed = []
+
+    def delay(conn):
+        delayed.append(conn)
+        with conn.cursor() as cur:
+            cur.execute("SELECT pg_sleep(3)")
+
+    def scope(conn):
+        if phase == "scope":
+            delay(conn)
+        apply_scope(conn)
+
+    def reset(conn):
+        if phase == "reset":
+            delay(conn)
+        original_reset(conn)
+
+    def late_update(db, *args, **kwargs):
+        time.sleep(0.7)
+        delay(db.get_connection()._connection)
+        return original_update(db, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(pool, "_apply_scope_settings", scope)
+        patch.setattr(pg, "_reset_pooled_connection", reset)
+        if phase == "owner":
+            get = pool.get_connection
+
+            def checkout(**kwargs):
+                conn = get(**kwargs)
+                cursor = conn.cursor
+
+                def slow_owner(*args, **kw):
+                    patch.setattr(conn, "cursor", cursor)
+                    delay(conn)
+                    return cursor(*args, **kw)
+
+                patch.setattr(conn, "cursor", slow_owner)
+                return conn
+
+            patch.setattr(pool, "get_connection", checkout)
+        if phase == "late":
+            patch.setattr(CharactersRAGDB, "update_skill_registry", late_update)
+        start = time.monotonic()
+        with pytest.raises(_SnapshotError, match="unavailable"):
+            load_snapshot(alice, "updated", timeout=1)
+        assert time.monotonic() - start < 1.5
+        assert len(delayed) == 1 and delayed[0].closed
+
+    assert load_snapshot(alice, "updated").version == 2
+
+
+def test_snapshot_releases_checkout_while_registry_row_is_locked(
+    skill_owners, load_snapshot, pg_restricted_backend, monkeypatch
+):
+    alice, _ = skill_owners
+    assert load_snapshot(alice, "first").version == 1
+    before = registry(alice, "review")
+    pool = pg_restricted_backend.get_pool()
+    returned = Mock(wraps=pool.return_connection)
+    monkeypatch.setattr(pool, "return_connection", returned)
+    execute = Mock(wraps=pg_restricted_backend.execute)
+    monkeypatch.setattr(pg_restricted_backend, "execute", execute)
+
+    class RollbackWriter(Exception):
+        """Release the competing writer without changing the original revision."""
+
+    with ThreadPoolExecutor(max_workers=1) as worker, pytest.raises(RollbackWriter):
+        with chacha_operation(independent=True), alice.db.transaction():
+            alice.db.update_skill_registry("review", {"description": "busy"}, expected_version=1)
+            returned.reset_mock()
+            execute.reset_mock()
+            pending = worker.submit(load_snapshot, alice, "updated", 0.5)
+            with pytest.raises(_SnapshotError, match="unavailable"):
+                pending.result(timeout=3)
+            assert any(call.args[0].lstrip().startswith("UPDATE skill_registry") for call in execute.call_args_list)
+            returned.assert_called_once()
+            raise RollbackWriter
+
+    assert registry(alice, "review") == before
+    assert load_snapshot(alice, "updated").version == 2
 
 
 @pytest.mark.asyncio

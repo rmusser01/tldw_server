@@ -23,8 +23,19 @@ from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from loguru import logger
-from pydantic import BaseModel, Field
+from pydantic import AliasChoices, BaseModel, Field
 
+import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
+import tldw_Server_API.app.core.AuthNZ.api_key_manager as _api_key_manager
+import tldw_Server_API.app.core.AuthNZ.ip_allowlist as _ip_allowlist
+import tldw_Server_API.app.core.AuthNZ.orgs_teams as _orgs_teams
+import tldw_Server_API.app.core.AuthNZ.settings as _settings
+import tldw_Server_API.app.core.AuthNZ.websocket_session_auth as _websocket_session_auth
+import tldw_Server_API.app.core.MCP_unified as _MCP_unified
+import tldw_Server_API.app.core.MCP_unified.auth.jwt_manager as _jwt_manager
+import tldw_Server_API.app.core.MCP_unified.server as _server
+import tldw_Server_API.app.core.Security.url_validation as _url_validation
+import tldw_Server_API.app.core.testing as _testing
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RequirePermission,
     get_db_transaction,
@@ -66,17 +77,6 @@ from tldw_Server_API.app.core.Slides.standalone_html_validation_pool import (
     get_app_standalone_html_validation_pool,
 )
 from tldw_Server_API.app.services import admin_tool_catalog_service
-import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
-import tldw_Server_API.app.core.AuthNZ.api_key_manager as _api_key_manager
-import tldw_Server_API.app.core.AuthNZ.ip_allowlist as _ip_allowlist
-import tldw_Server_API.app.core.AuthNZ.orgs_teams as _orgs_teams
-import tldw_Server_API.app.core.AuthNZ.settings as _settings
-import tldw_Server_API.app.core.AuthNZ.websocket_session_auth as _websocket_session_auth
-import tldw_Server_API.app.core.MCP_unified as _MCP_unified
-import tldw_Server_API.app.core.MCP_unified.auth.jwt_manager as _jwt_manager
-import tldw_Server_API.app.core.MCP_unified.server as _server
-import tldw_Server_API.app.core.Security.url_validation as _url_validation
-import tldw_Server_API.app.core.testing as _testing
 
 _MCP_UNIFIED_NONCRITICAL_EXCEPTIONS = (
     OSError,
@@ -182,6 +182,9 @@ class ToolExecutionRequest(BaseModel):
 
     tool_name: str = Field(..., min_length=1, max_length=100)
     arguments: dict[str, Any] = Field(default_factory=dict)
+    idempotency_key: str | None = Field(
+        default=None, validation_alias=AliasChoices("idempotencyKey", "idempotency_key")
+    )
 
 
 class ToolExecutionResponse(BaseModel):
@@ -1440,6 +1443,7 @@ async def execute_tool(
     auth: McpAuthContext = Depends(get_mcp_auth_context),
     _guard: None = Depends(enforce_http_security),
     server: MCPServer = Depends(get_mcp_server_dep),
+    mcp_session_id: Optional[str] = Header(None, alias="mcp-session-id"),
 ):
     """
     Execute a specific tool (requires authentication).
@@ -1450,9 +1454,12 @@ async def execute_tool(
 
     start_time = time.time()
 
+    params = {"name": request.tool_name, "arguments": request.arguments}
+    if request.idempotency_key is not None:
+        params["idempotencyKey"] = request.idempotency_key
     mcp_request = MCPRequest(
         method="tools/call",
-        params={"name": request.tool_name, "arguments": request.arguments},
+        params=params,
         id=f"http-tools-execute:{request.tool_name}",
     )
 
@@ -1474,6 +1481,8 @@ async def execute_tool(
 
     user = auth.user
     metadata = await _attach_api_key_metadata(auth, http_request, log_on_error=True, log_prefix="tools_execute")
+    if mcp_session_id:
+        metadata["session_id"] = mcp_session_id
     if user.roles:
         metadata["roles"] = user.roles
     if user.permissions:
@@ -1500,6 +1509,22 @@ async def execute_tool(
         )
 
     if response.error:
+        # Preserve the runner's redacted Hub challenge just as JSON-RPC does.
+        error_data = response.error.data
+        if (
+            request.tool_name == "skills.run"
+            and response.error.code == -32001
+            and isinstance(error_data, dict)
+            and isinstance(error_data.get("approval"), dict)
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "message": response.error.message,
+                    "reason_code": "approval_required",
+                    "approval": error_data["approval"],
+                },
+            )
         # Map authorization failures to 403 with a helpful hint
         if response.error.code == -32001:  # AUTHORIZATION_ERROR
             detail = _mcp_permission_detail(

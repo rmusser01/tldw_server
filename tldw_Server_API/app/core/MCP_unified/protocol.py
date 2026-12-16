@@ -1323,10 +1323,7 @@ class MCPProtocol:
         # Bound logger for this request
         log = context.logger
         # Log request (without params) and ensure secrets get redacted in any error paths
-        log.info(
-            f"MCP request: method={request.method}, user={context.user_id}, client={context.client_id}",
-            extra={"audit": True}
-        )
+        log.info(f"MCP request: method={request.method}, user={context.user_id}", extra={"audit": True})
 
         start_ts = time.time()
         handler_started = False
@@ -1461,9 +1458,8 @@ class MCPProtocol:
                 "mcp.request",
                 {
                     "mcp.method": request.method,
-                    "mcp.request_id": str(request.id) if request.id is not None else ("notification" if is_notification else "null"),
+                    "mcp.notification": is_notification,
                     "mcp.user_id": str(context.user_id or ""),
-                    "mcp.client_id": str(context.client_id or ""),
                     "mcp.session_id": str(context.session_id or ""),
                 },
             ) as span:
@@ -1632,8 +1628,6 @@ class MCPProtocol:
             sanitized = exc.__class__(masked)
         except Exception:
             sanitized = RuntimeError(masked)
-        with contextlib.suppress(Exception):
-            sanitized._mcp_masked_secret = True
         if hasattr(sanitized, "__dict__") and hasattr(exc, "__dict__"):
             with contextlib.suppress(Exception):
                 for attr in ("errno", "code", "name", "lineno"):
@@ -2213,9 +2207,12 @@ class MCPProtocol:
                             if name
                             else False
                         )
-                        tool_copy["canExecute"] = can_execute and self._is_tool_allowed_by_effective_policy(
-                            name, None, discovery_policy
-                        )
+                        if can_execute:
+                            policy = await self._tool_execution_security.discovery_policy_for_tool(
+                                name, context, discovery_policy, self._tool_discovery_policy
+                            )
+                            can_execute = self._is_tool_allowed_by_effective_policy(name, None, policy)
+                        tool_copy["canExecute"] = can_execute
                         tools.append(tool_copy)
                 except _MCP_PROTOCOL_NONCRITICAL_EXCEPTIONS as e:
                     context.logger.exception(f"Error getting tools from module {module_id}: {e}")

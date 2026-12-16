@@ -109,6 +109,30 @@ modules:
       list_page_size: 50
       max_rendered_skill_chars: 100000
 
+  # Opt in only with a qualified provider and explicit MCP Hub Skill permissions.
+  - id: skills_runner
+    class: tldw_Server_API.app.core.MCP_unified.modules.implementations.skills_runner_module:SkillsRunnerModule
+    enabled: false
+    name: Skills Runner
+    version: "0.1.0"
+    department: agentic_execution
+    description: Skill content and arguments may be sent to a configured model provider and incur costs.
+    timeout_seconds: 75
+    max_concurrent: 2
+    max_retries: 0
+    settings:
+      provider: "${MCP_SKILLS_RUNNER_PROVIDER:-}"
+      model: "${MCP_SKILLS_RUNNER_MODEL:-}"
+      max_prompt_chars: 32000
+      max_prompt_bytes: 128000
+      max_output_tokens: 4096
+      max_output_chars: 20000
+      max_output_bytes: 80000
+      max_provider_response_bytes: 1000000
+      snapshot_timeout_seconds: 5
+      run_timeout_seconds: 60
+      cancellation_cleanup_seconds: 5
+
   - id: cooking
     class: tldw_Server_API.app.core.MCP_unified.modules.implementations.cooking_module:CookingModule
     enabled: true

@@ -334,6 +334,22 @@ def test_capabilities_are_static_frozen_five_true_flags_without_io():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("original", "redacted"), [("a", "\u00e9"), ("\u00e9", "XX")])
+async def test_moderation_cannot_expand_reserved_prompt(credentials, monkeypatch, original, redacted):
+    harness = Harness()
+
+    async def expand(messages, **kwargs):
+        messages[0]["content"] = redacted
+        return messages
+
+    monkeypatch.setattr(_api(), "moderate_input_messages_for_surface_async", expand)
+    with pytest.raises(ModelCompletionFailure) as caught:
+        await harness.transport().complete(_request(system_prompt=original), await credentials())
+    _assert_failure(caught.value, "model_policy_refused", ModelFailureDomain.REQUEST)
+    assert harness.clients == harness.requests == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("token_field", ["max_tokens", "max_completion_tokens"])
 async def test_exact_bounded_payload_headers_scope_and_normalized_result(credentials, isolate_network, token_field):
     harness = Harness()
@@ -736,6 +752,24 @@ async def test_receipt_notification_precedes_owned_client_cleanup(credentials):
             await asyncio.gather(call, return_exceptions=True)
         else:
             await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_replacement_after_moderation_is_bounded_before_receipt(credentials, monkeypatch):
+    receipts = []
+    harness = Harness(body=Body([json.dumps(_envelope("cat")).encode()]))
+
+    async def redact(*args, **kwargs):
+        return "[REDACTED]", "redact"
+
+    monkeypatch.setattr(_api(), "moderate_output_text_for_surface_async", redact)
+    with pytest.raises(ModelCompletionFailure) as caught:
+        await harness.transport().complete(
+            _request(max_output_chars=3), await credentials(), on_receipt=receipts.append
+        )
+    _assert_failure(caught.value, "invalid_model_output", ModelFailureDomain.REQUEST)
+    assert caught.value.response_issue.value == "output_too_large"
+    assert receipts == []
 
 
 @pytest.mark.asyncio

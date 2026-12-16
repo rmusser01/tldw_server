@@ -418,9 +418,7 @@ class ToolExecutionReporter:
                 safe_reason_code = sanitize_reason_code(classified_reason_code)
             log = logger.bind(
                 audit=True,
-                request_id=context.request_id,
                 user_id=context.user_id,
-                client_id=context.client_id,
                 session_id=context.session_id,
                 tool=tool_name,
                 module=module_id or "unknown",

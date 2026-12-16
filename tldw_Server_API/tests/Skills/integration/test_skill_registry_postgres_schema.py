@@ -1,5 +1,6 @@
 """Real registered PostgreSQL Skill migration and authority-drift contracts."""
 
+import time
 from uuid import uuid4
 
 import pytest
@@ -32,7 +33,9 @@ def registry_db(pg_restricted_backend, tmp_path):
         db.close_all_connections()
 
 
-def test_registered_upgrade_preserves_unowned_rows_and_never_assigns_first_opener(pg_restricted_backend, tmp_path):
+def test_registered_upgrade_preserves_unowned_rows_and_never_assigns_first_opener(
+    pg_restricted_backend, tmp_path, monkeypatch
+):
     class Legacy(CharactersRAGDB):
         _POSTGRES_SCHEMA_VERSION = 90
 
@@ -70,6 +73,40 @@ def test_registered_upgrade_preserves_unowned_rows_and_never_assigns_first_opene
                     conn.execute("ALTER TABLE skill_registry FORCE ROW LEVEL SECURITY")
                     assert all(row["client_id"] is None for row in after)  # nosec B101 # Legacy identity remains unknown.
                     assert [{k: v for k, v in row.items() if k != "client_id"} for row in after] == before  # nosec B101 # Every old value, UUID and revision survives.
+        # An approved same-name file creates a new owner row, never adopting the legacy UUID.
+        from tldw_Server_API.app.core.Context_Integrity.models import ContextIntegrityBootState
+        from tldw_Server_API.app.core.Context_Integrity.resolver import ContextIntegrityResolver
+        from tldw_Server_API.app.core.DB_Management import ChaChaNotes_DB as chacha
+        from tldw_Server_API.app.core.Skills.execution_snapshot import load_skill_run_snapshot
+        from tldw_Server_API.app.core.Skills.skills_service import skill_asset_id, skill_digest
+
+        monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path.resolve()))
+        monkeypatch.setattr(chacha, "get_content_backend", lambda config: pg_restricted_backend)
+        root = tmp_path.resolve() / "3"
+        directory = root / "skills" / "legacy-7"
+        directory.mkdir(parents=True)
+        raw = b"---\ncontext: fork\n---\nApproved"
+        (directory / "SKILL.md").write_bytes(raw)
+        resolver = ContextIntegrityResolver(ContextIntegrityBootState("enforce", False, None, None))
+        resolver.approve_asset_digest(
+            skill_asset_id(3, "legacy-7"), digest=skill_digest(3, "legacy-7", {"SKILL.md": raw})
+        )
+        result = load_skill_run_snapshot(
+            user_id=3,
+            db_path=root / "ChaChaNotes.db",
+            name="legacy-7",
+            resolver=resolver,
+            deadline=time.monotonic() + 5,
+        )
+        assert result.version == 1
+        with chacha_operation(independent=True), db.transaction() as conn:
+            assert db.get_skill_registry("legacy-7")["uuid"] != before[0]["uuid"]
+            conn.execute("ALTER TABLE skill_registry NO FORCE ROW LEVEL SECURITY")
+            try:
+                preserved = conn.execute("SELECT * FROM skill_registry WHERE client_id IS NULL ORDER BY id").fetchall()
+                assert [{k: v for k, v in dict(row).items() if k != "client_id"} for row in preserved] == before
+            finally:
+                conn.execute("ALTER TABLE skill_registry FORCE ROW LEVEL SECURITY")
     finally:
         for db in reversed(handles):
             db._discard_legacy_checkout()

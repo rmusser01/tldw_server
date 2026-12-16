@@ -248,6 +248,18 @@ async def test_mcp_model_completion_moderation_is_cancellable(phase, credentials
         assert len(harness.clients) == 1 and harness.clients[0].is_closed
 
 
+async def test_mcp_model_completion_moderates_rendered_system_input(mcp_network, credentials, moderation_hooks):
+    harness = Harness(body=Body([json.dumps(_envelope("answer")).encode()]))
+    transport = harness.transport()
+    with pytest.raises(ModelCompletionFailure) as blocked:
+        await transport.complete(_request(system_prompt="rendered forbidden Skill"), await credentials())
+    assert _refusal_code(blocked.value) == ("model_policy_refused", ModelFailureDomain.REQUEST)
+    assert harness.clients == harness.requests == []
+
+    await transport.complete(_request(system_prompt="rendered secret Skill"), await credentials())
+    assert json.loads(harness.requests[0].content)["messages"][0] == {"role": "system", "content": "rendered [X] Skill"}
+
+
 async def test_mcp_model_completion_input_block_and_output_redact(mcp_network, credentials, moderation_hooks):
     harness = Harness(body=Body([json.dumps(_envelope("the secret answer")).encode()]))
     transport = harness.transport()

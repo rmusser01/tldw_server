@@ -13,6 +13,11 @@ MODULE_RISK_TIERS: dict[str, tuple[str, str]] = {
     "prompts": ("read_only", "Read prompt library entries."),
     "prompts_catalog": ("read_only", "Expose configured prompt catalogs."),
     "skills": ("read_only", "Discover and safely render user-owned Skills without execution."),
+    "skills_runner": (
+        "model_execution",
+        "Send Skill content and arguments to a configured model provider, potentially incurring costs. "
+        "Does not grant access to tools.",
+    ),
     "mcp_discovery": ("read_only", "Inspect MCP capabilities."),
     "governance": ("write", "Manage or inspect policy/governance state."),
     "notes": ("write", "Create or modify note data."),
@@ -41,6 +46,7 @@ MODULE_RISK_TIERS: dict[str, tuple[str, str]] = {
 
 TIER_LABELS: dict[str, str] = {
     "read_only": "Read-only data access",
+    "model_execution": "Configured model execution",
     "write": "Writes to TLDW data",
     "local_files": "Local filesystem or workspace access",
     "external_network": "External server or network access",
@@ -48,7 +54,7 @@ TIER_LABELS: dict[str, str] = {
     "unknown": "Unclassified module",
 }
 
-EXPLICIT_OPT_IN_TIERS = {"local_files", "local_process", "external_network"}
+EXPLICIT_OPT_IN_TIERS = {"local_files", "local_process", "external_network", "model_execution"}
 
 _DISABLED_STATUSES = {"disabled", "not_loaded", "inactive"}
 
@@ -65,6 +71,8 @@ def _is_enabled(payload: Any) -> bool:
 
 def _disabled_next_action(module_name: str, tier: str) -> str:
     """Return user-facing guidance for enabling a disabled high-risk module."""
+    if tier == "model_execution":
+        return "Execution unavailable. Check runner opt-in, model qualification and per-Skill policy."
     if tier == "local_files":
         risk = "local file or workspace access"
     elif tier == "local_process":

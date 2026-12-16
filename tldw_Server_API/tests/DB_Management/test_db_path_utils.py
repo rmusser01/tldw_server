@@ -97,7 +97,7 @@ def test_get_user_base_directory_only_logs_on_first_directory_creation(monkeypat
     _expect_equal(repeated_user_dir, user_dir, "repeated user dir lookup should return the same path")
     _expect_equal(
         debug_messages,
-        [f"Created user directory: {user_dir}"],
+        ["Created user database directory"],
         "user directory creation should only log once for an existing path",
     )
 

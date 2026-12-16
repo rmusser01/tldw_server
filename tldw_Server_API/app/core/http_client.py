@@ -140,6 +140,10 @@ from tldw_Server_API.app.core.testing import is_truthy
 from tldw_Server_API.app.core.Utils.egress import ConfiguredEndpointScope  # noqa: E402
 
 
+class JSONResponseTooLarge(JSONDecodeError):
+    """A bounded JSON read exceeded its byte ceiling before decoding."""
+
+
 class _TerminalHTTPStatusError(Exception):
     """Carry an already-classified terminal HTTP status past transport retry logic."""
 
@@ -1615,10 +1619,10 @@ def _raise_if_json_response_exceeds_limit(
         except (TypeError, ValueError) as exc:
             raise JSONDecodeError("Invalid content-length header") from exc
         if declared_length > max_bytes:
-            raise JSONDecodeError("Response exceeds max_bytes limit")  # noqa: TRY003
+            raise JSONResponseTooLarge("Response exceeds max_bytes limit")  # noqa: TRY003 - Preserve the existing size-limit message for callers.
 
     if len(content) > max_bytes:
-        raise JSONDecodeError("Response exceeds max_bytes limit")  # noqa: TRY003
+        raise JSONResponseTooLarge("Response exceeds max_bytes limit")  # noqa: TRY003 - Preserve the existing size-limit message for callers.
 
 
 def _url_parts(u: str | Any) -> tuple[str, str, str]:
@@ -5723,7 +5727,7 @@ async def _afetch_json_bounded(
         try:
             async for chunk in stream:
                 if len(body) + len(chunk) > max_bytes:
-                    raise JSONDecodeError("Response exceeds max_bytes limit")  # noqa: TRY003
+                    raise JSONResponseTooLarge("Response exceeds max_bytes limit")  # noqa: TRY003 - Preserve the existing size-limit message for callers.
                 body.extend(chunk)
         except _BoundedJSONRedirect as redirect:
             next_url = _resolve_redirect_url(current_url, redirect.location)
