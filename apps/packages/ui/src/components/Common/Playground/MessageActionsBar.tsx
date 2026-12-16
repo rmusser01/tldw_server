@@ -97,7 +97,7 @@ const OverflowMenuItem: React.FC<{
         aria-disabled={disabled || undefined}
         aria-describedby={reason ? reasonId : undefined}
         title={reason ?? undefined}
-        className={`flex min-h-[44px] min-w-[44px] w-full items-center gap-2 rounded-lg px-3 py-2 text-xs transition hover:bg-surface2 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 ${
+        className={`flex min-h-[44px] min-w-[44px] w-full shrink-0 items-center gap-2 rounded-lg px-3 py-2 text-start text-control transition hover:bg-surface2 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 ${
           danger
             ? "text-danger hover:text-danger"
             : active
@@ -105,15 +105,15 @@ const OverflowMenuItem: React.FC<{
               : "text-text hover:text-text"
         }`}
       >
-        <span className="flex h-4 w-4 items-center justify-center text-text-subtle">{icon}</span>
-        <span>{label}</span>
+        <span className="flex h-4 w-4 shrink-0 items-center justify-center text-text-subtle">{icon}</span>
+        <span className="min-w-0 [overflow-wrap:anywhere]">{label}</span>
       </button>
       {reason ? (
         <p
           id={reasonId}
           // Read as the item's description, not as a child of the menu.
           role="none"
-          className="-mt-1 max-w-[240px] px-3 pb-2 pl-9 text-caption leading-snug text-text-muted"
+          className="-mt-1 max-w-[240px] [overflow-wrap:anywhere] px-3 pb-2 ps-9 text-caption leading-snug text-text-muted"
         >
           {reason}
         </p>
@@ -124,7 +124,7 @@ const OverflowMenuItem: React.FC<{
 
 /** Thin divider between groups of overflow actions. */
 const OverflowMenuDivider: React.FC = () => (
-  <div role="separator" className="my-1 h-px bg-border" />
+  <div role="separator" className="my-1 h-px shrink-0 bg-border" />
 )
 
 /** Joins non-empty groups of overflow actions with dividers. */
@@ -710,7 +710,7 @@ export function MessageActionsBar({
                 ref={actionMenuRef}
                 role="menu"
                 aria-label={t("common:moreActions", "More actions") as string}
-                className="flex min-w-[180px] flex-col py-1"
+                className="flex max-h-[calc(50dvh-48px)] w-max min-w-[180px] max-w-[min(22rem,calc(100vw-48px))] flex-col overflow-y-auto overscroll-contain py-1"
                 onClick={() => changeActionMenu(false)}
                 onBlur={event => {
                   // Focus left the menu: close it. Clicking the trigger

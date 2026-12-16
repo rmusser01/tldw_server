@@ -78,6 +78,18 @@ afterEach(() => {
 })
 
 describe("message More actions menu", () => {
+  it("bounds the action list and wraps long labels and disabled explanations", async () => {
+    const reason = "Unavailable".repeat(50)
+    mount({ canSaveToNotes: false, saveToNotesUnavailableReason: reason })
+    const { menu } = await openMenu()
+    expect(menu).toHaveClass("overflow-y-auto", "overscroll-contain")
+    const save = within(menu).getByRole("menuitem", { name: "Save to Notes" })
+    expect(save).toHaveClass("text-control")
+    expect(save).toHaveAccessibleDescription(reason)
+    expect(within(menu).getByText(reason)).toHaveClass("[overflow-wrap:anywhere]")
+    expect(within(menu).getByText("Save to Notes")).toHaveClass("[overflow-wrap:anywhere]")
+  })
+
   it("opens at either end with unmodified arrows and resets on click", async () => {
     const user = userEvent.setup()
     mount()

@@ -24,6 +24,30 @@ const renderMenu = (disabled = false) => (
 )
 
 describe("MenuButton", () => {
+  it("does not take focus back after the user leaves before the opening frame", async () => {
+    render(renderMenu())
+    const trigger = screen.getByRole("button", { name: "Actions" })
+    const next = screen.getByRole("button", { name: "Next" })
+    trigger.focus()
+    fireEvent.keyDown(trigger, { key: "ArrowUp" })
+    next.focus()
+    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+    expect(next).toHaveFocus()
+  })
+
+  it("scrolls the menu to expose the last enabled item on ArrowUp", async () => {
+    render(renderMenu())
+    const trigger = screen.getByRole("button", { name: "Actions" })
+    trigger.focus()
+    fireEvent.keyDown(trigger, { key: "ArrowUp" })
+    const list = screen.getByRole("menu")
+    const last = screen.getByRole("menuitem", { name: "Last" })
+    list.getBoundingClientRect = () => new DOMRect(0, 10, 180, 100)
+    last.getBoundingClientRect = () => new DOMRect(0, 110, 180, 44)
+    await waitFor(() => expect(last).toHaveFocus())
+    expect(list.scrollTop).toBe(44)
+  })
+
   it("opens at either end with unmodified arrows and resets on click", async () => {
     const user = userEvent.setup()
     render(renderMenu())
