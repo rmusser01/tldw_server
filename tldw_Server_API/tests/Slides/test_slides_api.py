@@ -591,6 +591,42 @@ def test_slides_create_rejects_invalid_image(slides_client):
     assert resp.json()["detail"] == "image_data_b64_invalid"
 
 
+def test_export_limits_growing_image_without_materializing_it(slides_client, monkeypatch, tmp_path):
+    """Even if the output grows after stat, read at most the configured cap plus one."""
+    from pathlib import Path
+
+    from tldw_Server_API.app.core.Slides import slides_assets
+
+    source = tmp_path / "cover.png"
+    source.write_bytes(b"tiny")
+    monkeypatch.setattr(slides_assets, "_resolve_output_path_for_user", lambda *_: source)
+    monkeypatch.setattr(FakeCollectionsDB, "get_output_artifact", lambda *_: SimpleNamespace(storage_path=source.name))
+    monkeypatch.setattr(slides_ep, "MAX_RESOLVED_SLIDE_ASSET_BYTES", 4)
+    reads = []
+
+    class GrowingFile(io.BytesIO):
+        def read(self, size=-1):
+            reads.append(size)
+            return super().read(size)
+
+    original = Path.open
+
+    def open_source(path, *args, **kwargs):
+        return GrowingFile(b"x" * 50) if path == source else original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_source)
+    response = slides_client.post("/api/v1/slides/presentations", json={
+        "title": "Deck", "theme": "black",
+        "slides": [{"order": 0, "layout": "content", "title": "Grove", "content": "elm",
+                    "metadata": {"images": [{"asset_ref": "output:123"}]}}],
+    })
+    assert response.status_code == 201
+    exported = slides_client.get(f"/api/v1/slides/presentations/{response.json()['id']}/export?format=markdown")
+    assert exported.status_code == 422
+    assert exported.json()["detail"] == "slide_asset_too_large"
+    assert reads == [5]
+
+
 def test_slides_create_and_export_markdown_with_image_asset_ref(slides_client, monkeypatch):
     monkeypatch.setattr(
         "tldw_Server_API.app.core.Slides.slides_assets.resolve_slide_asset",
@@ -1104,6 +1140,36 @@ def test_visual_only_event_is_searchable_without_changing_authored_body(slides_c
     search = slides_client.get("/api/v1/slides/presentations/search", params={"q": "Equinox"})
     assert search.status_code == 200, search.text
     assert [p["id"] for p in search.json()["presentations"]] == [created["id"]]
+
+
+def test_presentations_list_sort_defaults_and_orders_titles(slides_client):
+    path = "/api/v1/slides/presentations"
+    for title in ("Alpha", "Zulu"):
+        created = slides_client.post(
+            path, json={"title": title, "slides": [{"order": 0, "layout": "title", "content": title}]}
+        )
+        assert created.status_code == 201, created.text
+
+    def list_titles(params: dict[str, str]) -> list[str]:
+        response = slides_client.get(path, params=params)
+        assert response.status_code == 200, response.text
+        return [row["title"] for row in response.json()["presentations"]]
+
+    default = list_titles({"sort": "created_at DESC"})
+    for params in ({}, {"sort": ""}, {"sort": "  \t "}):
+        assert list_titles(params) == default
+    assert list_titles({"sort": "title"}) == ["Zulu", "Alpha"]
+    assert list_titles({"sort": "  title   aSc  "}) == ["Alpha", "Zulu"]
+    assert list_titles({"sort": "last_modified"}) == list_titles({"sort": "last_modified desc"})
+
+
+@pytest.mark.parametrize(
+    "sort", ["unknown", "Title", "title sideways", "title ASC extra", "created_at desc extra terms"]
+)
+def test_presentations_list_rejects_invalid_sort(slides_client, sort):
+    response = slides_client.get("/api/v1/slides/presentations", params={"sort": sort})
+    assert response.status_code == 400, response.text
+    assert response.json()["detail"] == "invalid_sort"
 
 
 def test_slides_presentations_list_and_search_include_pagination_metadata(slides_client):
@@ -2918,39 +2984,3 @@ def test_slides_policy_refusal_is_typed_and_does_not_persist(
     assert response.json()["detail"] == expected_detail  # nosec B101 # Pytest checks sanitized API refusal.
     assert slides_client.get("/api/v1/slides/presentations").json()["total"] == 0  # nosec B101 # Failed policy admission cannot publish a deck.
     llm.assert_not_called()
-
-
-def test_export_limits_growing_image_without_materializing_it(slides_client, monkeypatch, tmp_path):
-    """Even if the output grows after stat, read at most the configured cap plus one."""
-    from pathlib import Path
-
-    from tldw_Server_API.app.core.Slides import slides_assets
-
-    source = tmp_path / "cover.png"
-    source.write_bytes(b"tiny")
-    monkeypatch.setattr(slides_assets, "_resolve_output_path_for_user", lambda *_: source)
-    monkeypatch.setattr(FakeCollectionsDB, "get_output_artifact", lambda *_: SimpleNamespace(storage_path=source.name))
-    monkeypatch.setattr(slides_ep, "MAX_RESOLVED_SLIDE_ASSET_BYTES", 4)
-    reads = []
-
-    class GrowingFile(io.BytesIO):
-        def read(self, size=-1):
-            reads.append(size)
-            return super().read(size)
-
-    original = Path.open
-
-    def open_source(path, *args, **kwargs):
-        return GrowingFile(b"x" * 50) if path == source else original(path, *args, **kwargs)
-
-    monkeypatch.setattr(Path, "open", open_source)
-    response = slides_client.post("/api/v1/slides/presentations", json={
-        "title": "Deck", "theme": "black",
-        "slides": [{"order": 0, "layout": "content", "title": "Grove", "content": "elm",
-                    "metadata": {"images": [{"asset_ref": "output:123"}]}}],
-    })
-    assert response.status_code == 201
-    exported = slides_client.get(f"/api/v1/slides/presentations/{response.json()['id']}/export?format=markdown")
-    assert exported.status_code == 422
-    assert exported.json()["detail"] == "slide_asset_too_large"
-    assert reads == [5]

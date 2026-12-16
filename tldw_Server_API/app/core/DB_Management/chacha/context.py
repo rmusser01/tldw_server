@@ -161,9 +161,9 @@ class ChaChaContext:
             return self._db.transaction(preserve_existing=True)
         return self._db.transaction()
 
-    def savepoint_transaction(self) -> Any:
+    def savepoint_transaction(self, *, conn: Any | None = None) -> Any:
         """Open a product write that can roll back independently of its caller."""
-        return self._db.savepoint_transaction()
+        return self._db.savepoint_transaction(conn=conn)
 
     def get_connection(self) -> Any:
         """Return the DB's connection for this thread."""

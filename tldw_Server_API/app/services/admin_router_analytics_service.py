@@ -1,3 +1,11 @@
+"""Router analytics from the AuthNZ usage ledger.
+
+Success rates count HTTP 2xx and 3xx responses over all requests. HTTP 4xx
+responses count as errors but still establish reachability for online metrics.
+An unknown status contributes only to the denominator. SQLite windows preserve
+the inclusive second precision of datetime(ts), including offset conversion.
+"""
+
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
@@ -40,7 +48,15 @@ from tldw_Server_API.app.api.v1.schemas.admin_schemas import (
 )
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+from tldw_Server_API.app.core.DB_Management.authnz_router_analytics import SQLITE_EVENT_TIME_FILTER
 from tldw_Server_API.app.services import admin_scope_service
+
+# A redirect is a non-error response. A 4xx proves reachability only.
+# Missing or zero statuses stay in request totals without implying a response.
+_SUCCESS_COUNT = "SUM(CASE WHEN status BETWEEN 200 AND 399 THEN 1 ELSE 0 END) AS successes"
+_REACHABLE = "status BETWEEN 100 AND 499"
+_ONLINE = f"MAX(CASE WHEN {_REACHABLE} THEN 1 ELSE 0 END) AS online"
+
 
 _ADMIN_ROUTER_ANALYTICS_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
@@ -289,6 +305,8 @@ def _build_usage_where_clause(
         conditions.append(f"ts <= ${len(params) + 1}")
         params.append(_to_db_ts(end, is_pg=True))
     else:
+        # The guard also selects the partial datetime(ts) expression indexes.
+        conditions.append(SQLITE_EVENT_TIME_FILTER)
         conditions.append("datetime(ts) >= datetime(?)")
         params.append(_to_db_ts(start, is_pg=False))
         conditions.append("datetime(ts) <= datetime(?)")
@@ -410,7 +428,7 @@ async def get_router_analytics_status(
             provider_summary_sql = (  # nosec B608
                 "SELECT "  # nosec B608
                 "COUNT(DISTINCT COALESCE(NULLIF(TRIM(provider), ''), 'unknown')) AS providers_available, "
-                "COUNT(DISTINCT CASE WHEN status < 500 THEN COALESCE(NULLIF(TRIM(provider), ''), 'unknown') END) AS providers_online "
+                f"COUNT(DISTINCT CASE WHEN {_REACHABLE} THEN COALESCE(NULLIF(TRIM(provider), ''), 'unknown') END) AS providers_online "
                 f"FROM llm_usage_log{join_clause}{where_clause}"
             )
         else:
@@ -428,7 +446,7 @@ async def get_router_analytics_status(
             provider_summary_sql = (  # nosec B608
                 "SELECT "  # nosec B608
                 "COUNT(DISTINCT COALESCE(NULLIF(TRIM(provider), ''), 'unknown')) AS providers_available, "
-                "COUNT(DISTINCT CASE WHEN status < 500 THEN COALESCE(NULLIF(TRIM(provider), ''), 'unknown') END) AS providers_online "
+                f"COUNT(DISTINCT CASE WHEN {_REACHABLE} THEN COALESCE(NULLIF(TRIM(provider), ''), 'unknown') END) AS providers_online "
                 f"FROM llm_usage_log{join_clause}{where_clause}"
             )
 
@@ -1057,7 +1075,7 @@ async def get_router_analytics_providers(
             summary_sql = (  # nosec B608
                 "SELECT "  # nosec B608
                 "COUNT(DISTINCT COALESCE(NULLIF(TRIM(provider), ''), 'unknown')) AS providers_total, "
-                "COUNT(DISTINCT CASE WHEN status < 500 THEN COALESCE(NULLIF(TRIM(provider), ''), 'unknown') END) AS providers_online, "
+                f"COUNT(DISTINCT CASE WHEN {_REACHABLE} THEN COALESCE(NULLIF(TRIM(provider), ''), 'unknown') END) AS providers_online, "
                 "COALESCE(SUM(CASE WHEN status >= 500 THEN 1 ELSE 0 END),0) AS failover_events "
                 f"FROM llm_usage_log{join_clause}{where_clause}"
             )
@@ -1071,7 +1089,7 @@ async def get_router_analytics_providers(
                 "COALESCE(SUM(total_cost_usd),0)::float AS total_cost_usd, "
                 "AVG(latency_ms)::float AS avg_latency_ms, "
                 "COALESCE(SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END),0) AS errors, "
-                "COALESCE(SUM(CASE WHEN status < 500 THEN 1 ELSE 0 END),0) AS successes "
+                f"{_SUCCESS_COUNT}, {_ONLINE} "
                 f"FROM llm_usage_log{join_clause}{where_clause} "
                 "GROUP BY 1 "
                 "ORDER BY requests DESC, provider ASC "
@@ -1081,7 +1099,7 @@ async def get_router_analytics_providers(
             summary_sql = (  # nosec B608
                 "SELECT "  # nosec B608
                 "COUNT(DISTINCT COALESCE(NULLIF(TRIM(provider), ''), 'unknown')) AS providers_total, "
-                "COUNT(DISTINCT CASE WHEN status < 500 THEN COALESCE(NULLIF(TRIM(provider), ''), 'unknown') END) AS providers_online, "
+                f"COUNT(DISTINCT CASE WHEN {_REACHABLE} THEN COALESCE(NULLIF(TRIM(provider), ''), 'unknown') END) AS providers_online, "
                 "IFNULL(SUM(CASE WHEN status >= 500 THEN 1 ELSE 0 END),0) AS failover_events "
                 f"FROM llm_usage_log{join_clause}{where_clause}"
             )
@@ -1095,7 +1113,7 @@ async def get_router_analytics_providers(
                 "IFNULL(SUM(total_cost_usd),0.0) AS total_cost_usd, "
                 "AVG(latency_ms) AS avg_latency_ms, "
                 "IFNULL(SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END),0) AS errors, "
-                "IFNULL(SUM(CASE WHEN status < 500 THEN 1 ELSE 0 END),0) AS successes "
+                f"{_SUCCESS_COUNT}, {_ONLINE} "
                 f"FROM llm_usage_log{join_clause}{where_clause} "
                 "GROUP BY 1 "
                 "ORDER BY requests DESC, provider ASC "
@@ -1126,7 +1144,7 @@ async def get_router_analytics_providers(
                     avg_latency_ms=_as_float(_row_value(row, "avg_latency_ms", 6, None), None),
                     errors=_as_int(_row_value(row, "errors", 7, 0)),
                     success_rate_pct=success_rate_pct,
-                    online=successes > 0,
+                    online=bool(_row_value(row, "online", 9, 0)),
                 )
             )
 
@@ -1390,7 +1408,7 @@ async def get_router_analytics_models(
             summary_sql = (  # nosec B608
                 "SELECT "  # nosec B608
                 "COUNT(DISTINCT COALESCE(NULLIF(TRIM(model), ''), 'unknown')) AS models_total, "
-                "COUNT(DISTINCT CASE WHEN status < 500 THEN COALESCE(NULLIF(TRIM(model), ''), 'unknown') END) AS models_online, "
+                f"COUNT(DISTINCT CASE WHEN {_REACHABLE} THEN COALESCE(NULLIF(TRIM(model), ''), 'unknown') END) AS models_online, "
                 "COUNT(DISTINCT COALESCE(NULLIF(TRIM(provider), ''), 'unknown')) AS providers_total, "
                 "COALESCE(SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END),0) AS error_requests "
                 f"FROM llm_usage_log{join_clause}{where_clause}"
@@ -1406,7 +1424,7 @@ async def get_router_analytics_models(
                 "COALESCE(SUM(total_cost_usd),0)::float AS total_cost_usd, "
                 "AVG(latency_ms)::float AS avg_latency_ms, "
                 "COALESCE(SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END),0) AS errors, "
-                "COALESCE(SUM(CASE WHEN status < 500 THEN 1 ELSE 0 END),0) AS successes "
+                f"{_SUCCESS_COUNT}, {_ONLINE} "
                 f"FROM llm_usage_log{join_clause}{where_clause} "
                 "GROUP BY 1,2 "
                 "ORDER BY requests DESC, model ASC, provider ASC "
@@ -1416,7 +1434,7 @@ async def get_router_analytics_models(
             summary_sql = (  # nosec B608
                 "SELECT "  # nosec B608
                 "COUNT(DISTINCT COALESCE(NULLIF(TRIM(model), ''), 'unknown')) AS models_total, "
-                "COUNT(DISTINCT CASE WHEN status < 500 THEN COALESCE(NULLIF(TRIM(model), ''), 'unknown') END) AS models_online, "
+                f"COUNT(DISTINCT CASE WHEN {_REACHABLE} THEN COALESCE(NULLIF(TRIM(model), ''), 'unknown') END) AS models_online, "
                 "COUNT(DISTINCT COALESCE(NULLIF(TRIM(provider), ''), 'unknown')) AS providers_total, "
                 "IFNULL(SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END),0) AS error_requests "
                 f"FROM llm_usage_log{join_clause}{where_clause}"
@@ -1432,7 +1450,7 @@ async def get_router_analytics_models(
                 "IFNULL(SUM(total_cost_usd),0.0) AS total_cost_usd, "
                 "AVG(latency_ms) AS avg_latency_ms, "
                 "IFNULL(SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END),0) AS errors, "
-                "IFNULL(SUM(CASE WHEN status < 500 THEN 1 ELSE 0 END),0) AS successes "
+                f"{_SUCCESS_COUNT}, {_ONLINE} "
                 f"FROM llm_usage_log{join_clause}{where_clause} "
                 "GROUP BY 1,2 "
                 "ORDER BY requests DESC, model ASC, provider ASC "
@@ -1460,7 +1478,7 @@ async def get_router_analytics_models(
                     avg_latency_ms=_as_float(_row_value(row, "avg_latency_ms", 7, None), None),
                     errors=_as_int(_row_value(row, "errors", 8, 0)),
                     success_rate_pct=success_rate_pct,
-                    online=successes > 0,
+                    online=bool(_row_value(row, "online", 10, 0)),
                 )
             )
 
@@ -1522,7 +1540,7 @@ async def get_router_analytics_conversations(
             summary_sql = (  # nosec B608
                 "SELECT "  # nosec B608
                 f"COUNT(DISTINCT {conversation_expr}) AS conversations_total, "
-                f"COUNT(DISTINCT CASE WHEN status < 500 THEN {conversation_expr} END) AS active_conversations, "
+                f"COUNT(DISTINCT CASE WHEN {_REACHABLE} THEN {conversation_expr} END) AS active_conversations, "
                 f"COALESCE(COUNT(*)::float / NULLIF(COUNT(DISTINCT {conversation_expr}), 0), 0)::float AS avg_requests_per_conversation, "
                 "COALESCE(SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END),0) AS error_requests "
                 f"FROM llm_usage_log{join_clause}{where_clause}"
@@ -1537,7 +1555,7 @@ async def get_router_analytics_conversations(
                 "COALESCE(SUM(total_cost_usd),0)::float AS total_cost_usd, "
                 "AVG(latency_ms)::float AS avg_latency_ms, "
                 "COALESCE(SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END),0) AS errors, "
-                "COALESCE(SUM(CASE WHEN status < 500 THEN 1 ELSE 0 END),0) AS successes, "
+                f"{_SUCCESS_COUNT}, "
                 "MAX(ts) AS last_seen_at "
                 f"FROM llm_usage_log{join_clause}{where_clause} "
                 "GROUP BY 1 "
@@ -1548,7 +1566,7 @@ async def get_router_analytics_conversations(
             summary_sql = (  # nosec B608
                 "SELECT "  # nosec B608
                 f"COUNT(DISTINCT {conversation_expr}) AS conversations_total, "
-                f"COUNT(DISTINCT CASE WHEN status < 500 THEN {conversation_expr} END) AS active_conversations, "
+                f"COUNT(DISTINCT CASE WHEN {_REACHABLE} THEN {conversation_expr} END) AS active_conversations, "
                 f"CASE WHEN COUNT(DISTINCT {conversation_expr}) = 0 THEN 0.0 "
                 f"ELSE (COUNT(*) * 1.0 / COUNT(DISTINCT {conversation_expr})) END AS avg_requests_per_conversation, "
                 "IFNULL(SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END),0) AS error_requests "
@@ -1564,7 +1582,7 @@ async def get_router_analytics_conversations(
                 "IFNULL(SUM(total_cost_usd),0.0) AS total_cost_usd, "
                 "AVG(latency_ms) AS avg_latency_ms, "
                 "IFNULL(SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END),0) AS errors, "
-                "IFNULL(SUM(CASE WHEN status < 500 THEN 1 ELSE 0 END),0) AS successes, "
+                f"{_SUCCESS_COUNT}, "
                 "MAX(ts) AS last_seen_at "
                 f"FROM llm_usage_log{join_clause}{where_clause} "
                 "GROUP BY 1 "

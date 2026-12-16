@@ -310,12 +310,12 @@ export function usePlaygroundContextItems(
     if (interactive.on) {
       items.push({
         id: "interactive",
-        label: toText(t("playground:composer.context.interactive", "Interactive")),
+        label: toText(t("playground:composer.context.interactive", "Interactive answer")),
         value: toText(t("playground:composer.context.nextMessage", "Next message")),
         tone: "active",
         onClick: () => onFocusToolsRow("interactive"),
         onDismiss: interactive.onToggle,
-        dismissLabel: toText(t("playground:composer.context.interactiveOff", "Turn interactive response off")),
+        dismissLabel: toText(t("playground:composer.context.interactiveOff", "Turn interactive answer off")),
       });
     }
 
