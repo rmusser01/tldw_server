@@ -59,6 +59,13 @@ _PG_TRIGGER = f"""
     BEGIN
         IF NEW.run_id IS NOT NULL THEN
             version_number := public.watchlist_legacy_output_version(NEW.metadata_json);
+            IF TG_OP = 'UPDATE'
+               AND OLD.user_id IS NOT DISTINCT FROM NEW.user_id
+               AND OLD.run_id IS NOT DISTINCT FROM NEW.run_id
+               AND version_number <= COALESCE(public.watchlist_legacy_output_version(OLD.metadata_json), 0)
+            THEN
+                RETURN NEW;
+            END IF;
             IF version_number > 0 THEN
                 INSERT INTO public.watchlist_output_versions(user_id, run_id, last_version)
                 VALUES(NEW.user_id, NEW.run_id, version_number)

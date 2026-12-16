@@ -144,3 +144,21 @@ def test_legacy_number_formats_are_normalized_consistently(stores):
     seed(db.backend, "a", 100, "excessive", '{"version":"1' + "0" * 50 + '"}')
     with pytest.raises(DatabaseError, match="exhausted"):
         db.allocate_watchlist_output_version(100)
+
+
+@pytest.mark.postgres
+def test_pg_metadata_only_update_skips_version_ledger_under_serving_role(pg_restricted_backend):
+    """Updating outputs.metadata_json without increasing version must not require ledger RLS."""
+    from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
+
+    with scoped_context(user_id=77, is_admin=False):
+        db = CollectionsDatabase.from_backend("77", pg_restricted_backend)
+        seed(pg_restricted_backend, "77", 42, "initial", '{"version": 3, "delivery": "pending"}')
+
+    # Unscoped / admin metadata-only update (same user_id, run_id, and version <= 3) must succeed.
+    pg_restricted_backend.execute(
+        "UPDATE outputs SET metadata_json = ? WHERE user_id = ? AND run_id = ?",
+        ('{"version": 3, "delivery": "sent"}', "77", 42),
+    )
+    with scoped_context(user_id=77, is_admin=False):
+        assert db.allocate_watchlist_output_version(42) == 4
