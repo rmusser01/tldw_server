@@ -2105,7 +2105,7 @@ describe("Playground cockpit shell", () => {
     expect(
       screen.getByTestId("playground-cockpit-mode-summary"),
     ).toHaveTextContent(
-      "Focus mode hides rails. Chat and composer remain active.",
+      "Focus mode hides the side panels. You can still read and write messages.",
     );
     expect(screen.getByTestId("playground-chat")).toBeInTheDocument();
     expect(screen.getByTestId("playground-form")).toBeInTheDocument();

@@ -2979,28 +2979,28 @@
     "message": "Focus chat"
   },
   "cockpit_chatCockpit": {
-    "message": "Chat cockpit"
+    "message": "Chat workspace"
   },
   "cockpit_railVisibility": {
-    "message": "Rail visibility"
+    "message": "Panel visibility"
   },
   "cockpit_showPanels": {
-    "message": "Show cockpit panels"
+    "message": "Show chat panels"
   },
   "cockpit_enterFocus": {
     "message": "Enter focus chat"
   },
   "cockpit_hideContextRail": {
-    "message": "Hide context rail"
+    "message": "Hide context panel"
   },
   "cockpit_showContextRail": {
-    "message": "Show context rail"
+    "message": "Show context panel"
   },
   "cockpit_hideRuntimeRail": {
-    "message": "Hide runtime rail"
+    "message": "Hide runtime panel"
   },
   "cockpit_showRuntimeRail": {
-    "message": "Show runtime rail"
+    "message": "Show runtime panel"
   },
   "cockpit_context": {
     "message": "Context"
@@ -3012,13 +3012,13 @@
     "message": "Focus"
   },
   "cockpit_cockpit": {
-    "message": "Cockpit"
+    "message": "Panels"
   },
   "cockpit_contextLandmark": {
-    "message": "Chat cockpit context"
+    "message": "Chat context panel"
   },
   "cockpit_runtimeLandmark": {
-    "message": "Chat cockpit runtime"
+    "message": "Chat runtime panel"
   },
   "cockpit_conversationContext": {
     "message": "Conversation context"
@@ -3464,8 +3464,23 @@
   "cockpit_toolsComposerManaged": {
     "message": "Use composer MCP controls to inspect availability."
   },
+  "cockpit_mobileContextPanelSummary": {
+    "message": "Context panel open. Your draft is still available below."
+  },
+  "cockpit_mobileRuntimePanelSummary": {
+    "message": "Runtime panel open. Your draft is still available below."
+  },
+  "cockpit_mobilePanelsHiddenSummary": {
+    "message": "Panels hidden. Your draft is still available below."
+  },
+  "cockpit_focusModeSummary": {
+    "message": "Focus mode hides the side panels. You can still read and write messages."
+  },
+  "cockpit_cockpitRailsHiddenSummary": {
+    "message": "Side panels hidden. You can still read and write messages."
+  },
   "cockpit_mobilePanelTabs": {
-    "message": "Mobile cockpit panels"
+    "message": "Chat panels"
   },
   "cockpit_collapseRailSection": {
     "message": "Collapse {{title}}"

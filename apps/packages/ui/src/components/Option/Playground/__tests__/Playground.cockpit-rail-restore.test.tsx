@@ -308,6 +308,11 @@ describe("Playground cockpit rail restore tabs", () => {
     ).not.toBeInTheDocument();
     expect(screen.queryByTestId("single-context-body")).not.toBeInTheDocument();
 
+    expect(screen.queryByTestId("playground-cockpit-mode-summary")).toBeNull();
+    expect(screen.getByRole("group", { name: "Chat panels" })).toBeVisible();
+    expect(screen.getByTestId("playground-cockpit-mobile-panel-summary")).toHaveTextContent(
+      "Panels hidden. Your draft is still available below.",
+    );
     const contextButton = screen.getByRole("button", { name: "Context" });
     fireEvent.click(contextButton);
     expect(screen.getAllByTestId("single-context-body")).toHaveLength(1);

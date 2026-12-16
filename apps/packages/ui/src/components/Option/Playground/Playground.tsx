@@ -1024,11 +1024,11 @@ const PlaygroundContent = () => {
     focusModeActive ? "cockpit" : "focus";
   const chatLayoutToggleLabel =
     focusModeActive
-      ? toText(t("playground:cockpit.showPanels", "Show cockpit panels"))
+      ? toText(t("playground:cockpit.showPanels", "Show chat panels"))
       : toText(t("playground:cockpit.enterFocus", "Enter focus chat"));
   const chatLayoutToggleText =
     focusModeActive
-      ? toText(t("playground:cockpit.cockpit", "Cockpit"))
+      ? toText(t("playground:cockpit.cockpit", "Panels"))
       : toText(t("playground:cockpit.focus", "Focus"));
   const exitFocusLabel = toText(
     t("playground:cockpit.exitFocus", "Exit focus"),

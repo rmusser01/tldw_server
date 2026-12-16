@@ -261,16 +261,16 @@ export const PlaygroundCockpitShell = ({
     visibleMobilePanel === "context"
       ? t(
           "cockpit.mobileContextPanelSummary",
-          "Context panel active. Composer draft remains available below.",
+          "Context panel open. Your draft is still available below.",
         )
       : visibleMobilePanel === "runtime"
         ? t(
             "cockpit.mobileRuntimePanelSummary",
-            "Runtime panel active. Composer draft remains available below.",
+            "Runtime panel open. Your draft is still available below.",
           )
         : t(
             "cockpit.mobilePanelsHiddenSummary",
-            "Cockpit panels hidden. Composer draft remains available below.",
+            "Panels hidden. Your draft is still available below.",
           );
   const collapseContextSidechannelLabel = t(
     "cockpit.collapseContextSidechannel",
@@ -299,7 +299,7 @@ export const PlaygroundCockpitShell = ({
     modeSummaryKey === "focus"
       ? t(
           "cockpit.focusModeSummary",
-          "Focus mode hides rails. Chat and composer remain active.",
+          "Focus mode hides the side panels. You can still read and write messages.",
         )
       : modeSummaryKey === "both-visible"
         ? t(
@@ -318,7 +318,7 @@ export const PlaygroundCockpitShell = ({
               )
             : t(
                 "cockpit.cockpitRailsHiddenSummary",
-                "Cockpit rails hidden. Chat and composer remain active.",
+                "Side panels hidden. You can still read and write messages.",
               );
   const bodyClassName = focusMode
     ? "flex min-h-0 w-full min-w-0 flex-1 justify-center overflow-hidden"
@@ -370,9 +370,14 @@ export const PlaygroundCockpitShell = ({
         themedBackdrop ? "backdrop-blur-[1px]" : "bg-bg"
       }`}
     >
-      <p data-testid="playground-cockpit-mode-summary" className="sr-only">
-        {modeSummary}
-      </p>
+      {(focusMode || renderDesktopSurface) && (
+        <p
+          data-testid="playground-cockpit-mode-summary"
+          className={focusMode || !renderMobileSurface ? "sr-only" : "sr-only hidden lg:block"}
+        >
+          {modeSummary}
+        </p>
+      )}
 
       {!focusMode && renderMobileSurface && !hideMobileRailBar && (
         <div
@@ -384,7 +389,7 @@ export const PlaygroundCockpitShell = ({
           <div className="flex items-center gap-1">
             <div
               role="group"
-              aria-label={t("cockpit.mobilePanelTabs", "Mobile cockpit panels")}
+              aria-label={t("cockpit.mobilePanelTabs", "Chat panels")}
               className="grid flex-1 grid-cols-2 gap-1 rounded-md border border-border bg-surface p-1"
             >
               <button
@@ -537,7 +542,7 @@ export const PlaygroundCockpitShell = ({
             id="playground-cockpit-left-rail"
             data-testid="playground-cockpit-left-rail"
             data-placement={railLayout.context}
-            aria-label={t("cockpit.contextLandmark", "Chat cockpit context")}
+            aria-label={t("cockpit.contextLandmark", "Chat context panel")}
             onKeyDown={leftRailInline ? undefined : overlayKeyDown("context")}
             style={leftRailInline ? undefined : overlayStyle}
             className={`hidden min-h-0 overflow-y-auto border-r border-border bg-surface px-4 py-2 lg:block ${
@@ -595,7 +600,7 @@ export const PlaygroundCockpitShell = ({
             id="playground-cockpit-right-rail"
             data-testid="playground-cockpit-right-rail"
             data-placement={railLayout.runtime}
-            aria-label={t("cockpit.runtimeLandmark", "Chat cockpit runtime")}
+            aria-label={t("cockpit.runtimeLandmark", "Chat runtime panel")}
             onKeyDown={rightRailInline ? undefined : overlayKeyDown("runtime")}
             style={rightRailInline ? undefined : overlayStyle}
             className={`hidden min-h-0 overflow-y-auto border-l border-border bg-surface px-4 py-2 lg:block ${

@@ -2097,10 +2097,10 @@ describe("Playground cockpit controls", () => {
     expect(onLeftRailVisibleChange).not.toHaveBeenCalled();
     expect(onRightRailVisibleChange).not.toHaveBeenCalled();
     expect(
-      screen.getByRole("complementary", { name: "Chat cockpit context" }),
+      screen.getByRole("complementary", { name: "Chat context panel" }),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("complementary", { name: "Chat cockpit runtime" }),
+      screen.getByRole("complementary", { name: "Chat runtime panel" }),
     ).toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: "Mobile message" })).toBe(draft);
     expect(draft).toHaveValue("Retained message");

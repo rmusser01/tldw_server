@@ -2053,7 +2053,7 @@ test.describe('/chat cockpit real-server parity', () => {
 
     await switchChatLayoutMode(page, 'focus');
     await expect(modeSummary).toHaveText(
-      'Focus mode hides rails. Chat and composer remain active.'
+      'Focus mode hides the side panels. You can still read and write messages.'
     );
     await expect(page.getByTestId('playground-cockpit-left-rail')).toHaveCount(0);
     await expect(page.getByTestId('playground-cockpit-right-rail')).toHaveCount(0);
@@ -2120,7 +2120,7 @@ test.describe('/chat cockpit real-server parity', () => {
       .click();
     await expect(page.getByTestId('playground-cockpit-left-rail')).toHaveCount(0);
     await expect(page.getByTestId('playground-cockpit-right-rail')).toHaveCount(0);
-    await expect(modeSummary).toHaveText('Cockpit rails hidden. Chat and composer remain active.');
+    await expect(modeSummary).toHaveText('Side panels hidden. You can still read and write messages.');
     await page.getByTestId('playground-workbench-inspect-trigger').click();
     const inspector = page.getByTestId('playground-conversation-inspector');
     await expect(inspector.getByTestId('playground-context-rail')).toBeVisible();
@@ -2413,13 +2413,13 @@ test.describe('/chat cockpit real-server parity', () => {
     await switchChatLayoutMode(page, 'cockpit');
     let mobileRails = await waitForMobileCockpitPanel(page, 'context');
     await expect(mobileRails.getByTestId('playground-cockpit-mobile-panel-summary')).toHaveText(
-      'Context panel active. Composer draft remains available below.'
+      'Context panel open. Your draft is still available below.'
     );
     await expectMobileDraftPreserved();
     await expectMobileComposerFooter();
     const contextButton = mobileRails.getByRole('button', { name: 'Context', exact: true });
     const runtimeButton = mobileRails.getByRole('button', { name: 'Runtime', exact: true });
-    await expect(mobileRails.getByRole('group', { name: 'Mobile cockpit panels' })).toBeVisible();
+    await expect(mobileRails.getByRole('group', { name: 'Chat panels' })).toBeVisible();
     await expect(mobileRails.getByRole('tab')).toHaveCount(0);
     const initialContextPanel = await panelControlledByButton('context');
     const initialRuntimePanel = await panelControlledByButton('runtime');
@@ -2437,7 +2437,7 @@ test.describe('/chat cockpit real-server parity', () => {
       await expect(initialRuntimePanel).toBeHidden();
       await expect(mobileRails.getByRole('region')).toHaveCount(0);
       await expect(mobileRails.getByTestId('playground-cockpit-mobile-panel-summary')).toHaveText(
-        'Cockpit panels hidden. Composer draft remains available below.'
+        'Panels hidden. Your draft is still available below.'
       );
       await expect(page.getByTestId('playground-cockpit-shell')).toHaveAttribute(
         'data-left-rail',
@@ -2530,7 +2530,7 @@ test.describe('/chat cockpit real-server parity', () => {
     await expect(runtimePanel).toBeVisible();
     await expect(contextPanelTarget).toBeHidden();
     await expect(mobileRails.getByTestId('playground-cockpit-mobile-panel-summary')).toHaveText(
-      'Runtime panel active. Composer draft remains available below.'
+      'Runtime panel open. Your draft is still available below.'
     );
     await expectMobileDraftPreserved();
     await assertRuntimeProviderSummary(runtimePanel);
