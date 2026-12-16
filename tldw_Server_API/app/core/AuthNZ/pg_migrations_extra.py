@@ -25,6 +25,9 @@ from tldw_Server_API.app.core.DB_Management.backends.pg_sharing_schema import (
 from tldw_Server_API.app.core.DB_Management.calendar_permission_schema import (
     postgres_calendar_rbac_tables_exist,
 )
+from tldw_Server_API.app.core.DB_Management.postgres_auth_catalog import (
+    POSTGRES_AUTH_MIGRATION_AUTHORITY_SQL,
+)
 from tldw_Server_API.app.core.exceptions import (
     PGUsageSchemaError,
     SchemaReadinessError,
@@ -37,6 +40,7 @@ from .exceptions import TransactionError
 from .postgres_profile_version_schema import (
     ensure_postgres_profile_version_on_connection,
     ensure_postgres_user_timestamp_timezones_on_connection,
+    lock_postgres_profile_version_migration,
 )
 from .profile_candidate_schema import (
     repair_postgres_profile_candidate_timestamps,
@@ -1067,6 +1071,17 @@ _CREATE_AUTHNZ_CORE_TABLES = [
     ("CREATE INDEX IF NOT EXISTS idx_audit_logs_user_id ON audit_logs(user_id)", ()),
     ("CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON audit_logs(action)", ()),
     ("CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs(created_at)", ()),
+    # Match the serialized setting values and ISO timestamps in SQLite migration 082.
+    (
+        """
+        CREATE TABLE IF NOT EXISTS admin_settings (
+            setting_key TEXT PRIMARY KEY,
+            value_json TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """,
+        (),
+    ),
     # retention policy overrides
     (
         """
@@ -3873,13 +3888,17 @@ async def ensure_authnz_core_tables_pg(pool: DatabasePool | None = None) -> bool
     This covers audit_logs, sessions, registration_codes, RBAC tables,
     role/user rate-limits, and the organizations/teams hierarchy. It is
     intended as a bootstrap guardrail for Postgres deployments that have
-    not yet run dedicated migrations for these tables.
+    not yet run dedicated migrations for these tables. A serving role without
+    migration authority does not run or wait for owner migrations.
     """
     db_pool = pool or await get_db_pool()
     if getattr(db_pool, "pool", None) is None:
         return False
     try:
         async with db_pool.transaction() as conn:
+            if not await conn.fetchval(POSTGRES_AUTH_MIGRATION_AUTHORITY_SQL):
+                return False
+            await lock_postgres_profile_version_migration(conn)
             for sql, params in _CREATE_AUTHNZ_CORE_TABLES:
                 await conn.execute(sql, *params)
             from tldw_Server_API.app.core.DB_Management.storage_quota_reservation_store import (

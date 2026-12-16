@@ -10,6 +10,9 @@ from typing import TYPE_CHECKING, Any
 from tldw_Server_API.app.core.Character_Chat.character_conversation_factory import (
     PROMPT_COMPLETION_SETTING_CLASSIFICATION,
 )
+from tldw_Server_API.app.core.Character_Chat.emote_directives import (
+    append_character_emote_prompt_instruction,
+)
 from tldw_Server_API.app.core.Character_Chat.modules.character_generation_presets import (
     supports_saved_character_extensions,
 )
@@ -315,7 +318,7 @@ def _build_saved_messages(
         if type(note_settings[key]) is not bool:
             _unsupported()
     messages = [
-        {"role": "system", "content": card["system_prompt"]},
+        {"role": "system", "content": append_character_emote_prompt_instruction(card["system_prompt"], card)},
         *deepcopy(history),
     ]
     greeting = values.get("greeting", participant.get("greeting"))

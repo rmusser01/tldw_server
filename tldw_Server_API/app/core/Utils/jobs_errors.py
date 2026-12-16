@@ -1,4 +1,8 @@
-"""Shared Jobs value errors without loading managers or storage implementations."""
+"""Shared Jobs errors without loading managers or storage implementations."""
+
+
+class JobClaimRolledBack(Exception):
+    """A PostgreSQL claim timeout whose claim transaction was rolled back."""
 
 
 class JobPayloadDecryptionError(RuntimeError):

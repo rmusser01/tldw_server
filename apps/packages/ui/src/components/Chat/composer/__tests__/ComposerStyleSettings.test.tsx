@@ -92,10 +92,16 @@ describe("ComposerStyleSettings", () => {
     expect(section.textContent).not.toMatch(/@|mention/i)
   })
 
-  it("renders description copy for each variant", () => {
+  it("uses shared typography for descriptions, help, and labels", () => {
     render(<ComposerStyleSettings />)
-    expect(screen.getByText(/cleaned-up take/i)).toBeTruthy()
-    expect(screen.getByText(/labelled field chips/i)).toBeTruthy()
-    expect(screen.getByText(/single line with a/i)).toBeTruthy()
+    expect(screen.getByText(/cleaned-up take/i)).toHaveClass("text-caption")
+    expect(screen.getByText(/labelled field chips/i)).toHaveClass("text-caption")
+    expect(screen.getByText(/single line with a/i)).toHaveClass("text-caption")
+    expect(screen.getByText(/^Experimental · equivalent to/)).toHaveClass(
+      "text-caption"
+    )
+    expect(screen.getByText(/Source chip \+ toggle pills/)).toHaveClass("text-caption")
+    expect(screen.getByText("V1", { exact: true })).toHaveClass("text-label")
+    expect(screen.getByTestId("composer-variant-active-badge")).toHaveClass("text-label")
   })
 })

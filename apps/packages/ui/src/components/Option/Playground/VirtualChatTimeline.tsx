@@ -1,8 +1,20 @@
 import React from "react"
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual"
+import { isEditableTarget } from "@/utils/editable-target"
 
 export type ChatTimelineNavigation = {
   reveal: (messageIndex: number) => Promise<boolean>
+}
+
+const blockSelector = (index: number) =>
+  `:scope > [data-timeline-block="${index}"]`
+
+const focusTurn = (turn: HTMLElement) => {
+  const message = turn.querySelector<HTMLElement>(
+    ':scope > :only-child:is(article, [role="article"])[tabindex]'
+  )
+  const target = message ?? turn
+  target.focus()
 }
 
 /** Window rendering only. Selection, search and provider input retain every row. */
@@ -26,14 +38,34 @@ export function VirtualChatTimeline<T>({
    * of additions, busy while a reply streams so the reply is read once it
    * settles.
    */
-  log?: { label: string; busy: boolean }
+  log?: {
+    label: string
+    busy: boolean
+    formatTurnLabel: (position: number, total: number) => string
+    isTurn?: (block: T) => boolean
+    onNavigate?: () => void
+  }
 }) {
   const container = React.useRef<HTMLDivElement>(null)
   const pending = React.useRef<{
     index: number
+    blockKey?: string
     resolve: (mounted: boolean) => void
   } | null>(null)
   const [scrollMargin, setScrollMargin] = React.useState(0)
+  const isTurn = log?.isTurn
+  const { turnIndices, turnPositions } = React.useMemo(() => {
+    // Navigation follows visible turns. A message may also appear in a
+    // later Compare group, which is where its search result leads.
+    const turnIndices: number[] = []
+    const turnPositions = new Map<number, number>()
+    blocks.forEach((block, index) => {
+      if (isTurn && !isTurn(block)) return
+      turnPositions.set(index, turnIndices.length)
+      turnIndices.push(index)
+    })
+    return { turnIndices, turnPositions }
+  }, [blocks, isTurn])
   const enabled = Boolean(scrollParentRef) && blocks.length > 100
   const virtualizer = useVirtualizer({
     count: blocks.length,
@@ -84,52 +116,108 @@ export function VirtualChatTimeline<T>({
     if (element.parentElement) observer.observe(element.parentElement)
     return () => observer.disconnect()
   }, [enabled, scrollParentRef])
+  const cancelPendingReveal = React.useCallback(() => {
+    pending.current?.resolve(false)
+    pending.current = null
+  }, [])
+  React.useLayoutEffect(() => cancelPendingReveal, [cancelPendingReveal])
   React.useEffect(() => {
-    if (
-      pending.current &&
-      container.current?.querySelector(
-        `[data-timeline-block="${pending.current.index}"]`
-      )
-    ) {
-      pending.current.resolve(true)
+    const request = pending.current
+    if (!request) return
+    if (request.blockKey !== undefined && (
+      request.index >= blocks.length || getKey(request.index) !== request.blockKey
+    )) {
+      cancelPendingReveal()
+    } else if (container.current?.querySelector(blockSelector(request.index))) {
       pending.current = null
+      request.resolve(true)
     }
   })
+  const revealBlock = React.useCallback(async (index: number, blockKey?: string) => {
+    cancelPendingReveal()
+    if (!enabled) return true
+    const offset = virtualizer.getOffsetForIndex(index, "center")
+    if (!offset) return false
+    if (container.current?.querySelector(blockSelector(index))) {
+      // Coarse mounting only; the caller aligns the mounted message after
+      // checking its view fence. No old index retry can undo a later scroll.
+      virtualizer.scrollToOffset(offset[0], { align: "start" })
+      return true
+    }
+    return new Promise<boolean>((resolve) => {
+      pending.current = { index, blockKey, resolve }
+      virtualizer.scrollToOffset(offset[0], { align: "start" })
+    })
+  }, [cancelPendingReveal, enabled, virtualizer])
   React.useLayoutEffect(() => {
     if (!navigationRef) return
     navigationRef.current = {
       reveal: async (messageIndex) => {
         const index = messageBlocks.get(messageIndex)
-        if (index === undefined) return false
-        pending.current?.resolve(false)
-        pending.current = null
-        if (!enabled) return true
-        const offset = virtualizer.getOffsetForIndex(index, "center")
-        if (!offset) return false
-        if (
-          container.current?.querySelector(`[data-timeline-block="${index}"]`)
-        ) {
-          // Coarse mounting only; the caller aligns the mounted message after
-          // checking its view fence. No old index retry can undo a later scroll.
-          virtualizer.scrollToOffset(offset[0], { align: "start" })
-          return true
-        }
-        return new Promise<boolean>((resolve) => {
-          pending.current = { index, resolve }
-          virtualizer.scrollToOffset(offset[0], { align: "start" })
-        })
+        return index === undefined ? false : revealBlock(index)
       }
     }
     return () => {
       navigationRef.current = null
-      pending.current?.resolve(false)
-      pending.current = null
+      // The message index can change while a reply streams. A keyboard
+      // reveal is tied to the turn's key and can survive that refresh.
+      if (pending.current?.blockKey === undefined) cancelPendingReveal()
     }
-  }, [enabled, messageBlocks, navigationRef, virtualizer])
+  }, [cancelPendingReveal, messageBlocks, navigationRef, revealBlock])
+
+  const handleTurnKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (
+      event.defaultPrevented ||
+      !event.altKey || event.shiftKey || event.ctrlKey || event.metaKey ||
+      event.nativeEvent.isComposing ||
+      (event.key !== "ArrowUp" && event.key !== "ArrowDown")
+    ) return
+
+    const transcript = event.currentTarget
+    const origin = event.target
+    if (!(origin instanceof HTMLElement) || isEditableTarget(origin)) return
+    const turn = origin.closest<HTMLElement>("[data-timeline-block]")
+    if (origin !== transcript && (
+      turn?.parentElement !== transcript ||
+      (origin !== turn && !origin.matches('article, [role="article"]'))
+    )) return
+
+    event.preventDefault()
+    event.stopPropagation()
+    const direction = event.key === "ArrowUp" ? -1 : 1
+    const position = turn
+      ? turnPositions.get(Number(turn.dataset.timelineBlock))
+      : direction === 1 ? -1 : turnIndices.length
+    if (position === undefined) return
+    const index = turnIndices[position + direction]
+    if (index === undefined) return
+
+    log?.onNavigate?.()
+    const target = transcript.querySelector<HTMLElement>(blockSelector(index))
+    if (target) {
+      cancelPendingReveal()
+      focusTurn(target)
+      return
+    }
+
+    const key = getKey(index)
+    void revealBlock(index, key).then((mounted) => {
+      if (!mounted || !transcript.isConnected) return
+      const { activeElement, body } = transcript.ownerDocument
+      // Scrolling can unmount the focused row. Still finish the move unless
+      // the reader moved focus somewhere else.
+      if (activeElement !== origin && (origin.isConnected || activeElement !== body)) return
+      const destination = transcript.querySelector<HTMLElement>(blockSelector(index))
+      if (destination?.dataset.timelineKey === key) focusTurn(destination)
+    })
+  }
+
   return (
     <div
       ref={container}
-      className="relative w-full"
+      className={log
+        ? "relative w-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus"
+        : "relative w-full"}
       style={enabled ? { height: virtualizer.getTotalSize() } : undefined}
       {...(log
         ? {
@@ -137,35 +225,46 @@ export function VirtualChatTimeline<T>({
             "aria-label": log.label,
             "aria-live": "polite" as const,
             "aria-relevant": "additions" as const,
-            "aria-busy": log.busy || undefined
+            "aria-busy": log.busy || undefined,
+            tabIndex: turnIndices.length > 0 ? 0 : undefined,
+            onKeyDown: handleTurnKeyDown
           }
         : {})}
     >
       {(enabled
         ? rows.map((row) => ({ index: row.index, row }))
         : blocks.map((_, index) => ({ index, row: null }))
-      ).map(({ index, row }) => (
-        <div
-          key={getKey(index)}
-          data-index={index}
-          data-timeline-block={index}
-          data-timeline-key={getKey(index)}
-          ref={enabled ? virtualizer.measureElement : undefined}
-          className="flex w-full flex-col items-center"
-          style={
-            row
-              ? {
-                  position: "absolute",
-                  top: 0,
-                  left: 0,
-                  transform: `translateY(${row.start - scrollMargin}px)`
-                }
-              : undefined
-          }
-        >
-          {renderBlock(blocks[index], index)}
-        </div>
-      ))}
+      ).map(({ index, row }) => {
+        const turnPosition = turnPositions.get(index)
+        const navigable = log !== undefined && turnPosition !== undefined
+        return (
+          <div
+            key={getKey(index)}
+            data-index={index}
+            data-timeline-block={index}
+            data-timeline-key={getKey(index)}
+            ref={enabled ? virtualizer.measureElement : undefined}
+            role={navigable ? "group" : undefined}
+            aria-label={navigable ? log.formatTurnLabel(turnPosition + 1, turnIndices.length) : undefined}
+            tabIndex={navigable ? -1 : undefined}
+            className={navigable
+              ? "flex w-full flex-col items-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus"
+              : "flex w-full flex-col items-center"}
+            style={
+              row
+                ? {
+                    position: "absolute",
+                    top: 0,
+                    left: 0,
+                    transform: `translateY(${row.start - scrollMargin}px)`
+                  }
+                : undefined
+            }
+          >
+            {renderBlock(blocks[index], index)}
+          </div>
+        )
+      })}
     </div>
   )
 }

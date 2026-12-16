@@ -482,6 +482,9 @@ def test_add_acp_job_applies_explicit_concurrency_metadata(monkeypatch):
             return SimpleNamespace(next_run_time=next_run)
 
     class FakeDB:
+        def advance_dispatch_cursor(self, *_args):
+            return True
+
         def set_history(self, _schedule_id: str, **kwargs):
             history_updates.append(kwargs)
 

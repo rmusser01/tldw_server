@@ -38,6 +38,7 @@ const PAGE_ASSIST_SCHEMA: Record<string, string> = {
   folderKeywordLinks: "[folder_id+keyword_id], folder_id, keyword_id",
   conversationKeywordLinks: "[conversation_id+keyword_id], conversation_id, keyword_id",
   compareStates: "history_id",
+  chatToolStates: "history_id",
   contentDrafts: "id, batchId, status, mediaType, createdAt, updatedAt, expiresAt",
   draftBatches: "id, createdAt, updatedAt",
   draftAssets: "id, draftId, createdAt",

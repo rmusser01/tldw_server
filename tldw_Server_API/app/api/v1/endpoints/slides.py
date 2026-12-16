@@ -19,7 +19,6 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, R
 from fastapi.encoders import jsonable_encoder
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
-from fastapi.routing import APIRoute
 from loguru import logger
 from pydantic import ValidationError
 from starlette.responses import JSONResponse
@@ -153,7 +152,10 @@ _VALIDATION_POOL_LOCK_ATTR = VALIDATION_POOL_LOCK_ATTR
 _VALIDATION_POOL_WORKER_OWNED_ATTR = VALIDATION_POOL_WORKER_OWNED_ATTR
 
 
-class _SlidesRoute(APIRoute):
+from tldw_Server_API.app.api.v1.API_Deps.notes_recovery import NotesPublicationRoute
+
+
+class _SlidesRoute(NotesPublicationRoute):
     """Preserve content-kind cache variation through downstream HTTP errors."""
 
     def get_route_handler(self) -> Callable[[Request], Awaitable[Response]]:
@@ -1156,16 +1158,14 @@ def _build_summary(row, *, additive: bool = False) -> dict[str, Any]:
 
 
 def _parse_sort(sort: str | None) -> tuple[str, str]:
-    if not sort:
+    parts = (sort or "").split()
+    if not parts:
         return "created_at", "DESC"
-    parts = sort.strip().split()
     col = parts[0]
-    direction = parts[1] if len(parts) > 1 else "DESC"
-    if col not in {"created_at", "last_modified", "title"}:
+    direction = parts[1].upper() if len(parts) > 1 else "DESC"
+    if len(parts) > 2 or col not in {"created_at", "last_modified", "title"} or direction not in {"ASC", "DESC"}:
         raise HTTPException(status_code=400, detail="invalid_sort")
-    if direction.upper() not in {"ASC", "DESC"}:
-        raise HTTPException(status_code=400, detail="invalid_sort")
-    return col, direction.upper()
+    return col, direction
 
 
 def _resolve_provider(request_provider: str | None) -> str:
@@ -2702,6 +2702,9 @@ async def generate_from_notes(
     if not request.note_ids:
         raise HTTPException(status_code=422, detail="note_ids_required")
     notes_db = await _resolve_notes_db_for_request(http_request, current_user)
+    from tldw_Server_API.app.core.DB_Management.notes_deletion_home import require_existing_product_owner
+
+    require_existing_product_owner(notes_db)
     notes: list[dict[str, Any]] = []
     missing: list[str] = []
     for note_id in request.note_ids:
