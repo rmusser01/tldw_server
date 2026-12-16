@@ -1,4 +1,5 @@
 import React from 'react'
+import { WorkspaceFrame } from '@/components/Common/WorkspaceFrame'
 import { flushSync } from 'react-dom'
 import { Input, Typography, Button } from 'antd'
 import type { InputRef } from 'antd'
@@ -3575,15 +3576,24 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
   )
 
   return (
-    <div className="relative flex h-full min-h-0 w-full flex-1 bg-bg p-2 sm:p-4" data-testid="notes-page-frame">
+    <WorkspaceFrame
+      className="bg-bg p-2 sm:p-4"
+      data-testid="notes-page-frame"
+      skipLinks={[
+        {
+          targetId: NOTES_LIST_REGION_ID,
+          label: t('option:notesSearch.skipToNotesList', { defaultValue: 'Skip to notes list' }),
+          onClick: handleSkipLinkActivate(NOTES_LIST_REGION_ID)
+        },
+        {
+          targetId: NOTES_EDITOR_REGION_ID,
+          label: t('option:notesSearch.skipToEditor', { defaultValue: 'Skip to editor' }),
+          onClick: handleSkipLinkActivate(NOTES_EDITOR_REGION_ID)
+        }
+      ]}
+    >
       <h1 className="sr-only">{t('option:notesSearch.headerLabel', { defaultValue: 'Notes' })}</h1>
       {LeaveGuard ? <LeaveGuard when={ed.leaveGuard.when} onLeave={ed.leaveGuard.onLeave} /> : null}
-      <a href={`#${NOTES_LIST_REGION_ID}`} onClick={handleSkipLinkActivate(NOTES_LIST_REGION_ID)} className="sr-only focus:not-sr-only focus:absolute focus:left-3 focus:top-3 focus:z-50 focus:rounded-md focus:border focus:border-border focus:bg-surface focus:px-3 focus:py-2 focus:text-sm focus:text-text focus:shadow">
-        {t('option:notesSearch.skipToNotesList', { defaultValue: 'Skip to notes list' })}
-      </a>
-      <a href={`#${NOTES_EDITOR_REGION_ID}`} onClick={handleSkipLinkActivate(NOTES_EDITOR_REGION_ID)} className="sr-only focus:not-sr-only focus:absolute focus:left-3 focus:top-12 focus:z-50 focus:rounded-md focus:border focus:border-border focus:bg-surface focus:px-3 focus:py-2 focus:text-sm focus:text-text focus:shadow">
-        {t('option:notesSearch.skipToEditor', { defaultValue: 'Skip to editor' })}
-      </a>
       <p id={NOTES_SHORTCUTS_SUMMARY_ID} className="sr-only">
         {t('option:notesSearch.shortcutSummaryText', { defaultValue: 'Keyboard shortcuts: Ctrl or Command plus S to save, question mark to open keyboard shortcuts help, Escape to close dialogs.' })}
       </p>
@@ -4034,7 +4044,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
           />
         </React.Suspense>
       )}
-    </div>
+    </WorkspaceFrame>
   )
 }
 

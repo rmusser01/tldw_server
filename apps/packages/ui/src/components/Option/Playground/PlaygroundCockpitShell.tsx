@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
+import { WorkspaceFrame } from "@/components/Common/WorkspaceFrame";
 import { COCKPIT_LEFT_RESTORE_WRAPPER_CLASS } from "@/components/Layouts/chat-rail-positioning";
 import { useCockpitRails } from "./playground-cockpit-rail-layout";
 import {
@@ -153,12 +154,14 @@ export const PlaygroundCockpitShell = ({
   const focusMode = mode === "focus";
   // Width-aware rails (CO-04): measure the body, and when only one rail
   // fits, show the one opened last. The saved preferences stay as they are.
+  const mainId = React.useId();
   const bodyRef = React.useRef<HTMLDivElement | null>(null);
   const {
     layout: railLayout,
     bodyHeight,
     openRail,
     closeRail,
+    dismissOverlay,
     overlayKeyDown,
   } = useCockpitRails({
     bodyRef,
@@ -342,12 +345,28 @@ export const PlaygroundCockpitShell = ({
     : "absolute right-0 top-1/2 z-50 hidden -translate-y-1/2";
 
   return (
-    <div
+    <WorkspaceFrame
+      skipLinks={[
+        {
+          targetId: mainId,
+          label: t("cockpit.skipToChat", "Skip to chat"),
+          onClick: (event) => {
+            event.preventDefault();
+            if (!focusMode) {
+              if (renderMobileSurface && !hideMobileRailBar && visibleMobilePanel) {
+                setMobilePanel(null);
+              }
+              if (renderDesktopSurface) dismissOverlay();
+            }
+            document.getElementById(mainId)?.focus();
+          },
+        },
+      ]}
       data-testid="playground-cockpit-shell"
       data-mode={mode}
       data-left-rail={showLeftRail ? "visible" : "hidden"}
       data-right-rail={showRightRail ? "visible" : "hidden"}
-      className={`flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden text-text ${
+      className={`flex-col overflow-hidden text-text ${
         themedBackdrop ? "backdrop-blur-[1px]" : "bg-bg"
       }`}
     >
@@ -550,6 +569,10 @@ export const PlaygroundCockpitShell = ({
 
         <div
           key="main"
+          id={mainId}
+          tabIndex={-1}
+          role="region"
+          aria-label={t("cockpit.chat", "Chat")}
           data-testid="playground-cockpit-main"
           className={`min-h-0 min-w-0 overflow-hidden ${
             themedBackdrop ? "bg-transparent" : "bg-bg"
@@ -646,6 +669,6 @@ export const PlaygroundCockpitShell = ({
           </>
         )}
       </div>
-    </div>
+    </WorkspaceFrame>
   );
 };

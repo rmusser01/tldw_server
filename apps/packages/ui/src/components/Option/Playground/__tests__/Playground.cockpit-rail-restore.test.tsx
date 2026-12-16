@@ -41,6 +41,16 @@ const renderShell = ({
 };
 
 describe("Playground cockpit rail restore tabs", () => {
+  it("closes the open mobile panel when skipping to chat", () => {
+    renderShell({ leftRailVisible: true, rightRailVisible: true });
+    fireEvent.click(screen.getByRole("button", { name: "Runtime" }));
+    fireEvent.click(screen.getByRole("link", { name: "Skip to chat" }));
+    expect(screen.getByTestId("playground-cockpit-mobile-rails")).toHaveAttribute(
+      "data-mobile-panel", "none",
+    );
+    expect(screen.getByTestId("playground-cockpit-main")).toHaveFocus();
+  });
+
   it("closes the active mobile panel without changing saved rail visibility and restores tab focus", () => {
     const onLeftRailVisibleChange = vi.fn();
     const onRightRailVisibleChange = vi.fn();

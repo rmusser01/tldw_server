@@ -1401,6 +1401,8 @@
     }
   },
   "cockpit": {
+    "skipToChat": "Skip to chat",
+    "chat": "Chat",
     "chatStatus": "Chat status",
     "layoutControls": "Chat layout controls",
     "focusChat": "Focus chat",

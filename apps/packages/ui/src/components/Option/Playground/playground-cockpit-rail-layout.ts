@@ -228,5 +228,12 @@ export const useCockpitRails = ({
       event.stopPropagation()
       closeRail(rail)
     }
-  return { layout, openRail, closeRail, overlayKeyDown, bodyHeight }
+  // Skipping to the transcript should neither persist a collapsed rail nor
+  // redirect focus back to the restore button.
+  const dismissOverlay = () => {
+    if (layout.context === "overlay" || layout.runtime === "overlay") {
+      setOverlayDismissed(true)
+    }
+  }
+  return { layout, openRail, closeRail, dismissOverlay, overlayKeyDown, bodyHeight }
 }

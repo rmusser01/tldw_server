@@ -96,6 +96,23 @@ describe("Playground cockpit rails by available width", () => {
     ;(globalThis as any).ResizeObserver = OriginalResizeObserver
   })
 
+  it("skips past an overlay without navigating or changing saved rail preferences", () => {
+    const { onLeftRailVisibleChange, onRightRailVisibleChange } = renderShell(800)
+    const main = screen.getByTestId("playground-cockpit-main")
+    const skip = screen.getByRole("link", { name: "Skip to chat" })
+    expect(skip).toHaveAttribute("href", `#${main.id}`)
+    expect(fireEvent.click(skip)).toBe(false)
+    expect(main).toHaveFocus()
+    expect(screen.queryByTestId("playground-cockpit-left-rail")).toBeNull()
+    expect(screen.queryByTestId("playground-cockpit-right-rail")).toBeNull()
+    expect(onLeftRailVisibleChange).not.toHaveBeenCalled()
+    expect(onRightRailVisibleChange).not.toHaveBeenCalled()
+    resizeShellTo(1440)
+    expect(screen.getByTestId("playground-cockpit-left-rail")).toBeVisible()
+    expect(screen.getByTestId("playground-cockpit-right-rail")).toBeVisible()
+    expect(screen.getByTestId("playground-cockpit-main")).toBe(main)
+  })
+
   it("keeps both rails inline on a wide shell", () => {
     renderShell(1440)
 
