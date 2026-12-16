@@ -41,7 +41,6 @@ export class SharedCloneManager {
   private disposed = false
   private visible = true
   private inFlight = 0
-  private recoveryAvailable = true
   private activity = new AbortController()
   private starting = new Set<number>()
 
@@ -70,15 +69,16 @@ export class SharedCloneManager {
   private async persist(
     entry: CloneRecoveryEntry | null,
     expected: CloneRecoveryEntry | null,
-    signal: AbortSignal
-  ): Promise<CloneRecoveryEntry | null | false> {
+    signal: AbortSignal,
+    volatile = false
+  ): Promise<CloneRecoveryEntry | null | false | "volatile"> {
     if (signal.aborted) return false
     try {
-      if (!this.recoveryAvailable) {
+      if (volatile) {
         // Volatile receipts must not overwrite older durable rows, but a
         // temporary storage failure must not disable future scope checks.
         await readCloneRecovery(this.storage, this.scope, undefined, signal)
-        return entry
+        return "volatile"
       }
       return await writeCloneRecovery(
         this.storage,
@@ -101,9 +101,7 @@ export class SharedCloneManager {
         this.scopeChanged?.("recovery_conflict")
         return false
       }
-      this.recoveryAvailable = false
-      for (const row of this.states.values()) row.recoveryAvailable = false
-      return entry
+      return "volatile"
     }
   }
 
@@ -134,7 +132,7 @@ export class SharedCloneManager {
       // A recovered command may already have reached the server in another tab.
       admissionUncertain: true,
       pending: false,
-      recoveryAvailable: this.recoveryAvailable,
+      recoveryAvailable: true,
       nextAt: Date.now(),
       cooldownUntil: 0
     })
@@ -151,8 +149,17 @@ export class SharedCloneManager {
         signal
       )
       if (this.disposed || signal.aborted) return
-      if (this.recoveryAvailable)
-        for (const entry of records) this.adopt(entry, entry.share_id)
+      for (const entry of records) {
+        const current = this.states.get(entry.share_id)
+        // A stale durable command must not replace a newer in-memory receipt.
+        if (
+          current &&
+          !current.recoveryAvailable &&
+          current.issue !== "rejected"
+        )
+          continue
+        this.adopt(entry, entry.share_id)
+      }
     } catch (error) {
       if (this.disposed || signal.aborted) return
       if (error instanceof CloneRecoveryScopeMismatchError) {
@@ -161,8 +168,8 @@ export class SharedCloneManager {
         this.scopeChanged?.("recovery_conflict")
         return
       }
-      this.recoveryAvailable = false
-      for (const row of this.states.values()) row.recoveryAvailable = false
+      // A failed read says nothing about existing receipts. Admission still
+      // compares against the latest scoped record under the write lock.
     }
     this.changed()
     this.pump()
@@ -206,12 +213,18 @@ export class SharedCloneManager {
       const room =
         this.states.has(shareId) || this.states.size < CLONE_RECOVERY_LIMIT
       const expected =
-        previous?.issue === "rejected" || previous?.issue === "recovery_full"
+        !previous?.recoveryAvailable ||
+        previous.issue === "rejected" ||
+        previous.issue === "recovery_full"
           ? null
-          : (previous?.entry ?? null)
+          : previous.entry
       const saved = room ? await this.persist(entry, expected, signal) : false
       if (this.disposed || signal.aborted) return
-      if (saved !== false && !sameCloneRecovery(saved, entry)) {
+      if (
+        saved !== false &&
+        saved !== "volatile" &&
+        !sameCloneRecovery(saved, entry)
+      ) {
         this.adopt(saved, shareId)
         this.changed()
         this.pump()
@@ -221,7 +234,7 @@ export class SharedCloneManager {
         entry,
         admissionUncertain: false,
         pending: false,
-        recoveryAvailable: this.recoveryAvailable,
+        recoveryAvailable: saved !== "volatile",
         issue: saved !== false ? undefined : "recovery_full",
         nextAt: saved !== false ? Date.now() : Infinity,
         cooldownUntil: 0
@@ -274,12 +287,20 @@ export class SharedCloneManager {
       if (row.entry.expires_at <= now) {
         row.controller?.abort()
         this.states.delete(id)
-        void this.persist(null, row.entry, signal).then((latest) => {
-          if (this.disposed || signal.aborted || !latest) return
-          this.adopt(latest, id)
-          this.changed()
-          this.pump()
-        })
+        void this.persist(null, row.entry, signal, !row.recoveryAvailable).then(
+          (latest) => {
+            if (
+              this.disposed ||
+              signal.aborted ||
+              !latest ||
+              latest === "volatile"
+            )
+              return
+            this.adopt(latest, id)
+            this.changed()
+            this.pump()
+          }
+        )
         this.changed()
       } else if (
         this.visible &&
@@ -360,14 +381,14 @@ export class SharedCloneManager {
       row.cooldownUntil = 0
       row.entry = updated
       row.nextAt = terminal(operation) ? Infinity : Date.now() + 2000
-      row.recoveryAvailable = this.recoveryAvailable
     } catch (error) {
       if (!current()) return
       const detail = getStructuredApiErrorDetail(error)
       const status = error instanceof TldwApiError ? error.status : 0
+      const cloneDenied = status === 403 && detail?.code === "clone_not_allowed"
       if (
         status === 401 ||
-        status === 403 ||
+        (status === 403 && !cloneDenied) ||
         (status === 412 && detail?.code === "request_config_scope_changed")
       ) {
         // The original admission may already exist. Keep its recovery key,
@@ -401,17 +422,17 @@ export class SharedCloneManager {
         status !== 429 &&
         !(status === 409 && detail?.code === "clone_already_in_progress")
       ) {
+        // The server checks idempotent replay before denying clone access.
+        // Other later failures cannot rule out an earlier ambiguous POST.
+        const rejected =
+          !entry.operation_id && (!admissionUncertain || cloneDenied)
         if (
-          !entry.operation_id &&
-          !admissionUncertain &&
+          rejected &&
           (!(await this.updateRecovery(row, null, controller.signal)) ||
             !current())
         )
           return
-        // A later permission/validation failure says nothing about an earlier
-        // ambiguous POST. Keep its key; only a definite first rejection clears it.
-        row.issue =
-          entry.operation_id || admissionUncertain ? "unavailable" : "rejected"
+        row.issue = rejected ? "rejected" : "unavailable"
         row.nextAt = Infinity
       } else {
         row.issue = "uncertain"
@@ -440,18 +461,21 @@ export class SharedCloneManager {
     entry: CloneRecoveryEntry | null,
     signal: AbortSignal
   ): Promise<boolean> {
-    const saved = await this.persist(entry, row.entry, signal)
+    const saved = await this.persist(
+      entry,
+      row.entry,
+      signal,
+      !row.recoveryAvailable
+    )
     if (
       this.disposed ||
       signal.aborted ||
       this.states.get(row.entry.share_id) !== row
     )
       return false
-    if (saved === false) {
+    if (saved === false || saved === "volatile") {
       // A received operation remains authoritative even if a legacy map is full.
-      this.recoveryAvailable = false
-      for (const current of this.states.values())
-        current.recoveryAvailable = false
+      row.recoveryAvailable = false
       return true
     }
     if (!sameCloneRecovery(saved, entry)) {

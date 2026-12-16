@@ -269,11 +269,11 @@ from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError a
 from tldw_Server_API.app.core.DB_Management.chacha.message_store import MAX_CHAT_ATTACHMENT_READ_BYTES
 from tldw_Server_API.app.core.DB_Management.chacha.workspace_chat_startup_store import WorkspaceStartupError
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
-    KeywordPublicationCommittedCleanupError,
     CharactersRAGDB,
     CharactersRAGDBError,
     ConflictError,
     InputError,
+    KeywordPublicationCommittedCleanupError,
 )
 from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
 from tldw_Server_API.app.core.DB_Management.ResearchSessionsDB import ResearchSessionsDB
@@ -8821,7 +8821,7 @@ async def delete_chat_session(
                                 )
 
                 def delete_chat_directly(_unpublished: Sequence[tuple[str, str]]) -> None:
-                    with db.transaction() as conn:
+                    with db._keyword_publication() as conn:
                         db.soft_delete_conversation(
                             chat_id,
                             expected_version if expected_version is not None else conversation.get('version', 1),

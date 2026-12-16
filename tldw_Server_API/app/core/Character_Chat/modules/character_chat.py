@@ -33,6 +33,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDBError,
     ConflictError,
     InputError,
+    KeywordPublicationCommittedCleanupError,
 )
 from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
 from tldw_Server_API.app.core.Workspaces.assistant_defaults import project_assistant_startup
@@ -1230,6 +1231,7 @@ def post_character_turn(
 ) -> None:
     """Publish a linked user/assistant pair or roll back the complete exchange."""
     role = "user"
+    pair_complete = False
     try:
         # Take the quota lock before the database write lock, as standalone user posts do.
         # The user writer below re-enters the same lock.
@@ -1254,6 +1256,11 @@ def post_character_turn(
                 raise CharacterTurnWriteError(role)
             if is_cancelled():
                 raise asyncio.CancelledError
+            pair_complete = True
+    except KeywordPublicationCommittedCleanupError as exc:
+        if not pair_complete:
+            raise CharacterTurnWriteError(role) from exc
+        logger.warning("Character turn committed but keyword publication cleanup failed")
     except CharacterTurnWriteError:
         raise
     except (*_CHAR_CHAT_NONCRITICAL_EXCEPTIONS, sqlite3.Error, BackendDatabaseError) as exc:

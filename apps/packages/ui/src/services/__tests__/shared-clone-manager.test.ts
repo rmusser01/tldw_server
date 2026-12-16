@@ -219,6 +219,45 @@ describe("shared clone operation lifecycle", () => {
     expect(manager.rows()[0].operation?.status).toBe("running")
   })
 
+  it.each(["initial", "recovered"])(
+    "rejects a denied %s clone locally without replaying it on reload",
+    async (phase) => {
+      if (phase === "recovered") {
+        api.clone.mockRejectedValueOnce(new TypeError("Lost response"))
+        create().begin(42, "Denied")
+        await flush()
+        manager.dispose()
+        api.clone.mockClear()
+      }
+      const blocked = vi.fn()
+      manager = new SharedCloneManager(
+        scope,
+        window.localStorage,
+        api,
+        vi.fn(),
+        blocked
+      )
+      api.clone.mockRejectedValueOnce(
+        new TldwApiError("Forbidden", 403, { code: "clone_not_allowed" })
+      )
+      if (phase === "initial") await manager.begin(42, "Denied")
+      else await manager.resume()
+      await flush()
+      expect(manager.rows()[0].issue).toBe("rejected")
+      expect(blocked).not.toHaveBeenCalled()
+      await manager.begin(43, "Allowed")
+      await flush()
+      manager.dispose()
+      create()
+      await flush()
+      expect(api.clone.mock.calls.map(([id]) => id)).toEqual([42, 43])
+      expect(api.cloneStatus.mock.calls[0].slice(0, 2)).toEqual([
+        43,
+        operationId
+      ])
+    }
+  )
+
   it.each([422])(
     "clears a definitely rejected %s admission without retrying",
     async (status) => {
@@ -492,6 +531,80 @@ describe("shared clone operation lifecycle", () => {
     expect(api.cloneStatus).toHaveBeenCalledTimes(1)
   })
 
+  it.each(["resume", "begin"])(
+    "reconciles pointers after a %s read timeout before admitting another command",
+    async (phase) => {
+      if (phase === "begin") {
+        create()
+        await flush()
+      }
+      const pointer = {
+        share_id: 42,
+        operation_id: operationId,
+        expires_at: Date.now() + CLONE_RECOVERY_TTL
+      }
+      await writeCloneRecovery(window.localStorage, scope, pointer)
+      vi.spyOn(navigator.locks, "request").mockRejectedValueOnce(
+        new DOMException("Timed out", "TimeoutError")
+      )
+      if (phase === "resume") {
+        create()
+        await flush()
+      }
+      await manager.begin(42, "Already accepted")
+      await flush()
+      expect(api.clone).not.toHaveBeenCalled()
+      expect(api.cloneStatus.mock.calls[0].slice(0, 2)).toEqual([
+        42,
+        operationId
+      ])
+      await manager.begin(43, "New")
+      await flush()
+      expect(
+        (await readCloneRecovery(window.localStorage, scope)).map(
+          (entry) => entry.share_id
+        )
+      ).toEqual([42, 43])
+    }
+  )
+
+  it("persists a retry after a volatile terminal failure when storage returns", async () => {
+    const locks = navigator.locks
+    vi.stubGlobal("navigator", {})
+    api.clone.mockResolvedValueOnce(receipt("failed"))
+    create().begin(42, "Volatile")
+    await flush()
+    vi.stubGlobal("navigator", { locks })
+    await manager.begin(42, "Retry")
+    await flush()
+    expect(api.clone).toHaveBeenCalledTimes(2)
+    expect(
+      (await readCloneRecovery(window.localStorage, scope))[0]?.idempotency_key
+    ).toBe(api.clone.mock.calls[1][2])
+  })
+
+  it("keeps volatile progress while recovering another share's pointer", async () => {
+    const locks = navigator.locks
+    vi.stubGlobal("navigator", {})
+    create().begin(42, "Volatile")
+    await flush()
+    vi.stubGlobal("navigator", { locks })
+    await writeCloneRecovery(window.localStorage, scope, {
+      share_id: 43,
+      operation_id: operationId,
+      expires_at: Date.now() + CLONE_RECOVERY_TTL
+    })
+    await manager.sync()
+    await flush()
+    expect(manager.rows()).toMatchObject([
+      { recoveryAvailable: false, operation: { status: "queued" } },
+      { recoveryAvailable: true, entry: { share_id: 43 } }
+    ])
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(manager.rows()[0].operation?.status).toBe("running")
+    expect(api.clone).toHaveBeenCalledTimes(1)
+  })
+
   it("keeps in-memory progress and exposes unavailable reload recovery", async () => {
     const storage = {
       getItem: () => {
@@ -571,9 +684,7 @@ describe("shared clone operation lifecycle", () => {
     resolve(receipt("succeeded"))
     await flush()
     expect(signal.aborted).toBe(true)
-    expect(window.localStorage.getItem(accountKey)).toContain(
-      "idempotency_key"
-    )
+    expect(window.localStorage.getItem(accountKey)).toContain("idempotency_key")
   })
 
   it("bounds and normalizes long Unicode names before storing the command", async () => {

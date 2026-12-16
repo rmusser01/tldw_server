@@ -177,7 +177,6 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     KeywordPublicationCommittedCleanupError,
 )
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-from tldw_Server_API.app.core.DB_Management.transaction_utils import sync_db_transaction
 from tldw_Server_API.app.core.exceptions import (
     LLMPolicyRefusal,
     LLMQuotaExceededError,

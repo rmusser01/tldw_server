@@ -453,7 +453,7 @@ def _apply_messages(db, conn, before, versions, record, key, epoch, expected_hea
                 m["timestamp"],
                 now,
                 db.owner_user_id,
-                m["deleted"],
+                int(m["deleted"]) if db.backend_type == BackendType.SQLITE else m["deleted"],
             ),
         )
         if saved.rowcount != 1:
@@ -556,7 +556,7 @@ def put(
     if portable_id(record["id"]) != uid:
         raise BookmarkConflict
     intent = fingerprint([epoch, uid, expected_head, record])
-    with parents._transaction(db) as conn:
+    with parents._transaction(db, publication=True) as conn:
         scope = _scope(db, conn, dataset, device, epoch, details=details)
         key = (db.owner_user_id, dataset, device, mutation)
         done = conn.execute(

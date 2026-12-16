@@ -29,8 +29,8 @@ from ....Notes.organization_capture import (
     replace_keywords,
     stable_note_id,
 )
-from ....Notes.trash_purge import purge_sync_service_for_user, purge_trashed_note
 from ....Notes.provenance import save_local_note
+from ....Notes.trash_purge import purge_sync_service_for_user, purge_trashed_note
 from ....Notes_Tasks import NotesTaskService, TaskActor
 from ....Notes_Tasks.service import TaskStoreScope, resolve_task_compatibility_scope
 from ....Utils.keyword_identity import normalize_keyword_identity

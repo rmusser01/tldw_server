@@ -2606,7 +2606,7 @@ class NoteStore:
         if self._ctx.backend_type == BackendType.POSTGRESQL:
             query += " AND client_id = ?"
             params.append(self._ctx.client_id)
-        return self._ctx.execute_query(query, tuple(params)).fetchone() is not None
+        return self._ctx.execute_query(query, tuple(params), read_only=True).fetchone() is not None
 
     def list_deleted_notes(
         self,
