@@ -1,3 +1,4 @@
+import { comboboxOptionId, useComposerCombobox } from "@/hooks/useComposerCombobox"
 import IconButton from "@/components/Common/IconButton"
 import type { NotesGraphEdgeType } from "@/services/note-graph-suggestions"
 import {
@@ -192,6 +193,7 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
   })
   const [edgeMenuOpen, setEdgeMenuOpen] = React.useState(false)
   const [searchMenuDismissed, setSearchMenuDismissed] = React.useState(false)
+  const [activeNodeId, setActiveNodeId] = React.useState<string | null>(null)
   const edgeMenuRef = React.useRef<HTMLDivElement | null>(null)
   const searchContainerRef = React.useRef<HTMLDivElement | null>(null)
   const iconSize = 16
@@ -216,6 +218,7 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
 
   React.useEffect(() => {
     setSearchMenuDismissed(false)
+    setActiveNodeId(null)
   }, [search])
 
   React.useEffect(() => {
@@ -241,6 +244,42 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
   }, [edgeMenuOpen])
 
   const searchMenuVisible = Boolean(search.trim()) && !searchMenuDismissed
+  const expanded = searchMenuVisible && searchResults.length > 0
+  const activeIndex = searchResults.findIndex(node => node.id === activeNodeId)
+  const { listboxId, inputProps } = useComposerCombobox({
+    open: expanded, count: searchResults.length, activeIndex
+  })
+  const activeOption = inputProps["aria-activedescendant"]
+  React.useEffect(() => {
+    if (activeOption) document.getElementById(activeOption)?.scrollIntoView?.({ block: "nearest" })
+  }, [activeOption])
+
+  const dismissSearch = () => {
+    setSearchMenuDismissed(true)
+    setActiveNodeId(null)
+  }
+  const selectResult = (id: string) => {
+    dismissSearch()
+    onSelectSearchResult(id)
+  }
+  const handleSearchKey = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing) return
+    const count = searchResults.length
+    if (event.key === "Escape" && searchMenuVisible) {
+      event.preventDefault()
+      event.stopPropagation()
+      dismissSearch()
+    } else if ((event.key === "ArrowDown" || event.key === "ArrowUp") && search.trim() && count) {
+      event.preventDefault()
+      const step = event.key === "ArrowDown" ? 1 : -1
+      const start = activeIndex < 0 && step < 0 ? 0 : activeIndex
+      setSearchMenuDismissed(false)
+      setActiveNodeId(searchResults[(start + step + count) % count].id)
+    } else if (event.key === "Enter" && expanded && activeIndex >= 0) {
+      event.preventDefault()
+      selectResult(searchResults[activeIndex].id)
+    }
+  }
 
   React.useEffect(() => {
     if (!searchMenuVisible) return
@@ -250,7 +289,7 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
         event.target instanceof Node &&
         !searchContainerRef.current.contains(event.target)
       ) {
-        setSearchMenuDismissed(true)
+        dismissSearch()
       }
     }
     document.addEventListener("pointerdown", handlePointerDown)
@@ -321,7 +360,7 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
         <div
           ref={searchContainerRef}
           className="relative min-w-[96px] flex-1 xl:w-60 xl:flex-none 2xl:w-[280px]">
-          <label className="sr-only" htmlFor="notes-graph-search">
+          <label id="notes-graph-search-label" className="sr-only" htmlFor="notes-graph-search">
             {t("option:notesSearch.graphSearchLoaded", {
               defaultValue: "Search loaded nodes"
             })}
@@ -329,8 +368,10 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
           <input
             id="notes-graph-search"
             type="search"
-            role="searchbox"
-            className="h-9 w-full rounded-md border border-border bg-bg px-3 text-sm text-text outline-none placeholder:text-text-muted focus:ring-2 focus:ring-focus"
+            role="combobox"
+            aria-expanded={expanded}
+            {...inputProps}
+            className="min-h-11 w-full rounded-lg border border-border bg-bg px-3 py-1 text-control leading-5 sm:min-h-8 [@media(pointer:coarse)]:min-h-11 text-text outline-none placeholder:text-text-muted focus:ring-2 focus:ring-focus"
             aria-label={t("option:notesSearch.graphSearchLoaded", {
               defaultValue: "Search loaded nodes"
             })}
@@ -339,33 +380,37 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
             })}
             value={search}
             onFocus={() => setSearchMenuDismissed(false)}
-            onKeyDown={(event) => {
-              if (event.key === "Escape") {
-                setSearchMenuDismissed(true)
-              }
-            }}
+            onClick={() => setSearchMenuDismissed(false)}
+            onBlur={dismissSearch}
+            onKeyDown={handleSearchKey}
             onChange={(event) => {
               setSearchMenuDismissed(false)
               onSearchChange(event.target.value)
             }}
           />
           {searchMenuVisible ? (
-            <div className="absolute left-0 top-10 z-20 max-h-48 w-full overflow-auto rounded-md border border-border bg-elevated shadow-lg">
-              {searchResults.length > 0 ? (
-                searchResults.map((node) => (
-                  <button
-                    type="button"
-                    key={node.id}
-                    className="block w-full px-3 py-2 text-left text-sm text-text hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus"
-                    onClick={() => {
-                      setSearchMenuDismissed(true)
-                      onSelectSearchResult(node.id)
-                    }}>
-                    {node.label}
-                  </button>
-                ))
+            <div className="absolute left-0 top-full z-20 mt-1 max-h-48 w-full overflow-auto rounded-lg border border-border bg-elevated shadow-lg">
+              {expanded ? (
+                <ul
+                  id={listboxId}
+                  role="listbox"
+                  aria-labelledby="notes-graph-search-label"
+                  onMouseDown={event => event.preventDefault()}>
+                  {searchResults.map((node, index) => (
+                    <li
+                      key={node.id}
+                      id={comboboxOptionId(listboxId, index)}
+                      role="option"
+                      aria-selected={index === activeIndex}
+                      className="flex min-h-11 cursor-pointer items-center px-3 py-1 text-control text-text [overflow-wrap:anywhere] hover:bg-surface2 aria-selected:bg-surface2 aria-selected:ring-2 aria-selected:ring-inset aria-selected:ring-focus sm:min-h-8 [@media(pointer:coarse)]:min-h-11"
+                      onClick={() => selectResult(node.id)}>
+                      {node.label}
+                    </li>
+                  ))}
+                </ul>
               ) : (
                 <p
+                  role="status"
                   className="px-3 py-2 text-xs text-text-muted"
                   data-testid="notes-graph-search-empty">
                   {t("option:notesSearch.graphSearchNoMatches", {

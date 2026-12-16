@@ -376,6 +376,11 @@ class NotesGraphFixture {
     const method = request.method().toUpperCase()
     const requestPath = url.pathname
 
+    if (requestPath === "/api/v1/auth/me" && method === "GET") {
+      await this.fulfill(route, { id: 1, username: "graph-e2e", role: "user", is_active: true })
+      return
+    }
+
     if (requestPath === "/api/v1/notes/graph" && method === "GET") {
       this.graphCalls.push(url.toString())
       await this.fulfill(route, this.graph())
@@ -1429,7 +1434,15 @@ test.describe("Notes graph suggestions", () => {
     const toolbar = page.getByTestId("notes-graph-toolbar")
     const controls = toolbar.getByRole("button", { name: "Graph controls", exact: true })
     await expect.poll(() => toolbar.evaluate((el) => el.clientHeight)).toBeLessThanOrEqual(64)
-    await expect(toolbar.getByRole("searchbox")).toBeVisible()
+    const search = toolbar.getByRole("combobox", { name: "Search loaded nodes" })
+    await expect(search).toBeVisible()
+    await search.fill("Second brain")
+    await search.press("ArrowDown")
+    await expect(toolbar.getByRole("option", { name: note.title })).toHaveAttribute("aria-selected", "true")
+    await expect(search).toBeFocused()
+    await search.press("Escape")
+    await expect(search).toHaveValue("Second brain")
+    await expect(search).toHaveAttribute("aria-expanded", "false")
     await expect(toolbar.getByRole("button", { name: "Relationships" })).toBeVisible()
     await controls.click()
     await expect(toolbar.getByRole("button", { name: "All notes" })).toBeDisabled()

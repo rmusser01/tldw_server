@@ -978,12 +978,56 @@ describe("NotesGraphToolbar controls", () => {
 
   beforeEach(() => vi.clearAllMocks())
 
+  it("browses loaded nodes without moving focus or accepting a composing Enter", () => {
+    render(<NotesGraphToolbar {...toolbarProps} />)
+    const input = screen.getByRole("combobox", { name: "Search loaded nodes" })
+    const list = screen.getByRole("listbox", { name: "Search loaded nodes" })
+    const [alpha, beta] = within(list).getAllByRole("option")
+    input.focus()
+    expect(input).toHaveAttribute("aria-controls", list.id)
+    expect(input).toHaveAttribute("aria-expanded", "true")
+    fireEvent.keyDown(input, { key: "ArrowDown" })
+    expect(input).toHaveAttribute("aria-activedescendant", alpha.id)
+    fireEvent.keyDown(input, { key: "ArrowUp" })
+    expect(input).toHaveAttribute("aria-activedescendant", beta.id)
+    expect(beta).toHaveAttribute("aria-selected", "true")
+    expect(input).toHaveFocus()
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true })
+    expect(toolbarProps.onSelectSearchResult).not.toHaveBeenCalled()
+    fireEvent.keyDown(input, { key: "Enter" })
+    expect(toolbarProps.onSelectSearchResult).toHaveBeenCalledWith("note:b")
+    expect(input).toHaveAttribute("aria-expanded", "false")
+    expect(input).not.toHaveAttribute("aria-activedescendant")
+    expect(input).not.toHaveAttribute("aria-controls")
+  })
+
+  it("dismisses results, reopens for keyboard or pointer use and announces no matches", () => {
+    const { rerender } = render(<NotesGraphToolbar {...toolbarProps} />)
+    const input = screen.getByRole("combobox", { name: "Search loaded nodes" })
+    input.focus()
+    fireEvent.keyDown(input, { key: "ArrowDown" })
+    expect(fireEvent.keyDown(input, { key: "Escape" })).toBe(false)
+    expect(screen.queryByRole("listbox")).toBeNull()
+    expect(input).toHaveValue("load")
+    fireEvent.keyDown(input, { key: "ArrowUp" })
+    expect(input).toHaveAttribute("aria-activedescendant", screen.getByText("Loaded beta").id)
+    fireEvent.blur(input)
+    expect(screen.queryByRole("listbox")).toBeNull()
+    fireEvent.focus(input)
+    fireEvent.click(screen.getByRole("option", { name: "Loaded alpha" }))
+    expect(toolbarProps.onSelectSearchResult).toHaveBeenCalledWith("note:a")
+    rerender(<NotesGraphToolbar {...toolbarProps} search="absent" searchResults={[]} />)
+    expect(screen.getByTestId("notes-graph-search-empty")).toHaveAttribute("role", "status")
+    expect(input).not.toHaveAttribute("aria-controls")
+    expect(input).not.toHaveAttribute("aria-activedescendant")
+  })
+
   it("keeps icon controls stable and exposes labels for search, focus, expansion, zoom, refresh, and fit", () => {
     render(<NotesGraphToolbar {...toolbarProps} />)
 
     expect(
-      screen.getByRole("searchbox", { name: "Search loaded nodes" })
-    ).toHaveClass("h-9")
+      screen.getByRole("combobox", { name: "Search loaded nodes" })
+    ).toHaveClass("min-h-11", "sm:min-h-8", "text-control")
     const iconLabels = [
       "Focus current note",
       "Expand graph",
