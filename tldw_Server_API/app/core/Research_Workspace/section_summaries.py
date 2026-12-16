@@ -52,6 +52,7 @@ from tldw_Server_API.app.core.Research_Workspace.section_verification import (
     verification_is_current,
     verify_section_batches,
     verify_section_text,
+    without_echoed_passages,
 )
 
 BATCH_CHARS = 24_000
@@ -505,6 +506,7 @@ def _extract_batch_evidence(
             raise SectionGenerationError("invalid_evidence_shape")
         if any(passage_id not in passage_by_id for passage_id in passage_ids):
             raise SectionGenerationError("unknown_source_span")
+        claim = without_echoed_passages(claim, passage_ids)
         for passage_id in dict.fromkeys(passage_ids):
             passage = passage_by_id[passage_id]
             quote_start = batch["start_char"] + passage["start_char"]

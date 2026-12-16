@@ -1092,6 +1092,24 @@ def test_priority_does_not_transfer_to_an_adjacent_measure(source, expected):
     assert result["label"] == expected
 
 
+@pytest.mark.parametrize(("statement", "expected"), [
+    ("Prioritize private technology partnerships, including local firms, to improve service.", "nei"),
+    ("Prioritize private transport partnerships to improve service.", "nei"),
+    ("Prioritize private partnerships for transport.", "nei"),
+    ("Prioritize building public libraries and invest in private partnerships.", "supported"),
+    ("Prioritize libraries, including those funded by private partnerships.", "supported"),
+    ("Prioritize better public facilities.", "supported"),
+])
+def test_priority_target_survives_qualifiers_and_purpose(statement: str, expected: str) -> None:
+    """An inserted modifier cannot turn a related means into a stated priority."""
+    from tldw_Server_API.app.core.Claims_Extraction.citation_support import _strict_response
+    from tldw_Server_API.app.core.Claims_Extraction.claims_engine import Document
+
+    source = "The council uses private partnerships. Building public libraries should be prioritized."
+    docs = [Document(id="P1", content=source, metadata={}, score=0.0)]
+    assert _strict_response(response(), statement, docs)["label"] == expected
+
+
 @pytest.mark.parametrize("quote,expected", [
     ("Provide tax incentives for U.S. companies", "supported"),
     ("Provide tax incentives for U.S. companies abroad", "nei"),

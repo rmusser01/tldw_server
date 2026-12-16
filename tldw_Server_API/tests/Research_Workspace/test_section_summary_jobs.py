@@ -972,7 +972,7 @@ async def test_selected_passages_copy_exact_source_instead_of_model_retyped_quot
     )
     response = {
         "summary": "A proposal",
-        "evidence": [{"claim": "Retention is proposed", "source_span_ids": ["P1"], "quote": "Untrusted retyped text"}],
+        "evidence": [{"claim": "Retention is proposed [P1]", "source_span_ids": ["P1"], "quote": "Untrusted retyped text"}],
     }
     chat = AsyncMock(
         side_effect=[
@@ -991,9 +991,34 @@ async def test_selected_passages_copy_exact_source_instead_of_model_retyped_quot
         "evidence"
     ][0]
     assert evidence["quote"] == source
+    assert evidence["claim"] == "Retention is proposed"
     assert evidence["start_char"] == 0 and evidence["end_char"] == len(source)
     assert all(call.kwargs["thinking"] == {"type": "disabled"} for call in chat.call_args_list)
     assert row["status"] == "complete"
+
+
+@pytest.mark.parametrize(("suffix", "passages", "removed"), [
+    ("[P2]", ["P2"], True),
+    ("[P5–P6]", ["P5", "P6"], True),
+    ("[P5-P6]", ["P5", "P6"], True),
+    ("[P5–P7]", ["P5", "P7"], False),
+    ("[P5–P6]", ["P6", "P5"], False),
+    ("[P6]", ["P5", "P6"], False),
+    ("[P7]", ["P1"], False),
+    ("[P1] extra text", ["P1"], False),
+    ("[E1.2.3]", ["P1"], False),
+])
+def test_batch_claim_redundant_markers_only_for_exact_passages(suffix, passages, removed):
+    """Canonical IDs are authoritative. Never infer a passage from range syntax."""
+    from tldw_Server_API.app.core.Research_Workspace.section_verification import batch_claim_text
+
+    evidence = [
+        {"id": f"E1.1.{i}", "source_span_id": key, "claim": f"A proposal. {suffix}", "author": "A"}
+        for i, key in enumerate(passages, 1)
+    ]
+    ids = " ".join(f"[{row['id']}]" for row in evidence)
+    text = "A proposal." if removed else f"A proposal. {suffix}"
+    assert batch_claim_text({"evidence": evidence}) == f"{text} Attributed to: A. {ids}"
 
 
 @hypothesis_settings(max_examples=30, deadline=None)

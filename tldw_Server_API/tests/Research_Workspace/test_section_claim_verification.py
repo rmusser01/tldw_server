@@ -131,7 +131,7 @@ def report(text, *, status="unsupported", reason="Buying at least 64 is not main
         "findings": [{"id": "C1", "text": text, "start": 0, "end": len(text),
                       "evidence_ids": list(evidence) if evaluated else [], "status": status, "reason": reason}],
         "evidence": {key: {"text_sha256": hashlib.sha256(value["text"].encode()).hexdigest()} for key, value in evidence.items()},
-        "limits": {}, "context": {"support_protocol": "propositions-v19"},
+        "limits": {}, "context": {"support_protocol": "propositions-v20"},
     }
 
 
@@ -258,7 +258,7 @@ def test_changed_source_or_attribution_invalidates_completed_verification():
     receipt = {**report(text, evidence=evidence), "evidence_sha256": evidence_digest(evidence)}
     assert verification_is_current(receipt, text, evidence, provider="openai", model="test-model")
     for context in ({}, {"support_protocol": "propositions-v1"}, {"support_protocol": "propositions-v16"},
-                    {"support_protocol": "propositions-v18"}):
+                    {"support_protocol": "propositions-v18"}, {"support_protocol": "propositions-v19"}):
         legacy = {**receipt, "context": context}
         assert not verification_is_current(legacy, text, evidence, provider="openai", model="test-model")
     evidence["E1"]["attribution_context"] = "The chapter disclaims individual responsibility."
@@ -298,7 +298,7 @@ async def test_resume_retains_terminal_receipts_without_rejudging(generation, mo
 
             return await verify_cited_text(
                 text, evidence_by_id, provider="openai", model="test-model", analyze_fn=judge,
-                context={"support_protocol": "propositions-v19"},
+                context={"support_protocol": "propositions-v20"},
             )
         return report(text, status=status, reason=reason, evidence=evidence_by_id)
 

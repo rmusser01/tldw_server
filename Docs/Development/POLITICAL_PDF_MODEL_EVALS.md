@@ -331,6 +331,8 @@ The [joint actor pair](../../Helper_Scripts/Evals/configs/political_pdf_joint_ac
 
 The [scope and context cases](../../Helper_Scripts/Evals/configs/political_pdf_scope_readiness.v1.json) use `source,verification_regressions` and SHA-256 `130239edea8efe2d2139aced165d97457e19f3b27a9a5886a260b9e1965ecb3d`. Six matched pairs cover presidential terms, worker choice, participation rules, a capacity target, general versus universal empowerment and an agency's quoted assessment.
 
+The [priority pair](../../Helper_Scripts/Evals/configs/political_pdf_priority_objects.v1.json) uses the same stages with SHA-256 `89cc4741ec8c5c08b998fc281c394285ade2f21def8ba02db31f84cb67d1639d`. It tests whether the verifier accepts the stated priority while catching a shift to a related means, even with extra modifiers and a purpose clause.
+
 When evaluating vector or hybrid retrieval in a workspace, the runner checks the target PDF's status before search or paid QA. A failed `source-vector-readiness` check means the measurement did not start. Wait for indexing, confirm the current navigation version and start a fresh run if it changed. Text-only search and fixed-passage verification remain available independently. For a PDF Jobs upload with embeddings requested, capture the outline after the job finishes and check for a text-only fallback warning.
 
 Each pair tests the verifier on the same passage. To evaluate the writer, also run fresh summaries. Check whether the main points survived, inspect their qualifiers against the exact cited passages, and compare support counts alongside output length and coverage. Report unverified findings separately. The paired labels are provisional until human review.

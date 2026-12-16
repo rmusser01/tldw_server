@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from typing import Any
 
 from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
@@ -38,15 +39,28 @@ def section_evidence_map(section: dict[str, Any], snapshot: dict[str, Any]) -> d
     return evidence
 
 
+def without_echoed_passages(claim: str, passages: list[str]) -> str:
+    """Remove a redundant trailing extraction label, never infer evidence from it."""
+    match = re.fullmatch(r"([^\[\]]+)\[(P[1-9]\d{0,5})(?:[-–](P[1-9]\d{0,5}))?\]\s*", claim)
+    if not match or not match[1].strip():
+        return claim
+    if match[3] and int(match[3][1:]) != int(match[2][1:]) + 1:
+        return claim
+    labels = [match[2], match[3]] if match[3] else [match[2]]
+    return match[1].rstrip() if passages == labels else claim
+
+
 def batch_claim_text(batch: dict[str, Any]) -> str:
     """Keep every displayed extracted claim field and its actual passage bindings."""
-    groups: dict[tuple[str, ...], list[str]] = {}
+    groups: dict[tuple[str, ...], list[dict[str, Any]]] = {}
     for item in batch.get("evidence", []):
         fields = tuple(str(item.get(key) or "") for key in ("claim", "author", "interpretation", "limitations"))
-        groups.setdefault(fields, []).append(item["id"])
+        groups.setdefault(fields, []).append(item)
     lines = []
-    for (claim, author, interpretation, limitations), ids in groups.items():
-        text = claim
+    for (claim, author, interpretation, limitations), items in groups.items():
+        # Existing drafts may still contain temporary labels alongside saved evidence IDs.
+        text = without_echoed_passages(claim, [item.get("source_span_id", "") for item in items])
+        ids = [item["id"] for item in items]
         for label, value in (("Attributed to", author), ("Interpretation", interpretation), ("Limitations", limitations)):
             if value:
                 text += f" {label}: {value}."
@@ -76,7 +90,7 @@ def evidence_digest(evidence: dict[str, Any]) -> str:
     return hashlib.sha256(serialized.encode()).hexdigest()
 
 
-_SUPPORT_PROTOCOL = "propositions-v19"
+_SUPPORT_PROTOCOL = "propositions-v20"
 
 
 def _matches_inputs(

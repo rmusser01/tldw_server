@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "source_sha256": "7f2e97507370bbadb109034ecda0085c5a2e5f3837cfb843da272c3a41523c4c",
+  "cases": [
+    {
+      "id": "weather-priority-shift",
+      "text": "It also proposes prioritizing commercial weather-technology partnerships, including partners of different sizes, to increase competition and tailor contracted solutions to NOAA program needs. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "NOAA does not currently utilize commercial partnerships as some other agencies do. Commercialization of weather technologies should be prioritized to ensure that taxpayer dollars are invested in the most cost-efficient technologies for high quality research and weather data. Investing in different sizes of commercial partners will increase competition while ensuring that the government solutions provided by each contract is personalized to the needs of NOAA’s weather programs."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "The text prioritizes commercialization. It presents partnership investments as a means.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "weather-priority-retained",
+      "text": "The chapter proposes prioritizing commercialization of weather technologies and investing in commercial partners of different sizes to increase competition and tailor contracted government solutions to NOAA weather-program needs. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "NOAA does not currently utilize commercial partnerships as some other agencies do. Commercialization of weather technologies should be prioritized to ensure that taxpayer dollars are invested in the most cost-efficient technologies for high quality research and weather data. Investing in different sizes of commercial partners will increase competition while ensuring that the government solutions provided by each contract is personalized to the needs of NOAA’s weather programs."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "The priority and the separate partner investment keep their stated roles.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    }
+  ]
+}

@@ -279,7 +279,19 @@ def _priority_shift(claim: str, documents: list[Document]) -> bool:
         return False
     passages = [_measure_text(d.content).casefold() for d in documents]
     if not any(target in passage for passage in passages):
-        return False  # Leave paraphrases to the semantic check.
+        # Compare the object before a purpose or an example. For an inserted
+        # modifier require both outer words together elsewhere in the source.
+        target = re.split(r",|\s+(?:to|for|including|with)\s+", target, maxsplit=1)[0]
+        words = target.split()
+        if len(words) < 2:
+            return False
+        if not any(target in passage for passage in passages):
+            if not 3 <= len(words) <= 4 or {"and", "or", "of"} & set(words):
+                return False
+            shorter = f"{words[0]} {words[-1]}"
+            if not any(shorter in passage for passage in passages):
+                return False
+            target = words[-1]  # Accept a differently modified priority with the same head.
     priorities = []
     for passage in passages:
         for clause in re.split(r"[.;!?]", passage):
