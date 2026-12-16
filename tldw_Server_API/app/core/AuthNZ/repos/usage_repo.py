@@ -1141,6 +1141,7 @@ class AuthnzUsageRepo:
         yesterday = today - timedelta(days=1)
         floor = today - timedelta(days=retention_days)
         start = max(floor, min(scan_from or floor, yesterday))
+        repair_samples = ""
         if llm:
             raw, daily = "llm_usage_log", "llm_usage_daily"
             dimensions = ", COALESCE(operation, '') AS op, COALESCE(provider, '') AS prov, COALESCE(model, '') AS mdl"
@@ -1149,6 +1150,11 @@ class AuthnzUsageRepo:
         else:
             raw, daily = "usage_log", "usage_daily"
             dimensions = groups = join = ""
+            # Upgraded summaries can have a complete request count but no timing
+            # count. Only rebuild them when the full source is still available.
+            columns = await report_columns(self.db_pool, self._is_postgres_backend(), "usage_daily")
+            if "latency_samples" in columns:
+                repair_samples = " OR (src.requests = daily.requests AND daily.latency_samples IS NULL)"
         # All SQL fragments select between the two fixed usage schemas.
         rows = await self.db_pool.fetchall(
             f"""WITH src AS (
@@ -1161,9 +1167,11 @@ class AuthnzUsageRepo:
                 LEFT JOIN {daily} AS daily ON daily.day = src.day AND daily.user_id = src.user_id {join}
                 WHERE daily.user_id IS NULL OR (
                     src.day > (SELECT partial_through FROM usage_rollup_retention WHERE stream = ?)
-                    AND src.requests > COALESCE(daily.requests, 0))
+                    AND (src.requests > COALESCE(daily.requests, 0){repair_samples}))
                 ORDER BY src.day LIMIT ?""",  # nosec B608 - fixed table and dimension choices
-            *self._rollup_window(start, yesterday), raw, _CLOSED_ROLLUP_BATCH,
+            *self._rollup_window(start, yesterday),
+            raw,
+            _CLOSED_ROLLUP_BATCH,
         )
         for row in rows:
             day = date.fromisoformat(str(row["day"]))

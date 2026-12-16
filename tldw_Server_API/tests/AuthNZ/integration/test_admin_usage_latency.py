@@ -37,6 +37,13 @@ async def reported_means():
             )
         await repo.aggregate_usage_daily_for_day(day=stamp.date(), today=date(2026, 4, 10))
 
+    async def refresh():
+        await repo.refresh_daily_rollups(today=date(2026, 4, 10), scan_from=None, retention_days=30, llm=False)
+
+    async def sample_counts():
+        rows = await pool.fetchall("SELECT latency_samples FROM usage_daily ORDER BY day")
+        return [row["latency_samples"] for row in rows]
+
     try:
         await add(1, [100])
         await add(2, [0] * 99)
@@ -44,6 +51,22 @@ async def reported_means():
         await add(1, [None, None])
         await add(3, [None])
         results.extend([await top(), await top("2026-04-01", "2026-04-01"), await top("2026-04-03")])
+
+        # A pre-upgrade summary may have every request but no observation count.
+        # A regular worker refresh can recover the count while the logs are intact.
+        await pool.execute("UPDATE usage_daily SET latency_samples = NULL")
+        await refresh()
+        repaired_mean = await top()
+        repaired_counts = await sample_counts()
+
+        # A partial day and a snapshot larger than the retained source must stay untouched.
+        await pool.execute("UPDATE usage_daily SET latency_samples = NULL")
+        await pool.execute("UPDATE usage_daily SET requests = 100 WHERE latency_avg_ms = 0")
+        await pool.execute("UPDATE usage_rollup_retention SET partial_through = '2026-04-01'")
+        await refresh()
+        protected_counts = await sample_counts()
+        await pool.execute("UPDATE usage_daily SET requests = 99 WHERE latency_avg_ms = 0")
+
         # An upgraded historical row has a mean but no retained sample count.
         await pool.execute("UPDATE usage_daily SET latency_samples = NULL, requests = 1 WHERE latency_avg_ms = 100")
         results.append(await top())
@@ -52,10 +75,11 @@ async def reported_means():
         await pool.execute("ALTER TABLE usage_daily DROP COLUMN bytes_in_total")
         results.append(await top())
         await add(4, [1, 2])
+        await refresh()
         results.append(await top("2026-04-04"))
         await pool.execute("UPDATE usage_daily SET requests = 0")
         results.append(await top())
-        return results
+        return results, repaired_mean, repaired_counts, protected_counts
     finally:
         await reset_db_pool()
 
@@ -70,7 +94,7 @@ def test_latency_uses_only_observed_samples_across_days(backend, request, tmp_pa
     )
     env = _runtime_env(tmp_path, url, backend=backend)
     env.update(USAGE_LOG_ENABLED="true", SINGLE_USER_FIXED_ID="1055")
-    values = _run_runtime(
+    values, repaired_mean, repaired_counts, protected_counts = _run_runtime(
         tmp_path,
         env,
         "import asyncio, json\n"
@@ -78,3 +102,6 @@ def test_latency_uses_only_observed_samples_across_days(backend, request, tmp_pa
         "print('RUNTIME_RESULT=' + json.dumps(asyncio.run(reported_means())))",
     )
     assert values == [[100, 1], [103, 1], [3, 100], [1, None], [101, 1], [101, 1], [101, 1], [2, 1.5], [0, None]]
+    assert repaired_mean == [103, 1]
+    assert repaired_counts == [1, 99, 0]
+    assert protected_counts == [None, None, 0]
