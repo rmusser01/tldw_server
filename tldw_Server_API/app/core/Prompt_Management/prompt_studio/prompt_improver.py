@@ -164,6 +164,15 @@ def _rewrite_words(prompt: str, replacements: dict[str, str]) -> str:
     return pattern.sub(lambda m: replacements[m["word"]] if m["word"] else m[0], prompt)
 
 
+def _is_json_native(value: Any) -> bool:
+    """Reject options that JSON coerces to a different rendered type."""
+    if type(value) is dict:
+        return all(type(key) is str and _is_json_native(item) for key, item in value.items())
+    if type(value) is list:
+        return all(_is_json_native(item) for item in value)
+    return value is None or type(value) in (str, int, float, bool)
+
+
 class PromptImprover:
     """Improves and optimizes prompts for Prompt Studio projects."""
 
@@ -231,10 +240,18 @@ class PromptImprover:
         if self.enable_cache and self.cache is not None:
             try:
                 # Key AUTO before strategy selection to avoid analyzing cache hits.
-                cache_key = json.dumps(
-                    [prompt, strategy.value, context, examples, constraints, fallback, self.enable_chain_of_thought],
-                    sort_keys=True, allow_nan=False,
-                )
+                options = [
+                    prompt,
+                    strategy.value,
+                    context,
+                    examples,
+                    constraints,
+                    fallback,
+                    self.enable_chain_of_thought,
+                ]
+                # Nested values in examples render in insertion order.
+                if _is_json_native(options):
+                    cache_key = json.dumps(options, allow_nan=False)
             except (TypeError, ValueError, RecursionError):
                 # Custom Python contexts are allowed but cannot reliably share a cache key.
                 cache_key = None

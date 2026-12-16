@@ -101,6 +101,7 @@ def test_auto_cache_is_bounded_and_clearable():
         assert apply.call_count == 1
         for index in range(improver.CACHE_LIMIT + 1):
             improver.improve(f"Other {index}")
+        assert improver.cache is not None
         assert len(improver.cache) == improver.CACHE_LIMIT
         improver.clear_cache()
         assert not improver.cache
@@ -137,3 +138,19 @@ def test_cache_respects_policy_changes_and_disabled_state():
         uncached.improve("Read")
         uncached.improve("Read")
         assert analyze.call_count == 4
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ({"subject": "ABC", "score": 2}, {"score": 2, "subject": "ABC"}),
+        (["ABC", 2], ("ABC", 2)),
+        ({"1": "ABC"}, {1: "ABC"}),
+    ],
+)
+def test_cache_preserves_rendered_example_values(first, second):
+    improver = PromptImprover(None, enable_cache=True)
+    strategy = ImprovementStrategy.ADD_EXAMPLES
+    for value in (first, second, first):
+        result = improver.improve("Read", strategy, examples=[{"input": value}])
+        assert f"Input: {value}\n" in result.improved_prompt

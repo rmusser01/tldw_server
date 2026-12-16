@@ -164,3 +164,15 @@ def test_explicit_cap_does_not_cut_concise_instruction_before_final_length_check
     assert generator.generate(**options, max_length=200)["user"] == task + "\n\nBe concise and to the point."
     with pytest.raises(ValueError, match="max_length"):
         generator.generate(**options, max_length=135)
+
+
+@pytest.mark.unit
+def test_empty_schema_still_requires_json_and_counts_towards_budget():
+    generator = PromptGenerator()
+    options = {"task_description": "Extract", "output_schema": {}}
+    prompt = generator.generate(**options)
+    assert prompt["user"].endswith("Provide your response in JSON format matching this schema: {}")
+    budget = len(prompt["system"]) + len(prompt["user"])
+    assert generator.generate(**options, max_length=budget) == prompt
+    with pytest.raises(ValueError, match="max_length"):
+        generator.generate(**options, max_length=budget - 1)

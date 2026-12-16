@@ -646,7 +646,7 @@ Thought:"""
             system += " Provide analytical and data-driven insights."
 
         # Handle structured output
-        if output_schema:
+        if output_schema is not None:
             user += f"\n\nProvide your response in JSON format matching this schema: {json.dumps(output_schema)}"
 
         if max_length is not None:
@@ -658,7 +658,8 @@ Thought:"""
                     effective_type == PromptType.BASIC
                     and strategy == GenerationStrategy.AUTO
                     and template_name is None
-                    and not (constraints or modules or few_shot_examples or output_schema)
+                    and output_schema is None
+                    and not (constraints or modules or few_shot_examples)
                 )
                 if available <= 0 or not plain_task:
                     raise ValueError("max_length is too small for the required prompt content")
