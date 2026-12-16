@@ -213,6 +213,11 @@ write may have completed. A different submission under the same key returns
 `409 idempotency_conflict`. Use a fresh key for a new launch. Omitting the key
 starts independent work on every request.
 
+Retrying a cancelled, completed or failed optimization never starts another
+job. If dispatch was interrupted, a retry returns the original job ID when
+the receipt is still available, including in the Jobs archive. If cancellation
+preceded enqueue, the job ID is null.
+
 ### Real-time API
 - WebSocket base: `WS /api/v1/prompt-studio/ws`
 - WebSocket per project: `WS /api/v1/prompt-studio/ws/{project_id}`
