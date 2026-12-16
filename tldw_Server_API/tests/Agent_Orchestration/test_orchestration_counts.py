@@ -1,5 +1,6 @@
 """Query and ownership regressions for orchestration read models."""
 
+import sqlite3
 from collections import deque
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -171,3 +172,67 @@ async def test_unavailable_audit_storage_keeps_distinct_in_memory_counts(tmp_pat
     event = audit.record_event(action="pending", session_id="owned", user_id=1)
     memory = [event, dict(event, action="new"), dict(event, action="other", user_id=2)]
     assert audit.count_session_events({"owned"}, 1, memory) == {"owned": 2}
+
+
+@pytest.mark.parametrize("origin", ["input", "receipt", "hot_cache", "endpoint", "history"])
+async def test_audit_counts_ignore_mutations_to_external_copies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, origin: str
+) -> None:
+    """A caller editing nested metadata must not manufacture a second retained identity."""
+    audit = _CountingAudit(tmp_path / "snapshot.db")
+    monkeypatch.setattr(ACP_Audit_DB, "get_acp_audit_db", lambda: audit)
+    monkeypatch.setattr(acp, "_ACP_AUDIT_EVENTS", deque(maxlen=100))
+    try:
+        metadata = {"job": {"steps": [1]}}
+        record = acp._acp_record_audit_event if origin in {"endpoint", "history"} else audit.record_event
+        receipt = record(action="task", user_id=1, session_id="owned", metadata=metadata)
+        if origin == "input":
+            metadata["job"]["steps"].append(2)
+        elif origin == "hot_cache":
+            audit.get_hot_cache(session_id="owned")[0]["metadata"]["job"]["steps"].append(2)
+        elif origin == "history":
+            acp._acp_list_audit_events(session_id="owned")[0]["metadata"]["job"]["steps"].append(2)
+        else:
+            receipt["metadata"]["job"]["steps"].append(2)
+
+        assert acp._acp_count_audit_events(session_ids={"owned"}, user_id=1) == {"owned": 1}
+        history = acp._acp_list_audit_events(session_id="owned")
+        assert [row["metadata"] for row in history] == [{"job": {"steps": [1]}}]
+    finally:
+        audit.close()
+
+
+async def test_project_page_with_more_workspaces_than_bind_slots(
+    project_db: OrchestrationDB, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Workspace hydration must remain bounded just like the task aggregate."""
+    db = project_db
+    connect = db._get_conn
+
+    def limited_connection() -> sqlite3.Connection:
+        conn = connect()
+        conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 8)
+        return conn
+
+    try:
+        expected = {}
+        for index in range(12):
+            workspace = db.create_workspace(name=f"Workspace {index}", root_path=str(tmp_path / str(index)))
+            project = db.create_project(name=f"Project {index}", workspace_id=workspace.id)
+            if index % 2:
+                db.create_task(project.id, title="Pending")
+            expected[project.id] = (workspace.id, index % 2)
+        monkeypatch.setattr(db, "_get_conn", limited_connection)
+        reads = _trace_reads(monkeypatch, db)
+        rows = await routes.list_projects(
+            workspace_id=None,
+            unbound=False,
+            canonical_workspace_id=None,
+            canonical_workspace_source="research_workspace",
+            user=SimpleNamespace(id=1),
+        )
+        assert {r.id: (r.workspace_id, r.task_summary["total_tasks"]) for r in rows} == expected
+        assert len([sql for _, sql in reads if "from acp_workspaces" in sql]) == 1
+        assert len([sql for _, sql in reads if "from tasks" in sql]) == 1
+    finally:
+        db.close()

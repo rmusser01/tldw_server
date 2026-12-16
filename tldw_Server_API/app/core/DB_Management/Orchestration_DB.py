@@ -697,10 +697,9 @@ class OrchestrationDB:
         if not unique_ids:
             return {}
         conn = self._get_conn()
-        placeholders = ",".join("?" for _ in unique_ids)
         rows = conn.execute(
-            f"SELECT * FROM acp_workspaces WHERE user_id = ? AND id IN ({placeholders})",  # nosec B608
-            [self._user_id, *unique_ids],
+            "SELECT * FROM acp_workspaces WHERE user_id = ? AND id IN (SELECT value FROM json_each(?))",
+            (self._user_id, json.dumps(unique_ids)),
         ).fetchall()
         return {int(row["id"]): self._row_to_workspace(row) for row in rows}
 
