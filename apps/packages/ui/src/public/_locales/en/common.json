@@ -107,6 +107,15 @@
   "share_form_btn_saving": {
     "message": "Generating Link..."
   },
+  "share_notification_createdAndCopied": {
+    "message": "Share link created and copied to clipboard."
+  },
+  "share_notification_copied": {
+    "message": "Share link copied to clipboard."
+  },
+  "share_notification_revoked": {
+    "message": "Share link revoked."
+  },
   "share_notification_successGenerate": {
     "message": "Link copied to clipboard"
   },

@@ -23,7 +23,8 @@ export function useLiveAnnouncement() {
     return () => clearTimeout(timer)
   }, [current])
 
-  return [current, publish] as const
+  const clear = React.useCallback(() => setCurrent(entries => entries.length ? [] : entries), [])
+  return [current, publish, clear] as const
 }
 
 /** A stable region that announces each new entry as it is added. */

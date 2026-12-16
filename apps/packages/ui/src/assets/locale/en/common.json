@@ -88,6 +88,9 @@
       }
     },
     "notification": {
+      "createdAndCopied": "Share link created and copied to clipboard.",
+      "copied": "Share link copied to clipboard.",
+      "revoked": "Share link revoked.",
       "successGenerate": "Link copied to clipboard",
       "failGenerate": "Failed to generate link"
     }

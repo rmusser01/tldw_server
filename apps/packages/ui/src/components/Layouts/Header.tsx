@@ -3,7 +3,7 @@ import React from "react"
 import { useTranslation } from "react-i18next"
 import { useLocation, useNavigate } from "react-router-dom"
 import { Button, Input, InputNumber, Modal, Tooltip } from "antd"
-import { useAnnounce } from "@/components/a11y/LiveAnnouncer"
+import { LiveRegion, useAnnounce, useLiveAnnouncement } from "@/components/a11y/LiveAnnouncer"
 import { isMac } from "@/hooks/keyboard/useKeyboardShortcuts"
 import { useActiveChatTitle } from "@/hooks/useActiveChatTitle"
 import { useVerifiedChatOwner } from "@/hooks/useChatDraftOwner"
@@ -113,6 +113,7 @@ export const Header: React.FC<Props> = ({
   const [titleEdit, setTitleEdit] = React.useState<TitleEdit | null>(null)
   const [titleFailure, setTitleFailure] = React.useState<(TitleEdit & { feedback: string }) | null>(null)
   const [ttsClipsOpen, setTtsClipsOpen] = React.useState(false)
+  const [shareAnnouncements, announceShare, clearShareAnnouncements] = useLiveAnnouncement()
   const [shareModalOpen, setShareModalOpen] = React.useState(false)
   const [shareLinks, setShareLinks] = React.useState<ConversationShareLinkSummary[]>([])
   const [shareLinksLoading, setShareLinksLoading] = React.useState(false)
@@ -155,11 +156,12 @@ export const Header: React.FC<Props> = ({
 
   const closeShareModal = React.useCallback(() => {
     shareModalRevision.current++
+    clearShareAnnouncements()
     setShareModalOpen(false)
     setShareError(null)
     setManualShareLink(null)
     setCopiedShareId(null)
-  }, [])
+  }, [clearShareAnnouncements])
 
   React.useLayoutEffect(() => {
     const controller = new AbortController()
@@ -404,11 +406,14 @@ export const Header: React.FC<Props> = ({
       }
       if (!isCurrent()) return
       setCopiedShareId(link.id)
+      announceShare(created
+        ? t("common:share.notification.createdAndCopied", "Share link created and copied to clipboard.")
+        : t("common:share.notification.copied", "Share link copied to clipboard."))
       window.setTimeout(() => {
         if (isCurrent()) setCopiedShareId(null)
       }, 1800)
     },
-    [shareContextIsCurrent, t]
+    [announceShare, shareContextIsCurrent, t]
   )
 
   const handleCreateShareLink = React.useCallback(async () => {
@@ -453,6 +458,7 @@ export const Header: React.FC<Props> = ({
         const revoked = await runShareRequest((chatId, options) => tldwClient.revokeConversationShareLink(chatId, shareId, options))
         if (revoked === null || !shareContextIsCurrent()) return
         if (!revoked?.success || revoked.share_id !== shareId) throw new Error("The share revocation was not acknowledged")
+        if (modalIsCurrent()) announceShare(t("common:share.notification.revoked", "Share link revoked."))
         const revokedAt = new Date().toISOString()
         setShareLinks((current) => current.map((link) => link.id === shareId
           ? { ...link, revoked_at: revokedAt, token: null, share_path: null }
@@ -464,7 +470,7 @@ export const Header: React.FC<Props> = ({
         if (shareContextIsCurrent()) setShareRevokeLoadingId(null)
       }
     },
-    [refreshShareLinks, runShareRequest, shareContextIsCurrent, shareRevokeLoadingId, t]
+    [announceShare, refreshShareLinks, runShareRequest, shareContextIsCurrent, shareRevokeLoadingId, t]
   )
 
   const shareButtonDisabled = !shareContextIsCurrent()
@@ -597,6 +603,7 @@ export const Header: React.FC<Props> = ({
         footer={null}
       >
         <div className="space-y-3" data-testid="chat-share-modal">
+          <LiveRegion announcements={shareAnnouncements} />
           <p className="text-xs text-text-muted">
             {t(
               "playground:header.shareModalDescription",
