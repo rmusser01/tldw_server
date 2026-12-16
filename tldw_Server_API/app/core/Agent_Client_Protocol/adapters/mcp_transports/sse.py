@@ -271,11 +271,15 @@ class MCPSSETransport(MCPTransport):
         except Exception as exc:
             if self._http_client is not client:
                 return
-            if startup is not None and not startup.done():
-                startup.set_exception(exc)
-            else:
+            if self._startup is startup:
+                self._startup = None
+            if startup is None or startup.done():
                 logger.warning("SSE reader stopped: {}", type(exc).__name__)
-            await self._teardown(reason=exc)
+            try:
+                await self._teardown(reason=exc)
+            finally:
+                if startup is not None and not startup.done():
+                    startup.set_exception(exc)
 
     def _route_sse_message(self, data: str) -> None:
         """Parse a JSON-RPC message from SSE data and resolve the pending future."""
@@ -360,27 +364,29 @@ class MCPSSETransport(MCPTransport):
         # owns a different reader, client, endpoint and set of pending requests.
         self._connected = False
         self._post_url = self._configured_post_url
-        if self._startup is not None:
-            self._startup.cancel()
-            self._startup = None
+        startup, self._startup = self._startup, None
         reader_task, self._reader_task = self._reader_task, None
         client, self._http_client = self._http_client, None
 
         error_message = str(reason) if reason is not None else "SSE transport disconnected"
         pending_futures = list(self._pending.values())
         self._pending.clear()
-        for future in pending_futures:
-            if future.done():
-                continue
-            if reason is None:
-                future.cancel()
-            else:
-                future.set_exception(RuntimeError(error_message))
 
-        if reader_task is not None and reader_task is not asyncio.current_task():
-            reader_task.cancel()
-            if isinstance(reader_task, asyncio.Task):
-                with suppress(asyncio.CancelledError):
-                    await reader_task
-        if client is not None:
-            await client.aclose()
+        try:
+            if reader_task is not None and reader_task is not asyncio.current_task():
+                reader_task.cancel()
+                if isinstance(reader_task, asyncio.Task):
+                    with suppress(asyncio.CancelledError):
+                        await reader_task
+            if client is not None:
+                await client.aclose()
+        finally:
+            if startup is not None and not startup.done():
+                startup.cancel()
+            for future in pending_futures:
+                if future.done():
+                    continue
+                if reason is None:
+                    future.cancel()
+                else:
+                    future.set_exception(RuntimeError(error_message))
