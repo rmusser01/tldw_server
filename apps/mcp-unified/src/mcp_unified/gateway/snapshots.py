@@ -29,6 +29,7 @@ from mcp_unified.storage.models import (
 
 from .credential_grants import (
     GatewayCredentialGrantManagementError,
+    credential_slot_missing,
     reject_secret_looking_metadata,
 )
 
@@ -310,7 +311,7 @@ class GatewayConfigSnapshotManager:
                     f"External server not found: {grant.external_server_id}",
                     reason_code="config_snapshot_invalid_reference",
                 )
-            if _credential_slot_missing(server, grant.credential_slot):
+            if credential_slot_missing(server, grant.credential_slot):
                 raise GatewayConfigSnapshotManagementError(
                     "Credential grant references a missing external server slot",
                     reason_code="config_snapshot_invalid_reference",
@@ -462,16 +463,6 @@ def _reject_secret_material(value: Any) -> None:
         reject_secret_looking_metadata(value)
     except GatewayCredentialGrantManagementError as exc:
         raise ValueError(str(exc)) from exc
-
-
-def _credential_slot_missing(
-    server: ExternalServerDefinition,
-    credential_slot: str,
-) -> bool:
-    slots = server.credential_slots
-    if not isinstance(slots, list | tuple | set):
-        return True
-    return not slots or credential_slot not in slots
 
 
 def _reject_external_server_inline_secrets(server: ExternalServerDefinition) -> None:
