@@ -88,17 +88,21 @@ const authority = buildTokenAuthority({
 const COLOR_UTILITY =
   /^(?:bg|text|border|ring|outline|fill|stroke|divide|placeholder|from|via|to|accent|caret|decoration|shadow)-[a-zA-Z][\w-]*(?:\/(?:[\d.]+|\[[\d.]+%?\]))?$/
 
+// Tailwind also ships 18px and 24px+ steps outside the workspace heading scale.
+const OFF_SCALE_HEADING = /^text-(?:lg|[2-9]xl)(?:\/|$)/
+
 // Joined controls can flatten an edge. Status chips use the explicit pill token.
 const CONTROL_RADIUS = /^rounded-(?:lg|pill|(?:t|b|l|r|s|e|tl|tr|bl|br|ss|se|es|ee)-(?:lg|none))$/
 
 const collectCandidates = (source: string, file = "packages/ui/src/fixture.tsx") => {
   const candidates = new Map<string, Set<number>>()
-  const corners = new Set<string>()
+  const controlAndTypeViolations = new Set<string>()
   const { diagnostics, findings } = analyzeDriftSource({
     path: "apps/" + file, source, authority,
     onUtility(base: string, line: number, control: boolean) {
-      if (control && /^rounded(?:-|$)/.test(base) && !CONTROL_RADIUS.test(base)) {
-        corners.add(file + ":" + line + " " + base)
+      if (OFF_SCALE_HEADING.test(base) ||
+          (control && /^rounded(?:-|$)/.test(base) && !CONTROL_RADIUS.test(base))) {
+        controlAndTypeViolations.add(file + ":" + line + " " + base)
       }
       if (!COLOR_UTILITY.test(base)) return
       const lines = candidates.get(base) ?? new Set<number>()
@@ -117,7 +121,7 @@ const collectCandidates = (source: string, file = "packages/ui/src/fixture.tsx")
       return height !== undefined && height < 44
     })
     .map(item => file + ":" + item.line + " " + item.value)
-  return { candidates, scaleViolations: [...scaleViolations, ...corners] }
+  return { candidates, scaleViolations: [...scaleViolations, ...controlAndTypeViolations] }
 }
 
 const generatedSelectors = async (client: string, classes: string[]) => {
@@ -288,5 +292,23 @@ it("checks explicit compact heights against the same scale as spacing utilities"
     "packages/ui/src/fixture.tsx:4 sm:!h-[2.25rem]",
     "packages/ui/src/fixture.tsx:5 focus:[min-height:30px]",
     "packages/ui/src/fixture.tsx:6 size-[36px]"
+  ])
+})
+
+it("rejects named heading sizes outside the Chat and Notes scale with variants and line heights", () => {
+  const source = [
+    'const title = "md:!text-lg/7"',
+    'const view = <>',
+    '<h1 className={title} />',
+    '<h2 className="text-2xl sm:text-3xl/[2rem] xl:text-9xl" />',
+    '<p className="text-xs text-control text-sm text-base/6 text-xl text-caption text-body text-message" />',
+    '<span className="text-lg-muted text-text/50 bg-lg rounded-lg" />',
+    '</>'
+  ].join("\n")
+  expect(collectCandidates(source).scaleViolations).toEqual([
+    "packages/ui/src/fixture.tsx:1 text-lg/7",
+    "packages/ui/src/fixture.tsx:4 text-2xl",
+    "packages/ui/src/fixture.tsx:4 text-3xl/[2rem]",
+    "packages/ui/src/fixture.tsx:4 text-9xl"
   ])
 })

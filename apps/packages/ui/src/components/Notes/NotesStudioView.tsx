@@ -238,7 +238,7 @@ const NotesStudioView: React.FC<NotesStudioViewProps> = ({
 
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <p
-          className={`studio-heading min-w-0 max-w-full text-lg font-semibold ${lightPaperTextClass} ${
+          className={`studio-heading min-w-0 max-w-full text-xl [overflow-wrap:anywhere] font-semibold ${lightPaperTextClass} ${
             hasAccent ? "studio-handwriting-accent" : ""
           }`}
           data-testid="notes-studio-heading"

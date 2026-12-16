@@ -33,7 +33,7 @@ const NotesTrashGuidance: React.FC<NotesTrashGuidanceProps> = ({
       data-testid="notes-trash-guidance"
     >
       <TrashIcon className="h-8 w-8 text-text-subtle" aria-hidden="true" />
-      <h2 id="notes-trash-guidance-title" className="text-lg font-medium text-text">
+      <h2 id="notes-trash-guidance-title" className="text-xl [overflow-wrap:anywhere] font-medium text-text">
         {t('option:notesSearch.trashGuidanceTitle', { defaultValue: 'Trash' })}
       </h2>
       <p className="max-w-sm text-sm text-text-muted">

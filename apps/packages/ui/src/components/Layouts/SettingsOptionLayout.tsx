@@ -404,7 +404,7 @@ export const SettingsLayout = ({ children }: { children: React.ReactNode }) => {
               <div className="mx-auto w-full min-w-0 max-w-4xl space-y-8 sm:space-y-10">
                 <h1
                   id="settings-route-heading"
-                  className="text-2xl font-semibold text-text"
+                  className="text-xl [overflow-wrap:anywhere] font-semibold text-text"
                 >
                   {routeHeadingLabel}
                 </h1>

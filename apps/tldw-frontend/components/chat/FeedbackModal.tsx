@@ -142,7 +142,7 @@ export function FeedbackModal({
         onKeyDown={handleKeyDown}
       >
         <div className="mb-3 flex items-center justify-between">
-          <h3 id={titleId} className="text-lg font-semibold text-text">Feedback</h3>
+          <h3 id={titleId} className="text-base font-semibold text-text">Feedback</h3>
           <button
             type="button"
             className="rounded-lg border border-border px-2 py-1 text-xs text-text-muted hover:bg-surface2"

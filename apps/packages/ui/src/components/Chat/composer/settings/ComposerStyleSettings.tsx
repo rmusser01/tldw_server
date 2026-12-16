@@ -94,7 +94,7 @@ export const ComposerStyleSettings: React.FC = () => {
       data-testid="composer-style-settings"
     >
       <div className="mb-4">
-        <h3 className="text-lg font-semibold text-text mb-1.5">
+        <h3 className="text-base font-semibold text-text mb-1.5">
           Composer style
         </h3>
         <p className="text-sm text-text-muted leading-relaxed">
