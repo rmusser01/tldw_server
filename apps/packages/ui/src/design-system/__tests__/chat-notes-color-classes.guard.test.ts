@@ -76,6 +76,7 @@ const sharedFiles = withCommonComponents([
     "LorebookDebugPanel", "PromptAssemblyPreview", "LlamaCppAdvancedControls", "LlamaGrammarLibraryModal"
   ].map(name => "packages/ui/src/components/Common/Settings/" + name + ".tsx"),
   "packages/ui/src/components/Option/Sidebar.tsx",
+  "packages/ui/src/components/Option/ResearchWorkspace/SourcesPane/WorkspaceSourcePreview.tsx",
   "packages/ui/src/entries/shared/AppShell.tsx",
   ...["option-notes", "option-chat", "option-chat-workspace", "option-quick-chat-popout", "sidepanel-chat"]
     .map(route => "packages/ui/src/routes/" + route + ".tsx")

@@ -101,7 +101,7 @@ const requestRecoveryByStatus: Partial<Record<number, RequestRecovery>> = {
   429: "rateLimited"
 }
 
-const getRequestRecovery = (
+export const getRequestRecovery = (
   error: unknown,
   defaultRecovery: RequestRecovery = "retry",
   connectionRecovery: RequestRecovery = "connection"
