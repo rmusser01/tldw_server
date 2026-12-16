@@ -1703,6 +1703,42 @@ async def test_non_stream_autoexec_failure_is_non_fatal(monkeypatch: pytest.Monk
 
 @pytest.mark.asyncio
 @pytest.mark.unit
+async def test_duplicate_call_id_across_cap_skips_batch_and_keeps_only_text_in_history(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", AsyncMock())
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(chat_service, "should_auto_execute_tools", lambda: True)
+    monkeypatch.setattr(chat_service, "should_auto_continue_tools_once", lambda: True)
+    monkeypatch.setattr(chat_service, "get_chat_tool_allow_catalog", lambda: ["notes.*"])
+    execute = AsyncMock(return_value={"result": "found"})
+    monkeypatch.setattr(_tool_auto_exec, "ToolExecutor", lambda: SimpleNamespace(execute=execute))
+    followup = AsyncMock(return_value="Done")
+    monkeypatch.setattr(_gateway, "perform_chat_api_call_async", followup)
+    save = AsyncMock(return_value="m-1")
+    reply = _build_llm_response_with_tool_calls()
+    calls = reply["choices"][0]["message"]["tool_calls"]
+    calls.append({**calls[0], "function": {"name": "notes.search", "arguments": '{"q":"other"}'}})
+
+    response = await _run_execute_non_stream_call(
+        llm_call_func=lambda: reply,
+        save_message_fn=save,
+        cleaned_args_overrides={"_chat_max_tool_calls": 1},
+    )
+
+    execute.assert_not_awaited()
+    followup.assert_not_awaited()
+    save.assert_awaited_once()
+    assert save.await_args.args[2]["content"] == "Calling tool"
+    assert "tool_calls" not in save.await_args.args[2]
+    assert [c["id"] for c in response["choices"][0]["message"]["tool_calls"]] == ["c1", "c1"]
+    results = response["tldw_tool_results"]
+    assert [r["tool_call_id"] for r in results] == ["c1", "c1"]
+    assert all(r["skipped"] and "unique" in r["error"] for r in results)
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
 async def test_capped_batch_pairs_all_calls_in_continuation_and_replayed_history(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
