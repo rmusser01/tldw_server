@@ -3,9 +3,10 @@ from __future__ import annotations
 import json
 from contextlib import nullcontext
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
@@ -26,6 +27,7 @@ pytestmark = pytest.mark.unit
 def _build_app(db: CharactersRAGDB, user_id: int = 1) -> TestClient:
     app = FastAPI()
     app.include_router(chat_router.router, prefix="/api/v1/chat")
+    app.include_router(chat_router.conversations_alias_router, prefix="/api/v1/chats")
     app.dependency_overrides[get_chacha_db_for_user] = lambda: db
     app.dependency_overrides[get_request_user] = lambda: SimpleNamespace(id=user_id)
     return TestClient(app)
@@ -499,3 +501,98 @@ def test_share_link_create_requires_exact_scope_match(tmp_path):
         json={"permission": "view"},
     )
     assert correct_scope.status_code == 200, correct_scope.text
+
+
+@pytest.mark.parametrize("prefix", ["/api/v1/chat", "/api/v1/chats"])
+def test_share_signing_failure_preserves_settings_and_recovers(tmp_path, monkeypatch, prefix: str) -> None:
+    """A transient outage leaves no registered link or cached failure."""
+    db = CharactersRAGDB(db_path=str(tmp_path / "recovery.db"), client_id="1")
+    cid = _seed_conversation_with_messages(db)
+    create = f"{prefix}/conversations/{cid}/share-links"
+    resolve = f"{prefix}/shared/conversations"
+    open_owner = AsyncMock(return_value=db)
+    monkeypatch.setattr(chat_router._ChaCha_Notes_DB_Deps, "get_chacha_db_for_user_id", open_owner)
+    monkeypatch.delenv("KNOWLEDGE_QA_SHARE_LINK_SECRET", raising=False)
+    monkeypatch.setattr(chat_router, "resolve_jwt_secret_key", lambda _config: SimpleNamespace(value=None))
+    monkeypatch.setattr(chat_router, "load_comprehensive_config", lambda: {})
+    available = True
+
+    def derive() -> bytes:
+        if not available:
+            raise RuntimeError("key service unavailable")
+        return bytes(range(32))
+
+    monkeypatch.setattr(chat_router._crypto_utils, "derive_hmac_key", derive)
+    key = chat_router._get_knowledge_qa_share_signing_key
+    key.cache_clear()
+    try:
+        with _build_app(db) as client:
+            first = client.post(create, json={"permission": "view"})
+            assert first.status_code == 200
+            url = f"{resolve}/{first.json()['token']}"
+            before = db.get_conversation_settings(cid)
+            key.cache_clear()
+            available = False
+            assert client.get(url).status_code == 503
+            open_owner.assert_not_awaited()
+            assert client.post(create, json={"permission": "view"}).status_code == 503
+            assert db.get_conversation_settings(cid) == before
+            available = True
+            assert client.get(url).status_code == 200
+            assert client.post(create, json={"permission": "view"}).status_code == 200
+            assert len(client.get(create).json()["links"]) == 2
+    finally:
+        key.cache_clear()
+
+
+@pytest.mark.parametrize("prefix", ["/api/v1/chat", "/api/v1/chats"])
+def test_share_resolution_distinguishes_shape_signature_and_lifecycle(tmp_path, monkeypatch, prefix: str) -> None:
+    """Only authenticated live payloads should reach the owner's share registry."""
+    db = CharactersRAGDB(db_path=str(tmp_path / "lifecycle.db"), client_id="1")
+    cid = _seed_conversation_with_messages(db)
+    create = f"{prefix}/conversations/{cid}/share-links"
+    resolve = f"{prefix}/shared/conversations"
+    open_owner = AsyncMock(return_value=db)
+    monkeypatch.setattr(chat_router._ChaCha_Notes_DB_Deps, "get_chacha_db_for_user_id", open_owner)
+    with _build_app(db) as client:
+        created = client.post(create, json={"permission": "view"}).json()
+        token = created["token"]
+        payload, signature = token.split(".")
+        assert "=" not in token
+        for size in (1, 31, 33):
+            segment = chat_router._urlsafe_b64encode(bytes(size))
+            assert client.get(f"{resolve}/{payload}.{segment}").status_code == 400
+        bad = ("A" if signature[0] != "A" else "B") + signature[1:]
+        assert client.get(f"{resolve}/{payload}.{bad}").status_code == 403
+        claims = chat_router._decode_knowledge_qa_share_token(token)
+        expired = chat_router._build_knowledge_qa_share_token({**claims, "exp": 1})
+        assert client.get(f"{resolve}/{expired}").status_code == 410
+        open_owner.assert_not_awaited()
+        unregistered = chat_router._build_knowledge_qa_share_token({**claims, "share_id": "unregistered"})
+        assert client.get(f"{resolve}/{unregistered}").status_code == 404
+        assert client.get(f"{resolve}/{token}").status_code == 200
+        assert client.delete(f"{create}/{created['share_id']}").status_code == 200
+        assert client.get(f"{resolve}/{token}").status_code == 403
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        "",
+        "payload",
+        "." + "A" * 43,
+        "e30.",
+        "e30.AA",
+        "e30." + "A" * 42,
+        "e30." + "A" * 44,
+        "e30." + "!" * 43,
+        "e30." + "A" * 42 + "=",
+        "e30.extra." + "A" * 43,
+        "!." + "A" * 43,
+    ],
+)
+def test_share_parser_rejects_malformed_segments(token: str) -> None:
+    """Reject noncanonical encodings and incomplete SHA-256 signatures."""
+    with pytest.raises(HTTPException) as error:
+        chat_router._decode_knowledge_qa_share_token(token)
+    assert error.value.status_code == 400

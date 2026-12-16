@@ -49,6 +49,17 @@ connectors are off and `"unavailable"` when they are on. Both targets currently
 lack an outbound exporter. A successful save still returns the local note and
 optional flashcard IDs, with `export_job_id` set to null.
 
+### Knowledge QA share links
+
+`POST /api/v1/chat/conversations/{id}/share-links` signs a view link before saving it.
+If signing material is unavailable, creation returns 503 and leaves the conversation
+settings unchanged. Retry after the signing service recovers.
+
+`GET /api/v1/chat/shared/conversations/{token}` returns 400 for malformed links,
+403 for a signature mismatch or revoked link, 404 for an unregistered link,
+410 for an expired link and 503 when the verification key is unavailable.
+Both routes also accept the `/api/v1/chats` prefix.
+
 ## Auth + Rate Limits
 - Single-user: `X-API-KEY: <key>`
 - Multi-user: `Authorization: Bearer <JWT>`
