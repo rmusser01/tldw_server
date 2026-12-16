@@ -2200,10 +2200,11 @@
     "improve": "Improve instructions",
     "onServer": "On the server",
     "serverNoInstructions": "This prompt has no instructions text",
+    "serverListFailed": "Could not load server prompts.",
     "serverLoadFailed": "Couldn't load this prompt from the server.",
     "readFailed": "Couldn't load the selected prompt. Reopen Instructions to try again.",
     "serverChanged": "The server prompt changed. Select it again to review the latest text before saving.",
-    "saveFailed": "Couldn't save the instructions. Try again."
+    "saveFailed": "Couldn't save the instructions."
   },
   "compare": {
     "withAnotherModel": "Compare with another model…",

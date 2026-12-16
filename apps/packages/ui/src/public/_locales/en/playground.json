@@ -5493,6 +5493,9 @@
   "instructions_serverNoInstructions": {
     "message": "This prompt has no instructions text"
   },
+  "instructions_serverListFailed": {
+    "message": "Could not load server prompts."
+  },
   "instructions_serverLoadFailed": {
     "message": "Couldn't load this prompt from the server."
   },
@@ -5503,7 +5506,7 @@
     "message": "The server prompt changed. Select it again to review the latest text before saving."
   },
   "instructions_saveFailed": {
-    "message": "Couldn't save the instructions. Try again."
+    "message": "Couldn't save the instructions."
   },
   "instructions_noMatches": {
     "message": "No instructions match your search."

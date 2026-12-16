@@ -6,8 +6,11 @@ import {
 } from "./server-prompts-api-fixture"
 
 const mocks = vi.hoisted(() => ({
+  apiSend: vi.fn(),
   bgRequest: vi.fn()
 }))
+
+vi.mock("@/services/api-send", () => ({ apiSend: mocks.apiSend }))
 
 vi.mock("@/services/background-proxy", () => ({
   bgRequest: (...args: unknown[]) => mocks.bgRequest(...args)
@@ -27,6 +30,15 @@ const serveFakeApi = (api: ReturnType<typeof createFakePromptsApi>) => {
 describe("server prompt library client", () => {
   beforeEach(() => {
     mocks.bgRequest.mockReset()
+  })
+
+  it("keeps the owner-bound response status and code for request recovery", async () => {
+    mocks.apiSend.mockResolvedValueOnce({
+      ok: false, status: 412, code: "request_config_scope_changed", error: "internal detail"
+    })
+    await expect(getServerPromptDetail(7, "owner")).rejects.toMatchObject({
+      status: 412, errorCode: "request_config_scope_changed"
+    })
   })
 
   it("pages through every server prompt with the list endpoint's real params", async () => {
