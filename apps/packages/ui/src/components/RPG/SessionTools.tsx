@@ -1,3 +1,4 @@
+import { CustomParty } from "./CustomRules"
 import { CampaignRecap } from "./CampaignRecap"
 import { EncounterTracker } from "./EncounterTracker"
 import { CharacterSheets } from "./CharacterSheets"
@@ -86,9 +87,15 @@ function State({
   const data = snapshot.data?.snapshot ?? {}
   const sections = Object.entries(data).filter(
     ([key, value]) =>
-      !["scene", "notes", "rolls", "actors", "encounter", "memory"].includes(
-        key
-      ) &&
+      ![
+        "custom_rules",
+        "scene",
+        "notes",
+        "rolls",
+        "actors",
+        "encounter",
+        "memory"
+      ].includes(key) &&
       value &&
       Object.keys(value).length > 0
   )
@@ -103,11 +110,20 @@ function State({
       <ReadStatus query={snapshot} label="game state" />
       {snapshot.data && (
         <fieldset className="min-w-0" disabled={snapshot.isPlaceholderData}>
-          <CharacterSheets
-            session={session}
-            actors={data.actors}
-            readOnly={readOnly}
-          />
+          {session.custom_rules ? (
+            <CustomParty
+              session={session}
+              actors={data.actors}
+              rules={session.custom_rules}
+              readOnly={readOnly}
+            />
+          ) : (
+            <CharacterSheets
+              session={session}
+              actors={data.actors}
+              readOnly={readOnly}
+            />
+          )}
           <EncounterTracker
             session={session}
             actors={data.actors}
@@ -151,7 +167,7 @@ function State({
 }
 
 function Dice({ session }: { session: RpgSession }) {
-  const fate = session.adapter_key === "fate"
+  const fate = !session.custom_rules && session.adapter_key === "fate"
   const [check, setCheck] = useState(false)
   const [result, setResult] = useState<Record<string, unknown>>()
   const write = useRpgWrite()
@@ -213,7 +229,11 @@ function Dice({ session }: { session: RpgSession }) {
             name="label"
             maxLength={check ? 160 : 40}
             placeholder={check ? "Perception" : "2d6+3"}
-            defaultValue={check ? "" : fate ? "4dF" : "1d20"}
+            defaultValue={
+              check
+                ? ""
+                : (session.custom_rules?.dice ?? (fate ? "4dF" : "1d20"))
+            }
           />
         </label>
         {check && (

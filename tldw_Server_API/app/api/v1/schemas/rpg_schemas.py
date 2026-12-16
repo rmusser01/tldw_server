@@ -7,6 +7,8 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
+from tldw_Server_API.app.core.RPG.custom_rules import CustomDefinition
+
 
 class RPGCampaignCreateRequest(BaseModel):
     """Request body for creating an RPG campaign."""
@@ -26,6 +28,7 @@ class RPGCampaignResponse(BaseModel):
     description: str | None
     default_adapter_key: str
     default_adapter_version: str
+    custom_rules: CustomDefinition | None = None
     status: str
     version: int
 
@@ -260,12 +263,13 @@ class RPGCampaignUpdateRequest(BaseModel):
 
     title: str | None = Field(default=None, min_length=1, max_length=200)
     description: str | None = Field(default=None, max_length=4000)
+    custom_rules: CustomDefinition | None = None
     status: Literal["active", "archived"] | None = None
     expected_version: int = Field(ge=1)
 
     @model_validator(mode="after")
     def _require_mutable_field(self) -> RPGCampaignUpdateRequest:
-        if self.title is None and self.description is None and self.status is None:
+        if self.title is None and self.description is None and self.status is None and "custom_rules" not in self.model_fields_set:
             raise ValueError("no_mutable_fields")
         return self
 
@@ -325,6 +329,7 @@ class RPGSessionDetail(RPGSessionListItem):
     """Session row as returned by the single-session read endpoint."""
 
     authority_settings: dict[str, Any]
+    custom_rules: CustomDefinition | None = None
     linked_chat_id: str | int | None
 
 

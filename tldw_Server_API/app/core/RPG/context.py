@@ -73,7 +73,10 @@ class SessionContextBuilder:
             return True
 
         append_line(f"RPG session: {session_title}", "header")
-        append_line(f"Rules adapter: {adapter_key}", "header")
+        if snapshot.custom_rules:
+            append_line("Custom rules: " + json.dumps(snapshot.custom_rules, sort_keys=True), "header")
+        else:
+            append_line(f"Rules adapter: {adapter_key}", "header")
 
         scene_summary = str(snapshot.scene.get("summary") or snapshot.scene.get("title") or "").strip()
         if scene_summary:

@@ -18,6 +18,7 @@ from tldw_Server_API.app.core.RPG.constants import (
     RPG_SNAPSHOT_SCHEMA_VERSION,
     RPG_SOURCE_TYPES,
 )
+from tldw_Server_API.app.core.RPG.custom_rules import choose_rules
 from tldw_Server_API.app.core.RPG.errors import RPGConflictError, RPGNotFoundError, RPGValidationError
 from tldw_Server_API.app.core.RPG.events import canonical_request_hash
 from tldw_Server_API.app.core.RPG.models import (
@@ -332,8 +333,8 @@ class RPGRepository:
                 session_id = int(self._from_json(self._row_value(replay, "response_json"))["session_id"])
                 return self._get_session_with_conn(conn, owner_user_id, session_id)
 
-            self._get_campaign_with_conn(conn, owner_user_id, campaign_id)
-            initial = RPGSnapshotState()
+            campaign = self._get_campaign_with_conn(conn, owner_user_id, campaign_id)
+            initial = RPGSnapshotState(custom_rules=campaign.settings.get("custom_rules"))
             diagnostics: dict[str, Any] = {"initial": True}
             if continue_from is not None:
                 parent_id, version = continue_from
@@ -846,6 +847,8 @@ class RPGRepository:
         idempotency_key: str,
         request_payload_hash: str,
         source_type: str,
+        change_rules: bool = False,
+        custom_rules: dict[str, Any] | None = None,
     ) -> CampaignUpdateResult:
         self._validate_source_type(source_type)
         operation_scope = f"campaign:{campaign_id}:update"
@@ -863,14 +866,15 @@ class RPGRepository:
             campaign = self._get_campaign_with_conn(conn, owner_user_id, campaign_id)
             if campaign.version != expected_version:
                 raise RPGConflictError("stale_version")
+            settings = choose_rules(campaign.settings, custom_rules) if change_rules else campaign.settings
             cursor = conn.execute(
                 """
                 UPDATE rpg_campaigns
-                SET title = COALESCE(?, title), description = COALESCE(?, description),
+                SET settings_json = ?, title = COALESCE(?, title), description = COALESCE(?, description),
                     status = COALESCE(?, status), version = version + 1, updated_at = ?
                 WHERE id = ? AND owner_user_id = ? AND version = ?
                 """,
-                (title, description, status, now, campaign_id, owner_user_id, expected_version),
+                (self._to_json(settings), title, description, status, now, campaign_id, owner_user_id, expected_version),
             )
             if cursor.rowcount != 1:
                 raise RPGConflictError("stale_version")

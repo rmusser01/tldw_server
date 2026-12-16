@@ -555,7 +555,7 @@ def list_campaigns(
     try:
         campaigns, total = service.list_campaigns(status=status_filter, limit=limit, offset=offset)
         return RPGCampaignListResponse(
-            items=[RPGCampaignListItem.model_validate(asdict(campaign)) for campaign in campaigns],
+            items=[RPGCampaignListItem.model_validate({**asdict(campaign), "custom_rules": campaign.settings.get("custom_rules")}) for campaign in campaigns],
             total_count=total,
             limit=limit,
             offset=offset,
@@ -577,7 +577,7 @@ def get_campaign(
 
     try:
         campaign, session_count = service.get_campaign_detail(campaign_id)
-        return RPGCampaignDetail.model_validate({**asdict(campaign), "session_count": session_count})
+        return RPGCampaignDetail.model_validate({**asdict(campaign), "custom_rules": campaign.settings.get("custom_rules"), "session_count": session_count})
     except Exception as exc:
         raise _map_error(exc) from exc
 
@@ -652,7 +652,8 @@ def get_session(
     try:
         session, pending_proposal_count = service.get_session_detail(session_id)
         return RPGSessionDetail.model_validate(
-            {**asdict(session), "pending_proposal_count": pending_proposal_count}
+            {**asdict(session), "pending_proposal_count": pending_proposal_count,
+             "custom_rules": service.get_snapshot(session_id, 0).snapshot.custom_rules}
         )
     except Exception as exc:
         raise _map_error(exc) from exc
@@ -761,12 +762,14 @@ def update_campaign(
             campaign_id,
             title=request.title,
             description=request.description,
+            change_rules="custom_rules" in request.model_fields_set,
+            custom_rules=request.custom_rules.model_dump() if request.custom_rules else None,
             status=request.status,
             expected_version=request.expected_version,
             idempotency_key=idempotency_key,
         )
         detail, session_count = service.get_campaign_detail(campaign_id)
-        return RPGCampaignDetail.model_validate({**asdict(detail), "session_count": session_count})
+        return RPGCampaignDetail.model_validate({**asdict(detail), "custom_rules": detail.settings.get("custom_rules"), "session_count": session_count})
     except Exception as exc:
         raise _map_error(exc) from exc
 
@@ -796,7 +799,8 @@ def update_session(
         )
         session, pending_proposal_count = service.get_session_detail(session_id)
         return RPGSessionDetail.model_validate(
-            {**asdict(session), "pending_proposal_count": pending_proposal_count}
+            {**asdict(session), "pending_proposal_count": pending_proposal_count,
+             "custom_rules": service.get_snapshot(session_id, 0).snapshot.custom_rules}
         )
     except Exception as exc:
         raise _map_error(exc) from exc
@@ -829,7 +833,8 @@ def replace_authority_settings(
         )
         session, pending_proposal_count = service.get_session_detail(session_id)
         return RPGSessionDetail.model_validate(
-            {**asdict(session), "pending_proposal_count": pending_proposal_count}
+            {**asdict(session), "pending_proposal_count": pending_proposal_count,
+             "custom_rules": service.get_snapshot(session_id, 0).snapshot.custom_rules}
         )
     except Exception as exc:
         raise _map_error(exc) from exc

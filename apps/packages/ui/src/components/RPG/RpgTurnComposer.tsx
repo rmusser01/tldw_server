@@ -132,7 +132,7 @@ export function RpgTurnComposer({ sessionId, chatId, onRefresh }: Props) {
           content: evidence
             ? gmInput(
                 draft,
-                session.adapter_key,
+                session.custom_rules ? "custom" : session.adapter_key,
                 evidence,
                 continuation?.result
               )
@@ -154,7 +154,11 @@ export function RpgTurnComposer({ sessionId, chatId, onRefresh }: Props) {
     const { gm } = turn
     const reply =
       gm &&
-      parseGmReply(result.assistant_content, gm.session.adapter_key, !!current)
+      parseGmReply(
+        result.assistant_content,
+        gm.session.custom_rules ? "custom" : gm.session.adapter_key,
+        !!current
+      )
     if (gm && !reply) {
       setError(
         "Invalid GM reply. No changes proposed. Check the linked chat or try again."

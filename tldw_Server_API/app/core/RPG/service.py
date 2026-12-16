@@ -15,6 +15,7 @@ from tldw_Server_API.app.core.DB_Management.RPG_DB import (
 from tldw_Server_API.app.core.RPG.authority import decide_authority
 from tldw_Server_API.app.core.RPG.constants import MAX_RPG_CONTEXT_CHARS
 from tldw_Server_API.app.core.RPG.context import SessionContext, SessionContextBuilder
+from tldw_Server_API.app.core.RPG.custom_rules import custom_check, definition
 from tldw_Server_API.app.core.RPG.dice import DiceRoller
 from tldw_Server_API.app.core.RPG.errors import RPGConflictError, RPGValidationError
 from tldw_Server_API.app.core.RPG.events import SUPPORTED_EVENT_TYPES, canonical_request_hash, validate_event_envelope
@@ -40,6 +41,7 @@ from tldw_Server_API.app.core.RPG.rules.refs import (
     rules_pack_ref_from_dict,
     rules_pack_ref_to_dict,
 )
+from tldw_Server_API.app.core.RPG.sheets import validate_actor_sheet
 
 
 @dataclass(frozen=True, slots=True)
@@ -269,12 +271,18 @@ class RPGService:
 
         def resolve(session: RPGSession) -> dict[str, Any]:
             actor = None
-            if isinstance(command, CheckRequest) and command.actor_id:
+            rules = None
+            if isinstance(command, CheckRequest):
                 current = self.get_snapshot(session.id, session.current_snapshot_version)
-                actor = current.snapshot.actors.get(command.actor_id)
-            result = resolve_command(
-                command, self.adapter_registry.get(session.adapter_key), roller or DiceRoller(), actor=actor,
-            )
+                rules = current.snapshot.custom_rules
+                if command.actor_id:
+                    actor = current.snapshot.actors.get(command.actor_id)
+            if rules:
+                result = custom_check(rules, actor, command.model_dump(exclude_none=True), roller or DiceRoller())
+            else:
+                result = resolve_command(
+                    command, self.adapter_registry.get(session.adapter_key), roller or DiceRoller(), actor=actor,
+                )
             roll_id = str(uuid4())
             payload = {"roll_id": roll_id, "result": result}
             recorded = self.record_events(
@@ -324,7 +332,11 @@ class RPGService:
             if event["event_type"] == "recap.accepted":
                 validate_recap(event["event_payload"], session_id, expected_last_event_sequence, source_type)
             if event["event_type"] == "actor.upserted" and "sheet" in event["event_payload"]:
-                self.adapter_registry.get(session.adapter_key).validate_actor(event["event_payload"])
+                rules = self.get_snapshot(session.id, 0).snapshot.custom_rules
+                if rules:
+                    validate_actor_sheet("custom", event["event_payload"], rules)
+                else:
+                    self.adapter_registry.get(session.adapter_key).validate_actor(event["event_payload"])
         decisions = [
             decide_authority(source_type, event["event_type"], session.authority_settings) for event in normalized
         ]
@@ -574,14 +586,18 @@ class RPGService:
         status: str | None = None,
         expected_version: int,
         idempotency_key: str,
+        change_rules: bool = False,
+        custom_rules: dict[str, Any] | None = None,
     ) -> CampaignUpdateResult:
         self._require_idempotency_key(idempotency_key)
+        selected = definition(custom_rules) if change_rules and custom_rules is not None else None
         request_hash = canonical_request_hash(
             {
                 "target_type": "campaign",
                 "campaign_id": campaign_id,
                 "title": title,
                 "description": description,
+                **({"custom_rules": selected} if change_rules else {}),
                 "status": status,
                 "expected_version": expected_version,
                 "source_type": "user",
@@ -592,6 +608,8 @@ class RPGService:
             campaign_id=campaign_id,
             title=title,
             description=description,
+            change_rules=change_rules,
+            custom_rules=selected,
             status=status,
             expected_version=expected_version,
             idempotency_key=idempotency_key,
@@ -721,9 +739,10 @@ class RPGService:
         answer_options: RulesAnswerOptions | None = None,
     ) -> RuleLookupResult:
         session = self.repo.get_session(owner_user_id=self.owner_user_id, session_id=session_id)
+        pinned = self.get_snapshot(session_id, 0).snapshot.custom_rules
         return await self.rules_lookup_service.lookup(
             owner_user_id=self.owner_user_id,
-            adapter_key=session.adapter_key,
+            adapter_key="custom" if pinned else session.adapter_key,
             query=query,
             linked_rules_pack_refs=session.active_rules_pack_refs,
             mode=mode,  # type: ignore[arg-type]

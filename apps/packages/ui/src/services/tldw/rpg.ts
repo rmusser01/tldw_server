@@ -2,7 +2,15 @@ import { bgRequest } from "@/services/background-proxy"
 import type { ClientPathRuntimeWithQuery } from "./openapi-guard"
 import { tldwClient } from "./TldwApiClient"
 
+export type CustomDefinition = {
+  name: string
+  version: number
+  dice: string
+  attributes: string[]
+  comparison: "at_least" | "at_most"
+}
 export type RpgCampaign = {
+  custom_rules?: CustomDefinition | null
   id: number
   title: string
   description?: string | null
@@ -23,6 +31,7 @@ export type RpgSessionSummary = {
 }
 export type RpgSession = RpgSessionSummary & {
   linked_chat_id: string | number | null
+  custom_rules?: CustomDefinition | null
 }
 export type RpgEvent = {
   event_type: string
@@ -97,6 +106,17 @@ export const rpg = {
       title,
       default_adapter_key: adapter
     }),
+  configure: (
+    key: string,
+    campaign: RpgCampaign,
+    config: CustomDefinition | null
+  ) =>
+    write<RpgCampaign>(
+      `/api/v1/rpg/campaigns/${campaign.id}`,
+      key,
+      { custom_rules: config, expected_version: campaign.version },
+      "PATCH"
+    ),
   toggleCampaign: (key: string, campaign: RpgCampaign) =>
     write<RpgCampaign>(
       `/api/v1/rpg/campaigns/${campaign.id}`,

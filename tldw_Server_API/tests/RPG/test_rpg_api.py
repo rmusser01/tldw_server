@@ -1142,3 +1142,29 @@ def test_recap_endpoint_only_drafts_committed_events():
                          json={"events": [reviewed], "expected_last_event_sequence": cursor})
     assert result.status_code == 200, result.text
     assert client.get(base + "/snapshot", headers=_headers()).json()["snapshot"]["memory"] == [reviewed["event_payload"]]
+
+
+def test_custom_rules_pin_on_creation_and_do_not_retrofit_earlier_sessions():
+    """Campaign selection uses optimistic metadata writes and fresh sessions pin their version."""
+    client = TestClient(app)
+    cid, sid = _create_campaign_and_session(client, "custom-game")
+    campaign = f"/api/v1/rpg/campaigns/{cid}"
+    key = _headers(**{"Idempotency-Key": "system"})
+    version = client.get(campaign, headers=_headers()).json()["version"]
+    rules = {"name": "Clouds", "version": 1, "dice": "2d8", "comparison": "at_least", "attributes": ["Fly"]}
+    change = {"custom_rules": rules, "expected_version": version}
+    invalid = change | {"custom_rules": rules | {"dice": "100d6"}}
+    assert client.patch(campaign, headers=key, json=invalid).status_code == 422
+    result = client.patch(campaign, headers=key, json=change)
+    assert result.status_code == 200, result.text
+    assert result.json()["custom_rules"] == rules
+    assert client.get(f"/api/v1/rpg/sessions/{sid}", headers=_headers()).json()["custom_rules"] is None
+    later = client.post(campaign + "/sessions", headers=_headers(**{"Idempotency-Key": "fresh"}),
+                        json={"title": "The sky", "adapter_key": "fate"})
+    assert later.status_code == 201, later.text
+    session = f"/api/v1/rpg/sessions/{later.json()['id']}"
+    assert client.get(session, headers=_headers()).json()["custom_rules"] == rules
+    rolled = client.post(session + "/checks", headers=_headers(**{"Idempotency-Key": "custom-roll"}),
+                         json={"check_label": "Fly", "dc": 8, "expected_last_event_sequence": 0})
+    assert rolled.status_code == 200, rolled.text
+    assert rolled.json()["result"]["roll"]["expression"] == "2d8"

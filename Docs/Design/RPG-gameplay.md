@@ -37,3 +37,7 @@ ADR check — the existing ADR-333 immutable baseline, ADR-334 chat binding and 
 ## Narrative memory
 
 An authenticated user may draft a deterministic summary of up to 100 committed events. Exclude recap events from subsequent drafts. Only acceptance by a user creates a new memory entry. The event cursor protects against edits after generation. Maintain the latest four accepted ranges in the snapshot, replacing older entries for an identical source and range. This is part of the durable projection under ADR-333. No new architecture decision is required.
+
+## Custom systems
+
+Campaign settings retain up to 100 named immutable definitions. A new session copies the selected rule into version zero. Continuing copies the original version even when the campaign now selects another system. Declarative data controls one dice pool, named bonuses and comparison direction. No code loading is involved. Existing ADR-333 governs immutable starting state and ADR-069 governs the API contract.

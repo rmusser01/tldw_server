@@ -1,3 +1,4 @@
+import { CustomRules } from "./CustomRules"
 import React, { useState, useSyncExternalStore } from "react"
 import {
   Archive,
@@ -244,6 +245,7 @@ function Sessions({ campaign }: { campaign: RpgCampaign }) {
   const showForm = !archived && (creating || (!active && sessions.isSuccess))
   return (
     <>
+      <CustomRules campaign={campaign} readOnly={archived} />
       <ReadStatus query={sessions} label="sessions" />
       {archived && (
         <p role="status" className="text-text-muted">
@@ -301,7 +303,7 @@ function Sessions({ campaign }: { campaign: RpgCampaign }) {
                 {session.title}
               </h2>
               <p className="mt-1 text-xs text-text-muted">
-                {session.adapter_key} · Snapshot{" "}
+                {session.custom_rules?.name ?? session.adapter_key} · Snapshot{" "}
                 {session.current_snapshot_version} ·{" "}
                 {session.last_event_sequence} events
               </p>
