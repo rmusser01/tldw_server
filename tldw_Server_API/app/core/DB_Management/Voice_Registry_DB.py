@@ -23,17 +23,21 @@ from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
 _SCHEMA_VERSION = 1
 
 
-def _normalize_timestamp(value: Any) -> str:
+def _normalize_timestamp(value: Any, *, default: str | None = None) -> str:
     if isinstance(value, datetime):
         return value.isoformat()
     if isinstance(value, str):
         stripped = value.strip()
         if stripped:
             return stripped
+    if default is not None:
+        return default
     return datetime.utcnow().isoformat()
 
 
-def _normalize_voice_record(record: Mapping[str, Any]) -> dict[str, Any]:
+def _normalize_voice_record(
+    record: Mapping[str, Any], *, default_created_at: str | None = None
+) -> dict[str, Any]:
     voice_id = str(record.get("voice_id") or "").strip()
     if not voice_id:
         raise ValueError("voice_id is required")
@@ -58,7 +62,7 @@ def _normalize_voice_record(record: Mapping[str, Any]) -> dict[str, Any]:
     size_raw = record.get("size_bytes")
     size_bytes = int(size_raw) if size_raw is not None else 0
 
-    created_at = _normalize_timestamp(record.get("created_at"))
+    created_at = _normalize_timestamp(record.get("created_at"), default=default_created_at)
     file_hash = str(record.get("file_hash") or "")
 
     return {
@@ -273,7 +277,7 @@ class VoiceRegistryDB:
         file_still_matches: Callable[[], bool],
     ) -> bool:
         """Apply one discovery only if neither the file nor the row changed during probing."""
-        expected = _normalize_voice_record(previous) if previous else None
+        expected = _normalize_voice_record(previous, default_created_at="") if previous else None
         payload = _normalize_voice_record(replacement) if replacement else None
         if payload and payload["voice_id"] != voice_id:
             raise ValueError("Voice identity mismatch")
@@ -283,7 +287,7 @@ class VoiceRegistryDB:
                 "SELECT * FROM voice_registry WHERE user_id = ? AND voice_id = ?",
                 (int(user_id), voice_id),
             ).fetchone()
-            current = _normalize_voice_record(dict(row)) if row else None
+            current = _normalize_voice_record(dict(row), default_created_at="") if row else None
             if current != expected or not file_still_matches():
                 return False
             if payload:

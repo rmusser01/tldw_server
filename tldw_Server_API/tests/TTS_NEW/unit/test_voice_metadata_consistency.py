@@ -238,6 +238,44 @@ async def test_probe_cannot_overwrite_newer_metadata_for_same_recording(library,
     assert (await reader.get_voice(7, "voice")).duration == 65
 
 
+@pytest.mark.parametrize(
+    "legacy_created_at",
+    ["2004-02-03 04:05:06", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00.000000", ""],
+)
+async def test_legacy_created_at_formats_reconcile_without_cas_failure(
+    library, monkeypatch, legacy_created_at
+):
+    """Legacy non-canonical or empty created_at values must still reconcile cleanly."""
+    monkeypatch.setenv("TTS_VOICE_REGISTRY_ENABLED", "1")
+    manager, folder, _ = library
+    store = manager._get_registry_store_safe(7)
+    assert store is not None
+    with store._connect() as conn:
+        conn.execute(
+            "UPDATE voice_registry SET created_at = ?, file_identity = NULL WHERE user_id = ? AND voice_id = ?",
+            (legacy_created_at, 7, "voice"),
+        )
+        conn.commit()
+
+    # 1. One-time refresh backfills file_identity on legacy rows.
+    refreshed = await VoiceManager().get_voice(7, "voice")
+    assert refreshed is not None
+    stored_after_refresh = store.get_voice(7, "voice")
+    assert stored_after_refresh is not None
+    assert stored_after_refresh.get("file_identity")
+
+    # 2. Replacing the file reconciles the updated metadata.
+    (folder / "voice.wav").write_bytes(b"replaced-audio-bytes")
+    updated = await VoiceManager().get_voice(7, "voice")
+    assert updated is not None
+    assert updated.size_bytes == len(b"replaced-audio-bytes")
+
+    # 3. External deletion reconciles removal from the registry.
+    (folder / "voice.wav").unlink()
+    assert await VoiceManager().get_voice(7, "voice") is None
+    assert store.get_voice(7, "voice") is None
+
+
 async def test_malformed_metadata_is_never_treated_as_an_empty_document(library, encoder):
     manager, _, _ = library
     path = manager.get_user_voice_metadata_path(7, "voice")

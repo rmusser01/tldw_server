@@ -199,6 +199,7 @@ class VoiceInfo(BaseModel):
     created_at: datetime
     file_hash: str
     _file_identity: Optional[str] = PrivateAttr(default=None)
+    _created_at_raw: Optional[str] = PrivateAttr(default=None)
 
 
 class VoiceUploadResponse(BaseModel):
@@ -458,7 +459,7 @@ class VoiceManager:
             "sample_rate": voice.sample_rate,
             "size_bytes": voice.size_bytes,
             "provider": voice.provider,
-            "created_at": voice.created_at.isoformat(),
+            "created_at": voice._created_at_raw if voice._created_at_raw is not None else voice.created_at.isoformat(),
             "file_hash": voice.file_hash,
             "file_identity": voice._file_identity,
         }
@@ -493,6 +494,8 @@ class VoiceManager:
             file_hash=str(record.get("file_hash") or ""),
         )
         voice._file_identity = record.get("file_identity")
+        if isinstance(created_at_raw, str):
+            voice._created_at_raw = created_at_raw
         return voice
 
     async def _list_persisted_voices(self, user_id: int) -> list[VoiceInfo]:
