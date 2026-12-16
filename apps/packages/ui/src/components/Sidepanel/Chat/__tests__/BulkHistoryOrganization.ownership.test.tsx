@@ -1,3 +1,4 @@
+import { LiveAnnouncer } from "@/components/a11y/LiveAnnouncer"
 import React from "react"
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
@@ -23,7 +24,7 @@ import { BulkTagPickerModal } from "../BulkTagPickerModal"
 const ok = <T,>(data: T) => ({ ok: true, status: 200, data })
 const deferred = <T,>() => { let resolve!: (value: T) => void; const promise = new Promise<T>(r => { resolve = r }); return { promise, resolve } }
 const operation = () => ({ requestScope: { config: { serverUrl: "https://folders.test", authMode: "multi-user" as const }, userId: 7 }, isCurrent: vi.fn(() => true) })
-const renderModal = (ui: React.ReactNode) => render(<ConfigProvider theme={{ token: { motion: false } }}>{ui}</ConfigProvider>)
+const renderModal = (ui: React.ReactNode) => render(<ConfigProvider theme={{ token: { motion: false } }}><LiveAnnouncer>{ui}</LiveAnnouncer></ConfigProvider>)
 const seedReads = () => {
   vi.mocked(api.fetchFolders).mockResolvedValue(ok([{ id: 1, name: "Adventure", parent_id: null, deleted: false }]) as never)
   vi.mocked(api.fetchKeywords).mockResolvedValue(ok([{ id: 9, keyword: "Adventure", deleted: false }]) as never)
@@ -145,6 +146,7 @@ describe("actual history organization dialogs retire nested operations", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toBeEnabled())
     await user.click(screen.getByRole("button", { name: "Save" }))
     await waitFor(() => expect(success).toHaveBeenCalledTimes(1))
+    expect(screen.getByTestId("live-announcer-polite")).toHaveTextContent("Tags applied to selected chats.")
     expect(vi.mocked(api.linkKeywordToConversation).mock.calls.map(([id]) => id)).toEqual(["good-chat", "retry-chat", "retry-chat"])
   })
   it("one failed tag creation cannot report that all requested tags were applied", async () => {
@@ -168,6 +170,7 @@ describe("actual history organization dialogs retire nested operations", () => {
     await user.type(input, "Keep this name"); await user.click(screen.getByRole("button", { name: "Add" }))
     await waitFor(() => expect(api.createFolder).toHaveBeenCalledTimes(1))
     expect(message.error).toHaveBeenCalledWith("Could not confirm that the folder was created. Check the folder list before trying again.")
+    expect(screen.getByTestId("live-announcer-assertive")).toHaveTextContent("Check the folder list before trying again.")
     expect(input).toHaveValue("Keep this name")
   })
 

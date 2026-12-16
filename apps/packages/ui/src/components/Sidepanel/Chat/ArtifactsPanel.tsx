@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react"
-import { Tooltip, message } from "antd"
+import { Tooltip, message as staticMessage } from "antd"
+import { useAnnouncingMessage } from "@/hooks/useAntdMessage"
+import { writeClipboardText } from "@/utils/write-clipboard-text"
 import {
   Check,
   CornerUpLeft,
@@ -125,6 +127,7 @@ const buildDataTableFromArtifact = (
 
 export const ArtifactsPanel = () => {
   const { t } = useTranslation(["common", "dataTables"])
+  const message = useAnnouncingMessage(staticMessage)
   const [codeTheme] = useStorage("codeTheme", "auto")
   const {
     active,
@@ -223,7 +226,7 @@ export const ArtifactsPanel = () => {
   }
 
   const handleCopy = () => {
-    void Promise.resolve(navigator.clipboard?.writeText(active.content))
+    void writeClipboardText(active.content)
       .then(() => {
         setCopied(true)
         message.success(t("copied", "Copied"))
@@ -231,6 +234,7 @@ export const ArtifactsPanel = () => {
         copyTimerRef.current = setTimeout(() => setCopied(false), 1800)
       })
       .catch(() => {
+        setCopied(false)
         message.error(t("copyFailed", "Failed to copy"))
       })
   }

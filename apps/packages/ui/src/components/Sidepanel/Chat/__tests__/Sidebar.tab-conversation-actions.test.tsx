@@ -4,6 +4,7 @@
  * conversation, and say what they do. Renders the real context menu (antd
  * Dropdown and Modal) and checks the chat services it calls.
  */
+import { LiveAnnouncer } from "@/components/a11y/LiveAnnouncer"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import React from "react"
@@ -184,7 +185,8 @@ const renderSidebar = (overrides: Partial<React.ComponentProps<typeof SidepanelC
   const view = render(
     <QueryClientProvider client={client}>
       <SidepanelChatSidebar {...props} />
-    </QueryClientProvider>
+    </QueryClientProvider>,
+    { wrapper: LiveAnnouncer }
   )
   return { ...props, client, view }
 }
@@ -342,6 +344,8 @@ describe("side-panel tab menu acts on the real conversation (XS-07)", () => {
       })
     )
     expect(screen.getByText("1 selected")).toBeInTheDocument()
+    expect(screen.getByTestId("live-announcer-assertive")).toHaveTextContent("Your account does not have permission")
+    expect(screen.getByTestId("live-announcer-polite")).toHaveTextContent("1 local chat(s) were closed.")
     expect(io.messageError).toHaveBeenCalledWith(
       "Could not confirm the move to Trash. Your account does not have permission for this action."
     )
@@ -961,6 +965,7 @@ describe("side-panel tab menu: visible button and server export (CS-09)", () => 
     fireEvent.click(await screen.findByRole("menuitem", { name: "Export as JSON" }))
     expect(io.exportServerChat).not.toHaveBeenCalled()
     expect(io.messageError).toHaveBeenCalledWith("Could not verify the active account. Try exporting again.")
+    expect(screen.getByTestId("live-announcer-assertive").children).toHaveLength(1)
   })
 
   it("retires an export when the same tab is rebound and returned", async () => {

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { LiveAnnouncer } from "@/components/a11y/LiveAnnouncer"
 import React from "react"
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -567,13 +568,14 @@ describe("Server chat history list (CS-08, CS-10)", () => {
   it("confirms a permanent delete (CS-10)", async () => {
     mocks.chatTypeFilter = "trash"
     showHistory([createChat({ id: "chat-1", title: "Old chat" })])
-    render(<ServerChatList searchQuery="" />)
+    render(<LiveAnnouncer><ServerChatList searchQuery="" /></LiveAnnouncer>)
 
     fireEvent.click(screen.getByRole("button", { name: "delete" }))
 
     await waitFor(() =>
       expect(antdMessage.success).toHaveBeenCalledWith("Chat permanently deleted.")
     )
+    expect(screen.getByTestId("live-announcer-polite")).toHaveTextContent("Chat permanently deleted.")
   })
 
   it("names the search that found nothing and offers to clear it (CS-10)", () => {

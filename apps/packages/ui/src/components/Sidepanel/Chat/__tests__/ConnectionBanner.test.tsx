@@ -1,3 +1,4 @@
+import { LiveAnnouncer } from "@/components/a11y/LiveAnnouncer"
 import React from "react"
 import { act, fireEvent, render, screen } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
@@ -129,7 +130,7 @@ describe("ConnectionBanner", () => {
   })
 
   it("repairs single-user auth through shared config instead of legacy api key storage", async () => {
-    render(<ConnectionBanner />)
+    render(<LiveAnnouncer><ConnectionBanner /></LiveAnnouncer>)
 
     const banner = screen.getByTestId("sidepanel-connection-banner")
 
@@ -157,5 +158,6 @@ describe("ConnectionBanner", () => {
     })
 
     expect(checkOnceMock).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId("live-announcer-polite")).toHaveTextContent("API key saved")
   })
 })

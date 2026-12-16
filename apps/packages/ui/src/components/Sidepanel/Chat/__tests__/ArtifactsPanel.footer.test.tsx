@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
+import { LiveAnnouncer } from "@/components/a11y/LiveAnnouncer"
 import React from "react"
-import { render, screen, within } from "@testing-library/react"
+import { fireEvent, render, screen, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { ArtifactsPanel } from "../ArtifactsPanel"
 import { useArtifactsStore, type ArtifactItem } from "@/store/artifacts"
@@ -67,8 +68,19 @@ const resetArtifactsStore = () => {
 describe("ArtifactsPanel footer at side-panel widths (XS-18)", () => {
   beforeEach(resetArtifactsStore)
   afterEach(() => {
+    vi.unstubAllGlobals()
     document.body.innerHTML = ""
     resetArtifactsStore()
+  })
+
+  it("announces a failed copy when the clipboard is unavailable", async () => {
+    useArtifactsStore.getState().openArtifact(codeArtifact)
+    vi.stubGlobal("navigator", { clipboard: undefined })
+    render(<LiveAnnouncer><ArtifactsPanel /></LiveAnnouncer>)
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }))
+    expect(await within(screen.getByTestId("live-announcer-assertive")).findByText("Failed to copy")).toBeVisible()
+    expect(screen.getByTestId("live-announcer-polite")).toBeEmptyDOMElement()
+    expect(screen.getByRole("button", { name: "Copy" })).toBeEnabled()
   })
 
   it.each([

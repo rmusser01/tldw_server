@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Button, Input, message } from "antd";
+import { Button, Input, message as staticMessage } from "antd";
+import { useAnnouncingMessage } from "@/hooks/useAntdMessage";
 import { Check } from "lucide-react";
 import {
   useConnectionState,
@@ -33,6 +34,7 @@ export const ConnectionBanner: React.FC<ConnectionBannerProps> = ({
   className,
 }) => {
   const { t } = useTranslation(["sidepanel", "settings", "common"]);
+  const message = useAnnouncingMessage(staticMessage);
   const { phase, isConnected, serverUrl } = useConnectionState();
   const { uxState, isChecking, hasCompletedFirstRun } = useConnectionUxState();
   const { checkOnce, setConfigPartial } = useConnectionActions();

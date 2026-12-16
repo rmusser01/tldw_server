@@ -1,7 +1,8 @@
 import React from "react"
 import { useTranslation } from "react-i18next"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
-import { Empty, Skeleton, Input, Modal, Select, message } from "antd"
+import { Empty, Skeleton, Input, Modal, Select, message as staticMessage } from "antd"
+import { useAnnouncingMessage } from "@/hooks/useAntdMessage"
 import { useStorage } from "@plasmohq/storage/hook"
 import { FolderPlus, RotateCcw, Tag, Trash2 } from "lucide-react"
 import { browser } from "wxt/browser"
@@ -134,6 +135,7 @@ export function ServerChatList({
     "dataTables"
   ])
   const announce = useAnnounce()
+  const message = useAnnouncingMessage(staticMessage)
   const { isConnected } = useConnectionState((s) => ({ isConnected: s.isConnected }))
   const queryClient = useQueryClient()
   const confirmDanger = useConfirmDanger()
@@ -667,7 +669,7 @@ export function ServerChatList({
           )
         })
     },
-    [t]
+    [message, t]
   )
 
   const { openBulkFolderPicker, openBulkTagPicker } =
@@ -761,7 +763,7 @@ export function ServerChatList({
         )
       }
     },
-    [addSource, captureAction, openExtensionUrl, resetWizard, setWizardStep, t]
+    [message, addSource, captureAction, openExtensionUrl, resetWizard, setWizardStep, t]
   )
 
   React.useEffect(() => {
@@ -850,7 +852,7 @@ export function ServerChatList({
     } finally {
       if (action.isViewCurrent()) invalidateServerChatHistory()
     }
-  }, [invalidateServerChatHistory, t])
+  }, [message, invalidateServerChatHistory, t])
 
   const handleRenameSubmit = async () => {
     if (renameLoading) return
@@ -1022,7 +1024,8 @@ export function ServerChatList({
           total === 1
             ? t("common:chatRestored", { defaultValue: "Chat restored." })
             : t("sidepanel:multiSelect.restoreSuccess", { defaultValue: "Chats restored." })
-        message.success(restoredText)
+        // The inline Undo status already announces this result.
+        staticMessage.success(restoredText)
         return restoredText
       }
       const errors = results.flatMap((result) => result.status === "rejected" ? [result.reason] : [])
@@ -1110,6 +1113,7 @@ export function ServerChatList({
       captureAction,
       clearChat,
       deleteServerChat,
+      message,
       offerTrashUndo,
       pinnedChatIds,
       queryClient,
@@ -1147,7 +1151,7 @@ export function ServerChatList({
       reconcileTrashUndo(undoAction, [chat])
       void queryClient.invalidateQueries({ queryKey: ["serverChatHistory"] })
     },
-    [accountStillCurrent, captureAction, queryClient, reconcileTrashUndo, t]
+    [message, accountStillCurrent, captureAction, queryClient, reconcileTrashUndo, t]
   )
 
   const handleHardDeleteChat = React.useCallback(
@@ -1187,6 +1191,7 @@ export function ServerChatList({
       captureAction,
       clearChat,
       deleteServerChat,
+      message,
       confirmDanger,
       queryClient,
       reconcileTrashUndo,
@@ -1271,17 +1276,16 @@ export function ServerChatList({
       archiveChatAction(attentionOwnerKey, chat.id)
       setOpenMenuFor(null)
       const noticeKey = `chat-archive-${chat.id}`
+      const archived = t("common:chatSidebar.archivedNotice", { defaultValue: "Chat archived." })
+      const undo = t("common:undo.action", { defaultValue: "Undo" })
       message.open({
         key: noticeKey,
+        announcement: `${archived} ${undo}`,
         type: "info",
         duration: 6,
         content: (
           <span className="inline-flex items-center gap-2">
-            <span>
-              {t("common:chatSidebar.archivedNotice", {
-                defaultValue: "Chat archived."
-              })}
-            </span>
+            <span>{archived}</span>
             <button
               type="button"
               onClick={() => {
@@ -1290,13 +1294,13 @@ export function ServerChatList({
               }}
               className="rounded px-1.5 py-0.5 text-xs font-semibold text-primaryStrong underline hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             >
-              {t("common:undo.action", { defaultValue: "Undo" })}
+              {undo}
             </button>
           </span>
         )
       })
     },
-    [archiveChatAction, attentionOwnerKey, captureAction, t, unarchiveChatAction]
+    [message, archiveChatAction, attentionOwnerKey, captureAction, t, unarchiveChatAction]
   )
 
   const handleUnarchiveChat = React.useCallback(
@@ -1310,7 +1314,7 @@ export function ServerChatList({
         })
       )
     },
-    [attentionOwnerKey, captureAction, t, unarchiveChatAction]
+    [message, attentionOwnerKey, captureAction, t, unarchiveChatAction]
   )
 
   const handleRowClick = React.useCallback(
@@ -1413,7 +1417,7 @@ export function ServerChatList({
       managementAction.current = action
       setFolderChatId(chat.id)
     },
-    [captureAction, folderApiAvailable, t]
+    [message, captureAction, folderApiAvailable, t]
   )
 
   const handleBulkTagPickerClose = React.useCallback(() => {
@@ -1469,7 +1473,7 @@ export function ServerChatList({
     } finally {
       if (action.isCurrent()) setIsBulkDeleting(false)
     }
-  }, [accountStillCurrent, captureAction, getRestoreProgress, queryClient, reconcileTrashUndo, selectedChats, selectedConversationIds, t])
+  }, [message, accountStillCurrent, captureAction, getRestoreProgress, queryClient, reconcileTrashUndo, selectedChats, selectedConversationIds, t])
 
   const handleBulkDelete = React.useCallback(async (
     target: BulkDeleteTarget,
@@ -1484,6 +1488,7 @@ export function ServerChatList({
     setIsBulkDeleting(true)
     try {
       const result = await runBulkDelete({
+        message,
         selectedConversationIds: Array.from(targets.keys()),
         deleteConversation: async (id) => {
           const chat = targets.get(id)
@@ -1515,7 +1520,7 @@ export function ServerChatList({
     } finally {
       if (action.isCurrent()) setIsBulkDeleting(false)
     }
-  }, [clearChat, deleteServerChat, isBulkDeleting, offerTrashUndo, pinnedChatIds, queryClient, reconcileTrashUndo, serverChatId, setPinnedChatIds, t])
+  }, [message, clearChat, deleteServerChat, isBulkDeleting, offerTrashUndo, pinnedChatIds, queryClient, reconcileTrashUndo, serverChatId, setPinnedChatIds, t])
 
   // Moving chats to Trash happens at once and offers Undo (XP-17); only the
   // permanent delete in Trash still asks first.

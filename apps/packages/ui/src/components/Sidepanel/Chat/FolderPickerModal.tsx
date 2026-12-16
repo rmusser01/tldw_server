@@ -1,5 +1,6 @@
 import React from "react"
-import { Modal, Tree, Empty, Spin, Input, Button, message } from "antd"
+import { Modal, Tree, Empty, Spin, Input, Button, message as staticMessage } from "antd"
+import { useAnnouncingMessage } from "@/hooks/useAntdMessage"
 import type { TreeProps } from "antd"
 import { Folder, Plus } from "lucide-react"
 import { useTranslation } from "react-i18next"
@@ -33,6 +34,7 @@ export const FolderPickerModal: React.FC<FolderPickerModalProps> = ({
   operation
 }) => {
   const { t } = useTranslation(["sidepanel", "common"])
+  const message = useAnnouncingMessage(staticMessage)
   const [selectedFolderIds, setSelectedFolderIds] = React.useState<number[]>([])
   const [newFolderName, setNewFolderName] = React.useState("")
   const [isCreating, setIsCreating] = React.useState(false)

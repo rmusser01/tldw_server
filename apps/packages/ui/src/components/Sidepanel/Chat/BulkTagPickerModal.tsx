@@ -1,5 +1,6 @@
 import React from "react"
-import { Modal, Empty, Spin, Select, Button, message } from "antd"
+import { Modal, Empty, Spin, Select, Button, message as staticMessage } from "antd"
+import { useAnnouncingMessage } from "@/hooks/useAntdMessage"
 import { useTranslation } from "react-i18next"
 import { shallow } from "zustand/shallow"
 import { useFolderStore, type FolderOperation } from "@/store/folder"
@@ -25,6 +26,7 @@ export const BulkTagPickerModal: React.FC<BulkTagPickerModalProps> = ({
   onSuccess
 }) => {
   const { t } = useTranslation(["sidepanel", "common"])
+  const message = useAnnouncingMessage(staticMessage)
   const [selectedTags, setSelectedTags] = React.useState<string[]>([])
   const [isSaving, setIsSaving] = React.useState(false)
   const selectionKey = JSON.stringify(conversationIds)

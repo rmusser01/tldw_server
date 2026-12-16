@@ -1,7 +1,8 @@
 import { getMessageEditFeedback } from "@/utils/message-edit-feedback"
 import { getMessageDeleteFeedback } from "@/utils/message-delete-feedback"
 import React, { useState, useMemo, useCallback, useRef, useEffect } from "react"
-import { Tooltip, Avatar, Modal, Image, message as antdMessage } from "antd"
+import { Tooltip, Avatar, Modal, Image, message as staticMessage } from "antd"
+import { useAnnouncingMessage } from "@/hooks/useAntdMessage"
 import {
   Check,
   Copy,
@@ -131,6 +132,7 @@ export function CompactMessage({
   onOpenDetails,
 }: CompactMessageProps) {
   const { t, i18n } = useTranslation(["common", "playground"])
+  const antdMessage = useAnnouncingMessage(staticMessage)
   const { status: copyStatus, attempt: copyAttempt, copied, failed: copyFailed, run: runCopy } = useCopyFeedback(2000)
   const copyFailedHint = useCopyFailedHint()
   const [editMode, setEditMode] = useState(false)
@@ -326,7 +328,7 @@ export function CompactMessage({
         }
       }
     })
-  }, [onDelete, t])
+  }, [antdMessage, onDelete, t])
 
   const handleSaveEdit = useCallback(async () => {
     if (!onEditFormSubmit) {

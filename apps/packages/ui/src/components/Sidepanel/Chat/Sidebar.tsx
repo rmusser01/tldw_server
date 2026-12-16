@@ -1,7 +1,8 @@
 import React from "react"
-import { message, Tooltip, Modal } from "antd"
+import { message as staticMessage, Tooltip, Modal } from "antd"
+import { useAnnouncingMessage } from "@/hooks/useAntdMessage"
 import { useQueryClient } from "@tanstack/react-query"
-import { showAnnouncedMessage, useAnnounce } from "@/components/a11y/LiveAnnouncer"
+import { useAnnounce } from "@/components/a11y/LiveAnnouncer"
 import {
   ChevronLeft,
   Circle,
@@ -255,6 +256,7 @@ export const SidepanelChatSidebar = ({
   onClose
 }: SidepanelChatSidebarProps) => {
   const { t } = useTranslation(["common", "sidepanel"])
+  const message = useAnnouncingMessage(staticMessage)
   const announce = useAnnounce()
   const queryClient = useQueryClient()
   const togglePinned = useSidepanelChatTabsStore(
@@ -526,7 +528,7 @@ export const SidepanelChatSidebar = ({
         }
       }
     },
-    [owner, queryClient, renameTab, t, tabIsCurrent, tabs, unverifiedAccountMessage]
+    [message, owner, queryClient, renameTab, t, tabIsCurrent, tabs, unverifiedAccountMessage]
   )
 
   const handleDeleteTab = React.useCallback(
@@ -587,6 +589,7 @@ export const SidepanelChatSidebar = ({
       return true
     },
     [
+      message,
       offerTabUndo,
       onCloseTab,
       owner,
@@ -787,7 +790,7 @@ export const SidepanelChatSidebar = ({
     }
     organizationPickerRef.current = picker
     setOrganizationPicker(picker)
-  }, [owner, tabIsCurrent, unverifiedAccountMessage])
+  }, [message, owner, tabIsCurrent, unverifiedAccountMessage])
 
   const handleAddToFolder = React.useCallback((tabId: string) => {
     const tab = tabs.find((item) => item.id === tabId)
@@ -806,15 +809,15 @@ export const SidepanelChatSidebar = ({
       const { serverChatId, historyId } = tab
       const chatId = serverChatId || historyId
       if (!chatId) {
-        showAnnouncedMessage(message, "error", t(
+        message.error(t(
           "sidepanel:contextMenu.exportUnsaved",
           "This chat isn't saved yet, so there is nothing to export."
-        ), announce)
+        ))
         return
       }
       const requestScope = owner?.isCurrent() ? owner.snapshot.requestScope : undefined
       if (serverChatId && !requestScope) {
-        showAnnouncedMessage(message, "error", describeUnverifiedChatExport(t), announce)
+        message.error(describeUnverifiedChatExport(t))
         return
       }
       const isCurrent = () => menuIsMounted() && tabIsCurrent(tab)
@@ -829,7 +832,7 @@ export const SidepanelChatSidebar = ({
           : format === "json" ? exportTabToJSON(historyId, isCurrent) : exportTabToMarkdown(historyId, isCurrent)
       })
     },
-    [announce, owner, tabIsCurrent, tabs, t]
+    [announce, message, owner, tabIsCurrent, tabs, t]
   )
   const isPro = uiMode === "pro"
   const itemClass = isPro ? "px-2 py-1 text-caption" : "px-3 py-2 text-body"
@@ -1225,6 +1228,7 @@ export const SidepanelChatSidebar = ({
       const failedConversationIds = new Set<string>()
       if (selectedConversationIds.length > 0) {
         const result = await runBulkDelete({
+          message,
           selectedConversationIds,
           deleteConversation: (id) => moveServerChatToTrash(id, owner.snapshot.requestScope),
           t,
