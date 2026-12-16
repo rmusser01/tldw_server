@@ -85,7 +85,7 @@ KEYWORD_NORMALIZATION_BASELINE: dict[str, int] = {
     "tldw_Server_API/app/core/DB_Management/chacha/flashcard_store.py": 1,  # bump: moved from ChaChaNotes_DB (TASK-13950.22 T13)
     "tldw_Server_API/app/core/DB_Management/chacha/note_graph_suggestion_store.py": 5,
     "tldw_Server_API/app/core/DB_Management/chacha/note_semantic_store.py": 1,
-    "tldw_Server_API/app/core/DB_Management/chacha/note_store.py": 1,  # "tag:" prefix check in _normalize_graph_tag_filter, not identity
+    "tldw_Server_API/app/core/DB_Management/chacha/note_store.py": 2,  # bump: graph tag prefix and search_notes_with_keywords sort option
     "tldw_Server_API/app/core/DB_Management/chacha/persona_state_store.py": 2,
     "tldw_Server_API/app/core/DB_Management/media_db/repositories/clone_snapshot_repository.py": 1,
     "tldw_Server_API/app/core/Ingestion_Media_Processing/Books/Book_Processing_Lib.py": 1,
@@ -109,6 +109,7 @@ KEYWORD_NORMALIZATION_BASELINE: dict[str, int] = {
     "tldw_Server_API/app/core/Research/planner.py": 1,
     "tldw_Server_API/app/core/Sync/v2/notes_organization_coordinator.py": 3,
     "tldw_Server_API/app/core/Sync_Contracts/notes_task_contract.py": 2,  # bump: moved from tldw_Server_API/app/core/Sync/v2/notes_task_contract.py (TASK-13950.16 PR C)
+    "tldw_Server_API/app/core/Sync_Contracts/prompt_artifacts.py": 1,  # bump: canonical_keywords sorts exact spellings with a casefold key
     "tldw_Server_API/app/core/Third_Party/RePEc.py": 1,
     "tldw_Server_API/app/core/Utils/keyword_identity.py": 1,  # the identity rule itself
     "tldw_Server_API/app/core/Watchlists/fetchers.py": 2,
