@@ -17,10 +17,9 @@ vi.mock("react-i18next", () => ({
   })
 }))
 
-vi.mock("react-markdown", () => ({
-  default: ({ children }: { children: React.ReactNode }) => <p>{children}</p>
+vi.mock("@/components/Common/MarkdownPreview", () => ({
+  MarkdownPreview: ({ content }: { content: string }) => <p>{content}</p>
 }))
-vi.mock("remark-gfm", () => ({ default: () => null }))
 
 const response = (
   overrides: Partial<QASearchResponse> = {}

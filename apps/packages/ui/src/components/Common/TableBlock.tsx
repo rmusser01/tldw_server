@@ -16,6 +16,7 @@ import { useHorizontalOverflow } from "./useHorizontalOverflow"
 
 interface TableProps {
   children: React.ReactNode
+  enableArtifactAction?: boolean
 }
 
 interface TableData {
@@ -85,7 +86,7 @@ function syncStackedTable(table: HTMLTableElement): void {
   })
 }
 
-export const TableBlock: FC<TableProps> = ({ children }) => {
+export const TableBlock: FC<TableProps> = ({ children, enableArtifactAction = true }) => {
   const [copyStatus, setCopyStatus] = useState<string>("")
   const [artifactOriginId, setArtifactOriginId] = useState<string | null>(null)
   const { t } = useTranslation("common")
@@ -198,11 +199,12 @@ export const TableBlock: FC<TableProps> = ({ children }) => {
   }
 
   useEffect(() => {
+    if (!enableArtifactAction) return
     const tableData = parseData()
     if (!tableData) return
     const nextOriginId = `artifact-origin-${buildArtifactId(tableData)}`
     setArtifactOriginId((prev) => (prev === nextOriginId ? prev : nextOriginId))
-  }, [children])
+  }, [children, enableArtifactAction])
 
   const handleOpenArtifact = () => {
     const tableData = parseData()
@@ -219,7 +221,7 @@ export const TableBlock: FC<TableProps> = ({ children }) => {
   }
 
   useEffect(() => {
-    if (!isProMode || isPinned) {
+    if (!enableArtifactAction || !isProMode || isPinned) {
       return
     }
     const tableData = parseData()
@@ -245,7 +247,7 @@ export const TableBlock: FC<TableProps> = ({ children }) => {
     autoOpenStateMap.set(artifactId, true)
     // `children` re-runs this as rows stream in; the id guard above stops
     // repeat opens of the same table state.
-  }, [autoOpenStateMap, children, isPinned, isProMode, openArtifact, t])
+  }, [autoOpenStateMap, children, enableArtifactAction, isPinned, isProMode, openArtifact, t])
 
   const downloadFile = (
     content: string,
@@ -265,9 +267,9 @@ export const TableBlock: FC<TableProps> = ({ children }) => {
 
   return (
     <div
-      id={artifactOriginId || undefined}
+      id={enableArtifactAction ? artifactOriginId ?? undefined : undefined}
       data-artifact-origin={
-        artifactOriginId ? artifactOriginId.replace("artifact-origin-", "") : undefined
+        enableArtifactAction && artifactOriginId ? artifactOriginId.replace("artifact-origin-", "") : undefined
       }
       className="not-prose"
     >
@@ -286,16 +288,18 @@ export const TableBlock: FC<TableProps> = ({ children }) => {
           </div>
 
           <div className="flex flex-wrap items-center gap-1">
-            <Tooltip title={t("view", "View")}>
-              <button
-                type="button"
-                onClick={handleOpenArtifact}
-                className="inline-flex min-h-7 items-center gap-1 rounded-lg border border-border bg-surface px-2 py-1 text-control [@media(pointer:coarse)]:min-h-11 font-medium text-text-muted hover:text-text"
-                aria-label={t("view", "View")}>
-                <ExpandIcon className="size-3" />
-                <span>{t("view", "View")}</span>
-              </button>
-            </Tooltip>
+            {enableArtifactAction && (
+              <Tooltip title={t("view", "View")}>
+                <button
+                  type="button"
+                  onClick={handleOpenArtifact}
+                  className="inline-flex min-h-7 items-center gap-1 rounded-lg border border-border bg-surface px-2 py-1 text-control [@media(pointer:coarse)]:min-h-11 font-medium text-text-muted hover:text-text"
+                  aria-label={t("view", "View")}>
+                  <ExpandIcon className="size-3" />
+                  <span>{t("view", "View")}</span>
+                </button>
+              </Tooltip>
+            )}
             <Tooltip title={t('table.copyCsv', 'Copy as CSV')}>
               <IconButton
                 ariaLabel={t('table.copyCsv', 'Copy as CSV') as string}

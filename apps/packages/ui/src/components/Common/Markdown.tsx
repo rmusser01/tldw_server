@@ -222,6 +222,7 @@ function MarkdownContent({
   headingOffset,
   nestHeadings = false,
   enableCodeArtifactActions = true,
+  enableTableArtifactActions = true,
   enableMermaidDiagrams = false,
   enableMermaidArtifactActions = false,
   artifactContextId,
@@ -237,6 +238,7 @@ function MarkdownContent({
   headingOffset?: number
   nestHeadings?: boolean
   enableCodeArtifactActions?: boolean
+  enableTableArtifactActions?: boolean
   enableMermaidDiagrams?: boolean
   enableMermaidArtifactActions?: boolean
   artifactContextId?: string
@@ -413,6 +415,7 @@ function MarkdownContent({
       codeBlockVariant,
       codeTheme,
       enableCodeArtifactActions,
+      enableTableArtifactActions,
       enableMermaidArtifactActions,
       enableMermaidDiagrams,
       headingAnchorIds,
@@ -427,6 +430,7 @@ function MarkdownContent({
       codeBlockVariant,
       codeTheme,
       enableCodeArtifactActions,
+      enableTableArtifactActions,
       enableMermaidArtifactActions,
       enableMermaidDiagrams,
       headingAnchorIds,
@@ -486,6 +490,7 @@ type MarkdownRenderContextValue = {
   codeBlockVariant: CodeBlockVariant
   codeTheme: string
   enableCodeArtifactActions: boolean
+  enableTableArtifactActions: boolean
   enableMermaidArtifactActions: boolean
   enableMermaidDiagrams: boolean
   headingAnchorIds?: string[]
@@ -772,9 +777,10 @@ const MARKDOWN_COMPONENTS: Components = {
     }
     return <img src={resolvedSrc} alt={alt || ""} loading="lazy" referrerPolicy="no-referrer" className="my-2 max-w-full rounded-md border border-border" />
   },
-  table({ children }) {
+  table: function MarkdownTable({ children }) {
+    const { enableTableArtifactActions } = useMarkdownRenderContext()
     // TableBlock renders the <table> itself (AX-10).
-    return <TableBlock>{children}</TableBlock>
+    return <TableBlock enableArtifactAction={enableTableArtifactActions}>{children}</TableBlock>
   },
   p: function MarkdownParagraph({ children, className, ...props }) {
     const { codeBlockVariant, searchQuery } =
