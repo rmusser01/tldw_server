@@ -3360,11 +3360,11 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
   }, [selectedLastSavedAt, selectedVersion, t])
 
   const saveStatusDetail = React.useMemo(() => {
-    const where = serverHost
+    const where = saveIndicator === 'saved' && serverHost
       ? `${t('option:notesSearch.storedOnServer', { defaultValue: 'Stored on' })} ${serverHost}`
       : null
     return [revisionSummaryText, where].filter(Boolean).join(' · ')
-  }, [revisionSummaryText, serverHost, t])
+  }, [revisionSummaryText, saveIndicator, serverHost, t])
 
   const provenanceSummaryText = React.useMemo(() => {
     const history = resolveKnowledgeNoteProvenance(originalMetadata)

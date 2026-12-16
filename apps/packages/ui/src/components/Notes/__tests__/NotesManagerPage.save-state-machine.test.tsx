@@ -417,12 +417,14 @@ describe("NotesManagerPage save state machine", { timeout: 60_000 }, () => {
     const status = screen.getByTestId("notes-save-status")
     const announcement = screen.getByTestId("notes-save-status-announcement")
     expect(status).toHaveAttribute("data-state", "dirty")
+    expect(screen.getByTestId("notes-editor-revision-meta")).not.toHaveTextContent("Stored on")
     expect(announcement).toBeEmptyDOMElement()
     expect(screen.queryByTestId("notes-save-feedback")).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByTestId("notes-save-button"))
     await waitFor(() => expect(status).toHaveAttribute("data-state", "saving"))
     expect(status).not.toHaveTextContent(/^Saved/)
+    expect(screen.getByTestId("notes-editor-revision-meta")).not.toHaveTextContent("Stored on")
     expect(announcement).toBeEmptyDOMElement()
     expect(mockMessageSuccess).not.toHaveBeenCalled()
 
@@ -460,6 +462,7 @@ describe("NotesManagerPage save state machine", { timeout: 60_000 }, () => {
     expect(panel).toHaveTextContent(/changed in another tab or device/i)
     expect(panel).not.toHaveTextContent(/connection/i)
     expect(screen.getByTestId("notes-save-status")).toHaveAttribute("data-state", "conflict")
+    expect(screen.getByTestId("notes-editor-revision-meta")).not.toHaveTextContent("Stored on")
     expect(screen.queryByTestId("notes-save-feedback")).not.toBeInTheDocument()
     expect(mockMessageError).not.toHaveBeenCalled()
     expect(screen.getAllByTestId("notes-save-issue")).toHaveLength(1)

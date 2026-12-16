@@ -336,6 +336,7 @@ describe('NotesManagerPage stage 41 offline drafting and sync', () => {
     expect(screen.getByTestId('notes-save-status')).not.toHaveAttribute('data-state', 'saved')
     expect(screen.queryByText('All changes saved')).not.toBeInTheDocument()
     expect(screen.getByTestId('notes-editor-revision-meta')).toHaveTextContent('Not saved yet')
+    expect(screen.getByTestId('notes-editor-revision-meta')).not.toHaveTextContent('Stored on')
 
     expect(mockMessageInfo).toHaveBeenCalledWith(
       'Saved locally. Sync will resume when connection returns.'
