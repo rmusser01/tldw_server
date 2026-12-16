@@ -212,6 +212,7 @@ The proposed persona robustness recipe contract covers admission, trace identity
 | [ADR-332](332-prompt-studio-four-variant-scoring.md) | Proposed | Compare two saved versions with identical training examples in one Studio job and recommend only from complete four-way evidence. |
 | [ADR-333](333-visual-state-tool.md) | Accepted | Negotiate scoped, ephemeral provider expressions for opted-in native character streams. |
 | [ADR-334](334-persona-shell-links.md) | Accepted | Require explicit authenticated, per-view links for Persona shell reactions to character chats. |
+| [ADR-340](340-workflow-step-schedules.md) | Proposed | Persist finite workflow steps and retire the last confirmed occurrence. |
 
 The proposed [ADR-298](298-data-subject-intake-replay.md) covers authorized retries of data subject requests.
 
@@ -226,4 +227,3 @@ Use the [historical task-reference reconciliation](inventory/2026-09-25-adr-task
 The proposed decision on dataset snapshots for evaluation recipes is [ADR-133](133-evaluation-recipe-dataset-snapshots.md).
 
 The proposed setup model asset publication and forced-refresh decision is [ADR-296](296-setup-model-asset-publication.md).
-| [ADR-328](328-workflow-step-schedules.md) | Proposed | Persist finite workflow steps and retire the last confirmed occurrence. |
