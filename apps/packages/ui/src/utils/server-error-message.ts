@@ -45,6 +45,7 @@ const requestRecoveryCopy = {
   chooseLinkableNoteTitle: "Choose a title that can be used in a link and try again.",
   checkRenamedNote: "Reload Notes and check whether the renamed note is still available.",
   checkNoteAvailability: "Reload Notes and check whether this note is still available.",
+  reviewNotesTrash: "Refresh Trash and check which notes remain before trying again.",
   reloadNoteCollections: "Reload Collections before trying again.",
   reviewNoteCollectionChange: "Reload Collections and check what changed before trying again.",
   chooseSmallerNoteAttachment: "Choose a smaller file.",
@@ -381,6 +382,19 @@ export const describeWikilinkRewriteError = (error: unknown, summary: string, tr
   const recovery = wikilinkRecoveryByDetail.get(normalizeRawError(details)) ??
     wikilinkRecoveryByDetail.get(normalizeRawError(error)) ?? "reviewWikilinks"
   return formatServerRequestErrorToast(error, summary, translate, recovery, { connectionRecovery: "reviewWikilinks" })
+}
+
+export const describeNotesTrashError = (
+  error: unknown,
+  action: "purgeNote" | "emptyTrash",
+  translate: RequestErrorTranslator
+): string => {
+  const summary = action === "purgeNote"
+    ? translate("option:notesSearch.requestErrors.purgeNote", { defaultValue: "Could not confirm permanent deletion of the note." })
+    : translate("option:notesSearch.requestErrors.emptyTrash", { defaultValue: "Could not confirm whether Trash was emptied." })
+  return formatServerRequestErrorToast(error, summary, translate, "reviewNotesTrash", {
+    connectionRecovery: "reviewNotesTrash"
+  })
 }
 
 const collectionRefusals = new Set([400, 401, 403, 404, 409, 410, 413, 422, 429])

@@ -506,6 +506,7 @@
     "chooseLinkableNoteTitle": "Choose a title that can be used in a link and try again.",
     "checkRenamedNote": "Reload Notes and check whether the renamed note is still available.",
     "checkNoteAvailability": "Reload Notes and check whether this note is still available.",
+    "reviewNotesTrash": "Refresh Trash and check which notes remain before trying again.",
     "reloadNoteCollections": "Reload Collections before trying again.",
     "reviewNoteCollectionChange": "Reload Collections and check what changed before trying again.",
     "chooseSmallerNoteAttachment": "Choose a smaller file.",

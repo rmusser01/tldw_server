@@ -42,6 +42,7 @@ const {
   mockConfirmDanger,
   mockGetSetting,
   mockClearSetting,
+  mockMessageError,
   mockMessageDestroy,
   responsiveState
 } = vi.hoisted(() => ({
@@ -50,6 +51,7 @@ const {
   mockConfirmDanger: vi.fn(),
   mockGetSetting: vi.fn(),
   mockClearSetting: vi.fn(),
+  mockMessageError: vi.fn(),
   mockMessageDestroy: vi.fn(),
   responsiveState: { isMobile: false }
 }))
@@ -105,7 +107,7 @@ vi.mock("@/components/Common/confirm-danger", () => ({
 vi.mock("@/hooks/useAntdMessage", () => ({
   useAntdMessage: () => ({
     success: vi.fn(),
-    error: vi.fn(),
+    error: mockMessageError,
     warning: vi.fn(),
     info: vi.fn(),
     open: vi.fn(),
@@ -248,6 +250,30 @@ describe("NotesManagerPage NL-15 Trash polish", { timeout: 60_000 }, () => {
     await screen.findByTestId("notes-restore-n-trash", undefined, { timeout: 10_000 })
 
     expect(screen.queryByText(/deleted permanently after/)).not.toBeInTheDocument()
+  })
+
+  const scopeChanged = { status: 412, details: { detail: { code: "request_config_scope_changed" } } }
+  const scopeHint = "The active server or account changed. Reopen the page and try again."
+  const emptySummary = "Could not confirm whether Trash was emptied."
+  it.each([
+    ["notes-trash-purge-n-trash", scopeChanged, "Could not confirm permanent deletion of the note. " + scopeHint],
+    ["notes-trash-empty-button", scopeChanged, emptySummary + " " + scopeHint],
+    ["notes-trash-empty-button", { status: 500 }, emptySummary + " Refresh Trash and check which notes remain before trying again."],
+    ["notes-trash-purge-n-trash", { status: 409 }, "The note changed. Refresh Trash before deleting it permanently."]
+  ] as const)("gives recovery guidance for %s (%j)", async (button, failure, expected) => {
+    const fallback = mockBgRequest.getMockImplementation()!
+    mockBgRequest.mockImplementation(async (request: { path?: string }) => {
+      if (request.path === "/api/v1/notes/n-trash/purge" || request.path === "/api/v1/notes/trash/empty") {
+        throw Object.assign(new Error("internal request detail"), failure)
+      }
+      return fallback(request)
+    })
+    renderPage()
+    fireEvent.click(await screen.findByTestId("notes-mode-trash"))
+    await screen.findByTestId("notes-trash-purge-n-trash", undefined, { timeout: 10_000 })
+    fireEvent.click(screen.getByTestId(button))
+    await waitFor(() => expect(mockMessageError).toHaveBeenCalled())
+    expect(mockMessageError).toHaveBeenCalledWith(expected)
   })
 
   it("says permanent delete also removes synced copies (R2-SAF-01)", async () => {

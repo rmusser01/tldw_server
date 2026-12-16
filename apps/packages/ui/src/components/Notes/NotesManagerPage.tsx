@@ -28,7 +28,7 @@ import { useServerCapabilities } from '@/hooks/useServerCapabilities'
 import { tldwClient } from '@/services/tldw/TldwApiClient'
 import { tldwAuth } from '@/services/tldw/TldwAuth'
 import { useAntdMessage } from '@/hooks/useAntdMessage'
-import { describeNotesAttachmentUploadFailures, describeUndoRequestError, formatServerRequestErrorToast, UndoOutcomeError } from '@/utils/server-error-message'
+import { describeNotesAttachmentUploadFailures, describeNotesTrashError, describeUndoRequestError, formatServerRequestErrorToast, UndoOutcomeError } from '@/utils/server-error-message'
 import { useAntdModal } from '@/hooks/useAntdModal'
 import { useUndoNotification } from '@/hooks/useUndoNotification'
 import { useStoreMessageOption, type Message as ChatMessage } from "@/store/option"
@@ -1649,12 +1649,14 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
         res?.message ||
           t('option:notesSearch.purgeNoteSuccess', { defaultValue: 'Note permanently deleted.' })
       )
-    } catch (error: any) {
+    } catch (error) {
       if (!operation.isCurrent()) return
       if (ed.isVersionConflictError(error)) {
-        message.error('Permanent delete conflict. Refresh trash and retry.')
+        message.error(t('option:notesSearch.requestErrors.purgeNoteConflict', {
+          defaultValue: 'The note changed. Refresh Trash before deleting it permanently.'
+        }))
       } else {
-        message.error(String(error?.message || 'Could not permanently delete note'))
+        message.error(describeNotesTrashError(error, 'purgeNote', t))
       }
     } finally { operation.release() }
   }
@@ -1696,9 +1698,9 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
         res?.message ||
           t('option:notesSearch.emptyTrashSuccess', { defaultValue: 'Trash emptied.' })
       )
-    } catch (error: any) {
+    } catch (error) {
       if (!operation.isCurrent()) return
-      message.error(String(error?.message || 'Could not empty Trash'))
+      message.error(describeNotesTrashError(error, 'emptyTrash', t))
     } finally { operation.release() }
   }
 
