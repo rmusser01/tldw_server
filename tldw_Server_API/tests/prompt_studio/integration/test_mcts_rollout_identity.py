@@ -9,6 +9,7 @@ import pytest
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio import ws_connections
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.event_broadcaster import EventBroadcaster
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.mcts_optimizer import MCTSOptimizer
+from tldw_Server_API.app.core.Prompt_Management.prompt_studio.optimization_budget import check_provider_budget
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.optimization_strategies import (
     IterativeRefinementOptimizer,
 )
@@ -221,3 +222,46 @@ async def test_distinct_evaluation_inputs_measure_independently(prompt_studio_du
         cached, _ = await optimizer._evaluate_with_feedback(**options)
         assert cached == 0.2
         assert runner.calls == []
+
+
+@pytest.mark.parametrize("throttle", [2, 5])
+async def test_interrupted_simulation_flushes_last_complete_progress_once(
+    prompt_studio_dual_backend_db, monkeypatch, throttle
+):
+    _, db = prompt_studio_dual_backend_db
+    base, cases = _seed_prompt_and_tests(db)
+    oid = _create_mcts_optimization(db, prompt_id=base, test_case_ids=cases, n_sims=5)
+    progress = []
+
+    class MeteredRunner(RecordingRunner):
+        async def run_single_test(self, **kwargs):
+            budget = check_provider_budget()
+            budget.record_response("openai", {"usage": {"total_tokens": 1}})
+            return await super().run_single_test(**kwargs)
+
+    async def record_progress(_self, *, iteration, extra_data, **_kwargs):
+        progress.append((iteration, extra_data["token_spend_so_far"]))
+
+    optimizer = MCTSOptimizer(db, MeteredRunner(db))
+    monkeypatch.setattr(ws_connections, "current", lambda: object())
+    monkeypatch.setattr(EventBroadcaster, "broadcast_optimization_iteration", record_progress)
+    monkeypatch.setattr(optimizer, "_propose_candidates", lambda *_args, **_kwargs: ["candidate"])
+    result = await optimizer.optimize(
+        initial_prompt_id=base,
+        optimization_id=oid,
+        test_case_ids=cases,
+        model_config={"model": "first"},
+        strategy_params={
+            "mcts_simulations": 5,
+            "mcts_max_depth": 1,
+            "ws_throttle_every": throttle,
+            "feedback_enabled": False,
+            # Two baseline cases, two complete simulations and one case of the third.
+            "token_budget": 3 * len(cases) + 1,
+        },
+    )
+    assert result["total_tokens"] == 7
+    assert result["final_metrics"]["trace"]["sims_total"] == 2
+    records = db.list_optimization_iterations(oid)["iterations"]
+    assert [(row["iteration_number"], row["tokens_used"]) for row in records] == progress == [(1, 4), (2, 6)]
+    assert _as_dict(records[-1]["prompt_variant"]) == _trace_for(db, result["iteration_history"][-1]["prompt_id"])
