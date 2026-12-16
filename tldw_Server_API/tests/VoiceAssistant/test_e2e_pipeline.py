@@ -401,7 +401,9 @@ class TestPipelineExternalConnections:
     """Tests for persona connection-backed external command execution."""
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("reply", ["direct", "confirm", "decline", "removed", "disabled", "edited", "mismatch"])
+    @pytest.mark.parametrize(
+        "reply", ["direct", "confirm", "decline", "removed", "disabled", "edited", "mismatch", "refresh_error", "replaced"]
+    )
     async def test_connection_backed_custom_command_executes_external_request(
         self,
         reply,
@@ -495,6 +497,19 @@ class TestPipelineExternalConnections:
                 from tldw_Server_API.app.core.VoiceAssistant.db_helpers import delete_voice_command, get_voice_command
 
                 assert not calls and session.pending_intent is not None
+                if reply in ("refresh_error", "replaced"):
+                    from tldw_Server_API.app.core.VoiceAssistant.db_helpers import get_voice_session, save_voice_session
+
+                    def fail_refresh(*args: Any, **kwargs: Any) -> None:
+                        if reply == "replaced":
+                            newer = session.model_copy(deep=True)
+                            newer.add_turn("user", "search external for birds")
+                            assert newer.pending_intent is not None
+                            newer.pending_intent.raw_text = "search external for birds"
+                            save_voice_session(db, newer)
+                        raise RuntimeError("unavailable")
+
+                    monkeypatch.setattr(command_router.registry, "load_user_commands", fail_refresh)
                 if reply == "removed":
                     assert delete_voice_command(db, "cmd-search-external", 1)
                 if reply in ("disabled", "edited"):
@@ -512,6 +527,17 @@ class TestPipelineExternalConnections:
                     persona_id="other" if reply == "mismatch" else persona_id,
                 )
                 assert session.pending_intent is None
+                if reply in ("refresh_error", "replaced"):
+                    assert not result.success and not calls
+                    saved = get_voice_session(db, session.session_id)
+                    assert saved is not None
+                    if reply == "replaced":
+                        assert saved.pending_intent is not None
+                        assert saved.pending_intent.raw_text == "search external for birds"
+                        assert saved.state == VoiceSessionState.AWAITING_CONFIRMATION
+                    else:
+                        assert saved.pending_intent is None
+                        assert saved.state == VoiceSessionState.IDLE
                 if reply != "confirm":
                     assert not calls
                     return
