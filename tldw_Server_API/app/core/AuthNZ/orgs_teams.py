@@ -209,10 +209,10 @@ async def add_team_member(
     )
 
 
-async def get_team_member(team_id: int, user_id: int) -> dict[str, Any] | None:
-    """Fetch one team membership without paging through the roster."""
+async def get_team_member(*, team_id: int, user_id: int) -> dict[str, Any] | None:
+    """Fetch one user's membership within the specified team."""
     repo = await _get_orgs_teams_repo()
-    return await repo.get_team_member(team_id=team_id, user_id=user_id)
+    return await repo.get_team_member(team_id, user_id)
 
 
 async def list_team_members(team_id: int) -> list[dict[str, Any]]:
@@ -297,10 +297,10 @@ async def add_org_member(
     )
 
 
-async def get_org_member(org_id: int, user_id: int) -> dict[str, Any] | None:
-    """Fetch one org membership without paging through the roster."""
+async def get_org_member(*, org_id: int, user_id: int) -> dict[str, Any] | None:
+    """Fetch one user's membership within the specified org."""
     repo = await _get_orgs_teams_repo()
-    return await repo.get_org_member(org_id=org_id, user_id=user_id)
+    return await repo.get_org_member(org_id, user_id)
 
 
 async def list_org_members(

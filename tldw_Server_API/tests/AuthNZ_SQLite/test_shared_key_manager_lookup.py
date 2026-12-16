@@ -56,9 +56,9 @@ async def test_shared_key_status_looks_up_only_active_actor(tmp_path, monkeypatc
     lookup = getattr(AuthnzOrgsTeamsRepo, f"get_{scope}_member")
     calls = []
 
-    async def record_lookup(repo, **kwargs):
-        calls.append(kwargs)
-        return await lookup(repo, **kwargs)
+    async def record_lookup(repo, requested_scope: int, user_id: int):
+        calls.append((requested_scope, user_id))
+        return await lookup(repo, requested_scope, user_id)
 
     monkeypatch.setattr(AuthnzOrgsTeamsRepo, f"get_{scope}_member", record_lookup)
     url = f"/api/v1/{scope}s/{scope_id}/keys/shared"
@@ -71,7 +71,7 @@ async def test_shared_key_status_looks_up_only_active_actor(tmp_path, monkeypatc
         assert response.status_code == 200, response.text
         assert response.json()["items"][0]["key_hint"] == "2345"
         assert payload["api_key"] not in response.text
-        assert calls == [{f"{scope}_id": scope_id, "user_id": actor}] * 2
+        assert calls == [(scope_id, actor)] * 2
         secret_repo = AsyncMock(side_effect=AssertionError("secret access after revocation"))
         monkeypatch.setattr(routes, "_get_shared_byok_repo", secret_repo)
         changes = {
