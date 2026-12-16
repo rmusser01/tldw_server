@@ -327,6 +327,30 @@ describe("CC-08: one name and one home per composer feature", () => {
 
 
 
+  // Improve hides on an empty draft (beside Send), so recipes are also reachable here.
+  it("builds from a recipe from the attach menu, beside Insert saved prompt", () => {
+    const onBuildFromRecipe = vi.fn()
+    render(
+      <PlaygroundAttachmentButton
+        isProMode={false}
+        chatMode="normal"
+        onImageUpload={vi.fn()}
+        onDocumentUpload={vi.fn()}
+        onOpenKnowledgePanel={vi.fn()}
+        onInsertSavedPrompt={vi.fn()}
+        onBuildFromRecipe={onBuildFromRecipe}
+        attachmentMenuOpen
+        onAttachmentMenuChange={vi.fn()}
+        t={t}
+      />
+    )
+    const insert = screen.getByRole("button", { name: /Insert saved prompt…/ })
+    const build = screen.getByRole("button", { name: "Build from recipe…" })
+    expect(insert.nextElementSibling).toBe(build)
+    fireEvent.click(build)
+    expect(onBuildFromRecipe).toHaveBeenCalledOnce()
+  })
+
   it("starts Compare from the model picker, not from Modes", () => {
     const playgroundDir = path.resolve(srcRoot, "components/Option/Playground")
     expect(readdirSync(playgroundDir)).not.toContain("PlaygroundModeLauncher.tsx")

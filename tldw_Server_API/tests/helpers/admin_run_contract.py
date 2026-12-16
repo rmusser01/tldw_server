@@ -6,6 +6,7 @@ import asyncio
 import sqlite3
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import asyncpg
 import pytest
@@ -231,6 +232,21 @@ async def check_upgrade(pool) -> None:
     ):
         repo, run = await seed_run(pool, kind)
         await pool.execute(drop)
+        # This direct DDL creates a legacy fixture outside the migration runner.
+        # Invalidate its warm schema marker as execute_migration would.
+        pool._repository_readiness = None
+        if kind == "validation" and pool.pool is not None:
+            from tldw_Server_API.app.core.AuthNZ import pg_migrations_extra
+            from tldw_Server_API.app.core.AuthNZ.exceptions import TransactionError
+
+            # A reported bootstrap success must not cache an unusable schema.
+            with pytest.MonkeyPatch.context() as patch:
+                bootstrap = AsyncMock(return_value=True)
+                patch.setattr(pg_migrations_extra, "ensure_byok_validation_runs_table_pg", bootstrap)
+                # The real pool wraps a failed column probe at the transaction boundary.
+                with pytest.raises(TransactionError):
+                    await repo.ensure_schema()
+                bootstrap.assert_awaited_once_with(pool)
         await repo.ensure_schema()
         await repo.ensure_schema()
         assert await repo.get_run(run["id"]) == run

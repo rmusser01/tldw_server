@@ -100,7 +100,10 @@ test("remembers gateway selections separately by surface, account, and server", 
   await expect(page.getByRole("button", { name: /^saved$/i })).toBeDisabled()
 
   await staleTab.getByRole("button", { name: /^save$/i }).click()
-  await expect(staleTab.getByText(/another tab may have saved newer choices/)).toBeVisible()
+  // The live announcer mirrors the toast for screen readers.
+  await expect(
+    staleTab.locator("#tldw-portal-root").getByText(/another tab may have saved newer choices/)
+  ).toBeVisible()
   await expect(backend(staleTab, settingsBackend)).toContainText("Studio Backup")
   await staleTab.close()
 
