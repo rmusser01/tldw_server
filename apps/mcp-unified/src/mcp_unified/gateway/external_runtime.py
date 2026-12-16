@@ -10,6 +10,7 @@ import traceback
 from collections.abc import Callable, Coroutine, Iterable
 from contextlib import suppress
 from copy import deepcopy
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Protocol, TypeVar
 from urllib.parse import parse_qsl, urlsplit
@@ -129,6 +130,13 @@ class ExternalCredentialBroker(Protocol):
         ...
 
 
+@dataclass(eq=False, slots=True)
+class _PendingStart:
+    """Identity of one start and its optional parent reconciliation."""
+
+    reconciliation: object | None
+
+
 class GatewayExternalRuntimeManager:
     """Manage active external server transports for one in-process gateway."""
 
@@ -154,7 +162,7 @@ class GatewayExternalRuntimeManager:
         self._virtual_resources: dict[str, dict[str, Any]] = {}
         self._last_errors: dict[str, str | None] = {}
         self._lock = asyncio.Lock()
-        self._pending_starts: dict[str, object] = {}
+        self._pending_starts: dict[str, _PendingStart] = {}
         self._shutdown_lock = asyncio.Lock()
         # Registry I/O can yield before reconciliation even knows its target IDs.
         self._reconciliations: dict[object, set[str]] = {}
@@ -164,6 +172,12 @@ class GatewayExternalRuntimeManager:
         for superseded in self._reconciliations.values():
             superseded.add(server_id)
 
+    def _reconciliation_is_current(self, server_id: str, token: object | None) -> bool:
+        if token is None:  # An explicit start or refresh has no parent reconciliation.
+            return True
+        superseded = self._reconciliations.get(token)
+        return superseded is not None and server_id not in superseded
+
     async def start_server(self, server_id: str) -> dict[str, Any]:
         """Start one configured external server and discover its virtual tools."""
         return await self._start_server(server_id, restart=False)
@@ -172,22 +186,29 @@ class GatewayExternalRuntimeManager:
         """Reload one server definition and replace its active transport."""
         return await self._start_server(server_id, restart=True)
 
-    def _require_current_start(self, server_id: str, token: object) -> None:
+    def _require_current_start(self, server_id: str, token: _PendingStart) -> None:
         """Reject a superseded start without reporting a transport failure in status."""
-        if self._pending_starts.get(server_id) is not token or self._shutdown_lock.locked():
+        if (
+            self._pending_starts.get(server_id) is not token
+            or self._shutdown_lock.locked()
+            or not self._reconciliation_is_current(server_id, token.reconciliation)
+        ):
             raise GatewayExternalRuntimeError(
                 f"External server '{server_id}' start was superseded",
                 reason_code="external_server_start_failed",
                 server_id=server_id,
             )
 
-    async def _start_server(self, server_id: str, *, restart: bool) -> dict[str, Any]:
+    async def _start_server(
+        self, server_id: str, *, restart: bool, reconciliation: object | None = None
+    ) -> dict[str, Any]:
         """Reserve one start across registry I/O, old transport cleanup and discovery."""
-        token = object()
+        token = _PendingStart(reconciliation)
         candidate: ExternalFederationTransport | None = None
         try:
             async with self._lock:
-                self._supersede_reconciliations(server_id)
+                if reconciliation is None:
+                    self._supersede_reconciliations(server_id)
                 self._pending_starts[server_id] = token
                 self._require_current_start(server_id, token)
                 # Restart stops even a deleted/disabled server before reloading it.
@@ -371,6 +392,11 @@ class GatewayExternalRuntimeManager:
         token = object()
         async with self._lock:
             if not self._shutdown_lock.locked():
+                # Reserve the requested scope before registry reads can finish out of order.
+                if server_id is None:
+                    self._reconciliations.clear()
+                else:
+                    self._supersede_reconciliations(server_id)
                 self._reconciliations[token] = set()
         try:
             return await self._reconcile_servers(server_id, token)
@@ -408,22 +434,21 @@ class GatewayExternalRuntimeManager:
         for target_id in target_ids:
             server = definitions.get(target_id)
             async with self._lock:
-                superseded = self._reconciliations.get(token)
-                if superseded is None or target_id in superseded:
+                if not self._reconciliation_is_current(target_id, token):
                     continue
-                is_active = target_id in self._transports
+                transport = self._transports.get(target_id)
                 is_pending = target_id in self._pending_starts
                 current = current_definitions.get(target_id)
             if server is None or not server.enabled:
-                if is_active or is_pending:
+                if transport is not None or is_pending:
                     await self.stop_server(target_id)
-                    if is_active:
+                    if transport is not None:
                         stopped += 1
                 continue
-            if not is_active:
+            if transport is None:
                 if server.auto_start:
                     try:
-                        await self.start_server(target_id)
+                        await self._start_server(target_id, restart=False, reconciliation=token)
                     except GatewayExternalRuntimeError as exc:
                         errors[target_id] = exc.reason_code
                     else:
@@ -432,15 +457,14 @@ class GatewayExternalRuntimeManager:
 
             if current is None or self._definition_changed(current, server):
                 try:
-                    await self.restart_server(target_id)
+                    await self._start_server(target_id, restart=True, reconciliation=token)
                 except GatewayExternalRuntimeError as exc:
                     errors[target_id] = exc.reason_code
                 else:
                     restarted += 1
                 continue
 
-            payload = await self.refresh_server(target_id)
-            if payload["ok"]:
+            if await self._refresh_server_tools(target_id, transport, reconciliation=token):
                 refreshed += 1
             else:
                 errors[target_id] = "external_server_discovery_failed"
@@ -903,7 +927,7 @@ class GatewayExternalRuntimeManager:
     async def _connect_and_discover_server(
         self,
         server: ExternalServerDefinition,
-        token: object,
+        token: _PendingStart,
     ) -> tuple[ExternalFederationTransport, list[ExternalToolDefinition]]:
         transport: ExternalFederationTransport | None = None
         discovered = False
@@ -953,11 +977,15 @@ class GatewayExternalRuntimeManager:
         self,
         server_id: str,
         transport: ExternalFederationTransport,
+        *,
+        reconciliation: object | None = None,
     ) -> bool:
         try:
             tools = await transport.list_tools()
         except Exception as exc:  # noqa: BLE001 - discovery adapters define their own errors.
             async with self._lock:
+                if not self._reconciliation_is_current(server_id, reconciliation):
+                    return False
                 if self._transports.get(server_id) is transport:
                     self._last_errors[server_id] = self._exception_summary(exc)
                     if not isinstance(exc, IncompleteToolCatalog):
@@ -976,7 +1004,9 @@ class GatewayExternalRuntimeManager:
             return False
 
         async with self._lock:
-            if self._transports.get(server_id) is not transport:
+            if self._transports.get(server_id) is not transport or not self._reconciliation_is_current(
+                server_id, reconciliation
+            ):
                 return True
             self._last_errors[server_id] = None
             self._replace_server_tools(server_id, tools)

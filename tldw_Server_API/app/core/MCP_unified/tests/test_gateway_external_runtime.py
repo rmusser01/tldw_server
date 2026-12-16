@@ -1244,6 +1244,125 @@ async def test_reconcile_respects_later_lifecycle_operations_during_registry_loo
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("older_target,newer_target", [(None, "research"), ("research", None)])
+@pytest.mark.parametrize("newer_finishes_first", [False, True])
+async def test_overlapping_reconciles_apply_only_newest_snapshot_per_server(
+    older_target: str | None,
+    newer_target: str | None,
+    newer_finishes_first: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    registry = InMemoryExternalRegistryStore([_server(auto_start=True), _server(id="docs", auto_start=True)])
+    research = RecordingExternalTransport(server_id="research", tools=[ExternalToolDefinition(name="lookup")])
+    docs = RecordingExternalTransport(server_id="docs", tools=[ExternalToolDefinition(name="read")])
+    manager = GatewayExternalRuntimeManager(
+        external_registry_store=registry,
+        transport_factory=lambda server: docs if server.id == "docs" else research,
+    )
+    entered = [asyncio.Event(), asyncio.Event()]
+    release = [asyncio.Event(), asyncio.Event()]
+    list_servers = registry.list_server_definitions
+
+    async def delayed_list() -> list[ExternalServerDefinition]:
+        # Capture the older snapshot immediately. Read the newer one on release.
+        if not entered[0].is_set():
+            rows = await list_servers()
+            entered[0].set()
+            await release[0].wait()
+            return rows
+        entered[1].set()
+        await release[1].wait()
+        return await list_servers()
+
+    monkeypatch.setattr(registry, "list_server_definitions", delayed_list)
+    if newer_finishes_first:
+        # An earlier disabled snapshot must not undo the newer refresh.
+        await manager.start_server("research")
+        registry.set_server(_server(enabled=False))
+    older = asyncio.create_task(manager.reconcile(older_target))
+    await asyncio.wait_for(entered[0].wait(), 2)
+    if newer_finishes_first:
+        registry.set_server(_server())
+    newer = asyncio.create_task(manager.reconcile(newer_target))
+    await asyncio.wait_for(entered[1].wait(), 2)
+    try:
+        if newer_finishes_first:
+            release[1].set()
+            await asyncio.wait_for(newer, 2)
+        else:
+            # The older start must not invalidate the newer disabled snapshot.
+            release[0].set()
+            await asyncio.wait_for(older, 2)
+            registry.set_server(_server(enabled=False))
+    finally:
+        for event in release:
+            event.set()
+        await asyncio.gather(older, newer)
+
+    expected = ["ext.docs.read"]
+    if newer_finishes_first:
+        expected.append("ext.research.lookup")
+    assert [tool.virtual_name for tool in await manager.list_virtual_tools()] == expected
+    await manager.stop_all()
+
+
+@pytest.mark.asyncio
+async def test_newer_reconcile_revokes_autostart_during_discovery() -> None:
+    registry = InMemoryExternalRegistryStore([_server(auto_start=True)])
+    candidate = GatedDiscoveryTransport()
+    manager = GatewayExternalRuntimeManager(external_registry_store=registry, transport_factory=lambda _: candidate)
+    older = asyncio.create_task(manager.reconcile())
+    await asyncio.wait_for(candidate.discovering.wait(), 2)
+    try:
+        registry.set_server(_server(auto_start=False))
+        assert (await manager.reconcile("research"))["ok"]
+    finally:
+        candidate.release.set()
+        await older
+
+    assert candidate.close_count == 1
+    assert await manager.list_virtual_tools() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("late_error", [False, True])
+async def test_late_reconcile_refresh_preserves_newer_catalog(
+    late_error: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    transport = RecordingExternalTransport(server_id="research")
+    manager = GatewayExternalRuntimeManager(
+        external_registry_store=InMemoryExternalRegistryStore([_server()]),
+        transport_factory=lambda _: transport,
+    )
+    await manager.start_server("research")
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def list_tools() -> list[ExternalToolDefinition]:
+        if entered.is_set():
+            return [ExternalToolDefinition(name="new")]
+        entered.set()
+        await release.wait()
+        if late_error:
+            raise RuntimeError("late discovery error")
+        return [ExternalToolDefinition(name="old")]
+
+    monkeypatch.setattr(transport, "list_tools", list_tools)
+    older = asyncio.create_task(manager.reconcile())
+    await asyncio.wait_for(entered.wait(), 2)
+    try:
+        assert (await manager.reconcile("research"))["ok"]
+    finally:
+        release.set()
+        await older
+
+    assert [tool.virtual_name for tool in await manager.list_virtual_tools()] == ["ext.research.new"]
+    assert (await manager.list_runtime_servers())["servers"][0]["status"] == "healthy"
+    await manager.stop_all()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("deleted", [False, True])
 async def test_reconcile_invalidates_pending_discovery_for_removed_or_disabled_server(deleted: bool) -> None:
     registry = InMemoryExternalRegistryStore([_server()])
