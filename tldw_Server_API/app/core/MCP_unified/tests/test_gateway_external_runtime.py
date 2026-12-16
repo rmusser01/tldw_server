@@ -1199,6 +1199,99 @@ async def test_shutdown_during_registry_lookup_prevents_connect(monkeypatch: pyt
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["stop", "restart", "shutdown"])
+async def test_reconcile_respects_later_lifecycle_operations_during_registry_lookup(
+    operation: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    registry = InMemoryExternalRegistryStore([_server(auto_start=True), _server(id="docs", auto_start=True)])
+    lookup = asyncio.Event()
+    release = asyncio.Event()
+    list_servers = registry.list_server_definitions
+
+    async def delayed_list() -> list[ExternalServerDefinition]:
+        rows = await list_servers()
+        lookup.set()
+        await release.wait()
+        return rows
+
+    monkeypatch.setattr(registry, "list_server_definitions", delayed_list)
+    created: list[RecordingExternalTransport] = []
+
+    def factory(server: ExternalServerDefinition) -> RecordingExternalTransport:
+        transport = RecordingExternalTransport(server_id=server.id)
+        created.append(transport)
+        return transport
+
+    manager = GatewayExternalRuntimeManager(external_registry_store=registry, transport_factory=factory)
+    reconcile = asyncio.create_task(manager.reconcile())
+    await asyncio.wait_for(lookup.wait(), 2)
+    try:
+        if operation == "shutdown":
+            await manager.stop_all()
+        elif operation == "restart":
+            await manager.restart_server("research")
+        else:
+            await manager.stop_server("research")
+    finally:
+        release.set()
+    await reconcile
+
+    expected = {"shutdown": [], "stop": ["docs"], "restart": ["research", "docs"]}
+    assert [transport.server_id for transport in created] == expected[operation]
+    assert all(transport.list_tools_count == 1 for transport in created)
+    await manager.stop_all()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("deleted", [False, True])
+async def test_reconcile_invalidates_pending_discovery_for_removed_or_disabled_server(deleted: bool) -> None:
+    registry = InMemoryExternalRegistryStore([_server()])
+    candidate = GatedDiscoveryTransport()
+    manager = GatewayExternalRuntimeManager(external_registry_store=registry, transport_factory=lambda _: candidate)
+    start = asyncio.create_task(manager.start_server("research"))
+    await asyncio.wait_for(candidate.discovering.wait(), 2)
+    try:
+        if deleted:
+            registry.delete_server("research")
+        else:
+            registry.set_server(_server(enabled=False))
+        assert (await asyncio.wait_for(manager.reconcile(), 2))["ok"]
+    finally:
+        candidate.release.set()
+
+    with pytest.raises(GatewayExternalRuntimeError) as exc:
+        await start
+    assert exc.value.reason_code == "external_server_start_failed"
+    assert candidate.close_count == 1
+    assert await manager.list_virtual_tools() == []
+
+
+@pytest.mark.asyncio
+async def test_shutdown_continues_if_one_transport_close_is_cancelled() -> None:
+    class CancelledCloseTransport(RecordingExternalTransport):
+        async def close(self) -> None:
+            await super().close()
+            raise asyncio.CancelledError
+
+    docs = CancelledCloseTransport(server_id="docs")
+    research = RecordingExternalTransport(server_id="research", tools=[ExternalToolDefinition(name="lookup")])
+    manager = GatewayExternalRuntimeManager(
+        external_registry_store=InMemoryExternalRegistryStore([_server(), _server(id="docs")]),
+        transport_factory=lambda server: docs if server.id == "docs" else research,
+    )
+    await manager.start_server("docs")
+    await manager.start_server("research")
+
+    result = await manager.stop_all()
+
+    assert result["errors"]["docs"]["error_type"] == "CancelledError"
+    assert result["stopped_servers"] == 1
+    assert docs.close_count == research.close_count == 1
+    assert await manager.list_virtual_tools() == []
+
+
+@pytest.mark.asyncio
 async def test_cancelled_shutdown_drains_active_servers_before_allowing_starts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

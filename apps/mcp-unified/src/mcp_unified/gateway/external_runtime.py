@@ -156,6 +156,13 @@ class GatewayExternalRuntimeManager:
         self._lock = asyncio.Lock()
         self._pending_starts: dict[str, object] = {}
         self._shutdown_lock = asyncio.Lock()
+        # Registry I/O can yield before reconciliation even knows its target IDs.
+        self._reconciliations: dict[object, set[str]] = {}
+
+    def _supersede_reconciliations(self, server_id: str) -> None:
+        """Skip this server in older registry snapshots still being processed."""
+        for superseded in self._reconciliations.values():
+            superseded.add(server_id)
 
     async def start_server(self, server_id: str) -> dict[str, Any]:
         """Start one configured external server and discover its virtual tools."""
@@ -180,6 +187,7 @@ class GatewayExternalRuntimeManager:
         candidate: ExternalFederationTransport | None = None
         try:
             async with self._lock:
+                self._supersede_reconciliations(server_id)
                 self._pending_starts[server_id] = token
                 self._require_current_start(server_id, token)
                 # Restart stops even a deleted/disabled server before reloading it.
@@ -251,6 +259,7 @@ class GatewayExternalRuntimeManager:
     async def stop_server(self, server_id: str) -> dict[str, Any]:
         """Stop one external server and clear its discovered virtual tools."""
         async with self._lock:
+            self._supersede_reconciliations(server_id)
             pending = self._pending_starts.pop(server_id, None)
             known_active = pending is not None or server_id in self._transports or server_id in self._servers
             transport = self._pop_runtime_unlocked(server_id)
@@ -277,6 +286,7 @@ class GatewayExternalRuntimeManager:
         """Invalidate pending starts and drain active transports before admitting new starts."""
         async with self._shutdown_lock:
             async with self._lock:
+                self._reconciliations.clear()
                 self._pending_starts.clear()
                 target_ids = sorted(self._transports)
             return await _finish_cleanup(self._stop_active_servers(target_ids))
@@ -290,7 +300,9 @@ class GatewayExternalRuntimeManager:
                 payload = await self.stop_server(target_id)
             except GatewayExternalRuntimeError as exc:
                 errors[target_id] = exc.reason_code
-            except Exception as exc:  # noqa: BLE001 - shutdown must remain best-effort.
+            except (Exception, asyncio.CancelledError) as exc:  # noqa: BLE001 - shutdown must remain best-effort.
+                # The drain is shielded from caller cancellation. A cancelled
+                # adapter close must not strand the other active transports.
                 logger.opt(exception=True).error(
                     "External runtime stop failed server_id={!r} error_type={!r}",
                     target_id,
@@ -356,18 +368,28 @@ class GatewayExternalRuntimeManager:
 
     async def reconcile(self, server_id: str | None = None) -> dict[str, Any]:
         """Reconcile active transports against current registry definitions."""
+        token = object()
+        async with self._lock:
+            if not self._shutdown_lock.locked():
+                self._reconciliations[token] = set()
+        try:
+            return await self._reconcile_servers(server_id, token)
+        finally:
+            self._reconciliations.pop(token, None)
+
+    async def _reconcile_servers(self, server_id: str | None, token: object) -> dict[str, Any]:
         definitions = {
             server.id: server
             for server in await self._list_server_definitions()
         }
         async with self._lock:
-            active_ids = set(self._transports)
+            runtime_ids = self._transports.keys() | self._pending_starts.keys()
             current_definitions = {
                 target_id: server.model_copy(deep=True)
                 for target_id, server in self._servers.items()
             }
         if server_id is not None:
-            if server_id not in definitions and server_id not in active_ids:
+            if server_id not in definitions and server_id not in runtime_ids:
                 raise GatewayExternalRuntimeError(
                     f"External server '{server_id}' was not found",
                     reason_code="external_server_not_found",
@@ -375,7 +397,7 @@ class GatewayExternalRuntimeManager:
                 )
             target_ids = [server_id]
         else:
-            target_ids = sorted(set(definitions) | active_ids)
+            target_ids = sorted(set(definitions) | runtime_ids)
 
         started = 0
         stopped = 0
@@ -386,17 +408,17 @@ class GatewayExternalRuntimeManager:
         for target_id in target_ids:
             server = definitions.get(target_id)
             async with self._lock:
+                superseded = self._reconciliations.get(token)
+                if superseded is None or target_id in superseded:
+                    continue
                 is_active = target_id in self._transports
+                is_pending = target_id in self._pending_starts
                 current = current_definitions.get(target_id)
-            if server is None:
-                if is_active:
+            if server is None or not server.enabled:
+                if is_active or is_pending:
                     await self.stop_server(target_id)
-                    stopped += 1
-                continue
-            if not server.enabled:
-                if is_active:
-                    await self.stop_server(target_id)
-                    stopped += 1
+                    if is_active:
+                        stopped += 1
                 continue
             if not is_active:
                 if server.auto_start:
