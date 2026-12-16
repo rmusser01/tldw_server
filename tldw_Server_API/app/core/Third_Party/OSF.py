@@ -206,13 +206,20 @@ def _primary_download(data: dict[str, Any]) -> str | None:
     """Use the included primary file first, following its relationship only when needed."""
     parent = data.get("data") or {}
     relation = (parent.get("relationships") or {}).get("primary_file") or {}
+    # An explicit null means no primary file. A link-only relationship omits data.
+    if "data" in relation and relation["data"] is None:
+        return None
     primary_id = (relation.get("data") or {}).get("id")
-    for record in data.get("included") or []:
-        if record.get("type") != "files" or not record.get("id"):
-            continue
-        if primary_id and record["id"] != primary_id:
-            continue
-        links = record.get("links") or {}
+    candidates = [
+        record
+        for record in data.get("included") or []
+        if isinstance(record, dict)
+        and record.get("type") == "files"
+        and record.get("id")
+        and (not primary_id or record["id"] == primary_id)
+    ]
+    if len(candidates) == 1:
+        links = candidates[0].get("links") or {}
         url = links.get("download") or (links.get("meta") or {}).get("download")
         if url:
             return str(url)
@@ -226,7 +233,10 @@ def _primary_download(data: dict[str, Any]) -> str | None:
         if exc.status_code == 404:
             return None
         raise
-    links = (response.get("data") or {}).get("links") or {}
+    file_record = response.get("data") or {}
+    if primary_id and file_record and file_record.get("id") != primary_id:
+        raise ValueError("OSF primary file changed during lookup")
+    links = file_record.get("links") or {}
     url = links.get("download") or (links.get("meta") or {}).get("download")
     return str(url) if url else None
 
