@@ -234,8 +234,13 @@ class PostgresRunQueueDB:
             rows = cur.fetchall()
             cur.execute(
                 """
-                DELETE FROM run_queue WHERE enqueued_at < %s
-                AND NOT EXISTS (SELECT 1 FROM sandbox_runs WHERE id=run_queue.run_id AND phase='queued')
+                DELETE FROM run_queue
+                WHERE run_id IN (
+                    SELECT run_id FROM run_queue
+                    WHERE enqueued_at < %s
+                    AND NOT EXISTS (SELECT 1 FROM sandbox_runs WHERE id=run_queue.run_id AND phase='queued')
+                    FOR UPDATE SKIP LOCKED
+                )
                 """,
                 (cutoff,),
             )

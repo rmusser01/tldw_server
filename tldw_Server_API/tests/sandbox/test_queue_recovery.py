@@ -202,3 +202,36 @@ def test_memory_queue_uses_same_expiry_and_claim_rules() -> None:
     assert store.expire_queued_runs(now, now) == [("one", None)]
     store.update_run(run)
     assert store.get_run("one").phase == RunPhase.failed
+
+
+def test_transient_db_error_during_queue_prune_does_not_fail_get_run_or_kill_janitor(
+    stores: Callable[[], Store], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import sqlite3
+
+    monkeypatch.setenv("SANDBOX_SNAPSHOT_PATH", str(tmp_path / "snapshots"))
+    run = _enqueue(SandboxOrchestrator())
+    service = SandboxService(enable_background_tasks=False)
+    try:
+        def _boom() -> int:
+            raise sqlite3.OperationalError("database is locked")
+
+        monkeypatch.setattr(service._orch, "prune_queue_ttl", _boom)
+        status = service.get_run(run.id)
+        assert status is not None
+        assert status.phase == RunPhase.queued
+
+        maintenance_calls = 0
+
+        def _fake_maintenance(*, trigger: str = "manual") -> dict[str, int]:
+            nonlocal maintenance_calls
+            maintenance_calls += 1
+            service._maintenance_stop.set()
+            return {}
+
+        monkeypatch.setattr(service, "run_artifact_maintenance_once", _fake_maintenance)
+        service._maintenance_stop.clear()
+        service._artifact_maintenance_loop()
+        assert maintenance_calls == 1
+    finally:
+        service.shutdown()

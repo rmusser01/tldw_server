@@ -587,8 +587,10 @@ class SandboxService:
 
     def _artifact_maintenance_loop(self) -> None:
         while not self._maintenance_stop.is_set():
-            with contextlib.suppress(*_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
+            try:
                 self._orch.prune_queue_ttl()
+            except Exception as exc:  # noqa: BLE001 - transient DB errors must not stop maintenance
+                logger.warning(f"Sandbox background queue TTL prune failed ({type(exc).__name__})")
             with contextlib.suppress(_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
                 self.run_artifact_maintenance_once(trigger="background")
             interval = self._effective_artifact_janitor_interval_sec()
@@ -2520,7 +2522,11 @@ class SandboxService:
         status = self._orch.get_run(run_id)
         if status is not None and status.phase == RunPhase.queued:
             # Polling still drives expiry when background maintenance is disabled.
-            self._orch.prune_queue_ttl()
+            try:
+                self._orch.prune_queue_ttl()
+            except Exception as exc:  # noqa: BLE001 - transient write errors must not fail read polls
+                logger.warning(f"Sandbox queued run TTL prune failed ({type(exc).__name__})")
+                return status
             return self._orch.get_run(run_id)
         return status
 
