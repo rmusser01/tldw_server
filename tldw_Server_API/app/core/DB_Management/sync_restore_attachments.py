@@ -207,14 +207,34 @@ def restore_attachment_statuses(
         )
     sql = f"""
         WITH wanted(attachment_id,hash,revision) AS ({wanted}),
-        scope AS (SELECT CAST(? AS TEXT) AS dataset_id,CAST(? AS TEXT) AS owner)
+        scope AS (SELECT CAST(? AS TEXT) AS dataset_id,CAST(? AS TEXT) AS owner),
+        v1_candidates AS (
+            SELECT w.attachment_id,w.hash,w.revision,
+                   (SELECT u.blob_id
+                      FROM sync_blob_upload_sessions u
+                     WHERE u.dataset_id=s.dataset_id AND u.attachment_id=w.attachment_id
+                       AND u.status='complete' AND u.domain IN ('chat.message','media.item')
+                       AND (s.owner IS NULL OR u.owner_user_id=s.owner)
+                     ORDER BY u.updated_at DESC
+                     LIMIT 1) AS logical_blob_id
+              FROM wanted w CROSS JOIN scope s
+             WHERE w.revision IS NULL
+               AND NOT EXISTS (
+                   SELECT 1 FROM sync_notes_purge_attachment_ids p
+                    WHERE p.dataset_id=s.dataset_id AND p.attachment_id=w.attachment_id
+               )
+        )
         SELECT w.attachment_id,w.hash,w.revision,b.status
-          FROM wanted w CROSS JOIN scope s JOIN sync_blob_objects b
+          FROM v1_candidates w CROSS JOIN scope s JOIN sync_blob_objects b
             ON b.dataset_id=s.dataset_id AND b.payload_hash=w.hash AND b.status='available'
            AND (s.owner IS NULL OR b.owner_user_id=s.owner)
-         WHERE w.revision IS NULL AND (b.attachment_id=w.attachment_id OR EXISTS (
-              SELECT 1 FROM sync_attachments a WHERE a.dataset_id=s.dataset_id AND a.attachment_id=w.attachment_id
-                                                 AND a.payload_hash=w.hash))
+         WHERE (w.logical_blob_id IS NOT NULL AND b.blob_id=w.logical_blob_id)
+            OR (w.logical_blob_id IS NULL AND (
+                b.attachment_id=w.attachment_id OR EXISTS (
+                    SELECT 1 FROM sync_attachments a WHERE a.dataset_id=s.dataset_id AND a.attachment_id=w.attachment_id
+                                                       AND a.payload_hash=w.hash
+                )
+            ))
         UNION ALL
         SELECT w.attachment_id,w.hash,w.revision,b.status
           FROM wanted w CROSS JOIN scope s JOIN sync_attachment_revision_bindings r

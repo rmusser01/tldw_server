@@ -196,3 +196,68 @@ def test_selection_keeps_python_decodable_metadata_with_duplicate_keys_or_nul(db
     assert selected("chosen") == ["duplicate", "odd"]
     assert selected("a\0b") == ["odd-parent"]
     assert selected("old") == []
+
+
+def test_v1_blob_statuses_respect_notes_purge_reservations_and_logical_upload_aliases(db):
+    digest = "sha256:" + "b" * 64
+    purged_digest = "sha256:" + "c" * 64
+    db.execute("""INSERT INTO sync_datasets
+                 (dataset_id,owner_user_id,scope_type,encryption_policy,created_at,updated_at)
+                 VALUES ('scope','owner','workspace','server_trusted_v1','2026-12-01','2026-12-01')""")
+    db.execute(
+        """INSERT INTO sync_blob_objects
+                 (blob_id,dataset_id,owner_user_id,attachment_id,payload_hash,content_type,size_bytes,
+                  encryption_policy,storage_backend,storage_key,status,created_at,updated_at)
+                 VALUES ('blob-shared','scope','member','primary-att',?,'image/png',11,'server_trusted_v1',
+                         'local_fs','local-shared','available','2026-12-01','2026-12-01')""",
+        (digest,),
+    )
+    db.execute(
+        """INSERT INTO sync_blob_objects
+                 (blob_id,dataset_id,owner_user_id,attachment_id,payload_hash,content_type,size_bytes,
+                  encryption_policy,storage_backend,storage_key,status,created_at,updated_at)
+                 VALUES ('blob-purged','scope','member','purged-att',?,'image/png',11,'server_trusted_v1',
+                         'local_fs','local-purged','available','2026-12-01','2026-12-01')""",
+        (purged_digest,),
+    )
+    db.execute(
+        """INSERT INTO sync_notes_purge_attachment_ids
+                 (dataset_id,attachment_id,owner_id,note_id,incarnation,purge_id,managed_bytes)
+                 VALUES ('scope','purged-att','owner','note-1','inc-1','purge-1','none')"""
+    )
+    db.execute(
+        """INSERT INTO sync_blob_upload_sessions
+                 (upload_id,dataset_id,owner_user_id,domain,entity_id,attachment_id,payload_hash,
+                  content_type,size_bytes,chunk_size,chunk_count,reserved_quota_bytes,
+                  status,blob_id,created_at,updated_at)
+                 VALUES ('up-chat','scope','member','chat.message','msg-1','chat-alias',?,'image/png',
+                         11,11,1,11,'complete','blob-shared','2026-12-01','2026-12-01')""",
+        (digest,),
+    )
+    db.execute(
+        """INSERT INTO sync_blob_upload_sessions
+                 (upload_id,dataset_id,owner_user_id,domain,entity_id,attachment_id,payload_hash,
+                  content_type,size_bytes,chunk_size,chunk_count,reserved_quota_bytes,
+                  status,blob_id,created_at,updated_at)
+                 VALUES ('up-media','scope','member','media.item','med-1','media-alias',?,'image/png',
+                         11,11,1,11,'complete','blob-shared','2026-12-01','2026-12-01')""",
+        (digest,),
+    )
+
+    statuses = restore_attachment_statuses(
+        db,
+        "scope",
+        dataset_owner="owner",
+        blob_owner="member",
+        requests=[
+            ("purged-att", purged_digest, None),
+            ("chat-alias", digest, None),
+            ("media-alias", digest, None),
+            ("primary-att", digest, None),
+        ],
+    )
+    assert statuses == {
+        ("chat-alias", digest, None): "available",
+        ("media-alias", digest, None): "available",
+        ("primary-att", digest, None): "available",
+    }
