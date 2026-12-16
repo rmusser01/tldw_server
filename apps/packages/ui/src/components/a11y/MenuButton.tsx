@@ -11,7 +11,7 @@ type MenuTriggerProps = {
   "aria-controls"?: string
 }
 
-type MenuButtonProps = Pick<DropdownProps, "disabled" | "getPopupContainer" | "open" | "placement"> & {
+type MenuButtonProps = Pick<DropdownProps, "classNames" | "disabled" | "getPopupContainer" | "open" | "placement"> & {
   menu: NonNullable<DropdownProps["menu"]>
   onOpenChange?: (open: boolean) => void
   children: (props: MenuTriggerProps) => React.ReactElement
@@ -20,6 +20,7 @@ type MenuButtonProps = Pick<DropdownProps, "disabled" | "getPopupContainer" | "o
 /** Render a native button as the trigger for an Ant Design action menu. */
 export function MenuButton({
   children,
+  classNames,
   disabled,
   getPopupContainer,
   menu,
@@ -64,6 +65,7 @@ export function MenuButton({
 
   return (
     <Dropdown
+      classNames={classNames}
       destroyOnHidden
       disabled={disabled}
       getPopupContainer={getPopupContainer}

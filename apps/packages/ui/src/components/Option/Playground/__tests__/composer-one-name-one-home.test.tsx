@@ -20,7 +20,8 @@ vi.mock("react-i18next", () => ({
   })
 }))
 
-vi.mock("antd", () => ({
+vi.mock("antd", async (importOriginal) => ({
+  Dropdown: (await importOriginal<typeof import("antd")>()).Dropdown,
   Popover: ({
     content,
     children
@@ -189,10 +190,10 @@ describe("CC-08: one name and one home per composer feature", () => {
     )
 
     expect(
-      screen.getByRole("button", { name: "Manage in Search & Context" })
+      screen.getByRole("menuitem", { name: "Manage in Search & Context" })
     ).toBeInTheDocument()
     expect(screen.queryByText(/Knowledge Panel/i)).not.toBeInTheDocument()
-    const documentAction = screen.getByRole("button", { name: /^Attach document/ })
+    const documentAction = screen.getByRole("menuitem", { name: /^Attach document/ })
     expect(within(documentAction).getByText("PDF/DOCX/TXT/CSV/MD")).toHaveClass(
       "text-caption"
     )
@@ -314,7 +315,7 @@ describe("CC-08: one name and one home per composer feature", () => {
       />
     )
 
-    const insert = screen.getByRole("button", { name: /Insert saved prompt…/ })
+    const insert = screen.getByRole("menuitem", { name: /Insert saved prompt…/ })
     expect(insert).toHaveTextContent("/prompt")
     fireEvent.click(insert)
     expect(onInsertSavedPrompt).toHaveBeenCalledOnce()
@@ -344,8 +345,8 @@ describe("CC-08: one name and one home per composer feature", () => {
         t={t}
       />
     )
-    const insert = screen.getByRole("button", { name: /Insert saved prompt…/ })
-    const build = screen.getByRole("button", { name: "Build from recipe…" })
+    const insert = screen.getByRole("menuitem", { name: /Insert saved prompt…/ })
+    const build = screen.getByRole("menuitem", { name: "Build from recipe…" })
     expect(insert.nextElementSibling).toBe(build)
     fireEvent.click(build)
     expect(onBuildFromRecipe).toHaveBeenCalledOnce()

@@ -259,10 +259,11 @@ describe("Playground slash commands", { timeout: 60_000 }, () => {
 
     await view.user.click(view.composer)
     await view.user.type(view.composer, "Hello")
-    await view.user.click(screen.getByRole("button", { name: "More attachments" }))
-    await view.user.click(await screen.findByRole("button", { name: /Insert saved prompt…/ }, HARNESS_WAIT))
-    const menu = await screen.findByRole("menu", {}, HARNESS_WAIT)
-    await view.user.click(await within(menu).findByRole("menuitem", { name: /Research brief/ }, HARNESS_WAIT))
+    const attachments = screen.getByRole("button", { name: "More attachments" })
+    await view.user.click(attachments)
+    await view.user.click(await screen.findByRole("menuitem", { name: /Insert saved prompt…/ }, HARNESS_WAIT))
+    expect(attachments).toHaveAttribute("aria-expanded", "false")
+    await view.user.click(await screen.findByRole("menuitem", { name: /Research brief/ }, HARNESS_WAIT))
     await view.user.click(await screen.findByRole("button", { name: "Append" }, HARNESS_WAIT))
 
     await waitFor(() => expect(view.composer).toHaveValue("Hello\n\nBe brief."), HARNESS_WAIT)
@@ -275,7 +276,7 @@ describe("Playground slash commands", { timeout: 60_000 }, () => {
     const view = await renderPlayground({ server: createFakeTldwServer() })
     expect(view.composer).toHaveValue("")
     await view.user.click(screen.getByRole("button", { name: "More attachments" }))
-    await view.user.click(await screen.findByRole("button", { name: "Build from recipe…" }, HARNESS_WAIT))
+    await view.user.click(await screen.findByRole("menuitem", { name: "Build from recipe…" }, HARNESS_WAIT))
     // antd names every dialog "test-id" here, so find the builder by its own control.
     expect(await screen.findByRole("combobox", { name: "Recipe source" }, HARNESS_WAIT)).toBeInTheDocument()
   })
