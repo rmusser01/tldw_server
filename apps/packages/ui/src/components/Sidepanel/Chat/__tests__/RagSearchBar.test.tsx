@@ -2,6 +2,7 @@ import React from "react"
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { LiveAnnouncer } from "@/components/a11y/LiveAnnouncer"
 import { RagSearchBar } from "../RagSearchBar"
 
 const { ragSearch, optionState } = vi.hoisted(() => ({
@@ -119,7 +120,7 @@ describe("RagSearchBar input ownership", () => {
     ragSearch.mockResolvedValueOnce({
       results: [{ content: "Orbital mechanics", metadata: { title: "Space" } }]
     })
-    render(<RagSearchBar {...props} open autoFocus={false} />)
+    render(<LiveAnnouncer><RagSearchBar {...props} open autoFocus={false} /></LiveAnnouncer>)
     const input = screen.getByRole("textbox", { name: "Search query" })
     fireEvent.change(input, { target: { value: "orbit" } })
     fireEvent.keyDown(input, { key: "Enter", code: "Enter", charCode: 13 })
@@ -139,8 +140,33 @@ describe("RagSearchBar input ownership", () => {
     expect(copy).toHaveAttribute("aria-expanded", "false")
     await user.keyboard("{Enter}")
     const text = await screen.findByRole("menuitem", { name: "Copy as text" })
+    text.focus()
     fireEvent.keyDown(text, { key: "Enter", keyCode: 13 })
-    expect(await navigator.clipboard.readText()).toContain("Orbital mechanics")
+    expect(await navigator.clipboard.readText()).toBe("Space\n\nOrbital mechanics")
+    const polite = screen.getByTestId("live-announcer-polite")
+    const urgent = screen.getByTestId("live-announcer-assertive")
+    await waitFor(() => expect(polite).toHaveTextContent(/^Copied$/))
+    expect(copy).toHaveFocus()
+
+    const markdown = async () => {
+      await user.keyboard("{Enter}")
+      const item = await screen.findByRole("menuitem", { name: "Copy as Markdown" })
+      await waitFor(() => expect(item).toHaveFocus())
+      fireEvent.keyDown(item, { key: "Enter", keyCode: 13 })
+      expect(copy).toHaveFocus()
+    }
+    const write = vi.spyOn(navigator.clipboard, "writeText").mockRejectedValueOnce(new Error("private detail"))
+    try {
+      await markdown()
+      await waitFor(() => expect(urgent).toHaveTextContent(/Couldn't copy.*Select the text/))
+      expect(urgent).not.toHaveTextContent("private detail")
+      expect(polite.children).toHaveLength(1)
+      await markdown()
+      expect(await navigator.clipboard.readText()).toBe("**Space**\n\nOrbital mechanics")
+      await waitFor(() => expect(polite.children).toHaveLength(2))
+    } finally {
+      write.mockRestore()
+    }
   })
 
   it("submits the edited query and filters through the search state hook", async () => {

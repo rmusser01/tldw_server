@@ -1,5 +1,7 @@
 import React from "react"
 import { Modal } from "antd"
+import { useAntdMessage } from "@/hooks/useAntdMessage"
+import { useCopyFailedHint } from "@/components/Common/CopyStatus"
 import {
   formatRagResult,
   type RagCopyFormat,
@@ -107,6 +109,8 @@ export interface UseRagResultsDisplayDeps {
 }
 
 export function useRagResultsDisplay(deps: UseRagResultsDisplayDeps) {
+  const message = useAntdMessage()
+  const copyHint = useCopyFailedHint()
   const {
     results,
     batchResults,
@@ -159,7 +163,14 @@ export function useRagResultsDisplay(deps: UseRagResultsDisplayDeps) {
 
   const copyResult = async (item: RagResult, format: RagCopyFormat) => {
     const pinned = toPinnedResult(item)
-    await navigator.clipboard.writeText(formatRagResult(pinned, format))
+    const text = formatRagResult(pinned, format)
+    try {
+      await navigator.clipboard.writeText(text)
+    } catch {
+      message.error(`${t("common:copyFailed", "Couldn't copy")}. ${copyHint}`)
+      return
+    }
+    message.success(t("common:codeCopied", "Copied"))
   }
 
   const handleAsk = (item: RagResult) => {
