@@ -20,6 +20,7 @@ from tldw_Server_API.app.core.LLM_Calls.adapter_registry import (
     canonical_builtin_llm_provider_name,
 )
 from tldw_Server_API.app.core.LLM_Calls.anthropic_model_ids import allowlist_has_model, canonical_anthropic_model_id
+from tldw_Server_API.app.core.LLM_Calls.model_metadata import get_model_metadata
 from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import (
     ByokResolutionError,
@@ -957,8 +958,8 @@ def _catalog_entry(
     if isinstance(configured, list):
         names = [str(v).strip() for v in configured if str(v).strip()]
         if authoritative:
-            configured_ids = set(names)
-            models = [m for m in models if m in configured_ids]
+            configured_ids = {model_id(name) for name in names}
+            models = [m for m in models if isinstance(m, str) and model_id(m) in configured_ids]
         else:
             models = names
     if allowed:
@@ -971,15 +972,17 @@ def _catalog_entry(
         denied = {model_id(m.casefold()) for m in override.denied_models}
         models = [m for m in models if isinstance(m, str) and model_id(m.casefold()) not in denied]
 
-    order = {name: index for index, name in enumerate(preferred or [])}
+    order: dict[str, int] = {}
+    for name in preferred or []:
+        order.setdefault(model_id(name), len(order))
 
     def rank(name: str) -> tuple[int, str]:
-        return order.get(name, len(order)), name
+        return order.get(model_id(name), len(order)), name
 
     if order:
         models.sort(key=rank)
     merged = {**entry, "enabled": enabled, "models": models}
-    visible = {model_id(m) for m in models if isinstance(m, str)}
+    visible = {model_id(m): m for m in models if isinstance(m, str)}
     restricted = personal or allowed or override.denied_models or isinstance(configured, list)
     tokenizers = entry.get("tokenizers")
     if restricted and isinstance(tokenizers, dict):
@@ -991,6 +994,14 @@ def _catalog_entry(
         rows = [row for row in info if isinstance(row, dict)]
         if restricted:
             rows = [row for row in rows if isinstance(row.get("name"), str) and model_id(row["name"]) in visible]
+            if not authoritative and (allowed or isinstance(configured, list)):
+                # Config and allowlist fallback can introduce offers absent during discovery.
+                described = {model_id(row["name"]) for row in rows}
+                for name in models:
+                    identity = model_id(name)
+                    if identity not in described:
+                        rows.append(get_model_metadata(entry["name"], name))
+                        described.add(identity)
         if order:
             rows.sort(key=lambda row: rank(str(row.get("name") or "")))
         merged["models_info"] = rows
@@ -999,8 +1010,9 @@ def _catalog_entry(
     if isinstance(default, str) and default.strip():
         merged["default_model"] = default.strip()
     candidate = merged.get("default_model")
-    if (authoritative or restricted) and (not isinstance(candidate, str) or model_id(candidate) not in visible):
-        merged["default_model"] = models[0] if models else None
+    if authoritative or restricted:
+        selected = visible.get(model_id(candidate)) if isinstance(candidate, str) else None
+        merged["default_model"] = selected or (models[0] if models else None)
     return merged
 
 

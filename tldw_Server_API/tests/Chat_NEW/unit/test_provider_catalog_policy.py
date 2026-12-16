@@ -199,3 +199,78 @@ def test_refresh_cannot_extend_a_catalog_already_in_discovery(catalog, monkeypat
     assert next_response.status_code == 200
     assert "error" not in next_response.json()
     assert "groq" in [p["name"] for p in next_response.json()["providers"]]
+
+
+@pytest.mark.parametrize("via_config", [False, True], ids=["empty-inventory", "config-replacement"])
+def test_override_models_have_metadata_across_routes(catalog, monkeypatch, via_config):
+    """A model first introduced by policy must also be visible to metadata consumers."""
+    from tldw_Server_API.app.api.v1.endpoints import llm_providers
+
+    client, _ = catalog
+    original = ["removed"] if via_config else []
+    raw = {
+        "name": "openai",
+        "model_inventory_source": "configured",
+        "models": original,
+        "models_info": [{"name": model} for model in original],
+        "is_configured": True,
+    }
+    listing = {"providers": [raw], "total_configured": 1}
+    monkeypatch.setattr(llm_providers, "get_configured_providers_async", AsyncMock(return_value=listing))
+    offer = ["gpt-4o-mini", "excluded"]
+    override = policy.LLMProviderOverride(
+        "openai",
+        config={"models": offer} if via_config else {},
+        allowed_models=None if via_config else offer,
+        denied_models=["excluded"],
+    )
+    policy.set_llm_provider_overrides_cache_for_tests({"openai": override})
+
+    for route in _ROUTES:
+        response = client.get(route)
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert _openai_models(route, body) == ["gpt-4o-mini"]
+        if route.endswith(("providers", "openai")):
+            provider = body if route.endswith("openai") else _openai_in(body)
+            assert [row["name"] for row in provider["models_info"]] == ["gpt-4o-mini"]
+            assert provider["models_info"][0]["capabilities"]["vision"] is True
+    assert raw["models_info"] == [{"name": model} for model in original]
+
+
+def test_configured_anthropic_alias_matches_live_id():
+    """A dotted configuration selects the vendor's dashed ID without adding absent models."""
+    model = "claude-sonnet-4-5"
+    raw = {
+        "name": "anthropic",
+        "model_inventory_source": "provider",
+        "models": [model, "other"],
+        "models_info": [{"name": model, "notes": "live"}, {"name": "other"}],
+    }
+    override = policy.LLMProviderOverride("anthropic", config={"models": ["claude-sonnet-4.5", "absent"]})
+    listing = policy.apply_llm_provider_overrides_to_listing({"providers": [raw]}, overrides={"anthropic": override})
+    provider = listing["providers"][0]
+    assert provider["models"] == [model]
+    assert provider["models_info"] == [{"name": model, "notes": "live"}]
+    assert provider["default_model"] == model
+
+
+def test_anthropic_priority_and_default_use_inventory_spelling():
+    """Rank by configured aliases but return a default present in the live inventory."""
+    inventory = ["claude-opus-4-1", "claude-sonnet-4-5"]
+    raw = {
+        "name": "anthropic",
+        "model_inventory_source": "provider",
+        "models": inventory,
+        "models_info": [{"name": name} for name in inventory],
+    }
+    config = {
+        "default_model": "claude-opus-4.1",
+        "routing": {"model_rankings": {"highest_quality": ["claude-sonnet-4.5"]}},
+    }
+    override = policy.LLMProviderOverride("anthropic", config=config)
+    listing = policy.apply_llm_provider_overrides_to_listing({"providers": [raw]}, overrides={"anthropic": override})
+    provider = listing["providers"][0]
+    assert provider["default_model"] == "claude-opus-4-1"
+    assert provider["models"] == inventory[::-1]
+    assert [row["name"] for row in provider["models_info"]] == inventory[::-1]
