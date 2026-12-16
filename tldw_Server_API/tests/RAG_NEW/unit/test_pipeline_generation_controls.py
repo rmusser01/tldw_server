@@ -82,7 +82,12 @@ async def test_abstention_ask_behavior(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_multi_turn_synthesis_happy_path(monkeypatch):
-    # Patch retriever and generator; disable reranking
+    from unittest.mock import Mock
+
+    from tldw_Server_API.app.core.LLM_Calls import Summarization_General_Lib as sgl
+
+    critique = Mock(return_value="Add supporting evidence.")
+    monkeypatch.setattr(sgl, "analyze", critique)
     monkeypatch.setattr(up, "MultiDatabaseRetriever", FakeRetriever)
     monkeypatch.setattr(up, "AnswerGenerator", FakeAnswerGenerator)
 
@@ -98,6 +103,10 @@ async def test_multi_turn_synthesis_happy_path(monkeypatch):
         synthesis_refine_tokens=64,
         top_k=3,
     )
+    critique.assert_called_once()
+    prompt = critique.call_args.kwargs["input_data"]
+    assert "draft answer" in prompt and "First doc with content" in prompt
+
     # Expect refined answer and synthesis metadata
     ga = getattr(res, "generated_answer", None) or (res.get("generated_answer") if isinstance(res, dict) else None)
     md = getattr(res, "metadata", None) or (res.get("metadata") if isinstance(res, dict) else {})
