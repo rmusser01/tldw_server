@@ -1616,6 +1616,7 @@ a[href]:focus-visible:not([class*="focus:"]):not([class*="focus-visible:"]) {
   }
 
   /* Even a brief transition on inset coordinates skews popup measurement. */
+  .ant-dropdown,
   .ant-select-dropdown {
     transition: none !important;
   }

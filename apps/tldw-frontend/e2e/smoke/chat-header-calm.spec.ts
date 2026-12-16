@@ -127,6 +127,7 @@ for (const viewport of [
       await more.click();
       const menu = page.getByRole('menu');
       await expect(menu).toBeVisible();
+      await expect(menu).toBeInViewport({ ratio: 1 });
       await expect(
         menu.getByRole('menuitem', { name: 'Open settings', exact: true })
       ).toBeVisible();
