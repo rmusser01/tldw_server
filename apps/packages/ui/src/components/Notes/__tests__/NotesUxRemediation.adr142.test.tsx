@@ -4,7 +4,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import NotesStudioView from "../NotesStudioView"
 import NotesConflictDiffModal from "../NotesConflictDiffModal"
-import NotesInspectorRail from "../NotesInspectorRail"
+import NotesInspectorRail, { type NotesInspectorTab } from "../NotesInspectorRail"
 import NotesAttachmentsPanel from "../NotesAttachmentsPanel"
 import NotesTasksWorkspace from "../NotesTasksWorkspace"
 import {
@@ -187,6 +187,65 @@ describe("ADR-142 Notes UX Remediation", () => {
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(screen.getByTestId("notes-conflict-diff-keep-mine")).toBeDisabled()
     expect(screen.getByTestId("notes-conflict-diff-take-theirs")).toBeDisabled()
+  })
+
+  function Inspector({ outline = true, tasks = true }: { outline?: boolean; tasks?: boolean }) {
+    const [selected, setSelected] = React.useState<NotesInspectorTab>("all")
+    return (
+      <NotesInspectorRail open activeTab={selected} onTabChange={setSelected} onClose={vi.fn()}
+        hasOutline={outline} hasLinks hasTasks={tasks} hasFiles={false} hasSources={false}
+        outlineContent={<span>Outline body</span>} linksContent={<span>Links body</span>}
+        tasksContent={<span>Tasks body</span>} />
+    )
+  }
+
+  it("links inspector sections locally and moves through visible tabs without intercepting shortcuts", () => {
+    render(<><Inspector /><Inspector outline={false} /></>)
+    const [first, second] = screen.getAllByRole("complementary")
+    const scope = within(first)
+    const [all, outline, links, tasks] = scope.getAllByRole("tab")
+    for (const tab of screen.getAllByRole("tab")) {
+      expect(document.getElementById(tab.id)).toBe(tab)
+      const panel = document.getElementById(tab.getAttribute("aria-controls")!)
+      expect(panel).toHaveAttribute("role", "tabpanel")
+      expect(panel?.closest("aside")).toBe(tab.closest("aside"))
+      expect(tab.tabIndex).toBe(tab.getAttribute("aria-selected") === "true" ? 0 : -1)
+    }
+    expect(scope.getAllByText("Outline body")).toHaveLength(1)
+    all.focus()
+    expect(fireEvent.keyDown(all, { key: "ArrowRight", altKey: true })).toBe(true)
+    expect(all).toHaveFocus()
+    fireEvent.keyDown(all, { key: "ArrowRight" })
+    expect(outline).toHaveFocus()
+    expect(outline.tabIndex).toBe(0)
+    expect(all.tabIndex).toBe(-1)
+    expect(scope.getByRole("tabpanel", { name: "Outline" })).toHaveTextContent("Outline body")
+    expect(scope.queryByText("Links body")).toBeNull()
+    fireEvent.keyDown(outline, { key: "End" })
+    expect(tasks).toHaveFocus()
+    fireEvent.keyDown(tasks, { key: "ArrowRight" })
+    expect(all).toHaveFocus()
+    fireEvent.keyDown(all, { key: "ArrowLeft" })
+    expect(tasks).toHaveFocus()
+    fireEvent.keyDown(tasks, { key: "ArrowLeft" })
+    expect(links).toHaveFocus()
+    fireEvent.keyDown(links, { key: "Home" })
+    expect(all).toHaveFocus()
+    expect(within(second).getByRole("tabpanel", { name: "All" })).toBeVisible()
+  })
+
+  it("retains inspector focus when a selected section disappears or the tab list collapses", () => {
+    const view = render(<Inspector />)
+    const outline = screen.getByRole("tab", { name: "Outline" })
+    outline.focus()
+    fireEvent.click(outline)
+    view.rerender(<Inspector outline={false} />)
+    expect(screen.getByRole("tab", { name: "All", selected: true })).toHaveFocus()
+    view.rerender(<Inspector outline={false} tasks={false} />)
+    expect(screen.queryByRole("tablist")).toBeNull()
+    expect(screen.queryByRole("tabpanel")).toBeNull()
+    expect(screen.getByText("Links body")).toBeVisible()
+    expect(screen.getByRole("button", { name: "Hide inspector" })).toHaveFocus()
   })
 
   it("switches sections and collapses in NotesInspectorRail", () => {

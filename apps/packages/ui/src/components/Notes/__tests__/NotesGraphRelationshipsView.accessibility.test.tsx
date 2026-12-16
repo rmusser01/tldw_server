@@ -656,21 +656,25 @@ describe("NotesGraphRelationshipsView", () => {
     expect(convert).toHaveBeenCalledWith(semantic, convertButton)
 
     semanticOnly.unmount()
-    const detailsTab = document.createElement("button")
-    detailsTab.id = "notes-graph-details-tab"
-    document.body.append(detailsTab)
     render(
-      <NotesSemanticRelationshipDetails
-        edge={semantic}
-        manualLinkAuthorized
-        isOnline
-        hasManualRelationship={false}
-        onCreateManualLink={convert}
-      />
+      <>
+        <aside data-notes-graph-inspector="">
+          <button data-notes-graph-details-tab="">Other details</button>
+        </aside>
+        <aside data-notes-graph-inspector="">
+          <button data-notes-graph-details-tab="">Current details</button>
+          <NotesSemanticRelationshipDetails
+            edge={semantic}
+            manualLinkAuthorized
+            isOnline
+            hasManualRelationship={false}
+            onCreateManualLink={convert}
+          />
+        </aside>
+      </>
     )
     fireEvent.click(screen.getByRole("button", { name: "Create manual link" }))
-    await waitFor(() => expect(detailsTab).toHaveFocus())
-    detailsTab.remove()
+    await waitFor(() => expect(screen.getByRole("button", { name: "Current details" })).toHaveFocus())
   })
 
   it("hides capped conversion for readers but permits writers with fresh graph authority", () => {

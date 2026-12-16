@@ -1,3 +1,4 @@
+import { useHorizontalTabs } from "@/components/a11y/useHorizontalTabs"
 import { toolbar } from "@/styles/tokens/toolbar"
 import { MenuButton } from "@/components/a11y/MenuButton"
 import IconButton from "@/components/Common/IconButton"
@@ -229,9 +230,8 @@ const NotesGraphInspector: React.FC<NotesGraphInspectorProps> = ({
     string | null
   >(null)
   const inspectorRef = React.useRef<HTMLElement | null>(null)
-  const detailsTabRef = React.useRef<HTMLButtonElement | null>(null)
-  const suggestionsTabRef = React.useRef<HTMLButtonElement | null>(null)
-  const semanticTabRef = React.useRef<HTMLButtonElement | null>(null)
+  const inspectorId = React.useId()
+  const tabList = useHorizontalTabs()
   const semanticHeadingRef = React.useRef<HTMLHeadingElement | null>(null)
   const semanticActionRegionRef = React.useRef<HTMLDivElement | null>(null)
   const semanticActionWasFocused = React.useRef(false)
@@ -348,31 +348,6 @@ const NotesGraphInspector: React.FC<NotesGraphInspectorProps> = ({
       focusSemanticStatus()
     }
   }, [focusSemanticStatus, semanticActiveRun])
-
-  const handleTabKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => {
-    const tabs = [
-      "details",
-      ...(suggestionsAuthorized ? (["suggestions"] as const) : []),
-      ...(semanticController ? (["semantic"] as const) : [])
-    ] as const
-    let next: (typeof tabs)[number] | null = null
-    if (event.key === "Home") next = tabs[0]
-    if (event.key === "End") next = tabs[tabs.length - 1]
-    if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
-      const direction = event.key === "ArrowRight" ? 1 : -1
-      const current = Math.max(0, tabs.indexOf(tab))
-      next = tabs[(current + direction + tabs.length) % tabs.length]
-    }
-    if (!next) return
-    event.preventDefault()
-    setTab(next)
-    const refs = {
-      details: detailsTabRef,
-      semantic: semanticTabRef,
-      suggestions: suggestionsTabRef
-    }
-    refs[next].current?.focus()
-  }
 
   const detailGroups = React.useMemo(
     () =>
@@ -519,51 +494,47 @@ const NotesGraphInspector: React.FC<NotesGraphInspectorProps> = ({
   return (
     <aside
       ref={inspectorRef}
+      data-notes-graph-inspector=""
       className="min-w-0 bg-bg text-text"
       aria-label={t("notesSearch.graphInspector")}>
       <div
         className="flex flex-wrap border-b border-border px-3 pt-3"
-        role="tablist"
+        {...tabList}
         aria-label={t("notesSearch.graphInspectorTabs")}>
         <button
-          ref={detailsTabRef}
-          id="notes-graph-details-tab"
+          data-notes-graph-details-tab=""
+          id={inspectorId + "-details"}
           type="button"
           role="tab"
           tabIndex={tab === "details" ? 0 : -1}
           aria-selected={tab === "details"}
-          aria-controls="notes-graph-details-panel"
+          aria-controls={inspectorId + "-panel"}
           className={tabClass}
-          onKeyDown={handleTabKeyDown}
           onClick={() => setTab("details")}>
           {t("notesSearch.graphDetails")}
         </button>
         {suggestionsAuthorized ? (
           <button
-            ref={suggestionsTabRef}
-            id="notes-graph-suggestions-tab"
+            id={inspectorId + "-suggestions"}
             type="button"
             role="tab"
             tabIndex={tab === "suggestions" ? 0 : -1}
             aria-selected={tab === "suggestions"}
-            aria-controls="notes-graph-suggestions-panel"
+            aria-controls={inspectorId + "-panel"}
             className={tabClass}
-            onKeyDown={handleTabKeyDown}
             onClick={() => setTab("suggestions")}>
             {t("notesSearch.graphSuggestions")}
           </button>
         ) : null}
         {semanticController ? (
           <button
-            ref={semanticTabRef}
-            id="notes-graph-semantic-tab"
+            id={inspectorId + "-semantic"}
             type="button"
             role="tab"
             tabIndex={tab === "semantic" ? 0 : -1}
             aria-selected={tab === "semantic"}
-            aria-controls="notes-graph-semantic-panel"
+            aria-controls={inspectorId + "-panel"}
             className={tabClass}
-            onKeyDown={handleTabKeyDown}
             onClick={() => setTab("semantic")}>
             {t("notesSearch.graphSimilarContent")}
           </button>
@@ -572,9 +543,9 @@ const NotesGraphInspector: React.FC<NotesGraphInspectorProps> = ({
 
       {tab === "details" ? (
         <div
-          id="notes-graph-details-panel"
+          id={inspectorId + "-panel"}
           role="tabpanel"
-          aria-labelledby="notes-graph-details-tab"
+          aria-labelledby={inspectorId + "-details"}
           className="p-3">
           {selectedSemanticEdge ? (
             <div className="min-w-0">
@@ -682,9 +653,9 @@ const NotesGraphInspector: React.FC<NotesGraphInspectorProps> = ({
         </div>
       ) : tab === "semantic" && semanticController ? (
         <div
-          id="notes-graph-semantic-panel"
+          id={inspectorId + "-panel"}
           role="tabpanel"
-          aria-labelledby="notes-graph-semantic-tab"
+          aria-labelledby={inspectorId + "-semantic"}
           className="p-3">
           <div className="flex items-start justify-between gap-3">
             <h2
@@ -976,9 +947,9 @@ const NotesGraphInspector: React.FC<NotesGraphInspectorProps> = ({
         </div>
       ) : suggestionsAuthorized ? (
         <div
-          id="notes-graph-suggestions-panel"
+          id={inspectorId + "-panel"}
           role="tabpanel"
-          aria-labelledby="notes-graph-suggestions-tab">
+          aria-labelledby={inspectorId + "-suggestions"}>
           <div className="border-b border-border p-3">
             <div className="flex items-start justify-between gap-2">
               <h2

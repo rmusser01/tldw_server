@@ -1,3 +1,4 @@
+import { useHorizontalTabs } from "@/components/a11y/useHorizontalTabs"
 import { Dropdown, Input, Tooltip } from "antd"
 import type { InputRef } from "antd"
 import { useStorage } from "@plasmohq/storage/hook"
@@ -169,6 +170,7 @@ export const AssistantSelect: React.FC<Props> = ({
   const personaGuidanceId = React.useId()
   const noteIdBase = React.useId()
   const pickerId = React.useId()
+  const tabList = useHorizontalTabs()
   const [storedAssistant, setSelectedAssistant, assistantMeta] =
     useSelectedAssistant(null)
   const selectedAssistant =
@@ -1144,23 +1146,7 @@ export const AssistantSelect: React.FC<Props> = ({
         />
       </div>
       <div
-        role="tablist"
-        onKeyDown={(event) => {
-          if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.nativeEvent.isComposing) return
-          const current = tabs.findIndex(tab => tab.key === activeTab)
-          let next: number
-          switch (event.key) {
-            case "ArrowLeft": next = (current + tabs.length - 1) % tabs.length; break
-            case "ArrowRight": next = (current + 1) % tabs.length; break
-            case "Home": next = 0; break
-            case "End": next = tabs.length - 1; break
-            default: return
-          }
-          event.preventDefault()
-          event.stopPropagation()
-          activateTab(tabs[next].key)
-          event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus()
-        }}
+        {...tabList}
         aria-label={t("option:assistant.tabList", "Character or persona")}
         className="flex items-center gap-1 border-b border-border px-2 pt-2">
         {tabs.map((tab) => {

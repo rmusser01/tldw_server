@@ -645,6 +645,7 @@ const NotesGraphWorkspace: React.FC<NotesGraphWorkspaceProps> = ({
         defaultValue: "Notes graph"
       })}
       data-testid="notes-graph-workspace"
+      data-notes-graph-workspace=""
       className={`${isMobileViewport ? "ml-0" : "ml-4"} flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto bg-bg focus:outline-none focus-visible:ring-2 focus-visible:ring-focus`}>
       {isMobileViewport ? (
         <div className="flex min-h-12 flex-none items-center justify-between gap-2 border-b border-border bg-surface px-3 py-1">

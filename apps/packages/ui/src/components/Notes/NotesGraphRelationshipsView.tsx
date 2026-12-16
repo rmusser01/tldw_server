@@ -298,6 +298,8 @@ export const NotesSemanticRelationshipDetails: React.FC<
           disabled={!isOnline || manualLinkPending}
           onClick={(event) => {
             const origin = event.currentTarget
+            // Capture the owner before conversion can unmount the source row.
+            const owner = origin.closest("[data-notes-graph-inspector], [data-notes-graph-workspace]")
             void onCreateManualLink(edge, origin).then((succeeded) => {
               requestAnimationFrame(() => {
                 const row = origin.closest<HTMLElement>(
@@ -306,7 +308,7 @@ export const NotesSemanticRelationshipDetails: React.FC<
                 const nextFocus = succeeded
                   ? row?.querySelector<HTMLButtonElement>(
                       '[data-testid="notes-graph-relationship-row"]'
-                    ) ?? document.getElementById("notes-graph-details-tab")
+                    ) ?? owner?.querySelector<HTMLButtonElement>("[data-notes-graph-details-tab]")
                   : origin
                 nextFocus?.focus()
               })
