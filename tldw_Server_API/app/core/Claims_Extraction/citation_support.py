@@ -16,7 +16,7 @@ from tldw_Server_API.app.core.RAG.rag_service.types import Document, Verificatio
 from tldw_Server_API.app.core.Sync_Contracts.citation_support_types import MAX_CLAIM_VERIFICATION_BYTES
 
 from .analyze_types import ClaimsAnalyzeCallable
-from .citation_protocol import ASSIGNED_ACTION, NAMED_BODY, ORDERED_COUNTS
+from .citation_protocol import ASSIGNED_ACTION, NAMED_BODY, ORDERED_COUNTS, needs_confirmation
 from .citation_syntax import CITATION_RUN, extract_citation_ids
 from .claims_engine import (
     CITATION_CHECKS,
@@ -105,6 +105,24 @@ def _units(text: str, max_units: int | None = None) -> list[dict[str, Any]]:
     return units
 
 
+def _bound_chapter(context: str, start: int, end: int) -> str | None:
+    """Only trust the title of a source heading that contains this exact span."""
+    if not context.startswith("SOURCE HEADING CONTEXT "):
+        return None
+    try:
+        rows = json.loads(context.rsplit("\n", 1)[-1])
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(rows, list):
+        return None
+    headings = [row for row in rows if isinstance(row, dict) and row.get("type") == "heading"
+                and type(row.get("start_char")) is int and type(row.get("end_char")) is int
+                and row["start_char"] <= start < end <= row["end_char"]]
+    if len(headings) == 1 and (match := re.match(r"^(\d+)\.\s+", str(headings[0].get("title")))):
+        return match[1]
+    return None
+
+
 def _evidence_for_unit(unit: dict[str, Any], evidence: Mapping[str, Any]) -> tuple[list[Document], str, str | None]:
     documents = []
     contexts: dict[str, dict[str, list[int] | None]] = {}
@@ -121,10 +139,12 @@ def _evidence_for_unit(unit: dict[str, Any], evidence: Mapping[str, Any]) -> tup
         metadata = {}
         if bounds and item.get("source_id") and item.get("navigation_version"):
             metadata = {key: item[key] for key in ("source_id", "navigation_version", "start_char", "end_char")}
-        documents.append(Document(id=citation_id, content=text, metadata=metadata, score=0.0))
         context = item.get("attribution_context")
         if isinstance(context, str) and context:
             contexts.setdefault(context, {})[citation_id] = bounds
+            if metadata and bounds and (chapter := _bound_chapter(context, *bounds)):
+                metadata["bound_chapter"] = chapter
+        documents.append(Document(id=citation_id, content=text, metadata=metadata, score=0.0))
     context_text = "\n\n".join(
         "CITED PASSAGE CONTEXT BINDINGS (use the following context only for these cited IDs; "
         "source ranges are [start, end), null means unavailable):\n"
@@ -134,7 +154,14 @@ def _evidence_for_unit(unit: dict[str, Any], evidence: Mapping[str, Any]) -> tup
     # Allow room for the server's heading and endnote bindings without expanding
     # the client's passage budget. Never truncate a quote or detach its context.
     passage_chars = sum(len(document.content) for document in documents)
-    if passage_chars > LIMITS["max_passage_chars"] or passage_chars + len(context_text) > LIMITS["max_evidence_chars"]:
+    if passage_chars + len(context_text) > LIMITS["max_evidence_chars"]:
+        return [], "", "cited_evidence_limit"
+    # Only a server-resolved contiguous extraction group can share unused
+    # context space. Individual spans and interactive QA keep the passage cap.
+    if passage_chars > LIMITS["max_passage_chars"] and not all(
+        len(doc.content) <= LIMITS["max_passage_chars"]
+        and evidence[doc.id].get("extraction_group") == unit["evidence_ids"] for doc in documents
+    ):
         return [], "", "cited_evidence_limit"
     return documents, context_text, None
 
@@ -566,7 +593,7 @@ def _strict_response(raw: Any, claim_text: str = "", documents: list[Document] |
 
 async def _verify_unit(
     unit: dict[str, Any], documents: list[Document], attribution_context: str, *,
-    provider: str, model: str, analyze_fn: ClaimsAnalyzeCallable,
+    provider: str, model: str, analyze_fn: ClaimsAnalyzeCallable, review_instruction: str = "",
 ) -> dict[str, Any]:
     observed: dict[str, Any] = {}
     abandoned = threading.Event()
@@ -614,6 +641,7 @@ async def _verify_unit(
 
     verifier = HybridClaimVerifier(strict_analyze, strict_citation_support=True,
         verification_provider=provider, verification_model=model,
+        review_instruction=review_instruction,
         attribution_context=attribution_context, timeout_seconds=LIMITS["timeout_seconds"])
     try:
         async with asyncio.timeout(LIMITS["timeout_seconds"]):
@@ -651,6 +679,37 @@ async def _verify_unit(
         else:
             reason = "The verification checks disagreed. Review the cited passage."
     return {**unit, "status": status, "reason": reason[:2048]}
+
+
+async def _confirm_scope(
+    unit: dict[str, Any], documents: list[Document], attribution_context: str, *,
+    provider: str, model: str, analyze_fn: ClaimsAnalyzeCallable,
+) -> dict[str, Any]:
+    """Use a blind second assessment for complex prose and break only approval ties."""
+    async def assess(instruction: str) -> dict[str, Any]:
+        return await _verify_unit(unit, documents, attribution_context, provider=provider, model=model,
+                                  analyze_fn=analyze_fn, review_instruction=instruction)
+
+    first = await assess("")
+    if first["status"] == "error" or not needs_confirmation(unit["text"]):
+        return first
+    second = await assess(
+        "Start with the cited source. For each assertion identify the shortest passage establishing "
+        "the exact object, actor, scope and condition. A cut-off reference cannot supply a missing name. "
+        "Test a concrete counterexample before accepting or rejecting a paraphrase."
+    )
+    if second["status"] == "error" or first["status"] == second["status"]:
+        return second
+    if "supported" not in (first["status"], second["status"]):
+        return first if first["status"] == "unsupported" else second
+    third = await assess(
+        "Audit both possible readings independently. Identify the precise difference that would "
+        "invalidate the statement. If there is none, accept an equivalent paraphrase. If a material "
+        "link is missing or ambiguous, use nei. Every asserted relationship must be established."
+    )
+    if third["status"] == "contradicted" and "contradicted" not in (first["status"], second["status"]):
+        return first if first["status"] == "unsupported" else second
+    return third
 
 
 def _receipt_evidence(evidence: Mapping[str, Any], findings: list[dict[str, Any]]) -> dict[str, Any]:
@@ -742,6 +801,26 @@ def _independent_claims(text: str) -> list[str]:
     return parts
 
 
+def _contributor_comparison(unit: dict[str, Any], evidence: Mapping[str, Any]) -> list[tuple[str, list[str]]]:
+    """Partition a contrast only when two explicit bylines account for every citation."""
+    ids = unit["evidence_ids"]
+    parts = re.split(r",\s+(?:while|whereas)\s+", _CITATIONS.sub("", unit["text"]).strip())
+    if len(parts) != 2 or len(ids) < 2:
+        return []
+    grouped = []
+    for part in parts:
+        match = _ATTRIBUTION.match(re.sub(r"^(?:Yes|No)\.\s+", "", part))
+        if not match:
+            return []
+        person = re.compile(r"(?<!\w)" + re.escape(match["name"]) + r"(?!\w)", re.IGNORECASE)
+        own = [key for key in ids if person.search(evidence[key].get("contributor_heading") or "")]
+        if not own:
+            return []
+        grouped.append((part, own))
+    left, right = (set(keys) for _, keys in grouped)
+    return grouped if left.isdisjoint(right) and left | right == set(ids) else []
+
+
 def _contributor_conflict(unit: dict[str, Any], evidence: Mapping[str, Any]) -> str | None:
     """Reject a named writer borrowing another byline, without inferring support from a name."""
     for match in _ATTRIBUTION.finditer(unit["text"]):
@@ -797,14 +876,22 @@ async def verify_cited_text(
             return {**unit, "status": "not_checked", "reason": error}
         if analyze_fn is None:
             return {**unit, "status": "not_checked", "reason": "judge_unavailable"}
-        if conflict := _contributor_conflict(unit, evidence_by_id):
+        comparison = _contributor_comparison(unit, evidence_by_id)
+        if not comparison and (conflict := _contributor_conflict(unit, evidence_by_id)):
             return {**unit, "status": "unsupported", "reason": conflict}
-        parts = _independent_claims(unit["text"])
+        parts = comparison or [(part, unit["evidence_ids"]) for part in _independent_claims(unit["text"])]
         if len(parts) > 4:
             return {**unit, "status": "not_checked", "reason": "Split this passage into separately cited sentences."}
         async with semaphore:
-            for part in parts:
-                checked = await _verify_unit({**unit, "text": part}, documents, attribution_context,
+            for part, ids in parts:
+                subunit = {**unit, "text": part, "evidence_ids": ids}
+                if comparison:
+                    documents, attribution_context, error = _evidence_for_unit(subunit, evidence_by_id)
+                    if error:
+                        return {**unit, "status": "not_checked", "reason": error}
+                    if conflict := _contributor_conflict(subunit, evidence_by_id):
+                        return {**unit, "status": "unsupported", "reason": conflict}
+                checked = await _confirm_scope(subunit, documents, attribution_context,
                     provider=provider, model=model, analyze_fn=analyze_fn)
                 if len(parts) == 1:
                     return checked

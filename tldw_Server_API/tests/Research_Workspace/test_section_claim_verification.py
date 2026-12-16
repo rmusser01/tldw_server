@@ -295,6 +295,7 @@ def test_v20_receipts_recheck_both_v21_rule_families(claim: str, current: bool) 
     ("propositions-v21", {3, 4, 5}),
     ("propositions-v22", {4, 5}),
     ("propositions-v23", {4}),
+    ("propositions-v24", {4}),
     ("propositions-v19", {0, 1, 2, 3, 4, 5}),
 ])
 async def test_protocol_upgrade_rechecks_only_affected_or_pending_units(version, expected, monkeypatch):
@@ -322,7 +323,7 @@ async def test_protocol_upgrade_rechecks_only_affected_or_pending_units(version,
     rows = saved["findings"]
     assert len(rows) == 6
     identity = {"provider": "openai", "model": "test"}
-    assert checks.verification_is_current(saved, text, evidence, **identity) is (version == "propositions-v23")
+    assert checks.verification_is_current(saved, text, evidence, **identity) is (version in {"propositions-v23", "propositions-v24"})
     rows[4].update(status="error", reason="judge_timeout")
     saved["coverage"].update(evaluated=5, supported=4, uncovered=1, complete=False)
     calls.clear()
@@ -336,7 +337,7 @@ async def test_protocol_upgrade_rechecks_only_affected_or_pending_units(version,
 
     result = await resume()
     assert sorted(calls) == sorted(rows[i]["text"] for i in expected)
-    assert result["context"]["support_protocol"] == "propositions-v23"
+    assert result["context"]["support_protocol"] == "propositions-v24"
     for i in set(range(6)) - expected:
         assert result["findings"][i] == rows[i]
     calls.clear()
@@ -728,3 +729,35 @@ async def test_section_adapter_uses_owned_credential_and_strict_raw_completion()
                                        settings=settings, provider_credentials=credential, chat_fn=chat)
     assert result["findings"][0]["status"] == "contradicted"
     assert result["coverage"]["complete"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("gap", [0, 1])
+async def test_contiguous_extraction_keeps_whole_citations_within_shared_budget(gap):
+    from tldw_Server_API.app.core.Claims_Extraction.citation_support import verify_cited_text
+    from tldw_Server_API.app.core.Research_Workspace.section_verification import verify_section_batches
+    from tldw_Server_API.tests.Claims.test_citation_support import response
+
+    first, last = "a" * 9500, "b" * 9500
+    source = first + " " * gap + last
+    section = {"title": "References", "media_id": 1, "source_id": "s", "navigation_version": "v",
+               "batches": [{"status": "completed", "evidence": [
+                   {"id": "E1.1.1", "claim": "The notes list sources.", "start_char": 0,
+                    "end_char": len(first), "quote": first},
+                   {"id": "E1.1.2", "claim": "The notes list sources.", "start_char": len(first) + gap,
+                    "end_char": len(source), "quote": last}]}]}
+    seen = []
+
+    async def verify(batch, field, text, evidence, title):
+        def analyze(provider, claim, prompt, *args, **kwargs):
+            seen.append(prompt)
+            return response()
+        batch[field] = await verify_cited_text(text, evidence, provider="openai", model="test", analyze_fn=analyze)
+
+    await verify_section_batches(section, {"content": source}, verify)
+    finding, = section["batches"][0]["claim_verification"]["findings"]
+    assert finding["status"] == ("not_checked" if gap else "supported")
+    if not gap:
+        assert all(part in seen[0] for part in (first, last, "E1.1.1", "E1.1.2"))
+    else:
+        assert not seen

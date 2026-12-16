@@ -51,14 +51,18 @@ def without_echoed_passages(claim: str, passages: list[str]) -> str:
     return match[1].rstrip() if passages == labels else claim
 
 
-def batch_claim_text(batch: dict[str, Any], *, repair_resolved: set[str] | None = None) -> str:
-    """Build verification text and optionally repair matching labels in source-checked rows."""
+def _claim_groups(batch: dict[str, Any]) -> dict[tuple[str, ...], list[dict[str, Any]]]:
     groups: dict[tuple[str, ...], list[dict[str, Any]]] = {}
     for item in batch.get("evidence", []):
         fields = tuple(str(item.get(key) or "") for key in ("claim", "author", "interpretation", "limitations"))
         groups.setdefault(fields, []).append(item)
+    return groups
+
+
+def batch_claim_text(batch: dict[str, Any], *, repair_resolved: set[str] | None = None) -> str:
+    """Build verification text and optionally repair matching labels in source-checked rows."""
     lines = []
-    for (claim, author, interpretation, limitations), items in groups.items():
+    for (claim, author, interpretation, limitations), items in _claim_groups(batch).items():
         # Existing drafts may still contain temporary labels alongside saved evidence IDs.
         text = without_echoed_passages(claim, [item.get("source_span_id", "") for item in items])
         ids = [item["id"] for item in items]
@@ -73,6 +77,33 @@ def batch_claim_text(batch: dict[str, Any], *, repair_resolved: set[str] | None 
     return "\n\n".join(lines)
 
 
+def _compact_extraction_context(
+    batch: dict[str, Any], contexts: list[dict[str, Any]], evidence: dict[str, dict[str, Any]],
+) -> None:
+    """Bind contiguous extraction spans to one source projection without changing chapter evidence."""
+    from tldw_Server_API.app.core.Claims_Extraction.citation_support import _evidence_for_unit
+
+    for items in _claim_groups(batch).values():
+        ids = [item["id"] for item in items]
+        if len(ids) < 2 or not all(key in evidence for key in ids):
+            continue
+        rows = [evidence[key] for key in ids]
+        _, _, error = _evidence_for_unit({"evidence_ids": ids}, evidence)
+        if error != "cited_evidence_limit":
+            continue
+        # The map was resolved from one section and snapshot. A gap would bring
+        # uncited material or a neighbouring byline into the shared projection.
+        if any(a["end_char"] != b["start_char"] for a, b in zip(rows, rows[1:])):
+            continue
+        shared = render_attribution_context(
+            contexts, rows[0]["start_char"], rows[-1]["end_char"], tabulate_footnotes=True,
+        )
+        if any(row["attribution_context"] for row in rows) and (not shared or '"omitted":true' in shared):
+            continue
+        for key, row in zip(ids, rows):
+            evidence[key] = {**row, "attribution_context": shared, "extraction_group": ids}
+
+
 async def verify_section_batches(section: dict[str, Any], snapshot: dict[str, Any], verify: Any) -> dict[str, Any]:
     """Check completed extraction claims while retaining failed or unread portions."""
     evidence = section_evidence_map(section, snapshot)
@@ -80,6 +111,7 @@ async def verify_section_batches(section: dict[str, Any], snapshot: dict[str, An
         if batch["status"] != "completed":
             continue
         own_evidence = {item["id"]: evidence[item["id"]] for item in batch.get("evidence", []) if item["id"] in evidence}
+        _compact_extraction_context(batch, section.get("attribution_contexts", []), own_evidence)
         batch["verification_text"] = batch_claim_text(batch, repair_resolved=set(own_evidence))
         await verify(batch, "claim_verification", batch["verification_text"], own_evidence,
                      f"{section['title']}, extracted claims in portion {index}")

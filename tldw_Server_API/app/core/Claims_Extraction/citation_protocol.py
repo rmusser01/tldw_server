@@ -2,7 +2,9 @@
 
 import re
 
-SUPPORT_PROTOCOL = "propositions-v23"
+from .citation_syntax import CITATION_RUN
+
+SUPPORT_PROTOCOL = "propositions-v24"
 _COUNT = r"(?:\d{1,3}(?:,\d{3})+|\d+)"
 ORDERED_COUNTS = re.compile(
     r"\b([A-Z]{2,12})\s+and\s+(?:the\s+)?([A-Z]{2,12})\s+"
@@ -28,9 +30,27 @@ def needs_scope_comparison(text: str) -> bool:
     return bool(_SCOPE.search(text))
 
 
+def needs_confirmation(text: str) -> bool:
+    """Double-check complex summary prose, not short claims or structured extraction fields."""
+    if any(field in text for field in ("Attributed to:", "Interpretation:", "Limitations:")):
+        return False
+    prose = CITATION_RUN.sub("", text).strip()
+    return needs_scope_comparison(prose) and (len(prose) >= 120 or bool(re.search(r"\b(?:every|any)\b", prose)))
+
+
+def revised_scope(text: str) -> bool:
+    """Identify claims affected by the revised comparison and editorial guidance."""
+    return bool(re.search(r"\b(?:would|argues|byline|attributed|whereas|while)\b", text, re.I))
+
+
 def compatible_finding(protocol: str | None, text: str) -> bool:
     """Admit only known protocols and only outside all subsequent change sets."""
     if protocol == SUPPORT_PROTOCOL:
+        return True
+    if (needs_confirmation(text) or revised_scope(text)
+            or re.search(r"\b(?:chapter\s+\d+|consent|permission)\b|(?:[A-Z]\.){2,}", text, re.I)):
+        return False
+    if protocol == "propositions-v23":
         return True
     if ORDERED_COUNTS.search(text):
         return False
