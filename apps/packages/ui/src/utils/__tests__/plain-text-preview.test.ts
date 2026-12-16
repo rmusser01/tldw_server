@@ -5,6 +5,9 @@ import { markdownLineToPlainText, toChatMatchPreview, toPlainPreview, toSearchRe
 
 describe("markdownLineToPlainText", () => {
   it.each([
+    ["List<T> and Map<Key, Value>", "List<T> and Map<Key, Value>"],
+    ["Use List<String> here<br/>next", "Use List<String> here next"],
+    ["Try `<b>**exact**</b>`", "Try <b>**exact**</b>"],
     ["# Heading", "Heading"],
     ["###   Deep heading ##", "Deep heading"],
     ["**Mood:** calm", "Mood: calm"],

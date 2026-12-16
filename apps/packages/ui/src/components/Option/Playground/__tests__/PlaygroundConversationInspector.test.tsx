@@ -39,7 +39,7 @@ describe("Horizon 1.2: 3-View Conversation Inspector (Context | Usage & Cost | E
       role: "assistant" as const,
       name: "custom-local-unpriced-model",
       modelName: "custom-unpriced-v9",
-      message: "<think>Checking notes</think>Here is the summary.",
+      message: "<think>Checking notes</think>## Summary\n- [x] See **the plan**.<reason>unfinished",
       generationInfo: {
         usage: {
           prompt_tokens: 420,
@@ -104,6 +104,9 @@ describe("Horizon 1.2: 3-View Conversation Inspector (Context | Usage & Cost | E
     expect(items[0]).toHaveAttribute("data-message-id", "msg-a-1")
     expect(items[1]).toHaveAttribute("data-message-id", "msg-u-1")
     expect(within(items[0]).getByRole("button", { name: "Copy turn content" })).toHaveClass("size-7")
+    expect(within(items[0]).getByText("Summary See the plan.")).toBeVisible()
+    expect(items[0]).not.toHaveTextContent("unfinished")
+    expect(items[0]).not.toHaveTextContent("Checking notes")
     // Tool call + reasoning indicators visible and expandable
     expect(within(items[0]).getByText(/1 tool call/i)).toBeInTheDocument()
     expect(within(items[0]).getByText(/Thinking/i)).toBeInTheDocument()

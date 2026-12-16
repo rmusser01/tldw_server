@@ -1359,7 +1359,7 @@ export function HistorySelectionReview({
                 ).map((node) => (
                   <li key={node.id} className="truncate">
                     {`${roleLabel(node.role)} · ${
-                      plainHistoryPreview(node.preview) ||
+                      plainHistoryPreview(node.preview, node.role) ||
                       (node.assets?.length
                         ? text("imageOnly", "Image or attachment only")
                         : text("emptyMessage", "Empty message"))
@@ -1464,7 +1464,7 @@ export function HistorySelectionReview({
                 const node = nodes[item.index]
                 const position = included.indexOf(node.id)
                 const preview =
-                  plainHistoryPreview(node.preview) ||
+                  plainHistoryPreview(node.preview, node.role) ||
                   (node.assets?.length
                     ? text("imageOnly", "Image or attachment only")
                     : text("emptyMessage", "Empty message"))

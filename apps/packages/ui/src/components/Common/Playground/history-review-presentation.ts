@@ -14,19 +14,7 @@ import { latestHistoryTipId, resolveHistorySelection } from "@/utils/history-sel
 // Shared with the newest-path walk (utils/newest-leaf-path.ts).
 export { chronologicalHistoryNodes } from "@/utils/newest-leaf-path"
 
-/** A one-line, plain-text preview of message text that may contain markdown. */
-export const plainHistoryPreview = (value: string | null | undefined): string =>
-  (value ?? "")
-    .replace(/```[^\n]*/g, " ")
-    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-    // HTML tags only, so "List<String>" keeps its text.
-    .replace(/<\/?(?:a|b|blockquote|br|code|div|em|h[1-6]|hr|i|img|li|ol|p|pre|s|span|strong|sub|sup|table|td|th|tr|u|ul)\b[^>]*>/gi, " ")
-    .replace(/^[ \t]{0,3}(?:#{1,6}|>+|[-*+]|\d+[.)])[ \t]+/gm, "")
-    .replace(/\*\*|__|~~|`/g, "")
-    .replace(/(^|[\s(])[*_](?=\S)([^*_\n]*?\S)[*_](?=$|[\s).,!?:;])/g, "$1$2")
-    .replace(/\s+/g, " ")
-    .trim()
+export { toChatTurnPreview as plainHistoryPreview } from "@/utils/plain-text-preview"
 
 /** How many earlier user turns or alternative replies make the controls worth showing. */
 export const hasReviewableHistory = (nodes: readonly HistoryNodeV1[]): boolean => {

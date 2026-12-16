@@ -1,4 +1,5 @@
 import React from "react"
+import { toChatTurnPreview } from "@/utils/plain-text-preview"
 import { useTranslation } from "react-i18next"
 import {
   Activity,
@@ -103,9 +104,6 @@ const extractThinkingText = (msg: InspectorMessageLike): string | null => {
   }
   return null
 }
-
-const stripThinkingTags = (text: string): string =>
-  text.replace(/<think>[\s\S]*?<\/think>/gi, "").trim()
 
 type TurnUsageMetrics = {
   messageId: string
@@ -675,8 +673,8 @@ export const PlaygroundConversationInspector: React.FC<
                     )
                     const toolCalls = msg.toolCalls || msg.tool_calls || []
                     const thinkingText = extractThinkingText(msg)
-                    const previewText = stripThinkingTags(
-                      String(msg.message || "")
+                    const previewText = toChatTurnPreview(
+                      msg.message, isAssistant ? "assistant" : "user"
                     )
                     const timestamp = formatTimestamp(msg.createdAt)
                     const isExpanded = Boolean(expandedExchangeIds[messageId])
@@ -737,7 +735,7 @@ export const PlaygroundConversationInspector: React.FC<
                         </div>
 
                         {previewText && (
-                          <p className="mt-1.5 line-clamp-3 whitespace-pre-wrap text-caption leading-relaxed text-text">
+                          <p className="mt-1.5 line-clamp-3 [overflow-wrap:anywhere] text-caption leading-relaxed text-text">
                             {previewText}
                           </p>
                         )}

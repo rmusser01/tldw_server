@@ -656,6 +656,20 @@ describe("choosing what the AI sees (CC-04)", () => {
     expect(screen.queryByText(/Path position|saved interpretation|Complete source/)).toBeNull()
   })
 
+  it("formats the same assistant preview in included and hidden history", () => {
+    const nodes = twoExchanges.map(node => node.id === "a1"
+      ? { ...node, preview: "<reason>private</reason>## Plan\n- [x] **Ready**" }
+      : node)
+    const full = readySelection(nodes, { kind: "after_message", message_id: "a2" })
+    const { rerender } = render(<HistorySelectionReview selection={full} />)
+    fireEvent.click(screen.getByRole("button", { name: "Review conversation history" }))
+    expect(screen.getByText("Assistant · Plan Ready")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Start fresh" }))
+    rerender(<HistorySelectionReview selection={readySelection(nodes, { kind: "empty" })} />)
+    const hidden = screen.getByRole("list", { name: "Earlier messages, hidden from the AI" })
+    expect(within(hidden).getByText("Assistant · Plan Ready")).toBeInTheDocument()
+  })
+
   it("Start fresh hides earlier messages, then moves focus to Restore all", () => {
     const full = readySelection(twoExchanges, { kind: "after_message", message_id: "a2" })
     const { rerender } = render(<HistorySelectionReview selection={full} />)

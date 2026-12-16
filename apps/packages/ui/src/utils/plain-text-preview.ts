@@ -11,6 +11,8 @@
  * long the line is.
  */
 
+import { removeReasoning } from '@/libs/reasoning'
+
 const DEFAULT_MAX_LENGTH = 140
 /** How much of a line is read, as a multiple of the preview length. */
 const SCAN_FACTOR = 4
@@ -75,11 +77,9 @@ export const markdownLineToPlainText = (line: string, preserveSearchText = false
   const linkLabel = (_match: string, label: string, target: string): string =>
     preserveSearchText && target ? `${label} (${holdLiteral(target)})` : label
   const source = line.slice(0, MAX_LINE_SCAN).trim()
-  const held = preserveSearchText
-    ? source.replace(ESCAPE_OR_CODE, (_match, escaped: string | undefined, code: string) =>
-        escaped ? holdCharacter(escaped) : holdLiteral(code)
-      )
-    : source.replace(ESCAPED_CHARACTER, (_match, character: string) => holdCharacter(character))
+  const held = source.replace(ESCAPE_OR_CODE, (_match, escaped: string | undefined, code: string) =>
+    escaped ? holdCharacter(escaped) : holdLiteral(code)
+  )
   const blocks = held
     .replace(/^#{1,6}\s+/, '')
     .replace(/\s+#+\s*$/, '')
@@ -89,8 +89,12 @@ export const markdownLineToPlainText = (line: string, preserveSearchText = false
     .replace(/^\[[ xX]\]\s+/, '')
   return tableRowToText(blocks)
     .replace(AUTOLINK, (_match, target: string) => preserveSearchText ? holdLiteral(target) : target)
-    .replace(HTML_TAG, (tag) => preserveSearchText ? holdLiteral(tag) : ' ')
-    .replace(INLINE_CODE, '$1')
+    .replace(HTML_TAG, (tag, offset: number, text: string) => {
+      // A type argument in List<String> is part of the text, unlike a line break in word<br/>.
+      const typeArgument = offset > 0 && /\w/.test(text[offset - 1]) &&
+        /^<[A-Z]\w*(?:,\s*[A-Z]\w*)*>$/.test(tag) && !/^<(?:a|b|br|div|em|i|p|s|span|strong|u)>$/i.test(tag)
+      return preserveSearchText || typeArgument ? holdLiteral(tag) : ' '
+    })
     .replace(/\[\[([^\]]+)\]\]/g, replaceWikilink)
     .replace(IMAGE, linkLabel)
     .replace(LINK, linkLabel)
@@ -183,6 +187,15 @@ export const toPlainPreview = (markdown: string, options: PlainPreviewOptions = 
     parts.push(text)
   }
   return parts.length ? clip(parts.join(' '), maxLength, input.length > scanLimit) : ''
+}
+
+/** The inspector and history chooser display excerpts. The original turn stays available for copying. */
+export const toChatTurnPreview = (value: string | null | undefined, role?: string): string => {
+  const text = value ?? ''
+  return toPlainPreview(role === 'assistant' ? removeReasoning(text) : text, {
+    maxLength: 280,
+    multiline: true
+  })
 }
 
 /** Search result cards can match terms after a title, in code or in a link target. */
