@@ -864,3 +864,43 @@ async def test_abort_discards_already_buffered_speech(monkeypatch) -> None:
     finally:
         await session.close()
     assert [frame async for frame in stream] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_abort_realtime_session_stops_sender_and_suppresses_close_errors() -> None:
+    """Overlap finish timeouts/failures abort the sender before tts_done and ignore close errors."""
+    from tldw_Server_API.app.api.v1.endpoints.audio import audio_streaming
+
+    sender_stopped = asyncio.Event()
+    close_calls = 0
+
+    class FailingSession:
+        drain_timeout = 0.01
+
+        async def finish(self):
+            await asyncio.sleep(5)
+
+        async def close(self):
+            nonlocal close_calls
+            close_calls += 1
+            raise RuntimeError("backend already disconnected")
+
+    async def sender_loop():
+        try:
+            await asyncio.Event().wait()
+        finally:
+            sender_stopped.set()
+
+    session = FailingSession()
+    sender_task = asyncio.create_task(sender_loop())
+    await asyncio.sleep(0)
+
+    with pytest.raises(TimeoutError):
+        await audio_streaming._finish_realtime_session(session, sender_task)
+    assert not sender_task.done()
+
+    await audio_streaming._abort_realtime_session(session, sender_task)
+    assert close_calls == 1
+    assert sender_stopped.is_set()
+    assert sender_task.done()

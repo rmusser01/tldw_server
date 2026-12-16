@@ -283,10 +283,13 @@ async def _abort_realtime_session(session: Any, sender: Optional[asyncio.Task]) 
     try:
         if session is not None:
             close = getattr(session, "close", None)
-            if callable(close):
-                await close()
-            else:
-                await session.finish()
+            try:
+                if callable(close):
+                    await close()
+                else:
+                    await session.finish()
+            except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS as exc:
+                logger.debug("realtime session abort close failed error_type={}", type(exc).__name__)
     finally:
         if sender is not None:
             await _await_child_task(sender)
@@ -3053,6 +3056,7 @@ async def websocket_audio_chat_stream(
                         await _finish_realtime_session(overlap_session, overlap_sender_task)
                     except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS as overlap_finish_exc:
                         logger.debug(f"audio.chat.stream overlap finish failed: {overlap_finish_exc}")
+                        await _abort_realtime_session(overlap_session, overlap_sender_task)
                     finally:
                         if _outer_stream:
                             try:
