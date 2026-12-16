@@ -215,7 +215,7 @@ def test_tools_execute_with_api_key_and_role_permission_allows_200(tmp_path, mon
             "reason": None,
         }
 
-    from tldw_Server_API.app.services.mcp_hub_workspace_root_resolver import (
+    from tldw_Server_API.app.core.Sandbox.workspace_root_resolver import (
         McpHubWorkspaceRootResolver,
     )
 

@@ -44,6 +44,9 @@ from tldw_Server_API.app.core.Provider_Credentials.user_provider_secrets import 
     encrypt_byok_payload,
     key_hint_for_api_key,
 )
+from tldw_Server_API.app.core.Sandbox.workspace_root_resolver import (
+    McpHubWorkspaceRootResolver,
+)
 from tldw_Server_API.app.core.Utils.path_utils import safe_join
 from tldw_Server_API.app.services.mcp_hub_external_access_resolver import (
     McpHubExternalAccessResolver,
@@ -53,9 +56,6 @@ from tldw_Server_API.app.services.mcp_hub_external_auth_service import (
 )
 from tldw_Server_API.app.services.mcp_hub_external_legacy_inventory import (
     McpHubExternalLegacyInventoryService,
-)
-from tldw_Server_API.app.services.mcp_hub_workspace_root_resolver import (
-    McpHubWorkspaceRootResolver,
 )
 
 

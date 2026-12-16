@@ -15,11 +15,11 @@ from mcp_unified.profiles.path_grants import (
 
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.repos.mcp_hub_repo import McpHubRepo
+from tldw_Server_API.app.core.Sandbox.workspace_root_resolver import McpHubWorkspaceRootResolver
 from tldw_Server_API.app.services.mcp_hub_multi_root_path_service import (
     McpHubMultiRootPathService,
 )
 from tldw_Server_API.app.services.mcp_hub_path_scope_service import McpHubPathScopeService
-from tldw_Server_API.app.services.mcp_hub_workspace_root_resolver import McpHubWorkspaceRootResolver
 
 _FILESYSTEM_CAPABILITIES = frozenset({"filesystem.read", "filesystem.write", "filesystem.delete"})
 _PATH_GRANT_ACTIONS = FILE_POLICY_ACTIONS

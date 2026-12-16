@@ -43,7 +43,7 @@ from mcp_unified.interfaces.file_policy_actions import get_file_policy_action_me
 from mcp_unified.interfaces.path_scope import PathScopeCandidate
 from pathspec.patterns.gitwildmatch import GitWildMatchPatternError
 
-from tldw_Server_API.app.services.mcp_hub_workspace_root_resolver import (
+from tldw_Server_API.app.core.Sandbox.workspace_root_resolver import (
     McpHubWorkspaceRootResolver,
 )
 

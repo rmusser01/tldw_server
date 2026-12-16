@@ -110,6 +110,7 @@ from tldw_Server_API.app.core.VN_Platform.idempotency import (
     canonical_multipart_payload_hash,
     canonical_payload_hash,
 )
+from tldw_Server_API.app.services import storage_quota_service
 from tldw_Server_API.app.services.storage_quota_service import get_storage_service
 
 router = APIRouter(
@@ -2345,6 +2346,8 @@ async def get_generation_preflight(
     return await populate_preflight_storage(
         preflight,
         items,
+        # Looked up per request so tests that patch storage_quota_service.get_storage_service still apply.
+        storage_service_provider=lambda: storage_quota_service.get_storage_service(),
         owner_user_id=service.owner_user_id,
         pack_id=pack_id,
     )

@@ -835,6 +835,7 @@ async def test_notify_command_replays_reconciled_database_event_without_new_mark
         webhook_event_producer=producer,
     )
     reconciler = PendingIncidentEventReconciler(
+        ops=system_ops,
         repository=sqlite_repo.repository,
         key_ring_result=WebhookKeyRingLoadResult(
             ring=ring,
@@ -990,6 +991,7 @@ async def test_notify_command_replays_after_incident_deletion(
         webhook_event_producer=producer,
     )
     reconciler = PendingIncidentEventReconciler(
+        ops=system_ops,
         repository=sqlite_repo.repository,
         key_ring_result=WebhookKeyRingLoadResult(
             ring=ring,
@@ -1445,6 +1447,7 @@ async def test_notify_reconciler_race_converges_identical_marker(
             webhook_event_producer=competitor,
         )
         reconciler = PendingIncidentEventReconciler(
+            ops=system_ops,
             repository=sqlite_repo.repository,
             key_ring_result=WebhookKeyRingLoadResult(
                 ring=ring,
@@ -1477,6 +1480,7 @@ async def test_notify_reconciler_race_converges_identical_marker(
     assert len(_markers(store_path)) == 1
 
     reconciler = PendingIncidentEventReconciler(
+        ops=system_ops,
         repository=sqlite_repo.repository,
         key_ring_result=WebhookKeyRingLoadResult(
             ring=ring,
@@ -1545,6 +1549,7 @@ async def test_notify_reconciler_conflicting_race_retains_losing_marker(
             webhook_event_producer=competitor,
         )
         reconciler = PendingIncidentEventReconciler(
+            ops=system_ops,
             repository=sqlite_repo.repository,
             key_ring_result=WebhookKeyRingLoadResult(
                 ring=ring,
@@ -1577,6 +1582,7 @@ async def test_notify_reconciler_conflicting_race_retains_losing_marker(
     assert len(markers) == 1
     assert markers[0].source_request_id == "request-conflicting-reader"
     reconciler = PendingIncidentEventReconciler(
+        ops=system_ops,
         repository=sqlite_repo.repository,
         key_ring_result=WebhookKeyRingLoadResult(
             ring=ring,

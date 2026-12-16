@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 from typing import Any
 
-from tldw_Server_API.app.services.mcp_hub_workspace_root_resolver import (
+from tldw_Server_API.app.core.Sandbox.workspace_root_resolver import (
     McpHubWorkspaceRootResolver,
 )
 

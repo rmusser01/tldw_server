@@ -307,8 +307,11 @@ async def _build_runtime_components() -> _RuntimeComponents:
         ),
         metrics=metrics,
     )
+    from tldw_Server_API.app.services import admin_system_ops_service
+
     incident_reconciler = PendingIncidentEventReconciler(
         repository=reconciler_repository,
+        ops=admin_system_ops_service,
         key_ring_result=key_ring_result,
         settings=settings,
         delivery_id_factory=lambda: str(uuid4()),

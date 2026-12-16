@@ -7,6 +7,7 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
+from types import ModuleType
 from typing import TYPE_CHECKING, cast
 from uuid import uuid4
 
@@ -50,6 +51,7 @@ class PendingIncidentEventReconciler:
         self,
         *,
         repository: AdminWebhookRepository,
+        ops: ModuleType,
         key_ring_result: WebhookKeyRingLoadResult,
         settings: AdminWebhookSettings,
         delivery_id_factory: Callable[[], str],
@@ -62,6 +64,8 @@ class PendingIncidentEventReconciler:
         if crash_injector is not None and not callable(crash_injector):
             raise TypeError("crash injector must be callable")
         self._repository = repository
+        # The services module that owns the incident store; read at call time so patches on it still apply.
+        self._ops = ops
         self._key_ring_result = key_ring_result
         self._settings = settings
         self._store_path = store_path
@@ -82,7 +86,7 @@ class PendingIncidentEventReconciler:
             injector(point)
 
     def _active_store_path(self) -> Path:
-        from tldw_Server_API.app.services import admin_system_ops_service as system_ops
+        system_ops = self._ops
 
         return self._store_path or system_ops._STORE_PATH
 
@@ -108,7 +112,7 @@ class PendingIncidentEventReconciler:
         self,
         limit: int,
     ) -> tuple[tuple[PendingIncidentWebhookMarker, ...], int]:
-        from tldw_Server_API.app.services import admin_system_ops_service as system_ops
+        system_ops = self._ops
 
         store_path = self._active_store_path()
         with system_ops._STORE_LOCK, system_ops._store_file_lock(store_path=store_path):
@@ -169,7 +173,7 @@ class PendingIncidentEventReconciler:
         *,
         reason_code: WebhookErrorCode,
     ) -> None:
-        from tldw_Server_API.app.services import admin_system_ops_service as system_ops
+        system_ops = self._ops
 
         store_path = self._active_store_path()
         expected_record = expected.to_store_record()
@@ -195,7 +199,7 @@ class PendingIncidentEventReconciler:
         raise WebhookError(WebhookErrorCode.PRECONDITION_FAILED)
 
     def _remove_exact_sync(self, expected: PendingIncidentWebhookMarker) -> None:
-        from tldw_Server_API.app.services import admin_system_ops_service as system_ops
+        system_ops = self._ops
 
         store_path = self._active_store_path()
         with system_ops._STORE_LOCK, system_ops._store_file_lock(store_path=store_path):
