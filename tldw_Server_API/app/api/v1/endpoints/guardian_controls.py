@@ -23,12 +23,13 @@ Routes:
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from loguru import logger
 
+import tldw_Server_API.app.api.v1.API_Deps.guardian_deps as _guardian_deps
+import tldw_Server_API.app.core.Moderation.family_wizard_materializer as _family_wizard_materializer
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.guardian_deps import (
     get_guardian_db_for_user,
 )
-from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.api.v1.schemas.guardian_schemas import (
     DetailResponse,
     DissolveRequest,
@@ -42,10 +43,12 @@ from tldw_Server_API.app.api.v1.schemas.guardian_schemas import (
     SupervisionAuditList,
     SupervisionAuditResponse,
 )
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, User
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.core.DB_Management.Guardian_DB import GuardianDB
-import tldw_Server_API.app.api.v1.API_Deps.guardian_deps as _guardian_deps
-import tldw_Server_API.app.core.Moderation.family_wizard_materializer as _family_wizard_materializer
+from tldw_Server_API.app.core.DB_Management.guardian_relationship_index import (
+    guardian_relationships,
+    participant_relationships,
+)
 
 router = APIRouter()
 
@@ -54,6 +57,13 @@ router = APIRouter()
 
 def _user_id(user: User) -> str:
     return str(user.id)
+
+
+def _participant_relationship(db: GuardianDB, uid: str, relationship_id: str):
+    matches = participant_relationships(db, uid, relationship_id=relationship_id)
+    if not matches:
+        raise HTTPException(status_code=404, detail="Relationship not found")
+    return matches[0]
 
 
 # ── Relationships ────────────────────────────────────────────
@@ -111,9 +121,9 @@ def list_relationships(
     """List guardian relationships for the current user."""
     uid = _user_id(user)
     if role == "dependent":
-        rels = db.get_relationships_for_dependent(uid, status=filter_status)
+        rels = [rel for _, rel in participant_relationships(db, uid, status=filter_status)]
     else:
-        rels = db.get_relationships_for_guardian(uid, status=filter_status)
+        rels = guardian_relationships(db, uid, status=filter_status)
     items = [
         GuardianRelationshipResponse(
             id=r.id,
@@ -141,12 +151,8 @@ def get_relationship(
     db: GuardianDB = Depends(get_guardian_db_for_user),
 ):
     """Get relationship details (must be guardian or dependent)."""
-    rel = db.get_relationship(relationship_id)
-    if not rel:
-        raise HTTPException(status_code=404, detail="Relationship not found")
     uid = _user_id(user)
-    if rel.guardian_user_id != uid and rel.dependent_user_id != uid:
-        raise HTTPException(status_code=403, detail="Not authorized for this relationship")
+    _, rel = _participant_relationship(db, uid, relationship_id)
     return GuardianRelationshipResponse(
         id=rel.id,
         guardian_user_id=rel.guardian_user_id,
@@ -170,25 +176,25 @@ def accept_relationship(
     db: GuardianDB = Depends(get_guardian_db_for_user),
 ):
     """Dependent accepts the guardian relationship (gives consent)."""
-    rel = db.get_relationship(relationship_id)
-    if not rel:
-        raise HTTPException(status_code=404, detail="Relationship not found")
-    if rel.dependent_user_id != _user_id(user):
+    uid = _user_id(user)
+    owner, rel = _participant_relationship(db, uid, relationship_id)
+    if rel.dependent_user_id != uid:
         raise HTTPException(status_code=403, detail="Only the dependent can accept")
-    ok = db.accept_relationship(relationship_id)
+    ok = owner.accept_relationship(relationship_id)
     if not ok:
         raise HTTPException(status_code=400, detail="Cannot accept (may already be active or dissolved)")
-    materialization_db = db
-    if rel.guardian_user_id != _user_id(user):
+    materialization_db = owner
+    # Legacy single-store installs can have the consent row in the dependent store.
+    if rel.guardian_user_id != uid and owner is db:
         materialization_db = _guardian_deps.get_guardian_db_for_user_id(rel.guardian_user_id)
     materialization_result = _family_wizard_materializer.materialize_pending_plans_for_relationship(
         db=materialization_db,
         relationship_id=relationship_id,
         actor_user_id=_user_id(user),
     )
-    db.log_action(
+    owner.log_action(
         relationship_id=relationship_id,
-        actor_user_id=_user_id(user),
+        actor_user_id=uid,
         action="relationship_accepted",
         detail=(
             "consent_given "
@@ -207,17 +213,13 @@ def dissolve_relationship(
     db: GuardianDB = Depends(get_guardian_db_for_user),
 ):
     """Dissolve a guardian relationship (either party can dissolve)."""
-    rel = db.get_relationship(relationship_id)
-    if not rel:
-        raise HTTPException(status_code=404, detail="Relationship not found")
     uid = _user_id(user)
-    if rel.guardian_user_id != uid and rel.dependent_user_id != uid:
-        raise HTTPException(status_code=403, detail="Not authorized")
+    owner, _ = _participant_relationship(db, uid, relationship_id)
     reason = (body.reason if body else None) or "manual"
-    ok = db.dissolve_relationship(relationship_id, reason=reason)
+    ok = owner.dissolve_relationship(relationship_id, reason=reason)
     if not ok:
         raise HTTPException(status_code=400, detail="Cannot dissolve (may already be dissolved)")
-    db.log_action(
+    owner.log_action(
         relationship_id=relationship_id,
         actor_user_id=uid,
         action="relationship_dissolved",
@@ -464,15 +466,15 @@ def dependent_supervision_status(
 ):
     """Dependent user checks if they have active guardians and what's visible."""
     uid = _user_id(user)
-    rels = db.get_relationships_for_dependent(uid, status="active")
+    rels = participant_relationships(db, uid, status="active")
     if not rels:
         return {"supervised": False, "guardians": []}
     guardians = []
-    for rel in rels:
+    for owner, rel in rels:
         info = {"relationship_id": rel.id, "relationship_type": rel.relationship_type}
         if rel.dependent_visible:
             info["monitoring_active"] = True
-            policies = db.list_policies_for_relationship(rel.id, enabled_only=True)
+            policies = owner.list_policies_for_relationship(rel.id, enabled_only=True)
             info["policy_count"] = len(policies)
             info["categories"] = list({p.category for p in policies if p.category})
         guardians.append(info)

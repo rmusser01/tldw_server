@@ -29,11 +29,14 @@ from typing import Any
 from uuid import uuid4
 
 from loguru import logger
+
 from tldw_Server_API.app.core.DB_Management.db_path_utils import ensure_trusted_database_parent_dir
+from tldw_Server_API.app.core.DB_Management.guardian_relationship_index import register_relationship
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
     begin_immediate_if_needed,
     configure_sqlite_connection,
 )
+
 
 def _validate_regex_pattern(pattern: str) -> None:
     """Validate a regex pattern for ReDoS safety at creation time.
@@ -849,6 +852,7 @@ class GuardianDB:
         with self._lock:
             conn = self._connect()
             try:
+                conn.execute("BEGIN")
                 conn.execute(
                     """INSERT INTO guardian_relationships
                     (id, guardian_user_id, dependent_user_id, relationship_type,
@@ -866,6 +870,8 @@ class GuardianDB:
                         rel.created_at, rel.updated_at,
                     ),
                 )
+                register_relationship(conn, self.db_path, rel)
+                conn.commit()
                 return rel
             except sqlite3.IntegrityError as e:
                 raise ValueError(
