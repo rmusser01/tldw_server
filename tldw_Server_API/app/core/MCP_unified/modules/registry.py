@@ -84,6 +84,15 @@ class ModuleStatus(str, Enum):
     INACTIVE = "inactive"
     ERROR = "error"
 
+    @classmethod
+    def from_health(cls, status: HealthStatus) -> "ModuleStatus":
+        """Classify initial publication and monitored health consistently."""
+        if status == HealthStatus.HEALTHY:
+            return cls.ACTIVE
+        if status == HealthStatus.DEGRADED:
+            return cls.DEGRADED
+        return cls.INACTIVE
+
 
 @dataclass
 class ModuleRegistration:
@@ -122,7 +131,7 @@ class ModuleRegistry:
         self._module_instances: dict[str, BaseModule] = {}
         self._lock = asyncio.Lock()
         self._health_check_interval = health_check_interval
-        self._health_check_task = None
+        self._health_check_task: asyncio.Task[None] | None = None
         self._shutdown = False
 
         # Tool/Resource/Prompt to module mapping for fast lookup
@@ -237,7 +246,9 @@ class ModuleRegistry:
                 module = module_type(config)
                 registration.module_instance = module
                 await module.initialize()
-                await self._update_registries(module_id, module)
+                if not await self._update_registries(module_id, module):
+                    # A drain can be cancelled before it takes ownership of this ID.
+                    await self._remove_registration(registration)
             except asyncio.CancelledError:
                 await self._remove_registration(registration)
                 raise
@@ -299,8 +310,8 @@ class ModuleRegistry:
 
         return tool_registry, resource_registry, prompt_registry, workspace_digests
 
-    async def _update_registries(self, module_id: str, module: BaseModule) -> None:
-        """Publish the initialized instance together with its initial health and mappings."""
+    async def _update_registries(self, module_id: str, module: BaseModule) -> bool:
+        """Return whether the registry took ownership of the initialized instance."""
         async with self._lock:
             registration = self._modules.get(module_id)
         if registration is not None and registration.module_instance is module:
@@ -327,15 +338,18 @@ class ModuleRegistry:
                 or registration.module_instance is not module
                 or self._workspace_shutdowns
             ):
-                return
+                return False
             self._module_instances[module_id] = module
             registration.last_health_check = datetime.now(timezone.utc)
-            registration.status = ModuleStatus.ACTIVE if health.is_operational else ModuleStatus.DEGRADED
+            registration.status = ModuleStatus.from_health(health.status)
+            # Keep inactive instances for health recovery without displacing a live provider.
+            if not registration.is_operational():
+                return True
             self._merge_tool_mappings_locked(tools)
             self._resource_registry.update(resources)
             self._prompt_registry.update(prompts)
-            if health.is_operational:
-                self._publish_workspace_revisions_locked(module_id, module, state, digests)
+            self._publish_workspace_revisions_locked(module_id, module, state, digests)
+            return True
 
     def _retire_workspace_name_locked(self, name: str) -> None:
         if not isinstance(name, str):
@@ -642,12 +656,7 @@ class ModuleRegistry:
                         status = ModuleStatus.ERROR
                     else:
                         health_results[module_id] = result
-                        if result.status == HealthStatus.HEALTHY:
-                            status = ModuleStatus.ACTIVE
-                        elif result.status == HealthStatus.DEGRADED:
-                            status = ModuleStatus.DEGRADED
-                        else:
-                            status = ModuleStatus.INACTIVE
+                        status = ModuleStatus.from_health(result.status)
 
                     if (
                         registration is not snapshot[module_id]

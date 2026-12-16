@@ -214,6 +214,7 @@ async def test_shutdown_drains_initialization_without_publishing_or_leaking_the_
     finally:
         release.set()
         await asyncio.gather(start, drain)
+    assert isinstance(module, Module)  # nosec B101 - pytest assertion
     assert module.stops == 1
     assert await registry.list_registrations() == []
     assert await register(registry, "slow") is not None
@@ -233,3 +234,66 @@ async def test_continuous_invalidation_does_not_pin_a_lookup_or_cache_a_stale_de
     assert len(attempts) == 2
     monkeypatch.undo()
     assert await module.get_tool_def("unstable") is module.entries[0]
+
+
+@pytest.mark.parametrize(
+    ("health", "expected"),
+    [(HealthStatus.DEGRADED, "degraded"), (HealthStatus.UNHEALTHY, "inactive"), (HealthStatus.UNKNOWN, "inactive")],
+)
+async def test_registration_respects_health_at_publication_and_recovery(health, expected):
+    """An initialized provider can change health before its registry check."""
+
+    class ChangingModule(Module):
+        async def health_check(self):
+            return ModuleHealth(status=health if self._initialized else HealthStatus.HEALTHY)
+
+    registry = ModuleRegistry()
+    original = await register(registry, "shared")
+    await registry.register_module("second", ChangingModule, ModuleConfig(name="shared"))
+    second = await registry.get_module("second")
+    if expected == "inactive":
+        assert second is None  # nosec B101 - pytest assertion
+    for kind in KINDS:
+        owner = getattr(registry, "get_module_id_for_" + kind)
+        find = getattr(registry, "find_module_for_" + kind)
+        assert owner("shared") == ("shared" if expected == "inactive" else "second")  # nosec B101 - pytest assertion
+        assert await find("shared") is (original if expected == "inactive" else second)  # nosec B101 - pytest assertion
+    status = await registry.get_module_status("second")
+    assert status and status["status"] == expected  # nosec B101 - pytest assertion
+    health = HealthStatus.HEALTHY
+    await registry.check_all_health()
+    await registry.unregister_module("shared")
+    recovered = await registry.get_module("second")
+    assert recovered is not None  # nosec B101 - pytest assertion
+    for kind in KINDS:
+        assert await getattr(registry, "find_module_for_" + kind)("shared") is recovered  # nosec B101 - pytest assertion
+
+
+async def test_cancelled_drain_cannot_strand_an_unpublished_registration(monkeypatch):
+    """A pending registration must retire even if the drain never reaches its snapshot."""
+    registry = ModuleRegistry()
+    entered, release = asyncio.Event(), asyncio.Event()
+    config = ModuleConfig(name="slow", settings={"catalogue": (entered, release)})
+    start = asyncio.create_task(registry.register_module("slow", Module, config))
+    await asyncio.wait_for(entered.wait(), 2)
+    module = registry._modules["slow"].module_instance
+    draining = asyncio.Event()
+
+    async def stop_monitor():
+        draining.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(registry, "stop_health_monitoring", stop_monitor)
+    drain = asyncio.create_task(registry.shutdown_all())
+    try:
+        await asyncio.wait_for(draining.wait(), 2)
+        release.set()
+        await asyncio.wait_for(start, 2)
+    finally:
+        drain.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await drain
+    assert await registry.get_module_status("slow") is None  # nosec B101 - pytest assertion
+    assert isinstance(module, Module)  # nosec B101 - pytest assertion
+    assert module.stops == 1  # nosec B101 - pytest assertion
+    assert await register(registry, "slow") is not None  # nosec B101 - pytest assertion
