@@ -101,6 +101,7 @@ from tldw_Server_API.app.core.Prompt_Management.prompt_studio.job_types import J
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.program_evaluator import ProgramEvaluator
 from tldw_Server_API.app.core.testing import is_truthy
 
+_TERMINAL_OPTIMIZATION_STATUSES = frozenset({"completed", "cancelled", "failed"})
 _OPTIMIZATION_NONCRITICAL_EXCEPTIONS = (
     OSError,
     ValueError,
@@ -675,7 +676,7 @@ def _dispatch_bootstrap(
     prompt_id = record["initial_prompt_id"]
     case_ids = record["test_case_ids"]
     config = record["optimization_config"]
-    if record.get("status") in {"completed", "cancelled", "failed"}:
+    if record.get("status") in _TERMINAL_OPTIMIZATION_STATUSES:
         return {"optimization": record, "job_id": job_id}
     if (
         not job_id
@@ -742,6 +743,8 @@ def _admit_ablation(
     repo = db.bootstrap
     if not repo.owns_cases(project_id, ids):
         raise HTTPException(404, "One or more test cases were not found in the prompt project")
+    if key:
+        check_bootstrap_key(db, project_id, actor, key)
     existing = repo.receipt(project_id, actor, key, digest)
     if existing:
         return existing
@@ -827,6 +830,8 @@ async def _ablation_submission(
             await _prompt_studio_deps.require_project_write_access(data.project_id, user_context=user_context, db=db)
             owner = _require_project_owner_user_id(db, data.project_id)
             record, job_id = _admit_ablation(db, data, actor, key, digest)
+    except IdempotencyConflict as exc:
+        raise HTTPException(409, {"code": "idempotency_conflict"}) from exc
     except (AdmissionConflict, ApprovalError) as exc:
         code = str(exc)
         status_code = {"experiment_too_large": 413, "preview_not_ready": 422}.get(code, 409)
@@ -1192,8 +1197,13 @@ async def create_optimization(
                 _monitoring.prompt_studio_metrics.metrics_manager.increment(
                     f"prompt_studio.idempotency.{event}_total", labels={"entity_type": "optimization"}
                 )
-            # Legacy mappings predate durable Jobs keys. Never enqueue them a second time.
-            if admission.job_id or admission.legacy:
+            # Legacy mappings predate durable Jobs keys. A pending handoff can
+            # also be cancelled before a retry, without ever receiving a job ID.
+            if (
+                admission.job_id
+                or admission.legacy
+                or optimization_record.get("status") in _TERMINAL_OPTIMIZATION_STATUSES
+            ):
                 return StandardResponse(
                     success=True, data={"optimization": optimization_record, "job_id": admission.job_id}
                 )
@@ -1482,7 +1492,7 @@ async def cancel_optimization(
             )
 
         status_value = optimization.get("status")
-        if status_value in {"completed", "failed", "cancelled"}:
+        if status_value in _TERMINAL_OPTIMIZATION_STATUSES:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"Cannot cancel optimization with status: {status_value}",

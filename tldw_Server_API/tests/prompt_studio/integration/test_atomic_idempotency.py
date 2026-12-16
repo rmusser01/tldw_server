@@ -206,6 +206,24 @@ def test_dispatch_retry_uses_original_snapshot_and_job(prompt_studio_dual_backen
     assert _submit(db, "optimization", key, "submit-replay", sources) == result
 
 
+def test_cancelled_dispatch_pending_replay_does_not_enqueue(prompt_studio_dual_backend_db, jobs, monkeypatch):
+    _, db = prompt_studio_dual_backend_db
+    sources, key = _sources(db), uuid4().hex
+
+    def unavailable(*args, **kwargs):
+        raise RuntimeError("queue unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(PromptStudioJobsAdapter, "create_job", unavailable)
+        with pytest.raises(HTTPException) as pending:
+            _submit(db, "optimization", key, "submit-first", sources)
+    assert pending.value.status_code == 503
+    optimization_id = pending.value.detail["optimization_id"]
+    db.update_optimization(optimization_id, {"status": "cancelled"})
+    assert _submit(db, "optimization", key, "submit-retry", sources) == (optimization_id, None)
+    assert not jobs
+
+
 def test_same_name_fallback_binds_existing_project(prompt_studio_dual_backend_db):
     _, db = prompt_studio_dual_backend_db
     sources, key = _sources(db), uuid4().hex
@@ -251,6 +269,40 @@ def test_shared_optimization_key_rejects_switching_bootstrap(prompt_studio_dual_
     assert error.value.detail["code"] == "idempotency_conflict"
     assert asyncio.run(launch(db, first, key))["optimization"]["id"] == accepted["optimization"]["id"]
     assert db.list_optimizations(project_id=data["project_id"])["pagination"]["total"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ordinary_first", [True, False])
+async def test_shared_optimization_key_rejects_switching_ablation(
+    prompt_studio_dual_backend_db, monkeypatch, jobs, ordinary_first
+):
+    from tldw_Server_API.tests.prompt_studio.integration import test_ablation_admission as ablation
+    from tldw_Server_API.tests.prompt_studio.integration.test_bootstrap_holdout_admission import launch
+
+    _, db = prompt_studio_dual_backend_db
+    monkeypatch.setenv("TLDW_PS_ABLATION_ENABLED", "true")
+    data, key = ablation.selection(db), uuid4().hex
+    preview = await ablation.preview(db, data)
+    ordinary = {
+        "project_id": data["project_id"],
+        "initial_prompt_id": data["initial_prompt_id"],
+        "test_case_ids": data["test_case_ids"],
+        "optimization_config": {"optimizer_type": "iterative", "max_iterations": 2, "target_metric": "accuracy"},
+    }
+
+    async def submit(use_ordinary):
+        if use_ordinary:
+            return await launch(db, ordinary, key)
+        return await ablation.launch(db, data, preview, key)
+
+    accepted = await submit(ordinary_first)
+    with pytest.raises(HTTPException) as error:
+        await submit(not ordinary_first)
+    assert error.value.status_code == 409
+    assert error.value.detail["code"] == "idempotency_conflict"
+    assert (await submit(ordinary_first))["optimization"]["id"] == accepted["optimization"]["id"]
+    assert db.list_optimizations(project_id=data["project_id"])["pagination"]["total"] == 1
+    assert len(jobs) == 1
 
 
 def test_committed_project_keys_follow_postgres_tenant_policy(pg_restricted_backend):
