@@ -89,6 +89,12 @@ def _backfill_project(db: Any, conn: Any, project_id: int) -> None:
         )
 
 
+def lock_repair_projects(db: Any, conn: Any) -> None:
+    """Match projects-first RLS installation before a repair opens prompts."""
+    if db.backend_type == BackendType.POSTGRESQL:
+        conn.execute("LOCK TABLE prompt_studio_projects IN ACCESS SHARE MODE")
+
+
 def backfill_lineage(db: Any) -> None:
     """Migrate pending components after repairing legacy public identifiers."""
     tenant = getattr(db, "tenant_user_id", None)
@@ -98,5 +104,6 @@ def backfill_lineage(db: Any) -> None:
         query += " AND project_id IN (SELECT id FROM prompt_studio_projects WHERE user_id = ?)"
         params = (str(tenant),)
     with db._write_lock, db.transaction() as conn:
+        lock_repair_projects(db, conn)
         for project in db._cursor_exec(conn, query, params).fetchall():
             _backfill_project(db, conn, project[0])

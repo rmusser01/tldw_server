@@ -246,15 +246,16 @@ def listing_reads(monkeypatch):
     import io
 
     reads = []
-    for module in (io, builtins):
-        original = module.open
+    # Bounded archive readers open a raw FileIO handle before constructing ZipFile.
+    for module, name in ((io, "open"), (builtins, "open"), (io, "FileIO")):
+        original = getattr(module, name)
 
         def observe(path, mode="r", *args, _open=original, **kwargs):
             if "r" in mode and str(path).endswith((".zip", ".zip.manifest.json")):
                 reads.append(Path(path).name)
             return _open(path, mode, *args, **kwargs)
 
-        monkeypatch.setattr(module, "open", observe)
+        monkeypatch.setattr(module, name, observe)
     return reads
 
 

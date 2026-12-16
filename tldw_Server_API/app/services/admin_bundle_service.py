@@ -25,6 +25,7 @@ from loguru import logger
 from pydantic import TypeAdapter
 from typing_extensions import TypedDict
 
+import tldw_Server_API.app.core.Utils.app_services as service_registry
 from tldw_Server_API.app.core.DB_Management.DB_Backups import (
     PostgresToolTimeout,
     _sqlite_error_is_busy,
@@ -44,7 +45,6 @@ from tldw_Server_API.app.core.exceptions import (
     BundleSchemaIncompatibleError,
     UnsupportedBackupBackendError,
 )
-from tldw_Server_API.app.core.Utils.app_services import app_services
 from tldw_Server_API.app.core.Utils.path_utils import safe_join
 from tldw_Server_API.app.services.admin_data_ops_service import (
     _backup_base_dir,
@@ -674,7 +674,7 @@ class BundleInventory:
 @contextmanager
 def _locked_inventory() -> Iterator[BundleInventory]:
     """Serialize initialization and reconciliation across backup worker threads."""
-    services = app_services()
+    services = service_registry.app_services()
     with services.bundle_inventory_lock:
         if services.bundle_inventory is None:
             services.bundle_inventory = BundleInventory()
