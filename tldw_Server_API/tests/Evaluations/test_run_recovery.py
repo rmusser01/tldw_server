@@ -278,8 +278,9 @@ async def test_remote_cancel_still_interrupts_active_runner(reopen, monkeypatch)
 
 
 async def test_postgres_worker_ignores_cached_sqlite_service(reopen, monkeypatch, request, pg_database_config):
-    from tldw_Server_API.app.core.DB_Management import DB_Manager, content_backend
+    from tldw_Server_API.app.core.DB_Management import content_backend
     from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+    from tldw_Server_API.app.core.DB_Management.media_db.runtime import defaults
     from tldw_Server_API.app.core.Evaluations import run_recovery
 
     sqlite_service = reopen()
@@ -290,8 +291,9 @@ async def test_postgres_worker_ignores_cached_sqlite_service(reopen, monkeypatch
     backend = DatabaseBackendFactory.create_backend(pg_database_config)
     request.addfinalizer(backend.get_pool().close_all)
     monkeypatch.setattr(content_backend, "get_content_backend", lambda config: backend)
-    monkeypatch.setattr(DB_Manager, "_ensure_content_backend_loaded", lambda: backend)
+    monkeypatch.setattr(defaults, "ensure_content_backend_loaded", lambda: backend)
     postgres_service = reopen()
+    assert postgres_service.db.backend is backend  # nosec B101 - pytest verifies the writer targets PostgreSQL.
     evaluation = postgres_service.db.create_evaluation("resume", "exact_match", {}, created_by="17")
     with patch.object(asyncio, "create_task", side_effect=lambda coro: coro.close()):
         run = await postgres_service.create_run(
