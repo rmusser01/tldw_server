@@ -1290,6 +1290,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/integration/test_bm25_weights.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_capabilities_styles.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_health_endpoints.py
+              tldw_Server_API/tests/RAG_NEW/integration/test_rag_query_units.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_integration.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_convenience_endpoint_credentials.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_provider_override_store_boundary.py
@@ -3113,6 +3114,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/integration/test_bm25_weights.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_capabilities_styles.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_health_endpoints.py
+              tldw_Server_API/tests/RAG_NEW/integration/test_rag_query_units.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_integration.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_convenience_endpoint_credentials.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_provider_override_store_boundary.py
@@ -4657,6 +4659,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/integration/test_bm25_weights.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_capabilities_styles.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_health_endpoints.py
+              tldw_Server_API/tests/RAG_NEW/integration/test_rag_query_units.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_integration.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_convenience_endpoint_credentials.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_provider_override_store_boundary.py
