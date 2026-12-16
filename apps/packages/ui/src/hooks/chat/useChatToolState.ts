@@ -7,6 +7,8 @@ import {
   applyChatToolValues,
   captureChatToolValues,
   CHAT_TOOL_MODEL_KEYS,
+  CHAT_STYLE_KEYS,
+  type ChatToolValues,
   legacyChatToolValues,
   newChatArrival
 } from "@/utils/chat-tool-state"
@@ -39,34 +41,45 @@ export function useChatToolState(): void {
   // The chat whose record finished loading; saves go only there.
   const loadedRef = React.useRef<string | null>(null)
 
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     loadedRef.current = null
     if (!isSavedChat(historyId)) return
     // Decided now: the draft system's record says how this chat arrived.
     const arrival = newChatArrival(useStoreMessageOption.getState(), historyId)
+    // Never expose the previous chat's instructions while reading a new one.
+    if (arrival === "opened") applyChatToolValues(legacyChatToolValues(null))
+    const initial = captureChatToolValues()
     let cancelled = false
     const stillHere = () => !cancelled && useStoreMessageOption.getState().historyId === historyId
     void (async () => {
       try {
         const saved = await getChatToolState(historyId)
         if (!stillHere()) return
-        if (saved) {
-          applyChatToolValues(saved)
-        } else if (arrival === "created") {
-          // A chat just made from the draft keeps the draft's values.
-          await saveLiveValues(historyId).catch(reportSaveFailure)
-        } else {
-          const legacy = await readLegacyValues(historyId)
-          if (!stillHere()) return
-          applyChatToolValues(legacy)
-          // A failed cache write must not discard the values we just read.
-          await saveChatToolState({ history_id: historyId, ...legacy, updatedAt: Date.now() })
-            .catch(reportSaveFailure)
+        const values: ChatToolValues = saved ?? (arrival === "created" ? initial : await readLegacyValues(historyId))
+        if (!stillHere()) return
+
+        // Overlay edits made during the read, without replacing untouched fields.
+        const live = captureChatToolValues()
+        const merged = { ...values, style: { ...values.style } }
+        if (live.webSearch !== initial.webSearch) merged.webSearch = live.webSearch
+        if (live.toolChoice !== initial.toolChoice) merged.toolChoice = live.toolChoice
+        const prompt = live.instructions
+        if (prompt.systemPrompt !== initial.instructions.systemPrompt ||
+          prompt.templateId !== initial.instructions.templateId ||
+          prompt.selectedSystemPrompt !== initial.instructions.selectedSystemPrompt) {
+          merged.instructions = prompt
         }
-        if (stillHere()) loadedRef.current = historyId
+        for (const key of CHAT_STYLE_KEYS) {
+          if (live.style[key] !== initial.style[key]) merged.style[key] = live.style[key]
+        }
+        if (saved || arrival === "opened") applyChatToolValues(merged)
+        if (!stillHere()) return
+        loadedRef.current = historyId
+        if (!saved || JSON.stringify(merged) !== JSON.stringify(values)) {
+          await saveLiveValues(historyId).catch(reportSaveFailure)
+        }
       } catch (error) {
-        // Do not persist a fabricated migration or show another chat's instructions.
-        if (stillHere() && arrival === "opened") applyChatToolValues(legacyChatToolValues(null))
+        // Keep the isolated values and any local edits; never cache a failed read.
         console.warn("Chat tool state could not be loaded", error)
       }
     })()

@@ -802,7 +802,12 @@ class JobProcessor:
 
             # A legacy Jobs snapshot must never overwrite an unenforceable persisted cap.
             reject_unsupported_budget(row_cfg)
+            metrics = optimization.get("final_metrics") or {}
+            report = metrics.get("held_out") if isinstance(metrics, dict) else None
+            ablation = isinstance(report, dict) and report.get("protocol") == "studio_ablation_v1"
             payload_config = payload.get("optimization_config")
+            if ablation and (payload_config != row_cfg or payload.get("optimization_uuid") != optimization["uuid"]):
+                raise ValueError("Ablation configuration or identity changed")
             if isinstance(payload_config, str):
                 try:
                     payload_config = json.loads(payload_config)
@@ -846,7 +851,7 @@ class JobProcessor:
             )
 
             updates: dict[str, Any] = {}
-            if normalized_payload_config is not None:
+            if normalized_payload_config is not None and not ablation:
                 normalized_payload_config["optimizer_type"] = strategy
                 normalized_payload_config.pop("strategy", None)
                 updates["optimization_config"] = normalized_payload_config

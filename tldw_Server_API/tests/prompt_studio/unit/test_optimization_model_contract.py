@@ -1407,3 +1407,36 @@ def test_run_controls_reject_conflicting_mcts_patience(live_submission, monkeypa
     response = client.post("/api/v1/prompt-studio/optimizations" + path, json={**body, "test_case_ids": [3]})
     assert response.status_code in {400, 422}
     assert not db.created and not jobs
+
+
+@pytest.mark.asyncio
+async def test_invalid_bootstrap_comparison_does_not_start_an_earlier_strategy(
+    isolated_db: PromptStudioDatabase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A late bootstrap provenance error must leave no paid MIPRO job or row."""
+    prompt_id, case_ids = _seed_measured_compare(isolated_db, "owner-a")
+    source = isolated_db.create_prompt_version(
+        prompt_id,
+        change_description="Imported training history",
+        few_shot_examples=[{"source_case_id": case_ids[0], "inputs": {"q": "0"}}],
+    )
+    jobs = _capture_jobs(monkeypatch)
+    monkeypatch.setattr(optimization_endpoint._prompt_studio_deps, "require_project_write_access", AsyncMock())
+    comparison = CompareStrategiesRequest(
+        prompt_id=source["id"],
+        test_case_ids=case_ids,
+        strategies=["mipro", "bootstrap"],
+        model_configuration=_legacy_model_aliases(),
+    )
+    with pytest.raises(HTTPException) as rejected:
+        await optimization_endpoint.compare_strategies(
+            request=comparison,
+            http_request=_request("/api/v1/prompt-studio/optimizations/compare"),
+            _=True,
+            db=isolated_db,
+            user_context={"user_id": "owner-a"},
+        )
+    assert rejected.value.status_code == 422
+    assert rejected.value.detail["code"] == "incomplete_training_provenance"
+    assert not jobs
+    assert isolated_db.list_optimizations(project_id=source["project_id"])["pagination"]["total"] == 0

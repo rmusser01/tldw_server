@@ -280,7 +280,7 @@ describe('Notes saved-state hydration and optional monitoring', () => {
     expect(view.result.current.saveIndicator).toBe('dirty')
   })
 
-  it('rejects an older selected-note load in the same account', async () => {
+  it.each(['resolves', 'rejects'])('ignores an older selected-note load when it %s', async (outcome) => {
     const old = deferred<unknown>()
     mocks.request.mockImplementation(async ({ path }) =>
       path.endsWith('/one') ? old.promise : note('two')
@@ -294,11 +294,13 @@ describe('Notes saved-state hydration and optional monitoring', () => {
       await view.result.current.loadDetail('two')
     })
     await act(async () => {
-      old.resolve(note())
+      if (outcome === 'resolves') old.resolve(note())
+      else old.reject(new TypeError('Failed to fetch'))
       await loading
     })
     expect(view.result.current.selectedId).toBe('two')
     expect(view.result.current.content).toBe('Body two')
+    expect(mocks.messages.error).not.toHaveBeenCalled()
   })
 
   it.each(['denied', 'unknown', 'unsupported'])(
