@@ -36,7 +36,7 @@ Prototype_Workspaces coordinates collaborative prototype workspace sessions, pre
 
 ## How It Connects
 
-- `prototype_workspaces.py` exposes owner workspace creation/detail, owner and external branch session creation, promotion request creation/review, and preview renewal routes.
+- `prototype_workspaces.py` exposes owner workspace creation/detail, owner and external branch session creation, promotion request creation/review, and preview renewal routes. The signed preview GET authorizes the private gateway to pass an opaque handle to the renderer. See the preview gateway setup in `Docs/Operations/Prototype_Workspaces_Runbook.md`.
 - `AuthNZ/repos/prototype_workspaces_repo.py` persists workspaces, sessions, snapshots, shared actors, promotion requests, and preview handle records.
 - Jobs use the `prototype_workspaces` domain and the default queue unless overridden by prototype worker environment variables.
 - Sharing and private-link flows are adjacent to this module through endpoint code and AuthNZ repository methods.

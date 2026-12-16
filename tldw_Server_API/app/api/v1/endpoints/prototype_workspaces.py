@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import inspect
+import re
 import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
+from tldw_Server_API.app.api.v1.API_Deps.v1_endpoint_deps import oauth2_scheme
+
 from ....core.AuthNZ.repos.prototype_workspaces_repo import InactivePrototypeSharedActorError
 from ..schemas.prototype_workspace_schemas import (
     PrototypeCollaboratorSessionCreateRequest,
@@ -637,6 +640,86 @@ async def review_promotion_request(
             frontend_state="missing",
         ) from exc
     return PrototypePromotionReviewResponse.model_validate(result)
+
+
+def _preview_unavailable() -> HTTPException:
+    """Keep grant failures indistinguishable to the gateway."""
+    return prototype_http_error(
+        status_code=status.HTTP_404_NOT_FOUND,
+        category="preview_unavailable",
+        message="Prototype preview is unavailable",
+        frontend_state="preview_unavailable",
+    )
+
+
+# Signed document URLs are redeemed by the preview gateway, outside the generated REST client.
+@router.get("/prototype-previews/{preview_handle}", include_in_schema=False)
+async def authorize_preview_handoff(
+    preview_handle: str,
+    request: Request,
+    response: Response,
+    bearer: str | None = Depends(oauth2_scheme),
+    preview_broker: Any = Depends(_preview_broker_dependency),
+    repo: Any = Depends(_repo_dependency),
+) -> dict[str, str]:
+    """Authorize a private renderer lookup without passing through a runtime address."""
+    expiries = request.query_params.getlist("exp")
+    tokens = request.query_params.getlist("token")
+    if (
+        not re.fullmatch(r"pph_[a-f0-9]{32}", preview_handle)
+        or len(expiries) != 1
+        or not re.fullmatch(r"[0-9]{1,12}", expiries[0])
+        or len(tokens) != 1
+        or not re.fullmatch(r"[a-f0-9]{64}", tokens[0])
+    ):
+        raise _preview_unavailable()
+
+    session_token = request.headers.get("X-Prototype-Session")
+    if session_token is not None:
+        access = await _access_service_dependency()
+        actor = await access.decode_active_session_token(session_token) if session_token.isascii() else None
+        if not actor:
+            raise _preview_unavailable()
+        actor_key = f"shared_actor:{actor['shared_actor_id']}"
+    else:
+        actor = None
+        user = await get_request_user(
+            request,
+            api_key=request.headers.get("X-API-KEY"),
+            token=bearer,
+            legacy_token_header=None,
+        )
+        user_id = _coerce_user_id(user)
+        record = await preview_broker.get_preview_record_async(preview_handle)
+        if not record:
+            raise _preview_unavailable()
+        if record["preview_scope"] == "canonical":
+            workspace = await repo.get_workspace(record["prototype_workspace_id"])
+            if not workspace or _coerce_optional_int(workspace.get("owner_user_id")) != user_id:
+                raise _preview_unavailable()
+            actor_key = f"workspace:{record['prototype_workspace_id']}"
+        else:
+            actor_key = f"user:{user_id}"
+
+    target = await preview_broker.resolve_preview_target(
+        preview_handle=preview_handle,
+        token=tokens[0],
+        exp=int(expiries[0]),
+        actor_key=actor_key,
+    )
+    if not target or not target["runtime_target_url"]:
+        raise _preview_unavailable()
+    if actor:
+        if actor["prototype_workspace_id"] != target["prototype_workspace_id"]:
+            raise _preview_unavailable()
+        session = await repo.get_session(target["prototype_session_id"])
+        if not session or _coerce_optional_int(session.get("share_link_id")) != actor["share_link_id"]:
+            raise _preview_unavailable()
+
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["X-Prototype-Preview-Handle"] = preview_handle
+    return {"preview_handle": preview_handle}
 
 
 @router.post(

@@ -502,3 +502,34 @@ async def test_failed_preview_persistence_does_not_resurrect_handle_revoked_in_d
         )
         is None
     )
+
+
+@pytest.mark.asyncio
+async def test_preview_target_requires_current_session_actor(repo, prototype_db, preview_broker):
+    workspace, actor, session = await _seed_preview_scope(repo, prototype_db)
+    grant = await preview_broker.issue_preview_grant(
+        prototype_workspace_id=workspace["id"],
+        prototype_session_id=session["id"],
+        snapshot_id="snap_preview_base",
+        runtime_target_url="runtime://session/private",
+    )
+    args = {
+        "preview_handle": grant["preview_handle"],
+        "token": grant["token"],
+        "exp": int(parse_qs(urlparse(grant["preview_url"]).query)["exp"][0]),
+        "actor_key": f"shared_actor:{actor['id']}",
+    }
+    target = await preview_broker.resolve_preview_target(**args)
+    assert target["runtime_target_url"] == "runtime://session/private"
+    replacement = await repo.create_shared_actor(
+        prototype_workspace_id=workspace["id"],
+        share_link_id=11,
+        display_name="Another actor",
+        runtime_policy_profile="locked_collab",
+    )
+    prototype_db.execute(
+        "UPDATE prototype_sessions SET actor_shared_actor_id = ? WHERE id = ?",
+        (replacement["id"], session["id"]),
+    )
+    prototype_db.commit()
+    assert await preview_broker.resolve_preview_target(**args) is None

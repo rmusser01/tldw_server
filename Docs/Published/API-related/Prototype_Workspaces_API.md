@@ -163,6 +163,27 @@ Response highlights:
 - expiry
 - resolved runtime policy profile
 
+### Redeem a preview URL
+
+`GET /api/v1/prototype-previews/{preview_handle}?exp=…&token=…`
+
+Use the issued or renewed `preview_url` unchanged. This is the private preview gateway's
+authorization subrequest. It is omitted from generated REST clients. Authenticate the
+workspace owner for canonical previews or the session's internal user for branch previews
+with the usual AuthNZ credentials. For an external branch send its current private-link
+session token in `X-Prototype-Session`. This header takes precedence and never falls back
+to a signed-in account.
+
+A successful response has status 200, a JSON object containing only `preview_handle`
+and the same value in `X-Prototype-Preview-Handle`. The gateway hands this value to
+a private renderer. Direct API requests receive the handoff, not HTML. Never cache the
+decision or send a grant or credentials to the rendered app. Invalid, mismatched,
+expired or revoked grants return 404 with `preview_unavailable`. Ordinary AuthNZ
+failures keep their standard status.
+
+See “Preview gateway setup” in `Docs/Operations/Prototype_Workspaces_Runbook.md`
+for the gateway and renderer contract.
+
 ### Private-link exchange
 
 `POST /api/v1/sharing/public/{token}/prototype-session`

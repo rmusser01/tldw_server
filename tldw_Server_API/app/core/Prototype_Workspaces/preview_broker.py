@@ -401,7 +401,21 @@ class PrototypePreviewBroker:
         if not record.prototype_session_id:
             return False
         session = await self._repo.get_session(record.prototype_session_id)
-        if not session or session.get("is_revoked"):
+        if (
+            not session
+            or session.get("is_revoked")
+            or session.get("prototype_workspace_id") != record.prototype_workspace_id
+        ):
+            return False
+        try:
+            current_actor = actor_key_for_session(
+                actor_type=str(session.get("actor_type") or ""),
+                actor_user_id=session.get("actor_user_id"),
+                actor_shared_actor_id=session.get("actor_shared_actor_id"),
+            )
+        except (TypeError, ValueError):
+            return False
+        if current_actor != record.actor_key:
             return False
         session_expires_at = _normalize_iso8601(session.get("expires_at"))
         if session_expires_at and session_expires_at <= _utc_now():
@@ -422,7 +436,11 @@ class PrototypePreviewBroker:
 
         shared_actor_id = session.get("actor_shared_actor_id")
         actor = await self._repo.get_shared_actor(str(shared_actor_id or ""))
-        if not actor:
+        if (
+            not actor
+            or actor.get("prototype_workspace_id") != session.get("prototype_workspace_id")
+            or actor.get("share_link_id") != session.get("share_link_id")
+        ):
             return False
         if actor.get("is_revoked"):
             return False
