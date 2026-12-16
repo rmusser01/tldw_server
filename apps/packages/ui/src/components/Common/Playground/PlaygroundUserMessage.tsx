@@ -1,5 +1,6 @@
 import type { ChatMessageView } from "@/services/settings/ui-settings"
 import { ChatAttachmentImage } from "./ChatAttachmentImage"
+import { useChatCopy } from "@/hooks/useChatCopy"
 import { useTTS } from "@/hooks/useTTS"
 import { useStorage } from "@plasmohq/storage/hook"
 import React from "react"
@@ -132,8 +133,7 @@ export const PlaygroundUserMessageBubble: React.FC<Props> = (props) => {
   const [userTextFont] = useStorage("chatUserTextFont", "default")
   const [userTextSize] = useStorage("chatUserTextSize", "md")
   const [userDisplayName] = useStorage("chatUserDisplayName", "")
-  const [isBtnPressed, setIsBtnPressed] = React.useState(false)
-  const timerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null)
+  const { copiedId, handleCopy } = useChatCopy()
   const [localEditMode, setLocalEditMode] = React.useState(false)
   const editMode = props.editMode ?? localEditMode
   const setEditMode = props.onEditModeChange ?? setLocalEditMode
@@ -174,6 +174,7 @@ export const PlaygroundUserMessageBubble: React.FC<Props> = (props) => {
     if (!showInlineActions) setActionsOpen(false)
   }, [showInlineActions])
   const replyId = props.messageId ?? props.serverMessageId ?? null
+  const copyId = replyId ?? String(props.currentMessageIndex)
   const canReply =
     (isWebChat || isProMode) && Boolean(replyId) && !props.message_type?.startsWith("compare")
   const resolvedRole = props.role ?? (props.isBot ? "assistant" : "user")
@@ -192,15 +193,6 @@ export const PlaygroundUserMessageBubble: React.FC<Props> = (props) => {
     },
     [t]
   )
-
-  React.useEffect(() => {
-    return () => {
-      if (timerRef.current) {
-        clearTimeout(timerRef.current)
-        timerRef.current = null
-      }
-    }
-  }, [])
 
   const handleEditMessage = React.useCallback(
     (event: Event) => {
@@ -283,18 +275,9 @@ export const PlaygroundUserMessageBubble: React.FC<Props> = (props) => {
         <Tooltip title={t("copyToClipboard")}>
           <IconButton
             ariaLabel={t("copyToClipboard") as string}
-            onClick={() => {
-              navigator.clipboard.writeText(props.message)
-              setIsBtnPressed(true)
-              if (timerRef.current) {
-                clearTimeout(timerRef.current)
-              }
-              timerRef.current = setTimeout(() => {
-                setIsBtnPressed(false)
-              }, 2000)
-            }}
+            onClick={() => void handleCopy(copyId, props.message)}
             className={`${actionButtonClass} h-11 w-11`}>
-            {!isBtnPressed ? (
+            {copiedId !== copyId ? (
               <CopyIcon className="w-3 h-3 text-text-subtle group-hover:text-text" />
             ) : (
               <CheckIcon className="w-3 h-3 text-success group-hover:text-success" />

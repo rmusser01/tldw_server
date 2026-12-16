@@ -1,7 +1,11 @@
 // @vitest-environment jsdom
 import React from "react"
-import { fireEvent, render, screen } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
+
+import { message } from "antd"
+const announce = vi.hoisted(() => vi.fn())
+vi.mock("@/hooks/useAnnounce", () => ({ useAnnounce: () => announce }))
 
 import { PlaygroundUserMessageBubble } from "../PlaygroundUserMessage"
 
@@ -167,7 +171,33 @@ describe("Playground user message design-system badges", () => {
 // card of the same colour and width.
 describe("Playground user message turn styling", () => {
   afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
     uiMode.value = "standard"
+  })
+
+  it("confirms a copy only after the user message reaches the clipboard", async () => {
+    const error = vi.spyOn(message, "error")
+    let finish!: () => void
+    const writeText = vi.fn(() => new Promise<void>(resolve => { finish = resolve }))
+    vi.stubGlobal("navigator", { clipboard: { writeText } })
+    renderUserMessage({ isProcessing: false, messageView: "research" })
+    const copy = screen.getByRole("button", { name: "copyToClipboard" })
+    fireEvent.click(copy)
+    expect(writeText).toHaveBeenCalledWith("Review this research plan.")
+    expect(copy.querySelector(".lucide-check")).toBeNull()
+    expect(announce).not.toHaveBeenCalled()
+    await act(async () => finish())
+    expect(copy.querySelector(".lucide-check")).toBeInTheDocument()
+    expect(announce).toHaveBeenCalledWith("Copied")
+
+    writeText.mockRejectedValueOnce(new Error("private"))
+    fireEvent.click(copy)
+    const feedback = "Couldn't copy. Check clipboard permissions and try again."
+    await waitFor(() => expect(announce).toHaveBeenLastCalledWith(feedback, "assertive"))
+    expect(error).toHaveBeenCalledWith(feedback)
+    expect(copy.querySelector(".lucide-check")).toBeNull()
+    message.destroy()
   })
 
   const bubble = () =>

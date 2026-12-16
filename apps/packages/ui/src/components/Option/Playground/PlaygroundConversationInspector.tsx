@@ -1,6 +1,6 @@
 import React from "react"
 import { toChatTurnPreview } from "@/utils/plain-text-preview"
-import { useChatCopy } from "./useChatCopy"
+import { useChatCopy } from "@/hooks/useChatCopy"
 import { useTranslation } from "react-i18next"
 import {
   Activity,

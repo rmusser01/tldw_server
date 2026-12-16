@@ -1,5 +1,5 @@
 import React from "react"
-import { useChatCopy } from "./useChatCopy"
+import { useChatCopy } from "@/hooks/useChatCopy"
 import { useTranslation } from "react-i18next"
 import {
   Check,
