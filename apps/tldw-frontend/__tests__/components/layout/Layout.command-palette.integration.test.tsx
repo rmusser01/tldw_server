@@ -333,7 +333,7 @@ it('keeps the Find destination focused after the real palette closes', async () 
   fireEvent.keyDown(trigger, { key: 'k', ctrlKey: true });
   const input = await screen.findByRole('combobox', { name: 'Search commands' });
   await waitFor(() => expect(input).toHaveFocus());
-  fireEvent.click(screen.getByRole('option', { name: /^Find conversations/ }));
+  fireEvent.click(screen.getByRole('option', { name: /^Find chats/ }));
   await waitFor(() =>
     expect(screen.queryByRole('dialog', { name: 'Search commands' })).not.toBeInTheDocument()
   );

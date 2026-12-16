@@ -631,10 +631,10 @@ export function ChatSidebar({
 
             <div className="h-px w-6 bg-border my-2" />
 
-            <Tooltip title={t("common:chatSidebar.findConversations", "Find conversations")} placement="right">
+            <Tooltip title={t("common:chatSidebar.findConversations", "Find chats")} placement="right">
               <button
                 type="button"
-                aria-label={t("common:chatSidebar.findConversations", "Find conversations")}
+                aria-label={t("common:chatSidebar.findConversations", "Find chats")}
                 onClick={(event) => {
                   focusSearchOnOpen.current = { location, initiator: event.currentTarget }
                   event.currentTarget.focus()
@@ -793,7 +793,7 @@ export function ChatSidebar({
             </Tooltip>
           )}
           <label htmlFor="chat-sidebar-search-input" className="sr-only">
-            {t("common:chatSidebar.findConversations", "Find conversations")}
+            {t("common:chatSidebar.findConversations", "Find chats")}
           </label>
           <Input
             ref={searchInput}
@@ -802,7 +802,7 @@ export function ChatSidebar({
             data-testid="chat-sidebar-search"
             prefix={<Search aria-hidden="true" className="size-3.5 text-text-subtle" />}
             placeholder={currentTab === "local" ? t("common:chatSidebar.local.search", "Search on-device chats…") : t("common:chatSidebar.search", "Search chats...")}
-            aria-label={t("common:chatSidebar.findConversations", "Find conversations")}
+            aria-label={t("common:chatSidebar.findConversations", "Find chats")}
             aria-describedby="chat-sidebar-search-scope"
             value={searchQuery}
             onChange={handleSearchChange}
@@ -883,11 +883,11 @@ export function ChatSidebar({
               )}
               title={t(
                 "common:chatSidebar.recentConversations",
-                "Recent conversations"
+                "Recent chats"
               )}
             >
               <span className="text-xs font-semibold text-text-muted">
-                {t("common:chatSidebar.recentConversations", "Recent conversations")}
+                {t("common:chatSidebar.recentConversations", "Recent chats")}
               </span>
               <ChevronDown
                 className={cn(

@@ -228,7 +228,7 @@ describe("ChatSidebar coordinator integration", () => {
     expect(screen.queryByRole("button", { name: "New…" })).toBeNull()
   })
 
-  it("marks server history visible only when recent conversations are expanded", () => {
+  it("marks server history visible only when recent chats are expanded", () => {
     render(
       <MemoryRouter initialEntries={["/chat"]}>
         <ChatSidebar collapsed={false} />
@@ -239,7 +239,7 @@ describe("ChatSidebar coordinator integration", () => {
       useChatSurfaceCoordinatorStore.getState().visiblePanels["server-history"]
     ).toBe(false)
 
-    fireEvent.click(screen.getByRole("button", { name: /Recent conversations/i }))
+    fireEvent.click(screen.getByRole("button", { name: /Recent chats/i }))
 
     expect(
       useChatSurfaceCoordinatorStore.getState().visiblePanels["server-history"]
@@ -272,9 +272,9 @@ describe("ChatSidebar coordinator integration", () => {
     expect(landmark).toBe(screen.getByTestId("chat-sidebar"))
     expect(screen.queryByRole("navigation", { name: "Chat history" })).not.toBeInTheDocument()
     expect(screen.queryByTestId("chat-sidebar-new-chat")).not.toBeInTheDocument()
-    expect(screen.queryByRole("button", { name: "Find conversations" })).not.toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Find chats" })).not.toBeInTheDocument()
     expect(screen.queryByTestId("chat-sidebar-search")).not.toBeInTheDocument()
-    expect(screen.queryByRole("button", { name: /Recent conversations/i })).not.toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: /Recent chats/i })).not.toBeInTheDocument()
     expect(screen.queryByTestId("server-chat-list")).not.toBeInTheDocument()
     expect(screen.getByTestId("chat-sidebar-settings")).toBeInTheDocument()
     expect(screen.getByTestId("chat-sidebar-toggle")).toBeInTheDocument()

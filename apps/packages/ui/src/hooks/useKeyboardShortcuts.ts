@@ -311,7 +311,7 @@ export const DEFAULT_SHORTCUTS: Omit<Shortcut, "action">[] = [
     id: "ingest-page",
     key: "i",
     modifiers: ["meta"],
-    description: "Ingest current page",
+    description: "Add files or links",
     scope: "global",
   },
   {

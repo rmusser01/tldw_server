@@ -736,8 +736,8 @@
     "toggleChatWithPageDesc": "Answer using the page open in this browser tab",
     "toggleWebSearch": "Toggle web search",
     "toggleWebDesc": "Search the internet",
-    "ingestPage": "Ingest Current Page",
-    "ingestDesc": "Save this page to your knowledge base",
+    "ingestPage": "Add files or links",
+    "ingestDesc": "Open Quick Ingest to choose what to add",
     "switchModel": "Switch Model",
     "toggleSidebar": "Toggle Sidebar",
     "toggleSidebarDesc": "Show or hide the sidebar",
@@ -763,8 +763,8 @@
     "untitledNote": "Untitled note",
     "searchCommands": "Search commands",
     "open": "Search commands",
-    "searchHistory": "Find conversations",
-    "searchHistoryDesc": "Focus conversation history search"
+    "searchHistory": "Find chats",
+    "searchHistoryDesc": "Search chat history"
   },
   "featureHints": {
     "knowledge": {
@@ -873,7 +873,8 @@
       "cachedVerifying": "Verifying the account for cached Server copies. Profile-owned chats are still available.",
       "retryAccount": "Retry account verification"
     },
-    "findConversations": "Find conversations",
+    "recentConversations": "Recent chats",
+    "findConversations": "Find chats",
     "searchScope": "Search {{source}} history.",
     "searchFromFolders": "Typing searches Server and On this device history.",
     "discovery": {

@@ -20,7 +20,7 @@ const isConversationSearch = (term: string) => (response: Response) => {
   return url.pathname.replace(/\/$/, "") === "/api/v1/chats/conversations" && url.searchParams.get("query") === term
 }
 
-/** Open /chat's history sidebar and its Recent conversations section. */
+/** Open /chat's history sidebar and its Recent chats section. */
 async function openChatHistory(page: Page) {
   const chat = new ChatPage(page)
   await chat.goto()
@@ -30,7 +30,7 @@ async function openChatHistory(page: Page) {
   if (/expand sidebar/i.test((await toggle.getAttribute("aria-label")) ?? "")) await toggle.click()
   await expect(toggle).toHaveAccessibleName(/collapse sidebar/i)
 
-  const recent = sidebar.getByRole("button", { name: /recent conversations/i })
+  const recent = sidebar.getByRole("button", { name: /recent chats/i })
   if ((await recent.getAttribute("aria-expanded")) !== "true") await recent.click()
   await expect(recent).toHaveAttribute("aria-expanded", "true")
   const search = sidebar.getByPlaceholder("Search chats...")

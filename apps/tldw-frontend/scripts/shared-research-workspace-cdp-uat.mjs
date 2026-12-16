@@ -3109,7 +3109,7 @@ export const runLiveUat = async (config) => {
       throw new Error("Chats sidebar toggle exposed an unexpected accessible state")
     }
     const recentConversations = memberPage.getByRole("button", {
-      name: "Recent conversations",
+      name: "Recent chats",
     })
     const legacyHistoryDrawer = memberPage.locator(".ant-drawer-content:visible").first()
     let historySurface = null

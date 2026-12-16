@@ -93,6 +93,20 @@ test("reports changed and newly added English copy at the source key", (t) => {
   ]) assert.match(result.stderr, finding)
 })
 
+test("checks command palette labels and preserves technical help", (t) => {
+  const { writeCatalog, lint } = setup(t)
+  writeCatalog("common", {
+    commandPalette: { searchHistory: "Find conversations", ingestPage: "Ingest current page", toolsTooltip: "RAG" },
+    "commandPalette.tools": "MCP tools"
+  })
+  const result = lint()
+  assert.equal(result.status, 1, result.stderr)
+  assert.match(result.stderr, /commandPalette\.searchHistory .*Use “chat”/)
+  assert.match(result.stderr, /commandPalette\.ingestPage .*plain language/)
+  assert.match(result.stderr, /commandPalette\.tools .*plain language/)
+  assert.doesNotMatch(result.stderr, /toolsTooltip/)
+})
+
 test("allows existing drift, support copy, interpolation and words with other meanings", (t) => {
   const legacy = { title: "Recent conversations", deleted: "New thread" }
   const { writeCatalog, lint } = setup(t, { playground: { composer: legacy } })

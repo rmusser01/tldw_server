@@ -621,10 +621,10 @@ export function CommandPalette({
         ? ([
             {
               id: "action-ingest",
-              label: t("common:commandPalette.ingestPage", "Ingest Current Page"),
+              label: t("common:commandPalette.ingestPage", "Add files or links"),
               description: t(
                 "common:commandPalette.ingestDesc",
-                "Save this page to your knowledge base"
+                "Open Quick Ingest to choose what to add"
               ),
               icon: <UploadCloud className="size-4" />,
               action: () => {
@@ -632,7 +632,7 @@ export function CommandPalette({
                 setOpen(false)
               },
               category: "action",
-              keywords: ["save", "import", "add", "upload"],
+              keywords: ["save", "import", "add", "upload", "ingest current page", "knowledge base"],
             }
           ] as CommandItem[])
         : []),
@@ -680,11 +680,11 @@ export function CommandPalette({
               id: "action-search-history",
               label: t(
                 "common:commandPalette.searchHistory",
-                "Find conversations"
+                "Find chats"
               ),
               description: t(
                 "common:commandPalette.searchHistoryDesc",
-                "Focus conversation history search"
+                "Search chat history"
               ),
               icon: <Search className="size-4" />,
               action: () => {
@@ -692,7 +692,7 @@ export function CommandPalette({
                 setOpen(false)
               },
               category: "action" as const,
-              keywords: ["history", "search", "chats", "sidebar"]
+              keywords: ["history", "search", "chats", "sidebar", "find conversations"]
             }
           ] as CommandItem[])
         : []),

@@ -194,7 +194,7 @@ function mount(
           <HistorySelectionProvider>
             <Probe />
             <div data-chat-sidebar={sidebarShell ? "" : undefined}>
-              {sidebarShell && <input aria-label="Find conversations" />}
+              {sidebarShell && <input aria-label="Find chats" />}
               <LocalChatList
                 searchQuery=""
                 selectedChatId={null}
@@ -1588,7 +1588,7 @@ it("returns to Find after matching Server results remove the cached preview trig
   await user.keyboard("{Escape}");
   await waitFor(() =>
     expect(
-      screen.getByRole("textbox", { name: "Find conversations" }),
+      screen.getByRole("textbox", { name: "Find chats" }),
     ).toHaveFocus(),
   );
 });

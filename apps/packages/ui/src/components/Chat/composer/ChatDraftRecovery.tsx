@@ -207,7 +207,7 @@ export function ChatDraftRecovery({
                   )
                 : text(
                     "creationHelp",
-                    "The server may have created this chat. Review conversations before starting again; another chat may create a duplicate. Your original attempted text is retained."
+                    "The server may have created this chat. Check your chat history first because starting another chat may create a duplicate. Your original text is still available."
                   )}
           </p>
           {creationRecovery.active.state !== "settled" && (
@@ -251,7 +251,7 @@ export function ChatDraftRecovery({
           <div className="mt-2 flex flex-wrap gap-2">
             {onFindConversations && (
               <Button size="sm" onClick={onFindConversations}>
-                {text("findConversations", "Find conversations")}
+                {text("findConversations", "Find chats")}
               </Button>
             )}
             {(creationRecovery.active.chatId ||

@@ -2254,7 +2254,7 @@ describe("shared-research-workspace-cdp-uat runner contract", () => {
     expect(source).toContain('getAttribute("aria-label")')
     expect(source).toContain('sidebarLabel === "Expand sidebar"')
     expect(source).toContain("const recentConversations = memberPage.getByRole")
-    expect(source).toContain('name: "Recent conversations"')
+    expect(source).toContain('name: "Recent chats"')
     expect(source).toContain('memberPage.locator(".ant-drawer-content:visible")')
     expect(source).toContain("let historySurface")
     expect(source).toContain("historySurface.getByText(fixture.workspaceName")

@@ -10,7 +10,7 @@ const chatAndNotesSections = {
     "modelSettings", "modelSelect", "currentChatModelSettings", "markdown", "table",
     "reply", "replyShort", "replyingTo", "clearReply", "replyTargetFallback", "saveToNotes",
     "saveToNotesEmpty", "saveToNotesUnavailable", "savedToNotes", "saveNoteShort", "openNote",
-    "compactRows", "chatSidebar", "chatWithCharacter", "chatWithCurrentPage", "startChat",
+    "compactRows", "commandPalette", "chatSidebar", "chatWithCharacter", "chatWithCurrentPage", "startChat",
     "temporaryChatDiscardConfirmation", "serverChats", "serverChatLoadError",
     "editMessage", "deleteMessage", "regenerateMessage", "continueMessage", "requestError"
   ],
@@ -35,7 +35,7 @@ const terminology = [
     "Use “Temporary chat” for the history mode."],
   [/^(?:(?:change|choose|pick|select) (?:(?:a|the|your) )?)?(?:budd(?:y|ies)|personas?)$/i,
     "Use “character” for who replies."],
-  [/\b(?:sidechannels?|cockpits?|checkpoints?|tracked sessions?|context stacks?|(?:context|runtime) rails?|provider routes?|apply overlay|OpenUI|MCP|RAG)\b|^(?:composition|interpretation|overlay|path|route|scope|turn(?: idle| needs review)?)(?:$|:)/i,
+  [/\b(?:sidechannels?|cockpits?|checkpoints?|tracked sessions?|context stacks?|(?:context|runtime) rails?|provider routes?|apply overlay|OpenUI|MCP|RAG)\b|^(?:ingest (?:the )?current page|composition|interpretation|overlay|path|route|scope|turn(?: idle| needs review)?)(?:$|:)/i,
     "Use plain language for the label. Explain the technical term in help or a tooltip."]
 ]
 const noteTagLabel = /^(?:(?:add|assign|browse|filter by|manage|remove|search|comma-separated) )?keywords?(?: filter)?$/i

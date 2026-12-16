@@ -628,12 +628,12 @@
     "description": "Command palette description text explaining the web search toggle."
   },
   "commandPalette_ingestPage": {
-    "message": "Ingest Current Page",
-    "description": "Command palette action label to ingest the current page into knowledge."
+    "message": "Add files or links",
+    "description": "Command palette action that opens Quick Ingest."
   },
   "commandPalette_ingestDesc": {
-    "message": "Save this page to your knowledge base",
-    "description": "Command palette description text explaining page ingestion into knowledge."
+    "message": "Open Quick Ingest to choose what to add",
+    "description": "Explains that the user chooses what to add."
   },
   "commandPalette_switchModel": {
     "message": "Switch Model",

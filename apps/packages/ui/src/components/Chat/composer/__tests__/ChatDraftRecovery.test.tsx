@@ -185,7 +185,7 @@ describe("retained composer recovery choices", () => {
 })
 
 
-it("shows active unknown creation without requiring a nonempty draft and offers Find conversations", async () => {
+it("shows active unknown creation without requiring a nonempty draft and offers Find chats", async () => {
   const onFind = vi.fn()
   render(<ChatDraftRecovery listDrafts={vi.fn().mockResolvedValue({ drafts: [], unavailable: false })} copyDraft={vi.fn()}
     onRestore={vi.fn()} onFindConversations={onFind} creationRecovery={{ unavailable: false, active: {
@@ -194,7 +194,7 @@ it("shows active unknown creation without requiring a nonempty draft and offers 
     } }} />)
   expect(screen.getByText("Server save unconfirmed")).toBeInTheDocument()
   expect(screen.getByText(/another chat may create a duplicate/)).toBeInTheDocument()
-  fireEvent.click(screen.getByRole("button", { name: "Find conversations" }))
+  fireEvent.click(screen.getByRole("button", { name: "Find chats" }))
   expect(onFind).toHaveBeenCalledOnce()
   expect(screen.queryByRole("button", { name: "Review created chat" })).not.toBeInTheDocument()
 })

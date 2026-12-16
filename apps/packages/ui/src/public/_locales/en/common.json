@@ -1470,10 +1470,10 @@
     "message": "Search the internet"
   },
   "commandPalette_ingestPage": {
-    "message": "Ingest Current Page"
+    "message": "Add files or links"
   },
   "commandPalette_ingestDesc": {
-    "message": "Save this page to your knowledge base"
+    "message": "Open Quick Ingest to choose what to add"
   },
   "commandPalette_switchModel": {
     "message": "Switch Model"
@@ -2582,8 +2582,11 @@
   "chatSidebar_local_roles_tool": {
     "message": "Tool"
   },
+  "chatSidebar_recentConversations": {
+    "message": "Recent chats"
+  },
   "chatSidebar_findConversations": {
-    "message": "Find conversations"
+    "message": "Find chats"
   },
   "chatSidebar_searchScope": {
     "message": "Search {{source}} history."
@@ -2604,10 +2607,10 @@
     "message": "Search commands"
   },
   "commandPalette_searchHistory": {
-    "message": "Find conversations"
+    "message": "Find chats"
   },
   "commandPalette_searchHistoryDesc": {
-    "message": "Focus conversation history search"
+    "message": "Search chat history"
   },
   "chatSidebar_discovery_allScope": {
     "message": "Search Server and On this device history."
