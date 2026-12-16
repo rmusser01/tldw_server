@@ -90,12 +90,18 @@ async def test_standalone_worker_owns_shutdown_even_on_cancellation(monkeypatch,
     from tldw_Server_API.app.services import media_ingest_jobs_worker as worker
 
     process = _Process()
+    loop_thread = threading.get_ident()
+    registrations = []
+
+    def register(*, worker: bool) -> None:
+        registrations.append((worker, threading.get_ident() != loop_thread))
 
     async def run():
+        assert registrations == [(True, True)]
         runtime.register_managed_process("llamacpp", process)
         raise asyncio.CancelledError
 
-    monkeypatch.setattr(gateway_hooks, "register_moderation_gateway_hooks", lambda: None)
+    monkeypatch.setattr(gateway_hooks, "register_moderation_gateway_hooks", register)
     monkeypatch.setattr(llm_provider_overrides, "standalone_llm_provider_overrides", nullcontext)
     monkeypatch.setattr(worker, "run_media_ingest_heavy_jobs_worker" if heavy else "run_media_ingest_jobs_worker", run)
     with pytest.raises(asyncio.CancelledError):
@@ -340,7 +346,7 @@ async def run():
     os.kill(os.getpid(), signal.SIGTERM)
     await asyncio.sleep(2)
     raise AssertionError("worker was not cancelled")
-gateway_hooks.register_moderation_gateway_hooks = lambda: None
+gateway_hooks.register_moderation_gateway_hooks = lambda *, worker: None
 llm_provider_overrides.standalone_llm_provider_overrides = contextlib.nullcontext
 worker.run_media_ingest_jobs_worker = run
 with contextlib.suppress(asyncio.CancelledError):
