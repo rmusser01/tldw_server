@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import inspect
+import sqlite3
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Literal, Protocol, cast
 
 from loguru import logger
@@ -17,7 +19,7 @@ from .types import CandidateAction, GovernanceAction, utc_now
 
 CategorySource = Literal["explicit", "metadata", "pattern", "default"]
 
-_FALLBACK_ACTIONS: dict[str, GovernanceAction] = {
+_RULE_ACTIONS: dict[str, GovernanceAction] = {
     "allow": "allow",
     "allow_only": "allow",
     "open": "allow",
@@ -27,6 +29,12 @@ _FALLBACK_ACTIONS: dict[str, GovernanceAction] = {
     "closed": "deny",
     "require_approval": "require_approval",
     "approval": "require_approval",
+}
+
+_FALLBACK_ACTIONS: dict[str, GovernanceAction] = {
+    **_RULE_ACTIONS,
+    "fail_open": "allow",
+    "fail_closed": "deny",
 }
 
 _CATEGORY_PATTERNS: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -71,13 +79,40 @@ class GovernanceService:
     def __init__(
         self,
         *,
-        store: _GapStoreProtocol,
+        store: _GapStoreProtocol | None,
         policy_loader: Any | None = None,
         default_fallback_mode: str = "warn_only",
     ) -> None:
         self._store = store
         self._policy_loader = policy_loader if policy_loader is not None else store
         self._default_fallback_mode = default_fallback_mode
+
+    @classmethod
+    async def from_sqlite(
+        cls,
+        config: Any,
+        *,
+        sqlite_path: str | None = None,
+    ) -> GovernanceService:
+        """Open the shared policy store or provide fallback decisions for this call."""
+        from .store import GovernanceStore
+
+        mode = getattr(config, "governance_fallback_mode", None) or "warn_only"
+        path = sqlite_path or getattr(config, "governance_db_path", None) or "Databases/governance.db"
+        try:
+            db_path = Path(path).expanduser()
+            db_path.parent.mkdir(parents=True, exist_ok=True)
+            store = GovernanceStore(sqlite_path=str(db_path))
+            await store.ensure_schema()
+        except (OSError, sqlite3.Error, RuntimeError, ValueError) as exc:
+            logger.warning("Governance store unavailable error_type={}", type(exc).__name__)
+            return cls(store=None, default_fallback_mode=mode)
+        return cls(store=store, default_fallback_mode=mode)
+
+    @property
+    def store_ready(self) -> bool:
+        """An unavailable store must be retried on the next request."""
+        return self._store is not None
 
     @staticmethod
     def _normalize_text(value: Any) -> str:
@@ -111,7 +146,7 @@ class GovernanceService:
     def _coerce_action(value: Any) -> GovernanceAction:
         """Normalize a raw policy action and reject unknown action names."""
         normalized = GovernanceService._normalize_text(value).lower()
-        action = _FALLBACK_ACTIONS.get(normalized, normalized)
+        action = _RULE_ACTIONS.get(normalized, normalized)
         if action not in _VALID_ACTIONS:
             raise InvalidGovernanceCandidateError("invalid_candidate_action")
         return cast(GovernanceAction, action)
@@ -169,20 +204,17 @@ class GovernanceService:
 
     async def _load_candidates(self, **kwargs: Any) -> list[CandidateAction]:
         """Load policy candidates from the configured loader and validate them."""
-        if self._policy_loader is None:
-            return []
-
         loader_method = getattr(self._policy_loader, "get_candidates", None)
         if loader_method is None:
             loader_method = getattr(self._policy_loader, "match_candidates", None)
         if loader_method is None:
-            return []
+            raise RuntimeError("Governance reader unavailable")
 
         loaded = loader_method(**kwargs)
         if inspect.isawaitable(loaded):
             loaded = await loaded
         if loaded is None:
-            return []
+            raise RuntimeError("Governance reader returned no result")
         return [self._coerce_candidate(item) for item in loaded]
 
     async def query_knowledge(
@@ -214,7 +246,7 @@ class GovernanceService:
                 }
                 for candidate in candidates
             )
-        except (AttributeError, InvalidGovernanceCandidateError, RuntimeError, TypeError, ValueError) as exc:
+        except (AttributeError, InvalidGovernanceCandidateError, OSError, RuntimeError, TypeError, ValueError, sqlite3.Error) as exc:
             logger.warning(
                 "Governance knowledge candidate loading failed for category={} source={} "
                 "query_length={} error_type={}",
@@ -275,7 +307,7 @@ class GovernanceService:
                 fallback_reason=str(exc) or "invalid_candidate",
                 matched_rules=(),
             )
-        except (AttributeError, RuntimeError, TypeError, ValueError):
+        except (AttributeError, OSError, RuntimeError, TypeError, ValueError, sqlite3.Error):
             fallback_action = self.resolve_fallback(effective_fallback_mode)
             return GovernanceValidationResult(
                 action=fallback_action,
@@ -328,6 +360,8 @@ class GovernanceService:
             category=category,
             metadata=metadata,
         )
+        if self._store is None:
+            raise RuntimeError("Governance store unavailable")
         return await self._store.upsert_open_gap(
             question=question,
             category=resolved_category,

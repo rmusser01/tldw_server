@@ -159,7 +159,6 @@ class ToolExecutionSecurity:
         self._prepared_call_secret = prepared_call_secret
         self._noncritical_exceptions = noncritical_exceptions
         self._governance_service: Any | None = None
-        self._governance_store: Any | None = None
         self._governance_lock = asyncio.Lock()
         self._prepare_compatibility_callbacks: dict[str, Callable[..., Any]] = {}
 
@@ -1664,7 +1663,6 @@ class ToolExecutionSecurity:
                 return self._governance_service
             try:
                 from tldw_Server_API.app.core.Governance.service import GovernanceService
-                from tldw_Server_API.app.core.Governance.store import GovernanceStore
             except self._noncritical_exceptions as exc:
                 logger.debug(
                     "MCP governance preflight unavailable reason=import_failure "
@@ -1675,15 +1673,10 @@ class ToolExecutionSecurity:
 
             try:
                 cfg = self.dependencies.config_provider()
-                configured_path = getattr(cfg, "governance_db_path", None)
-                sqlite_path = str(configured_path or "Databases/governance.db")
-                db_path = Path(sqlite_path).expanduser()
-                db_path.parent.mkdir(parents=True, exist_ok=True)
-
-                self._governance_store = GovernanceStore(sqlite_path=str(db_path))
-                await self._governance_store.ensure_schema()
-                self._governance_service = GovernanceService(store=self._governance_store)
-                return self._governance_service
+                service = await GovernanceService.from_sqlite(cfg)
+                if service.store_ready:
+                    self._governance_service = service
+                return service
             except self._noncritical_exceptions as exc:
                 logger.debug(
                     "MCP governance preflight disabled reason=service_init_failure "
@@ -1691,7 +1684,6 @@ class ToolExecutionSecurity:
                     error_type=_safe_exception_family(exc),
                 )
                 self._governance_service = None
-                self._governance_store = None
                 return None
 
     async def _run_governance_preflight(
