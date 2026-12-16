@@ -309,3 +309,73 @@ async def test_already_admitted_duplicate_answer_replays_after_completion(servic
     )
     assert (result["outcome"], result["run"]["status"]) == ("replayed", "completed")
     assert db._conn.total_changes == changes
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dialogue", [False, True], ids=["answer", "round"])
+@pytest.mark.parametrize("terminal", ["canceled", "completed"])
+async def test_terminal_transition_during_followup_render_preserves_history(
+    service: ChatWorkflowService, peer: ChatWorkflowService, dialogue: bool, terminal: str
+) -> None:
+    run_id = _start(service, dialogue=dialogue, more=True, next_mode="llm_phrased")
+    renderer = AsyncMock()
+    service.question_renderer = renderer
+
+    async def finish_during_render(**kwargs: Any) -> dict[str, str]:
+        if terminal == "canceled":
+            await _cancel(peer, run_id)
+        else:
+            await peer.record_answer(run_id=run_id, step_index=1, answer_text="Done")
+        return {"displayed_question": "Too late"}
+
+    renderer.render_question.side_effect = finish_during_render
+    result = await _submit(service, run_id, dialogue=dialogue)
+    assert _events(peer.db, run_id)[-1][0] == f"run_{terminal}"
+    assert result["status"] == terminal
+    assert result["current_question"] is None
+    persisted = peer.db.get_run(run_id)
+    assert persisted is not None
+    assert result[f"{terminal}_at"] == persisted[f"{terminal}_at"]
+    assert result["answers"] == peer.db.list_answers(run_id)
+
+
+@pytest.mark.asyncio
+async def test_retry_after_dialogue_advanced_to_uncached_question(service: ChatWorkflowService) -> None:
+    run_id = _start(service, dialogue=True, more=True, next_mode="llm_phrased")
+    renderer = AsyncMock()
+    renderer.render_question.return_value = {"displayed_question": "What next?"}
+    service.question_renderer = renderer
+    db = service.db
+    with _reject_event(db, "question_rendered"), pytest.raises(sqlite3.IntegrityError, match="event insert failed"):
+        await _submit(service, run_id, dialogue=True)
+    assert [kind for kind, _ in _events(db, run_id)] == ["run_started", "dialogue_round_completed"]
+    changes = db._conn.total_changes
+    replay = await _submit(service, run_id, dialogue=True)
+    assert (replay["status"], replay["current_step_index"], replay["current_question"]) == ("active", 1, None)
+    assert db._conn.total_changes == changes
+    renderer.render_question.assert_awaited_once()
+    assert service.dialogue_orchestrator is not None
+    service.dialogue_orchestrator.run_round.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_duplicate_admitted_before_round_claim_replays_after_completion(
+    service: ChatWorkflowService, peer: ChatWorkflowService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The winning request commits between the duplicate's key lookup and claim."""
+    run_id = _start(service, dialogue=True)
+    original = service._db_call_async
+
+    async def complete_before_claim(method_name: str, *args: Any, **kwargs: Any) -> Any:
+        if method_name == "begin_dialogue_round":
+            await _submit(peer, run_id, dialogue=True)
+        return await original(method_name, *args, **kwargs)
+
+    monkeypatch.setattr(service, "_db_call_async", complete_before_claim)
+    changes = service.db._conn.total_changes
+    replay = await _submit(service, run_id, dialogue=True)
+    assert replay["status"] == "completed"
+    assert [kind for kind, _ in _events(service.db, run_id)] == ["run_started", "run_completed"]
+    assert service.db._conn.total_changes == changes
+    assert service.dialogue_orchestrator is not None
+    service.dialogue_orchestrator.run_round.assert_awaited_once()

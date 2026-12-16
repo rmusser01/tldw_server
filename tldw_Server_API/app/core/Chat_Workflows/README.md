@@ -50,8 +50,8 @@ Chat_Workflows implements template-driven multi-step chat workflows and moderate
 ### Run transitions
 
 - Run start, answer submission, dialogue completion, and cancellation each commit their state and lifecycle event together. A failed dialogue finalization leaves a failed claim that the same request can retry.
-- Completion and cancellation compete for the active run. The first committed terminal state wins. Repeated cancellation preserves the original timestamp and event. Canceling a completed run returns HTTP 400.
-- Replays return stored state without generating events or invoking models. If a request stopped before rendering a follow-up question, a replay can show a stock prompt immediately. An uncached model-generated prompt stays empty until the next normal run read.
+- Completion and cancellation compete for the active run. The first committed terminal state wins. A question that finishes rendering after the run ends or advances is discarded. Repeated cancellation preserves the original timestamp and event. Canceling a completed run returns HTTP 400.
+- Replays return stored state without generating events or invoking models. A matching round key can replay after the dialogue advances to a question. Reusing the key in a different dialogue step remains a conflict. If a request stopped before rendering a follow-up question, a replay can show a stock prompt immediately. An uncached model-generated prompt stays empty until the next normal run read.
 
 ### State And Data
 

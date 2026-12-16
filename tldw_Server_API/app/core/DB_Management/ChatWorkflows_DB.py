@@ -11,10 +11,11 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 from uuid import uuid4
 
 from loguru import logger
@@ -709,13 +710,6 @@ class ChatWorkflowsDatabase:
             if run_row is None:
                 raise ValueError(f"run not found: {run_id}")
 
-            if run_row["status"] != "active":
-                return {"outcome": "stale", "run": dict(run_row)}
-            if int(run_row["current_step_index"]) != step_index:
-                return {"outcome": "stale", "run": dict(run_row)}
-            if int(run_row["active_round_index"]) != round_index:
-                return {"outcome": "stale", "run": dict(run_row)}
-
             if idempotency_key is not None:
                 existing_by_key = conn.execute(
                     """
@@ -736,20 +730,17 @@ class ChatWorkflowsDatabase:
                     if not same_round or existing_round.get("user_message") != user_message:
                         return {"outcome": "conflict", "round": existing_round, "run": dict(run_row)}
                     existing_status = str(existing_round.get("status") or "").strip().lower()
-                    if existing_status == "failed":
-                        return {
-                            "outcome": "claimed",
-                            "round": self._restart_failed_dialogue_round(
-                                conn,
-                                run_id=run_id,
-                                step_index=step_index,
-                                round_index=round_index,
-                                user_message=user_message,
-                                now=now,
-                            ),
-                            "run": dict(run_row),
-                        }
-                    return {"outcome": "replayed", "round": existing_round, "run": dict(run_row)}
+                    # A matching request can finish between the service key
+                    # lookup and this claim. Only replay it, never reopen it.
+                    if existing_status == "completed":
+                        return {"outcome": "replayed", "round": existing_round, "run": dict(run_row)}
+
+            if (
+                run_row["status"] != "active"
+                or int(run_row["current_step_index"]) != step_index
+                or int(run_row["active_round_index"]) != round_index
+            ):
+                return {"outcome": "stale", "run": dict(run_row)}
 
             existing = conn.execute(
                 """
@@ -1199,6 +1190,21 @@ class ChatWorkflowsDatabase:
                 "run": updated_run,
                 "answer": dict(inserted_answer_row) if inserted_answer_row is not None else None,
             }
+
+    def append_question_if_current(self, run_id: str, payload: dict[str, Any]) -> bool:
+        """Discard a slow render if the run advanced or ended during generation."""
+        with self.transaction() as conn:
+            current = conn.execute(
+                """
+                SELECT 1 FROM chat_workflow_runs
+                WHERE run_id = ? AND status = 'active' AND current_step_index = ?
+                """,
+                (run_id, payload["step_index"]),
+            ).fetchone()
+            if current is None:
+                return False
+            self._append_event(conn, run_id, "question_rendered", payload)
+            return True
 
     def append_event(self, run_id: str, event_type: str, payload: dict[str, Any]) -> int:
         with self.transaction() as conn:

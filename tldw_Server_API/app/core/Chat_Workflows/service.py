@@ -126,7 +126,7 @@ class ChatWorkflowService:
         template_snapshot = self._get_template_snapshot(run)
         current_step_index = int(run["current_step_index"])
         steps = template_snapshot["steps"]
-        if current_step_index >= len(steps):
+        if run["status"] != "active" or current_step_index >= len(steps):
             return None
 
         step = steps[current_step_index]
@@ -163,16 +163,17 @@ class ChatWorkflowService:
                 ),
                 model=run.get("question_renderer_model"),
             )
-            await self._db_call_async(
-                "append_event",
+            stored = await self._db_call_async(
+                "append_question_if_current",
                 run_id,
-                "question_rendered",
                 {
                     "step_index": current_step_index,
                     "step_id": step["id"],
                     **cached_question,
                 },
             )
+            if not stored:
+                return None
 
         return {
             **step,
@@ -291,6 +292,8 @@ class ChatWorkflowService:
             raise ValueError("user_message must not be empty")
 
         run = await self._require_run_async(run_id)
+        current_step_index = int(run["current_step_index"])
+        steps = self._get_template_snapshot(run)["steps"]
         if idempotency_key is not None:
             existing_by_key = await self._db_call_async(
                 "get_round_by_idempotency_key",
@@ -298,7 +301,15 @@ class ChatWorkflowService:
                 idempotency_key,
             )
             if existing_by_key is not None:
-                replay_step_index = int(run["current_step_index"]) if run.get("status") == "active" else None
+                # A question cannot accept a new round. A matching key there
+                # retries a previous dialogue, even if the next render failed.
+                replay_step_index = None
+                if (
+                    run["status"] == "active"
+                    and current_step_index < len(steps)
+                    and self._get_step_type(steps[current_step_index]) == "dialogue_round_step"
+                ):
+                    replay_step_index = current_step_index
                 self._validate_replayed_round(
                     existing_round=existing_by_key,
                     run_id=run_id,
@@ -312,9 +323,6 @@ class ChatWorkflowService:
         if run.get("status") != "active":
             raise ValueError("run is not active")
 
-        template_snapshot = self._get_template_snapshot(run)
-        current_step_index = int(run["current_step_index"])
-        steps = template_snapshot["steps"]
         if current_step_index >= len(steps):
             raise ValueError("run is already complete")
 
@@ -323,8 +331,7 @@ class ChatWorkflowService:
             raise ValueError("current step does not accept dialogue rounds")
         if round_index != int(run.get("active_round_index", 0)):
             raise ValueError(
-                f"invalid round submission: expected round submission for index "
-                f"{int(run.get('active_round_index', 0))}"
+                f"invalid round submission: expected round submission for index {int(run.get('active_round_index', 0))}"
             )
         if self.dialogue_orchestrator is None:
             raise ValueError("dialogue orchestration is not configured")
@@ -487,6 +494,10 @@ class ChatWorkflowService:
         result["current_question"] = None
         if result["status"] == "active":
             current_step = await self.get_current_step(run_id, read_only=replay)
+            if current_step is None and not replay:
+                # A concurrent transition discarded the render. Refresh once
+                # without starting another generation for the new state.
+                return await self._build_run_result(run_id, replay=True)
             result["current_step"] = current_step
             if current_step is not None:
                 step_type = self._get_step_type(current_step)
