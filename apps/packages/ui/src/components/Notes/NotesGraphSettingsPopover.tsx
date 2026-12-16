@@ -16,7 +16,7 @@ const LAYOUT_OPTIONS: Array<{ value: NotesGraphLayout; defaultLabel: string }> =
 
 const fieldClassName = "flex flex-col gap-1 text-xs text-text-muted"
 const controlClassName =
-  "h-9 w-full border border-border bg-bg px-2 text-sm text-text focus:ring-2 focus:ring-focus"
+  "h-9 w-full border border-border bg-bg px-2 py-0 text-sm text-text focus:ring-2 focus:ring-focus"
 
 type NotesGraphSettingsPopoverProps = {
   radius: 1 | 2
