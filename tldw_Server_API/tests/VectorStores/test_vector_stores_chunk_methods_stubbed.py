@@ -197,7 +197,6 @@ async def test_upsert_vectors_batch_sanitizes_unexpected_failure(monkeypatch):
     monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.vector_store_batches_db.update_batch", lambda *args, **kwargs: updates.append(kwargs))
     monkeypatch.setattr(vs, "upsert_vectors", _fail_upsert_vectors)
     monkeypatch.setattr(vs, "logger", logger_stub)
-    vs._BATCH_STATUS.clear()
 
     payload = vs.UpsertVectorsRequest(
         records=[vs.VectorRecord(id="vec_1", values=[0.1, 0.2], metadata={})],
@@ -207,10 +206,9 @@ async def test_upsert_vectors_batch_sanitizes_unexpected_failure(monkeypatch):
     with pytest.raises(RuntimeError):
         await vs.upsert_vectors_batch("vs_demo", payload, current_user=user)
 
-    batch = next(iter(vs._BATCH_STATUS.values()))
+    batch = updates[-1]
     assert batch["status"] == "failed"
     assert batch["error"] == "Vector batch upsert failed"
-    assert updates[-1]["error"] == "Vector batch upsert failed"
     assert "vector batch backend exploded" not in str(batch)
     assert "/private/chroma/batches" not in str(batch)
     assert logger_stub.errors
