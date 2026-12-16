@@ -9,7 +9,7 @@ the inclusive second precision of datetime(ts), including offset conversion.
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, TypeGuard
 
 from fastapi import HTTPException
 from loguru import logger
@@ -100,7 +100,7 @@ def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _is_db_pool_object(db: Any) -> bool:
+def _is_db_pool_object(db: Any) -> TypeGuard[DatabasePool]:
     return isinstance(db, DatabasePool)
 
 
