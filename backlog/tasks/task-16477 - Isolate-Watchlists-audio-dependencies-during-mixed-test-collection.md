@@ -24,6 +24,7 @@ The TASK-15721.2698 and TASK-15721.2714 compatibility run exposed a Watchlists c
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Related to TASK-15721.2698 and TASK-15721.2714. Reproduce the import leak on dev, remove test-only global module replacements, then run both suites together. Reviewed Docs/ADR/README.md. No new ADR needed for test isolation without production behavior changes.
 On dev at 021cd35003 the isolation regression failed before the fix. Removed all three unused import-time stubs. 101 tests passed on dev with mixed Watchlists, Echo and Infrastructure suites together. A separate run combining the changed test modules from #5645, #5514, #5527 and #5394 moved from 286 passes and five Echo fixture errors to 291 passes without skips. The isolated groups also passed individually. Ruff, Black, diff checks and scoped Bandit ran. The only additional Bandit result was a B101 test assertion. No production code or user documentation changed. Review and merge pending.
+Published for review in https://github.com/rmusser01/tldw_server/pull/5822.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
