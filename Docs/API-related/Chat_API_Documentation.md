@@ -49,17 +49,6 @@ connectors are off and `"unavailable"` when they are on. Both targets currently
 lack an outbound exporter. A successful save still returns the local note and
 optional flashcard IDs, with `export_job_id` set to null.
 
-### Shared conversation messages
-
-`GET /api/v1/chat/shared/conversations/{share_token}` and its `/api/v1/chats/shared/conversations/{share_token}`
-alias return the same read-only message list. Each message includes its ID, conversation and parent IDs, sender,
-normalized role, text, timestamp and any `rag_context` citations. The `images` array contains ordered image data
-URLs such as `data:image/png;base64,...`. Each attachment appears once, including the primary image. For text-only
-messages `images` is empty and `has_image` is false. Image-only messages have empty text.
-
-The response uses the saved chat image limits, including a 32 MiB combined image byte limit per page. Use a smaller
-`limit` for an oversized page (HTTP 413). An incomplete or invalid stored image returns HTTP 409.
-
 ## Auth + Rate Limits
 - Single-user: `X-API-KEY: <key>`
 - Multi-user: `Authorization: Bearer <JWT>`
@@ -312,6 +301,17 @@ A stream's usage (the provider's token counts for the whole request) arrives on 
   - `mode: "branch" | "append"`
   - `from_message_id: "<anchor_id>"`
   - `assistant_prefill` and `assistant_prefill_applied` when prefill was used
+
+### Shared conversation messages
+
+`GET /api/v1/chat/shared/conversations/{share_token}` and its `/api/v1/chats/shared/conversations/{share_token}`
+alias return the same read-only message list. Each message includes its ID, conversation and parent IDs, sender,
+normalized role, text, timestamp and any `rag_context` citations. The `images` array contains ordered image data
+URLs such as `data:image/png;base64,...`. Each attachment appears once, including the primary image. For text-only
+messages `images` is empty and `has_image` is false. Image-only messages have empty text.
+
+The response uses the saved chat image limits, including a 32 MiB combined image byte limit per page. Use a smaller
+`limit` for an oversized page (HTTP 413). An incomplete or invalid stored image returns HTTP 409.
 
 ## Persistence
 - Default behavior is ephemeral (no DB writes).
