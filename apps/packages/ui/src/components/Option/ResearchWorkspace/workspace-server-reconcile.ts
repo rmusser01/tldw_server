@@ -6,9 +6,16 @@ import type {
   WorkspaceSourceCreateRequest,
   WorkspaceUpsertRequest
 } from "@/services/tldw/domains/workspace-api"
-import type { WorkspaceSource } from "@/types/workspace"
+import type { StudyMaterialsPolicy, WorkspaceSource } from "@/types/workspace"
+import type { ServerWorkspaceCache } from "@/store/workspace-api"
+export { buildResearchWorkspaceServerSourceSignature } from "@/store/workspace-api"
 
 export interface ResearchWorkspaceServerClient {
+  patchWorkspace?: (
+    workspaceId: string,
+    data: { name: string; version: number },
+    options: ScopedRequestOptions
+  ) => Promise<WorkspaceApiResponse>
   getWorkspace?: (workspaceId: string, options?: ScopedRequestOptions) => Promise<WorkspaceApiResponse>
   upsertWorkspace: (
     workspaceId: string,
@@ -38,10 +45,74 @@ export interface ResearchWorkspaceServerReconcileResult {
   errors: string[]
 }
 
+interface RenameState {
+  workspaceId: string | null
+  workspaceName: string
+  serverWorkspace: ServerWorkspaceCache | null
+  sources: WorkspaceSource[]
+  workspaceSnapshots: Record<string, { workspaceName: string }>
+}
+
+// setWorkspaceName updates the active snapshot in place in the loaded
+// workspace. Installing a snapshot replaces its cache or source array.
+export const isWorkspaceRename = (previous: RenameState, next: RenameState): boolean =>
+  Boolean(next.workspaceId && next.workspaceId === previous.workspaceId &&
+    next.serverWorkspace === previous.serverWorkspace && next.sources === previous.sources &&
+    next.workspaceName !== previous.workspaceName &&
+    next.workspaceSnapshots[next.workspaceId]?.workspaceName === next.workspaceName)
+
+export interface RenameWitness {
+  workspaceId: string
+  scopeKey: string
+  name: string | null
+  version: number
+}
+
+// The active cache and the saved snapshot are independent clones. Advance
+// only the name/version pair witnessed by this edit, never unrelated fields.
+export const acknowledgeWorkspaceRename = <Snapshot extends {
+  workspaceId: string
+  workspaceName: string
+  serverWorkspace?: ServerWorkspaceCache | null
+}>(
+  state: Pick<RenameState, "workspaceId" | "workspaceName" | "serverWorkspace"> & {
+    workspaceSnapshots: Record<string, Snapshot>
+  },
+  expected: ServerWorkspaceCache,
+  rename: RenameWitness,
+  reply: WorkspaceApiResponse
+) => {
+  const { workspaceId, scopeKey, name, version } = rename
+  const snapshot = state.workspaceSnapshots[workspaceId]
+  const saved = snapshot?.serverWorkspace
+  const matches = (cache: ServerWorkspaceCache) =>
+    cache.scopeKey === scopeKey && cache.metadata.id === workspaceId &&
+    cache.metadata.name === name && cache.metadata.version === version
+  if (state.workspaceId !== workspaceId || state.serverWorkspace !== expected ||
+      !saved || snapshot.workspaceId !== workspaceId || !matches(expected) || !matches(saved) ||
+      snapshot.workspaceName !== state.workspaceName || reply.id !== workspaceId ||
+      reply.name !== state.workspaceName.trim() || reply.name === name ||
+      !Number.isSafeInteger(reply.version) || reply.version <= version) return
+
+  const advance = (cache: ServerWorkspaceCache) => ({
+    ...cache, metadata: { ...cache.metadata, name: reply.name, version: reply.version }
+  })
+  return {
+    serverWorkspace: advance(expected),
+    workspaceSnapshots: {
+      ...state.workspaceSnapshots,
+      [workspaceId]: { ...snapshot, serverWorkspace: advance(saved) }
+    }
+  }
+}
+
 export interface ResearchWorkspaceServerReconcileInput {
+  rename?: RenameWitness
+  isCurrentRename?: () => boolean
   client: ResearchWorkspaceServerClient
   workspaceId: string
   workspaceName?: string | null
+  studyMaterialsPolicy?: StudyMaterialsPolicy | null
   sources: WorkspaceSource[]
   selectedSourceIds?: string[]
   layout?: {
@@ -51,7 +122,7 @@ export interface ResearchWorkspaceServerReconcileInput {
     restored: boolean
     remember: (witness: SourceLayoutWitness) => void
   }
-  onWorkspaceReady?: () => void
+  onWorkspaceReady?: (workspace: WorkspaceApiResponse) => void
 }
 
 const DEFAULT_RESEARCH_WORKSPACE_NAME = "Research Workspace"
@@ -114,29 +185,30 @@ const buildSourceCreateRequest = (
   }
 }
 
-export const buildResearchWorkspaceServerSourceSignature = (
-  sources: WorkspaceSource[]
-): string =>
-  sources
-    .map((source, index) =>
-      [
-        index,
-        source.id,
-        Number.isFinite(source.mediaId) ? source.mediaId : "invalid-media",
-        source.title,
-        source.type,
-        source.url || ""
-      ].join(":")
-    )
-    .join("|")
+export const matchesHydratedWorkspaceBaseline = (input: {
+  workspaceId: string
+  workspaceName: string
+  studyMaterialsPolicy: StudyMaterialsPolicy | null
+  sourceSignature: string
+  selectedSourceSignature: string
+  baseline?: ServerWorkspaceCache | null
+}): boolean => Boolean(input.baseline &&
+  input.baseline.metadata.id === input.workspaceId &&
+  (input.baseline.metadata.name || "Untitled Workspace") === input.workspaceName &&
+  input.baseline.metadata.study_materials_policy === input.studyMaterialsPolicy &&
+  input.baseline.sourceSignature === input.sourceSignature &&
+  input.baseline.selectedSourceSignature === input.selectedSourceSignature)
 
 export const reconcileResearchWorkspaceServerState = async ({
   client,
   workspaceId,
   workspaceName,
+  studyMaterialsPolicy,
   sources,
   selectedSourceIds,
   layout,
+  rename,
+  isCurrentRename,
   onWorkspaceReady
 }: ResearchWorkspaceServerReconcileInput): Promise<ResearchWorkspaceServerReconcileResult> => {
   const result: ResearchWorkspaceServerReconcileResult = {
@@ -156,14 +228,35 @@ export const reconcileResearchWorkspaceServerState = async ({
   }
   let workspace: WorkspaceApiResponse
   try {
-    workspace = layout?.restored && client.getWorkspace
-      ? await client.getWorkspace(workspaceId, layout.options)
-      : await client.upsertWorkspace(workspaceId, {
-          name: normalizeWorkspaceName(workspaceName),
-          study_materials_policy: "workspace"
-        }, ...scopedArgs)
+    if (layout?.restored || rename) {
+      if (!layout?.restored || !client.getWorkspace)
+        throw new Error("Cannot verify the restored workspace.")
+      workspace = await client.getWorkspace(workspaceId, layout.options)
+      if (rename) {
+        const name = workspaceName?.trim()
+        if (!name || !client.patchWorkspace || !layout.options.requestScope ||
+            layout.options.signal?.aborted || isCurrentRename?.() === false ||
+            rename.workspaceId !== workspaceId || rename.scopeKey !== layout.scopeKey ||
+            !Number.isSafeInteger(rename.version) || rename.version < 1 ||
+            workspace.id !== workspaceId || workspace.version !== rename.version ||
+            workspace.name !== rename.name)
+          throw new Error("Workspace changed. Reopen before renaming.")
+        if (name !== rename.name) {
+          workspace = await client.patchWorkspace(workspaceId, { name, version: rename.version }, layout.options)
+          if (layout.options.signal?.aborted || isCurrentRename?.() === false ||
+              workspace.id !== workspaceId || workspace.name !== name ||
+              !Number.isSafeInteger(workspace.version) || workspace.version <= rename.version)
+            throw new Error("Workspace rename was not confirmed.")
+        }
+      }
+    } else {
+      workspace = await client.upsertWorkspace(workspaceId, {
+        name: normalizeWorkspaceName(workspaceName),
+        study_materials_policy: studyMaterialsPolicy ?? "workspace"
+      }, ...scopedArgs)
+    }
+    onWorkspaceReady?.(workspace)
     result.workspaceReady = true
-    onWorkspaceReady?.()
   } catch (error) {
     appendReconcileError(
       result,

@@ -1,20 +1,18 @@
 import asyncio
 import json
+import unittest.mock
 from collections.abc import Generator, Iterator
 from typing import Any
-from unittest.mock import patch
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
 from tldw_Server_API.app.api.v1.endpoints.vn_play import (
     _service as vn_play_service_dependency,
-)
-from tldw_Server_API.app.api.v1.endpoints.vn_play import (
     router as vn_play_router,
 )
 from tldw_Server_API.app.api.v1.schemas.vn_asset_schemas import (
@@ -26,14 +24,13 @@ from tldw_Server_API.app.api.v1.schemas.vn_play_schemas import (
     VNPlaySessionCreate,
     VNPlayTurnRequest,
 )
-from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
+from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.VNAssetPacks_DB import VNAssetPacksRepository
 from tldw_Server_API.app.core.DB_Management.VNPlay_DB import VNPlayRepository
 from tldw_Server_API.app.core.DB_Management.VNPolicy_DB import VNProfileSnapshotRepository
 from tldw_Server_API.app.core.DB_Management.VNScripts_DB import VNScriptsRepository
-from tldw_Server_API.app.core.Visual_Identities.service import VisualIdentityResolvedAsset
 from tldw_Server_API.app.core.VN_Assets.service import VNAssetPackService
 from tldw_Server_API.app.core.VN_Play.adapters import (
     VNGenerationCallRequest,
@@ -43,6 +40,7 @@ from tldw_Server_API.app.core.VN_Play.constants import MODE_SCRIPTED_STORY
 from tldw_Server_API.app.core.VN_Play.models import TurnResult
 from tldw_Server_API.app.core.VN_Play.service import VNPlayService, VNPlayTurnContext
 from tldw_Server_API.app.core.VN_Scripts.service import VNScriptService
+from tldw_Server_API.app.core.Visual_Identities.service import VisualIdentityResolvedAsset
 
 
 @pytest.fixture
@@ -1264,17 +1262,17 @@ def test_setup_options_share_reads_only_within_one_response(
     versions = [dict(version, id=i, script_id=i) for i in range(1, 26)]
     monkeypatch.setattr(VNScriptsRepository, "list_latest_versions_for_setup", lambda self, **kwargs: versions)
     with (
-        patch.object(
+        unittest.mock.patch.object(
             VNAssetPackService, "get_readiness", autospec=True, side_effect=VNAssetPackService.get_readiness
         ) as readiness,
-        patch.object(VNAssetPackService, "get_pack", autospec=True, side_effect=VNAssetPackService.get_pack) as packs,
-        patch.object(
+        unittest.mock.patch.object(VNAssetPackService, "get_pack", autospec=True, side_effect=VNAssetPackService.get_pack) as packs,
+        unittest.mock.patch.object(
             VNProfileSnapshotRepository,
             "get_profile_snapshot",
             autospec=True,
             side_effect=VNProfileSnapshotRepository.get_profile_snapshot,
         ) as snapshots,
-        patch.object(chacha_db, "get_character_card_by_id", wraps=chacha_db.get_character_card_by_id) as characters,
+        unittest.mock.patch.object(chacha_db, "get_character_card_by_id", wraps=chacha_db.get_character_card_by_id) as characters,
     ):
         for request_count in (1, 2):
             response = client.get(

@@ -616,23 +616,21 @@ def _validate_fallbacks(
             if fallback_state not in allowed_states:
                 raise PersonaVisualManifestError(f"Fallback {state} references unknown state {fallback_state}")
 
-    visiting: set[str] = set()
-    visited: set[str] = set()
+    deepest_visit: dict[str, int] = {}
 
     def visit(state: str, path: tuple[str, ...]) -> None:
         if len(path) >= MAX_FALLBACK_DEPTH:
             raise PersonaVisualManifestError(
                 f"Fallback chain depth exceeds {MAX_FALLBACK_DEPTH}: " + " -> ".join((*path, state))
             )
-        if state in visiting:
+        if state in path:
             raise PersonaVisualManifestError("Fallback cycle detected: " + " -> ".join((*path, state)))
-        if state in visited:
+        # A longer path to the same state leaves less room for its fallbacks.
+        if deepest_visit.get(state, -1) >= len(path):
             return
-        visiting.add(state)
+        deepest_visit[state] = len(path)
         for next_state in fallbacks.get(state, []):
             visit(next_state, (*path, state))
-        visiting.remove(state)
-        visited.add(state)
 
     for state in fallbacks:
         visit(state, ())
