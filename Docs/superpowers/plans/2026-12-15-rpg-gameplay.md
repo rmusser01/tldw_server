@@ -40,7 +40,7 @@ Status: Complete
 
 Status: Complete
 
-Follow the remaining task dependencies, one tested increment per feature. Start with the workspace, then character sheets, GM turns and encounters. Continue through summaries, custom systems, multiplayer and tabletop. Each has its own acceptance tests in Backlog. Design the shared ownership boundary before implementing multiplayer. Verify the browser flow, model receipts and per-account server permissions. The Chromium workflow runs with a mocked API. Separate FastAPI tests exercise the server with mocked model output and multiple test principals. A single end-to-end deployment with two live accounts remains unverified.
+Follow the remaining task dependencies, one tested increment per feature. Start with the workspace, then character sheets, GM turns and encounters. Continue through summaries, custom systems, multiplayer and tabletop. Each has its own acceptance tests in Backlog. Design the shared ownership boundary before implementing multiplayer. Verify the browser flow, model receipts and per-account server permissions. The Chromium workflow runs with a mocked API. Separate FastAPI tests exercise the server with mocked model output and multiple test principals. TASK-16475 below covers a separate run against a live deployment with two accounts.
 
 ADR check — ADR required: yes. [ADR-337](../../ADR/337-rpg-roleplay-link.md) defines explicit consent and receipt ownership for linked turns. [ADR-338](../../ADR/338-rpg-explicit-party-projection.md) defines membership and the shared view.
 
@@ -73,6 +73,22 @@ ADR required: no. The integration preserves the proposed RPG decisions and the a
 
 | Stage | Goal and verification | Status |
 | --- | --- | --- |
-| TASK-16473 | Merge the fetched dev revision into the local RPG branch and check both parents. | In progress |
-| TASK-16474 | Keep upstream decisions intact, repair RPG references and check the task IDs and API contract. | In progress |
-| TASK-16475 | Exercise a GM and player on a running multi-user server, including reconnection, movement and revocation. | Pending |
+| TASK-16473 | Merge the fetched dev revision into the local RPG branch and check both parents. | Complete |
+| TASK-16474 | Keep upstream decisions intact, repair RPG references and check the task IDs and API contract. | Complete |
+| TASK-16475 | Exercise a GM and player on a running multi-user server, including reconnection, movement and revocation. | Complete |
+
+### Integration results
+
+The RPG branch started at `b156449d2f4`. Merge `7d072c877fe` incorporated dev at `3f645aeb7f3`. Merge `a1fb6c4355e` brought in the setup and installer changes through `7950d0180fe` that arrived during verification. Both histories are intact.
+
+The ADR index was the only textual conflict. The two accepted decisions on dev are unchanged. The RPG proposals now use ADR-336 through ADR-338, leaving 335 available to its open PR. Continuity, chat and custom rules now use TASK-16476, TASK-16477 and TASK-16478. The task ID check, canonical format check, all 15 task dependencies and the ADR links passed. Regenerating OpenAPI produced no API artifact changes. All 14 selected party, tabletop, API and chat tests passed. Bandit reported no findings in the RPG domain, repository, router or schemas.
+
+### Two-account playthrough on 2026-12-15
+
+Two non-admin accounts signed in independently to a local Next.js and FastAPI deployment backed by disposable SQLite databases. The GM was scripted. The run used the live API for setup and detailed state checks and two Chrome profiles for shared play. It did not exercise PostgreSQL or an external language model.
+
+1. In **The Lantern Coast**, the GM started **Fog at Gull Rock**. Before invitation the second account could not read the session. As a spectator it saw Sable and Wick and could neither post nor move. The GM alone saw the Eel Queen at G5 and the private note.
+2. The GM assigned Sable to the player. The server refused an out-of-turn move and control of another character. Sable advanced from B2 to C2. The GM resolved a Notice check at 4 against 2, spent a fate point and advanced to round two. A condition expired.
+3. The player posted and immediately tried to move to D2. The board still had the previous event sequence. The UI showed a 409 conflict and refreshed. Retrying once succeeded. The GM saw the message and move automatically. Reloading and rejoining preserved D2. The player saw the closing GM message and encounter end. The session finished with 21 events and six public messages.
+4. **Dawn at Gull Rock** inherited the map, character sheets and remaining resources at event zero. It had fresh membership and no previous messages or private notes. The original player could not join without a new invitation.
+5. The GM revoked access in the original session. The player view cleared automatically. Reads, posts, movement and replay of a previously accepted move returned 404. The GM still saw 21 events.
