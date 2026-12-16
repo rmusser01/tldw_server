@@ -1274,6 +1274,9 @@
   "composer_compareLabel": {
     "message": "Compare mode"
   },
+  "composer_delta_knowledge": {
+    "message": "Search & Context changed"
+  },
   "composer_compareButton": {
     "message": "Compare models"
   },
@@ -2882,6 +2885,15 @@
   "tour_skip": {
     "message": "Skip tour"
   },
+  "insights_modalTitle": {
+    "message": "Chat insights"
+  },
+  "tokens_contextWindowOverrideDescription": {
+    "message": "Set the token limit for this chat. Leave it blank to use the model default."
+  },
+  "tokens_contextWindowClamped": {
+    "message": "The requested size is too large. This chat uses the model’s maximum instead."
+  },
   "tokens_memoryUsage": {
     "message": "Memory: {{percentage}}% full"
   },
@@ -2892,7 +2904,7 @@
     "message": "This message"
   },
   "tokens_conversation": {
-    "message": "Conversation"
+    "message": "Chat"
   },
   "tokens_contextWindow": {
     "message": "Context window"

@@ -7,15 +7,20 @@ const otherPlaygroundSections = new Set(["acp", "modelPlayground", "studio", "wo
 const chatAndNotesSections = {
   playground: null,
   common: [
+    "modelSettings", "modelSelect", "currentChatModelSettings", "markdown", "table",
+    "reply", "replyShort", "replyingTo", "clearReply", "replyTargetFallback", "saveToNotes",
+    "saveToNotesEmpty", "saveToNotesUnavailable", "savedToNotes", "saveNoteShort", "openNote",
     "compactRows", "chatSidebar", "chatWithCharacter", "chatWithCurrentPage", "startChat",
     "temporaryChatDiscardConfirmation", "serverChats", "serverChatLoadError",
     "editMessage", "deleteMessage", "regenerateMessage", "continueMessage", "requestError"
   ],
-  option: ["newChat", "temporaryChat", "notes", "notesSearch", "notesEmpty"],
+  option: ["newChat", "temporaryChat", "notes", "notesSearch", "notesEmpty", "notesDock", "quickChatHelper"],
   sidepanel: [
     "chat", "header", "openFullPage", "runtimeChip", "controlRow", "toolbar", "composer",
     "notification", "saveStatus", "errors", "temporaryBadge", "tabs", "multiSelect",
-    "contextMenu", "chatWithPage"
+    "contextMenu", "chatWithPage", "characterSelect", "modelParams", "conversationContext",
+    "emptyChat", "connectionBanner", "firstRun", "folderPicker", "greetingPicker", "freshness",
+    "knowledge", "qaSearch", "fileSearch", "rag"
   ]
 }
 

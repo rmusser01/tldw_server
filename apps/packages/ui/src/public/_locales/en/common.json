@@ -342,13 +342,13 @@
     "message": "e.g. 0.7, 1.0"
   },
   "modelSettings_form_numCtx_label": {
-    "message": "Context Window Size (num_ctx)"
+    "message": "Context window size"
   },
   "modelSettings_form_numCtx_placeholder": {
-    "message": "Enter Context Window Size value (default: 2048)"
+    "message": "e.g. 4096"
   },
   "modelSettings_form_numPredict_label": {
-    "message": "Max Tokens (num_predict)"
+    "message": "Maximum reply tokens"
   },
   "modelSettings_form_numPredict_placeholder": {
     "message": "e.g. 2048, 4096"

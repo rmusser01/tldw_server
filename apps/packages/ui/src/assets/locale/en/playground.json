@@ -743,6 +743,9 @@
     "connectToSend": "Connect to your tldw server in Settings to send messages and view media.",
     "compareTag": "Compare",
     "compareLabel": "Compare mode",
+    "delta": {
+      "knowledge": "Search & Context changed"
+    },
     "compareButton": "Compare models",
     "compareButtonActive": "Compare: {{count}} models",
     "compareButtonOn": "Compare enabled",
@@ -1266,11 +1269,16 @@
       "hint": "Adjust parameters in the settings panel"
     }
   },
+  "insights": {
+    "modalTitle": "Chat insights"
+  },
   "tokens": {
+    "contextWindowOverrideDescription": "Set the token limit for this chat. Leave it blank to use the model default.",
+    "contextWindowClamped": "The requested size is too large. This chat uses the model’s maximum instead.",
     "memoryUsage": "Memory: {{percentage}}% full",
     "model": "Model",
     "draft": "This message",
-    "conversation": "Conversation",
+    "conversation": "Chat",
     "contextWindow": "Context window",
     "remaining": "Remaining",
     "tokenUnit": "tokens",

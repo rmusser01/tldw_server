@@ -109,7 +109,7 @@ export function useComposerTokens({
     () =>
       t(
         "common:modelSettings.form.numCtx.label",
-        "Context Window Size (num_ctx)"
+        "Context window size"
       ),
     [t]
   )

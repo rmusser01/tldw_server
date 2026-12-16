@@ -2552,7 +2552,7 @@ export const PlaygroundForm = ({
       deltas.push(
         t(
           "playground:composer.delta.knowledge",
-          "Knowledge panel state changed",
+          "Search & Context changed",
         ),
       );
     }

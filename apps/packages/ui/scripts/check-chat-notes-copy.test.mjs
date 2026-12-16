@@ -166,3 +166,28 @@ test("fails when the supplied base is unavailable", (t) => {
   assert.equal(result.status, 1)
   assert.match(result.stderr, /Unable to resolve copy lint base/)
 })
+
+test("checks context settings, Quick Chat, Notes Dock and side panel labels", (t) => {
+  const { writeCatalog, lint } = setup(t)
+  writeCatalog("common", {
+    modelSettings: { form: { numCtx: { label: "Context (num_ctx)", help: "Sets num_ctx" } } },
+    modelSelect: { button: "Provider route" }
+  })
+  writeCatalog("option", { quickChatHelper: { new: "New session" }, notesDock: { tags: "Keywords" } })
+  writeCatalog("sidepanel", {
+    conversationContext: { title: "Context rail" },
+    modelParams: { label: "num_predict" },
+    characterSelect: { menu: "Select a buddy" },
+    folderPicker: { title: "Move conversation" },
+    emptyChat: { action: "Start a thread" },
+    connectionBanner: { error: "HTTP 429" }
+  })
+  const result = lint()
+  assert.equal(result.status, 1, result.stderr)
+  for (const key of [
+    "modelSettings.form.numCtx.label", "modelSelect.button", "quickChatHelper.new", "notesDock.tags",
+    "conversationContext.title", "modelParams.label", "characterSelect.menu", "folderPicker.title",
+    "emptyChat.action", "connectionBanner.error"
+  ]) assert.ok(result.stderr.includes(".json:" + key + " "), result.stderr)
+  assert.doesNotMatch(result.stderr, /numCtx.help/)
+})

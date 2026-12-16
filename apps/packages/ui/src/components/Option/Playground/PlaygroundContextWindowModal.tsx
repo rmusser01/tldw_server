@@ -37,8 +37,7 @@ export interface PlaygroundContextWindowModalProps {
   onReviewCharacterContext: () => void
   onTrimLargestContextContributor: () => void
 
-  // Session insights
-  /** Opens Session insights from the context window (the readouts used to be the way in). */
+  /** Opens Chat insights from the context window. */
   onOpenSessionInsights?: () => void
   sessionInsightsOpen: boolean
   onCloseSessionInsights: () => void
@@ -84,13 +83,14 @@ export const PlaygroundContextWindowModal: React.FC<PlaygroundContextWindowModal
       t
     } = props
 
+    const descriptionId = React.useId()
+    const contextLabel = t("common:modelSettings.form.numCtx.label", "Context window size")
+    const insightsLabel = t("playground:insights.modalTitle", "Chat insights")
+
     return (
       <>
         <Modal
-          title={t(
-            "common:modelSettings.form.numCtx.label",
-            "Context Window Size (num_ctx)"
-          )}
+          title={contextLabel}
           open={contextWindowModalOpen}
           onCancel={onCloseContextWindow}
           onOk={onSaveContextWindow}
@@ -121,16 +121,18 @@ export const PlaygroundContextWindowModal: React.FC<PlaygroundContextWindowModal
                 type="button"
                 onClick={onOpenSessionInsights}
                 className="text-sm text-primary underline underline-offset-2">
-                {t("playground:insights.modalTitle", "Session insights")}
+                {insightsLabel}
               </button>
             ) : null}
-            <p className="text-body text-text-muted">
+            <p id={descriptionId} className="text-body text-text-muted">
               {t(
                 "playground:tokens.contextWindowOverrideDescription",
-                "Set a chat-level context window override. Leave empty to use the model default."
+                "Set the token limit for this chat. Leave it blank to use the model default."
               )}
             </p>
             <InputNumber
+              aria-label={contextLabel}
+              aria-describedby={descriptionId}
               style={{ width: "100%" }}
               min={1}
               step={256}
@@ -211,7 +213,7 @@ export const PlaygroundContextWindowModal: React.FC<PlaygroundContextWindowModal
                 <p className="text-warn">
                   {t(
                     "playground:tokens.contextWindowClamped",
-                    "Requested override exceeds the model maximum. Effective value is clamped to the model limit."
+                    "The requested size is too large. This chat uses the model’s maximum instead."
                   )}
                 </p>
               )}
@@ -234,7 +236,7 @@ export const PlaygroundContextWindowModal: React.FC<PlaygroundContextWindowModal
           </div>
         </Modal>
         <Modal
-          title={t("playground:insights.modalTitle", "Session insights")}
+          title={insightsLabel}
           open={sessionInsightsOpen}
           onCancel={onCloseSessionInsights}
           destroyOnHidden

@@ -222,11 +222,11 @@
         "placeholder": "e.g. 0.7, 1.0"
       },
       "numCtx": {
-        "label": "Context Window Size (num_ctx)",
-        "placeholder": "Enter Context Window Size value (default: 2048)"
+        "label": "Context window size",
+        "placeholder": "e.g. 4096"
       },
       "numPredict": {
-        "label": "Max Tokens (num_predict)",
+        "label": "Maximum reply tokens",
         "placeholder": "e.g. 2048, 4096"
       },
       "thinking": {
