@@ -956,6 +956,23 @@ def test_line_is_read_across_pages_and_the_oldest_armed_pr_leads():
     assert gh.line_cursors == [None, "2"]
 
 
+@pytest.mark.parametrize("count", [1024, 2000])
+def test_large_draft_backlog_does_not_hide_the_only_armed_pr(count):
+    """An armed candidate can be on the final page behind thousands of drafts."""
+    drafts = [_node(i, draft=True, armed=None) for i in range(1, count)]
+    gh = FakeGh([*drafts, _node(count, state="DIRTY")], line_page_size=mq.LINE_PAGE_SIZE)
+    assert [number for number, _ in _run(gh, "dry")] == [count]
+
+
+def test_overflow_aborts_before_acting_on_an_armed_front():
+    """Even an actionable first page is insufficient if the last page is missing."""
+    drafts = [_node(i, draft=True, armed=None) for i in range(2, 2002)]
+    gh = FakeGh([_node(1, state="DIRTY"), *drafts], line_page_size=mq.LINE_PAGE_SIZE)
+    with pytest.raises(mq.GhError, match="partial line"):
+        _run(gh)
+    assert gh.calls == []
+
+
 def test_a_line_longer_than_the_page_cap_fails_instead_of_deciding_on_part_of_it():
     gh = FakeGh([_node(i, state="DIRTY") for i in range(1, mq.LINE_MAX_PAGES + 2)], line_page_size=1)
     with pytest.raises(mq.GhError, match="partial line"):
