@@ -769,106 +769,6 @@ async def test_create_assignment_readback_matches_nullable_owner_and_target(
     assert created["override_active"] is False
 
 
-async def test_lists_preserve_owner_target_filters_order_and_none_semantics(repo):
-    profiles = [
-        await _profile(repo, scope=scope, owner=owner, name=name)
-        for scope, owner, name in [
-            ("global", None, "A"),
-            ("user", 7, "B"),
-            ("user", 8, "C"),
-            ("org", 7, "D"),
-        ]
-    ]
-    assignments = [
-        await _assignment(repo, profile_id=profile["id"], scope=scope, owner=owner, target=target, target_id=target_id)
-        for profile, (scope, owner, target, target_id) in zip(
-            profiles,
-            [
-                ("global", None, "default", None),
-                ("user", 7, "group", "knowledge.search"),
-                ("user", 8, "group", "knowledge.search"),
-                ("org", 7, "group", "knowledge.get"),
-            ],
-        )
-    ]
-    assert await repo.list_permission_profiles() == profiles
-    assert await repo.list_permission_profiles(owner_scope_type="user") == profiles[1:3]
-    assert await repo.list_permission_profiles(owner_scope_type="user", owner_scope_id=7) == profiles[1:2]
-    assert await repo.list_permission_profiles(owner_scope_id=7) == [profiles[1], profiles[3]]
-    assert await repo.list_permission_profiles(owner_scope_type="user", owner_scope_id=99) == []
-    assert await repo.list_policy_assignments() == [assignments[i] for i in (0, 3, 1, 2)]
-    assert await repo.list_policy_assignments(owner_scope_type="user", owner_scope_id=7) == assignments[1:2]
-    assert await repo.list_policy_assignments(target_id="knowledge.search") == assignments[1:3]
-    assert await repo.list_policy_assignments(owner_scope_type="user", target_type="group") == assignments[1:3]
-    assert await repo.list_policy_assignments(owner_scope_type="global", target_type="group") == []
-
-
-async def test_setup_apply_repeats_reuse_global_profile_and_assignment_preserving_foreign_rows(repo, monkeypatch):
-    # External audit emission and inventory are independent of policy persistence.
-    monkeypatch.setattr("tldw_Server_API.app.services.mcp_hub_service.emit_mcp_hub_audit", AsyncMock())
-    registry = SimpleNamespace(
-        list_entries=AsyncMock(
-            return_value=[
-                {
-                    "tool_name": "knowledge.search",
-                    "module": "knowledge",
-                    "risk_class": "low",
-                    "mutates_state": False,
-                }
-            ]
-        )
-    )
-    service = SetupMcpToolsService(hub=McpHubService(repo), tool_registry=registry)
-    now = datetime(2026, 9, 17, tzinfo=timezone.utc)
-    state = FirstRunState(status=FirstRunStatus.IN_PROGRESS, current_step="mcp_tools", created_at=now, updated_at=now)
-    request = McpToolsApplyRequest(selected_pack_ids=["research"], selected_addon_ids=[])
-    first = await service.apply_selection(state=state, request=request)
-    # A same-name private profile and default must never replace the global pair.
-    foreign = await _profile(repo, scope="user", owner=8)
-    foreign_assignment = await _assignment(repo, scope="user", owner=8, profile_id=foreign["id"])
-    second = await service.apply_selection(state=state, request=request)
-    assert (second.profile_id, second.assignment_id) == (first.profile_id, first.assignment_id)
-    profiles = await repo.list_permission_profiles(owner_scope_type="global")
-    assignments = await repo.list_policy_assignments(owner_scope_type="global", target_type="default")
-    assert len(profiles) == len(assignments) == 1
-    assert profiles[0]["owner_scope_id"] is None
-    assert profiles[0]["policy_document"]["first_run_mcp_tools"]["selected_pack_ids"] == ["research"]
-    assert assignments[0]["owner_scope_id"] is None
-    assert assignments[0]["target_id"] is None
-    assert assignments[0]["profile_id"] == first.profile_id
-    assert await repo.get_permission_profile(foreign["id"]) == foreign
-    assert await repo.get_policy_assignment(foreign_assignment["id"]) == foreign_assignment
-
-
-async def test_caller_rollback_preserves_prior_setup_records(repo):
-    prior = await _profile(repo, name="committed")
-    with pytest.raises(TransactionError):
-        async with repo.db_pool.transaction() as conn:
-            pending = await _profile(repo, name="rolled back", conn=conn)
-            await _assignment(repo, profile_id=pending["id"], conn=conn)
-            raise RuntimeError("rollback sentinel")
-    assert await repo.list_permission_profiles() == [prior]
-    assert await repo.list_policy_assignments() == []
-
-
-@pytest.mark.parametrize("active", [True, False])
-async def test_assignment_readback_preserves_existing_override_activity(repo, active):
-    assignment = await _assignment(repo)
-    override = await repo.upsert_policy_override(
-        assignment["id"],
-        override_policy_document={},
-        broadens_access=False,
-        grant_authority_snapshot={},
-        actor_id=None,
-        is_active=active,
-    )
-    fetched = await repo.get_policy_assignment(assignment["id"])
-    assert fetched["override_id"] == override["id"]
-    assert fetched["has_override"] is True
-    assert fetched["override_active"] is active
-    assert await repo.list_policy_assignments(target_type="default") == [fetched]
-
-
 def _track_assignment_reads(repo: McpHubRepo, monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, list[int]]]:
     """Record bind counts and returned IDs before any filtering in the resolver."""
     fetchall = repo.db_pool.fetchall
@@ -1004,3 +904,103 @@ async def test_assignment_activity_keeps_sqlite_text_boolean_semantics(repo):
     assert await repo.list_applicable_policy_assignments(
         owner_scopes=[("global", None)], targets=[("default", None)]
     ) == [row for row in scalar if row["is_active"]]
+
+
+async def test_lists_preserve_owner_target_filters_order_and_none_semantics(repo):
+    profiles = [
+        await _profile(repo, scope=scope, owner=owner, name=name)
+        for scope, owner, name in [
+            ("global", None, "A"),
+            ("user", 7, "B"),
+            ("user", 8, "C"),
+            ("org", 7, "D"),
+        ]
+    ]
+    assignments = [
+        await _assignment(repo, profile_id=profile["id"], scope=scope, owner=owner, target=target, target_id=target_id)
+        for profile, (scope, owner, target, target_id) in zip(
+            profiles,
+            [
+                ("global", None, "default", None),
+                ("user", 7, "group", "knowledge.search"),
+                ("user", 8, "group", "knowledge.search"),
+                ("org", 7, "group", "knowledge.get"),
+            ],
+        )
+    ]
+    assert await repo.list_permission_profiles() == profiles
+    assert await repo.list_permission_profiles(owner_scope_type="user") == profiles[1:3]
+    assert await repo.list_permission_profiles(owner_scope_type="user", owner_scope_id=7) == profiles[1:2]
+    assert await repo.list_permission_profiles(owner_scope_id=7) == [profiles[1], profiles[3]]
+    assert await repo.list_permission_profiles(owner_scope_type="user", owner_scope_id=99) == []
+    assert await repo.list_policy_assignments() == [assignments[i] for i in (0, 3, 1, 2)]
+    assert await repo.list_policy_assignments(owner_scope_type="user", owner_scope_id=7) == assignments[1:2]
+    assert await repo.list_policy_assignments(target_id="knowledge.search") == assignments[1:3]
+    assert await repo.list_policy_assignments(owner_scope_type="user", target_type="group") == assignments[1:3]
+    assert await repo.list_policy_assignments(owner_scope_type="global", target_type="group") == []
+
+
+async def test_setup_apply_repeats_reuse_global_profile_and_assignment_preserving_foreign_rows(repo, monkeypatch):
+    # External audit emission and inventory are independent of policy persistence.
+    monkeypatch.setattr("tldw_Server_API.app.services.mcp_hub_service.emit_mcp_hub_audit", AsyncMock())
+    registry = SimpleNamespace(
+        list_entries=AsyncMock(
+            return_value=[
+                {
+                    "tool_name": "knowledge.search",
+                    "module": "knowledge",
+                    "risk_class": "low",
+                    "mutates_state": False,
+                }
+            ]
+        )
+    )
+    service = SetupMcpToolsService(hub=McpHubService(repo), tool_registry=registry)
+    now = datetime(2026, 9, 17, tzinfo=timezone.utc)
+    state = FirstRunState(status=FirstRunStatus.IN_PROGRESS, current_step="mcp_tools", created_at=now, updated_at=now)
+    request = McpToolsApplyRequest(selected_pack_ids=["research"], selected_addon_ids=[])
+    first = await service.apply_selection(state=state, request=request)
+    # A same-name private profile and default must never replace the global pair.
+    foreign = await _profile(repo, scope="user", owner=8)
+    foreign_assignment = await _assignment(repo, scope="user", owner=8, profile_id=foreign["id"])
+    second = await service.apply_selection(state=state, request=request)
+    assert (second.profile_id, second.assignment_id) == (first.profile_id, first.assignment_id)
+    profiles = await repo.list_permission_profiles(owner_scope_type="global")
+    assignments = await repo.list_policy_assignments(owner_scope_type="global", target_type="default")
+    assert len(profiles) == len(assignments) == 1
+    assert profiles[0]["owner_scope_id"] is None
+    assert profiles[0]["policy_document"]["first_run_mcp_tools"]["selected_pack_ids"] == ["research"]
+    assert assignments[0]["owner_scope_id"] is None
+    assert assignments[0]["target_id"] is None
+    assert assignments[0]["profile_id"] == first.profile_id
+    assert await repo.get_permission_profile(foreign["id"]) == foreign
+    assert await repo.get_policy_assignment(foreign_assignment["id"]) == foreign_assignment
+
+
+async def test_caller_rollback_preserves_prior_setup_records(repo):
+    prior = await _profile(repo, name="committed")
+    with pytest.raises(TransactionError):
+        async with repo.db_pool.transaction() as conn:
+            pending = await _profile(repo, name="rolled back", conn=conn)
+            await _assignment(repo, profile_id=pending["id"], conn=conn)
+            raise RuntimeError("rollback sentinel")
+    assert await repo.list_permission_profiles() == [prior]
+    assert await repo.list_policy_assignments() == []
+
+
+@pytest.mark.parametrize("active", [True, False])
+async def test_assignment_readback_preserves_existing_override_activity(repo, active):
+    assignment = await _assignment(repo)
+    override = await repo.upsert_policy_override(
+        assignment["id"],
+        override_policy_document={},
+        broadens_access=False,
+        grant_authority_snapshot={},
+        actor_id=None,
+        is_active=active,
+    )
+    fetched = await repo.get_policy_assignment(assignment["id"])
+    assert fetched["override_id"] == override["id"]
+    assert fetched["has_override"] is True
+    assert fetched["override_active"] is active
+    assert await repo.list_policy_assignments(target_type="default") == [fetched]
