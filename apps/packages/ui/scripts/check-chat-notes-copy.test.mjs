@@ -205,3 +205,17 @@ test("checks context settings, Quick Chat, Notes Dock and side panel labels", (t
   ]) assert.ok(result.stderr.includes(".json:" + key + " "), result.stderr)
   assert.doesNotMatch(result.stderr, /numCtx.help/)
 })
+
+test("checks Chat timeline labels while allowing technical search help", (t) => {
+  const { writeCatalog, lint } = setup(t)
+  writeCatalog("common", {
+    timeline: { title: "Conversation Timeline", searchMode: { substring: "Substring" }, searchHelp: "Regex" },
+    "timeline.searchMode.fragments": "Fragments"
+  })
+  const result = lint()
+  assert.equal(result.status, 1, result.stderr)
+  assert.match(result.stderr, /timeline\.title .*Use “chat”/)
+  assert.match(result.stderr, /timeline\.searchMode\.substring .*plain language/)
+  assert.match(result.stderr, /timeline\.searchMode\.fragments .*plain language/)
+  assert.doesNotMatch(result.stderr, /searchHelp/)
+})

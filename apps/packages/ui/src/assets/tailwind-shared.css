@@ -336,31 +336,31 @@ body {
   }
 
   .timeline-toolbar {
-    @apply flex items-center justify-between gap-4 border-b border-border bg-surface2 px-4 py-3 max-md:flex-wrap max-md:gap-2;
+    @apply flex flex-wrap items-center justify-between gap-2 overflow-y-auto border-b border-border bg-surface2 px-3 py-2;
+    max-height: 60%;
   }
 
   .toolbar-left {
-    @apply flex items-center;
+    @apply flex min-w-0 items-center break-words;
   }
 
   .toolbar-center {
-    @apply flex flex-1 items-center justify-center max-md:order-3 max-md:basis-full max-md:w-full;
+    @apply flex min-w-0 flex-wrap items-center justify-center gap-2;
+    flex: 1 1 28rem;
+  }
+
+  .timeline-search-fields {
+    @apply grid min-w-0 flex-1 gap-2;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+    max-width: 26rem;
+  }
+
+  .timeline-search-fields > * {
+    @apply min-w-0;
   }
 
   .toolbar-right {
-    @apply flex items-center;
-  }
-
-  .timeline-search-input {
-    @apply rounded-none;
-  }
-
-  .toolbar-center .ant-space-compact {
-    @apply max-md:!w-full;
-  }
-
-  .toolbar-center .ant-input-affix-wrapper {
-    @apply max-md:flex-1;
+    @apply flex min-w-0 items-center;
   }
 
   .panel-card {

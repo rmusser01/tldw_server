@@ -659,14 +659,17 @@
   "untitled": "Untitled",
   "moveToFolder": "Move to folder",
   "timeline": {
-    "title": "Conversation Timeline",
-    "searchPlaceholder": "Search messages... (space = AND)",
+    "title": "Chat timeline",
+    "searchPlaceholder": "Search messages",
+    "searchModeLabel": "Match messages by",
+    "searchLabel": "Search messages",
+    "searchMatch": "1 match",
     "searchMatches": "matches",
-    "searchNoMatches": "no matches",
+    "searchNoMatches": "No matches",
     "searchMode": {
-      "fragments": "Fragments",
-      "substring": "Substring",
-      "regex": "Regex"
+      "fragments": "All terms",
+      "substring": "Exact phrase",
+      "regex": "Regular expression"
     },
     "layout": {
       "horizontal": "horizontal",

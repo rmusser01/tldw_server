@@ -64,6 +64,7 @@ export interface TimelineState {
 
   // Search state
   searchQuery: string
+  searchPending: boolean
   searchResults: SearchMatch[]
   searchMode: 'fragments' | 'substring' | 'regex'
 
@@ -156,6 +157,7 @@ const applySearchResults = (
 
   if (!graph || !trimmedQuery) {
     set({
+      searchPending: false,
       searchResults: [],
       highlightedNodeIds: new Set()
     })
@@ -164,6 +166,7 @@ const applySearchResults = (
 
   const results = timelineSearch.searchNodes(graph.nodes, trimmedQuery, { mode })
   set({
+    searchPending: false,
     searchResults: results,
     highlightedNodeIds: new Set(results.map((r) => r.node.id))
   })
@@ -181,6 +184,7 @@ const scheduleSearchFromState = (
     return
   }
 
+  set({ searchPending: true })
   searchTimeout = setTimeout(() => {
     searchTimeout = null
     const { graph: latestGraph, searchQuery: latestQuery, searchMode: latestMode } =
@@ -202,6 +206,7 @@ export const useTimelineStore = createWithEqualityFn<TimelineState>((set, get) =
   highlightedNodeIds: new Set(),
   hoveredNodeId: null,
   searchQuery: '',
+  searchPending: false,
   searchResults: [],
   searchMode: 'fragments',
   settings: defaultSettings,
@@ -223,6 +228,7 @@ export const useTimelineStore = createWithEqualityFn<TimelineState>((set, get) =
       currentHistoryId: historyId,
       currentMessageId: messageId || null,
       searchQuery: '',
+      searchPending: false,
       searchResults: [],
       selectedNodeId: null,
       highlightedNodeIds: new Set()
@@ -235,10 +241,10 @@ export const useTimelineStore = createWithEqualityFn<TimelineState>((set, get) =
         return
       }
 
-      set({
-        graph,
-        isLoading: false
-      })
+      set({ graph, isLoading: false })
+      // The toolbar is usable while the first graph loads.
+      const { searchQuery, searchMode } = get()
+      if (searchQuery.trim()) applySearchResults(set, graph, searchQuery, searchMode)
 
       // If messageId provided, select that node
       if (messageId) {
@@ -268,6 +274,7 @@ export const useTimelineStore = createWithEqualityFn<TimelineState>((set, get) =
       highlightedNodeIds: new Set(),
       hoveredNodeId: null,
       searchQuery: '',
+      searchPending: false,
       searchResults: [],
       error: null
     })
@@ -369,6 +376,7 @@ export const useTimelineStore = createWithEqualityFn<TimelineState>((set, get) =
     clearPendingSearch()
     set({
       searchQuery: '',
+      searchPending: false,
       searchResults: [],
       highlightedNodeIds: new Set()
     })

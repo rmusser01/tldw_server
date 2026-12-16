@@ -1308,25 +1308,34 @@
     "message": "Move to folder"
   },
   "timeline_title": {
-    "message": "Conversation Timeline"
+    "message": "Chat timeline"
   },
   "timeline_searchPlaceholder": {
-    "message": "Search messages... (space = AND)"
+    "message": "Search messages"
+  },
+  "timeline_searchModeLabel": {
+    "message": "Match messages by"
+  },
+  "timeline_searchLabel": {
+    "message": "Search messages"
+  },
+  "timeline_searchMatch": {
+    "message": "1 match"
   },
   "timeline_searchMatches": {
     "message": "matches"
   },
   "timeline_searchNoMatches": {
-    "message": "no matches"
+    "message": "No matches"
   },
   "timeline_searchMode_fragments": {
-    "message": "Fragments"
+    "message": "All terms"
   },
   "timeline_searchMode_substring": {
-    "message": "Substring"
+    "message": "Exact phrase"
   },
   "timeline_searchMode_regex": {
-    "message": "Regex"
+    "message": "Regular expression"
   },
   "timeline_layout_horizontal": {
     "message": "horizontal"

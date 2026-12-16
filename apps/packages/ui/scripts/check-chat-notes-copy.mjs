@@ -7,7 +7,7 @@ const otherPlaygroundSections = new Set(["acp", "modelPlayground", "studio", "wo
 const chatAndNotesSections = {
   playground: null,
   common: [
-    "modelSettings", "modelSelect", "currentChatModelSettings", "markdown", "table",
+    "timeline", "modelSettings", "modelSelect", "currentChatModelSettings", "markdown", "table",
     "reply", "replyShort", "replyingTo", "clearReply", "replyTargetFallback", "saveToNotes",
     "saveToNotesEmpty", "saveToNotesUnavailable", "savedToNotes", "saveNoteShort", "openNote",
     "compactRows", "commandPalette", "chatSidebar", "chatWithCharacter", "chatWithCurrentPage", "startChat",
@@ -29,13 +29,13 @@ const chatAndNotesSections = {
 const supportCopy =
   /^(?:tooltip|tooltips|help|details|technicalDetails|learnMore|debug)$|(?:Tooltip|Help|TechnicalDetails|LearnMore)$/
 const terminology = [
-  [/^(?:(?:archive|clear|copy|delete|duplicate|export|find|load|move|new|open|recent|rename|restore|save|search|share|start|switch) (?:(?:a|all|another|character|for|in|more|new|the|this|to|your) )*)?(?:conversations?|sessions?|threads?)(?: insights)?$/i,
+  [/^(?:(?:archive|clear|copy|delete|duplicate|export|find|load|move|new|open|recent|rename|restore|save|search|share|start|switch) (?:(?:a|all|another|character|for|in|more|new|the|this|to|your) )*)?(?:conversations?|sessions?|threads?)(?: insights| timeline)?$/i,
     "Use “chat” when naming a chat."],
   [/^(?:temp(?: chats?)?|private chats?(?: is locked)?)$/i,
     "Use “Temporary chat” for the history mode."],
   [/^(?:(?:change|choose|pick|select) (?:(?:a|the|your) )?)?(?:budd(?:y|ies)|personas?)$/i,
     "Use “character” for who replies."],
-  [/\b(?:sidechannels?|cockpits?|checkpoints?|tracked sessions?|context stacks?|(?:context|runtime) rails?|provider routes?|apply overlay|OpenUI|MCP|RAG)\b|^(?:ingest (?:the )?current page|composition|interpretation|overlay|path|route|scope|turn(?: idle| needs review)?)(?:$|:)/i,
+  [/\b(?:sidechannels?|cockpits?|checkpoints?|tracked sessions?|context stacks?|(?:context|runtime) rails?|provider routes?|apply overlay|OpenUI|MCP|RAG)\b|^(?:ingest (?:the )?current page|fragments|substring|regex|composition|interpretation|overlay|path|route|scope|turn(?: idle| needs review)?)(?:$|:)/i,
     "Use plain language for the label. Explain the technical term in help or a tooltip."]
 ]
 const noteTagLabel = /^(?:(?:add|assign|browse|filter by|manage|remove|search|comma-separated) )?keywords?(?: filter)?$/i
