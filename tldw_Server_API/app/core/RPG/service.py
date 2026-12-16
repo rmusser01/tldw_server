@@ -112,7 +112,10 @@ class RPGService:
         adapter_key: str,
         idempotency_key: str,
         active_rules_pack_refs: list[dict[str, Any]] | None = None,
+        *,
+        continue_from: tuple[int, int] | None = None,
     ) -> RPGSession:
+        """Start fresh or copy a pinned (session ID, snapshot version) checkpoint."""
         self._require_idempotency_key(idempotency_key)
         adapter = self.adapter_registry.get(adapter_key)
         authority_settings = {"model_auto_commit": False, "mcp_auto_commit": False}
@@ -127,6 +130,8 @@ class RPGService:
                 "adapter_version": adapter.adapter_version,
                 "authority_settings": authority_settings,
                 "active_rules_pack_refs": active_refs_request,
+                # Preserve hashes for requests made before continuation existed.
+                **({"continue_from": continue_from} if continue_from is not None else {}),
             }
         )
         replay = self.repo.replay_create_session(
@@ -147,6 +152,7 @@ class RPGService:
             adapter_version=adapter.adapter_version,
             authority_settings=authority_settings,
             linked_chat_id=None,
+            continue_from=continue_from,
             active_rules_pack_refs=active_refs,
             idempotency_key=idempotency_key,
             request_payload_hash=request_hash,

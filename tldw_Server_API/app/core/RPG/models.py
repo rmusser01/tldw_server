@@ -137,6 +137,15 @@ class RPGSnapshotState:
     rules_references: list[dict[str, Any]] = field(default_factory=list)
     unresolved_rulings: dict[str, dict[str, Any]] = field(default_factory=dict)
 
+    def for_continuation(self) -> RPGSnapshotState:
+        """Project durable party and world data for serialization into a new session."""
+        return RPGSnapshotState(
+            scene=self.scene, actors=self.actors, resources=self.resources,
+            clocks=self.clocks, quests=self.quests, npcs=self.npcs,
+            inventory=self.inventory, locations=self.locations, factions=self.factions,
+            unresolved_rulings=self.unresolved_rulings,
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class RPGSnapshotRecord:

@@ -30,6 +30,15 @@ class RPGCampaignResponse(BaseModel):
     version: int
 
 
+class RPGContinuation(BaseModel):
+    """Identify the committed session checkpoint the owner chose to continue."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    session_id: int = Field(gt=0, le=2**63 - 1)
+    expected_snapshot_version: int = Field(ge=0, le=2**63 - 1)
+
+
 class RPGSessionCreateRequest(BaseModel):
     """Request body for creating an RPG session."""
 
@@ -37,6 +46,7 @@ class RPGSessionCreateRequest(BaseModel):
 
     title: str = Field(min_length=1, max_length=200)
     adapter_key: str = Field(min_length=1, max_length=80)
+    continue_from: RPGContinuation | None = None
 
 
 class RPGSessionResponse(BaseModel):
@@ -247,7 +257,7 @@ class RPGCampaignUpdateRequest(BaseModel):
     expected_version: int = Field(ge=1)
 
     @model_validator(mode="after")
-    def _require_mutable_field(self) -> "RPGCampaignUpdateRequest":
+    def _require_mutable_field(self) -> RPGCampaignUpdateRequest:
         if self.title is None and self.description is None and self.status is None:
             raise ValueError("no_mutable_fields")
         return self
@@ -263,7 +273,7 @@ class RPGSessionUpdateRequest(BaseModel):
     expected_version: int = Field(ge=1)
 
     @model_validator(mode="after")
-    def _require_mutable_field(self) -> "RPGSessionUpdateRequest":
+    def _require_mutable_field(self) -> RPGSessionUpdateRequest:
         if self.title is None and self.status is None:
             raise ValueError("no_mutable_fields")
         return self

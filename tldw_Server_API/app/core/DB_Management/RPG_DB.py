@@ -312,6 +312,7 @@ class RPGRepository:
         idempotency_key: str,
         request_payload_hash: str,
         source_type: str,
+        continue_from: tuple[int, int] | None = None,
     ) -> RPGSession:
         self._validate_source_type(source_type)
         operation_scope = f"campaign:{campaign_id}:sessions"
@@ -331,6 +332,20 @@ class RPGRepository:
                 return self._get_session_with_conn(conn, owner_user_id, session_id)
 
             self._get_campaign_with_conn(conn, owner_user_id, campaign_id)
+            initial = RPGSnapshotState()
+            diagnostics: dict[str, Any] = {"initial": True}
+            if continue_from is not None:
+                parent_id, version = continue_from
+                parent = self._get_session_with_conn(conn, owner_user_id, parent_id)
+                if parent.campaign_id != campaign_id:
+                    raise RPGNotFoundError("rpg_session_not_found")
+                if (parent.adapter_key, parent.adapter_version) != (adapter_key, adapter_version):
+                    raise RPGConflictError("continuation_adapter_mismatch")
+                if parent.current_snapshot_version != version:
+                    raise RPGConflictError("stale_snapshot_version")
+                checkpoint = self._snapshot_by_version_with_conn(conn, owner_user_id, parent_id, version)
+                initial = RPGSnapshotState(**checkpoint.snapshot_json).for_continuation()
+                diagnostics["continued_from"] = {"session_id": parent_id, "snapshot_version": version}
             cursor = conn.execute(
                 """
                 INSERT INTO rpg_sessions (
@@ -365,8 +380,8 @@ class RPGRepository:
                     owner_user_id,
                     RPG_REDUCER_VERSION,
                     RPG_SNAPSHOT_SCHEMA_VERSION,
-                    self._to_json(asdict(RPGSnapshotState())),
-                    self._to_json({"initial": True}),
+                    self._to_json(asdict(initial)),
+                    self._to_json(diagnostics),
                     now,
                 ),
             )
@@ -997,7 +1012,9 @@ class RPGRepository:
                     {"event_type": e.event_type, "event_payload": e.event_payload, "source_type": e.source_type}
                     for e in events
                 ]
-                state = reduce_fn(RPGSnapshotState(), reducer_events)
+                # Version zero is immutable and survives independently of the parent.
+                baseline = self._snapshot_by_version_with_conn(conn, owner_user_id, session_id, 0)
+                state = reduce_fn(RPGSnapshotState(**baseline.snapshot_json), reducer_events)
                 next_version = session.current_snapshot_version + 1
                 last_sequence = events[-1].sequence_number if events else session.last_event_sequence
                 diagnostics = {

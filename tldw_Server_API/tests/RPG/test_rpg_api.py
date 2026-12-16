@@ -1004,3 +1004,30 @@ def test_mutation_routes_scope_matrix():
         perms = _route_permissions(method, path)
         assert perms == scopes, f"{method} {path} permissions {perms} != {scopes}"  # nosec B101
         assert rpg_endpoint.MEDIA_READ not in perms, f"{method} {path} unexpectedly requires media.read"  # nosec B101
+
+
+def test_continue_session_from_specific_checkpoint() -> None:
+    """Creation validates source identity, pins state and replays the original child."""
+    client = TestClient(app)
+    campaign, parent = _create_campaign_and_session(client, "continuation")
+    response = client.post(
+        f"/api/v1/rpg/sessions/{parent}/events",
+        headers=_headers(**{"Idempotency-Key": "add-actor"}),
+        json={"expected_last_event_sequence": 0, "events": [
+            {"event_type": "actor.upserted", "event_payload": {"actor_id": "leader", "name": "Ari"}}
+        ]},
+    )
+    assert response.status_code == 200
+    url = f"/api/v1/rpg/campaigns/{campaign}/sessions"
+    headers = _headers(**{"Idempotency-Key": "continue-from-port"})
+    source = {"session_id": parent, "expected_snapshot_version": 1}
+    body = {"title": "Sea", "adapter_key": "fate", "continue_from": source}
+    for invalid, status_code in [({}, 422), (dict(source, session_id=9999999), 404),
+                                 (dict(source, expected_snapshot_version=0), 409)]:
+        assert client.post(url, headers=headers, json=dict(body, continue_from=invalid)).status_code == status_code
+    created = client.post(url, headers=headers, json=body)
+    assert created.status_code == 201, created.text
+    assert client.post(url, headers=headers, json=body).json() == created.json()
+    child = created.json()["id"]
+    snapshot = client.get(f"/api/v1/rpg/sessions/{child}/snapshot", headers=_headers()).json()
+    assert snapshot["snapshot"]["actors"]["leader"]["name"] == "Ari"

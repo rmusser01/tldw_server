@@ -19,6 +19,24 @@ The main tables are:
 
 Event appends, proposal creation, and proposal application use optimistic sequence checks. Those requests provide the expected current event sequence, and stale requests fail rather than rewriting history. Campaign creation, session creation, proposal rejection, event appends, and proposal application are idempotent. Replaying the same payload returns the stored result, while reusing a key with a different payload raises `idempotency_key_conflict`.
 
+## Continue a campaign
+
+To carry the party and world into a new session, read the source session's
+`current_snapshot_version` and send the following body to
+`POST /api/v1/rpg/campaigns/{campaign_id}/sessions` with a new `Idempotency-Key` header.
+
+```json
+{"title":"At sea","adapter_key":"fate","continue_from":{"session_id":7,"expected_snapshot_version":3}}
+```
+
+Omit `continue_from` to start fresh. Both sessions must belong to the same owner
+and campaign and use the same adapter version. A changed checkpoint returns 409.
+The new session starts at event sequence zero. Its immutable snapshot zero stores
+the current scene, party, resources, inventory, NPCs, quests, clocks, locations,
+factions and open rulings. Its diagnostics identify the checkpoint. Notes, rolls,
+references, proposals, chat links and permissions stay local. Rebuilds start from
+this baseline and replay only the new session's events.
+
 ## Events And Snapshots
 
 Committed session state is derived from append-only events. Supported event types include scene, actor, NPC, quest, inventory, location, faction, clock, roll, note, rule reference, and ruling updates. Each event has:
