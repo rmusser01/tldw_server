@@ -317,3 +317,34 @@ async def test_failed_upload_registration_does_not_leave_reference_text(library,
     with pytest.raises(voices.VoiceQuotaExceededError):
         await manager.upload_voice(7, b"RIFFsample", "example.wav", request)
     assert not list((folder.parent / "metadata").glob("*.json"))
+
+
+async def test_ensure_default_voice_survives_reference_metadata_save_failure(
+    library, tmp_path, monkeypatch
+):
+    manager, _, _ = library
+    default_wav = tmp_path / "bundled_default.wav"
+    default_txt = tmp_path / "bundled_default.txt"
+    default_wav.write_bytes(b"RIFFdefault-audio")
+    default_txt.write_text("Bundled default reference text", encoding="utf-8")
+
+    async def convert(src, dst, provider):
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes(src.read_bytes())
+        return dst
+
+    async def fail_save_metadata(user_id, metadata):
+        raise voices.VoiceProcessingError("corrupt default sidecar")
+
+    async def noop_encode(**kwargs):
+        return None
+
+    monkeypatch.setattr(voices, "DEFAULT_NEUTTS_VOICE_PATH", default_wav)
+    monkeypatch.setattr(voices, "DEFAULT_NEUTTS_VOICE_TEXT_PATH", default_txt)
+    monkeypatch.setattr(manager, "_process_for_provider", convert)
+    monkeypatch.setattr(manager, "save_reference_metadata", fail_save_metadata)
+    monkeypatch.setattr(manager, "encode_voice_reference", noop_encode)
+
+    voice = await manager.ensure_default_voice(7)
+    assert voice is not None
+    assert voice.voice_id == voices.DEFAULT_NEUTTS_VOICE_ID

@@ -851,7 +851,10 @@ class VoiceManager:
                     voice_id=DEFAULT_NEUTTS_VOICE_ID,
                     reference_text=reference_text,
                 )
-                await self.save_reference_metadata(user_id, metadata)
+                try:
+                    await self.save_reference_metadata(user_id, metadata)
+                except VoiceProcessingError as e:
+                    logger.warning(f"Failed to save default NeuTTS reference metadata: {e}")
                 try:
                     await self.encode_voice_reference(
                         user_id=user_id,
