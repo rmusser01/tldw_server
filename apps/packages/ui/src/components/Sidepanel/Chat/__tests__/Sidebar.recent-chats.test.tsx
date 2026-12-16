@@ -329,6 +329,7 @@ it('keeps an owned server mirror origin when its conversation is outside the ove
   const mirror = await screen.findByRole('button', {
     name: /^Missing from overview\s*Server copy$/,
   });
+  expect(within(mirror).getByText('Server copy').parentElement).toHaveClass('text-caption', 'flex-wrap');
   fireEvent.click(mirror);
   expect(onOpenLocalHistory).toHaveBeenCalledWith('mirror');
   expect(onOpenServerChat).not.toHaveBeenCalled();

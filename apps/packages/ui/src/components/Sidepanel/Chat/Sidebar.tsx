@@ -158,7 +158,7 @@ const SidebarMetaRow: React.FC<{
     <div className="mt-0.5 flex flex-wrap items-center gap-1">
       {normalizedTopic && (
         <span
-          className="max-w-[140px] truncate rounded-full border border-border/60 bg-surface2/70 px-1.5 py-0.5 text-[10px] font-medium text-text-subtle"
+          className="max-w-[140px] truncate rounded-full border border-border/60 bg-surface2/70 px-1.5 py-0.5 text-caption font-medium text-text-subtle"
           title={normalizedTopic}
         >
           {topicLabel}
@@ -171,7 +171,7 @@ const SidebarMetaRow: React.FC<{
             return (
               <span
                 key={folder.id}
-                className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded text-[10px] font-medium"
+                className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded text-caption font-medium"
                 style={{
                   backgroundColor: `${color}20`,
                   color: color
@@ -183,7 +183,7 @@ const SidebarMetaRow: React.FC<{
             )
           })}
           {folders.length > 3 && (
-            <span className="text-[10px] text-text-muted">
+            <span className="text-caption text-text-muted">
               +{folders.length - 3}
             </span>
           )}
@@ -1013,13 +1013,13 @@ export const SidepanelChatSidebar = ({
           </div>
           {snippet && (
             <div
-              className="mt-0.5 truncate text-[11px] text-text-subtle"
+              className="mt-0.5 truncate text-caption text-text-subtle"
               title={snippet}
             >
               {snippet}
             </div>
           )}
-          <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[10px] text-text-subtle">
+          <div className="mt-0.5 flex flex-wrap items-center gap-2 text-caption text-text-subtle">
             <span>{metaLabel}</span>
             {topic && (
               <span className="truncate max-w-[140px]">#{topic}</span>

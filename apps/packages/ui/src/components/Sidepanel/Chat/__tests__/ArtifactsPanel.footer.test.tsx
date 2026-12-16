@@ -94,6 +94,10 @@ describe("ArtifactsPanel footer at side-panel widths (XS-18)", () => {
     useArtifactsStore.getState().openArtifact(tableArtifact)
     render(<ArtifactsPanel />)
     const actions = screen.getByRole("group", { name: "Artifact actions" })
+    expect(screen.getByText("Artifact")).toHaveClass("text-label", "uppercase")
+    expect(screen.getByTestId("canvas-local-provenance-chip")).toHaveClass("text-caption")
+    expect(screen.getByRole("columnheader", { name: "Pros" })).toHaveClass("text-caption")
+    expect(screen.getByTestId("canvas-revision-select")).toHaveClass("text-control", "max-w-full", "rounded-lg")
     expect(actions).toHaveClass("flex-wrap")
     for (const name of ["Jump to source", "Copy", "Download", "Save to Data Tables"]) {
       expect(within(actions).getByText(name)).toBeInTheDocument()

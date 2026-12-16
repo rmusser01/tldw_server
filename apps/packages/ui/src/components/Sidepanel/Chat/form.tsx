@@ -2724,12 +2724,12 @@ export const SidepanelForm = ({
   }, [micStart, micStop, notification, sttClose, sttConnect, t, wsSttActive])
 
   const voiceChatSettingsContent = (
-    <div className="flex w-64 flex-col gap-2 text-xs">
-      <div className="text-[11px] font-semibold uppercase tracking-wide text-text-muted">
+    <div className="flex w-64 max-w-[calc(100vw-3rem)] flex-col gap-2 break-words text-caption">
+      <div className="text-label font-semibold uppercase tracking-wide text-text-muted">
         {t("playground:voiceChat.settingsTitle", "Voice chat settings")}
       </div>
       <div className="flex flex-col gap-1">
-        <span className="text-[11px] text-text-muted">
+        <span className="text-control text-text-muted">
           {t("playground:voiceChat.modelLabel", "Voice model")}
         </span>
         <Select
@@ -2740,7 +2740,7 @@ export const SidepanelForm = ({
         />
       </div>
       <div className="flex flex-col gap-1">
-        <span className="text-[11px] text-text-muted">
+        <span className="text-control text-text-muted">
           {t("playground:voiceChat.pauseLabel", "Auto-send pause (ms)")}
         </span>
         <InputNumber
@@ -2754,7 +2754,7 @@ export const SidepanelForm = ({
         />
       </div>
       <div className="flex flex-col gap-1">
-        <span className="text-[11px] text-text-muted">
+        <span className="text-control text-text-muted">
           {t("playground:voiceChat.triggerLabel", "Trigger phrases")}
         </span>
         <Input
@@ -2776,7 +2776,7 @@ export const SidepanelForm = ({
         />
       </div>
       <div className="flex flex-col gap-1">
-        <span className="text-[11px] text-text-muted">
+        <span className="text-control text-text-muted">
           {t("playground:voiceChat.ttsModeLabel", "TTS mode")}
         </span>
         <Radio.Group
@@ -2794,7 +2794,7 @@ export const SidepanelForm = ({
         </Radio.Group>
       </div>
       <div className="flex flex-col gap-1">
-        <span className="text-[11px] text-text-muted">
+        <span className="text-control text-text-muted">
           {t("playground:voiceChat.sourceLabel", "Input source")}
         </span>
         <AudioSourcePicker
@@ -2818,7 +2818,7 @@ export const SidepanelForm = ({
         />
       </div>
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[11px] text-text-muted">
+        <span className="text-control text-text-muted">
           {t("playground:voiceChat.autoResume", "Auto resume")}
         </span>
         <Switch
@@ -2828,7 +2828,7 @@ export const SidepanelForm = ({
         />
       </div>
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[11px] text-text-muted">
+        <span className="text-control text-text-muted">
           {t("playground:voiceChat.bargeIn", "Barge-in")}
         </span>
         <Switch
@@ -3786,7 +3786,7 @@ export const SidepanelForm = ({
                     )}
                     {contextChips.length > 0 && (
                       <div className="px-2 pb-2">
-                        <div className="mb-1 text-[10px] font-semibold uppercase tracking-[0.2em] text-text-subtle">
+                        <div className="mb-1 text-label font-semibold uppercase tracking-[0.2em] text-text-subtle">
                           {t("playground:composer.contextLabel", "Context")}
                         </div>
                         {wrapComposerProfile(
@@ -4367,7 +4367,7 @@ export const SidepanelForm = ({
                                 <button
                                   type="button"
                                   onClick={openUploadDialog}
-                                  className="h-11 w-11 min-h-[44px] min-w-[44px] rounded-full border border-border p-0 text-text-muted hover:bg-surface2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                                  className="h-11 w-11 min-h-[44px] min-w-[44px] rounded-lg border border-border p-0 text-text-muted hover:bg-surface2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                                   aria-label={t(
                                     "playground:actions.upload",
                                     "Attach image"
@@ -4380,7 +4380,7 @@ export const SidepanelForm = ({
                                   <ImageIcon className="h-4 w-4" />
                                 </button>
                               </Tooltip>
-                              <span className="text-[10px] font-medium leading-none text-text-subtle">
+                              <span className="text-caption font-medium leading-tight text-text-subtle">
                                 {t("playground:actions.uploadShort", "Image")}
                               </span>
                             </div>
@@ -4398,13 +4398,13 @@ export const SidepanelForm = ({
                                       type="button"
                                       onClick={handleVoiceChatToggle}
                                       disabled={!voiceChatAvailable || isSending}
-                                      className={`h-11 w-11 min-h-[44px] min-w-[44px] rounded-full border p-0 transition hover:bg-surface2 disabled:cursor-not-allowed disabled:opacity-50 ${voiceChatToneClass}`}
+                                      className={`h-11 w-11 min-h-[44px] min-w-[44px] rounded-lg border p-0 transition hover:bg-surface2 disabled:cursor-not-allowed disabled:opacity-50 ${voiceChatToneClass}`}
                                       aria-label={voiceChatStatusLabel}
                                     >
                                       <Headphones className="h-4 w-4" />
                                     </button>
                                   </Tooltip>
-                                  <span className="text-[10px] font-medium leading-none text-text-subtle">
+                                  <span className="text-caption font-medium leading-tight text-text-subtle">
                                     {t("playground:voiceChat.toggleShort", "Voice")}
                                   </span>
                                 </div>
@@ -4412,7 +4412,7 @@ export const SidepanelForm = ({
                                   <Popover content={voiceChatSettingsContent} trigger="click">
                                     <button
                                       type="button"
-                                      className="h-11 w-11 min-h-[44px] min-w-[44px] rounded-full border border-border p-0 text-text-muted hover:bg-surface2"
+                                      className="h-11 w-11 min-h-[44px] min-w-[44px] rounded-lg border border-border p-0 text-text-muted hover:bg-surface2"
                                       aria-label={t(
                                         "playground:voiceChat.settingsButton",
                                         "Voice chat settings"
@@ -4421,7 +4421,7 @@ export const SidepanelForm = ({
                                       <Settings2 className="h-3.5 w-3.5" />
                                     </button>
                                   </Popover>
-                                  <span className="text-[10px] font-medium leading-none text-text-subtle">
+                                  <span className="text-caption font-medium leading-tight text-text-subtle">
                                     {t("playground:voiceChat.settingsShort", "Config")}
                                   </span>
                                 </div>
@@ -4448,7 +4448,7 @@ export const SidepanelForm = ({
                                       type="button"
                                       onClick={handleDictationToggle}
                                       disabled={!speechAvailable || voiceChatEnabled}
-                                      className={`h-11 w-11 min-h-[44px] min-w-[44px] rounded-full border border-border p-0 text-text-muted hover:bg-surface2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50 ${
+                                      className={`h-11 w-11 min-h-[44px] min-w-[44px] rounded-lg border border-border p-0 text-text-muted hover:bg-surface2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50 ${
                                         speechAvailable &&
                                         ((speechUsesServer && isServerDictating) ||
                                           (!speechUsesServer && isListening))
@@ -4487,7 +4487,7 @@ export const SidepanelForm = ({
                                       <MicIcon className="h-4 w-4" />
                                     </button>
                                   </Tooltip>
-                                  <span className="text-[10px] font-medium leading-none text-text-subtle">
+                                  <span className="text-caption font-medium leading-tight text-text-subtle">
                                     {t("playground:actions.speechShort", "Dictate")}
                                   </span>
                                 </div>
@@ -4504,7 +4504,7 @@ export const SidepanelForm = ({
                                       onClick={() =>
                                         setCharacterControlsOpen(true)
                                       }
-                                      className="h-11 w-11 min-h-[44px] min-w-[44px] rounded-full border border-border p-0 text-text-muted transition-colors hover:bg-surface2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                                      className="h-11 w-11 min-h-[44px] min-w-[44px] rounded-lg border border-border p-0 text-text-muted transition-colors hover:bg-surface2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                                       aria-label={t(
                                         "playground:characterRail.title",
                                         "Character controls"
@@ -4513,7 +4513,7 @@ export const SidepanelForm = ({
                                       <UserCircle2 className="h-4 w-4" />
                                     </button>
                                   </Tooltip>
-                                  <span className="text-[10px] font-medium leading-none text-text-subtle">
+                                  <span className="text-caption font-medium leading-tight text-text-subtle">
                                     {t("playground:characterRail.shortLabel", "Character")}
                                   </span>
                                 </div>
@@ -4528,7 +4528,7 @@ export const SidepanelForm = ({
                                     type="button"
                                     onClick={stopStreamingFromUi}
                                     data-testid="chat-stop-streaming"
-                                    className="h-11 w-11 min-h-[44px] min-w-[44px] rounded-full border border-border p-0 text-text-muted hover:bg-surface2 hover:text-text"
+                                    className="h-11 w-11 min-h-[44px] min-w-[44px] rounded-lg border border-border p-0 text-text-muted hover:bg-surface2 hover:text-text"
                                     aria-label={t(
                                       "playground:composer.stopStreaming",
                                       "Stop streaming response"
@@ -4541,7 +4541,7 @@ export const SidepanelForm = ({
                                     <StopCircleIcon className="h-4 w-4" />
                                   </button>
                                 </Tooltip>
-                                <span className="text-[10px] font-medium leading-none text-text-subtle">
+                                <span className="text-caption font-medium leading-tight text-text-subtle">
                                   {t("playground:composer.stopShort", "Stop")}
                                 </span>
                               </div>
@@ -4562,7 +4562,7 @@ export const SidepanelForm = ({
                               ariaLabel={primaryActionAriaLabel}
                               disabled={!isConnectionReady || Boolean(personaSubmitDisabledReason)}
                               title={primaryActionTitle}
-                              className="min-h-[44px] rounded-full px-4 text-[11px] font-semibold uppercase tracking-[0.12em]"
+                              className="!min-h-11 !rounded-lg px-4 !text-control font-semibold"
                             >
                               {primaryActionLabel}
                             </Button>
@@ -4690,7 +4690,7 @@ export const SidepanelForm = ({
                             : []),
                         ]
                         const v5ActionButtonClass =
-                          "inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-border bg-surface text-text-muted transition-colors hover:bg-surface2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50"
+                          "inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-border bg-surface text-text-muted transition-colors hover:bg-surface2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50"
                         const v5InlineSlot = (
                           <>
                               <>
@@ -4880,12 +4880,11 @@ export const SidepanelForm = ({
                             }
                             variant="primary"
                             size="sm"
-                            shape="pill"
                             ariaLabel={primaryActionAriaLabel}
                             disabled={!isConnectionReady || Boolean(personaSubmitDisabledReason)}
                             title={primaryActionTitle}
                             data-testid="chat-send"
-                            className="min-h-10 whitespace-nowrap px-3 text-[11px] font-semibold uppercase tracking-[0.08em]"
+                            className="!min-h-10 !rounded-lg whitespace-nowrap px-3 !text-control font-semibold"
                           >
                             {primaryActionLabel}
                           </Button>

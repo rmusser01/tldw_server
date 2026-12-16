@@ -307,8 +307,10 @@ export const ArtifactsPanel = () => {
     isPinned ? t("artifactsUnpin", "Unpin") : t("artifactsPin", "Pin")
   ) as string
   const closeLabel = t("artifactsClose", "Close") as string
+  const revisionControlClass =
+    "min-h-7 max-w-full rounded-lg text-control [overflow-wrap:anywhere] [@media(pointer:coarse)]:min-h-11"
   const footerActionClass =
-    "inline-flex min-h-11 sm:min-h-8 items-center gap-1.5 whitespace-nowrap rounded-md border border-border bg-surface2 px-3 py-1.5 text-xs font-medium text-text transition-colors hover:bg-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+    "inline-flex min-h-11 sm:min-h-8 items-center max-w-full gap-1.5 [overflow-wrap:anywhere] rounded-lg border border-border bg-surface2 px-3 py-1.5 text-control font-medium text-text transition-colors hover:bg-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
 
   return (
     <aside
@@ -317,18 +319,18 @@ export const ArtifactsPanel = () => {
       <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-2">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-[10px] font-semibold uppercase tracking-wide text-text-subtle">
+            <span className="text-label font-semibold uppercase tracking-wide text-text-subtle">
               {t("artifactsTitle", "Artifact")}
             </span>
             <span
               data-testid="canvas-local-provenance-chip"
-              className="rounded-full border border-border bg-surface2 px-2 py-0.5 text-[10px] font-medium text-text-muted"
+              className="max-w-full rounded-full border border-border bg-surface2 px-2 py-0.5 text-caption [overflow-wrap:anywhere] font-medium text-text-muted"
             >
               {t("canvasLocalProvenance", "On this device · Not synced")}
             </span>
           </div>
           {isRenaming && activeDoc ? (
-            <div className="mt-1 flex items-center gap-1">
+            <div className="mt-1 flex flex-wrap items-center gap-1">
               <input
                 type="text"
                 data-testid="canvas-rename-input"
@@ -339,12 +341,12 @@ export const ArtifactsPanel = () => {
                   if (event.key === "Escape") setIsRenaming(false)
                 }}
                 aria-label={t("canvasRenameInput", "Canvas document title") as string}
-                className="min-w-0 flex-1 rounded border border-border bg-surface2 px-2 py-0.5 text-xs text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                className="min-h-7 min-w-0 flex-1 rounded-lg border border-border bg-surface2 px-2 py-0.5 text-control text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
               />
               <button
                 type="button"
                 onClick={handleCommitRename}
-                className="rounded bg-primary px-2 py-0.5 text-[11px] font-medium text-primary-foreground"
+                className={`${revisionControlClass} bg-primary px-2 py-0.5 font-medium text-primary-foreground`}
               >
                 {t("save", "Save")}
               </button>
@@ -359,7 +361,7 @@ export const ArtifactsPanel = () => {
                 )
                 if (selected) openArtifact(selected)
               }}
-              className="mt-0.5 max-w-full truncate rounded-md border border-border bg-surface2 px-2 py-1 text-sm font-medium text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              className="mt-0.5 min-h-8 max-w-full truncate rounded-lg border border-border bg-surface2 px-2 py-1 text-sm font-medium text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             >
               {history.map((item, idx) => (
                 <option key={item.id} value={item.id}>
@@ -389,7 +391,7 @@ export const ArtifactsPanel = () => {
             </div>
           )}
           {activeDoc && revisions.length > 0 ? (
-            <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-caption">
               <select
                 data-testid="canvas-revision-select"
                 aria-label={t("canvasRevisionSelect", "Select revision") as string}
@@ -397,7 +399,7 @@ export const ArtifactsPanel = () => {
                 onChange={(event) =>
                   selectRevision(activeDoc.id, event.target.value)
                 }
-                className="rounded border border-border bg-surface2 px-1.5 py-0.5 text-[11px] font-medium text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                className={`${revisionControlClass} border border-border bg-surface2 px-1.5 py-0.5 font-medium text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus`}
               >
                 {revisions.map((rev) => (
                   <option key={rev.id} value={rev.id}>
@@ -416,7 +418,7 @@ export const ArtifactsPanel = () => {
                       : "pinned_revision"
                   )
                 }
-                className="rounded border border-border bg-surface2 px-1.5 py-0.5 text-[10px] font-medium text-text-muted hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                className={`${revisionControlClass} border border-border bg-surface2 px-1.5 py-0.5 font-medium text-text-muted hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus`}
               >
                 {activeDoc.pinMode === "pinned_revision"
                   ? t("canvasPinnedRevision", "Pinned revision")
@@ -427,7 +429,7 @@ export const ArtifactsPanel = () => {
                   type="button"
                   data-testid="canvas-edit-source-trigger"
                   onClick={handleStartEdit}
-                  className="inline-flex items-center gap-1 rounded border border-border bg-surface px-1.5 py-0.5 text-[10px] font-medium text-text hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                  className={`${revisionControlClass} inline-flex items-center gap-1 border border-border bg-surface px-1.5 py-0.5 font-medium text-text hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus`}
                 >
                   <Edit3 className="h-3 w-3" aria-hidden="true" />
                   {t("canvasNewRevision", "Edit")}
@@ -443,7 +445,7 @@ export const ArtifactsPanel = () => {
               aria-label={pinLabel}
               aria-pressed={isPinned}
               onClick={() => setPinned(!isPinned)}
-              className={`inline-flex min-h-11 min-w-11 sm:min-h-9 sm:min-w-9 items-center justify-center rounded-md text-text-subtle transition-colors hover:bg-surface2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus ${isPinned ? "bg-primary/10 text-primaryStrong" : ""}`}
+              className={`inline-flex min-h-11 min-w-11 sm:min-h-10 sm:min-w-10 items-center justify-center rounded-lg text-text-subtle transition-colors hover:bg-surface2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus ${isPinned ? "bg-primary/10 text-primaryStrong" : ""}`}
             >
               {isPinned ? (
                 <PinOff className="h-4 w-4" aria-hidden="true" />
@@ -465,7 +467,7 @@ export const ArtifactsPanel = () => {
                   )
                 }, 0)
               }}
-              className="inline-flex min-h-11 min-w-11 sm:min-h-9 sm:min-w-9 items-center justify-center rounded-md text-text-subtle transition-colors hover:bg-surface2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              className="inline-flex min-h-11 min-w-11 sm:min-h-10 sm:min-w-10 items-center justify-center rounded-lg text-text-subtle transition-colors hover:bg-surface2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             >
               <X className="h-4 w-4" aria-hidden="true" />
             </button>
@@ -477,18 +479,18 @@ export const ArtifactsPanel = () => {
           <div
             data-testid="canvas-preview-status-banner"
             role="status"
-            className="mb-3 rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-text"
+            className="mb-3 rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-text"
           >
             <div className="flex flex-wrap items-center gap-2 font-medium">
-              <span className="rounded-full border border-success/40 bg-success/10 px-2 py-0.5 text-[10px] text-success">
+              <span className="rounded-full border border-success/40 bg-success/10 px-2 py-0.5 text-caption text-success">
                 {t("canvasSourceSaved", "Source saved")}
               </span>
-              <span className="rounded-full border border-warn/40 bg-warn/15 px-2 py-0.5 text-[10px] text-warn">
+              <span className="rounded-full border border-warn/40 bg-warn/15 px-2 py-0.5 text-caption text-warn">
                 {t("canvasPreviewFailed", "Preview failed")}
               </span>
             </div>
             {activeRevision.previewError ? (
-              <p className="mt-1 text-[11px] text-text-muted">
+              <p className="mt-1 [overflow-wrap:anywhere] text-caption text-text-muted">
                 {activeRevision.previewError}
               </p>
             ) : null}
@@ -501,7 +503,7 @@ export const ArtifactsPanel = () => {
               <div
                 data-testid="canvas-stale-parent-warning"
                 role="alert"
-                className="rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-text"
+                className="rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-text"
               >
                 <p className="font-medium">
                   {t(
@@ -513,7 +515,7 @@ export const ArtifactsPanel = () => {
                   <button
                     type="button"
                     onClick={() => handleSaveRevision(true)}
-                    className="inline-flex items-center gap-1 rounded bg-primary px-2.5 py-1 text-[11px] font-medium text-primary-foreground"
+                    className={`${revisionControlClass} inline-flex items-center gap-1 bg-primary px-2.5 py-1 font-medium text-primary-foreground`}
                   >
                     <GitBranch className="h-3 w-3" aria-hidden="true" />
                     {t("canvasSaveAsBranch", "Save as branch revision")}
@@ -524,7 +526,7 @@ export const ArtifactsPanel = () => {
                       setIsEditingSource(false)
                       setStaleParentConflict(false)
                     }}
-                    className="rounded border border-border bg-surface px-2.5 py-1 text-[11px] text-text"
+                    className={`${revisionControlClass} border border-border bg-surface px-2.5 py-1 text-text`}
                   >
                     {t("cancel", "Cancel")}
                   </button>
@@ -536,16 +538,16 @@ export const ArtifactsPanel = () => {
               rows={14}
               value={draftContent}
               onChange={(event) => setDraftContent(event.target.value)}
-              className="w-full rounded-md border border-border bg-surface2 p-3 font-mono text-xs text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              className="w-full rounded-lg border border-border bg-surface2 p-3 font-mono text-xs text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             />
-            <div className="flex items-center justify-end gap-2">
+            <div className="flex flex-wrap items-center justify-end gap-2">
               <button
                 type="button"
                 onClick={() => {
                   setIsEditingSource(false)
                   setStaleParentConflict(false)
                 }}
-                className="rounded-md border border-border bg-surface px-3 py-1.5 text-xs font-medium text-text hover:bg-surface2"
+                className={`${revisionControlClass} border border-border bg-surface px-3 py-1.5 font-medium text-text hover:bg-surface2`}
               >
                 {t("cancel", "Cancel")}
               </button>
@@ -553,7 +555,7 @@ export const ArtifactsPanel = () => {
                 type="button"
                 data-testid="canvas-save-revision-button"
                 onClick={() => handleSaveRevision(false)}
-                className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primaryStrong"
+                className={`${revisionControlClass} bg-primary px-3 py-1.5 font-medium text-primary-foreground hover:bg-primaryStrong`}
               >
                 {t("canvasSaveRevision", "Save new revision")}
               </button>
@@ -578,7 +580,7 @@ export const ArtifactsPanel = () => {
             value={active.content}
             language={normalizedLanguage}
             codeTheme={codeTheme}
-            className="m-0 overflow-x-auto rounded-xl bg-surface2/80 px-4 py-3 text-[0.85rem]"
+            className="m-0 overflow-x-auto rounded-xl bg-surface2/80 px-4 py-3 text-sm"
             lineNumberPadding="pr-3"
           />
         ) : active.kind === "table" && active.table ? (
@@ -590,7 +592,7 @@ export const ArtifactsPanel = () => {
                     {active.table.headers.map((header, index) => (
                       <th
                         key={`${header}-${index}`}
-                        className="whitespace-nowrap border-b border-border px-3 py-2 text-left text-[10px] font-semibold uppercase tracking-wide text-text-subtle">
+                        className="whitespace-nowrap border-b border-border px-3 py-2 text-left text-caption font-semibold uppercase tracking-wide text-text-subtle">
                         {header || "-"}
                       </th>
                     ))}
