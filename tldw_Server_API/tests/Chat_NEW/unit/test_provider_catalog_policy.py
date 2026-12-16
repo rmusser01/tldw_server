@@ -45,9 +45,9 @@ def test_public_catalog_uses_one_projection_for_personal_and_server_keys(catalog
     """An empty intersection stays empty while a different provider runs on a personal key."""
     client, _ = catalog
     apply = Mock(wraps=policy.apply_llm_provider_overrides_to_listing)
-    read = Mock(wraps=policy._get_healthy_override_snapshot)
+    read = Mock(wraps=policy._copy_override_map)
     monkeypatch.setattr(policy, "apply_llm_provider_overrides_to_listing", apply)
-    monkeypatch.setattr(policy, "_get_healthy_override_snapshot", read)
+    monkeypatch.setattr(policy, "_copy_override_map", read)
     response = client.get(route)
     assert response.status_code == 200
     assert "private-" not in response.text
@@ -101,11 +101,18 @@ def test_empty_inventory_and_filtered_inventory_are_distinct(source, expected):
 def test_catalog_preserves_independent_model_and_metadata_order():
     """Membership checks scale with inventory size and leave both orders intact."""
     models = [f"model-{i}" for i in range(2000)]
-    raw = {"name": "openai", "models": models, "models_info": [{"name": m} for m in reversed(models)]}
+    raw = {
+        "name": "openai",
+        "models": models,
+        "models_info": [{"name": m} for m in reversed(models)],
+        "tokenizers": {m: {"kind": "local"} for m in models},
+    }
     override = policy.LLMProviderOverride("openai", allowed_models=models[::2], denied_models=["MODEL-0"])
     result = policy.apply_llm_provider_overrides_to_listing({"providers": [raw]}, overrides={"openai": override})
     entry = result["providers"][0]
     assert entry["models"] == models[2::2]
+    assert list(entry["tokenizers"]) == models[2::2]
+    assert list(raw["tokenizers"]) == models
     assert [m["name"] for m in entry["models_info"]] == list(reversed(models[2::2]))
 
 
@@ -139,3 +146,56 @@ def test_expiry_during_discovery_drops_commercial_results(catalog, monkeypatch):
     body = client.get(_ROUTES[0]).json()
     assert body["error_code"] == "credential_store_unavailable"
     assert not {"groq", "openai"}.intersection(p["name"] for p in body["providers"])
+
+
+@pytest.mark.parametrize("route", [_ROUTES[0], _ROUTES[2]])
+def test_catalog_keeps_tokenizers_only_for_visible_models(catalog, route):
+    """An empty model intersection must also clear the per-model tokenizer index."""
+    client, _ = catalog
+    response = client.get(route)
+    assert response.status_code == 200
+    body = response.json()
+    entry = body if route.endswith("openai") else _openai_in(body)
+    assert entry["models"] == []
+    assert entry["tokenizers"] is None
+    if route.endswith("providers"):
+        groq = next(provider for provider in body["providers"] if provider["name"] == "groq")
+        assert list(groq["tokenizers"]) == ["personal"]
+
+
+@pytest.mark.parametrize("elapsed", [0.5, 1.0])
+def test_refresh_cannot_extend_a_catalog_already_in_discovery(catalog, monkeypatch, elapsed):
+    """A newer worker snapshot cannot renew the old policy pinned by a slow request."""
+    from tldw_Server_API.app.api.v1.endpoints import llm_providers
+
+    client, override = catalog
+    clock = Mock()
+    clock.monotonic.return_value = 100.0
+    monkeypatch.setattr(policy, "time", clock)
+    monkeypatch.setattr(policy, "_schedule_override_recovery", Mock())
+    policy.set_llm_provider_overrides_cache_for_tests({"openai": override}, ttl_enabled=True)
+    clock.monotonic.return_value += policy._OVERRIDE_MAX_STALE_SECONDS - 1.0
+    discover = llm_providers.get_configured_providers_async
+
+    async def refresh_after_discovery(**options):
+        result = await discover(**options)
+        clock.monotonic.return_value += elapsed
+        policy.set_llm_provider_overrides_cache_for_tests({}, ttl_enabled=True)
+        return result
+
+    monkeypatch.setattr(llm_providers, "get_configured_providers_async", refresh_after_discovery)
+    response = client.get(_ROUTES[0])
+    assert response.status_code == 200
+    body = response.json()
+    if elapsed < 1.0:
+        assert "error" not in body
+        assert _openai_in(body)["models"] == []
+    else:
+        assert body.get("error_code") == "credential_store_unavailable"
+        assert not {"groq", "openai"}.intersection(p["name"] for p in body["providers"])
+
+    monkeypatch.setattr(llm_providers, "get_configured_providers_async", discover)
+    next_response = client.get(_ROUTES[0])
+    assert next_response.status_code == 200
+    assert "error" not in next_response.json()
+    assert "groq" in [p["name"] for p in next_response.json()["providers"]]

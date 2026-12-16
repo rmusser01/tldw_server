@@ -789,44 +789,48 @@ def _parse_override_row(row: dict[str, Any]) -> LLMProviderOverride:
     )
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class ProviderCatalogSnapshot:
+    """Policy and its own freshness limit, sampled together before model discovery."""
+
+    overrides: dict[str, LLMProviderOverride]
+    expires_at: float | None
+
+    def ensure_healthy(self) -> None:
+        """A successful concurrent refresh cannot renew an older request's policy."""
+        _read_override_cache("provider-overrides", copy_snapshot=False)
+        if self.expires_at is not None and time.monotonic() >= self.expires_at:
+            raise ByokResolutionError("credential_store_unavailable", "provider-overrides")
+
+
+def capture_catalog_snapshot() -> ProviderCatalogSnapshot:
+    """Capture one provider catalog policy for both discovery and publication."""
+    return _read_override_cache("provider-overrides", copy_snapshot=True)
+
+
 def _get_healthy_override_snapshot(
     provider: str = "provider-overrides",
 ) -> dict[str, LLMProviderOverride]:
     """Return one verified snapshot or fail closed and trigger recovery."""
-    return _read_override_cache(provider, copy_snapshot=True)
+    return _read_override_cache(provider, copy_snapshot=True).overrides
 
 
-def ensure_catalog_snapshot_healthy() -> None:
-    """Recheck store availability and expiry after discovery without replacing the request's policy."""
-    _read_override_cache("provider-overrides", copy_snapshot=False)
-
-
-def _read_override_cache(provider: str, *, copy_snapshot: bool) -> dict[str, LLMProviderOverride]:
+def _read_override_cache(provider: str, *, copy_snapshot: bool) -> ProviderCatalogSnapshot:
     """Check freshness under the same lock used for any requested snapshot."""
     global _OVERRIDE_CACHE_HEALTHY
     global _OVERRIDE_RECOVERY_NEXT_RETRY_AT
 
-    now = time.monotonic()
     schedule_refresh = False
     with _OVERRIDE_LOCK:
-        age = (
-            0.0
-            if _OVERRIDE_CACHE_TTL_DISABLED_FOR_TESTS
-            else max(0.0, now - _OVERRIDE_CACHE_REFRESHED_AT)
-        )
-        if (
-            _OVERRIDE_CACHE_HEALTHY
-            and not _OVERRIDE_CACHE_TTL_DISABLED_FOR_TESTS
-            and age >= _OVERRIDE_MAX_STALE_SECONDS
-        ):
-            _OVERRIDE_CACHE_HEALTHY = False
-            _OVERRIDE_RECOVERY_NEXT_RETRY_AT = 0.0
-        elif (
-            _OVERRIDE_CACHE_HEALTHY
-            and not _OVERRIDE_CACHE_TTL_DISABLED_FOR_TESTS
-            and age >= _OVERRIDE_REFRESH_INTERVAL_SECONDS
-        ):
-            schedule_refresh = True
+        expires_at = None
+        if _OVERRIDE_CACHE_HEALTHY and not _OVERRIDE_CACHE_TTL_DISABLED_FOR_TESTS:
+            now = time.monotonic()
+            expires_at = _OVERRIDE_CACHE_REFRESHED_AT + _OVERRIDE_MAX_STALE_SECONDS
+            if now >= expires_at:
+                _OVERRIDE_CACHE_HEALTHY = False
+                _OVERRIDE_RECOVERY_NEXT_RETRY_AT = 0.0
+            elif now - _OVERRIDE_CACHE_REFRESHED_AT >= _OVERRIDE_REFRESH_INTERVAL_SECONDS:
+                schedule_refresh = True
         cache_healthy = _OVERRIDE_CACHE_HEALTHY
         snapshot = _copy_override_map(_OVERRIDE_CACHE) if copy_snapshot and cache_healthy else {}
 
@@ -837,7 +841,7 @@ def _read_override_cache(provider: str, *, copy_snapshot: bool) -> dict[str, LLM
             "credential_store_unavailable",
             canonical_provider_name(provider),
         )
-    return snapshot
+    return ProviderCatalogSnapshot(snapshot, expires_at)
 
 
 def get_llm_provider_override(provider: str) -> LLMProviderOverride | None:
@@ -977,6 +981,11 @@ def _catalog_entry(
     merged = {**entry, "enabled": enabled, "models": models}
     visible = {model_id(m) for m in models if isinstance(m, str)}
     restricted = personal or allowed or override.denied_models or isinstance(configured, list)
+    tokenizers = entry.get("tokenizers")
+    if restricted and isinstance(tokenizers, dict):
+        merged["tokenizers"] = {
+            name: data for name, data in tokenizers.items() if isinstance(name, str) and model_id(name) in visible
+        } or None
     info = entry.get("models_info")
     if isinstance(info, list) and (restricted or order):
         rows = [row for row in info if isinstance(row, dict)]
