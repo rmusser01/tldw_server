@@ -20,7 +20,7 @@ const separateAnnouncement = ({ announcement, ...options }: AnnouncedMessageOpti
   spoken: announcement ?? options.content
 })
 
-export const useAnnouncingMessage = (base: MessageInstance): AnnouncingMessageInstance => {
+export const useAnnouncingMessage = (base: MessageInstance = staticMessage): AnnouncingMessageInstance => {
   const announce = useAnnounce()
 
   return useMemo(() => {

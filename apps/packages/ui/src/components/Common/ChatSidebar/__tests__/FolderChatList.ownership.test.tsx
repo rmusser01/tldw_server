@@ -1,3 +1,4 @@
+import { LiveAnnouncer } from "@/components/a11y/LiveAnnouncer"
 import React from "react"
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
@@ -70,7 +71,7 @@ const renderView = (element: React.ReactElement) => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } }); clients.push(client)
   const wrap = (ui: React.ReactElement) => <I18nextProvider i18n={translations}><ConfigProvider theme={{ token: { motion: false } }}>
     <QueryClientProvider client={client}>{ui}</QueryClientProvider></ConfigProvider></I18nextProvider>
-  const view = render(wrap(element))
+  const view = render(wrap(element), { wrapper: LiveAnnouncer })
   return { ...view, rerender: (ui: React.ReactElement) => view.rerender(wrap(ui)) }
 }
 const list = (account: ReturnType<typeof owner>, extra: Record<string, unknown> = {}) =>
@@ -167,6 +168,7 @@ describe("actual Folders discovery retains its verified account and view", () =>
     await waitFor(() => expect(message.error).toHaveBeenCalledWith(
       "Could not open this chat. Your account does not have permission for this action."
     ))
+    expect(screen.getByTestId("live-announcer-assertive")).toHaveTextContent("Could not open this chat. Your account does not have permission for this action.")
     expect(io.select).not.toHaveBeenCalled()
     expect(accepted).not.toHaveBeenCalled()
     expect(row).toBeVisible()
@@ -403,6 +405,7 @@ describe("actual Folders discovery retains its verified account and view", () =>
     renderView(list(account)); const input = await openCreate(user)
     await user.type(input, "Quest"); await user.click(screen.getByRole("button", { name: "Create" }))
     await waitFor(() => expect(message.success).toHaveBeenCalledTimes(1))
+    expect(screen.getByTestId("live-announcer-polite")).toHaveTextContent("Folder created successfully")
     expect(api.createFolder).toHaveBeenCalledWith("Quest", undefined, expect.objectContaining({ requestScope: account.requestScope }))
     expect(io.modalOpen).toBe(false); expect(useFolderStore.getState().folders.some(folder => folder.name === "Quest")).toBe(true)
   })

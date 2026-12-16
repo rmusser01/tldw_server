@@ -1,3 +1,5 @@
+import { useAnnouncingMessage } from "@/hooks/useAntdMessage"
+import { describeChatFolderOpenRequestError, describeChatOrganizationRequestErrors } from "@/utils/server-error-message"
 import {
   useMutation,
   useQueryClient,
@@ -12,7 +14,6 @@ import {
   Tooltip,
   Input,
   Modal,
-  message,
   Button
 } from "antd"
 import {
@@ -78,6 +79,7 @@ export const Sidebar = ({ onClose, isOpen }: Props) => {
       ),
     []
   )
+  const message = useAnnouncingMessage()
   const { t } = useTranslation(["option", "common"])
   const client = useQueryClient()
   const navigate = useNavigate()
@@ -461,14 +463,10 @@ export const Sidebar = ({ onClose, isOpen }: Props) => {
           conversationId,
           error
         )
-        message.error(
-          t("common:error.friendlyGenericSummary", {
-            defaultValue: "Something went wrong while talking to your tldw server."
-          })
-        )
+        message.error(describeChatFolderOpenRequestError(error, t))
       }
     },
-    [loadServerChat, serverChatById, t]
+    [loadServerChat, message, serverChatById, t]
   )
 
   const openLocalConversation = useLoadLocalConversation(
@@ -488,10 +486,15 @@ export const Sidebar = ({ onClose, isOpen }: Props) => {
   // Handle folder selection for a chat
   const handleFolderSelect = async (folderIds: number[]) => {
     const conversationId = folderPickerChatId
+    const uniqueFolderIds = Array.from(new Set(folderIds))
+    const reportFailure = (errors: unknown[]) => {
+      message.error(describeChatOrganizationRequestErrors(errors, t, "folders", {
+        saved: 0, total: uniqueFolderIds.length
+      }).copy)
+    }
     try {
       if (!conversationId) return
 
-      const uniqueFolderIds = Array.from(new Set(folderIds))
       const results = await Promise.allSettled(
         uniqueFolderIds.map((folderId) =>
           addConversationToFolder(conversationId, folderId)
@@ -524,6 +527,7 @@ export const Sidebar = ({ onClose, isOpen }: Props) => {
           succeededFolderIds
         })
 
+        const errors = failedFolderAdds.map(failure => failure.reason)
         // UX choice: treat multi-folder assignment as atomic (all-or-nothing).
         // If any folder add fails, roll back successful additions so the chat
         // isn't left partially filed. If we want best-effort behavior instead,
@@ -554,6 +558,7 @@ export const Sidebar = ({ onClose, isOpen }: Props) => {
           })
 
           if (rollbackFailures.length > 0) {
+            errors.push(...rollbackFailures.map(failure => failure.reason))
             console.error("Failed to rollback folder move after errors:", {
               conversationId,
               rollbackFailures
@@ -561,22 +566,14 @@ export const Sidebar = ({ onClose, isOpen }: Props) => {
           }
         }
 
-        message.error(
-          t("common:error.friendlyGenericSummary", {
-            defaultValue: "Something went wrong while talking to your tldw server."
-          })
-        )
+        reportFailure(errors)
         return
       }
 
-      message.success(t("common:success"))
+      message.success(t("common:chatSidebar.chatFoldersUpdated", { defaultValue: "Chat folders updated." }))
     } catch (error) {
       console.error("Failed to move chat to folder(s):", error)
-      message.error(
-        t("common:error.friendlyGenericSummary", {
-          defaultValue: "Something went wrong while talking to your tldw server."
-        })
-      )
+      reportFailure([error])
     } finally {
       setFolderPickerOpen(false)
       setFolderPickerChatId(null)

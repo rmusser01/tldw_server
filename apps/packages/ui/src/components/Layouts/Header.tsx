@@ -1,8 +1,9 @@
+import { useAnnouncingMessage } from "@/hooks/useAntdMessage"
 import React from "react"
 import { useTranslation } from "react-i18next"
 import { useLocation, useNavigate } from "react-router-dom"
-import { Button, Input, InputNumber, Modal, Tooltip, message } from "antd"
-import { showAnnouncedMessage, useAnnounce } from "@/components/a11y/LiveAnnouncer"
+import { Button, Input, InputNumber, Modal, Tooltip } from "antd"
+import { useAnnounce } from "@/components/a11y/LiveAnnouncer"
 import { isMac } from "@/hooks/keyboard/useKeyboardShortcuts"
 import { useActiveChatTitle } from "@/hooks/useActiveChatTitle"
 import { useVerifiedChatOwner } from "@/hooks/useChatDraftOwner"
@@ -70,6 +71,7 @@ export const Header: React.FC<Props> = ({
   notificationState,
   onRetryNotifications
 }) => {
+  const message = useAnnouncingMessage()
   const { t } = useTranslation([
     "option",
     "common",
@@ -205,14 +207,14 @@ export const Header: React.FC<Props> = ({
     } catch (error) {
       if (source.isCurrent()) message.error(describeChatOrganizationLoadError(error, t, "folders"))
     }
-  }, [savedChatId, t])
+  }, [message, savedChatId, t])
   const exportOpenChat = React.useCallback(
     async (format: TranscriptFormat) => {
       const { chatId, requestScope } = shareContext
       if (!chatId) return
       if (!requestScope || !shareContextIsCurrent()) {
         retryVerification()
-        showAnnouncedMessage(message, "error", describeUnverifiedChatExport(t), announce)
+        message.error(describeUnverifiedChatExport(t))
         return
       }
       const { isCurrent } = captureChatDraftSource(shareContextIsCurrent)
@@ -226,7 +228,7 @@ export const Header: React.FC<Props> = ({
         run: () => exportServerChat(chatId, format, { title: activeTitle, requestScope, signal, isCurrent })
       })
     },
-    [activeTitle, announce, retryVerification, shareContext, shareContextIsCurrent, t]
+    [activeTitle, announce, message, retryVerification, shareContext, shareContextIsCurrent, t]
   )
 
   const isEditingTitle = titleReady && titleEdit?.owner === titleOwner
@@ -274,7 +276,7 @@ export const Header: React.FC<Props> = ({
         }
       }
     },
-    [renameTitle, t, titleIsCurrent, titleOwner]
+    [message, renameTitle, t, titleIsCurrent, titleOwner]
   )
 
   const startSavedChat = React.useCallback(() => {

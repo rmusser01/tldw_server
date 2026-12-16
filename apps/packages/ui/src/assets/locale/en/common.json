@@ -394,8 +394,10 @@
       "older": "Delete all older messages"
     }
   },
-  "historiesDeleted": "{{count}} Histories Deleted",
-  "deleteHistoriesError": "Error deleting histories",
+  "historiesDeleted": "Deleted {{count}} local chats.",
+  "historiesDeleted_one": "Deleted one local chat.",
+  "historiesDeleted_other": "Deleted {{count}} local chats.",
+  "deleteHistoriesError": "Could not delete local chat history. Refresh the list and try again.",
   "pin": "Pin",
   "unpin": "Unpin",
   "generationInfo": "Generation Info",
@@ -565,6 +567,7 @@
     "friendlyApiKeyHint": "Your API key may be invalid. Open Settings → tldw server to check your URL and API key, then try again.",
     "friendlyTimeoutSummary": "Your chat timed out.",
     "friendlyTimeoutHint": "The server stopped streaming responses. Try again, or open Health & diagnostics to check server status.",
+    "friendlyLocalHistorySummary": "Could not open this chat on this device. Refresh the chat list and try again.",
     "friendlyGenericSummary": "Something went wrong while talking to your tldw server.",
     "friendlyGenericHint": "Try again in a moment, or open Health & diagnostics to inspect server health.",
     "chatRequestScopeChangedSummary": "The chat or its connection changed.",
@@ -744,6 +747,7 @@
     "restoreItemsFailed_other": "Could not restore {{count}} items."
   },
   "chatSidebar": {
+    "chatFoldersUpdated": "Chat folders updated.",
     "title": "Chats",
     "historyLandmark": "Chat history",
     "menuTitle": "Menu",

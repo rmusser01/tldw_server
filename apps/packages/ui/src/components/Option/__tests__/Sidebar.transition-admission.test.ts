@@ -1,3 +1,4 @@
+import { describeChatOrganizationRequestErrors } from "@/utils/server-error-message"
 import { readFileSync } from "node:fs"
 import path from "node:path"
 import ts from "typescript"
@@ -14,6 +15,8 @@ const ast = ts.createSourceFile(
 )
 const callbacks = new Map<string, ts.Expression>()
 const visit = (node: ts.Node) => {
+  if (ts.isVariableDeclaration(node) && node.name.getText(ast) === "handleFolderSelect" && node.initializer)
+    callbacks.set("folders", node.initializer)
   if (
     ts.isVariableDeclaration(node) &&
     node.name.getText(ast) === "loadLocalConversation" &&
@@ -61,6 +64,35 @@ const execute = (name: string, values: Record<string, unknown>) => {
 }
 
 describe("legacy sidebar source admission", () => {
+  it("reports an uncertain folder move if undoing a partial change also fails", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {})
+    const message = { error: vi.fn(), success: vi.fn() }
+    const remove = vi.fn(async () => false)
+    try {
+      const run = execute("folders", {
+        folderPickerChatId: "chat",
+        addConversationToFolder: async (_id: string, folder: number) => {
+          if (folder === 2) throw Object.assign(new Error("private detail"), { status: 403 })
+          return true
+        },
+        removeConversationFromFolder: remove,
+        setFolderPickerOpen: vi.fn(),
+        setFolderPickerChatId: vi.fn(),
+        describeChatOrganizationRequestErrors,
+        t: (_key: string, options: { defaultValue: string }) => options.defaultValue,
+        message
+      })
+      await run([1, 1, 2])
+      expect(remove).toHaveBeenCalledExactlyOnceWith("chat", 1)
+      expect(message.error).toHaveBeenCalledExactlyOnceWith(
+        "Could not confirm the folder changes. Check the selected chats' folders before trying again."
+      )
+      expect(message.success).not.toHaveBeenCalled()
+    } finally {
+      log.mockRestore()
+    }
+  })
+
   it.each([false, true])(
     "loads on-device history only after Settings navigation accepts (%s)",
     async (accepted) => {

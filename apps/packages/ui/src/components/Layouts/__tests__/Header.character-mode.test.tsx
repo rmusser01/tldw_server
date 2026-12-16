@@ -1,3 +1,4 @@
+import { LiveAnnouncer } from "@/components/a11y/LiveAnnouncer"
 import React from "react"
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
@@ -329,10 +330,11 @@ describe("Header title recovery", () => {
 
   it("shows a separate warning for an acknowledged server rename", async () => {
     chatTitle.rename.mockResolvedValueOnce({ deviceCopyFailed: true })
-    render(<Header />)
+    render(<Header />, { wrapper: LiveAnnouncer })
     submitDraft()
 
     await waitFor(() => expect(chatTitle.warning).toHaveBeenCalledWith("Chat title saved. The copy on this device could not be updated."))
+    expect(screen.getByTestId("live-announcer-polite")).toHaveTextContent("Chat title saved. The copy on this device could not be updated.")
     expect(screen.queryByRole("button", { name: "Retry rename" })).not.toBeInTheDocument()
   })
 })

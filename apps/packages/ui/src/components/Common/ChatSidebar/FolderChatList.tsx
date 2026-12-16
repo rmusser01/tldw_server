@@ -1,6 +1,7 @@
+import { useAnnouncingMessage } from "@/hooks/useAntdMessage"
 import React, { useEffect, useRef, useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { Empty, Skeleton, message, Modal, Input, Button } from "antd"
+import { Empty, Skeleton, Modal, Input, Button } from "antd"
 import { useQuery } from "@tanstack/react-query"
 import { useShallow } from "zustand/react/shallow"
 import { FolderPlus } from "lucide-react"
@@ -33,6 +34,7 @@ const isGlobalChat = (chat: ServerChatSummary, id: string) =>
 
 export function FolderChatList({ className, onConversationSelected, owner,
   verificationState = "pending", onRetryVerification, readOnly = false }: FolderChatListProps) {
+  const message = useAnnouncingMessage()
   const { t } = useTranslation(["common"])
   const { isConnected } = useConnectionState((s) => ({ isConnected: s.isConnected }))
   const checkConnection = useConnectionStore((state) => state.checkOnce)

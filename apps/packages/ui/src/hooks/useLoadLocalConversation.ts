@@ -1,7 +1,7 @@
+import { useAnnouncingMessage } from "@/hooks/useAntdMessage"
 import { useHistorySelectionContext } from "@/hooks/chat/useHistorySelection"
 import { captureChatDraftLoad, captureChatDraftSource, confirmTemporaryChatDiscard } from "@/hooks/chat/chat-draft-transition"
 import React from "react"
-import { message } from "antd"
 
 import { PageAssistDatabase, type OnDeviceHistoryScope } from "@/db/dexie/chat"
 import {
@@ -40,9 +40,10 @@ export function useLoadLocalConversation(
   options: UseLoadLocalConversationOptions
 ) {
   const selection = useHistorySelectionContext()
+  const feedback = useAnnouncingMessage()
   // Inline setters and controller state changes must not restart an effect-owned load.
-  const inputs = React.useRef({ deps, options, selection })
-  inputs.current = { deps, options, selection }
+  const inputs = React.useRef({ deps, options, selection, feedback })
+  inputs.current = { deps, options, selection, feedback }
   const dbRef = React.useRef<PageAssistDatabase | null>(null)
   const mountedRef = React.useRef(false)
   const loadGenerationRef = React.useRef(0)
@@ -80,7 +81,8 @@ export function useLoadLocalConversation(
           setContextFiles
         },
         options: { t, errorLogPrefix, errorDefaultMessage },
-        selection
+        selection,
+        feedback
       } = inputs.current
       const { beginLoad, fence, loadConversation, getCurrent } = selection ?? {}
       const generation = ++loadGenerationRef.current
@@ -178,7 +180,7 @@ export function useLoadLocalConversation(
         if (!isCurrent()) return false
         // eslint-disable-next-line no-console
         console.error(`${errorLogPrefix}:`, error)
-        message.error(
+        feedback.error(
           t("common:error.friendlyLocalHistorySummary", {
             defaultValue: errorDefaultMessage
           })

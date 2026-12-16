@@ -1,3 +1,4 @@
+import { AnnounceContext } from "../useAnnounce"
 import { resolveServicePromptScope } from "@/services/service-prompts"
 import { chatDraftOwnerKey } from "@/utils/chat-draft-owner"
 import React from "react"
@@ -96,7 +97,10 @@ const setup = () => {
     setContextFiles: (files: unknown[]) => { state.files = files }
   }
   io.deps = deps
-  return { ...renderHook(() => useLoadLocalConversation(deps, options)), state }
+  const announce = vi.fn()
+  const wrapper = ({ children }: React.PropsWithChildren) =>
+    <AnnounceContext.Provider value={announce}>{children}</AnnounceContext.Provider>
+  return { ...renderHook(() => useLoadLocalConversation(deps, options), { wrapper }), state, announce }
 }
 function SelectionProbe() {
   io.selection = useHistorySelectionContext()
@@ -200,17 +204,29 @@ describe("local conversation load ownership", () => {
     unmount()
   })
 
+  it("announces one current read failure without exposing the storage error", async () => {
+    io.readMessages.mockRejectedValueOnce(new Error("private device detail"))
+    vi.spyOn(console, "error").mockImplementation(() => undefined)
+    const { result, rerender, announce } = setup()
+    const load = result.current
+    rerender()
+    expect(result.current).toBe(load)
+    await act(async () => { expect(await load("owned")).toBe(false) })
+    expect(announce).toHaveBeenCalledExactlyOnceWith("common:error.friendlyLocalHistorySummary", "assertive")
+  })
+
   it("suppresses an obsolete read error after route teardown", async () => {
     const pending = deferred<unknown[]>()
     io.readMessages.mockReturnValueOnce(pending.promise)
     const error = vi.spyOn(console, "error").mockImplementation(() => undefined)
-    const { result, unmount } = setup()
+    const { result, unmount, announce } = setup()
     const loading = result.current("old")
     await waitFor(() => expect(io.readMessages).toHaveBeenCalled())
     unmount()
     await act(async () => { pending.reject(new Error("Synthetic late read error")); await loading })
     expect(io.notifyError).not.toHaveBeenCalled()
     expect(error).not.toHaveBeenCalled()
+    expect(announce).not.toHaveBeenCalled()
   })
 
   it("cancels held results across the explicit principal A-to-B-to-A boundary", async () => {

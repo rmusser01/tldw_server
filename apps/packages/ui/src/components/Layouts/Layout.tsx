@@ -1,3 +1,4 @@
+import { useAnnouncingMessage } from "@/hooks/useAntdMessage"
 import { useModelSettingsOverlayState } from "@/hooks/useModelSettingsOverlayState"
 import { captureChatDraftSource } from "@/hooks/chat/chat-draft-transition"
 import { HistorySelectionProvider, useHistorySelectionContext } from "@/hooks/chat/useHistorySelection"
@@ -5,7 +6,7 @@ import { WorkspaceChatRouteSearchContext } from "@/hooks/chat/useWorkspaceChatCh
 import { formatSelectedHistory } from "@/db/dexie/helpers"
 import React, { lazy, Suspense, useContext, useState } from "react"
 
-import { Drawer, Tooltip, message } from "antd"
+import { Drawer, Tooltip } from "antd"
 import { EraserIcon, XIcon } from "lucide-react"
 import { IconButton } from "../Common/IconButton"
 import { useLocation, useNavigate } from "react-router-dom"
@@ -139,6 +140,7 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
   const setChatSidebarCollapsed = useLayoutUiStore(
     (state) => state.setChatSidebarCollapsed
   )
+  const message = useAnnouncingMessage()
   const { t } = useTranslation(["option", "common", "settings"])
   const navigate = useNavigate()
   const modelSettingsDialog = useModelSettingsOverlayState()

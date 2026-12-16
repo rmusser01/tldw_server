@@ -20,6 +20,7 @@ vi.mock("react-router-dom", () => ({
 }))
 
 vi.mock("antd", () => ({
+  message: { error: vi.fn(), warning: vi.fn() },
   Tooltip: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   Modal: ({ open, children }: { open: boolean; children: React.ReactNode }) =>
     open ? <div>{children}</div> : null,
