@@ -1,3 +1,4 @@
+from builtins import anext
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -10,7 +11,6 @@ from tldw_Server_API.app.core.Prompt_Management.prompt_studio.event_broadcaster 
     EventBroadcaster,
     EventType,
 )
-
 
 pytestmark = pytest.mark.unit
 
@@ -208,6 +208,8 @@ async def test_websocket_event_does_not_pollute_entity_sync_log():
     db = MagicMock()
     db.client_id = "client-1"
     db.user_id = "owner-1"
+    db.tenant_user_id = "owner-1"
+    db.get_project.return_value = {"user_id": "owner-1"}
     connection_manager = MagicMock()
     connection_manager.broadcast_to_client = AsyncMock()
     broadcaster = EventBroadcaster(connection_manager, db)
@@ -328,6 +330,8 @@ async def test_prompt_studio_events_are_isolated_by_user_and_project():
 
     db = MagicMock()
     db.user_id = "owner-1"
+    db.tenant_user_id = "owner-1"
+    db.get_project.return_value = {"user_id": "owner-1"}
     db.client_id = "test"
     broadcaster = EventBroadcaster(manager, db)
     broadcaster._log_event = AsyncMock()
