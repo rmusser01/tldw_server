@@ -43,6 +43,7 @@ import { cn } from "@/libs/utils"
 import { isMainChatRoute } from "@/components/Layouts/header-action-policy"
 import { focusRing } from "@/styles/tokens/focus"
 import { requestQuickIngestOpen } from "@/utils/quick-ingest-open"
+import { useWorkspaceListDensity } from "./WorkspaceListDensity"
 import { ServerChatList } from "./ChatSidebar/ServerChatList"
 import { LocalChatList } from "./ChatSidebar/LocalChatList"
 import { FolderChatList } from "./ChatSidebar/FolderChatList"
@@ -549,6 +550,7 @@ export function ChatSidebar({
     ? t("common:chatSidebar.navigation", "Navigation")
     : menuLabel
 
+  const density = useWorkspaceListDensity()
   const [newMenuEnabled] = useFeatureFlag(FEATURE_FLAGS.WORKSPACE_NEW_MENU)
   const notesFirst = normalizeRoutePath(location.pathname) === "/notes"
   const newMenu = newMenuEnabled && (notesFirst || showChatList) ? (
@@ -897,6 +899,9 @@ export function ChatSidebar({
 
             {recentHistoryVisible && (
               <div id="chat-sidebar-recent-conversations">
+                {currentTab !== "folders" && density.toggle && (
+                  <div className="px-3">{density.toggle}</div>
+                )}
                 {/* Tab Content. Temporary mode opens saved chats read-only (H1): rows stay
                     selectable without management actions, and folder management stays off. */}
                 <div>
@@ -904,6 +909,7 @@ export function ChatSidebar({
                     <section aria-label={t("common:chatSidebar.tabs.server", "Server")}>
                     {currentTab === "all" && <h3 className="px-3 pt-3 text-sm font-semibold">{t("common:chatSidebar.discovery.serverGroup", "Server results")}</h3>}
                     <ServerChatList
+                      compact={density.compact}
                       searchQuery={debouncedSearchQuery}
                       selectionMode={selectionMode}
                       readOnly={temporaryChat}
@@ -920,7 +926,7 @@ export function ChatSidebar({
                   {(currentTab === "local" || currentTab === "all") && (
                     <section aria-label={t("common:chatSidebar.tabs.local", "On this device")}>
                     {currentTab === "all" && <h3 className="px-3 pt-3 text-sm font-semibold">{t("common:chatSidebar.discovery.deviceGroup", "On this device results")}</h3>}
-                    <LocalChatList searchQuery={debouncedSearchQuery} readOnly={temporaryChat}
+                    <LocalChatList compact={density.compact} searchQuery={debouncedSearchQuery} readOnly={temporaryChat}
                       includeCachedServerChats
                       visibleServerChats={currentTab === "all" ? visibleServerChats : null}
                       onSelectChat={() => onConversationSelected?.()} />

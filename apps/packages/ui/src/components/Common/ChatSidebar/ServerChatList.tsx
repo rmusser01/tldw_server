@@ -1,5 +1,4 @@
 import { WorkspaceFilterChips } from "@/components/Common/WorkspaceFilterChips"
-import { useWorkspaceListDensity } from "@/components/Common/WorkspaceListDensity"
 import React from "react"
 import { useTranslation } from "react-i18next"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
@@ -92,6 +91,7 @@ const EMPTY_UNREAD_MAP: Record<string, unknown> = {}
 type BulkConfirmAction = "trash" | "hard_delete"
 
 interface ServerChatListProps {
+  compact?: boolean
   searchQuery: string
   className?: string
   selectionMode?: boolean
@@ -121,6 +121,7 @@ type UpdateChatRequestPayload = {
 }
 
 export function ServerChatList({
+  compact = false,
   searchQuery,
   className,
   selectionMode: selectionModeProp,
@@ -137,7 +138,6 @@ export function ServerChatList({
     "dataTables"
   ])
   const filterId = React.useId()
-  const density = useWorkspaceListDensity()
   const announce = useAnnounce()
   const message = useAnnouncingMessage(staticMessage)
   const { isConnected } = useConnectionState((s) => ({ isConnected: s.isConnected }))
@@ -1614,7 +1614,6 @@ export function ServerChatList({
           focusFilter={() => document.getElementById(filterId)?.focus()}
         />
       )}
-      {density.toggle}
     </div>
   )
   const recoveryActions = (
@@ -1653,7 +1652,7 @@ export function ServerChatList({
     <ServerChatRow
       key={chat.id}
       chat={chat}
-      compact={density.compact}
+      compact={compact}
       showReference={pagedChats.some(
         (other) => other.id !== chat.id && other.title === chat.title
       )}

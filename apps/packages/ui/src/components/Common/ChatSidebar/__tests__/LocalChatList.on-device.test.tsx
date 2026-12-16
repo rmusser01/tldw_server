@@ -424,6 +424,24 @@ it.each([
   expect(lastMessage.content).toBe(content);
 });
 
+it("changes local row spacing without replacing the selected search result", async () => {
+  io.metadata.mockResolvedValue(new Map([["owned", { lastMessage: { content: "Selected excerpt" } }]]));
+  const view = mount("/chat", undefined, { selectedChatId: owned.id, searchQuery: "Owned" });
+  await screen.findByText("Selected excerpt");
+  const row = screen.getByRole("button", { name: "Owned local chat" });
+  expect(row).toHaveClass("py-2");
+  const reads = io.page.mock.calls.length;
+  row.focus();
+  view.rerenderList({ compact: true });
+  expect(row).toHaveFocus();
+  expect(row).toHaveClass("py-1", "[@media(pointer:coarse)]:min-h-11");
+  expect(row).toHaveAttribute("aria-current", "true");
+  expect(row).toHaveTextContent("Selected excerpt");
+  view.rerenderList({ compact: false });
+  expect(row).toHaveClass("py-2");
+  expect(io.page).toHaveBeenCalledTimes(reads);
+});
+
 it("keeps earlier excerpts visible while loading and retrying only the new page's previews", async () => {
   const second = { ...owned, id: "second", title: "Second chat" };
   io.page.mockImplementation(async (page: number) => ({

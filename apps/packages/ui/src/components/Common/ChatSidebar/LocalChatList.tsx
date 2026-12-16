@@ -36,6 +36,7 @@ import { toChatTurnPreview } from "@/utils/plain-text-preview";
 import { cn } from "@/libs/utils";
 
 export interface LocalChatListProps {
+  compact?: boolean;
   searchQuery: string;
   selectedChatId?: string | null;
   onSelectChat?: (chatId: string) => void;
@@ -130,6 +131,7 @@ const returnPreviewFocus = (
 
 /** Discovery only: management/migration needs a separately qualified write path. */
 export function LocalChatList({
+  compact = false,
   searchQuery,
   selectedChatId,
   onSelectChat,
@@ -810,7 +812,8 @@ export function LocalChatList({
                     void select(row);
                   }}
                   className={cn(
-                    "w-full rounded-lg px-2 py-2 text-left text-sm hover:bg-surface [&[aria-current=true]]:bg-surface",
+                    "w-full rounded-lg px-2 text-left text-sm hover:bg-surface [&[aria-current=true]]:bg-surface",
+                    compact ? "py-1 [@media(pointer:coarse)]:min-h-11" : "py-2",
                     focusRing,
                   )}
                 >

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { useWorkspaceListDensity } from "@/components/Common/WorkspaceListDensity"
 import { LiveAnnouncer } from "@/components/a11y/LiveAnnouncer"
 import React from "react"
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
@@ -361,13 +362,17 @@ describe("Server chat history list (CS-08, CS-10)", () => {
   })
 
   it("changes saved chat row spacing without replacing the selected chat", () => {
+    function History() {
+      const density = useWorkspaceListDensity()
+      return <>{density.toggle}<ServerChatList searchQuery="" compact={density.compact} /></>
+    }
     mocks.realRow = true
     storeState.value.serverChatId = "chat-1"
     showHistory([createChat({ id: "chat-1", title: "Research plan" })])
-    const view = render(<ServerChatList searchQuery="" />)
+    const view = render(<History />)
     expect(screen.queryByRole("button", { name: "Compact rows" })).toBeNull()
     mocks.densityTrial = true
-    view.rerender(<ServerChatList searchQuery="" />)
+    view.rerender(<History />)
     const toggle = screen.getByRole("button", { name: "Compact rows" })
     const row = screen.getByText("Research plan").closest(".group")
     expect(row).toHaveClass("py-2")
