@@ -94,8 +94,10 @@ class WhisperModelCache:
                     slot.retired = True
                     if not slot.users:
                         idle.append(slot)
-        for slot in idle:
-            self._retire(slot)
+        # Every marked slot needs a retirement even if another close raises.
+        with ExitStack() as cleanup:
+            for slot in reversed(idle):
+                cleanup.callback(self._retire, slot)
 
     def _load_fallback(self, slot: _Slot, key: ModelKey, loader: Callable[[ModelKey], Any]) -> Any:
         """Reuse the CUDA reservation for CPU or join an existing CPU load."""

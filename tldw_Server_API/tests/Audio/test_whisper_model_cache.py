@@ -271,3 +271,71 @@ def test_batch_cancellation_closes_lazy_generator_before_retiring_native_model(m
         audio.speech_to_text(np.zeros(16000, dtype=np.float32), whisper_model="tiny", cancel_check=cancel.is_set)
     assert closed == [0]
     assert model.closed == 1
+
+
+@pytest.mark.asyncio
+async def test_persona_cancel_before_decode_starts_releases_retired_model(monkeypatch):
+    import asyncio
+
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import Audio_Streaming_Unified as streams
+    from tldw_Server_API.app.core.Persona import live_stt
+
+    monkeypatch.setattr(
+        streams, "torch", SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: False)), raising=False
+    )
+    monkeypatch.setattr(audio, "WHISPER_MODEL_CACHE_SIZE", 1)
+    stream = live_stt.create_persona_live_stt_transcriber(voice_runtime={"stt_model": "tiny.en"})
+    stream.initialize()
+    model = stream.model
+    await stream.process_audio_chunk(np.ones(16000, dtype=np.float32).tobytes())
+    stream._decode_task.cancel()
+    stream.cleanup()
+    audio.unload_whisper_model()
+    with pytest.raises(asyncio.CancelledError):
+        await stream._decode_task
+    assert not stream.recognition_pending
+    assert model.closed == 1
+    assert audio.get_whisper_model("base", "cpu")
+
+
+def test_stream_closes_lazy_segments_on_processing_error_before_retirement(monkeypatch):
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import Audio_Streaming_Unified as streams
+
+    monkeypatch.setattr(
+        streams, "torch", SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: False)), raising=False
+    )
+    stream = streams.WhisperStreamingTranscriber(streams.UnifiedStreamingConfig(whisper_model_size="tiny"))
+    stream.initialize()
+    model = stream.model
+    closed = []
+
+    def segments():
+        try:
+            audio.unload_whisper_model()
+            yield SimpleNamespace(text=None)
+        finally:
+            closed.append(model.closed)
+
+    iterator = segments()
+    monkeypatch.setattr(model, "transcribe", lambda *a, **kw: (iterator, SimpleNamespace()), raising=False)
+    try:
+        assert stream._transcribe_audio(np.zeros(16000, dtype=np.float32)) == ""
+    finally:
+        stream.cleanup()
+    assert closed == [0]
+    assert model.closed == 1
+
+
+def test_unexpected_close_failure_does_not_strand_other_idle_slots(monkeypatch):
+    monkeypatch.setattr(audio, "whisper_model_cache", audio.WhisperModelCache())
+    first = audio.get_whisper_model("tiny", "cpu")
+    second = audio.get_whisper_model("base", "cpu")
+
+    def fail():
+        raise TypeError("native cleanup failed")
+
+    monkeypatch.setattr(first, "close", fail)
+    with pytest.raises(TypeError, match="native cleanup failed"):
+        audio.unload_whisper_model()
+    assert second.closed == 1
+    assert len(audio.whisper_model_cache) == 0
