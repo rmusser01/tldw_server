@@ -487,7 +487,22 @@ def test_workspace_context_filters_active_jobs_to_workspace_sources(
             "progress_percent": 55,
             "progress_message": "Chunking ready source",
             "error_code": "unsafe/error code with spaces",
+            "payload": {"workspace_id": "ws-preview", "media_id": "001"},
+        },
+        {
+            "id": 105,
+            "uuid": "uuid-removed-source",
+            "status": "processing",
+            "job_type": "workspace_source_ingest",
+            "payload": {"workspace_id": "ws-preview", "workspace_source_id": "removed", "media_id": 1},
+        },
+        {
+            "id": 106,
+            "uuid": "uuid-conflicting-media",
+            "status": "queued",
+            "job_type": "workspace_source_ingest",
             "payload": {"workspace_id": "ws-preview", "media_id": 1},
+            "result": {"media_id": 888},
         },
         {
             "id": 102,

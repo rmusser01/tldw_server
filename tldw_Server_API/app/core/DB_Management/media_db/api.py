@@ -355,7 +355,9 @@ def get_media_status_by_id(
 
 def get_media_status_by_ids(db: MediaDbLike | MediaDbReadLike, media_ids: Sequence[int]) -> dict[int, dict[str, Any]]:
     """Read active readiness once per ID, preserving single-row adapters used by shared workspaces."""
-    ids = list(dict.fromkeys(media_ids))
+    # Filter before deduplication: True compares equal to ID 1, and one oversized
+    # integer can prevent SQLite from binding an entire page of valid IDs.
+    ids = list(dict.fromkeys(mid for mid in media_ids if type(mid) is int and 0 < mid < 2**63))
     if not ids:
         return {}
     reader = unwrap_media_database_like(db)

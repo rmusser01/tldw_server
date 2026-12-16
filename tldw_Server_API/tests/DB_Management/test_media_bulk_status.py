@@ -75,3 +75,23 @@ def test_readiness_preserves_successful_batches_after_an_unavailable_page(monkey
         assert api.get_media_status_by_ids(db, [*range(1000, 1500), visible]) == {visible: expected}
     finally:
         db.close_connection()
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("backend_name", ["sqlite", "postgresql"])
+def test_out_of_range_ids_do_not_discard_valid_readiness(request, backend_name):
+    backend = None
+    if backend_name == "postgresql":
+        backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
+    db = MediaDatabase(":memory:", client_id="1", backend=backend)
+    try:
+        visible, _, _ = db.add_media_with_keywords(
+            title="visible", content="Available", media_type="document", url="file:///active.txt", keywords=[]
+        )
+        expected = {visible: db.get_media_status_by_id(visible)}
+        assert api.get_media_status_by_ids(db, [2**63, visible, -(2**63) - 1]) == expected
+        assert api.get_media_status_by_ids(db, [True, False]) == {}
+    finally:
+        db.close_connection()
+        if backend:
+            backend.get_pool().close_all()

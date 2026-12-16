@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from typing import Any
 
 from tldw_Server_API.app.core.DB_Management.media_db import api as media_db_api
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
+from tldw_Server_API.app.core.Utils.iso_datetime import utc_iso_sort_key
 from tldw_Server_API.app.core.Workspaces.context import build_workspace_core_context
 
 _ACTIVE_JOB_STATUSES = frozenset({"queued", "processing", "running", "retrying"})
@@ -473,7 +475,10 @@ def _summarize_sources(statuses: list[dict[str, Any]]) -> dict[str, int]:
 
 def _positive_media_id(row: dict[str, Any]) -> int | None:
     """Ignore missing IDs and values outside both databases' signed integer range."""
-    media_id = _coerce_int(row.get("media_id"))
+    raw = row.get("media_id")
+    if isinstance(raw, bool) or not isinstance(raw, (int, str)):
+        return None
+    media_id = _coerce_int(raw)
     return media_id if media_id is not None and 0 < media_id < 2**63 else None
 
 
@@ -547,11 +552,17 @@ def _grounded_question_action(
     return _allowed(True)
 
 
+def _identity_values(rows: tuple[dict[str, Any], ...], aliases: tuple[str, ...]) -> set[str]:
+    """Only absent or blank identifiers permit fallback to a weaker match."""
+    values = (row.get(alias) for row in rows for alias in aliases)
+    return {key for value in values if value is not None and (key := str(value).strip())}
+
+
 def workspace_job_fields(job: dict[str, Any]) -> tuple[set[str], dict[str, Any], dict[str, Any]]:
     """Return all explicit scopes and the normalized job payload and result."""
     payload = _normalize_mapping(job.get("payload"))
     result = _normalize_mapping(job.get("result"))
-    scopes = {scope for row in (job, payload, result) if (scope := str(row.get("workspace_id") or "").strip())}
+    scopes = _identity_values((job, payload, result), ("workspace_id",))
     return scopes, payload, result
 
 
@@ -565,11 +576,15 @@ def _job_match(
         (2, "url", ("source", "url", "input_ref", "original_filename")),
         (1, "title", ("title",)),
     ):
-        values = {key for row in (payload, result) for alias in aliases if (key := str(row.get(alias) or "").strip())}
+        values = _identity_values((payload, result), aliases)
         if not values:
             continue
         if field == "media_id":
             values = {str(_coerce_int(value)) for value in values}
+        # A removed source or stale media ID is still a conflicting identifier.
+        # URL aliases, by contrast, can include a separate original filename.
+        if field in {"id", "media_id"} and len(values) != 1:
+            return None
         candidates = {by_key[field, value] for value in values if (field, value) in by_key}
         if len(candidates) != 1 or None in candidates:
             return None
@@ -578,12 +593,12 @@ def _job_match(
     return None
 
 
-def _build_job_index(
+def _matching_workspace_jobs(
     workspace_id: str, sources: list[dict[str, Any]], jobs: list[dict[str, Any]]
-) -> dict[str, dict[str, Any]]:
-    """Prefer exact identifiers, then explicit workspace scope, then the latest attempt."""
-    if not jobs:
-        return {}
+) -> Iterator[tuple[dict[str, Any], bool, int, str]]:
+    """Resolve each job against the same identities for source status and context."""
+    if not jobs or not sources:
+        return
     by_key: dict[tuple[str, str], str | None] = {}
     for source in sources:
         for field in ("id", "media_id", "url", "title"):
@@ -592,8 +607,6 @@ def _build_job_index(
                 # A repeated key cannot identify one source.
                 by_key[field, key] = None if (field, key) in by_key else source["id"]
 
-    index: dict[str, dict[str, Any]] = {}
-    ranks: dict[str, tuple[int, bool, str, int, str]] = {}
     for job in jobs:
         scopes, payload, result = workspace_job_fields(job)
         if scopes and scopes != {workspace_id}:
@@ -602,9 +615,30 @@ def _build_job_index(
         if match is None:
             continue
         strength, source_id = match
-        rank = (strength, bool(scopes), *_job_sort_value(job), str(job.get("uuid") or ""))
+        yield job, bool(scopes), strength, source_id
+
+
+def active_workspace_jobs(
+    workspace_id: str, sources: list[dict[str, Any]], jobs: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Context lists only explicitly scoped jobs with a unique source or media ID."""
+    return [
+        job
+        for job, scoped, strength, _ in _matching_workspace_jobs(workspace_id, sources, jobs)
+        if scoped and strength >= 3 and _is_active_job(job)
+    ]
+
+
+def _build_job_index(
+    workspace_id: str, sources: list[dict[str, Any]], jobs: list[dict[str, Any]]
+) -> dict[str, dict[str, Any]]:
+    """Prefer exact identifiers, then explicit workspace scope, then the latest attempt."""
+    index: dict[str, dict[str, Any]] = {}
+    ranks: dict[str, tuple[int, bool, str, int, str]] = {}
+    for job, scoped, strength, source_id in _matching_workspace_jobs(workspace_id, sources, jobs):
+        rank = (strength, scoped, *_job_sort_value(job), str(job.get("uuid") or ""))
         previous = ranks.get(source_id)
-        if previous and not scopes and strength <= 2 and previous[:2] == rank[:2]:
+        if previous and not scoped and strength <= 2 and previous[:2] == rank[:2]:
             # Several unscoped jobs share this URL/title. None is attributable.
             index.pop(source_id, None)
         elif previous is None or rank > previous:
@@ -726,7 +760,7 @@ def _job_error_code(job: dict[str, Any]) -> str | None:
 
 
 def _job_sort_value(job: dict[str, Any]) -> tuple[str, int]:
-    created_at = str(job.get("created_at") or "")
+    created_at = utc_iso_sort_key(job.get("created_at")) or ""
     return created_at, _coerce_int(job.get("id")) or 0
 
 

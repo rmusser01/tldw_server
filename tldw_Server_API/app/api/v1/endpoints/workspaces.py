@@ -183,9 +183,9 @@ from tldw_Server_API.app.core.Workspaces.source_preview import (
     build_workspace_source_preview,
 )
 from tldw_Server_API.app.core.Workspaces.status_projection import (
+    active_workspace_jobs,
     build_source_status_projection,
     build_workspace_capability_projection,
-    workspace_job_fields,
 )
 from tldw_Server_API.app.core.Workspaces.workspace_artifact_exports import (
     export_workspace_artifact_version,
@@ -193,7 +193,6 @@ from tldw_Server_API.app.core.Workspaces.workspace_artifact_exports import (
 
 router = APIRouter(route_class=NotesPublicationRoute)
 
-WORKSPACE_ACTIVE_JOB_STATUSES = {"queued", "processing", "running", "retrying"}
 JOB_ERROR_CODE_ALLOWED_CHARS = frozenset(
     "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-"
 )
@@ -1027,53 +1026,6 @@ def try_get_workspace_job_manager() -> JobManager | None:
     except _JOB_NONCRITICAL_EXCEPTIONS as exc:
         logger.warning("Workspace Jobs manager unavailable: {}", exc)
         return None
-
-
-def _workspace_source_match_keys(sources: list[dict[str, Any]]) -> set[str]:
-    keys: set[str] = set()
-    for source in sources:
-        media_id = source.get("media_id")
-        if media_id is not None:
-            keys.add(f"media:{media_id}")
-        for field in ("id",):
-            raw = source.get(field)
-            if raw:
-                keys.add(f"{field}:{str(raw).strip()}")
-    return keys
-
-
-def _job_match_keys(payload: dict[str, Any], result: dict[str, Any]) -> set[str]:
-    keys: set[str] = set()
-    for container in (payload, result):
-        media_id = container.get("media_id")
-        if media_id is not None:
-            keys.add(f"media:{media_id}")
-    for field in ("source_id", "workspace_source_id"):
-        raw = payload.get(field) or result.get(field)
-        if raw:
-            keys.add(f"id:{str(raw).strip()}")
-    return keys
-
-
-def _active_workspace_jobs(
-    jobs: list[dict[str, Any]],
-    sources: list[dict[str, Any]],
-    workspace_id: str,
-) -> list[dict[str, Any]]:
-    source_keys = _workspace_source_match_keys(sources)
-    if not source_keys:
-        return []
-    active_jobs: list[dict[str, Any]] = []
-    for job in jobs:
-        status_value = str(job.get("status") or "").strip().lower()
-        if status_value not in WORKSPACE_ACTIVE_JOB_STATUSES:
-            continue
-        scopes, payload, result = workspace_job_fields(job)
-        if scopes != {workspace_id}:
-            continue
-        if _job_match_keys(payload, result).intersection(source_keys):
-            active_jobs.append(job)
-    return active_jobs
 
 
 def _enqueue_workspace_source_ingest_job(
@@ -1919,7 +1871,7 @@ async def get_workspace_context(
     ]
     active_jobs = [
         _job_status_payload(job)
-        for job in _active_workspace_jobs(jobs, sources, workspace_id)
+        for job in active_workspace_jobs(workspace_id, sources, jobs)
     ]
     return WorkspaceContextResponse.model_validate(
         {

@@ -1014,3 +1014,51 @@ def test_media_identity_precedes_weak_matches_and_ambiguous_legacy_jobs_are_igno
     for ordered in (jobs, jobs[::-1]):
         rows = build_source_status_projection(workspace_id="ws", sources=sources, jobs=ordered)["sources"]
         assert [row["state"] for row in rows] == ["ingesting", "missing_media", "queued"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("payload", "result"),
+    [
+        ({"workspace_source_id": "removed"}, {"source_id": "a"}),
+        ({"media_id": 3}, {"media_id": 999}),
+        ({"media_id": 0, "title": "First"}, {}),
+        ({"workspace_id": 0, "media_id": 3}, {}),
+    ],
+)
+def test_conflicting_job_identity_cannot_match_a_remaining_source(payload, result):
+    from tldw_Server_API.app.core.Workspaces.status_projection import build_source_status_projection
+
+    source = {"id": "a", "workspace_id": "ws", "media_id": 3, "title": "First"}
+    job = {"id": 1, "status": "failed", "payload": payload, "result": result}
+    row = build_source_status_projection(workspace_id="ws", sources=[source], jobs=[job])["sources"][0]
+    assert row["state"] == "missing_media"
+    assert row["job"] is None
+
+
+@pytest.mark.unit
+def test_latest_source_attempt_compares_instants_instead_of_timestamp_spelling():
+    from tldw_Server_API.app.core.Workspaces.status_projection import build_source_status_projection
+
+    source = {"id": "a", "workspace_id": "ws", "media_id": 3}
+    jobs = [
+        {"id": 1, "status": "failed", "created_at": "2026-03-09T04:00:00+04:00", "payload": {"source_id": "a"}},
+        {"id": 2, "status": "queued", "created_at": "2026-03-09 01:00:00", "payload": {"source_id": "a"}},
+    ]
+    for ordered in (jobs, jobs[::-1]):
+        row = build_source_status_projection(workspace_id="ws", sources=[source], jobs=ordered)["sources"][0]
+        assert row["job"]["id"] == 2
+        assert row["state"] == "queued"
+
+
+@pytest.mark.unit
+def test_malformed_media_ids_cannot_inherit_another_sources_readiness():
+    from tldw_Server_API.app.core.Workspaces.status_projection import build_source_status_projection
+
+    sources = [
+        {"id": str(i), "workspace_id": "ws", "media_id": value}
+        for i, value in enumerate((True, 1.5, "001", 2**63))
+    ]
+    media = _MediaStatusDB({1: {"id": 1, "has_content": True, "vector_processing": 1}})
+    rows = build_source_status_projection(workspace_id="ws", sources=sources, media_db=media)["sources"]
+    assert [row["state"] for row in rows] == ["missing_media", "missing_media", "queryable", "missing_media"]
