@@ -177,7 +177,7 @@ describe("ChatSettings background image controls", () => {
         return ["project_docs", setQuickChatDocsNamespaceMock, { isLoading: false }] as const
       }
       if (key === "quickChatDocsProjectMediaIds") {
-        return [[101, 205], setQuickChatDocsMediaIdsMock, { isLoading: false }] as const
+        return ["101", setQuickChatDocsMediaIdsMock, { isLoading: false }] as const
       }
       if (key === "quickChatWorkflowGuidesV1") {
         return [
@@ -362,6 +362,9 @@ describe("ChatSettings background image controls", () => {
   it("updates quick chat docs scope settings", () => {
     render(<ChatSettings />)
 
+    expect(screen.getByLabelText("Quick Chat project docs media IDs")).toHaveAccessibleDescription(
+      /Applied media ID filter/
+    )
     expect(screen.getByText(/Applied media ID filter/)).toHaveClass("text-caption", "[overflow-wrap:anywhere]")
     for (const input of screen.getAllByLabelText(/^Quick Chat project docs/)) {
       expect(input.closest(".group")).toHaveClass("flex-wrap")

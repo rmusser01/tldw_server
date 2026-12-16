@@ -1,5 +1,5 @@
 import { MessageViewSelect } from "@/components/Common/Playground/MessageViewSelect"
-import { useCallback, useMemo, useRef, type ChangeEvent } from "react"
+import { useCallback, useId, useMemo, useRef, type ChangeEvent } from "react"
 import { Input, Select, Switch, Tooltip } from "antd"
 import { useStorage } from "@plasmohq/storage/hook"
 import { useTranslation } from "react-i18next"
@@ -99,6 +99,9 @@ export const ChatSettings = () => {
     () => normalizeQuickChatDocsMediaIds(quickChatDocsMediaIdsRaw),
     [quickChatDocsMediaIdsRaw]
   )
+
+  const mediaIdsDescriptionId = useId()
+  const showMediaIds = quickChatStrictEnabled && quickChatParsedMediaIds.length > 0
 
   const {
     copilotResumeLastChat,
@@ -749,6 +752,7 @@ export const ChatSettings = () => {
             <Input
               className="w-[320px] max-w-full"
               value={quickChatMediaIdsInputValue}
+              aria-describedby={showMediaIds ? mediaIdsDescriptionId : undefined}
               onChange={(event) =>
                 setQuickChatDocsMediaIdsRaw(event.target.value)
               }
@@ -764,8 +768,11 @@ export const ChatSettings = () => {
             />
           }
         />
-        {quickChatStrictEnabled && quickChatParsedMediaIds.length > 0 ? (
-          <p className="px-1 text-caption [overflow-wrap:anywhere] text-text-muted">
+        {showMediaIds ? (
+          <p
+            id={mediaIdsDescriptionId}
+            className="px-1 text-caption [overflow-wrap:anywhere] text-text-muted"
+          >
             {t(
               "generalSettings.settings.quickChatDocsScope.mediaIds.applied",
               {
