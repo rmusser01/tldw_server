@@ -187,6 +187,65 @@ class _AlertContract:
         events = await alerts.repo.list_alert_events(alert_identity=identity)
         assert [e["action"] for e in events[:2]] == ["assigned", "unassigned"]
 
+    async def test_snooze_replay_compares_the_instant_and_preserves_the_original_event(self, alerts, monkeypatch):
+        audit = AsyncMock()
+        monkeypatch.setattr(admin, "_emit_admin_audit_event", audit)
+        alert_id = self.new_alert(alerts)
+        identity = f"alert:{alert_id}"
+        first = await self.invoke(alerts, alert_id, "snoozed")
+        original = await alerts.repo.list_alert_events(alert_identity=identity)
+
+        async def snooze(when: str, actor: int):
+            return await admin.snooze_alert(
+                alert_identity=identity,
+                payload=AdminAlertSnoozeRequest(snoozed_until=datetime.fromisoformat(when)),
+                runtime_alerts_db=alerts.db,
+                request=SimpleNamespace(),
+                principal=SimpleNamespace(user_id=actor),
+            )
+
+        replay = await snooze("2031-12-31T19:00:00-05:00", alerts.actor)
+        assert await alerts.repo.list_alert_events(alert_identity=identity) == original
+        assert replay == first
+        audit.assert_awaited_once()
+        await snooze("2032-01-01T00:00:00.000001+00:00", alerts.actor)
+        await snooze("2032-01-01T00:00:00.000001+00:00", alerts.other)
+        events = await alerts.repo.list_alert_events(alert_identity=identity)
+        assert [event["actor_user_id"] for event in events] == [alerts.other, alerts.actor, alerts.actor]
+
+    async def test_read_retry_recognizes_compact_history_but_ignores_invalid_details(self, alerts):
+        for details_format in ("compact", "invalid", "mismatched", "nonobject"):
+            alert_id = self.new_alert(alerts)
+            identity = f"alert:{alert_id}"
+            details = {
+                "compact": json.dumps({"alert_id": alert_id}, separators=(",", ":")),
+                "invalid": "not-json",
+                "nonobject": "null",
+                "mismatched": json.dumps({"alert_id": alert_id + 1}),
+            }[details_format]
+            await alerts.repo.append_alert_event(
+                alert_identity=identity, action="read", actor_user_id=alerts.actor, details_json=details
+            )
+            result = await self.invoke(alerts, alert_id, "read")
+            assert result.item.is_read
+            events = await alerts.repo.list_alert_events(alert_identity=identity)
+            assert len(events) == (1 if details_format == "compact" else 2)
+            assert json.loads(events[0]["details_json"]) == {"alert_id": alert_id}
+
+    async def test_history_orders_new_events_by_instant_before_limiting(self, alerts):
+        identity = f"alert:{self.new_alert(alerts)}"
+        for action, when in (
+            ("read", "2032-01-01T01:00:00+01:00"),
+            ("assigned", "2032-01-01T00:00:00Z"),
+            ("snoozed", "2032-01-01T00:00:00.000001Z"),
+        ):
+            await alerts.repo.append_alert_event(
+                alert_identity=identity, action=action, actor_user_id=alerts.actor, details_json="{}", created_at=when
+            )
+        for target in (identity, None):
+            result = await admin.list_alert_history(alert_identity=target, limit=2, principal=SimpleNamespace())
+            assert [item.action for item in result.items] == ["snoozed", "assigned"]
+
     async def test_repair_reuses_original_actor_even_after_another_reader(self, alerts):
         """A later reader must not lose attribution when the first reader retries."""
         alert_id = self.new_alert(alerts)
@@ -234,6 +293,24 @@ class _AlertContract:
 
 
 class TestSQLite(_AlertContract):
+    async def test_prior_whole_second_timestamp_does_not_hide_a_later_action(self, alerts):
+        alert_id = self.new_alert(alerts)
+        identity = f"alert:{alert_id}"
+        await self.invoke(alerts, alert_id, "assigned")
+        await self.invoke(alerts, alert_id, "unassigned")
+        # Restore the exact timestamp shapes emitted by older SQLite writers.
+        async with alerts.repo.db_pool.transaction() as conn:
+            await conn.execute(
+                "UPDATE admin_alert_events SET created_at = CASE action WHEN 'assigned' THEN ? ELSE ? END "
+                "WHERE alert_identity = ?",
+                ("2032-01-01T00:00:00Z", "2032-01-01T00:00:00.000001+00:00", identity),
+            )
+        await self.invoke(alerts, alert_id, "unassigned")
+        assert len(await alerts.repo.list_alert_events(alert_identity=identity)) == 2
+        for target in (identity, None):
+            (latest,) = await alerts.repo.list_alert_events(alert_identity=target, limit=1)
+            assert latest["action"] == "unassigned"
+
     @pytest_asyncio.fixture
     async def pool(self, tmp_path: Path):
         settings = Settings(

@@ -321,6 +321,26 @@ class AuthnzAdminMonitoringRepo:
         return [self._normalize_row(row) for row in rows]
 
     @classmethod
+    def _event_details_match(cls, stored_json: str | None, details: dict[str, Any]) -> bool:
+        """Match a retry by its values, including equivalent snooze instants."""
+        if not stored_json:
+            return False
+        try:
+            stored = json.loads(stored_json)
+        except json.JSONDecodeError:
+            return False
+        if not isinstance(stored, dict) or stored.keys() != details.keys():
+            return False
+        for key, expected in details.items():
+            value = stored[key]
+            if key == "snoozed_until":
+                value = cls._coerce_timestamp_input(value)
+                expected = cls._coerce_timestamp_input(expected)
+            if type(value) is not type(expected) or value != expected:
+                return False
+        return True
+
+    @classmethod
     def _overlay_matches_action(
         cls,
         state: dict[str, Any] | None,
@@ -395,7 +415,12 @@ class AuthnzAdminMonitoringRepo:
                 (alert_identity, action, opposite, per_actor, actor_user_id, actor_user_id is None),
                 ("action", "actor_user_id", "details_json"),
             )
-            if previous == {"action": action, "actor_user_id": actor_user_id, "details_json": details_json}:
+            if (
+                previous
+                and previous["action"] == action
+                and previous["actor_user_id"] == actor_user_id
+                and self._event_details_match(previous["details_json"], details)
+            ):
                 existing = await fetch_one(
                     conn,
                     pg,
@@ -506,12 +531,17 @@ class AuthnzAdminMonitoringRepo:
     ) -> dict[str, Any]:
         """Insert authoritative history using the caller's transaction."""
         pg = self._is_postgres_backend()
+        timestamp = self._coerce_timestamp_input(created_at)
+        if not pg and isinstance(timestamp, datetime):
+            # SQLite orders this indexed column as text. Varying offsets or
+            # omitting zero microseconds can move a later event past LIMIT.
+            timestamp = timestamp.astimezone(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
         row = await fetch_one(
             conn,
             pg,
             """INSERT INTO admin_alert_events (alert_identity, action, actor_user_id, details_json, created_at)
                VALUES (?, ?, ?, ?, ?) RETURNING *""",
-            (identity, action, actor, details, self._coerce_timestamp_input(created_at) if pg else created_at),
+            (identity, action, actor, details, timestamp),
             ("id", "alert_identity", "action", "actor_user_id", "details_json", "created_at"),
         )
         if not row:
@@ -552,16 +582,30 @@ class AuthnzAdminMonitoringRepo:
                 )
             return [self._normalize_row(row) for row in rows]
 
+        # Legacy UTC timestamps have optional microseconds and a Z or +00:00
+        # suffix. Use the index to include the entire boundary second before
+        # sorting by the precise instant, since Z sorts after a decimal point.
         if alert_identity:
             rows = await self.db_pool.fetchall(
                 """
                 SELECT *
                 FROM admin_alert_events
                 WHERE alert_identity = ?
-                ORDER BY created_at DESC, id DESC
+                  AND created_at >= COALESCE((
+                      SELECT substr(created_at, 1, 19)
+                      FROM admin_alert_events
+                      WHERE alert_identity = ?
+                      ORDER BY created_at DESC LIMIT 1 OFFSET ?
+                  ), '')
+                ORDER BY substr(created_at, 1, 19) DESC,
+                         CASE WHEN substr(created_at, 20, 1) = '.'
+                              THEN substr(created_at, 21, 6) ELSE '000000' END DESC,
+                         id DESC
                 LIMIT ?
                 """,
                 alert_identity,
+                alert_identity,
+                limit_value - 1,
                 limit_value,
             )
         else:
@@ -569,9 +613,18 @@ class AuthnzAdminMonitoringRepo:
                 """
                 SELECT *
                 FROM admin_alert_events
-                ORDER BY created_at DESC, id DESC
+                WHERE created_at >= COALESCE((
+                    SELECT substr(created_at, 1, 19)
+                    FROM admin_alert_events
+                    ORDER BY created_at DESC LIMIT 1 OFFSET ?
+                ), '')
+                ORDER BY substr(created_at, 1, 19) DESC,
+                         CASE WHEN substr(created_at, 20, 1) = '.'
+                              THEN substr(created_at, 21, 6) ELSE '000000' END DESC,
+                         id DESC
                 LIMIT ?
                 """,
+                limit_value - 1,
                 limit_value,
             )
         return [self._normalize_row(row) for row in rows]
