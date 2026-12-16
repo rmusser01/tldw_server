@@ -18,6 +18,30 @@ describe('NotesSidebar Collection view (NL-13)', () => {
     localStorage.clear()
   })
   afterEach(cleanup)
+  it('reads collection excerpts as plain text and keeps the original note action', () => {
+    const handleSelectNote = vi.fn(async () => {})
+    const marker = '<!-- tldw-knowledge:v1:' + encodeURIComponent(JSON.stringify({ origin: 'knowledge_qa' })) + ' -->'
+    const visibleNotes = [
+      { id: 1, title: 'Sketch', content_preview: '# Sketch\n\n**Keep** the [plan](https://example.com)\n- [x] [[Draft]]', content: 'Older body' },
+      { id: 2, title: 'Review', content: '## Review\nUse `total`\n' + marker },
+      { id: 3, title: 'Short', content_preview: 'Summary\n<!-- tldw-knowledge:v1:%7B%22origin%22...' },
+      { id: 4, title: 'Title only', content_preview: '# Title only' }
+    ]
+    render(<NotesSidebar {...buildNotesSidebarProps({
+      listViewMode: 'moodboard', moodboards: [collection], selectedMoodboardId: 7,
+      selectedMoodboard: collection, total: 4, filteredCount: 4, visibleNotes, handleSelectNote
+    })} />)
+    const card = screen.getByTestId('notes-moodboard-card-1')
+    expect(within(card).getByText('Keep the plan Draft')).toHaveClass('line-clamp-4', '[overflow-wrap:anywhere]')
+    expect(card).not.toHaveTextContent('Older body')
+    expect(within(screen.getByTestId('notes-moodboard-card-2')).getByText('Use total')).toBeVisible()
+    expect(within(screen.getByTestId('notes-moodboard-card-3')).getByText('Summary')).toBeVisible()
+    expect(screen.getByTestId('notes-moodboard-view')).not.toHaveTextContent('tldw-knowledge')
+    expect(screen.getByTestId('notes-moodboard-card-4')).not.toHaveTextContent('# Title only')
+    fireEvent.click(card)
+    expect(handleSelectNote).toHaveBeenCalledWith(1)
+  })
+
   it('keeps a compact removal target on manually added notes and enlarges it for touch', () => {
     const removeNoteFromMoodboard = vi.fn(async () => {})
     render(

@@ -1,4 +1,6 @@
 import React from 'react'
+import { stripKnowledgeNoteProvenance } from '@/utils/knowledge-note-provenance'
+import { toPlainPreview } from '@/utils/plain-text-preview'
 import type { InputRef } from 'antd'
 import { Input, Pagination, Select, Button, Tooltip, Popover, Spin } from 'antd'
 import {
@@ -225,6 +227,18 @@ export interface NotesSidebarProps {
 // ---------------------------------------------------------------------------
 // Component
 // ---------------------------------------------------------------------------
+
+const collectionPreview = (note: NoteListItem) => {
+  // The server can cut a provenance comment mid-line when it appends "..." at 280 characters.
+  const excerpt = note.content_preview
+    ? note.content_preview.replace(/^<!-- tldw-knowledge:v1:[^\s]*\.\.\.$/m, '')
+    : note.content
+  return toPlainPreview(stripKnowledgeNoteProvenance(excerpt ?? ''), {
+    skipLine: note.title,
+    multiline: true,
+    maxLength: 280
+  })
+}
 
 const NotesSidebar: React.FC<NotesSidebarProps> = ({
   undoBanner,
@@ -1277,7 +1291,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                       {visibleNotes.map((note) => {
                         const noteId = String(note.id)
                         const isSelected = selectedId != null && String(selectedId) === noteId
-                        const preview = String(note.content_preview || note.content || '').trim()
+                        const preview = collectionPreview(note)
                         const membership = String(note.membership_source || 'manual')
                         const membershipLabel =
                           membership === 'both'
@@ -1318,7 +1332,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                                   {String(note.title || `Note ${noteId}`)}
                                 </div>
                                 {preview ? (
-                                  <div className="line-clamp-4 text-xs text-text-muted">{preview}</div>
+                                  <div className="line-clamp-4 text-caption text-text-muted [overflow-wrap:anywhere]">{preview}</div>
                                 ) : null}
                               </div>
                             </button>
