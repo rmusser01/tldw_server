@@ -112,7 +112,7 @@ import { PromptAssistComposerAction } from "@/components/Chat/composer/PromptAss
 import { ContextChips } from "@/components/Sidepanel/Chat/ContextChips"
 import { SlashCommandMenu } from "@/components/Sidepanel/Chat/SlashCommandMenu"
 import { MentionsMenu, type MentionMenuItem } from "@/components/Sidepanel/Chat/MentionsMenu"
-import { useComposerCombobox } from "@/hooks/useComposerCombobox"
+import { handleSuggestionKey, isComposerComposing, useComposerCombobox } from "@/hooks/useComposerCombobox"
 import {
   shouldEnableOptionalResource,
   useChatSurfaceCoordinatorStore
@@ -2471,78 +2471,25 @@ export const SidepanelForm = ({
   }, [sendCurrentFormMessage])
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (showMentionMenu) {
-      if (e.key === "ArrowDown" && mentionItems.length > 0) {
-        e.preventDefault()
-        setMentionActiveIndex((prev) =>
-          prev + 1 >= mentionItems.length ? 0 : prev + 1
-        )
-        return
-      }
-      if (e.key === "ArrowUp" && mentionItems.length > 0) {
-        e.preventDefault()
-        setMentionActiveIndex((prev) =>
-          prev <= 0 ? mentionItems.length - 1 : prev - 1
-        )
-        return
-      }
-      if (
-        (e.key === "Enter" || (e.key === "Tab" && !e.shiftKey)) &&
-        mentionItems.length > 0
-      ) {
-        e.preventDefault()
-        const item = mentionItems[mentionActiveIndex]
-        if (item) {
-          handleMentionSelect(item)
-        }
-        return
-      }
-      if (e.key === "Escape") {
-        e.preventDefault()
-        closeMentions()
-        return
-      }
-    }
-    if (showSlashMenu) {
-      if (e.key === "ArrowDown" && filteredSlashCommands.length > 0) {
-        e.preventDefault()
-        setSlashActiveIndex((prev) =>
-          prev + 1 >= filteredSlashCommands.length ? 0 : prev + 1
-        )
-        return
-      }
-      if (e.key === "ArrowUp" && filteredSlashCommands.length > 0) {
-        e.preventDefault()
-        setSlashActiveIndex((prev) =>
-          prev <= 0 ? filteredSlashCommands.length - 1 : prev - 1
-        )
-        return
-      }
-      if (
-        (e.key === "Enter" || (e.key === "Tab" && !e.shiftKey)) &&
-        filteredSlashCommands.length > 0
-      ) {
-        e.preventDefault()
-        const command = filteredSlashCommands[slashActiveIndex]
-        if (command) {
-          handleSlashCommandPick(command)
-        }
-        return
-      }
-      if (e.key === "Escape") {
-        e.preventDefault()
-        form.setFieldValue(
-          "message",
-          form.values.message.replace(/^\s*\//, "")
-        )
-        return
-      }
-    }
+    if (e.defaultPrevented || isComposerComposing(e, typing)) return
+    if (showMentionMenu && handleSuggestionKey(e, {
+      items: mentionItems,
+      activeIndex: mentionActiveIndex,
+      setActiveIndex: setMentionActiveIndex,
+      select: handleMentionSelect,
+      dismiss: closeMentions
+    })) return
+    if (showSlashMenu && handleSuggestionKey(e, {
+      items: filteredSlashCommands,
+      activeIndex: slashActiveIndex,
+      setActiveIndex: setSlashActiveIndex,
+      select: handleSlashCommandPick,
+      dismiss: () => form.setFieldValue("message", form.values.message.replace(/^\s*\//, ""))
+    })) return
     if (!isConnectionReady) {
       if (handleChatInputKeyDown({ e, sendWhenEnter, typing, isSending: false })) e.preventDefault()
       return
     }
-    if (e.key === "Process" || e.key === "229") return
     if (
       handleChatInputKeyDown({
         e,

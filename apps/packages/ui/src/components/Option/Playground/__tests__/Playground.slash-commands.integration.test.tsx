@@ -80,6 +80,30 @@ describe("Playground slash commands", { timeout: 60_000 }, () => {
     await resetPlaygroundHarness()
   })
 
+  it("leaves IME confirmation, text selection and newline keys to the editor during slash completion", async () => {
+    const server = createFakeTldwServer({
+      chatCommands: [{ name: "time", description: "Show the current time" }]
+    })
+    const view = await renderPlayground({ server })
+    await view.user.type(view.composer, "/tim")
+    const option = await screen.findByRole("option", { name: /Show the current time/ }, HARNESS_WAIT)
+    for (const key of [
+      { key: "Enter", isComposing: true },
+      { key: "Escape", keyCode: 229 },
+      { key: "ArrowDown", shiftKey: true },
+      { key: "Tab", shiftKey: true },
+      { key: "Enter", shiftKey: true },
+    ]) {
+      expect(fireEvent.keyDown(view.composer, key)).toBe(true)
+      expect(view.composer).toHaveValue("/tim")
+      expect(view.composer).toHaveAttribute("aria-activedescendant", option.id)
+    }
+    expect(server.completionRequests()).toHaveLength(0)
+    await view.user.keyboard("{Tab}")
+    await waitFor(() => expect(view.composer).toHaveValue("/time "), HARNESS_WAIT)
+    expect(view.composer).toHaveFocus()
+  })
+
   it("leaves web search alone while '/web …' is typed and toggles it once on send", async () => {
     const server = createFakeTldwServer()
     const view = await renderPlayground({ server })

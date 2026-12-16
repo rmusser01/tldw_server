@@ -43,3 +43,46 @@ export const useComposerCombobox = ({
     }
   }
 }
+
+/** Check before editing a collapsed draft, navigating suggestions or submitting. */
+export const isComposerComposing = (event: React.KeyboardEvent, typing: boolean) =>
+  typing || event.nativeEvent.isComposing || event.keyCode === 229 ||
+  event.key === "Process" || event.key === "229"
+
+type SuggestionKeys<T> = {
+  items: readonly T[]
+  activeIndex: number
+  setActiveIndex: React.Dispatch<React.SetStateAction<number>>
+  select: (item: T) => void
+  dismiss: () => void
+}
+
+/** True stops the composer's send handler. Only consumed keys cancel browser defaults. */
+export function handleSuggestionKey<T>(
+  event: React.KeyboardEvent,
+  { items, activeIndex, setActiveIndex, select, dismiss }: SuggestionKeys<T>
+): boolean {
+  if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return true
+  if (event.key === "Escape") {
+    event.preventDefault()
+    dismiss()
+    return true
+  }
+  const count = items.length
+  if (!count) return false
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    event.preventDefault()
+    const step = event.key === "ArrowDown" ? 1 : -1
+    setActiveIndex(previous => (previous + step + count) % count)
+    return true
+  }
+  if (event.key === "Enter" || event.key === "Tab") {
+    const item = items[activeIndex]
+    if (item !== undefined) {
+      event.preventDefault()
+      select(item)
+    }
+    return true
+  }
+  return false
+}

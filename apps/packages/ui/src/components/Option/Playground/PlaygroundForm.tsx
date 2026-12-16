@@ -30,7 +30,7 @@ import { CharacterSelect } from "@/components/Common/CharacterSelect";
 import { ChatQueuePanel } from "@/components/Common/ChatQueuePanel";
 import { type KnowledgeTab } from "@/components/Knowledge";
 import type { SlashCommandItem } from "@/components/Sidepanel/Chat/SlashCommandMenu";
-import { isFirefoxTarget } from "@/config/platform";
+import { handleSuggestionKey, isComposerComposing } from "@/hooks/useComposerCombobox";
 import { STT_DEFAULTS } from "@/config/ui-constants";
 import { getDesignSystemState } from "@/design-system";
 import { generateID } from "@/db/dexie/helpers";
@@ -3845,6 +3845,7 @@ export const PlaygroundForm = ({
   const handleTextareaKeyDown = (
     e: React.KeyboardEvent<HTMLTextAreaElement>,
   ) => {
+    if (e.defaultPrevented || isComposerComposing(e, typing)) return;
     if (handleCollapsedKeyDown(e)) return;
     handleKeyDown(e);
   };
@@ -5026,46 +5027,13 @@ export const PlaygroundForm = ({
 
   const composerDraftSendable = hasSendableDraft({ message: form.values.message, image: form.values.image, attachmentCount: selectedDocuments.length + uploadedFiles.length, hasImportedContext: Boolean(importedSidepanelContext), pinnedResultCount: sendablePins(ragPinnedResults, { fileRetrievalEnabled }).length });
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (!isFirefoxTarget) {
-      if (e.key === "Process" || e.key === "229") return;
-    }
-
-    if (showSlashMenu) {
-      if (e.key === "ArrowDown" && filteredSlashCommands.length > 0) {
-        e.preventDefault();
-        setSlashActiveIndex((prev) =>
-          prev + 1 >= filteredSlashCommands.length ? 0 : prev + 1,
-        );
-        return;
-      }
-      if (e.key === "ArrowUp" && filteredSlashCommands.length > 0) {
-        e.preventDefault();
-        setSlashActiveIndex((prev) =>
-          prev <= 0 ? filteredSlashCommands.length - 1 : prev - 1,
-        );
-        return;
-      }
-      if (
-        (e.key === "Enter" || (e.key === "Tab" && !e.shiftKey)) &&
-        filteredSlashCommands.length > 0
-      ) {
-        e.preventDefault();
-        const command = filteredSlashCommands[slashActiveIndex];
-        if (command) {
-          handleSlashCommandSelect(command);
-        }
-        return;
-      }
-      if (e.key === "Escape") {
-        e.preventDefault();
-        form.setFieldValue(
-          "message",
-          form.values.message.replace(/^\s*\//, ""),
-        );
-        return;
-      }
-    }
-
+    if (showSlashMenu && handleSuggestionKey(e, {
+      items: filteredSlashCommands,
+      activeIndex: slashActiveIndex,
+      setActiveIndex: setSlashActiveIndex,
+      select: handleSlashCommandSelect,
+      dismiss: () => form.setFieldValue("message", form.values.message.replace(/^\s*\//, ""))
+    })) return;
     if (
       showMentions &&
       (e.key === "ArrowDown" ||
