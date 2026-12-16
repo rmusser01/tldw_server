@@ -904,7 +904,7 @@ def test_watchlists_database_pins_backend_for_multi_query_read_operations(
                     holder["backend"] = new_backend
                 return QueryResult(rows=[source_row], rowcount=1)
             if "FROM source_tags" in query:
-                return QueryResult(rows=[{"name": backend.label}], rowcount=1)
+                return QueryResult(rows=[{"source_id": source_row["id"], "name": backend.label}], rowcount=1)
             return QueryResult(rows=[], rowcount=0)
 
         return execute
@@ -1006,11 +1006,6 @@ def test_watchlists_database_pins_backend_for_multi_query_write_operations(
         ),
     )
     monkeypatch.setattr(watchlists_db.WatchlistsDatabase, "_ensure_schema_for_key", lambda self, backend, db_key: None)
-    monkeypatch.setattr(
-        watchlists_db,
-        "prepare_backend_statement",
-        lambda *_args, **_kwargs: ("INSERT INTO sources", ()),
-    )
 
     db = watchlists_db.WatchlistsDatabase(user_id="1")
 
@@ -1022,9 +1017,14 @@ def test_watchlists_database_pins_backend_for_multi_query_write_operations(
     )
 
     assert source.id == 101
-    old_queries = [query for query, _params, _connection in old_backend.execute_calls]
-    assert old_queries[0] == "INSERT INTO sources"
-    assert any("FROM watchlists" in query for query in old_queries)
-    assert any("FROM sources WHERE id" in query for query in old_queries)
-    assert any("INSERT INTO watchlist_sources" in query for query in old_queries)
+    lookup, insert, membership = old_backend.execute_calls[:3]
+    assert "FROM watchlists" in lookup[0]
+    assert lookup[1] == (201, "1")
+    assert insert[0].startswith("INSERT INTO sources ")
+    assert insert[2] is not None
+    assert membership[0].startswith("INSERT INTO watchlist_sources")
+    assert membership[1] is not None
+    assert membership[1][:2] == (201, source.id)
+    assert membership[2] is insert[2]
+    assert any("FROM sources WHERE id" in query for query, _, _ in old_backend.execute_calls)
     assert new_backend.execute_calls == []
