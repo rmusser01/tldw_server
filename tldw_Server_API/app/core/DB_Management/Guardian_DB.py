@@ -32,6 +32,7 @@ from uuid import uuid4
 from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.db_path_utils import ensure_trusted_database_parent_dir
+from tldw_Server_API.app.core.DB_Management.guardian_relationship_index import register_relationship
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
     begin_immediate_if_needed,
     configure_sqlite_connection,
@@ -921,6 +922,7 @@ class GuardianDB:
         )
         with self._lock, self._wizard_connection() as conn:
             try:
+                conn.execute("BEGIN")
                 inserted = conn.execute(
                     """INSERT INTO guardian_relationships
                     (id, guardian_user_id, dependent_user_id, relationship_type,
@@ -946,6 +948,8 @@ class GuardianDB:
                 )
                 if inserted.rowcount != 1:
                     raise sqlite3.DatabaseError("Failed to create guardian relationship")
+                register_relationship(conn, self.db_path, rel)
+                conn.commit()
                 return rel
             except sqlite3.IntegrityError as e:
                 raise ValueError(
