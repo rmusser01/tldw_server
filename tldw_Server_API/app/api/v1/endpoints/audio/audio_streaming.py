@@ -2851,6 +2851,8 @@ async def websocket_audio_chat_stream(
             tts_scope_stack = contextlib.AsyncExitStack()
             overlap_session = None
             overlap_drained = False
+            overlap_uncommitted = False
+            overlap_text_exhausted = False
             overlap_sender_task = None
             try:
                 raw_transcript_text = transcriber.get_full_transcript()
@@ -3008,7 +3010,8 @@ async def websocket_audio_chat_stream(
                         overlap_sender_task = None
 
                 async def _on_overlap_delta(delta: str) -> None:
-                    if overlap_session is None or overlap_chunker is None:
+                    nonlocal overlap_uncommitted, overlap_text_exhausted
+                    if overlap_session is None or overlap_chunker is None or overlap_text_exhausted:
                         return
                     if turn_id is not None and (active_turn_cancelled or active_turn_id != turn_id):
                         return
@@ -3016,8 +3019,17 @@ async def websocket_audio_chat_stream(
                     for phrase in phrases:
                         if turn_id is not None and (active_turn_cancelled or active_turn_id != turn_id):
                             return
-                        await overlap_session.push_text(phrase)
-                        await overlap_session.commit()
+                        text_to_push = f" {phrase}" if overlap_uncommitted else phrase
+                        try:
+                            await overlap_session.push_text(text_to_push)
+                        except RealtimeBackpressureError:
+                            overlap_text_exhausted = True
+                            return
+                        try:
+                            await overlap_session.commit()
+                            overlap_uncommitted = False
+                        except RealtimeBackpressureError:
+                            overlap_uncommitted = True
                         await asyncio.sleep(0)
 
                 assistant_text, finish_reason, usage_payload = await _stream_llm(
@@ -3029,14 +3041,34 @@ async def websocket_audio_chat_stream(
                 if overlap_session is not None and overlap_chunker is not None:
                     try:
                         tail = overlap_chunker.flush().strip()
-                        if tail and not (turn_id is not None and (active_turn_cancelled or active_turn_id != turn_id)):
-                            await overlap_session.push_text(tail)
-                            await overlap_session.commit()
+                        if (
+                            tail
+                            and not overlap_text_exhausted
+                            and not (turn_id is not None and (active_turn_cancelled or active_turn_id != turn_id))
+                        ):
+                            tail_text = f" {tail}" if overlap_uncommitted else tail
+                            try:
+                                await overlap_session.push_text(tail_text)
+                            except RealtimeBackpressureError:
+                                overlap_text_exhausted = True
+                            else:
+                                try:
+                                    await overlap_session.commit()
+                                    overlap_uncommitted = False
+                                except RealtimeBackpressureError:
+                                    overlap_uncommitted = True
                         await _realtime_tts.drain(overlap_session, overlap_sender_task)
                         overlap_drained = True
+                    except RealtimeBackpressureError as overlap_bp_exc:
+                        logger.debug(f"audio.chat.stream overlap backpressure: {overlap_bp_exc}")
                     except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS as overlap_finish_exc:
                         logger.debug(f"audio.chat.stream overlap finish failed: {overlap_finish_exc}")
                     finally:
+                        if not overlap_drained:
+                            await _bounded_daemon.await_owned_worker(
+                                _realtime_tts.abort(overlap_session, overlap_sender_task)
+                            )
+                            overlap_drained = True
                         if _outer_stream:
                             try:
                                 await _outer_stream.send_json(_with_turn_id({"type": "tts_done"}, turn_id))
@@ -4172,7 +4204,8 @@ async def websocket_tts_realtime(
     except RealtimeBackpressureError:
         await _bounded_daemon.await_owned_worker(_realtime_tts.abort(session, sender_task))
         session = sender_task = None
-        await _send_error("overloaded", "Realtime text backlog exceeded", close=True, close_code=1013)
+        with contextlib.suppress(_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
+            await _send_error("overloaded", "Realtime text backlog exceeded", close=True, close_code=1013)
     except WebSocketDisconnect:
         logger.info("TTS realtime WS disconnected")
     except Exception as exc:  # noqa: BLE001 - WS failures are bounded
