@@ -34,7 +34,7 @@ const renderPanel = (overrides: Partial<React.ComponentProps<typeof ComposerTool
       </>
     ),
     nextMessage: (
-      <ToolsRow id="interactive" icon={LayoutTemplate} name="Interactive response" value="Answer with an interactive view" control={<button type="button">Turn on</button>} />
+      <ToolsRow id="interactive" icon={LayoutTemplate} name="Interactive answer" value="Reply with buttons and forms where useful" control={<button type="button">Turn on</button>} />
     ),
     temporary: false,
     onOpenAdvancedSettings: vi.fn(),
@@ -52,8 +52,8 @@ describe("ComposerToolsPanel", () => {
     const names = Array.from(thisChat.querySelectorAll("[data-tools-row]")).map((row) => row.getAttribute("data-tools-row"))
     expect(names).toEqual(["sources", "webSearch", "style"])
     const next = screen.getByRole("group", { name: "Next message only" })
-    expect(within(next).getByText("Interactive response")).toBeInTheDocument()
-    expect(within(thisChat).queryByText("Interactive response")).toBeNull()
+    expect(within(next).getByText("Interactive answer")).toBeInTheDocument()
+    expect(within(thisChat).queryByText("Interactive answer")).toBeNull()
   })
 
   it("says each group's lifetime", () => {

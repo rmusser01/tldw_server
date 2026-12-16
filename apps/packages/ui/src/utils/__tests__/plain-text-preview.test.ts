@@ -39,6 +39,38 @@ describe("toPlainPreview", () => {
     expect(toPlainPreview("```sql\nSELECT 1;\n```\nAfter")).toBe("SELECT 1;")
   })
 
+  it.each([
+    [["```c", "#include <stdio.h>", "```"], "#include <stdio.h>"],
+    [["~~~md", "**literal**", "~~~"], "**literal**"],
+    [["````md", "```", "````"], "```"],
+    [["~~~", "```", "~~~"], "```"],
+    [["~~~", "~~~ code", "~~~"], "~~~ code"],
+    [["```", "    ```", "After the literal delimiter", "```"], "```"],
+    [["~~~", "\t~~~", "After the literal delimiter", "~~~"], "~~~"],
+    [["```python", 'print("a  b")', "```"], 'print("a  b")'],
+    [["~~~", "   ~~~", "After the closing fence"], "After the closing fence"],
+    [["~~~", "", "~~~~", "*After*"], "After"]
+  ])("previews the first content line in %j", (lines, expected) => {
+    expect(toPlainPreview(lines.join("\n"))).toBe(expected)
+  })
+
+  it("keeps a single-line code span literal without opening a fenced block", () => {
+    const markdown = ["```**title**```", "# Details"].join("\n")
+    expect(toPlainPreview(markdown)).toBe("**title**")
+    expect(toPlainPreview(markdown, { skipLine: "title" })).toBe("Details")
+  })
+
+  it("does not treat backticks in an info string as a backtick fence", () => {
+    expect(toPlainPreview("```example `span`\n**Next**")).toBe("Next")
+    expect(toPlainPreview("~~~example `span`\n**Next**\n~~~")).toBe("**Next**")
+  })
+
+  it("clips literal code to the requested preview length", () => {
+    expect(toPlainPreview("```c\n#include <stdio.h>\n```", { maxLength: 10 })).toBe(
+      "#include <…"
+    )
+  })
+
   it("skips rules, blank lines and table separators", () => {
     expect(toPlainPreview("---\n\n| --- | --- |\n**Mood:** calm")).toBe("Mood: calm")
   })
@@ -48,6 +80,14 @@ describe("toPlainPreview", () => {
       "Focus on coverage."
     )
   })
+
+  it.each(["#include <stdio.h>", "double  space"])(
+    "skips a literal code line that repeats the title %j",
+    (title) => {
+      const markdown = ["```", title, "next code line", "```"].join("\n")
+      expect(toPlainPreview(markdown, { skipLine: title })).toBe("next code line")
+    }
+  )
 
   it("returns nothing when the only line repeats the title", () => {
     expect(toPlainPreview("# Research plan", { skipLine: "# Research plan" })).toBe("")

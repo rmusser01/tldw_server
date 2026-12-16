@@ -335,16 +335,11 @@ def test_pg_schema_persists_owner_scoped_idempotency_receipts(jobs_pg_dsn):
 
 
 def test_pg_forward_migration_adds_missing_columns_and_partial_indexes(jobs_pg_dsn):
-
-
     ensure_jobs_tables_pg(jobs_pg_dsn)
     with psycopg.connect(jobs_pg_dsn, autocommit=True) as conn:
         with conn.cursor() as cur:
-            # Try to drop a new-ish column to simulate an older schema
-            try:
-                cur.execute("ALTER TABLE jobs DROP COLUMN IF EXISTS progress_message")
-            except Exception:
-                _ = None
+            # The column must actually be missing before testing its restoration.
+            cur.execute("ALTER TABLE jobs DROP COLUMN progress_message")
             cur.execute("DROP INDEX IF EXISTS idx_jobs_archive_lookup_id")
             cur.execute(
                 "DROP INDEX IF EXISTS idx_jobs_archive_batch_group_scope"

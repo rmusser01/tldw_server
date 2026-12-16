@@ -2,7 +2,7 @@
 
 import asyncio
 from datetime import datetime, timedelta, timezone
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from apscheduler.events import EVENT_JOB_EXECUTED, EVENT_JOB_MISSED
@@ -70,6 +70,9 @@ async def test_live_fire_and_restart(schedule_store, monkeypatch, kind, grace, l
     assert schedule_store.get(sid).misfire_grace_sec == grace
     for restart in (False, True):
         service = workflows_scheduler._WFRecurringScheduler()
+        # The live scheduler confirms the dispatch cursor only while it owns the cron lease.
+        leadership = Mock(is_leader=AsyncMock(return_value=True))
+        service._core_scheduler = Mock(leader_election=leadership)
         timer = recurring_cron.RecurringCronExecutor(service._confirm_cron_batch)
         service._cron_executor = timer
         service._aps = AsyncIOScheduler(timezone="UTC", executors={"default": timer})
@@ -102,6 +105,8 @@ async def test_live_fire_and_restart(schedule_store, monkeypatch, kind, grace, l
             service._aps.resume()
             event = await asyncio.wait_for(events.get(), timeout=5)
             assert event.code == expected
+            await asyncio.gather(*service._confirmations)
+            leadership.is_leader.assert_awaited_with(workflows_scheduler._CRON_LEASE)
             assert service.get(sid).dispatch_cursor == (due + timedelta(minutes=1)).isoformat()
             if expected == EVENT_JOB_MISSED:
                 callback.assert_not_awaited()
