@@ -95,11 +95,6 @@ class NormalizedLLMUsage:
         }
 
 
-def reported_total_tokens(usage: Mapping[str, Any] | None) -> int:
-    """Return an explicit provider total, or zero when only component counts are available."""
-    return _usage_int(usage, "total_tokens", "totalTokenCount", "total_token_count")
-
-
 def normalize_llm_usage(
     *,
     provider: str,
@@ -297,6 +292,11 @@ def _usage_str(usage: Mapping[str, Any] | None, key: str) -> str:
     """A lowercased string usage field, or empty."""
     value = usage.get(key) if usage else None
     return value.strip().lower() if isinstance(value, str) else ""
+
+
+def reported_total_tokens(usage: Mapping[str, Any] | None) -> int:
+    """Return an explicit provider total, or zero when only component counts are available."""
+    return _usage_int(usage, "total_tokens", "totalTokenCount", "total_token_count")
 
 
 def _coerce_nonnegative_int(value: Any) -> int:

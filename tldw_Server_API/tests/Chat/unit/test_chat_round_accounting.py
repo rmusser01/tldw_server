@@ -228,6 +228,18 @@ async def test_last_cumulative_usage_goes_to_ledger_billing_and_governor_once(mo
     billing.settle_actual.assert_awaited_once_with(23)
 
 
+async def test_failed_continuation_keeps_the_completed_round(rounds):
+    """A provider rejecting the follow-up must leave the initial eleven tokens accounted for."""
+    rounds.state.oauth_retry_state = {"attempted": True}
+    rounds.followup.side_effect = completion_execution.ChatAuthenticationError(provider="openai")
+    await rounds.run()
+    rounds.billing.record_actual.assert_called_once_with(11)
+    rounds.billing.settle_actual.assert_not_awaited()
+    rounds.initial.assert_called_once()
+    rounds.followup.assert_awaited_once()
+    rounds.governor.commit.assert_awaited_once_with("hold", actuals={"tokens": 11})
+
+
 async def test_pre_dispatch_retry_does_not_add_a_provider_round(rounds, monkeypatch):
     state = rounds.state
     state.oauth_retry_state = {"attempted": False}
