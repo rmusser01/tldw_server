@@ -67,7 +67,10 @@ export const ToolsModelToolsRow: React.FC<Props> = ({
           onOpenChange(false)
         }
       }}>
-      <div role="group" aria-label={name} className="flex flex-wrap gap-1">
+      <p id={`${menuId}-help`} className="text-caption text-text-muted">
+        {t("playground:composer.mcpToolsHelp", "Uses MCP tools configured on your server")}
+      </p>
+      <div role="group" aria-label={name} aria-describedby={`${menuId}-help`} className="flex flex-wrap gap-1">
         {CHOICES.map((option) => (
           <button
             key={option}

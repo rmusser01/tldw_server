@@ -143,12 +143,16 @@ import {
   type MediaChatHandoffPayload,
 } from "@/services/tldw/media-chat-handoff";
 import {
-  normalizeVoiceConversationRuntimeError,
   isVoiceConversationAuthReady,
   resolveVoiceConversationAvailability,
   resolveVoiceConversationTtsConfig,
   shouldProbeVoiceConversationAudioHealth,
 } from "@/services/tldw/voice-conversation";
+import {
+  describeFollowUpResearchError,
+  describeVoiceConversationError,
+  describeVoiceConversationWarning,
+} from "@/utils/server-error-message";
 import {
   WatchlistChatHandoffBanner,
   useWatchlistChatHandoff,
@@ -1083,8 +1087,14 @@ export const PlaygroundForm = ({
     active: voiceChatEnabled && voiceChatAvailable,
     voiceChatMessages,
     systemPrompt: systemPrompt ?? null,
-    onErrorToast: (description) => notificationApi.error({ message: t("playground:voiceChat.errorTitle", "Voice chat error"), description }),
-    onWarningToast: (description) => notificationApi.warning({ message: t("playground:voiceChat.warningTitle", "Voice chat warning"), description }),
+    onErrorToast: (error, cause) => notificationApi.error({
+      message: t("playground:voiceChat.errorTitle", "Voice chat error"),
+      description: describeVoiceConversationError(error, cause, t),
+    }),
+    onWarningToast: (warningType) => notificationApi.warning({
+      message: t("playground:voiceChat.warningTitle", "Voice chat warning"),
+      description: describeVoiceConversationWarning(warningType, t),
+    }),
     onDisableVoiceChat: () => setVoiceChatEnabled(false),
   });
   const [documentGeneratorOpen, setDocumentGeneratorOpen] =
@@ -1102,6 +1112,8 @@ export const PlaygroundForm = ({
   const previousCharacterNameRef = React.useRef<string | null>(null);
   const [toolsPopoverOpen, setToolsPopoverOpen] = React.useState(false);
   const [attachmentMenuOpen, setAttachmentMenuOpen] = React.useState(false);
+  // Bumped by the attach menu's Build from recipe…; the Improve action opens its recipe builder.
+  const [recipeRequest, setRecipeRequest] = React.useState(0);
   const [sendMenuOpen, setSendMenuOpen] = React.useState(false);
   const [documentGeneratorSeed, setDocumentGeneratorSeed] = React.useState<{
     conversationId?: string | null;
@@ -4053,11 +4065,11 @@ export const PlaygroundForm = ({
       });
     } catch (error) {
       notificationApi.error({
-        message: t(
-          "playground:actions.followUpResearchFailed",
-          "Unable to start follow-up research.",
+        message: t("playground:actions.followUpResearch", "Follow-up Research"),
+        description: describeFollowUpResearchError(
+          error,
+          (key, { defaultValue }) => t(key, defaultValue),
         ),
-        description: error instanceof Error ? error.message : undefined,
       });
     } finally {
       followUpResearchPendingRef.current = false;
@@ -5905,6 +5917,7 @@ export const PlaygroundForm = ({
         setAttachmentMenuOpen(false);
         dispatchOpenPromptSelect({ source: "attachment-menu", returnFocusSelector: "#textarea-message" });
       }}
+      onBuildFromRecipe={() => { setAttachmentMenuOpen(false); setRecipeRequest((n) => n + 1); }}
       attachmentMenuOpen={attachmentMenuOpen} onAttachmentMenuChange={handleAttachmentMenuChange} t={t} />
     <PromptSelect variant="message" hiddenTrigger selectedSystemPrompt={selectedSystemPrompt}
       systemPrompt={systemPrompt} setSystemPrompt={setSystemPrompt}
@@ -5962,6 +5975,7 @@ export const PlaygroundForm = ({
         })
       }
       onReturnFocus={textAreaFocus}
+      recipeRequest={recipeRequest}
     />
   );
   // Beside Send while the draft has text; hidden, not unmounted, so its recipe Undo survives.

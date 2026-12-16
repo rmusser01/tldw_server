@@ -349,7 +349,7 @@ export function PromptAssistMenu({
                     transform: `translateX(${menuHorizontalOffset}px)`
                   }
             }
-            className={`${placement === "top" ? "fixed" : "absolute right-0 top-full mt-2"} z-50 max-h-[calc(100vh-1rem)] w-72 max-w-[calc(100vw-1rem)] overflow-y-auto rounded-lg border border-border bg-elevated p-2 text-text shadow-lg`}>
+            className={`${placement === "top" ? "fixed z-[1100]" : "absolute right-0 top-full mt-2 z-50"} max-h-[calc(100vh-1rem)] w-72 max-w-[calc(100vw-1rem)] overflow-y-auto rounded-lg border border-border bg-elevated p-2 text-text shadow-lg`}>
             <p className="px-2 pb-2 text-xs text-text-muted">
               {recovery ??
                 t(
