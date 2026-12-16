@@ -18,7 +18,7 @@ export interface PersonalContextInspectorSectionProps {
     proposalId: string,
     action: "accept" | "reject",
     editedPayload?: Record<string, unknown>
-  ) => Promise<void> | void
+  ) => Promise<boolean | void> | void
 }
 
 const extractPrimaryEditableField = (
@@ -108,8 +108,8 @@ export const PersonalContextInspectorSection: React.FC<
           }
         }
       }
-      await onReviewProposal(proposal.proposal_id, action, editedPayload)
-      if (editingProposalId === proposal.proposal_id) {
+      const reviewed = await onReviewProposal(proposal.proposal_id, action, editedPayload)
+      if (reviewed !== false && editingProposalId === proposal.proposal_id) {
         setEditingProposalId(null)
       }
     } finally {

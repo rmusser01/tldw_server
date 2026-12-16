@@ -3,6 +3,8 @@ import { createServicePromptScopeChangedError } from "@/services/tldw/service-pr
 import {
   buildServerLogHint,
   describeChatHistoryLoadError,
+  describeChatRequestScopeChange,
+  describeNotesAttachmentUploadFailures,
   describeChatMetadataRequestError,
   describeChatOrganizationRequestErrors,
   describeChatRestoreRequestErrors,
@@ -141,6 +143,36 @@ describe("formatServerRequestErrorToast", () => {
     expect(formatServerRequestErrorToast({ detail: "internal_failure" }, "Could not load notes.", translate)).toBe(
       "Could not load notes. Try again."
     )
+  })
+
+  it.each([
+    "request_config_scope_changed",
+    new Error("request_config_scope_changed"),
+    { message: "request_config_scope_changed" },
+    { detail: { error_code: "request_config_scope_changed" } },
+    { status: 412, detail: { error_code: "request_config_scope_changed" } },
+    { code: "request_config_scope_changed" },
+    new Error("wrapper", { cause: createServicePromptScopeChangedError() })
+  ])("recognizes an exact scope change in a request failure (%#)", error => {
+    expect(formatServerRequestErrorToast(error, "Could not load notes.", translate)).toBe(
+      "Could not load notes. The active server or account changed. Reopen the page and try again."
+    )
+  })
+
+  it("keeps HTTP guidance when the status contradicts a legacy code", () => {
+    expect(formatServerRequestErrorToast({ status: 413, code: "request_config_scope_changed" }, "Failed.", translate))
+      .toBe("Failed. Try again with less content.")
+  })
+
+  it("uses the shared hint for Notes uploads without treating a bare code as proof of a refused chat send", () => {
+    const code = "request_config_scope_changed"
+    expect(describeNotesAttachmentUploadFailures([code], translate)).toContain("The active server or account changed.")
+    expect(describeChatRequestScopeChange(code, translate, true)).toBeNull()
+  })
+
+  it("does not infer a scope change from arbitrary response text", () => {
+    expect(formatServerRequestErrorToast(new Error("details request_config_scope_changed"), "Failed.", translate))
+      .toBe("Failed. Try again.")
   })
 
   it("maps a structured request scope change to clear recovery instructions", () => {

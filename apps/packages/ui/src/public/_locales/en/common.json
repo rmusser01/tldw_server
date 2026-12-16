@@ -896,6 +896,18 @@
   "requestError_contextSelectionUnconfirmed": {
     "message": "Could not confirm the context changes."
   },
+  "requestError_personalContextLoadFailed": {
+    "message": "Could not load all Personal Context details."
+  },
+  "requestError_personalContextSettingUnconfirmed": {
+    "message": "Could not confirm the Personal Context setting."
+  },
+  "requestError_personalContextReviewUnconfirmed": {
+    "message": "Could not confirm the proposal review."
+  },
+  "requestError_reviewPersonalContext": {
+    "message": "Check Personal Context before trying again."
+  },
   "requestError_reviewContextSelection": {
     "message": "Check the selected options before trying again."
   },

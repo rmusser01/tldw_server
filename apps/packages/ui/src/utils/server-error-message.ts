@@ -3,6 +3,7 @@ import type { DictationErrorClass } from "@/hooks/useDictationStrategy"
 import { getStructuredApiErrorCode } from "@/services/tldw/api-error"
 import { isRequestConfigScopeChangedError } from "@/services/tldw/request-scope-change"
 import type { VoiceConversationRuntimeError } from "@/services/tldw/voice-conversation-types"
+import { reportsScopeChange } from "@/utils/request-scope-copy"
 import { formatErrorMessage } from "@/utils/format-error-message"
 
 const MAX_ERROR_LENGTH = 220
@@ -38,6 +39,7 @@ const requestRecoveryCopy = {
   chatDeleteSyncUnavailable: "Permanent deletion is unavailable while chat synchronization is active on this server.",
   reviewChatMetadata: "Refresh Chat history and check the saved chat before trying again.",
   reviewShareLinks: "Refresh the share links and check what changed before trying again.",
+  reviewPersonalContext: "Check Personal Context before trying again.",
   reviewContextSelection: "Check the selected options before trying again.",
   reviewChatFolderCreate: "Check the folder list before trying again.",
   checkChatAvailability: "Check whether the chat is still in History.",
@@ -96,7 +98,7 @@ const getRequestRecovery = (
   const failure = classifyBackendUnreachableError(error)
   const connectionIssue = failure.kind === "backend_unreachable" &&
     failure.subtype !== "timeout" && failure.subtype !== "server_error"
-  return isRequestConfigScopeChangedError(error)
+  return reportsScopeChange(error)
     ? "scopeChanged"
     : requestRecoveryByStatus[failure.status ?? 0] ??
       (connectionIssue ? connectionRecovery : defaultRecovery)
@@ -116,6 +118,31 @@ export const formatServerRequestErrorToast = (
   options?: { connectionRecovery?: RequestRecovery }
 ): string => `${summary} ${translateRequestRecovery(getRequestRecovery(error, defaultRecovery, options?.connectionRecovery), translate)}`
 
+const personalContextSummaries = {
+  personalContextLoadFailed: "Could not load all Personal Context details.",
+  personalContextSettingUnconfirmed: "Could not confirm the Personal Context setting.",
+  personalContextReviewUnconfirmed: "Could not confirm the proposal review."
+}
+
+export type PersonalContextFailure = {
+  action: keyof typeof personalContextSummaries
+  errors: unknown[]
+}
+
+export function describePersonalContextFailure(
+  { action, errors }: PersonalContextFailure,
+  translate: RequestErrorTranslator
+): string {
+  const summary = translate(`common:requestError.${action}`, {
+    defaultValue: personalContextSummaries[action]
+  })
+  const error = errors.find(reportsScopeChange) ?? errors[0]
+  if (action === "personalContextLoadFailed") return formatServerRequestErrorToast(error, summary, translate)
+  return formatServerRequestErrorToast(error, summary, translate, "reviewPersonalContext", {
+    connectionRecovery: "reviewPersonalContext"
+  })
+}
+
 /** Knowledge can return warnings alongside usable sources, or reject the request. */
 export const describeKnowledgeRequestError = (
   error: unknown,
@@ -123,10 +150,7 @@ export const describeKnowledgeRequestError = (
   kind: "search" | "partial" | "answer" | "files"
 ): string => {
   const errors = Array.isArray(error) ? error : [error]
-  const scopeChanged = errors.some(item => {
-    const code = getStructuredApiErrorCode(item) ?? (item instanceof Error ? item.message : item)
-    return code === "request_config_scope_changed"
-  })
+  const scopeChanged = errors.some(reportsScopeChange)
   const recovery = scopeChanged
     ? "scopeChanged"
     : getRequestRecovery(error)
@@ -200,7 +224,7 @@ const getChatHistoryRecovery = (
   error: unknown,
   fallback: "reviewUndo" | "reviewChatRemoval"
 ): RequestRecovery | "chatVersionChanged" => {
-  if (isRequestConfigScopeChangedError(error)) return "scopeChanged"
+  if (reportsScopeChange(error)) return "scopeChanged"
   const code = getStructuredApiErrorCode(error)
   const syncRecovery = code && chatHistoryRecoveryByCode.get(code)
   if (syncRecovery) return syncRecovery
@@ -267,7 +291,7 @@ export const describeChatMetadataRequestError = (
   translate: RequestErrorTranslator,
   field: "title" | "topic" | "status"
 ): string => {
-  if (!isRequestConfigScopeChangedError(error)) {
+  if (!reportsScopeChange(error)) {
     const code = getStructuredApiErrorCode(error)
     if (code === "sync_server_frontend_client_private_disabled") {
       return translate("common:requestError.chatMetadataSyncUnavailable", {
@@ -330,7 +354,6 @@ export const describeChatExportRequestError = (error: unknown, translate: Reques
 }
 
 const chatLoadRecoveryByCode = new Map<string, RequestRecovery>([
-  ["request_config_scope_changed", "scopeChanged"],
   ["service_prompt_scope_unresolved", "signInAgain"],
   ["server_chat_access_denied", "forbidden"],
   ["server_chat_not_found", "checkChatAvailability"],
@@ -513,7 +536,7 @@ export const describeNotesAttachmentUploadFailures = (
     let recovery: RequestRecovery = 'reviewNoteAttachmentUpload'
     if (status === 413) {
       recovery = 'chooseSmallerNoteAttachment'
-    } else if (noteAttachmentRefusals.has(status ?? 0) || isRequestConfigScopeChangedError(error)) {
+    } else if (noteAttachmentRefusals.has(status ?? 0) || reportsScopeChange(error)) {
       const fallback = status === 404 ? 'checkNoteAvailability' : 'chooseNoteAttachment'
       recovery = getRequestRecovery(error, fallback)
     }
