@@ -410,6 +410,7 @@ const KnowledgePanelBase: React.FC<KnowledgePanelProps> = ({
             onSearch={fileSearch.runSearch}
             loading={fileSearch.loading}
             queryError={fileSearch.queryError}
+            searchError={fileSearch.searchError}
             results={fileSearch.results}
             sortMode={fileSearch.sortMode}
             onSortModeChange={fileSearch.setSortMode}

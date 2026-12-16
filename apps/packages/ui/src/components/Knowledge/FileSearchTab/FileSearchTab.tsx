@@ -5,7 +5,7 @@ import type { RagPinnedResult } from "@/utils/rag-format"
 import type { RagResult, SortMode } from "../hooks"
 import type { FileSearchMediaType } from "../hooks/useFileSearch"
 import { SearchInput } from "../SearchTab/SearchInput"
-import { SearchEmptyState } from "../SearchTab/SearchEmptyState"
+import { SearchEmptyState, SearchWarning } from "../SearchTab/SearchEmptyState"
 import { FileSearchFilters } from "./FileSearchFilters"
 import { FileResultItem } from "./FileResultItem"
 
@@ -19,6 +19,7 @@ type FileSearchTabProps = {
   // Search execution
   onSearch: () => void
   loading: boolean
+  searchError: string | null
   queryError: string | null
 
   // Results
@@ -63,6 +64,7 @@ export const FileSearchTab: React.FC<FileSearchTabProps> = ({
   onSearch,
   loading,
   queryError,
+  searchError,
   results,
   sortMode,
   onSortModeChange,
@@ -90,14 +92,14 @@ export const FileSearchTab: React.FC<FileSearchTabProps> = ({
 
   const statusAnnouncement = React.useMemo(() => {
     if (loading) return t("sidepanel:rag.searching", "Searching...")
-    if (!hasAttemptedSearch) return ""
+    if (!hasAttemptedSearch || searchError) return ""
     if (timedOut) return t("sidepanel:rag.searchTimedOut", "Search timed out")
     if (results.length === 0)
       return t("sidepanel:rag.noResultsFound", "No results found")
     return t("sidepanel:rag.resultsFound", "{{count}} results found", {
       count: results.length
     })
-  }, [loading, hasAttemptedSearch, timedOut, results.length, t])
+  }, [loading, hasAttemptedSearch, searchError, timedOut, results.length, t])
 
   return (
     <div
@@ -144,7 +146,12 @@ export const FileSearchTab: React.FC<FileSearchTabProps> = ({
         <SearchEmptyState variant="timeout" onRetry={onSearch} />
       )}
 
+      {!loading && searchError && (
+        <SearchWarning message={searchError} onRetry={isConnected ? onSearch : undefined} />
+      )}
+
       {!loading &&
+        !searchError &&
         !timedOut &&
         hasAttemptedSearch &&
         sortedResults.length === 0 && (

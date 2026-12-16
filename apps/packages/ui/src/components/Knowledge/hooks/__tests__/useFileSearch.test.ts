@@ -6,7 +6,8 @@ import { useFileSearch } from "../useFileSearch"
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (_key: string, fallback?: string) => fallback ?? _key
+    t: (_key: string, fallback?: string | { defaultValue: string }) =>
+      typeof fallback === "object" ? fallback.defaultValue : fallback ?? _key
   })
 }))
 
@@ -25,6 +26,7 @@ describe("useFileSearch", () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    vi.mocked(tldwClient.searchMedia).mockReset()
     vi.mocked(tldwClient.initialize).mockResolvedValue(undefined)
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,
@@ -175,6 +177,47 @@ describe("useFileSearch", () => {
     )
   })
 
+  it("gives safe recovery for a rejected search and clears it on retry", async () => {
+    vi.mocked(tldwClient.searchMedia)
+      .mockRejectedValueOnce({ status: 401, detail: "private" })
+      .mockResolvedValueOnce({ items: [] })
+    const { result } = createHook()
+    await act(() => result.current.runSearch())
+    expect(result.current.searchError).toBe(
+      "Could not search files. Sign in again or check your API key in Settings."
+    )
+    expect(result.current.timedOut).toBe(false)
+    await act(() => result.current.runSearch())
+    expect(result.current.searchError).toBeNull()
+    expect(result.current.results).toEqual([])
+  })
+
+  it.each(["success", "failure"])("ignores an older search's late %s", async outcome => {
+    let finish!: () => void
+    const first = new Promise((resolve, reject) => {
+      finish = () => outcome === "success"
+        ? resolve({ items: [{ id: 1, title: "Old file" }] })
+        : reject(new Error("request timed out"))
+    })
+    vi.mocked(tldwClient.searchMedia)
+      .mockReturnValueOnce(first)
+      .mockResolvedValueOnce({ items: [{ id: 2, title: "Current file" }] })
+    const { result } = createHook()
+    let pending!: Promise<void>
+    await act(async () => {
+      pending = result.current.runSearch()
+      await Promise.resolve()
+    })
+    await act(() => result.current.runSearch())
+    await act(async () => {
+      finish()
+      await pending
+    })
+    expect(result.current.results[0]?.metadata?.title).toBe("Current file")
+    expect(result.current.timedOut).toBe(false)
+    expect(result.current.searchError).toBeNull()
+  })
+
   it("marks timedOut when media search fails with timeout", async () => {
     vi.mocked(tldwClient.searchMedia).mockRejectedValue(
       new Error("request timed out")
@@ -187,6 +230,7 @@ describe("useFileSearch", () => {
     })
 
     expect(result.current.timedOut).toBe(true)
+    expect(result.current.searchError).toBeNull()
     expect(result.current.results).toEqual([])
     expect(result.current.loading).toBe(false)
   })

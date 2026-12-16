@@ -113,7 +113,7 @@ export const formatServerRequestErrorToast = (
 export const describeKnowledgeRequestError = (
   error: unknown,
   translate: RequestErrorTranslator,
-  kind: "search" | "partial" | "answer"
+  kind: "search" | "partial" | "answer" | "files"
 ): string => {
   const errors = Array.isArray(error) ? error : [error]
   const scopeChanged = errors.some(item => {
@@ -128,11 +128,13 @@ export const describeKnowledgeRequestError = (
       defaultValue: "Couldn't generate an answer. Try again, or check the model in Settings."
     })
   }
-  const summary = kind === "answer"
-    ? translate("sidepanel:qaSearch.answerFailed", { defaultValue: "Couldn't generate an answer." })
-    : kind === "partial"
-      ? translate("sidepanel:qaSearch.partialResults", { defaultValue: "Some search results may be missing." })
-      : translate("sidepanel:qaSearch.searchFailed", { defaultValue: "Could not search Knowledge." })
+  const [key, defaultValue] = {
+    answer: ["sidepanel:qaSearch.answerFailed", "Couldn't generate an answer."],
+    partial: ["sidepanel:qaSearch.partialResults", "Some search results may be missing."],
+    search: ["sidepanel:qaSearch.searchFailed", "Could not search Knowledge."],
+    files: ["sidepanel:fileSearch.searchFailed", "Could not search files."]
+  }[kind]
+  const summary = translate(key, { defaultValue })
   return `${summary} ${translateRequestRecovery(recovery, translate)}`
 }
 

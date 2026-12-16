@@ -260,6 +260,7 @@
     }
   },
   "fileSearch": {
+    "searchFailed": "Could not search files.",
     "filterByType": "Filter by type",
     "resultsList": "File search results",
     "attached": "Attached",

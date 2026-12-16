@@ -5,7 +5,7 @@ import { Sparkles } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import type { RagPinnedResult } from "@/utils/rag-format"
 import type { QASearchResponse, QADocument } from "../hooks/useQASearch"
-import { SearchEmptyState } from "../SearchTab/SearchEmptyState"
+import { SearchEmptyState, SearchWarning } from "../SearchTab/SearchEmptyState"
 import { GeneratedAnswerCard } from "./GeneratedAnswerCard"
 import { SourceChunksList } from "./SourceChunksList"
 import { scrollToTopWithin } from "./scroll-within"
@@ -128,16 +128,7 @@ export const QAResultsView: React.FC<QAResultsViewProps> = ({
   return (
     <div ref={resultsRef} className="flex flex-col gap-4">
       {warning && (
-        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-warn/30 bg-warn/5 p-3">
-          <p role="alert" className="min-w-0 text-caption text-warn [overflow-wrap:anywhere]">
-            {warning}
-          </p>
-          {!hasResults && onRetry && (
-            <Button size="small" onClick={onRetry}>
-              {t("sidepanel:rag.timeout.retry", "Retry")}
-            </Button>
-          )}
-        </div>
+        <SearchWarning message={warning} onRetry={hasResults ? undefined : onRetry} />
       )}
 
       {/* Source Chunks, with Generate answer in their header */}
