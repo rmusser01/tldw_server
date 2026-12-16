@@ -257,3 +257,58 @@ async def test_lost_lease_during_staging_rolls_back_publication(client, owner_da
     assert (await client.get(f"{API}/jobs/{public_id}", headers=OWNER)).json()["status"] == "in_progress"
     assert (await dispatch(jobs))[0]["status"] == "completed"
     assert len((await client.get(API, headers=OWNER)).json()["documents"]) == 1
+
+
+async def test_mixed_batch_rejects_in_band_failures_without_losing_siblings(client, owner_databases, jobs, monkeypatch):
+    """Partial content, refusals and error strings must never become published documents."""
+    replies = iter(
+        [
+            {"choices": [{"message": {"content": "First document"}, "finish_reason": "stop"}]},
+            "Error: private diagnostic",
+            {"choices": [{"message": {"content": "private partial"}, "finish_reason": "length"}]},
+            {"choices": [{"message": {"content": "private refusal"}, "finish_reason": "content_filter"}]},
+            {"choices": [{"message": {"content": "provider_unavailable"}}]},
+            "Final document",
+        ]
+    )
+    monkeypatch.setattr(document_generator, "chat_api_call", lambda **kwargs: next(replies))
+    body = payload(owner_databases, bulk=True)
+    body["document_types"] = [kind.value for kind in document_generator.DocumentType]
+    response = await client.post(f"{API}/bulk", headers=OWNER, json=body)
+    assert response.status_code == 200, response.text
+    rows = await dispatch(jobs)
+    receipts = [
+        (await client.get(f"{API}/jobs/{job_id}", headers=OWNER)).json() for job_id in response.json()["job_ids"]
+    ]
+    assert [item["status"] for item in receipts] == ["completed", *["failed"] * 4, "completed"]
+    assert rows[0]["status"] == "failed"
+    assert "private" not in str([receipts, rows])
+    assert all(item["document_id"] is None and item["error_message"] for item in receipts[1:-1])
+    documents = (await client.get(API, headers=OWNER)).json()["documents"]
+    assert {document["content"] for document in documents} == {"First document", "Final document"}
+
+
+async def test_full_batch_admits_every_pair_in_request_order(client, owner_databases, jobs):
+    """At the published limit, one queue dispatch must cover all 300 receipts in order."""
+    db, first = owner_databases["101"]
+    with chacha_operation(independent=True):
+        card = db.add_character_card({"name": "Batch source"})
+        conversations = [first] + [
+            db.add_conversation({"character_id": card, "title": f"Source {n}", "client_id": "101"}) for n in range(49)
+        ]
+    types = [kind.value for kind in document_generator.DocumentType]
+    body = dict(payload(owner_databases, bulk=True), conversation_ids=conversations, document_types=types)
+    response = await client.post(f"{API}/bulk", headers=OWNER, json=body)
+    assert response.status_code == 200, response.text
+    ids = response.json()["job_ids"]
+    assert len(set(ids)) == response.json()["total_jobs"] == 300
+    (dispatch_row,) = jobs.list_jobs(domain="chat_documents")
+    assert dispatch_row["payload"]["generation_ids"] == ids
+    with chacha_operation(independent=True):
+        store = DocumentGenerationStore(db)
+        pairs = []
+        for job_id in ids:
+            receipt = store.job(job_id)
+            assert receipt is not None, job_id
+            pairs.append((receipt["conversation_id"], receipt["document_type"]))
+    assert pairs == [(cid, kind) for cid in conversations for kind in types]
