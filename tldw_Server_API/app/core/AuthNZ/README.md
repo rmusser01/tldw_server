@@ -153,3 +153,23 @@ Example Quick Start (optional)
 python -m tldw_Server_API.app.core.AuthNZ.run_migrations
 python -m tldw_Server_API.app.core.AuthNZ.initialize
 ```
+
+## Administrative password resets
+
+On a multi-user server, a successful admin password reset signs out the target user's
+sessions, including refresh access. If the administrator sets `force_password_change`
+(the default), the user must replace that password before receiving a session.
+
+1. Submit the temporary password to `POST /api/v1/auth/login`. If the response
+   contains `mfa_required`, complete the usual `POST /api/v1/auth/mfa/login` step.
+2. Either route can respond with HTTP 202 and `password_change_required: true`.
+   Keep the returned `reset_token` in memory. It expires in one hour and only
+   authorizes password replacement. Never log the response or use it as a bearer token.
+3. Send the value as `token` alongside a distinct `new_password` to
+   `POST /api/v1/auth/reset-password`. After success, sign in with the new password.
+   A later admin reset or successful replacement invalidates outstanding challenges.
+
+The email recovery route remains available. Clients that only recognize an MFA
+challenge on HTTP 202 need to distinguish these two responses. Turning off the
+flag for a reset retains normal sign-in after the previous sessions are revoked.
+This policy covers user sessions. API keys have their own lifecycle.

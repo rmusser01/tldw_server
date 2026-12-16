@@ -9,6 +9,7 @@ from loguru import logger
 from tldw_Server_API.app.core.AuthNZ.account_lock_errors import AccountSecurityLockedError, StaleCredentialError
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError
+from tldw_Server_API.app.core.AuthNZ.password_change import required_change_id
 from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import affected_rows
 from tldw_Server_API.app.core.AuthNZ.repos.datetime_utils import _strip_tzinfo
 from tldw_Server_API.app.core.DB_Management.backends.postgresql_locks import acquire_schema_lock
@@ -172,12 +173,12 @@ class AuthnzSessionsRepo:
                     await acquire_schema_lock(conn.execute, SESSION_CAP_LOCK_NAMESPACE, str(user_id))
                     # FOR SHARE waits for an uncommitted lock or unlock; a plain READ COMMITTED read would miss it.
                     row = await conn.fetchrow(
-                        "SELECT security_locked_at, credentials_valid_after FROM users WHERE id = $1 FOR SHARE",
+                        "SELECT security_locked_at, credentials_valid_after, metadata FROM users WHERE id = $1 FOR SHARE",
                         user_id,
                     )
                 else:
                     cursor = await conn.execute(
-                        "SELECT security_locked_at, credentials_valid_after FROM users WHERE id = ?", (user_id,)
+                        "SELECT security_locked_at, credentials_valid_after, metadata FROM users WHERE id = ?", (user_id,)
                     )
                     row = await cursor.fetchone()
                 if row is not None:
@@ -185,6 +186,9 @@ class AuthnzSessionsRepo:
                         {"security_locked_at": row[0], "credentials_valid_after": row[1]},
                         token_iat=credential_checked_at,
                     )
+                    # Includes non-password sign-ins and a reset racing session creation.
+                    if required_change_id(row[2]) is not None:
+                        raise StaleCredentialError()
                 if is_postgres:
                     live = await conn.fetchval(
                         f"SELECT COUNT(*) FROM sessions WHERE user_id = $1 AND {LIVE_SESSION_PREDICATE_PG}",
