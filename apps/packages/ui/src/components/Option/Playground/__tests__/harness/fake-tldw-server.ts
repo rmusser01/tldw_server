@@ -719,6 +719,18 @@ export const createFakeTldwServer = ({
     if (path === "/api/v1/health" || path.startsWith("/api/v1/health/")) {
       return json({ status: "healthy", ok: true })
     }
+    if (path === "/api/v1/chat/native-forks/capabilities" && method === "GET") {
+      return json({
+        protocol: "native_atomic_v1",
+        projection_version: "native-fork-v1",
+        owner_key: "harness-native-owner",
+        rich_assets: true,
+        character_snapshot: true,
+        fork_of_fork: true,
+        temporary_fork_promotion: true,
+        supported_fidelities: ["strict", "allow_unavailable"]
+      })
+    }
     if (path === "/api/v1/chat/commands" && method === "GET") {
       return json({ commands: chatCommands })
     }

@@ -3,9 +3,14 @@ import { App, ConfigProvider } from "antd"
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { useUndoNotification, type UndoNotificationOptions } from "../useUndoNotification"
+import { createServicePromptScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
+import { UndoOutcomeError } from "@/utils/server-error-message"
 
 vi.mock("react-i18next", () => ({
-  useTranslation: () => ({ t: (_key: string, fallback?: string) => fallback || _key })
+  useTranslation: () => ({
+    t: (key: string, fallback?: string | { defaultValue: string }) =>
+      (typeof fallback === "string" ? fallback : fallback?.defaultValue) ?? key
+  })
 }))
 
 function UndoHarness(options: Pick<UndoNotificationOptions, "onUndo" | "onDismiss">) {
@@ -48,14 +53,31 @@ describe("useUndoNotification with the application context", () => {
     expect(onUndo).not.toHaveBeenCalled()
   })
 
-  it("shows the actual restore failure and never claims success", async () => {
-    const onUndo = vi.fn(async () => { throw new Error("Restore request failed") })
+  it.each([
+    [new Error("Restore request failed with private details"), "Check what was restored before trying again."],
+    [Object.assign(new Error("Private server response"), { status: 403 }), "Your account does not have permission for this action."],
+    [createServicePromptScopeChangedError("Private workspace details"), "The active server or account changed. Reopen the page and try again."]
+  ] as const)("shows shared recovery for a rejected Undo (%s)", async (error, recovery) => {
+    const onUndo = vi.fn(async () => { throw error })
     renderUndo({ onUndo })
     fireEvent.click(screen.getByRole("button", { name: "Delete media" }))
     fireEvent.click(await screen.findByRole("button", { name: "Undo" }))
-    expect(await screen.findByText("Failed to restore")).toBeInTheDocument()
-    expect(screen.getByText("Restore request failed")).toBeInTheDocument()
+    expect(await screen.findByText(`Could not confirm the undo. ${recovery}`)).toBeInTheDocument()
+    expect(screen.queryByText(error.message)).not.toBeInTheDocument()
     expect(screen.queryByText("Restored successfully")).not.toBeInTheDocument()
     expect(onUndo).toHaveBeenCalledTimes(1)
+  })
+
+  it("keeps the acknowledged details of a partial restore", async () => {
+    const onUndo = vi.fn(async () => {
+      throw new UndoOutcomeError("Restored one note. The other note had changed.", true)
+    })
+    renderUndo({ onUndo })
+    fireEvent.click(screen.getByRole("button", { name: "Delete media" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Undo" }))
+
+    expect(await screen.findByText("Undo partly complete")).toBeInTheDocument()
+    expect(screen.getByText("Restored one note. The other note had changed.")).toBeInTheDocument()
+    expect(screen.queryByText("Restored successfully")).not.toBeInTheDocument()
   })
 })

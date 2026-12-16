@@ -41,6 +41,8 @@ export const buildNotesSidebarProps = (
     selectedMoodboardId: null,
     selectedMoodboard: null,
     isMoodboardsFetching: false,
+    moodboardListError: null,
+    retryMoodboards: vi.fn(),
     moodboardTotalPages: 1,
     moodboardCanGoPrev: false,
     moodboardCanGoNext: false,

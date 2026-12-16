@@ -20,10 +20,10 @@ export const researchQuickNoteTagBase = (
   }
 }
 
-export const researchQuickNotesPath = (workspaceId: string, tag: string, limit: number, query = ""): AllowedPath => {
+export const researchQuickNotesPath = (workspaceId: string, tag: string, limit: number, query = "") => {
   const params = new URLSearchParams({ tag, limit: String(limit) })
   if (query.trim()) params.set("query", query.trim())
-  return `/api/v1/notes/research-workspace/${encodeURIComponent(workspaceId)}?${params}` as AllowedPath
+  return `/api/v1/notes/research-workspace/${encodeURIComponent(workspaceId)}?${params}` as const
 }
 
 export const researchQuickNoteUnlinkPath = (workspaceId: string, nativeNoteId: number, version: number): AllowedPath =>
