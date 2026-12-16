@@ -12,9 +12,12 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
+from tldw_Server_API.app.api.v1.API_Deps import auth_deps
 from tldw_Server_API.app.api.v1.endpoints import health, workflows
 from tldw_Server_API.app.core.AuthNZ import database
+from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.DB_Management import DB_Manager
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase, WorkflowsSchemaError
@@ -49,11 +52,19 @@ def store(tmp_path, request, monkeypatch):
     else:
         connect = sqlite3.connect
 
+        class TracedConnection(sqlite3.Connection):
+            closed = False
+
+            def close(self) -> None:
+                super().close()
+                self.closed = True
+
         def trace_connect(target, *args, **kwargs):
-            conn = connect(target, *args, **kwargs)
-            if path.name in str(target):
-                connections.append(conn)
-                conn.set_trace_callback(statements.append)
+            if path.name not in str(target):
+                return connect(target, *args, **kwargs)
+            conn = connect(target, *args, factory=TracedConnection, **kwargs)
+            connections.append(conn)
+            conn.set_trace_callback(statements.append)
             return conn
 
         monkeypatch.setattr(sqlite3, "connect", trace_connect)
@@ -67,7 +78,9 @@ def store(tmp_path, request, monkeypatch):
         if backend:
             backend.get_pool().close_all()
         for conn in connections:
-            conn.close()
+            # A worker-owned probe must close its own thread-bound reader.
+            if not conn.closed:
+                conn.close()
 
 
 def assert_read_only(statements):
@@ -276,3 +289,61 @@ def test_owner_initializes_an_empty_version_table(store):
     with closing(workflows._get_db()) as db:
         assert db.list_definitions() == []  # nosec B101
         assert db._conn.execute("SELECT count(*) FROM workflow_schema_version").fetchone()[0] == 1  # nosec B101
+
+
+@pytest.mark.parametrize("consumer", ["acquire", "readiness"])
+def test_current_version_requires_complete_store_after_restore(store, monkeypatch, consumer):
+    """The marker can outlive a missing table after restoring an incomplete backup."""
+    pool = SimpleNamespace(health_check=AsyncMock(return_value={"status": "healthy", "type": "sqlite"}))
+    monkeypatch.setattr(database, "get_db_pool", AsyncMock(return_value=pool))
+    app = FastAPI()
+    app.include_router(health.router, prefix="/api/v1")
+    app.dependency_overrides[auth_deps.get_auth_principal] = lambda: AuthPrincipal(
+        kind="user",
+        user_id=1,
+        roles=["admin"],
+        is_admin=True,
+    )
+    with closing(workflows._get_db()) as db, TestClient(app) as client:
+        owner = store.backend or db._conn
+        owner.execute("ALTER TABLE workflow_webhook_dlq RENAME TO workflow_webhook_dlq_offline")
+        db._conn.commit()
+        store.statements.clear()
+        if consumer == "acquire":
+            with pytest.raises(WorkflowsSchemaError, match="incomplete"), closing(workflows._get_db()):
+                pass
+        else:
+            for route in ("/api/v1/readyz", "/api/v1/health/ready"):
+                response = client.get(route)
+                assert response.status_code == 503  # nosec B101 -- verify the HTTP readiness contract.
+                assert response.json()["reason"] == "workflows_schema_not_ready"  # nosec B101 -- stable error reason.
+        assert_read_only(store.statements)
+
+        owner.execute("ALTER TABLE workflow_webhook_dlq_offline RENAME TO workflow_webhook_dlq")
+        db._conn.commit()
+        store.statements.clear()
+        with closing(workflows._get_db()):
+            pass
+        assert client.get("/api/v1/health/ready").status_code == 200  # nosec B101 -- restore without process restart.
+        assert_read_only(store.statements)
+
+
+def test_sqlite_catalog_and_version_follow_concurrent_legacy_commit(tmp_path):
+    """An owner can finish upgrading an old store between a reader's catalog and marker reads."""
+    path = str(tmp_path / "legacy.db")
+    with closing(WorkflowsDatabase(path)) as db, db._conn:
+        db._conn.execute("DROP TABLE workflow_submission_reservations")
+        db._conn.execute("UPDATE workflow_schema_version SET version=10")
+
+    with closing(sqlite3.connect(path)) as reader:
+        migrated = threading.Event()
+
+        def upgrade(statement):
+            if not migrated.is_set() and statement.startswith("SELECT version FROM workflow_schema_version"):
+                with closing(WorkflowsDatabase(path)):
+                    migrated.set()
+
+        reader.set_trace_callback(upgrade)
+        version = WorkflowsDatabase._read_sqlite_schema_version(reader)
+        assert migrated.is_set()  # nosec B101 -- verify the forced interleaving occurred.
+        assert version == WorkflowsDatabase._CURRENT_SCHEMA_VERSION  # nosec B101 -- accept the committed version.

@@ -575,6 +575,21 @@ _WORKFLOW_SUBMISSION_SCHEMA = """
 
 class WorkflowsDatabase:
     _CURRENT_SCHEMA_VERSION = 11
+    # A partial restore can leave a current marker without the tables it describes.
+    _REQUIRED_TABLES = frozenset(
+        {
+            "workflows",
+            "workflow_runs",
+            "workflow_step_runs",
+            "workflow_step_attempts",
+            "workflow_events",
+            "workflow_artifacts",
+            "workflow_research_waits",
+            "workflow_event_counters",
+            "workflow_webhook_dlq",
+            "workflow_submission_reservations",
+        }
+    )
     SUBMISSION_LEASE_SECONDS = 30
     """Workflow persistence adapter supporting SQLite and DatabaseBackend instances."""
 
@@ -797,19 +812,27 @@ class WorkflowsDatabase:
             except Exception:  # noqa: BLE001 - version is informational
                 return {"schema_version": None, "expected_version": None}
 
-    @staticmethod
+    @classmethod
     def _read_backend_schema_version(
-        backend: DatabaseBackend, conn: Any, *, allow_uninitialized: bool = False
+        cls, backend: DatabaseBackend, conn: Any, *, allow_uninitialized: bool = False
     ) -> int:
         """Read the owner-provisioned migration row without creating or updating it."""
-        result = backend.execute("SELECT version FROM public.workflow_schema_version LIMIT 2", connection=conn)
+        result = backend.execute(
+            "SELECT version, (SELECT count(*) FROM pg_class "
+            "WHERE relnamespace='public'::regnamespace AND relkind IN ('r', 'p') "
+            "AND relname=ANY(%s)) AS table_count FROM public.workflow_schema_version LIMIT 2",
+            (sorted(cls._REQUIRED_TABLES),),
+            connection=conn,
+        )
         if allow_uninitialized and not result.rows:
             return 0
         if len(result.rows) != 1:
             raise WorkflowsSchemaError("Workflows migration version requires owner initialization")
-        value = result.scalar
+        value = result.one["version"]
         if type(value) is not int:
             raise WorkflowsSchemaError("Workflows migration version must be an integer")
+        if value == cls._CURRENT_SCHEMA_VERSION and result.one["table_count"] != len(cls._REQUIRED_TABLES):
+            raise WorkflowsSchemaError("Workflows schema is incomplete")
         return value
 
     @classmethod
@@ -1499,16 +1522,27 @@ class WorkflowsDatabase:
     @classmethod
     def _read_sqlite_schema_version(cls, conn: sqlite3.Connection) -> int:
         """An absent version table denotes an uninitialized or legacy database."""
-        if not conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='workflow_schema_version'"
-        ).fetchone():
+
+        def table_names() -> set[str]:
+            return {
+                row[0].lower()
+                for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'workflow%'")
+            }
+
+        tables = table_names()
+        if "workflow_schema_version" not in tables:
             return 0
         rows = conn.execute("SELECT version FROM workflow_schema_version LIMIT 2").fetchall()
         if not rows:
             return 0
         if len(rows) != 1 or type(rows[0][0]) is not int:
             raise WorkflowsSchemaError("Workflows schema requires a single integer version")
-        return cls._check_version(rows[0][0])
+        version = cls._check_version(rows[0][0])
+        if version == cls._CURRENT_SCHEMA_VERSION and not cls._REQUIRED_TABLES.issubset(tables):
+            # A concurrent upgrader may have committed between the catalog and version reads.
+            if not cls._REQUIRED_TABLES.issubset(table_names()):
+                raise WorkflowsSchemaError("Workflows schema is incomplete")
+        return version
 
     def _get_sqlite_schema_version(self) -> int:
         return self._read_sqlite_schema_version(cast(sqlite3.Connection, self._conn))

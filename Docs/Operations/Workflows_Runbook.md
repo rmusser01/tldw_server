@@ -22,6 +22,8 @@ Operational guidance for running, migrating, backing up, and troubleshooting the
 
 All readiness routes share a read-only Workflow check. A missing SQLite database is provisioned on first application use. Probes leave it absent and keep SQLite version metadata optional. PostgreSQL requires a current, readable schema. A future version on either backend requires a compatible release.
 
+If a restore leaves the current version marker but omits a required Workflow table, readiness returns HTTP 503 and new adapters refuse to open the incomplete store. Restore a complete snapshot before retrying. The next probe checks the catalog again without requiring a restart.
+
 The server permits two concurrent Workflow probes per process. Each request waits up to two seconds. A timed-out worker holds its slot until it releases the connection. If checks report `workflows_schema_not_ready`, check the version, serving role, database contention and pool availability before retrying.
 
 ## Backups
