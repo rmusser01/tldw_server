@@ -7,10 +7,18 @@ from collections.abc import Callable, Mapping
 from tldw_Server_API.app.core import config_llm_providers
 
 
-def api_keys_source(keys: Mapping[str, str | None]) -> Callable[[], dict[str, str | None]]:
+def api_keys_source(keys: Mapping[str, str | None]) -> Callable[..., dict[str, str | None]]:
     """A ``get_api_keys`` replacement: the real keys, with ``keys`` layered on top.
 
-    The real source is read now, before the caller installs the patch, so the lambda never calls itself.
+    The real source is read now, before the caller installs the patch, so the replacement never calls itself.
     """
     real = config_llm_providers.get_api_keys
-    return lambda: {**real(), **keys}
+
+    def source(*, provider: str | None = None) -> dict[str, str | None]:
+        if provider is None:
+            return {**real(), **keys}
+        if provider in keys:
+            return {provider: keys[provider]}
+        return real(provider=provider)
+
+    return source

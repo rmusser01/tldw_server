@@ -47,70 +47,53 @@ ALL_SUPPORTED_PROVIDER_NAMES_LIST: list[str] = [
 ]
 
 
-def get_api_keys() -> dict[str, Optional[str]]:
-    """
-    Get API keys dynamically to support runtime changes.
-    This function reloads config and environment variables each time it's called,
-    ensuring that test environment changes are properly reflected.
-    """
-    # Reload config to get latest values
-    current_config = load_and_log_configs() or {}
+def _provider_env_keys(provider: str) -> tuple[str, ...]:
+    number = custom_openai_provider_number(provider)
+    if number is not None:
+        return custom_openai_api_key_env_keys(number)
+    normalized = provider.upper().replace(".", "_").replace("-", "_").removesuffix("_API")
+    return (f"{normalized}_API_KEY",)
 
-    def _get_dynamic_setting(
-        env_vars: str | tuple[str, ...],
-        section: str,
-        key: str,
-        default: Optional[str] = "",
-    ) -> Optional[str]:
-        """Resolve an API key from env aliases before config-backed settings."""
-        # First check environment variable
-        env_candidates = (env_vars,) if isinstance(env_vars, str) else tuple(env_vars or ())
-        for env_var in env_candidates:
-            env_value = os.getenv(env_var)
-            if env_value is not None:
-                return env_value
 
-        custom_number = custom_openai_provider_number(key)
-        if section == "api_keys" and custom_number is not None:
-            custom_section = current_config.get(custom_openai_section_name(custom_number))
-            if isinstance(custom_section, dict):
-                api_key = custom_section.get("api_key")
-                if api_key:
-                    return api_key
+# Index names only. Values must reflect rotation on every call.
+PROVIDER_KEY_ENV_NAMES = {name: _provider_env_keys(name) for name in ALL_SUPPORTED_PROVIDER_NAMES_LIST}
 
-        # Check for API key in the config dict
-        if section == "api_keys":
-            # Look for provider-specific API config like 'openai_api'
-            provider_api_key = f"{key}_api"
-            if provider_api_key in current_config:
-                api_config = current_config[provider_api_key]
-                if isinstance(api_config, dict):
-                    api_key = api_config.get("api_key")
-                    if api_key:
-                        return api_key
 
-        # Fallback to checking section directly
-        config_section = current_config.get(section)
-        if config_section:
-            config_value = config_section.get(key) if isinstance(config_section, dict) else None
-            if config_value is not None:
-                return config_value
+def _configured_key(provider: str, config: dict[str, Any]) -> str:
+    number = custom_openai_provider_number(provider)
+    if number is not None:
+        custom_section = config.get(custom_openai_section_name(number))
+        if isinstance(custom_section, dict) and (key := custom_section.get("api_key")):
+            return key
 
-        return default
+    section = config.get(f"{provider}_api")
+    if isinstance(section, dict) and (key := section.get("api_key")):
+        return key
 
-    def _provider_env_keys(provider_name: str) -> tuple[str, ...]:
-        custom_number = custom_openai_provider_number(provider_name)
-        if custom_number is not None:
-            return custom_openai_api_key_env_keys(custom_number)
-        normalized = provider_name.upper().replace('.', '_').replace('-', '_')
-        if normalized.endswith("_API"):
-            normalized = normalized[: -len("_API")]
-        return (f"{normalized}_API_KEY",)
+    keys = config.get("api_keys")
+    value = keys.get(provider) if isinstance(keys, dict) else None
+    return value if value is not None else ""
 
-    return {
-        name: _get_dynamic_setting(_provider_env_keys(name), "api_keys", name)
-        for name in ALL_SUPPORTED_PROVIDER_NAMES_LIST
-    }
+
+def get_api_keys(*, provider: str | None = None) -> dict[str, Optional[str]]:
+    """Read one canonical provider for dispatch, or enumerate all providers for inventory."""
+    names = ALL_SUPPORTED_PROVIDER_NAMES_LIST if provider is None else (provider,)
+    config = None if provider is not None else (load_and_log_configs() or {})
+    keys: dict[str, Optional[str]] = {}
+    for name in names:
+        env_names = PROVIDER_KEY_ENV_NAMES.get(name)
+        if env_names is None:
+            continue
+        for env_name in env_names:
+            value = os.getenv(env_name)
+            if value is not None:
+                keys[name] = value
+                break
+        else:
+            if config is None:
+                config = load_and_log_configs() or {}
+            keys[name] = _configured_key(name, config)
+    return keys
 
 
 def config_default_llm_provider(

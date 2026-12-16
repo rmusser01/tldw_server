@@ -98,7 +98,7 @@ def _tracked_override_reads(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
     reads: list[list[str]] = []
     real_snapshot = overrides_module._get_healthy_override_snapshot
 
-    def tracked(provider: str = "provider-overrides"):
+    def tracked(provider: str | None = None):
         snapshot = real_snapshot(provider)
         override = snapshot.get("openai")
         reads.append(

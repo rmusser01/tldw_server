@@ -46,6 +46,8 @@
 - Configuration:
   - Provider sections in config.txt (e.g., `openai_api`, `anthropic_api`, `openrouter_api`): `api_key`, `model`, `api_base_url`, `api_timeout`, `api_retries`, `api_retry_delay`.
   - Env overrides: `OPENAI_API_BASE_URL` and similar per provider; `TEST_MODE=true` adjusts defaults.
+  - The gateway resolves keys for the selected provider only. Provider overrides take precedence over environment aliases (including an explicitly empty value) and config. Use `config_llm_providers.get_api_keys()` without arguments for inventory.
+  - For `local-llm`, the adapter uses the selected key before `local_llm.api_key` and omits Authorization when neither is set. Extra headers cannot supply or replace Authorization.
   - Strict OpenAI-compat (local gateways): set `strict_openai_compat=true` in the provider section or env `LOCAL_LLM_STRICT_OPENAI_COMPAT=1|true|yes|on`.
 - Request overrides:
   - `extra_headers` and `extra_body` are merged additively; explicit request headers/payload keys win on conflicts.
