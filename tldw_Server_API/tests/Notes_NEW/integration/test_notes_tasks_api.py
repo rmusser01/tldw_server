@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib
 from collections.abc import Generator
 from pathlib import Path
 from typing import Any
@@ -13,14 +12,28 @@ from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_rate_limiter_dep
 from tldw_Server_API.app.api.v1.endpoints import notes as notes_endpoint
+from tldw_Server_API.app.api.v1.endpoints import notes_tasks as notes_tasks_endpoint
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, InputError
+from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
+    BackendManagedTransaction,
+    BackendType,
+    CharactersRAGDB,
+    InputError,
+    TransactionContextManager,
+)
 from tldw_Server_API.app.core.Notes_Tasks.models import TaskActor
 from tldw_Server_API.app.core.Notes_Tasks.service import NotesTaskService
 
 pytestmark = pytest.mark.integration
 
 LOCAL_UNBOUND = "local-unbound"
+_CHECKLIST_BACKENDS = pytest.mark.parametrize(
+    "notes_tasks_api_client",
+    ["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)],
+    indirect=True,
+)
 
 
 class _NoopRateLimiter:
@@ -34,8 +47,15 @@ class _FailingRateLimiter:
 
 
 @pytest.fixture()
-def notes_tasks_api_client(tmp_path: Path) -> Generator[tuple[TestClient, CharactersRAGDB], None, None]:
-    db = CharactersRAGDB(str(tmp_path / "notes_tasks_rest_api.db"), client_id="1")
+def notes_tasks_api_client(
+    tmp_path: Path, request: pytest.FixtureRequest,
+) -> Generator[tuple[TestClient, CharactersRAGDB], None, None]:
+    backend = (
+        DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
+        if getattr(request, "param", None) == "postgres"
+        else None
+    )
+    db = CharactersRAGDB(str(tmp_path / "notes_tasks_rest_api.db"), client_id="1", backend=backend)
 
     async def override_user() -> User:
         return User(id=1, username="tester", email="t@e.com", is_active=True, is_admin=True)
@@ -46,7 +66,8 @@ def notes_tasks_api_client(tmp_path: Path) -> Generator[tuple[TestClient, Charac
         return db
 
     fastapi_app = FastAPI()
-    notes_tasks_endpoint = importlib.import_module("tldw_Server_API.app.api.v1.endpoints.notes_tasks")
+    if backend is not None:
+        fastapi_app.add_middleware(ChaChaOperationMiddleware)
     fastapi_app.include_router(notes_tasks_endpoint.router, prefix="/api/v1/notes")
     fastapi_app.include_router(notes_endpoint.router, prefix="/api/v1/notes")
     fastapi_app.dependency_overrides[get_request_user] = override_user
@@ -58,7 +79,9 @@ def notes_tasks_api_client(tmp_path: Path) -> Generator[tuple[TestClient, Charac
             yield client, db
     finally:
         fastapi_app.dependency_overrides.clear()
-        db.close_connection()
+        db.close_all_connections()
+        if backend is not None:
+            backend.get_pool().close_all()
 
 
 def _create_note(client: TestClient, *, content: str, title: str = "Tasks") -> dict[str, Any]:
@@ -205,6 +228,7 @@ def test_create_task_requires_expected_note_version_and_inserts_checklist_line(
     assert payload["note"]["version"] == saved["version"]
 
 
+@_CHECKLIST_BACKENDS
 def test_set_status_on_clean_note_rewrites_marker_and_records_event(
     notes_tasks_api_client: tuple[TestClient, CharactersRAGDB],
 ) -> None:
@@ -246,13 +270,24 @@ def test_status_update_preserves_unknown_checklist_tokens(
     assert response.json()["tasks"][0]["status"] == "done"
 
 
+@_CHECKLIST_BACKENDS
 def test_batch_status_update_rolls_back_when_later_item_conflicts(
     notes_tasks_api_client: tuple[TestClient, CharactersRAGDB],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client, db = notes_tasks_api_client
     note = _create_note(client, content="- [ ] Alpha\n- [ ] Beta\n")
     alpha = _task_by_text(db, note["id"], "Alpha")
     beta = _task_by_text(db, note["id"], "Beta")
+    scope = {"owner_user_id": db.client_id, "dataset_id": LOCAL_UNBOUND, "note_id": note["id"]}
+    events = db.list_task_activity(**scope)
+    pending = []
+
+    def observe_update(mutation, *, conn):
+        pending.append((mutation.after["id"], mutation.after["status"], db.get_note_by_id(note["id"])["content"]))
+
+    service = NotesTaskService(task_capture_callback=observe_update)
+    monkeypatch.setitem(client.app.dependency_overrides, notes_tasks_endpoint.get_notes_task_service, lambda: service)
 
     response = client.post(
         "/api/v1/notes/tasks/status",
@@ -275,12 +310,128 @@ def test_batch_status_update_rolls_back_when_later_item_conflicts(
     )
 
     assert response.status_code == 409, response.text
+    assert pending == [(alpha["id"], "done", "- [x] Alpha\n- [ ] Beta\n")]
     saved = db.get_note_by_id(note["id"])
     assert saved is not None
     assert saved["version"] == note["version"]
     assert saved["content"] == "- [ ] Alpha\n- [ ] Beta\n"
     assert _task_by_text(db, note["id"], "Alpha")["status"] == "open"
     assert _task_by_text(db, note["id"], "Beta")["status"] == "open"
+    assert db.list_task_activity(**scope) == events
+
+
+@_CHECKLIST_BACKENDS
+@pytest.mark.parametrize(
+    ("action", "initial_content", "expected_content", "event_type", "success_status"),
+    [
+        ("create", "Intro\n", "Intro\n\n- [ ] Revised\n", "created", 201),
+        ("update", "- [x] Alpha\n", "- [x] Revised\n", "updated", 200),
+        ("delete", "- [ ] Alpha\n", "", "deleted", 200),
+    ],
+    ids=["create", "update-completed", "delete"],
+)
+def test_checklist_write_rolls_back_note_and_tasks_before_successful_retry(
+    notes_tasks_api_client: tuple[TestClient, CharactersRAGDB],
+    monkeypatch: pytest.MonkeyPatch,
+    action: str,
+    initial_content: str,
+    expected_content: str,
+    event_type: str,
+    success_status: int,
+) -> None:
+    client, db = notes_tasks_api_client
+    note = _create_note(client, content=initial_content)
+    note_id = note["id"]
+    request_fields = {"expected_note_version": note["version"]}
+    if action == "create":
+        method, path = "POST", f"/api/v1/notes/{note_id}/tasks"
+        request_kwargs = {"json": {**request_fields, "text": "Revised"}}
+    else:
+        task = _task_by_text(db, note_id, "Alpha")
+        path = f"/api/v1/notes/tasks/{task['id']}"
+        request_fields["expected_task_version"] = task["version"]
+        if action == "update":
+            method, request_kwargs = "PATCH", {"json": {**request_fields, "text": "Revised"}}
+        else:
+            method, request_kwargs = "DELETE", {"params": request_fields}
+
+    scope = {"owner_user_id": db.client_id, "dataset_id": LOCAL_UNBOUND}
+
+    def snapshot():
+        tasks = db.list_tasks(**scope, note_id=note_id, include_deleted=True)
+        return {
+            "note": db.get_note_by_id(note_id),
+            "tasks": tasks,
+            "projection": db.get_task_projection(**scope, task_id=tasks[0]["id"]) if tasks else None,
+            "events": db.list_task_activity(**scope, note_id=note_id),
+            "reconciliation": db.get_reconciliation_state(**scope, note_id=note_id),
+        }
+
+    before = snapshot()
+    pending = []
+
+    def fail_after_writes(mutation, *, conn):
+        assert conn is not None
+        pending.append(snapshot())
+        raise RuntimeError("Injected task failure after the note and checklist writes")
+
+    service = NotesTaskService(task_capture_callback=fail_after_writes)
+    with monkeypatch.context() as patch:
+        patch.setitem(client.app.dependency_overrides, notes_tasks_endpoint.get_notes_task_service, lambda: service)
+        failed = client.request(method, path, **request_kwargs)
+
+    assert failed.status_code == 500, failed.text
+    assert len(pending) == 1, failed.text
+    assert snapshot() == before
+
+    successful = client.request(method, path, **request_kwargs)
+    assert successful.status_code == success_status, successful.text
+    for state in (pending[0], snapshot()):
+        assert state["note"]["content"] == expected_content
+        assert state["note"]["version"] == note["version"] + 1
+        assert len(state["tasks"]) == 1
+        saved_task = state["tasks"][0]
+        assert bool(saved_task["deleted"]) == (action == "delete")
+        if action == "delete":
+            assert state["projection"]["projection_status"] == "deleted"
+        else:
+            assert saved_task["text"] == "Revised"
+            assert state["projection"]["note_version"] == note["version"] + 1
+            assert state["projection"]["raw_line"] == expected_content.splitlines()[-1]
+        if action == "update":
+            assert saved_task["status"] == "done"
+            assert saved_task["completed_at"] == before["tasks"][0]["completed_at"]
+        assert event_type in [entry["event_type"] for entry in state["events"]]
+        assert state["reconciliation"]["note_version"] == note["version"] + 1
+
+
+@_CHECKLIST_BACKENDS
+def test_status_batch_keeps_success_when_confirmed_commit_discards_checkout(
+    notes_tasks_api_client: tuple[TestClient, CharactersRAGDB], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, db = notes_tasks_api_client
+    note = _create_note(client, content="- [ ] Alpha\n")
+    task = _task_by_text(db, note["id"], "Alpha")
+    manager_type = BackendManagedTransaction if db.backend_type == BackendType.POSTGRESQL else TransactionContextManager
+    finish = manager_type._finish_publication
+    discarded = []
+
+    def discard_after_commit(manager, *, discard=False):
+        admission = manager._publication_admission
+        if admission.native_outcome == "committed":
+            discarded.append(admission.connection)
+            discard = True
+        return finish(manager, discard=discard)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(manager_type, "_finish_publication", discard_after_commit)
+        response = _status_update(client, task=task, status="done", expected_note_version=note["version"])
+
+    assert response.status_code == 200, response.text
+    assert len(discarded) == 1
+    assert response.json()["tasks"][0]["version"] == task["version"] + 1
+    saved = db.get_note_by_id(note["id"])
+    assert (saved["content"], saved["version"]) == ("- [x] Alpha\n", note["version"] + 1)
 
 
 def test_update_text_requires_expected_task_and_note_versions(

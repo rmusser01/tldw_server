@@ -4,6 +4,7 @@ import asyncio
 import json
 import sqlite3
 import threading
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pytest
@@ -183,6 +184,31 @@ async def test_provider_error_or_empty_reply_keeps_history(live_actions, monkeyp
     )
     assert result.get("error") and "private fixture" not in str(result)
     assert db.count_messages_for_conversation(cid) == 1
+
+
+@pytest.mark.asyncio
+async def test_post_character_turn_accepts_committed_cleanup_failure(live_actions, monkeypatch):
+    from tldw_Server_API.app.core.Character_Chat.modules import character_chat
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import KeywordPublicationCommittedCleanupError
+
+    db, cid = await start_character(live_actions, 747)
+    publish = db._keyword_publication
+
+    @contextmanager
+    def fail_after_commit():
+        with publish() as conn:
+            yield conn
+        raise KeywordPublicationCommittedCleanupError("sensitive-cleanup-detail")
+
+    warnings = []
+    monkeypatch.setattr(db, "_keyword_publication", fail_after_commit)
+    monkeypatch.setattr(character_chat.logger, "warning", warnings.append)
+    character_chat.post_character_turn(db, cid, "River", "Question.", "Reply.", lambda: False, "747")
+
+    rows = db.get_messages_for_conversation(cid)
+    assert [row["content"] for row in rows] == ["Welcome.", "Question.", "Reply."]
+    assert rows[-1]["parent_message_id"] == rows[-2]["id"]
+    assert warnings == ["Character turn committed but keyword publication cleanup failed"]
 
 
 @pytest.mark.asyncio

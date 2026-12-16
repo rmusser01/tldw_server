@@ -5,9 +5,16 @@ import { Button } from "@/components/Common/Button"
 import { Alert } from "@/components/ui/primitives"
 import { useTldwApiClient } from "@/hooks/useTldwApiClient"
 import { buildResearchWorkspacePath, buildResearchWorkspaceReturnPath } from "@/routes/route-paths"
+import {
+  createOwnedWorkspaceDirectoryContext,
+  createOwnedWorkspaceLifecycleContext
+} from "@/services/owned-workspace-opening"
 import { watchChatAccountChanges } from "@/services/chat-account-boundary"
-import { resolveServicePromptScope } from "@/services/service-prompts"
-import type { ServicePromptRequestScope } from "@/services/tldw/domains/service-prompts"
+import {
+  MANUAL_SESSION_KEY,
+  REFRESH_ROTATION_KEY
+} from "@/services/tldw/single-user-credential"
+import type { OwnedWorkspaceScope } from "@/store/owned-workspace-state"
 import type {
   WorkspaceApiResponse,
   WorkspacePatchRequest,
@@ -28,6 +35,21 @@ type ProfileFilter = "all" | WorkspaceProfile
 type AttentionFilter = "all" | "needs_attention"
 type CreateDialog = { id: string; profile: WorkspaceProfile }
 type MetadataEditor = { item: WorkspaceManagerItem; descriptionDraft?: string }
+type Directory = { scope: OwnedWorkspaceScope; request: AbortController; getContext: Awaited<ReturnType<typeof createOwnedWorkspaceDirectoryContext>>["getContext"] }
+const sameScope = (left: OwnedWorkspaceScope, right: OwnedWorkspaceScope) =>
+  left.serverBase === right.serverBase &&
+  left.principalId === right.principalId &&
+  left.organizationId === right.organizationId
+const LIFECYCLE_REVIEW_MESSAGE =
+  "Workspace change could not be confirmed. Refresh and review before trying again."
+
+const isAccountError = (error: unknown): boolean => {
+  if (!error || typeof error !== "object") return false
+  return (
+    ("status" in error && [401, 403, 412].includes(Number(error.status))) ||
+    ("reason" in error && error.reason === "denied")
+  )
+}
 
 const createWorkspaceId = (): string => {
   const cryptoApi = globalThis.crypto
@@ -51,22 +73,9 @@ const errorText = (error: unknown): string =>
   error instanceof Error ? error.message : "Unknown Workspace error"
 
 export const WorkspacesManagerPage = () => {
-  const [account, changeAccount] = React.useReducer(current => current + 1, 0)
-  return <WorkspacesDirectory key={account} onAccountChange={changeAccount} />
-}
-
-const WorkspacesDirectory = ({ onAccountChange }: { onAccountChange: () => void }) => {
   const api = useTldwApiClient()
   const navigate = useNavigate()
   const [workspaces, setWorkspaces] = React.useState<WorkspaceApiResponse[]>([])
-  const accountRequest = React.useRef<AbortController | null>(null)
-  const request = React.useRef<AbortController | null>(null)
-  const [directoryScope, setDirectoryScope] = React.useState<{
-    account: AbortSignal
-    read: AbortSignal
-    requestScope: ServicePromptRequestScope
-  } | null>(null)
-  const directory = directoryScope?.read ?? null
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
   const [searchQuery, setSearchQuery] = React.useState("")
@@ -80,53 +89,170 @@ const WorkspacesDirectory = ({ onAccountChange }: { onAccountChange: () => void 
   const [mutationError, setMutationError] = React.useState<string | null>(null)
   const [mutating, setMutating] = React.useState(false)
 
-  const loadWorkspaces = React.useCallback(async () => {
-    const account = accountRequest.current?.signal
-    if (!account || account.aborted) return
-    request.current?.abort()
-    const controller = new AbortController()
-    request.current = controller
-    setDirectoryScope(null)
-    setLoading(true)
-    setError(null)
-    try {
-      const requestScope = await resolveServicePromptScope({
-        signal: controller.signal,
-        verifyBrowserPrincipal: true
-      })
-      if (controller.signal.aborted) return
-      const response = await api.listWorkspaces({ signal: controller.signal, requestScope })
-      if (controller.signal.aborted) return
-      setWorkspaces(Array.isArray(response.items) ? response.items : [])
-      setDirectoryScope({ account, read: controller.signal, requestScope })
-    } catch (caught) {
-      if (controller.signal.aborted) return
-      setError(errorText(caught))
-      setWorkspaces([])
-      setSelectedItemId(null)
-    } finally {
-      if (!controller.signal.aborted) setLoading(false)
+  const [directory, setDirectory] = React.useState<Directory | null>(null)
+  const viewScope = React.useRef<OwnedWorkspaceScope | null>(null)
+  const requestRef = React.useRef<AbortController | null>(null)
+  const mutationPending = React.useRef(false)
+  const lifecyclePending = React.useRef<{
+    scope: OwnedWorkspaceScope
+    controller: AbortController
+  } | null>(null)
+  const reviewRequired = React.useRef<OwnedWorkspaceScope | null>(null)
+  const [needsReview, setNeedsReview] = React.useState(false)
+
+  const stopRequests = React.useCallback(() => {
+    if (lifecyclePending.current) {
+      reviewRequired.current = lifecyclePending.current.scope
+      lifecyclePending.current.controller.abort()
     }
-  }, [api])
+    lifecyclePending.current = null
+    requestRef.current?.abort()
+    requestRef.current = null
+    mutationPending.current = false
+  }, [])
+
+  const discardDirectory = React.useCallback(() => {
+    lifecyclePending.current?.controller.abort()
+    lifecyclePending.current = null
+    mutationPending.current = false
+    viewScope.current = null
+    setDirectory(null)
+    setWorkspaces([])
+    setSelectedItemId(null)
+    setCreating(null)
+    setEditing(null)
+    setMutationError(null)
+    setMutating(false)
+    setNeedsReview(false)
+  }, [])
+
+  const clearDirectory = React.useCallback(() => {
+    stopRequests()
+    discardDirectory()
+  }, [discardDirectory, stopRequests])
+
+  const suspendDirectory = React.useCallback(() => {
+    stopRequests()
+    setLoading(true)
+    setMutating(false)
+  }, [stopRequests])
+
+  const loadWorkspaces = React.useCallback(
+    async (explicitReview = true) => {
+      // Manual refresh retires reads, but a verified archive can still settle.
+      if (explicitReview && lifecyclePending.current) requestRef.current?.abort()
+      else suspendDirectory()
+      const request = new AbortController()
+      requestRef.current = request
+      const current = () =>
+        requestRef.current === request && !request.signal.aborted
+      setLoading(true)
+      setError(null)
+      try {
+        const context = await createOwnedWorkspaceDirectoryContext(
+          request.signal
+        )
+        if (!current()) return
+        if (viewScope.current && !sameScope(viewScope.current, context.scope))
+          discardDirectory()
+        const response = await context.list()
+        if (!current()) return
+        const workspaces = Array.isArray(response.items) ? response.items : []
+        setWorkspaces(workspaces)
+        viewScope.current = context.scope
+        setDirectory({ scope: context.scope, request, getContext: context.getContext })
+        const previousFailure = reviewRequired.current
+        const stillNeedsReview =
+          !explicitReview &&
+          previousFailure != null &&
+          sameScope(previousFailure, context.scope)
+        if (!stillNeedsReview) reviewRequired.current = null
+        setNeedsReview(stillNeedsReview)
+        setMutationError(stillNeedsReview ? LIFECYCLE_REVIEW_MESSAGE : null)
+        setSelectedItemId((current) =>
+          current && workspaces.some((item) => item.id === current)
+            ? current
+            : (workspaces[0]?.id ?? null)
+        )
+      } catch (caught) {
+        if (!current()) return
+        if (isAccountError(caught)) discardDirectory()
+        setError(errorText(caught))
+        request.abort()
+      } finally {
+        if (requestRef.current === request) setLoading(false)
+      }
+    },
+    [discardDirectory, suspendDirectory]
+  )
 
   React.useEffect(() => {
-    const account = new AbortController()
-    accountRequest.current = account
-    const retire = () => {
-      account.abort()
-      request.current?.abort()
-    }
-    const unsubscribe = watchChatAccountChanges(changed => {
-      if (!changed) return
-      retire()
-      onAccountChange()
+    const start = () => void loadWorkspaces(false)
+    const suspend = suspendDirectory
+    const unsubscribe = watchChatAccountChanges((changed, _config, event) => {
+      if (!changed && !event) return
+      if ((event as CustomEvent<{ kind?: string }> | undefined)?.detail?.kind === "logout") {
+        clearDirectory()
+        setError("Workspace access ended.")
+        setLoading(false)
+      } else start()
     })
-    void loadWorkspaces()
-    return () => {
-      retire()
-      unsubscribe()
+    const visibility = () => {
+      if (document.visibilityState === "hidden") suspend()
+      else start()
     }
-  }, [loadWorkspaces, onAccountChange])
+    const storage = (event: StorageEvent) => {
+      if (event.key === MANUAL_SESSION_KEY || event.key === REFRESH_ROTATION_KEY) start()
+    }
+    window.addEventListener("focus", start)
+    window.addEventListener("pageshow", start)
+    window.addEventListener("pagehide", suspend)
+    window.addEventListener("storage", storage)
+    document.addEventListener("visibilitychange", visibility)
+    start()
+    return () => {
+      stopRequests()
+      unsubscribe()
+      window.removeEventListener("focus", start)
+      window.removeEventListener("pageshow", start)
+      window.removeEventListener("pagehide", suspend)
+      window.removeEventListener("storage", storage)
+      document.removeEventListener("visibilitychange", visibility)
+    }
+  }, [clearDirectory, loadWorkspaces, stopRequests, suspendDirectory])
+
+  // Each render's callbacks retain their directory ticket, including child callbacks.
+  const isCurrentDirectory = () =>
+    directory != null &&
+    requestRef.current === directory.request &&
+    !directory.request.signal.aborted
+
+  const guardDirectoryEvent = (event: React.SyntheticEvent) => {
+    if (isCurrentDirectory()) return
+    event.preventDefault()
+    event.stopPropagation()
+  }
+  const viewKey = directory ? JSON.stringify(directory.scope) : "unverified"
+
+  const beginMutation = () => {
+    if (
+      !isCurrentDirectory() ||
+      mutationPending.current ||
+      reviewRequired.current
+    )
+      return false
+    mutationPending.current = true
+    setMutating(true)
+    setMutationError(null)
+    return true
+  }
+
+  const finishMutation = () => {
+    if (!isCurrentDirectory()) return
+    mutationPending.current = false
+    lifecyclePending.current = null
+    setMutating(false)
+  }
 
   const candidates = React.useMemo(() => {
     const query = searchQuery.trim().toLowerCase()
@@ -143,10 +269,24 @@ const WorkspacesDirectory = ({ onAccountChange }: { onAccountChange: () => void 
     const selected = candidates.find(row => row.id === selectedItemId) ?? candidates[0]
     return selected ? [selected] : []
   }, [candidates, selectedItemId, attentionFilter])
-  const { details, retry } = useWorkspaceDirectoryDetails(wanted, directory, directoryScope?.requestScope)
+  const { details, retry } = useWorkspaceDirectoryDetails(wanted, directory?.request.signal ?? null, directory?.getContext)
+  React.useLayoutEffect(() => {
+    if (!directory || directory.request.signal.aborted) return
+    const current = [...details.values()].filter(row => row.directory === directory.request.signal)
+    const verified = current.some(row => row.context != null)
+    const denied = current.some(({ error }) =>
+      isAccountError(error) &&
+      !(verified && (error as { status?: number }).status === 403)
+    )
+    if (denied) {
+      clearDirectory()
+      setError("Workspace access changed.")
+    }
+  }, [details, directory, clearDirectory])
+
   const detailFor = (row: { id: string; version: number }) => {
     const entry = details.get(row.id)
-    return entry && entry.directory === directory && entry.version === row.version ? entry : undefined
+    return entry && entry.directory === directory?.request.signal && entry.version === row.version ? entry : undefined
   }
   const items = workspaces.map(workspace => normalizeWorkspaceManagerItem(workspace, detailFor(workspace)?.context))
   const visibleIds = new Set(candidates.map(row => row.id))
@@ -164,13 +304,8 @@ const WorkspacesDirectory = ({ onAccountChange }: { onAccountChange: () => void 
   const selectedDetail = selectedItem && detailFor(selectedItem)
 
   const acceptWorkspace = (workspace: WorkspaceApiResponse) => {
-    if (!directoryScope || directoryScope.account.aborted) return
+    if (!isCurrentDirectory()) return
     setSelectedItemId(workspace.id)
-    if (directoryScope.read.aborted) {
-      // A same-account refresh may have read the list before this write settled.
-      void loadWorkspaces()
-      return
-    }
     setWorkspaces(current => current.some(row => row.id === workspace.id)
       ? current.map(row => row.id === workspace.id
         ? { description: row.description, ...workspace }
@@ -178,11 +313,8 @@ const WorkspacesDirectory = ({ onAccountChange }: { onAccountChange: () => void 
       : [workspace, ...current])
   }
 
-  const refreshFromDirectory = () => {
-    if (directoryScope && !directoryScope.account.aborted) void loadWorkspaces()
-  }
-
   const openCreateDialog = (profile: WorkspaceProfile) => {
+    if (!isCurrentDirectory() || mutationPending.current || reviewRequired.current) return
     setMutationError(null)
     setCreating({ id: createWorkspaceId(), profile })
   }
@@ -192,7 +324,7 @@ const WorkspacesDirectory = ({ onAccountChange }: { onAccountChange: () => void 
     submittedDescription?: string | null,
     previous?: WorkspaceManagerItem
   ) => {
-    if (!directory || directory.aborted) return
+    if (!isCurrentDirectory()) return
     acceptWorkspace(workspace)
     setCreating(null)
     if (
@@ -212,9 +344,7 @@ const WorkspacesDirectory = ({ onAccountChange }: { onAccountChange: () => void 
   }
 
   const createWorkspace = async (name: string, description: string): Promise<void> => {
-    if (!directory || directory.aborted || !creating) return
-    setMutating(true)
-    setMutationError(null)
+    if (!creating || !beginMutation()) return
     try {
       const workspace = await api.upsertWorkspace(creating.id, {
         name,
@@ -224,9 +354,9 @@ const WorkspacesDirectory = ({ onAccountChange }: { onAccountChange: () => void 
       })
       finishMetadataSave(workspace, description || undefined)
     } catch (caught) {
-      setMutationError(errorText(caught))
+      if (isCurrentDirectory()) setMutationError(errorText(caught))
     } finally {
-      setMutating(false)
+      finishMutation()
     }
   }
 
@@ -234,9 +364,7 @@ const WorkspacesDirectory = ({ onAccountChange }: { onAccountChange: () => void 
     item: WorkspaceManagerItem,
     changes: Pick<WorkspacePatchRequest, "name" | "description">
   ): Promise<void> => {
-    if (!directory || directory.aborted) return
-    setMutating(true)
-    setMutationError(null)
+    if (!beginMutation()) return
     try {
       const workspace = await api.patchWorkspace(item.id, {
         ...changes,
@@ -244,9 +372,9 @@ const WorkspacesDirectory = ({ onAccountChange }: { onAccountChange: () => void 
       })
       finishMetadataSave(workspace, changes.description, item)
     } catch (caught) {
-      setMutationError(errorText(caught))
+      if (isCurrentDirectory()) setMutationError(errorText(caught))
     } finally {
-      setMutating(false)
+      finishMutation()
     }
   }
 
@@ -254,19 +382,46 @@ const WorkspacesDirectory = ({ onAccountChange }: { onAccountChange: () => void 
     item: WorkspaceManagerItem,
     archived: boolean
   ): Promise<void> => {
-    if (!directory || directory.aborted) return
-    setMutating(true)
-    setMutationError(null)
+    if (!directory || !beginMutation()) return
+    const controller = new AbortController()
+    lifecyclePending.current = { scope: directory.scope, controller }
     try {
-      const workspace = await api.patchWorkspace(item.id, {
-        archived,
-        version: item.version
-      })
+      const context = await createOwnedWorkspaceLifecycleContext(
+        item.id,
+        directory.scope,
+        controller.signal
+      )
+      if (!isCurrentDirectory()) return
+      const workspace = await context.setArchived(archived, item.version)
+      if (controller.signal.aborted) return
+      if (!isCurrentDirectory()) {
+        // The refreshed list may predate this commit. Read it again, never replay the write.
+        lifecyclePending.current = null
+        void loadWorkspaces(false)
+        return
+      }
       acceptWorkspace(workspace)
     } catch (caught) {
-      setMutationError(errorText(caught))
+      if (controller.signal.aborted) return
+      if (isAccountError(caught)) {
+        clearDirectory()
+        setError("Workspace access changed.")
+        return
+      }
+      // A failed write may have committed. Never replay its version or intent.
+      reviewRequired.current = directory.scope
+      if (!isCurrentDirectory()) {
+        void loadWorkspaces(false)
+        return
+      }
+      setNeedsReview(true)
+      setMutationError(LIFECYCLE_REVIEW_MESSAGE)
     } finally {
-      setMutating(false)
+      if (lifecyclePending.current?.controller === controller) {
+        lifecyclePending.current = null
+        mutationPending.current = false
+        setMutating(false)
+      }
     }
   }
 
@@ -283,7 +438,7 @@ const WorkspacesDirectory = ({ onAccountChange }: { onAccountChange: () => void 
           <div className="flex flex-wrap gap-2">
             <Button
               variant="secondary"
-              disabled={!directory || mutating}
+              disabled={loading || !!error || !directory || mutating || needsReview}
               icon={<Plus className="h-4 w-4" />}
               onClick={() => openCreateDialog("research")}
             >
@@ -291,7 +446,7 @@ const WorkspacesDirectory = ({ onAccountChange }: { onAccountChange: () => void 
             </Button>
             <Button
               variant="primary"
-              disabled={!directory || mutating}
+              disabled={loading || !!error || !directory || mutating || needsReview}
               icon={<Plus className="h-4 w-4" />}
               onClick={() => openCreateDialog("project")}
             >
@@ -386,7 +541,15 @@ const WorkspacesDirectory = ({ onAccountChange }: { onAccountChange: () => void 
               Reconnect to your tldw server to manage Workspaces.
             </Alert>
           </div>
-        ) : items.length === 0 ? (
+        ) : null}
+        <div
+          key={viewKey}
+          hidden={loading || !!error}
+          className="h-full min-h-0"
+          onClickCapture={guardDirectoryEvent}
+          onSubmitCapture={guardDirectoryEvent}
+        >
+          {!directory ? null : items.length === 0 ? (
           <>
             <WorkspaceReconciliationPanel
               serverWorkspaces={items}
@@ -450,58 +613,93 @@ const WorkspacesDirectory = ({ onAccountChange }: { onAccountChange: () => void 
                     )
                   }
                   onEdit={(item) => {
+                    if (!isCurrentDirectory() || mutationPending.current || reviewRequired.current) return
                     setMutationError(null)
                     setEditing({ item })
                   }}
                   onArchive={(item) => void updateArchived(item, true)}
                   onUnarchive={(item) => void updateArchived(item, false)}
                 />
-                {selectedItem && (selectedDetail?.context ? (
+                {selectedItem && (
+                  <div hidden={!selectedDetail?.context} className="min-h-0">
+
                   <WorkspaceProjectRootPanel
                     key={selectedItem.id}
                     item={selectedItem}
+                    signal={directory.request.signal}
+                    active={!!selectedDetail?.context && !loading && !error && isCurrentDirectory()}
                     onWorkspaceUpdated={acceptWorkspace}
-                    onRootsUpdated={refreshFromDirectory}
-                    onRefreshContext={refreshFromDirectory}
+                    onRootsUpdated={() => { if (isCurrentDirectory()) void loadWorkspaces(false) }}
+                    onRefreshContext={() => { if (isCurrentDirectory()) void loadWorkspaces() }}
                   />
-                ) : selectedDetail ? (
+                  </div>
+                )}
+                {selectedItem && !selectedDetail?.context && (selectedDetail ? (
+                  <>
+                  <p>Some Workspace details could not load.</p>
                   <Alert variant="warning" title={`Could not load details for ${selectedItem.name}`}
                     action={{ label: "Retry details", onClick: () => retry([selectedItem.id]) }} />
+                  </>
                 ) : <p role="status" className="p-4 text-sm text-text-muted">Loading Workspace details…</p>)}
               </div>
             )}
           </>
         )}
+        </div>
       </div>
 
-      {mutationError && !creating && !editing && (
-        <div className="border-t border-border p-3">
-          <Alert variant="error" title={mutationError} />
-        </div>
-      )}
+      {!loading &&
+        !error &&
+        mutationError &&
+        !creating &&
+        !editing && (
+          <div className="border-t border-border p-3">
+            <Alert
+              variant="error"
+              title={mutationError}
+              action={
+                needsReview
+                  ? {
+                      label: "Refresh and review",
+                      onClick: () => void loadWorkspaces()
+                    }
+                  : undefined
+              }
+            />
+          </div>
+        )}
 
-      <WorkspaceCreateDialog
-        open={creating != null}
-        profile={creating?.profile ?? "research"}
-        submitting={mutating}
-        error={mutationError}
-        onClose={() => {
-          setCreating(null)
-          setMutationError(null)
-        }}
-        onSubmit={createWorkspace}
-      />
-      <WorkspaceMetadataDialog
-        item={editing?.item ?? null}
-        descriptionDraft={editing?.descriptionDraft}
-        submitting={mutating}
-        error={mutationError}
-        onClose={() => {
-          setEditing(null)
-          setMutationError(null)
-        }}
-        onSubmit={updateWorkspaceMetadata}
-      />
+      <div
+        key={viewKey}
+        hidden={loading || !!error}
+        onClickCapture={guardDirectoryEvent}
+        onSubmitCapture={guardDirectoryEvent}
+      >
+        <WorkspaceCreateDialog
+          open={creating != null}
+          profile={creating?.profile ?? "research"}
+          submitting={mutating}
+          error={mutationError}
+          onClose={() => {
+            if (!isCurrentDirectory()) return
+            setCreating(null)
+            setMutationError(null)
+          }}
+          onSubmit={createWorkspace}
+        />
+        <WorkspaceMetadataDialog
+          item={editing?.item ?? null}
+          descriptionDraft={editing?.descriptionDraft}
+          submitting={mutating}
+          error={mutationError}
+          onClose={() => {
+            if (!isCurrentDirectory()) return
+            setEditing(null)
+            setMutationError(null)
+          }}
+          onSubmit={updateWorkspaceMetadata}
+        />
+      </div>
     </section>
   )
 }

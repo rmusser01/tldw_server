@@ -76,7 +76,6 @@ from tldw_Server_API.app.core.Utils.reminder_schedule import build_reminder_trig
 from .backends.base import BackendType, DatabaseBackend, DatabaseConfig, DatabaseError, UniqueConstraintError
 from .backends.factory import (
     DatabaseBackendFactory,
-    is_factory_managed_backend,
     release_managed_backend,
 )
 from .backends.pg_rls_policies import (
@@ -2098,12 +2097,12 @@ class CollectionsDatabase:
         """Release backend connections if this instance owns the backend."""
         if not self._owns_backend:
             return
-        self._owns_backend = False
-        if (
+        managed = (
             getattr(self._backend, "backend_type", None) == BackendType.SQLITE
-            and is_factory_managed_backend(self._backend)
-        ):
-            release_managed_backend(self._backend)
+            and release_managed_backend(self._backend)
+        )
+        self._owns_backend = False
+        if managed:
             return
         try:
             self._backend.get_pool().close_all()

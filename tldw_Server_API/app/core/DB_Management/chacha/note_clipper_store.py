@@ -26,7 +26,8 @@ class NoteClipperStore:
             f"SELECT * FROM notes WHERE {owner}deleted = ? AND id = "  # nosec B608 - fixed owner predicate and lock
             f"(SELECT note_id FROM note_clipper_documents WHERE {owner}clip_id = ? AND deleted = ?){lock}"
         )
-        note = conn.execute(query, (*params, False, *params, clip_id, False)).fetchone()
+        live = False if postgres else 0
+        note = conn.execute(query, (*params, live, *params, clip_id, live)).fetchone()
         if note is None:
             return None
         # Looked up on the db at call time, so an instance patch of the fetch still lands.

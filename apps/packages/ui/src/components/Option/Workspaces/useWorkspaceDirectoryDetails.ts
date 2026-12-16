@@ -1,18 +1,16 @@
 import { useEffect, useRef, useState } from "react"
-import { useTldwApiClient } from "@/hooks/useTldwApiClient"
-import type { ServicePromptRequestScope } from "@/services/tldw/domains/service-prompts"
-import type { WorkspaceApiResponse, WorkspaceContextResponse } from "@/services/tldw/domains/workspace-api"
+import type { OwnedWorkspaceDirectoryDetails } from "@/services/owned-workspace-opening"
+import type { WorkspaceApiResponse } from "@/services/tldw/domains/workspace-api"
 
-type Detail = { directory: AbortSignal; version: number; context: WorkspaceContextResponse | null }
+type Detail = { directory: AbortSignal; version: number; context: OwnedWorkspaceDirectoryDetails | null; error?: unknown }
 const MAX_REQUESTS = 4
 
 /** Fetch selected details, or scan the filtered candidates for their actual attention state. */
 export function useWorkspaceDirectoryDetails(
   wanted: WorkspaceApiResponse[],
   directory: AbortSignal | null,
-  requestScope: ServicePromptRequestScope | undefined
+  getContext?: (id: string, options: { signal: AbortSignal }) => Promise<OwnedWorkspaceDirectoryDetails>
 ) {
-  const api = useTldwApiClient()
   const [details, setDetails] = useState(new Map<string, Detail>())
   const pending = useRef(new Map<string, { controller: AbortController; version: number }>())
 
@@ -31,7 +29,7 @@ export function useWorkspaceDirectoryDetails(
   }, [directory])
 
   useEffect(() => {
-    if (!directory || directory.aborted || !requestScope) return
+    if (!getContext || !directory || directory.aborted) return
     const requests = pending.current
     const versions = new Map(wanted.map(({ id, version }) => [id, version]))
     for (const [id, request] of requests) {
@@ -46,17 +44,17 @@ export function useWorkspaceDirectoryDetails(
       if (requests.has(id) || (cached?.directory === directory && cached.version === version)) continue
       const controller = new AbortController()
       requests.set(id, { controller, version })
-      const finish = (context: WorkspaceContextResponse | null) => {
+      const finish = (context: OwnedWorkspaceDirectoryDetails | null, error?: unknown) => {
         if (controller.signal.aborted || directory.aborted) return
         requests.delete(id)
-        setDetails(previous => new Map(previous).set(id, { directory, version, context }))
+        setDetails(previous => new Map(previous).set(id, { directory, version, context, error }))
       }
-      void api.getWorkspaceContext(id, { signal: controller.signal, requestScope }).then(
-        context => finish(context?.workspace_id === id ? context : null),
-        () => finish(null)
+      void getContext(id, { signal: controller.signal }).then(
+        context => finish(context),
+        error => finish(null, error)
       )
     }
-  }, [api, details, directory, requestScope, wanted])
+  }, [getContext, details, directory, wanted])
 
   const retry = (ids: string[]) => setDetails(previous => {
     const next = new Map(previous)

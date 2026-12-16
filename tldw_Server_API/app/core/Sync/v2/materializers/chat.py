@@ -7,12 +7,17 @@ from typing import Any
 
 from loguru import logger
 
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.chacha.organization_sync_store import NotesOrganizationSyncStore
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
+    CharactersRAGDB,
+    KeywordPublicationBusyError,
+    KeywordPublicationCommittedCleanupError,
+)
 
 from ..errors import SyncMaterializationContractError
-from ..models import SyncDomain, SyncEnvelope, SyncEnvelopeCreate, SyncObjectState
+from ..models import SyncDomain, SyncEnvelope, SyncEnvelopeCreate, SyncObjectState, workspace_tags_ready
 from ..store import SyncV2Store
-from .base import MaterializationResult
+from .base import MaterializationResult, require_outside_product_publication
 from .guarded_product_mutation import GuardedProductMutation
 from .satisfied_tombstone import is_foreign_device_tombstone, satisfied_result, unheld_tombstone_outcome
 
@@ -57,6 +62,7 @@ class ChatConversationMaterializer:
             raise SyncMaterializationContractError()
         if envelope.domain != self.domain:
             return MaterializationResult(status="skipped")
+        require_outside_product_publication(self.note_db)
         if envelope.server_cursor is None:
             return MaterializationResult(
                 status="failed",
@@ -108,43 +114,55 @@ class ChatConversationMaterializer:
         object_revision = _next_object_revision(envelope, current_state)
         object_hash = envelope.payload_hash or ""
         try:
-            if envelope.operation == "upsert":
-                # The payload is the whole chat. One that names no assistant is a plain
-                # chat and is stored as one: an invented persona would not exist, and
-                # every persona check on the chat would then answer ``persona_not_found``.
-                payload = _conversation_payload(envelope.payload, self.note_db)
-                self.note_db.upsert_conversation_from_sync(
-                    conversation_id=object_id,
-                    title=payload.get("title"),
-                    sync_client_id=_projection_client_id(self.note_db),
-                    object_revision=object_revision,
-                    object_hash=object_hash,
-                    root_id=payload.get("root_id"),
-                    created_at=payload.get("created_at"),
-                    assistant_kind=payload.get("assistant_kind"),
-                    assistant_id=payload.get("assistant_id"),
-                    character_id=payload.get("character_id"),
-                    persona_memory_mode=payload.get("persona_memory_mode"),
-                    state=payload.get("state"),
-                    topic_label=payload.get("topic_label"),
-                    cluster_id=payload.get("cluster_id"),
-                    source=payload.get("source"),
-                    external_ref=payload.get("external_ref"),
-                    rating=payload.get("rating"),
-                    scope_type=payload.get("scope_type"),
-                    workspace_id=payload.get("workspace_id"),
-                )
-                deleted = False
-            elif envelope.operation == "tombstone":
-                self.note_db.tombstone_conversation_from_sync(
-                    conversation_id=object_id,
-                    sync_client_id=_projection_client_id(self.note_db),
-                    object_revision=object_revision,
-                    object_hash=object_hash,
-                )
-                deleted = True
-            else:
-                raise ValueError(f"Unsupported chat.conversation operation: {envelope.operation}")
+            try:
+                if envelope.device_id == "server-origin" and envelope.routing_metadata.get("source") == "workspace-auto-tag":
+                    # A dependency witness, never authority to reconstruct a native chat.
+                    dataset = store.get_dataset(envelope.dataset_id)
+                    if (dataset is None or not workspace_tags_ready(dataset)
+                            or dataset.owner_user_id != self.note_db.owner_user_id
+                            or envelope.operation != "upsert" or envelope.payload.get("workspace_id") != dataset.workspace_id):
+                        raise ValueError("Workspace tag parent changed")
+                    with self.note_db._keyword_publication() as conn:
+                        NotesOrganizationSyncStore(self.note_db).require_workspace_tag_subject(
+                            conn, object_id, envelope.payload,
+                        )
+                elif envelope.operation == "upsert":
+                    # The payload is the whole chat. One that names no assistant is a plain
+                    # chat and is stored as one: an invented persona would not exist, and
+                    # every persona check on the chat would then answer ``persona_not_found``.
+                    payload = _conversation_payload(envelope.payload, self.note_db)
+                    self.note_db.upsert_conversation_from_sync(
+                        conversation_id=object_id,
+                        title=payload.get("title"),
+                        created_at=payload.get("created_at"),
+                        sync_client_id=_projection_client_id(self.note_db),
+                        object_revision=object_revision,
+                        object_hash=object_hash,
+                        root_id=payload.get("root_id"),
+                        assistant_kind=payload.get("assistant_kind"),
+                        assistant_id=payload.get("assistant_id"),
+                        character_id=payload.get("character_id"),
+                        persona_memory_mode=payload.get("persona_memory_mode"),
+                        state=payload.get("state"),
+                        topic_label=payload.get("topic_label"),
+                        cluster_id=payload.get("cluster_id"),
+                        source=payload.get("source"),
+                        external_ref=payload.get("external_ref"),
+                        rating=payload.get("rating"),
+                        scope_type=payload.get("scope_type"),
+                        workspace_id=payload.get("workspace_id"),
+                    )
+                elif envelope.operation == "tombstone":
+                    self.note_db.tombstone_conversation_from_sync(
+                        conversation_id=object_id,
+                        sync_client_id=_projection_client_id(self.note_db),
+                        object_revision=object_revision,
+                        object_hash=object_hash,
+                    )
+                else:
+                    raise ValueError(f"Unsupported chat.conversation operation: {envelope.operation}")
+            except KeywordPublicationCommittedCleanupError:
+                logger.warning("Chat conversation product projection committed but checkout cleanup failed")
 
             _record_applied_state(
                 store=store,
@@ -153,7 +171,7 @@ class ChatConversationMaterializer:
                 server_cursor=envelope.server_cursor,
                 object_revision=object_revision,
                 object_hash=object_hash,
-                deleted=deleted,
+                deleted=envelope.operation == "tombstone",
             )
         except Exception as exc:
             logger.warning(
@@ -162,16 +180,18 @@ class ChatConversationMaterializer:
                 envelope.object_id,
                 type(exc).__name__,
             )
+            error_code = "sync_projection_busy" if isinstance(exc, KeywordPublicationBusyError) else "chat_projection_failed"
+            error_message = _safe_error_message(exc)
             store.mark_envelope_apply_status(
                 envelope.server_cursor,
                 apply_status="failed",
-                apply_error_code="chat_projection_failed",
-                apply_error_message=_safe_error_message(exc),
+                apply_error_code=error_code,
+                apply_error_message=error_message,
             )
             return MaterializationResult(
                 status="failed",
-                error_code="chat_projection_failed",
-                message=_safe_error_message(exc),
+                error_code=error_code,
+                message=error_message,
             )
 
         return MaterializationResult(status="applied")
@@ -195,17 +215,26 @@ class ChatConversationMaterializer:
 
         object_revision = _next_object_revision(envelope, None)
         object_hash = envelope.payload_hash or ""
+
+        def delete_copy() -> str:
+            # Keep the actual outcome even if the confirmed product commit's cleanup fails.
+            outcome = None
+            try:
+                with self.note_db._keyword_publication():
+                    outcome = self.note_db.tombstone_unsynced_conversation_from_sync(
+                        conversation_id=object_id,
+                        sync_client_id=_projection_client_id(self.note_db),
+                        object_revision=object_revision,
+                        object_hash=object_hash,
+                    )
+            except KeywordPublicationCommittedCleanupError:
+                if outcome is None:
+                    raise
+                logger.warning("Chat conversation tombstone product transaction committed but checkout cleanup failed")
+            return outcome
+
         try:
-            outcome = unheld_tombstone_outcome(
-                store,
-                envelope,
-                delete_copy=lambda: self.note_db.tombstone_unsynced_conversation_from_sync(
-                    conversation_id=object_id,
-                    sync_client_id=_projection_client_id(self.note_db),
-                    object_revision=object_revision,
-                    object_hash=object_hash,
-                ),
-            )
+            outcome = unheld_tombstone_outcome(store, envelope, delete_copy=delete_copy)
             if outcome == "foreign":
                 conflict = _conflict_result(
                     reason="missing_server_object",
@@ -237,16 +266,18 @@ class ChatConversationMaterializer:
                 envelope.object_id,
                 type(exc).__name__,
             )
+            error_code = "sync_projection_busy" if isinstance(exc, KeywordPublicationBusyError) else "chat_projection_failed"
+            error_message = _safe_error_message(exc)
             store.mark_envelope_apply_status(
                 server_cursor,
                 apply_status="failed",
-                apply_error_code="chat_projection_failed",
-                apply_error_message=_safe_error_message(exc),
+                apply_error_code=error_code,
+                apply_error_message=error_message,
             )
             return MaterializationResult(
                 status="failed",
-                error_code="chat_projection_failed",
-                message=_safe_error_message(exc),
+                error_code=error_code,
+                message=error_message,
             )
         return satisfied_result(envelope)
 

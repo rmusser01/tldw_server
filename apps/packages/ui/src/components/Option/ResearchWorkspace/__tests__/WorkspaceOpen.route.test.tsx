@@ -55,6 +55,18 @@ const boundary = vi.hoisted(() => ({
   userId: "1",
   scopeKey: "alice-open-scope",
 }));
+vi.mock("@/services/owned-workspace-opening", async (original) => ({
+  ...(await original<typeof import("@/services/owned-workspace-opening")>()),
+  createOwnedWorkspaceDirectoryContext: async () => ({
+    scope: {
+      serverBase: "https://open.example.test",
+      principalId: boundary.userId,
+      organizationId: null,
+    },
+    list: boundary.api.listWorkspaces,
+    getContext: boundary.api.getWorkspaceContext,
+  }),
+}));
 vi.mock("@/hooks/useTldwApiClient", () => ({
   useTldwApiClient: () => boundary.api,
 }));

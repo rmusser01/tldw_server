@@ -14,6 +14,9 @@ beforeEach(async () => {
   workspacePersistWriterInternals.cancelPendingWrite();
   localStorage.clear();
   useWorkspaceStore.setState(useWorkspaceStore.getInitialState(), true);
+  // A reset closes the persistence gate until the local store has loaded.
+  await useWorkspaceStore.persist.rehydrate();
+  expect(useWorkspaceStore.getState().storeHydrated).toBe(true);
   await flushWorkspacePersistence();
 });
 

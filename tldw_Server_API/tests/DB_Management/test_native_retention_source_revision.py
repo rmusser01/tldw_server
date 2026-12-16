@@ -117,7 +117,7 @@ def test_nonordinary_or_wrong_owned_source_refuses_without_writes(native_fork_db
             def fail(*args, **kwargs):
                 raise RuntimeError("held cascade")
 
-            monkeypatch.setattr(db, "soft_delete_conversation", fail)
+            monkeypatch.setattr(db.conversation_store, "_soft_delete_conversation", fail)
             with pytest.raises(Exception, match="workspace_delete_incomplete"):
                 db.workspace_store.delete_workspace("workspace", expected_version=1)
     before = dict(db.execute_query("SELECT * FROM conversations WHERE id = ?", (cid,)).fetchone())

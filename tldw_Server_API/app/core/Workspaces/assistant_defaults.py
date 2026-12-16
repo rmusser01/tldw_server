@@ -23,6 +23,14 @@ from tldw_Server_API.app.core.Workspaces.workspace_schemas import (
 WorkspacePersonaProfileCache = dict[tuple[str, str, bool], dict[str, Any] | None]
 
 
+class WorkspaceNotFound(HTTPException):
+    """Distinguish a missing Workspace from a missing Persona during creation."""
+
+    def __init__(self) -> None:
+        """Preserve the initial lookup's public 404 response."""
+        super().__init__(status_code=404, detail="Workspace not found")
+
+
 class WorkspaceDefaultUnavailable(HTTPException):
     """Preserve legacy HTTP behavior while exposing a bounded typed reason."""
 
@@ -175,7 +183,7 @@ def require_workspace_for_chat_creation(
     connection_kwargs = {"conn": conn, "for_update": True} if conn is not None else {}
     workspace = db.workspace_store.get_workspace(workspace_id, **connection_kwargs)
     if workspace is None or workspace.get("deleted"):
-        raise HTTPException(status_code=404, detail="Workspace not found")
+        raise WorkspaceNotFound()
     return workspace
 
 

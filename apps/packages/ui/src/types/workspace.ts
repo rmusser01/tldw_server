@@ -658,6 +658,7 @@ export interface WorkspaceNote extends KnowledgeNoteHead {
   keywords: string[]
   version?: number // For optimistic locking on updates
   isDirty: boolean // Has unsaved changes
+  createUncertain?: boolean // A create may have committed despite a missing response.
 }
 
 export const DEFAULT_WORKSPACE_NOTE: WorkspaceNote = {

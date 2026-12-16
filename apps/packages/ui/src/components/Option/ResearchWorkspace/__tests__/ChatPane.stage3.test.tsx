@@ -697,6 +697,7 @@ describe("ChatPane Stage 3 adaptive mode controls and settings", () => {
         ({
           ...workspaceStoreState,
           ...createSourcesSlice(set, get),
+          activeWorkspaceOrigin: { kind: "legacy-local" },
           sources: [source, original],
           selectedSourceIds: [source.id]
         }) as unknown as WorkspaceState

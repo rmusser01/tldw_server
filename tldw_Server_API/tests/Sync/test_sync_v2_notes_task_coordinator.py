@@ -9,7 +9,10 @@ from typing import Any, cast
 from uuid import UUID
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
+from tldw_Server_API.app.api.v1.endpoints import notes_tasks
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     ConflictError,
@@ -66,7 +69,7 @@ from tldw_Server_API.app.core.Sync.v2.store import SyncV2Store
 
 pytestmark = pytest.mark.unit
 
-OWNER_ID = "coordinator-owner"
+OWNER_ID = "930014"
 DATASET_ID = "coordinator-dataset"
 NOTE_ID = "11111111-1111-4111-8111-111111111111"
 
@@ -453,15 +456,46 @@ def test_ready_server_capture_appends_task_and_activity_as_one_group(
             (json.dumps(active_metadata), dataset.dataset_id),
         )
 
-        completed = task_service.update_task(
-            db=note_db,
+        capture = NotesTaskCoordinator.capture
+
+        def capture_without_product_transaction(coordinator, plan, *, source):
+            assert not note_db.get_connection().in_transaction
+            return capture(coordinator, plan, source=source)
+
+        async def fixture_user():
+            return notes_tasks.User(id=int(OWNER_ID), username="coordinator-owner", is_admin=True)
+
+        class AllowRateLimiter:
+            async def check_user_rate_limit(self, *_args):
+                return True, {}
+
+        app = FastAPI()
+        app.include_router(notes_tasks.router, prefix="/api/v1/notes")
+        app.dependency_overrides[notes_tasks.get_request_user] = fixture_user
+        app.dependency_overrides[notes_tasks.get_chacha_db_for_user] = lambda: note_db
+        app.dependency_overrides[notes_tasks.get_rate_limiter_dep] = AllowRateLimiter
+        app.dependency_overrides[notes_tasks.get_notes_task_service] = lambda: task_service
+        with monkeypatch.context() as patch:
+            patch.setattr(NotesTaskCoordinator, "capture", capture_without_product_transaction)
+            with TestClient(app) as client:
+                response = client.post(
+                    "/api/v1/notes/tasks/status",
+                    json={"updates": [{
+                        "task_id": str(projected_task["id"]),
+                        "expected_task_version": int(projected_task["version"]),
+                        "expected_note_version": int(projected_note["version"]),
+                        "status": "done",
+                    }]},
+                )
+        assert response.status_code == 200, response.text
+        assert response.json()["tasks"][0]["status"] == "done"
+        completed = note_db.get_task(
+            owner_user_id=OWNER_ID,
+            dataset_id=dataset.dataset_id,
             task_id=str(projected_task["id"]),
-            expected_task_version=int(projected_task["version"]),
-            expected_note_version=int(projected_note["version"]),
-            actor=TaskActor(actor_type="user", actor_id=OWNER_ID),
-            status="done",
         )
         completed_note = note_db.get_note_by_id(NOTE_ID)
+        assert completed is not None
         assert completed_note is not None
         assert completed["status"] == "done"
         assert "- [x] Task 2 @priority(medium)" in completed_note["content"]

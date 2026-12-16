@@ -816,6 +816,7 @@ const SimpleChatInput = React.forwardRef<WorkspaceComposer, {
   onDraftChange?: (value: string, origin?: "edit" | "submit") => void
   getSubmitLease?: () => () => boolean
   draft?: string
+  ownedDraft?: boolean
   slashCommands?: Array<{ name: string; description: string }>
 }>(function SimpleChatInput({
   onSubmit,
@@ -834,6 +835,7 @@ const SimpleChatInput = React.forwardRef<WorkspaceComposer, {
   onDraftChange,
   getSubmitLease,
   draft,
+  ownedDraft = false,
   slashCommands = []
 }, ref) {
   const { t } = useTranslation(["playground", "common"])
@@ -843,6 +845,8 @@ const SimpleChatInput = React.forwardRef<WorkspaceComposer, {
   const [slashMenuIndex, setSlashMenuIndex] = React.useState(0)
   const inputRef = React.useRef<InputRef>(null)
   const valueRef = React.useRef("")
+  const submissionInFlightRef = React.useRef(false)
+  const [submitting, setSubmitting] = React.useState(false)
   React.useLayoutEffect(() => {
     valueRef.current = value
   })
@@ -896,6 +900,7 @@ const SimpleChatInput = React.forwardRef<WorkspaceComposer, {
     const trimmed = submittedValue.trim()
     if (
       !trimmed ||
+      submissionInFlightRef.current ||
       isLoading ||
       isPreparingContext ||
       isChatUnavailable ||
@@ -905,18 +910,28 @@ const SimpleChatInput = React.forwardRef<WorkspaceComposer, {
     }
     const isCurrent = getSubmitLease?.() ?? (() => true)
     if (!isCurrent()) return
-    updateValue("", "submit")
+    submissionInFlightRef.current = true
+    setSubmitting(true)
+    if (!ownedDraft) updateValue("", "submit")
     setShowSlashMenu(false)
     try {
       const result = await onSubmit(trimmed)
-      if (isCurrent() && !shouldClearSubmittedDraft(result) && valueRef.current === "") {
+      if (!isCurrent()) return
+      if (ownedDraft) {
+        if (shouldClearSubmittedDraft(result) && valueRef.current === submittedValue) {
+          updateValue("", "submit")
+        }
+      } else if (!shouldClearSubmittedDraft(result) && valueRef.current === "") {
         updateValue(submittedValue, "submit")
       }
     } catch (error) {
-      if (isCurrent() && valueRef.current === "") {
+      if (isCurrent() && !ownedDraft && valueRef.current === "") {
         updateValue(submittedValue, "submit")
       }
       throw error
+    } finally {
+      submissionInFlightRef.current = false
+      setSubmitting(false)
     }
   }
 
@@ -1047,7 +1062,9 @@ const SimpleChatInput = React.forwardRef<WorkspaceComposer, {
           ) : (
             <button
               type="submit"
+              aria-busy={submitting}
               disabled={
+                submitting ||
                 !value.trim() ||
                 isPreparingContext ||
                 isChatUnavailable ||
@@ -1069,7 +1086,7 @@ const SimpleChatInput = React.forwardRef<WorkspaceComposer, {
                   : t("common:send", "Send")
               }
             >
-              {isPreparingContext ? (
+              {submitting || isPreparingContext ? (
                 <Loader2 className="h-5 w-5 animate-spin" />
               ) : (
                 <ArrowUp className="h-5 w-5" />
@@ -1153,7 +1170,57 @@ interface ChatPaneProps {
   onRequestChat?: () => void
 }
 
-export const ChatPane: React.FC<ChatPaneProps> = ({
+const chatPaneScopeKey = (
+  state: Pick<
+    ReturnType<typeof useWorkspaceStore.getState>,
+    "activeWorkspaceOrigin" | "workspaceId" | "workspaceChatReferenceId"
+  >
+): string => {
+  const origin = state.activeWorkspaceOrigin
+  if (origin?.kind !== "server-owned") return "legacy-local"
+  return JSON.stringify([
+    origin.scope.serverBase,
+    origin.scope.principalId,
+    origin.scope.organizationId,
+    state.workspaceId,
+    state.workspaceChatReferenceId
+  ])
+}
+
+const clearChatPaneHistory = () => {
+  const chat = useStoreMessageOption.getState()
+  chat.setMessages([])
+  chat.setHistory([])
+  chat.setHistoryId(null, { preserveServerChatId: true })
+  chat.setServerChatId(null)
+  chat.setStreaming(false)
+  chat.setIsProcessing(false)
+}
+
+export const ChatPane: React.FC<ChatPaneProps> = (props) => {
+  const scopeKey = useWorkspaceStore(chatPaneScopeKey)
+  const [preparedScopeKey, setPreparedScopeKey] = React.useState<string | null>(
+    scopeKey === "legacy-local" ? scopeKey : null
+  )
+
+  React.useLayoutEffect(() => {
+    if (preparedScopeKey === scopeKey) return
+    // The message hook uses a global store. Clear it before mounting the next
+    // scope's hook, so its initial render/effects cannot consume old history.
+    clearChatPaneHistory()
+    setPreparedScopeKey(scopeKey)
+  }, [preparedScopeKey, scopeKey])
+
+  React.useLayoutEffect(() => {
+    if (scopeKey === "legacy-local") return
+    return clearChatPaneHistory
+  }, [scopeKey])
+
+  if (preparedScopeKey !== scopeKey) return null
+  return <ChatPaneContent key={scopeKey} {...props} />
+}
+
+const ChatPaneContent: React.FC<ChatPaneProps> = ({
   provenanceEnabled = true,
   statusGuardrailsEnabled = true,
   researchWorkspaceCapabilities,
@@ -1196,6 +1263,27 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     Boolean(s.serverWorkspace || s.currentNote?.serverWorkspaceId)
   )
   const workspaceId = useWorkspaceStore((s) => s.workspaceId)
+  const activeWorkspaceOrigin = useWorkspaceStore((s) => s.activeWorkspaceOrigin)
+  const isOwnedWorkspace = activeWorkspaceOrigin?.kind === "server-owned"
+  const ownedWorkspaceComposer = useWorkspaceStore((s) => s.ownedWorkspaceComposer)
+  const setOwnedWorkspaceComposer = useWorkspaceStore(
+    (s) => s.setOwnedWorkspaceComposer
+  )
+  const scopeKey = useWorkspaceStore(chatPaneScopeKey)
+  const mountedRef = React.useRef(false)
+  React.useLayoutEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+  const isCurrentComposerScope = React.useCallback(
+    () =>
+      mountedRef.current &&
+      (!isOwnedWorkspace ||
+        chatPaneScopeKey(useWorkspaceStore.getState()) === scopeKey),
+    [isOwnedWorkspace, scopeKey]
+  )
   const storeHydrated = useWorkspaceStore((s) => s.storeHydrated)
   const workspaceChatReferenceId = useWorkspaceStore(
     (s) => s.workspaceChatReferenceId
@@ -1381,7 +1469,8 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       session: Parameters<typeof saveWorkspaceChatSession>[1],
       clear = false
     ) => {
-      if (!owner.isCurrent()) return
+      if (isOwnedWorkspace || useWorkspaceStore.getState().activeWorkspaceOrigin?.kind === "server-owned" ||
+          !owner.isCurrent()) return
       try {
         const captured = { ...owner, clear }
         if (checkpoint.active) {
@@ -1407,6 +1496,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     [
       checkpoint.active,
       getWorkspaceChatSession,
+      isOwnedWorkspace,
       messageApi,
       saveWorkspaceChatSession,
       t,
@@ -1962,7 +2052,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const skipLegacySave = React.useRef(false)
   React.useLayoutEffect(() => {
     setSubmitError(null)
-    if (checkpoint.active || !workspaceId || storeHydrated === false) return
+    if (isOwnedWorkspace || checkpoint.active || !workspaceId || storeHydrated === false) return
     // The first render after a switch still carries the outgoing chat's rows.
     skipLegacySave.current = true
     const nextSession = getWorkspaceChatSession(workspaceSessionId)
@@ -1974,6 +2064,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     setStreaming(false)
     setIsProcessing(false)
   }, [
+    isOwnedWorkspace,
     checkpoint.active,
     getWorkspaceChatSession,
     setHistory,
@@ -1988,7 +2079,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   ])
 
   React.useLayoutEffect(() => {
-    if (chat.temporaryChat || !workspaceId || storeHydrated === false) return
+    if (isOwnedWorkspace || chat.temporaryChat || !workspaceId || storeHydrated === false) return
     if (skipLegacySave.current) {
       skipLegacySave.current = false
       return
@@ -1996,7 +2087,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     const owner = checkpoint.active ? captureNativeReferenceOwner() : captureChatReferenceOwner()
     if (owner) saveOwnedChatSession(owner, { messages, history, historyId, serverChatId })
   }, [
-    captureChatReferenceOwner, captureNativeReferenceOwner, chat.temporaryChat, checkpoint.active, history, historyId,
+    isOwnedWorkspace, captureChatReferenceOwner, captureNativeReferenceOwner, chat.temporaryChat, checkpoint.active, history, historyId,
     messages, saveOwnedChatSession, serverChatId, storeHydrated, workspaceId, workspaceSessionId
   ])
 
@@ -2253,6 +2344,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             }
           })
         )
+        if (!isCurrentComposerScope()) return messageWithResponsePreset
 
         assertCurrent()
         const captureFailure = detailResults.find(
@@ -2327,6 +2419,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           `${t("playground:chat.fullSourceContextQuestionLabel", "User question")}: ${message}`
         ].join("\n")
       } catch (reason) {
+        if (!isCurrentComposerScope()) return messageWithResponsePreset
         assertCurrent()
         if (queryableSelectedSources.some((source) => source.webCapture))
           throw reason
@@ -2338,11 +2431,12 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         )
         return messageWithResponsePreset
       } finally {
-        setPreparingSourceContext(false)
+        if (isCurrentComposerScope()) setPreparingSourceContext(false)
       }
     },
     [
       includeFullSourceContents,
+      isCurrentComposerScope,
       messageApi,
       queryableSelectedSources,
       t,
@@ -2363,10 +2457,11 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   }, [responseLength, responseStyle])
 
   const handleSubmit = async (message: string): Promise<boolean> => {
-    if (preparingSourceContext || selectedModelIsLoading) return false
+    if (!isCurrentComposerScope() || preparingSourceContext || selectedModelIsLoading) return false
     const durableCheckpoint = checkpoint.active && !chat.temporaryChat
     if (durableCheckpoint && (!storeHydrated || !workspaceId || !workspaceChatReferenceId || checkpoint.restoring)) return false
-    const isCurrent = checkpoint.fence()
+    const checkpointCurrent = checkpoint.fence()
+    const isCurrent = () => isCurrentComposerScope() && checkpointCurrent()
     const viewIsCurrent = checkpoint.controller?.fence() ?? (() => true)
     const reprepareUUID = pendingReprepareUUID.current
     const reference = checkpointController?.getReference()
@@ -4021,8 +4116,11 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           <SimpleChatInput
             key={workspaceSessionId}
             ref={composerRef}
-            draft={checkpoint.active ? composerDraft : undefined}
-            onDraftChange={checkpoint.active ? setComposerDraft : undefined}
+            ownedDraft={isOwnedWorkspace}
+            draft={isOwnedWorkspace ? ownedWorkspaceComposer : checkpoint.active ? composerDraft : undefined}
+            onDraftChange={isOwnedWorkspace ? (value) => {
+              if (isCurrentComposerScope()) setOwnedWorkspaceComposer(value)
+            } : checkpoint.active ? setComposerDraft : undefined}
             getSubmitLease={checkpoint.fence}
             composerTools={
               <>

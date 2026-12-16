@@ -4,6 +4,7 @@ import { URL } from "node:url"
 import { TextDecoder } from "node:util"
 import vm from "node:vm"
 import ts from "typescript"
+import { initialOwnedWorkspaceState } from "../workspace-slices/owned-workspace-slice"
 import {
   buildResearchWorkspaceMigrationPlan,
   runResearchWorkspaceMigration,
@@ -103,6 +104,7 @@ const actualWorkspaceConsumer = (storage: Pick<Storage, "getItem" | "setItem" | 
     variableDeclarations(readSource("../../types/workspace-assistant-defaults.ts"), (name) => name === "normalizeWorkspaceAssistantDefaults") + "\n" +
     variableDeclarations(readSource("../workspace-chat-session-key.ts"), () => true)
   const context = vm.createContext({ console, TextEncoder, TextDecoder, structuredClone, localStorage: storage,
+    initialOwnedWorkspaceState,
     window: { localStorage: storage, dispatchEvent: () => true }, process: { env: { NODE_ENV: "production" } },
     WORKSPACE_STORAGE_KEY: "tldw-workspace", isWorkspaceBroadcastSyncEnabled: () => false,
     buildResearchWorkspaceMigrationTombstoneKey: (id: string) => `tldw:research-workspace:migration:tombstone:${encodeURIComponent(id)}`

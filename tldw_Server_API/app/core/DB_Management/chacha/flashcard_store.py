@@ -57,7 +57,10 @@ from tldw_Server_API.app.core.Flashcards.scheduler_sm2 import (
     scheduler_settings_to_json,
     to_iso_z,
 )
-from tldw_Server_API.app.core.Utils.keyword_identity import dedupe_keywords
+from tldw_Server_API.app.core.Utils.keyword_identity import normalize_keyword_identity
+
+from .keyword_publication import keyword_publication, require_keyword_publication
+
 
 FLASHCARD_EXPORT_PAGE_SIZE = 256
 _OWNED_DECK_SELECT = (
@@ -67,6 +70,8 @@ _OWNED_DECK_SELECT = (
 _DECK_PAGE_ORDER = " ORDER BY name, id LIMIT ? OFFSET ?"
 
 _STUDY_PACK_JSON_FIELDS = ['source_bundle_json', 'generation_options_json']
+
+_FlashcardKeywordSnapshot = dict[int, tuple[list[str] | None, dict[int, str]]]
 
 _SUGGESTION_SNAPSHOT_JSON_FIELDS = ('payload_json', 'user_selection_json')
 
@@ -370,7 +375,7 @@ class FlashcardStore:
                     now,
                     self._ctx.client_id,
                     1,
-                    False,
+                    False if self._ctx.backend_type == BackendType.POSTGRESQL else 0,
                 )
 
                 if self._ctx.backend_type == BackendType.POSTGRESQL:
@@ -1238,11 +1243,6 @@ class FlashcardStore:
         except sqlite3.Error as exc:
             raise CharactersRAGDBError(f"Failed to delete flashcard template: {exc}") from exc  # noqa: TRY003
 
-    def _get_flashcard_id_from_uuid(self, conn: sqlite3.Connection, card_uuid: str) -> int | None:
-        owner, params = self._flashcard_owner_filter()
-        row = conn.execute("SELECT id FROM flashcards WHERE uuid = ? AND deleted = 0" + owner, (card_uuid, *params)).fetchone()  # nosec B608 -- Fixed owner clause, bound values.
-        return int(row["id"]) if row else None
-
     def _require_live_card_deck(self, conn: Any, deck_id: Any, workspace_id: str | None) -> None:
         """Validate the optional card destination while the write transaction owns it."""
         if deck_id is None:
@@ -1259,21 +1259,13 @@ class FlashcardStore:
             raise InputError("Deck does not belong to the requested workspace")
 
     @contextlib.contextmanager
-    def _creation_transaction(self) -> Iterator[Any]:
-        """Roll back this creation even if an enclosing transaction handles its error."""
-        with self._ctx.transaction(preserve_existing=True) as conn:
-            conn.execute("SAVEPOINT flashcard_creation")
-            try:
-                yield conn
-            except BaseException:
-                conn.execute("ROLLBACK TO SAVEPOINT flashcard_creation")
-                raise
-            finally:
-                conn.execute("RELEASE SAVEPOINT flashcard_creation")
-
-    @contextlib.contextmanager
     def _flashcard_write_transaction(self) -> Iterator[Any]:
-        """Isolate a card write even when a caller catches its error inside a larger transaction."""
+        """Join an admitted publication or isolate an ordinary card write with a savepoint."""
+        if getattr(self._ctx.connection_state(), "publication_admission", None) is not None:
+            # A failed join marks the entire publication rollback-only, even if caught.
+            with keyword_publication(self._ctx.db) as conn:
+                yield conn
+            return
         with self._ctx.transaction(preserve_existing=True) as conn:
             conn.execute("SAVEPOINT flashcard_write")
             try:
@@ -1283,6 +1275,36 @@ class FlashcardStore:
                 raise
             finally:
                 conn.execute("RELEASE SAVEPOINT flashcard_write")
+
+    def _get_flashcard_id_from_uuid(self, conn: Any, card_uuid: str) -> int:
+        owner, params = self._flashcard_owner_filter()
+        row = conn.execute(
+            "SELECT id FROM flashcards WHERE uuid = ? AND deleted = 0" + owner,  # nosec B608
+            (card_uuid, *params),
+        ).fetchone()
+        if row is None:
+            raise CharactersRAGDBError("Flashcard insert did not produce an active row")  # noqa: TRY003
+        return int(row["id"])
+
+    def _flashcard_flag(self, value: Any) -> bool | int:
+        return bool(value) if self._ctx.backend_type == BackendType.POSTGRESQL else int(bool(value))
+
+    @staticmethod
+    def _parse_flashcard_tags(value: Any) -> list[str]:
+        if isinstance(value, str):
+            try:
+                value = json.loads(value)
+            except (ValueError, RecursionError):
+                raise InputError("Flashcard tags must be a list of strings") from None  # noqa: TRY003
+        if value is None:
+            return []
+        if not isinstance(value, list) or not all(isinstance(tag, str) for tag in value):
+            raise InputError("Flashcard tags must be a list of strings")  # noqa: TRY003
+        return value
+
+    @staticmethod
+    def _keyword_tags_json(desired: list[dict[str, Any]]) -> str:
+        return json.dumps([row["keyword"] for row in desired])
 
     def add_flashcard(self, card_data: dict[str, Any]) -> str:
         """
@@ -1303,6 +1325,7 @@ class FlashcardStore:
             notes=notes,
         )
         is_cloze = 1 if card_data.get('is_cloze') else 0
+        tag_data = card_data.get("tags", card_data.get("tags_json"))
         source_ref_type = card_data.get('source_ref_type', 'manual')
         source_ref_id = card_data.get('source_ref_id')
         conversation_id = self._ctx.normalize_nullable_text(card_data.get('conversation_id'))
@@ -1340,9 +1363,12 @@ class FlashcardStore:
         if reverse_flag is None:
             reverse_flag = 1 if model_type == 'basic_reverse' else 0
         try:
-            with self._flashcard_write_transaction() as conn:
+            scope = keyword_publication(self._ctx.db) if tag_data is not None else self._flashcard_write_transaction()
+            with scope as conn:
                 self._require_live_card_deck(conn, deck_id, card_data.get("workspace_id"))
-                tags_json, keyword_ids = self._creation_tags(conn, card_data)
+                desired = None if tag_data is None else self._ctx.db.keyword_store.resolve_desired_keywords(
+                    conn, self._parse_flashcard_tags(tag_data),
+                )
                 insert_sql = (
                     """
                     INSERT INTO flashcards(
@@ -1365,8 +1391,8 @@ class FlashcardStore:
                     front_search,
                     back_search,
                     notes_search,
-                    bool(is_cloze),
-                    tags_json,
+                    self._flashcard_flag(is_cloze),
+                    None if desired is None else self._keyword_tags_json(desired),
                     source_ref_type,
                     source_ref_id,
                     conversation_id,
@@ -1379,19 +1405,21 @@ class FlashcardStore:
                     last_reviewed_at,
                     now,
                     now,
-                    False,
+                    self._flashcard_flag(False),
                     self._ctx.client_id,
                     1,
                     model_type,
-                    bool(reverse_flag),
+                    self._flashcard_flag(reverse_flag),
                     queue_state,
                     step_index,
                     suspended_reason,
                 )
 
-                conn.execute(insert_sql, params)
-                if keyword_ids:
-                    self._link_created_flashcard(conn, uuid_val, keyword_ids)
+                cursor = conn.execute(insert_sql, params)
+                if desired is not None:
+                    if cursor.rowcount != 1:
+                        raise CharactersRAGDBError("Flashcard insert affected no row")  # noqa: TRY003
+                    self._replace_flashcard_keyword_links(conn, self._get_flashcard_id_from_uuid(conn, uuid_val), desired)
                 referenced = extract_flashcard_asset_uuids(front, back, extra, notes)
                 if referenced:
                     self._reconcile_flashcard_assets_locked(conn, uuid_val, referenced)
@@ -1409,8 +1437,11 @@ class FlashcardStore:
         provided, it will be inferred from is_cloze/reverse similar to add_flashcard().
         """
         uuids: list[str] = []
+        tag_data = [card.get("tags", card.get("tags_json")) for card in cards]
+        tagging = any(tags is not None for tags in tag_data)
         try:
-            with self._flashcard_write_transaction() as conn:
+            scope = keyword_publication(self._ctx.db) if tagging else self._flashcard_write_transaction()
+            with scope as conn:
                 insert_sql = (
                     """
                     INSERT INTO flashcards(
@@ -1426,8 +1457,16 @@ class FlashcardStore:
                 params_list: list[tuple] = []
                 assets_by_card: dict[str, list[str]] = {}
                 reserved_assets: set[str] = set()
-                tagged_cards: dict[str, set[int]] = {}
-                for card_data in cards:
+                desired_by_uuid: dict[str, list[dict[str, Any]]] = {}
+                desired_sets: list[list[dict[str, Any]]] = []
+                if tagging:
+                    deck_ids = {card["deck_id"] for card in cards if card.get("deck_id") is not None}
+                    for deck_id in sorted(deck_ids):
+                        self._validate_flashcard_deck_locked(conn, deck_id)
+                    desired_sets = self._ctx.db.keyword_store.resolve_desired_keyword_sets(
+                        conn, (self._parse_flashcard_tags(requested) for requested in tag_data),
+                    )
+                for index, (card_data, requested) in enumerate(zip(cards, tag_data, strict=True)):
                     uuid_val = self._ctx.new_uuid()
                     uuids.append(uuid_val)
                     now = self._ctx.utc_now_iso()
@@ -1444,9 +1483,11 @@ class FlashcardStore:
                         notes=notes,
                     )
                     is_cloze = bool(card_data.get('is_cloze'))
-                    tags_json, keyword_ids = self._creation_tags(conn, card_data)
-                    if keyword_ids:
-                        tagged_cards[uuid_val] = keyword_ids
+                    tags_json = None
+                    if requested is not None:
+                        desired = desired_sets[index]
+                        desired_by_uuid[uuid_val] = desired
+                        tags_json = self._keyword_tags_json(desired)
                     source_ref_type = card_data.get('source_ref_type', 'manual')
                     source_ref_id = card_data.get('source_ref_id')
                     conversation_id = self._ctx.normalize_nullable_text(card_data.get('conversation_id'))
@@ -1505,7 +1546,7 @@ class FlashcardStore:
                             front_search,
                             back_search,
                             notes_search,
-                            is_cloze,
+                            self._flashcard_flag(is_cloze),
                             tags_json,
                             source_ref_type,
                             source_ref_id,
@@ -1519,11 +1560,11 @@ class FlashcardStore:
                             last_reviewed_at,
                             now,
                             now,
-                            False,
+                            self._flashcard_flag(False),
                             self._ctx.client_id,
                             1,
                             model_type,
-                            bool(reverse_flag),
+                            self._flashcard_flag(reverse_flag),
                             queue_state,
                             step_index,
                             suspended_reason,
@@ -1531,9 +1572,12 @@ class FlashcardStore:
                     )
 
                 # Batch insert for efficiency (supports both SQLite and Postgres backends)
-                self._ctx.execute_many(insert_sql, params_list, commit=False)
-                for card_uuid, keyword_ids in tagged_cards.items():
-                    self._link_created_flashcard(conn, card_uuid, keyword_ids)
+                cursor = self._ctx.execute_many(insert_sql, params_list, commit=False)
+                if tagging:
+                    if cursor is None or cursor.rowcount != len(uuids):
+                        raise CharactersRAGDBError("Flashcard batch insert did not create every row")  # noqa: TRY003
+                    for card_uuid, desired in desired_by_uuid.items():
+                        self._replace_flashcard_keyword_links(conn, self._get_flashcard_id_from_uuid(conn, card_uuid), desired)
                 for card_uuid, references in assets_by_card.items():
                     self._reconcile_flashcard_assets_locked(conn, card_uuid, references)
             return uuids  # noqa: TRY300
@@ -3267,7 +3311,7 @@ class FlashcardStore:
         If expected_version is provided, enforce optimistic locking.
         """
         owner_filter, owner_params = self._flashcard_owner_filter()
-        allowed = {"deck_id", "front", "back", "notes", "extra", "is_cloze", "tags_json", "model_type", "reverse"}
+        allowed = {"deck_id", "front", "back", "notes", "extra", "is_cloze", "model_type", "reverse"}
         text_fields = ("front", "back", "extra", "notes")
         edits_text = any(field in updates for field in text_fields)
         set_parts = []
@@ -3275,6 +3319,8 @@ class FlashcardStore:
         for k, v in updates.items():
             if k in allowed:
                 set_parts.append(f"{k} = ?")
+                if k in {"is_cloze", "reverse"} and type(v) is bool and self._ctx.backend_type == BackendType.SQLITE:
+                    v = int(v)
                 params.append(v)
                 if k == "front":
                     set_parts.append("front_search = ?")
@@ -3285,16 +3331,32 @@ class FlashcardStore:
                 elif k == "notes":
                     set_parts.append("notes_search = ?")
                     params.append(sanitize_flashcard_text_for_search(v))
-        norm_tags: list[str] | None = None
-        if tags is not None:
-            norm_tags = [t.strip() for t in tags if t and t.strip()]
-            set_parts.append("tags_json = ?")
-            params.append(json.dumps(norm_tags))
-        if not set_parts and expected_version is None and self._ctx.backend_type != BackendType.POSTGRESQL:
+        tagging = tags is not None or "tags_json" in updates
+        if not set_parts and not tagging:
+            if expected_version is None and self._ctx.backend_type != BackendType.POSTGRESQL:
+                return True
+            try:
+                with self._ctx.transaction() as conn:
+                    row = conn.execute(
+                        "SELECT version FROM flashcards WHERE uuid = ? AND deleted = 0" + owner_filter,  # nosec B608 -- Fixed owner clauses; all data values are bound.
+                        (card_uuid, *owner_params),
+                    ).fetchone()
+                    if not row:
+                        raise CharactersRAGDBError("Flashcard not found or deleted")  # noqa: TRY003
+                    current_version = int(row["version"])
+                    if expected_version is not None and current_version != expected_version:
+                        raise ConflictError(  # noqa: TRY003
+                            "Version mismatch updating flashcard",
+                            entity="flashcards",
+                            identifier=card_uuid,
+                        )
+            except sqlite3.Error as e:
+                raise CharactersRAGDBError(f"Failed to update flashcard: {e}") from e  # noqa: TRY003
             return True
 
         try:
-            with self._flashcard_write_transaction() as conn:
+            scope = keyword_publication(self._ctx.db) if tagging else self._flashcard_write_transaction()
+            with scope as conn:
                 # get id and (optionally) version, model_type, and text columns under one lock
                 columns = (
                     "id, version, model_type, front, back, extra, notes"
@@ -3317,23 +3379,30 @@ class FlashcardStore:
                 card_id, current_version = int(row["id"]), int(row["version"])
                 if expected_version is not None and current_version != expected_version:
                     raise ConflictError("Version mismatch updating flashcard", entity="flashcards", identifier=card_uuid)  # noqa: TRY003
-                if not set_parts:
-                    return True
                 set_parts.extend(["last_modified = ?", "version = version + 1", "client_id = ?"])
                 params.extend([self._ctx.utc_now_iso(), self._ctx.client_id])
                 if "deck_id" in updates:
                     self._validate_flashcard_deck_locked(conn, updates["deck_id"])
-                params_final = params + [card_id, *owner_params]
-                query = f"UPDATE flashcards SET {', '.join(set_parts)} WHERE id = ? AND deleted = 0{owner_filter}"  # nosec B608
-                rc = conn.execute(query, tuple(params_final)).rowcount
-                if rc <= 0:
-                    return False
+                if tagging:
+                    desired = self._ctx.db.keyword_store.resolve_desired_keywords(
+                        conn, self._parse_flashcard_tags(tags if tags is not None else updates["tags_json"]),
+                        replacing_flashcard_id=card_id,
+                    )
+                    self._replace_flashcard_keyword_links(conn, card_id, desired)
+                    set_parts.append("tags_json = ?")
+                    params.append(self._keyword_tags_json(desired))
+                version_filter = " AND version = ?" if expected_version is not None else ""
+                version_params = (expected_version,) if expected_version is not None else ()
+                query = f"UPDATE flashcards SET {', '.join(set_parts)} WHERE id = ? AND deleted = 0{version_filter}{owner_filter}"  # nosec B608
+                rc = conn.execute(query, (*params, card_id, *version_params, *owner_params)).rowcount
+                if tagging and rc != 1:
+                    raise CharactersRAGDBError("Flashcard tag mirror write failed")  # noqa: TRY003
+                if rc == 0 and expected_version is not None:
+                    raise ConflictError("Version mismatch updating flashcard", entity="flashcards", identifier=card_uuid)  # noqa: TRY003
                 if edits_text and any(field in updates and row[field] != updates[field] for field in text_fields):
                     referenced = extract_flashcard_asset_uuids(*(updates.get(field, row[field]) for field in text_fields))
                     self._reconcile_flashcard_assets_locked(conn, card_uuid, referenced)
-                if norm_tags is not None:
-                    self._sync_flashcard_keyword_links(conn, card_id, norm_tags)
-                return True
+                return rc > 0
         except (BackendDatabaseError, sqlite3.Error) as e:
             raise CharactersRAGDBError(f"Failed to update flashcard: {e}") from e  # noqa: TRY003
 
@@ -3352,10 +3421,21 @@ class FlashcardStore:
                     raise ConflictError("Version mismatch deleting flashcard", entity="flashcards", identifier=card_uuid)  # noqa: TRY003
                 now = self._ctx.utc_now_iso()
                 rc = conn.execute(
-                    "UPDATE flashcards SET deleted = 1, last_modified = ?, version = ?, client_id = ? WHERE id = ? AND deleted = 0" + owner_filter,  # nosec B608 -- Fixed owner clauses; all data values are bound.
-                    (now, expected_version + 1, self._ctx.client_id, card_id, *owner_params)
+                    "UPDATE flashcards SET deleted = 1, last_modified = ?, version = ?, client_id = ? "  # nosec B608
+                    "WHERE id = ? AND version = ? AND deleted = 0" + owner_filter,
+                    (now, expected_version + 1, self._ctx.client_id, card_id, expected_version, *owner_params),
                 ).rowcount
-                return rc > 0
+                if rc > 0:
+                    return True
+                current = conn.execute(
+                    "SELECT deleted FROM flashcards WHERE id = ?" + owner_filter,  # nosec B608
+                    (card_id, *owner_params),
+                ).fetchone()
+                if current is None:
+                    raise ConflictError("Flashcard not found", entity="flashcards", identifier=card_uuid)  # noqa: TRY003
+                if current["deleted"]:
+                    return True
+                raise ConflictError("Version mismatch deleting flashcard", entity="flashcards", identifier=card_uuid)  # noqa: TRY003
         except sqlite3.Error as e:
             raise CharactersRAGDBError(f"Failed to delete flashcard: {e}") from e  # noqa: TRY003
 
@@ -3375,6 +3455,8 @@ class FlashcardStore:
                         identifier=card_uuid,
                     )  # noqa: TRY003
                 now = self._ctx.utc_now_iso()
+                version_filter = " AND version = ?" if expected_version is not None else ""
+                version_params = (expected_version,) if expected_version is not None else ()
                 rc = conn.execute(
                     f"""
                     UPDATE flashcards
@@ -3391,10 +3473,16 @@ class FlashcardStore:
                            last_modified = ?,
                            version = version + 1,
                            client_id = ?
-                     WHERE id = ? AND deleted = 0{owner_filter}
+                     WHERE id = ? AND deleted = 0{version_filter}{owner_filter}
                     """,  # nosec B608 -- Fixed owner clauses; all data values are bound.
-                    (now, now, self._ctx.client_id, card_id, *owner_params),
+                    (now, now, self._ctx.client_id, card_id, *version_params, *owner_params),
                 ).rowcount
+                if rc == 0 and expected_version is not None:
+                    raise ConflictError(
+                        "Version mismatch resetting flashcard scheduling",
+                        entity="flashcards",
+                        identifier=card_uuid,
+                    )  # noqa: TRY003
                 return rc > 0
         except sqlite3.Error as e:
             raise CharactersRAGDBError(f"Failed to reset flashcard scheduling: {e}") from e  # noqa: TRY003
@@ -3564,98 +3652,117 @@ class FlashcardStore:
             raise
 
     def set_flashcard_tags(self, card_uuid: str, tags: list[str]) -> bool:
-        """Replace keyword links and their JSON mirror in the same card update."""
-        try:
-            return self.update_flashcard(card_uuid, {}, tags=tags)
-        except BackendDatabaseError as exc:
-            raise CharactersRAGDBError(f"Failed to set flashcard tags: {exc}") from exc  # noqa: TRY003
+        """Replace keyword links and their JSON mirror in one card update."""
+        return self.update_flashcard(card_uuid, {}, tags=tags)
 
-    def _creation_tags(self, conn: Any, card: dict[str, Any]) -> tuple[str | None, set[int]]:
-        """Resolve structured create tags once, retaining legacy JSON-only input."""
-        if card.get("tags") is None:
-            return card.get("tags_json"), set()
-        keywords = self._resolve_flashcard_keywords(conn, card["tags"])
-        return json.dumps(list(keywords.values())), set(keywords)
+    def _replace_flashcard_keyword_links(self, conn: Any, card_id: int, desired: list[dict[str, Any]]) -> None:
+        expected = {row["id"]: row["keyword"] for row in desired}
+        if (
+            not self._sync_flashcard_keyword_links(conn, card_id, desired)
+            or self._active_flashcard_keyword_names(conn, card_id) != expected
+        ):
+            raise CharactersRAGDBError("Flashcard keyword links write failed")  # noqa: TRY003
 
-    def _link_created_flashcard(self, conn: Any, card_uuid: str, keyword_ids: set[int]) -> None:
-        card_id = self._get_flashcard_id_from_uuid(conn, card_uuid)
-        if card_id is None:
-            raise CharactersRAGDBError("Inserted flashcard was unavailable for tag linking")
-        self._replace_flashcard_keyword_links(conn, card_id, keyword_ids)
-        saved = conn.execute("SELECT keyword_id FROM flashcard_keywords WHERE card_id = ?", (card_id,)).fetchall()
-        if {row["keyword_id"] for row in saved} != keyword_ids:
-            raise CharactersRAGDBError("Flashcard keyword links were not saved")
-
-    def _resolve_flashcard_keywords(self, conn: Any, tags: list[str]) -> dict[int, str]:
-        """Resolve owner-local keyword IDs and first-seen display names in input order."""
-        keywords: dict[int, str] = {}
-        if tags and self._ctx.backend_type == BackendType.POSTGRESQL:
-            # The SQL unique index only folds case with LOWER. Serialize first uses of Unicode equivalents.
-            conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", (f"flashcard-keywords:{self._ctx.client_id}",)).fetchone()
-        for tag in dedupe_keywords(tags):
-            row = self._ctx.db.get_keyword_by_text(tag)
-            if self._ctx.backend_type == BackendType.POSTGRESQL:
-                # Lock the owner's canonical spelling, including Unicode folds that SQL LOWER misses.
-                row = self._flashcard_owned_keyword(conn, row["keyword"] if row else tag)
-            elif row is None:
-                keyword_id = self._ctx.db.add_keyword(tag)
-                row = self._ctx.db.get_keyword_by_id(keyword_id) if keyword_id is not None else None
-            if row is None:
-                raise CharactersRAGDBError("Flashcard keyword could not be resolved")
-            keywords[int(row["id"])] = str(row["keyword"])
-        return keywords
-
-    def _sync_flashcard_keyword_links(self, conn: sqlite3.Connection, card_id: int, tags: list[str]) -> None:
-        self._replace_flashcard_keyword_links(conn, card_id, set(self._resolve_flashcard_keywords(conn, tags)))
-
-    def _replace_flashcard_keyword_links(self, conn: Any, card_id: int, desired_kw_ids: set[int]) -> None:
-        # current keyword ids
+    def _sync_flashcard_keyword_links(self, conn: Any, card_id: int, desired: list[dict[str, Any]]) -> bool:
+        require_keyword_publication(self._ctx.db, conn)
+        owner, params = self._ctx.keyword_link_filter("flashcard_keywords", "fk", owner_client_id=self._ctx.client_id)
         cur_kw_ids = {
             r["keyword_id"] for r in conn.execute(
-                "SELECT keyword_id FROM flashcard_keywords WHERE card_id = ?", (card_id,)
+                "SELECT keyword_id FROM flashcard_keywords fk WHERE card_id = ?" + owner, (card_id, *params),  # nosec B608
             ).fetchall()
         }
-        # link missing
+        desired_kw_ids = {row["id"] for row in desired}
         insert_ts = self._ctx.utc_now_iso()
-        for kid in desired_kw_ids - cur_kw_ids:
-            if self._ctx.backend_type == BackendType.POSTGRESQL:
-                insert_query = (
-                    "INSERT INTO flashcard_keywords(card_id, keyword_id, created_at) "
-                    "VALUES(?, ?, ?) ON CONFLICT (card_id, keyword_id) DO NOTHING"
-                )
-            else:
-                insert_query = (
-                    "INSERT OR IGNORE INTO flashcard_keywords(card_id, keyword_id, created_at) VALUES(?, ?, ?)"
-                )
-            conn.execute(insert_query, (card_id, int(kid), insert_ts))
-        # unlink extras
-        for kid in cur_kw_ids - desired_kw_ids:
-            conn.execute("DELETE FROM flashcard_keywords WHERE card_id = ? AND keyword_id = ?", (card_id, int(kid)))
+        for kid in sorted(desired_kw_ids - cur_kw_ids):
+            if conn.execute(
+                "INSERT INTO flashcard_keywords(card_id, keyword_id, created_at) VALUES(?, ?, ?)",
+                (card_id, kid, insert_ts),
+            ).rowcount != 1:
+                return False
+        for kid in sorted(cur_kw_ids - desired_kw_ids):
+            if conn.execute(
+                "DELETE FROM flashcard_keywords WHERE card_id = ? AND keyword_id = ?", (card_id, kid),
+            ).rowcount != 1:
+                return False
+        return True
 
-    def _flashcard_owned_keyword(self, conn: Any, text: str) -> Any:
-        """Resolve an owner-local PostgreSQL tag without changing generic keyword APIs."""
-        from tldw_Server_API.app.core.Sync_Contracts.notes_organization import new_organization_sync_id
+    def _active_flashcard_keyword_names(self, conn: Any, card_id: int) -> dict[int, str]:
+        table = self._ctx.map_table("keywords")
+        owner, params = self._flashcard_owner_filter("kw")
+        rows = conn.execute(
+            f"SELECT kw.id, kw.keyword FROM flashcard_keywords fk JOIN {table} kw ON kw.id = fk.keyword_id "  # nosec B608
+            f"WHERE fk.card_id = ? AND kw.deleted = 0{owner}",
+            (card_id, *params),
+        ).fetchall()
+        return {row["id"]: row["keyword"] for row in rows}
 
+    def snapshot_flashcard_keyword_order(
+        self, conn: Any, keyword_ids: tuple[int, ...], *, replacing_flashcard_id: int | None = None,
+    ) -> _FlashcardKeywordSnapshot:
+        """Read the pre-mutation ordering of cards linked to the affected identities."""
+        require_keyword_publication(self._ctx.db, conn)
+        owner, params = self._flashcard_owner_filter("f")
+        if replacing_flashcard_id is not None:
+            owner += " AND f.id <> ?"
+            params += (replacing_flashcard_id,)
+        ids = ", ".join("?" for _ in keyword_ids)
+        lock = " FOR UPDATE OF f" if self._ctx.backend_type == BackendType.POSTGRESQL else ""
+        cards = conn.execute(
+            f"SELECT f.id, f.tags_json FROM flashcards f JOIN "  # nosec B608
+            f"(SELECT DISTINCT card_id FROM flashcard_keywords WHERE keyword_id IN ({ids})) affected "
+            f"ON f.id = affected.card_id{owner} ORDER BY f.id{lock}",
+            (*keyword_ids, *params),
+        ).fetchall()
+        result: _FlashcardKeywordSnapshot = {}
+        for card in cards:
+            card_id = card["id"]
+            try:
+                tags = json.loads(card["tags_json"])
+            except (TypeError, ValueError, RecursionError):
+                tags = None
+            if not isinstance(tags, list) or not all(isinstance(tag, str) for tag in tags):
+                tags = None
+            result[card_id] = (tags, self._active_flashcard_keyword_names(conn, card_id))
+        return result
+
+    def refresh_flashcard_keyword_mirrors(
+        self, conn: Any, prior: _FlashcardKeywordSnapshot, *, merged_ids: tuple[int, int] | None = None,
+    ) -> None:
+        """Materialize current active links, retaining any trustworthy ID order."""
+        require_keyword_publication(self._ctx.db, conn)
+        owner, params = self._flashcard_owner_filter()
         now = self._ctx.utc_now_iso()
-        conn.execute(
-            "INSERT INTO chacha_keywords(sync_id, keyword, created_at, last_modified, deleted, client_id, version) "
-            "VALUES (?, ?, ?, ?, FALSE, ?, 1) "
-            "ON CONFLICT (client_id, LOWER(keyword)) DO NOTHING",
-            (new_organization_sync_id(), text, now, now, self._ctx.client_id),
-        )
-        row = conn.execute(
-            "SELECT id, keyword, deleted FROM chacha_keywords WHERE client_id = ? AND LOWER(keyword) = LOWER(?) FOR UPDATE",
-            (self._ctx.client_id, text),
-        ).fetchone()
-        if not row:
-            raise CharactersRAGDBError("Flashcard keyword could not be resolved")  # noqa: TRY003
-        if row["deleted"]:
-            conn.execute(
-                "UPDATE chacha_keywords SET deleted = FALSE, merged_into_sync_id = NULL, last_modified = ?, version = version + 1 "
-                "WHERE id = ? AND client_id = ? AND deleted = TRUE",
-                (now, row["id"], self._ctx.client_id),
-            )
-        return row
+        for card_id, (stored, before) in prior.items():
+            names = self._active_flashcard_keyword_names(conn, card_id)
+            order: list[int] | None = None
+            if stored is not None:
+                # Distinct legacy links can share a normalized identity but have different display names.
+                by_name = {}
+                by_identity: dict[str, int | None] = {}
+                for kid, name in before.items():
+                    by_name[name] = kid
+                    identity = normalize_keyword_identity(name)
+                    by_identity[identity] = None if identity in by_identity else kid
+                matched = dict.fromkeys(
+                    by_name[tag] if tag in by_name else by_identity.get(normalize_keyword_identity(tag))
+                    for tag in stored
+                )
+                if set(matched) == set(before):
+                    order = [kid for kid in matched if kid is not None]
+            if merged_ids and order is not None:
+                source, target = merged_ids
+                if target not in order:
+                    order = [target if kid == source else kid for kid in order]
+            kept = [kid for kid in order or () if kid in names]
+            missing = sorted(names.keys() - set(kept), key=lambda kid: (normalize_keyword_identity(names[kid]), kid))
+            tags = [names[kid] for kid in kept + missing]
+            if tags != stored or names != before:
+                cursor = conn.execute(
+                    "UPDATE flashcards SET tags_json = ?, last_modified = ?, version = version + 1, client_id = ? WHERE id = ?" + owner,  # nosec B608
+                    (json.dumps(tags), now, self._ctx.client_id, card_id, *params),
+                )
+                if cursor.rowcount != 1:
+                    raise CharactersRAGDBError("Flashcard keyword mirror write failed")  # noqa: TRY003
 
     # ==========================
     # Study Packs
@@ -3712,7 +3819,7 @@ class FlashcardStore:
                     superseded_by_pack_id,
                     now,
                     now,
-                    False,
+                    False if self._ctx.backend_type == BackendType.POSTGRESQL else 0,
                     self._ctx.client_id,
                     1,
                 )
@@ -4435,7 +4542,7 @@ class FlashcardStore:
              WHERE id = ? AND deleted = 0
         """
         try:
-            cursor = self._ctx.execute_query(query + owner_clause, (pack_id, *owner_params))
+            cursor = self._ctx.execute_query(query + owner_clause, (pack_id, *owner_params), read_only=True)
             row = cursor.fetchone()
             return self._ctx.deserialize_row_fields(row, _STUDY_PACK_JSON_FIELDS)
         except CharactersRAGDBError:  # noqa: TRY203
@@ -4555,8 +4662,9 @@ class FlashcardStore:
                 ") VALUES(?, ?, ?, ?, ?, ?, ?)"
             )
 
+        deleted = False if self._ctx.backend_type == BackendType.POSTGRESQL else 0
         params = [
-            (study_pack_id, card_uuid, now, now, False, self._ctx.client_id, 1)
+            (study_pack_id, card_uuid, now, now, deleted, self._ctx.client_id, 1)
             for card_uuid in flashcard_uuids
         ]
         try:
@@ -4775,7 +4883,7 @@ class FlashcardStore:
                     ordinal,
                     now,
                     now,
-                    False,
+                    False if self._ctx.backend_type == BackendType.POSTGRESQL else 0,
                     self._ctx.client_id,
                     1,
                 )

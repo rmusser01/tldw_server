@@ -259,7 +259,8 @@ beforeEach(() => {
   mocks.stop.mockReset()
   mocks.submit.mockReset().mockResolvedValue({ status: "submitted" })
   window.history.replaceState({}, "", "/chat-workspace")
-  useWorkspaceStore.setState({ workspaceId: "workspace-A", workspaceChatReferenceId: "reference-A", storeHydrated: true, workspaceChatSessions: {} })
+  useWorkspaceStore.setState({ activeWorkspaceOrigin: { kind: "legacy-local" },
+    workspaceId: "workspace-A", workspaceChatReferenceId: "reference-A", storeHydrated: true, workspaceChatSessions: {} })
   useStoreMessageOption.setState({ messages: [], history: [], historyId: null, serverChatId: null, temporaryChat: false, streaming: false, isProcessing: false, isLoading: false })
   usePlaygroundSessionStore.getState().clearSession()
   controller = null
@@ -269,6 +270,35 @@ beforeEach(() => {
 afterEach(() => { clearWorkspaceUndoActionsForTests(); localStorage.clear(); vi.restoreAllMocks() })
 
 describe("qualified workspace checkpoint handoff", () => {
+  const ownedOrigin = {
+    kind: "server-owned" as const,
+    scope: { serverBase: "http://owner.test", principalId: "1", organizationId: null }
+  }
+
+  it("keeps a usable history fence without saving owned drafts to legacy checkpoints", async () => {
+    useWorkspaceStore.setState({ activeWorkspaceOrigin: ownedOrigin })
+    const view = mount()
+    await waitFor(() => expect(checkpointFence!()()).toBe(true))
+    fireEvent.change(draft(), { target: { value: "Owned only" } })
+    act(() => { useWorkspaceStore.setState({ activeWorkspaceOrigin: { kind: "legacy-local" } }) })
+    view.unmount()
+    expect(checkpoint()).toBeUndefined()
+  })
+
+  it.each([true, false])("skips stale cleanup on same-ID owned activation (provider=%s)", async provider => {
+    const key = "workspace-A::reference-A"
+    if (!provider) useWorkspaceStore.getState().saveWorkspaceChatSession(key, {
+      messages: [], history: [{ role: "user", content: "Local only" }], historyId: null, serverChatId: null
+    })
+    const view = mount(provider, key)
+    if (provider) await waitFor(() => expect(checkpointFence!()()).toBe(true))
+    if (provider) fireEvent.change(draft(), { target: { value: "Local only" } })
+    await waitFor(() => expect(checkpoint()).toBeDefined())
+    act(() => { useWorkspaceStore.setState({ activeWorkspaceOrigin: ownedOrigin, workspaceChatSessions: {} }) })
+    view.unmount()
+    expect(checkpoint()).toBeUndefined()
+  })
+
   const clearResearchChat = () => {
     vi.spyOn(Modal, "confirm").mockImplementation(config => {
       config.onOk?.()

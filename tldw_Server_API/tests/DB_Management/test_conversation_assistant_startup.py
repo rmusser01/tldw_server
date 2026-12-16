@@ -5,7 +5,7 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import closing
+from contextlib import ExitStack, closing
 from dataclasses import replace
 from pathlib import Path
 from threading import Event
@@ -496,6 +496,42 @@ def test_owned_scope_revision_uses_the_injected_sqlite_backend_path(
         wrapped.close_all_connections()
 
 
+@pytest.mark.parametrize("db_factory", ["sqlite"], indirect=True)
+@pytest.mark.parametrize("existing", [False, True], ids=["insert", "replace"])
+def test_sqlite_sync_projects_legacy_boolean_rating_without_rewriting_envelope(
+    db_factory: Callable[[], CharactersRAGDB], tmp_path: Path, existing: bool,
+) -> None:
+    """Only the product bind normalizes the historic SQLite integer rating."""
+    from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncDatabase
+    from tldw_Server_API.app.core.Sync.v2.materializers.chat import ChatConversationMaterializer
+    from tldw_Server_API.app.core.Sync.v2.models import SyncEnvelopeCreate
+    from tldw_Server_API.app.core.Sync.v2.server_origin import canonical_payload_hash
+    from tldw_Server_API.app.core.Sync.v2.store import SyncV2Store
+
+    db = db_factory()
+    cid = "legacy-rating"
+    if existing:
+        db.add_conversation({"id": cid, "rating": 4})
+    store = SyncV2Store(SyncDatabase(sqlite_path=tmp_path / "rating-sync.db"))
+    dataset = store.get_or_create_default_personal_dataset(db.owner_user_id)
+    payload = {"title": "Legacy rating", "rating": True}
+    payload_hash, payload_size = canonical_payload_hash(payload)
+    accepted = store.insert_envelope(SyncEnvelopeCreate(
+        dataset_id=dataset.dataset_id, client_envelope_id="legacy-rating", domain="chat.conversation",
+        operation="upsert", object_id=cid, object_revision=1, device_id="server-origin",
+        payload=payload, payload_hash=payload_hash, payload_size_bytes=payload_size,
+    ))
+
+    with store.materialization_guard([accepted]) as guarded_store:
+        applied = ChatConversationMaterializer(db).apply(accepted, store=guarded_store)
+    assert applied.status == "applied", applied.message
+    rating = db.get_conversation_by_id(cid)["rating"]
+    assert type(rating) is int and rating == 1
+    stored, = store.list_envelopes_for_entity(dataset.dataset_id, "chat.conversation", entity_id=cid, limit=2)
+    assert stored.payload["rating"] is True and stored.payload_hash == payload_hash
+    assert store.get_object_state(dataset.dataset_id, "chat.conversation", cid).object_hash == payload_hash
+
+
 def test_soft_delete_restore_preserve_origin_and_hard_delete_removes_it(
     db_factory: Callable[[], CharactersRAGDB],
 ) -> None:
@@ -525,7 +561,7 @@ def test_failed_identity_writes_leave_origin_and_binding_unchanged(db_factory: C
     with pytest.raises(InputError):
         db.update_conversation(cid, {"assistant_id": None}, before["version"])
     with pytest.raises(RuntimeError, match="rollback"):
-        with db.transaction():
+        with db._keyword_publication():
             db.update_conversation(cid, {"assistant_id": "persona-b"}, before["version"])
             raise RuntimeError("rollback")
     assert db.get_conversation_by_id(cid) == before
@@ -682,36 +718,62 @@ def test_workspace_cascade_keeps_history_on_soft_delete_and_moved_rows(
     assert decode_assistant_startup(db.get_conversation_by_id(moved)[ORIGIN_COLUMN]) == origin
 
 
-def _wait_for_blocked_writer(conn: Any, pid: int, future: Future[Any]) -> None:
+def _wait_for_blocked_writer(
+    conn: Any, pid: int, future: Future[Any], *,
+    blocker_pid: int | None = None, wait_for: tuple[str, str] | None = None,
+) -> None:
     """Observe PostgreSQL's lock graph rather than treating elapsed time as race evidence."""
     deadline = monotonic() + 10
     while monotonic() < deadline and not future.done():
         blockers = conn.execute("SELECT pg_blocking_pids(?) AS blockers", (pid,)).fetchone()["blockers"]
         if blockers:
+            if blocker_pid is not None:
+                assert blocker_pid in blockers, "writer waited on an unrelated transaction"
+            if wait_for is not None:
+                lock_type, statement = wait_for
+                conn.execute("SELECT pg_stat_clear_snapshot()")
+                waiting = conn.execute(
+                    "SELECT activity.query FROM pg_stat_activity AS activity JOIN pg_locks AS locks USING (pid) "
+                    "WHERE pid = ? AND locktype = ? AND NOT granted",
+                    (pid, lock_type),
+                ).fetchone()
+                assert waiting is not None, f"expected a pending {lock_type} lock"
+                assert statement in waiting["query"], "writer blocked at the wrong statement"
             return
     pytest.fail("second writer never waited for the first transaction")
 
 
-def _assert_blocked_writer(conn: Any, writer: CharactersRAGDB, operation: Callable[[], Any]) -> Any:
+def _postgres_writer_pid(db: CharactersRAGDB) -> int:
+    """Finish the probe transaction before the writer attempts admission."""
+    with db.transaction() as conn:
+        conn.execute("SET statement_timeout = '15s'")
+        return conn.execute("SELECT pg_backend_pid() AS pid").fetchone()["pid"]
+
+
+def _assert_blocked_writer(
+    conn: Any, writer: CharactersRAGDB, operation: Callable[[], Any], *,
+    release: Callable[[], None] | None = None, blocker_pid: int | None = None,
+    wait_for: tuple[str, str] | None = None,
+) -> Any:
     """Prove a real second connection is blocked, then release the first transaction."""
     ready = Event()
     pid: list[int] = []
+    if blocker_pid is None:
+        blocker_pid = conn.execute("SELECT pg_backend_pid() AS pid").fetchone()["pid"]
 
     def write() -> Any:
-        """Bound the worker's SQL and expose its backend PID before entering the writer."""
-        with writer.transaction() as worker_conn:
-            worker_conn.execute("SET LOCAL statement_timeout = '15s'")
-            pid.append(worker_conn.execute("SELECT pg_backend_pid() AS pid").fetchone()["pid"])
-            ready.set()
-            return operation()
+        """Publish the backend PID without giving the writer a borrowed transaction."""
+        pid.append(_postgres_writer_pid(writer))
+        ready.set()
+        return operation()
 
     with ThreadPoolExecutor(max_workers=1) as executor:
         future = executor.submit(write)
         try:
             assert ready.wait(10), "second connection did not start"
-            _wait_for_blocked_writer(conn, pid[0], future)
+            _wait_for_blocked_writer(conn, pid[0], future, blocker_pid=blocker_pid, wait_for=wait_for)
         finally:
-            conn.commit()
+            (release or conn.commit)()
         return future.result(timeout=20)
 
 
@@ -741,6 +803,7 @@ def test_postgres_insert_winner_is_compared_after_sync_wait(
                 assistant_kind="persona",
                 assistant_id="a" if same_binding else "b",
             ),
+            wait_for=("transactionid", "INSERT INTO conversations"),
         )
     row = first.get_conversation_by_id(cid)
     assert row["assistant_id"] == ("a" if same_binding else "b")
@@ -773,16 +836,23 @@ def test_postgres_local_update_and_same_revision_sync_serialize_bindings(
             persona_memory_mode="read_write",
         )
 
-    with first.transaction() as conn:
+    with ExitStack() as scope:
+        conn = scope.enter_context(first._keyword_publication())
         if sync_first:
             sync(first)
-            _assert_blocked_writer(conn, second, lambda: second.update_conversation(cid, {"assistant_id": "a"}, 1))
+            _assert_blocked_writer(
+                conn, second, lambda: second.update_conversation(cid, {"assistant_id": "a"}, 1),
+                release=scope.close, wait_for=("advisory", "pg_advisory_xact_lock"),
+            )
         else:
             first.update_conversation(cid, {"assistant_id": "b"}, 1)
-            _assert_blocked_writer(conn, second, lambda: sync(second))
+            _assert_blocked_writer(
+                conn, second, lambda: sync(second),
+                release=scope.close, wait_for=("advisory", "pg_advisory_xact_lock"),
+            )
     row = first.get_conversation_by_id(cid)
     assert (row["assistant_id"], row["persona_memory_mode"]) == ("a" if sync_first else "b", "read_write")
-    assert row[ORIGIN_COLUMN] is None
+    assert row[ORIGIN_COLUMN] is None and row["deleted"] is False
 
 
 @pytest.mark.parametrize("db_factory", ["postgres"], indirect=True)
@@ -800,7 +870,13 @@ def test_postgres_disappearing_sync_conflict_is_retryable_without_origin(
         """Delete the actual conflicting row on another connection before its locking read."""
         result = execute(query, *args, **kwargs)
         if "INSERT INTO conversations" in query and result.rowcount == 0 and not deleted.is_set():
-            second.hard_delete_conversation(cid)
+            # A participating writer would wait on Sync admission. Model this
+            # historical race with a nonparticipating write to the fixture row.
+            with second.transaction() as conn:
+                conn.execute("SET LOCAL statement_timeout = '5s'")
+                assert conn.execute(
+                    "DELETE FROM conversations WHERE id = ? AND client_id = ?", (cid, second.client_id),
+                ).rowcount == 1
             deleted.set()
         return result
 
@@ -827,7 +903,8 @@ def test_postgres_sync_insert_winner_cannot_acquire_losing_local_origin(
 ) -> None:
     """A trusted creator losing to a committed Sync insert must leave the remote row unknown."""
     first, second = db_factory(), db_factory()
-    with first.transaction() as conn:
+    with ExitStack() as scope:
+        conn = scope.enter_context(first._keyword_publication())
         first.upsert_conversation_from_sync(
             conversation_id="sync-winner",
             title="Remote",
@@ -843,6 +920,7 @@ def test_postgres_sync_insert_winner_cannot_acquire_losing_local_origin(
                     {"id": "sync-winner", "title": "Local"},
                     assistant_startup=AssistantStartup(source="explicit_none"),
                 ),
+                release=scope.close, wait_for=("transactionid", "INSERT INTO conversations"),
             )
     row = first.get_conversation_by_id("sync-winner")
     assert row["title"] == "Remote"
@@ -854,14 +932,14 @@ def test_postgres_sync_read_holds_lock_until_replacement_commits(
     db_factory: Callable[[], CharactersRAGDB],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A local rebinding after the Sync read cannot be overwritten with stale retained origin."""
+    """A local rebinding waits at admission while Sync holds its locking read."""
     sync_db, local_db = db_factory(), db_factory()
     cid = sync_db.add_conversation(
         {"assistant_kind": "persona", "assistant_id": "a"},
         assistant_startup=AssistantStartup(source="explicit"),
     )
-    read_finished, release_read, local_ready = Event(), Event(), Event()
-    local_pid: list[int] = []
+    read_finished, release_read = Event(), Event()
+    sync_pid: list[int] = []
     execute = sync_db.backend.execute
 
     def pause_after_sync_read(query: str, *args: Any, **kwargs: Any) -> Any:
@@ -873,12 +951,14 @@ def test_postgres_sync_read_holds_lock_until_replacement_commits(
             and query.endswith(" FOR UPDATE")
             and not read_finished.is_set()
         ):
+            assert result.rowcount == 1
             read_finished.set()
             assert release_read.wait(15), "Sync read was not released"
         return result
 
     def replace() -> bool:
         """Run the actual Sync writer on its own connection."""
+        sync_pid.append(_postgres_writer_pid(sync_db))
         return sync_db.upsert_conversation_from_sync(
             conversation_id=cid,
             title="Synced",
@@ -889,27 +969,20 @@ def test_postgres_sync_read_holds_lock_until_replacement_commits(
             assistant_id="a",
         )
 
-    def rebind() -> bool | None:
-        """Bound the competing update and expose its PID to the read-only lock observer."""
-        with local_db.transaction() as conn:
-            conn.execute("SET LOCAL statement_timeout = '15s'")
-            local_pid.append(conn.execute("SELECT pg_backend_pid() AS pid").fetchone()["pid"])
-            local_ready.set()
-            return local_db.update_conversation(cid, {"assistant_id": "b"}, 1)
-
     monkeypatch.setattr(sync_db.backend, "execute", pause_after_sync_read)
-    with ThreadPoolExecutor(max_workers=2) as executor:
+    with ThreadPoolExecutor(max_workers=1) as executor:
         synced = executor.submit(replace)
         try:
             assert read_finished.wait(10), "Sync did not reach its identity read"
-            rebound = executor.submit(rebind)
-            assert local_ready.wait(10), "local writer did not start"
             with sync_db.transaction() as observer:
-                _wait_for_blocked_writer(observer, local_pid[0], rebound)
+                rebound = _assert_blocked_writer(
+                    observer, local_db, lambda: local_db.update_conversation(cid, {"assistant_id": "b"}, 1),
+                    release=release_read.set, blocker_pid=sync_pid[0], wait_for=("advisory", "pg_advisory_xact_lock"),
+                )
         finally:
             release_read.set()
         assert synced.result(timeout=20)
-        assert rebound.result(timeout=20)
+        assert rebound
     row = sync_db.get_conversation_by_id(cid)
     assert row["assistant_id"] == "b"
     assert row[ORIGIN_COLUMN] is None

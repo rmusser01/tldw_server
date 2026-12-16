@@ -166,10 +166,16 @@ def _prepare_v60_product_database(
     CharactersRAGDB._CURRENT_SCHEMA_VERSION = 60
     try:
         db = CharactersRAGDB(str(db_path), client_id=OWNER)
-        assert db.add_note("Board note", "Pinned content", note_id=BOARD_NOTE_ID) == BOARD_NOTE_ID  # nosec B101
-        assert db.add_note("Studio target", "Studio markdown", note_id=STUDIO_NOTE_ID) == STUDIO_NOTE_ID  # nosec B101
-        assert db.add_note("Source note", "Source excerpt body", note_id=SOURCE_NOTE_ID) == SOURCE_NOTE_ID  # nosec B101
         with db.transaction() as conn:
+            # The current writer checks purge identities, which do not exist at v60.
+            conn.executemany(
+                "INSERT INTO notes(id,title,content,client_id) VALUES (?,?,?,?)",
+                [
+                    (BOARD_NOTE_ID, "Board note", "Pinned content", OWNER),
+                    (STUDIO_NOTE_ID, "Studio target", "Studio markdown", OWNER),
+                    (SOURCE_NOTE_ID, "Source note", "Source excerpt body", OWNER),
+                ],
+            )
             conn.execute(
                 """
                 CREATE TABLE note_studio_documents(
@@ -1014,10 +1020,14 @@ def test_v61_rejects_task_authority_mismatch_before_blessing_existing_row(
     CharactersRAGDB._CURRENT_SCHEMA_VERSION = 60
     try:
         db = CharactersRAGDB(str(db_path), client_id=OWNER)
-        note_id = db.add_note("Task parent", "Body")
+        note_id = BOARD_NOTE_ID
         now = db._get_current_utc_timestamp_iso()
         task_hash = db._note_task_v60_hash({"id": "task-1", "dataset_id": DATASET_A})
         with db.transaction() as conn:
+            conn.execute(
+                "INSERT INTO notes(id,title,content,client_id) VALUES (?,?,?,?)",
+                (note_id, "Task parent", "Body", OWNER),
+            )
             conn.execute(
                 """
                 INSERT INTO note_tasks(
@@ -1891,10 +1901,13 @@ def test_postgres_v60_keeps_legacy_product_and_authority_sql_without_v61_columns
 
     queries: list[str] = []
 
-    def execute_query(query: str, params: tuple[object, ...] = ()) -> _Cursor:
+    def execute_query(
+        query: str, params: tuple[object, ...] = (), *, read_only: bool = False,
+    ) -> _Cursor:
         del params
         queries.append(query)
         if "note_task_scope_authority" in query:
+            assert read_only  # nosec B101
             return _Cursor([{"owner_user_id": OWNER, "dataset_id": DATASET_A}])
         return _Cursor()
 

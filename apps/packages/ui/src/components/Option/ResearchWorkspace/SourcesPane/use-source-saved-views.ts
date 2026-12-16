@@ -247,19 +247,28 @@ export const useSourceSavedViews = (
   workspaceExists: boolean,
   currentState: SourceListViewState,
   onApplyState: (state: SourceListViewState) => void,
+  operationScope: unknown = workspaceId,
 ) => {
   const authorityRetireRef = React.useRef<(() => void) | null>(null);
   const authorityRetryRef = React.useRef<(() => Promise<void>) | null>(null);
-  const authorityRef = React.useRef<ServicePromptSnapshot | null>(null);
-  const identityRef = React.useRef(workspaceId);
+  // A new render can commit before the old scope's passive cleanup runs.
+  const authorityRef = React.useRef<{
+    generation: number;
+    snapshot: ServicePromptSnapshot;
+  } | null>(null);
+  const identityRef = React.useRef({ workspaceId, workspaceExists, operationScope });
   const generationRef = React.useRef(0);
   const mountedRef = React.useRef(false);
   const lifecycleRef = React.useRef(0);
   const operationEpochRef = React.useRef(0);
   const mutationInFlightRef = React.useRef(false);
   const hasAuthoritativeViewsRef = React.useRef(false);
-  const identityPending = identityRef.current !== workspaceId;
-  const renderGeneration = generationRef.current + (identityPending ? 1 : 0);
+  const identityPending =
+    identityRef.current.workspaceId !== workspaceId ||
+    identityRef.current.workspaceExists !== workspaceExists ||
+    !Object.is(identityRef.current.operationScope, operationScope);
+  const renderGeneration =
+    generationRef.current + (identityPending ? 1 : 0);
 
   const [state, setState] = React.useState<ControllerState>(() =>
     emptyState(renderGeneration),
@@ -271,15 +280,14 @@ export const useSourceSavedViews = (
     (generation: number) =>
       mountedRef.current &&
       generationRef.current === generation &&
-      authorityRef.current !== null &&
-      !authorityRef.current.scopeSignal.aborted,
+      authorityRef.current?.generation === generation &&
+      !authorityRef.current.snapshot.scopeSignal.aborted,
     [],
   );
 
   const isOperationCurrent = React.useCallback(
     (token: OperationToken) =>
-      mountedRef.current &&
-      generationRef.current === token.generation &&
+      isGenerationCurrent(token.generation) &&
       lifecycleRef.current === token.lifecycle &&
       operationEpochRef.current === token.epoch &&
       !token.requestOptions.signal?.aborted,
@@ -288,7 +296,7 @@ export const useSourceSavedViews = (
 
   const beginOperation = React.useCallback(
     (generation: number): OperationToken | null => {
-      const authority = authorityRef.current;
+      const authority = authorityRef.current?.snapshot;
       if (!authority || !isGenerationCurrent(generation)) return null;
       operationEpochRef.current += 1;
       versionRetryRef.current = null;
@@ -458,9 +466,15 @@ export const useSourceSavedViews = (
     };
   }, []);
 
-  React.useLayoutEffect(() => {
-    if (identityRef.current !== workspaceId) {
-      identityRef.current = workspaceId;
+  // Invalidate retained handlers before child layout effects can invoke them.
+  // Commit-only ref updates preserve requests across abandoned/suspended renders.
+  React.useInsertionEffect(() => {
+    if (
+      identityRef.current.workspaceId !== workspaceId ||
+      identityRef.current.workspaceExists !== workspaceExists ||
+      !Object.is(identityRef.current.operationScope, operationScope)
+    ) {
+      identityRef.current = { workspaceId, workspaceExists, operationScope };
       generationRef.current += 1;
     }
     operationEpochRef.current += 1;
@@ -468,8 +482,11 @@ export const useSourceSavedViews = (
     hasAuthoritativeViewsRef.current = false;
     versionRetryRef.current = null;
     mutationRetryRef.current = null;
+  }, [operationScope, workspaceExists, workspaceId]);
+
+  React.useLayoutEffect(() => {
     setState(emptyState(generationRef.current));
-  }, [workspaceId]);
+  }, [operationScope, workspaceExists, workspaceId]);
 
   React.useEffect(() => {
     let active = true;
@@ -480,7 +497,7 @@ export const useSourceSavedViews = (
       unlistenScope?.();
       unlistenScope = null;
       pending?.abort();
-      authorityRef.current?.release();
+      authorityRef.current?.snapshot.release();
       authorityRef.current = null;
     };
     const retire = () => {
@@ -513,7 +530,7 @@ export const useSourceSavedViews = (
           snapshot.release();
           return;
         }
-        authorityRef.current = snapshot;
+        authorityRef.current = { generation, snapshot };
         snapshot.scopeInvalidatedSignal.addEventListener("abort", retire, {
           once: true,
         });
@@ -551,10 +568,10 @@ export const useSourceSavedViews = (
       unwatch();
       release();
     };
-  }, [load, workspaceExists, workspaceId]);
+  }, [load, operationScope, workspaceExists, workspaceId]);
 
   const exposed =
-    !identityPending && state.generation === renderGeneration
+    workspaceExists && !identityPending && state.generation === renderGeneration
       ? state
       : emptyState(renderGeneration);
 
@@ -587,7 +604,7 @@ export const useSourceSavedViews = (
     if (
       workspaceId === null ||
       !workspaceExists ||
-      identityRef.current !== workspaceId ||
+      identityRef.current.workspaceId !== workspaceId ||
       mutationInFlightRef.current ||
       !mountedRef.current ||
       generationRef.current !== renderGeneration
@@ -1142,11 +1159,12 @@ export const useSourceSavedViews = (
     if (
       !workspaceExists ||
       !retryOperation ||
+      retryOperation.generation !== renderGeneration ||
       !isOperationCurrent(retryOperation)
     )
       return;
     await retryOperation.run();
-  }, [isOperationCurrent, workspaceExists]);
+  }, [isOperationCurrent, renderGeneration, workspaceExists]);
 
   const retryVersionConflict = React.useCallback(async () => {
     const retryOperation = versionRetryRef.current;
@@ -1155,6 +1173,7 @@ export const useSourceSavedViews = (
     if (
       !workspaceExists ||
       !retryOperation ||
+      retryOperation.generation !== renderGeneration ||
       !isOperationCurrent(retryOperation) ||
       conflict === null
     ) {
@@ -1163,6 +1182,7 @@ export const useSourceSavedViews = (
     await retryOperation.run(conflict.currentVersion);
   }, [
     isOperationCurrent,
+    renderGeneration,
     state.generation,
     state.versionConflict,
     workspaceExists,
@@ -1176,9 +1196,9 @@ export const useSourceSavedViews = (
   return {
     available:
       workspaceId !== null &&
-      workspaceExists &&
-      authorityRef.current !== null &&
-      !authorityRef.current.scopeSignal.aborted,
+      workspaceExists && !identityPending &&
+      authorityRef.current?.generation === renderGeneration &&
+      !authorityRef.current.snapshot.scopeSignal.aborted,
     generation: renderGeneration,
     views: exposed.views,
     loading: exposed.loading,

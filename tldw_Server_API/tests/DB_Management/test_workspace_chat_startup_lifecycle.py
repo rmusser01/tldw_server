@@ -3,17 +3,21 @@
 from __future__ import annotations
 
 import hashlib
-import sqlite3
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, nullcontext
+from contextlib import nullcontext
 from threading import Event
 from typing import Any
 
 import pytest
 
 from tldw_Server_API.app.core.DB_Management.chacha.workspace_chat_startup_store import WorkspaceStartupError
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
+    CharactersRAGDB,
+    CharactersRAGDBError,
+    ConflictError,
+    InputError,
+)
 from tldw_Server_API.tests.DB_Management.test_conversation_assistant_startup import db_factory as db_factory
 from tldw_Server_API.tests.DB_Management.test_workspace_assistant_creation_atomic import creation_db as creation_db
 from tldw_Server_API.tests.DB_Management.test_workspace_chat_startup_acceptance import _start
@@ -42,11 +46,11 @@ def test_binding_mutation_permanently_invalidates_receipt(
     """Actual kind, Persona or memory changes stamp the receipt in the same unit."""
     first = _start(creation_db)
     cid = first.conversation["id"]
-    with creation_db.transaction():
+    with creation_db._keyword_publication():
         creation_db.update_conversation(cid, change, first.conversation["version"])
     changed = _receipt(creation_db)
     assert changed["invalidated_at"] is not None
-    with creation_db.transaction():
+    with creation_db._keyword_publication():
         row = creation_db.get_conversation_by_id(cid)
         creation_db.update_conversation(cid, {
             "assistant_kind": "persona", "assistant_id": "persona-a",
@@ -175,7 +179,7 @@ def test_binding_and_receipt_invalidation_rollback_together(creation_db: Charact
     """An enclosing rollback restores the binding and uninvalidated accepted authority."""
     first = _start(creation_db)
     with pytest.raises(RuntimeError, match="abort mutation"):
-        with creation_db.transaction() as conn:
+        with creation_db._keyword_publication() as conn:
             creation_db.update_conversation(
                 first.conversation["id"], {"persona_memory_mode": "read_write"}, first.conversation["version"],
             )
@@ -195,7 +199,8 @@ def test_character_rebinding_keeps_first_invalidation_timestamp(creation_db: Cha
     """Character transitions burn the owner's receipt despite changed device attribution."""
     characters = [creation_db.add_character_card({"name": name}) for name in ("One", "Two")]
     first = _start(creation_db)
-    creation_db.client_id = "different-device"
+    if creation_db.backend_type.value == "sqlite":
+        creation_db.client_id = "different-device"
     stamp = None
     for version, character in enumerate(characters, start=first.conversation["version"]):
         creation_db.update_conversation(first.conversation["id"], {
@@ -245,15 +250,21 @@ def test_settings_and_message_counters_keep_receipt_replayable(creation_db: Char
     assert replay.replayed and replay.conversation["history_version"] > first.conversation["history_version"]
 
 
-def test_soft_delete_restore_does_not_clear_or_invent_receipt_authority(creation_db: CharactersRAGDB) -> None:
+@pytest.mark.parametrize("sync", [False, True], ids=["local", "sync"])
+def test_soft_delete_restore_does_not_clear_or_invent_receipt_authority(creation_db: CharactersRAGDB, sync: bool) -> None:
     """An unchanged binding may replay after an admitted restore, never while deleted."""
     first = _start(creation_db)
     cid = first.conversation["id"]
-    creation_db.soft_delete_conversation(cid, first.conversation["version"])
+    if sync:
+        assert creation_db.tombstone_conversation_from_sync(
+            conversation_id=cid, sync_client_id=creation_db.client_id, object_revision=2, object_hash="h",
+        )
+    else:
+        creation_db.soft_delete_conversation(cid, first.conversation["version"])
     with pytest.raises(WorkspaceStartupError) as caught:
         _start(creation_db)
     assert (caught.value.status_code, caught.value.code) == (410, "workspace_chat_deleted")
-    with creation_db.transaction():
+    with creation_db._keyword_publication():
         row = creation_db.get_conversation_by_id(cid, include_deleted=True)
         creation_db.restore_conversation(cid, row["version"])
     assert _receipt(creation_db)["invalidated_at"] is None
@@ -315,7 +326,7 @@ def test_receipt_resurrection_respects_workspace_gate(
     cid = first.conversation["id"]
     if invalidated:
         creation_db.update_conversation(cid, {"persona_memory_mode": "read_write"}, 1)
-    with creation_db.transaction():
+    with creation_db._keyword_publication():
         row = creation_db.get_conversation_by_id(cid)
         creation_db.soft_delete_conversation(cid, row["version"])
     with creation_db.transaction() as conn:
@@ -346,16 +357,20 @@ def test_receipt_resurrection_respects_workspace_gate(
 
 
 @pytest.mark.parametrize("writer", ["restore", "sync"])
-def test_legacy_nonreceipt_resurrection_retains_closing_workspace_behavior(
+def test_legacy_nonreceipt_resurrection_obeys_writer_admission(
     creation_db: CharactersRAGDB, writer: str,
 ) -> None:
-    """The new receipt gate must not broaden legacy nonreceipt admission policy."""
+    """Local restores require active parents; legacy Sync projections retain separate authority."""
     cid = creation_db.add_conversation({"title": "Legacy", "scope_type": "workspace", "workspace_id": "ws"})
     creation_db.soft_delete_conversation(cid, 1)
     with creation_db.transaction() as conn:
         conn.execute("UPDATE workspaces SET native_chat_admission_closed = ? WHERE id = ?", (True, "ws"))
     if writer == "restore":
-        assert creation_db.restore_conversation(cid, 2)
+        with pytest.raises(ConflictError, match="Workspace not found or deleted"):
+            creation_db.restore_conversation(cid, 2)
+        retained = creation_db.get_conversation_by_id(cid, include_deleted=True)
+        assert retained["deleted"] and retained["version"] == 2
+        return
     else:
         assert creation_db.upsert_conversation_from_sync(
             conversation_id=cid, title="Legacy restored", sync_client_id="user-1",
@@ -380,7 +395,7 @@ def test_workspace_residual_guard_includes_receipt_chat_with_changed_writer(
     if hard:
         monkeypatch.setattr(creation_db, "hard_delete_conversation", lambda *args: True)
     else:
-        monkeypatch.setattr(creation_db, "soft_delete_conversation", lambda *args: True)
+        monkeypatch.setattr(creation_db.conversation_store, "_soft_delete_conversation", lambda *args, **kwargs: True)
     with pytest.raises(ConflictError, match="workspace_delete_incomplete"):
         if hard:
             creation_db.workspace_store.hard_delete_workspace("ws")
@@ -433,10 +448,10 @@ def test_receipt_resurrection_preserves_committed_conversation_owner(
 
 @pytest.mark.parametrize("writer", ["restore", "sync"])
 @pytest.mark.parametrize("commit", [False, True])
-def test_receipt_writer_preserves_driver_open_caller_work(
+def test_receipt_writer_leaves_driver_settlement_to_caller(
     creation_db: CharactersRAGDB, db_factory: Callable[[], CharactersRAGDB], writer: str, commit: bool,
 ) -> None:
-    """Successful lifecycle writes join, rather than settle, a raw caller transaction."""
+    """Both receipt writers refuse raw work without settling it."""
     first = _start(creation_db)
     cid = first.conversation["id"]
     creation_db.soft_delete_conversation(cid, 1)
@@ -446,7 +461,8 @@ def test_receipt_writer_preserves_driver_open_caller_work(
         conn.execute("BEGIN IMMEDIATE")
     conn.execute("UPDATE workspaces SET name = ? WHERE id = ?", ("Caller sentinel", "ws"))
     try:
-        _resurrect(creation_db, cid, writer, 2)
+        with pytest.raises(InputError, match="Keyword publication requires a fresh"):
+            _resurrect(creation_db, cid, writer, 2)
         if creation_db.backend_type.value == "postgresql":
             assert conn._connection.info.transaction_status.name == "INTRANS"
         else:
@@ -462,7 +478,7 @@ def test_receipt_writer_preserves_driver_open_caller_work(
         conn.rollback()
     with observer.transaction() as other:
         row = other.execute("SELECT deleted FROM conversations WHERE id = ?", (cid,)).fetchone()
-        assert bool(row["deleted"]) is not commit
+        assert row["deleted"]
         name = other.execute("SELECT name FROM workspaces WHERE id = ?", ("ws",)).fetchone()["name"]
         assert (name == "Caller sentinel") is commit
 
@@ -487,7 +503,7 @@ def test_rejected_receipt_writer_preserves_caller_transaction(
             if boundary == "driver" and creation_db.backend_type.value == "sqlite":
                 conn.execute("BEGIN IMMEDIATE")
             conn.execute("UPDATE workspaces SET name = ? WHERE id = ?", ("Caller sentinel", "ws"))
-            with pytest.raises(ConflictError, match="workspace"):
+            with pytest.raises(InputError, match="Keyword publication requires a fresh"):
                 _resurrect(creation_db, cid, writer, 2)
             if creation_db.backend_type.value == "postgresql":
                 assert conn._connection.info.transaction_status.name == "INTRANS"
@@ -529,7 +545,7 @@ def test_receipt_sync_reentry_gates_destination_not_origin(creation_db: Characte
 
 @pytest.mark.parametrize("writer", ["restore", "sync"])
 def test_receipt_resurrection_allows_archived_workspace_and_changed_device(
-    creation_db: CharactersRAGDB, writer: str,
+    creation_db: CharactersRAGDB, monkeypatch: pytest.MonkeyPatch, writer: str,
 ) -> None:
     """Archival blocks new startup, not admitted restoration under immutable ownership."""
     first = _start(creation_db)
@@ -537,10 +553,19 @@ def test_receipt_resurrection_allows_archived_workspace_and_changed_device(
     creation_db.soft_delete_conversation(cid, 1)
     with creation_db.transaction() as conn:
         conn.execute("UPDATE workspaces SET archived = ? WHERE id = ?", (True, "ws"))
-    creation_db.client_id = "other-device"
+    client_id = "other-device"
+    if creation_db.backend_type.value == "postgresql":
+        before = creation_db.get_conversation_by_id(cid, include_deleted=True)
+        with monkeypatch.context() as patch:
+            patch.setattr(creation_db, "client_id", client_id)
+            with pytest.raises(InputError, match="Keyword publication owner binding is unavailable"):
+                _resurrect(creation_db, cid, writer, 2)
+        assert creation_db.get_conversation_by_id(cid, include_deleted=True) == before
+        client_id = creation_db.client_id
+    creation_db.client_id = client_id
     _resurrect(creation_db, cid, writer, 2)
     replay = _start(creation_db)
-    assert replay.replayed and replay.conversation["client_id"] == "other-device"
+    assert replay.replayed and replay.conversation["client_id"] == client_id
     assert _receipt(creation_db)["invalidated_at"] is None
 
 
@@ -584,11 +609,16 @@ def test_postgres_receipt_admission_retries_changed_preflight_in_fresh_transacti
             assert ready.wait(20)
             start.set()
             assert preflight.wait(20)
-            creation_db.upsert_conversation_from_sync(
-                conversation_id=cid, title="Moved globally", sync_client_id="other-device",
-                object_revision=3, object_hash="h", assistant_kind="persona",
-                assistant_id="persona-a", persona_memory_mode="read_only", scope_type="global",
-            )
+            # Participating scope writers now serialize. Set up stale state on the
+            # independent fixture connection to exercise the retained recheck.
+            with creation_db.transaction() as conn:
+                before = conn.execute("SELECT * FROM conversations WHERE id = ?", (cid,)).fetchone()
+                after = conn.execute(
+                    "UPDATE conversations SET scope_type = 'global', workspace_id = NULL, "
+                    "title = ?, version = 3, deleted = FALSE WHERE id = ? RETURNING *",
+                    ("Moved globally", cid),
+                ).fetchone()
+                creation_db.workspace_chat_startups.invalidate_changed_binding(cid, dict(before), dict(after), conn=conn)
         finally:
             release.set()
             start.set()
@@ -602,7 +632,7 @@ def test_postgres_receipt_admission_retries_changed_preflight_in_fresh_transacti
 
 
 @pytest.mark.parametrize("writer", ["restore", "sync"])
-@pytest.mark.parametrize("boundary", ["owned-once", "owned-always", "managed", "driver"])
+@pytest.mark.parametrize("boundary", ["owned-once", "owned-always", "admitted", "driver"])
 def test_changed_admission_retry_is_bounded_by_transaction_ownership(
     creation_db: CharactersRAGDB, monkeypatch: pytest.MonkeyPatch, writer: str, boundary: str,
 ) -> None:
@@ -625,10 +655,14 @@ def test_changed_admission_retry_is_bounded_by_transaction_ownership(
         return result
 
     monkeypatch.setattr(creation_db.conversation_store, "_lock_receipt_admission", change_after_admission)
-    caller_owned = boundary in ("managed", "driver")
+    caller_owned = boundary in ("admitted", "driver")
     driver = creation_db.get_connection() if boundary == "driver" else None
-    context = creation_db.transaction() if boundary == "managed" else nullcontext(driver)
-    rollback = pytest.raises(RuntimeError, match="caller rollback") if caller_owned else nullcontext()
+    if boundary == "admitted":
+        context = creation_db._keyword_publication()
+        rollback = pytest.raises(CharactersRAGDBError, match="^Keyword publication was rolled back$")
+    else:
+        context = nullcontext(driver)
+        rollback = pytest.raises(RuntimeError, match="caller rollback") if driver is not None else nullcontext()
     try:
         with rollback, context as conn:
             if caller_owned:
@@ -637,10 +671,15 @@ def test_changed_admission_retry_is_bounded_by_transaction_ownership(
                 conn.execute("UPDATE workspaces SET name = ? WHERE id = ?", ("Caller sentinel", "ws"))
             if boundary == "owned-once":
                 _resurrect(creation_db, cid, writer, 2)
+            elif boundary == "driver":
+                with pytest.raises(InputError, match="Keyword publication requires a fresh"):
+                    _resurrect(creation_db, cid, writer, 2)
+                assert attempts == 0
             else:
                 with pytest.raises(ConflictError, match="workspace_chat_admission_changed"):
                     _resurrect(creation_db, cid, writer, 2)
-            assert attempts == (1 if caller_owned else 2)
+            if boundary != "driver":
+                assert attempts == (1 if caller_owned else 2)
             if caller_owned:
                 if creation_db.backend_type.value == "postgresql":
                     assert conn._connection.info.transaction_status.name == "INTRANS"
@@ -648,7 +687,8 @@ def test_changed_admission_retry_is_bounded_by_transaction_ownership(
                     assert conn.in_transaction
                 assert conn.execute("SELECT name FROM workspaces WHERE id = ?", ("ws",)).fetchone()["name"] == "Caller sentinel"
                 assert conn.execute("SELECT deleted FROM conversations WHERE id = ?", (cid,)).fetchone()["deleted"]
-                raise RuntimeError("caller rollback")
+                if driver is not None:
+                    raise RuntimeError("caller rollback")
     finally:
         if driver is not None:
             driver.rollback()
@@ -667,30 +707,7 @@ def test_failed_rollback_cannot_retry_receipt_admission_in_same_transaction(
     cid = first.conversation["id"]
     creation_db.soft_delete_conversation(cid, 1)
     admit = creation_db.conversation_store._lock_receipt_admission
-    transaction = creation_db.transaction
     attempts = 0
-
-    class FailedRollback:
-        """Fail settlement only; all SQL and driver state still use the real connection."""
-
-        def __init__(self, raw: Any) -> None:
-            self.raw = raw
-
-        def __getattr__(self, name: str) -> Any:
-            return getattr(self.raw, name)
-
-        def rollback(self) -> None:
-            """Leave the real owned unit open as a failed driver rollback would."""
-            raise sqlite3.OperationalError("controlled rollback failure")
-
-    @contextmanager
-    def fail_rollback(*, preserve_existing: bool = False) -> Iterator[Any]:
-        """Replace only the context's settlement reference after its actual entry."""
-        context = transaction(preserve_existing=preserve_existing)
-        with context as conn:
-            attribute = "_raw_conn" if creation_db.backend_type.value == "postgresql" else "conn"
-            setattr(context, attribute, FailedRollback(getattr(context, attribute)))
-            yield conn
 
     def change_once(*args: Any, **kwargs: Any) -> bool:
         """Make the first preflight stale using actual storage under its owned locks."""
@@ -703,21 +720,19 @@ def test_failed_rollback_cannot_retry_receipt_admission_in_same_transaction(
             )
         return result
 
+    conn = creation_db.get_connection()
+    raw = conn._connection if creation_db.backend_type.value == "postgresql" else conn
+
+    def fail_native_rollback(*args: Any) -> None:
+        raise RuntimeError("controlled native rollback failure")
+
     with monkeypatch.context() as patch:
-        patch.setattr(creation_db, "transaction", fail_rollback)
         patch.setattr(creation_db.conversation_store, "_lock_receipt_admission", change_once)
-        try:
-            with pytest.raises(ConflictError, match="workspace_chat_admission_changed"):
-                _resurrect(creation_db, cid, writer, 2)
-            assert attempts == 1
-            conn = creation_db.get_connection()
-            if creation_db.backend_type.value == "postgresql":
-                assert conn._connection.info.transaction_status.name == "INTRANS"
-            else:
-                assert conn.in_transaction
-            assert conn.execute("SELECT deleted FROM conversations WHERE id = ?", (cid,)).fetchone()["deleted"]
-        finally:
-            creation_db.get_connection().rollback()
+        patch.setattr(raw, "_publication_owner_rollback", fail_native_rollback)
+        with pytest.raises(CharactersRAGDBError, match="^Keyword publication settlement outcome is unknown$"):
+            _resurrect(creation_db, cid, writer, 2)
+        fresh = creation_db.get_connection()
+        assert attempts == 1 and getattr(fresh, "_connection", fresh) is not raw
     with creation_db.transaction():
         row = creation_db.get_conversation_by_id(cid, include_deleted=True)
         assert (row["scope_type"], row["workspace_id"], bool(row["deleted"])) == ("workspace", "ws", True)

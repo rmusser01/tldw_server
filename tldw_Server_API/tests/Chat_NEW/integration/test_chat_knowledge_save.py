@@ -16,7 +16,11 @@ from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import (
     ChaChaOperationMiddleware,
     current_operation_is_open,
 )
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
+    CharactersRAGDB,
+    ConflictError,
+    KeywordPublicationBusyError,
+)
 from tldw_Server_API.app.core.DB_Management.scope_context import get_scope, scoped_context
 
 pytestmark = pytest.mark.integration
@@ -66,7 +70,7 @@ def test_save_chat_knowledge_creates_note_and_flashcard(test_client, knowledge_d
 
 
 def test_save_chat_knowledge_retries_an_entry_conflict(test_client, knowledge_db, snippet, auth_headers, monkeypatch):
-    real_transaction = knowledge_db.transaction
+    real_transaction = knowledge_db._keyword_publication
     conflicted = False
 
     @contextmanager
@@ -74,17 +78,34 @@ def test_save_chat_knowledge_retries_an_entry_conflict(test_client, knowledge_db
         nonlocal conflicted
         if not conflicted:
             conflicted = True
-            raise ConflictError("transaction admission")
+            raise KeywordPublicationBusyError("publication admission")
         with real_transaction(*args, **kwargs) as conn:
             yield conn
 
     monkeypatch.setitem(test_client.app.dependency_overrides, get_chacha_db_for_user, lambda: knowledge_db)
-    monkeypatch.setattr(knowledge_db, "transaction", busy_once)
+    monkeypatch.setattr(knowledge_db, "_keyword_publication", busy_once)
     resp = test_client.post(SAVE_PATH, json=snippet, headers=auth_headers)
     assert resp.status_code == 201, resp.text
     assert conflicted
     assert knowledge_db.count_notes() == 1
     assert len(knowledge_db.flashcard_store.list_flashcards()) == 1
+
+
+def test_save_chat_knowledge_stops_after_three_busy_entries(test_client, knowledge_db, snippet, auth_headers, monkeypatch):
+    """A persistently busy writer must leave the snippet and flashcard untouched."""
+    attempts = []
+
+    def busy():
+        attempts.append(True)
+        raise KeywordPublicationBusyError("publication admission")
+
+    monkeypatch.setitem(test_client.app.dependency_overrides, get_chacha_db_for_user, lambda: knowledge_db)
+    monkeypatch.setattr(knowledge_db, "_keyword_publication", busy)
+    response = test_client.post(SAVE_PATH, json=snippet, headers=auth_headers)
+    assert response.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
+    assert len(attempts) == 3
+    assert knowledge_db.count_notes() == 0
+    assert knowledge_db.flashcard_store.list_flashcards() == []
 
 
 @pytest.mark.parametrize("error_type", [RuntimeError, ConflictError])
@@ -157,7 +178,7 @@ async def test_knowledge_save_keeps_one_scoped_worker_and_serves_another_request
     for name in ("get_conversation_by_id", "get_message_by_id", "add_note", "link_note_to_keyword"):
         trace(knowledge_db, name)
     trace(knowledge_db.flashcard_store, "add_flashcard")
-    transaction = knowledge_db.transaction
+    transaction = knowledge_db._keyword_publication
 
     @contextmanager
     def traced_transaction(*args, **kwargs):
@@ -167,7 +188,7 @@ async def test_knowledge_save_keeps_one_scoped_worker_and_serves_another_request
             yield conn
         record("commit")
 
-    monkeypatch.setattr(knowledge_db, "transaction", traced_transaction)
+    monkeypatch.setattr(knowledge_db, "_keyword_publication", traced_transaction)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         saving = asyncio.create_task(client.post(SAVE_PATH, json=snippet))
         try:

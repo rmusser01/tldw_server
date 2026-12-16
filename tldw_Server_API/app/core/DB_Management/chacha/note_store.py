@@ -53,6 +53,8 @@ from tldw_Server_API.app.core.Sync_Contracts.notes_moodboard_studio_contract imp
 )
 from tldw_Server_API.app.core.Utils.keyword_identity import dedupe_keywords, normalize_keyword_identity
 
+from .keyword_publication import keyword_publication, require_keyword_publication
+
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.DB_Management.chacha.context import ChaChaContext
 
@@ -892,10 +894,10 @@ class NoteStore:
                 logger.info("notes_sync_upserted")
                 return True
 
-            if conn is None:
-                with self._ctx.transaction() as transaction_conn:
-                    return _execute(transaction_conn)
-            return _execute(conn)
+            if conn is not None:
+                require_keyword_publication(self._ctx.db, conn)
+            with keyword_publication(self._ctx.db) as transaction_conn:
+                return _execute(transaction_conn)
         except sqlite3.IntegrityError as e:
             msg = str(e).lower()
             if "foreign key constraint failed" in msg:
@@ -1025,10 +1027,10 @@ class NoteStore:
                 logger.info("notes_sync_trashed")
                 return True
 
-            if conn is None:
-                with self._ctx.transaction() as transaction_conn:
-                    return _execute(transaction_conn)
-            return _execute(conn)
+            if conn is not None:
+                require_keyword_publication(self._ctx.db, conn)
+            with keyword_publication(self._ctx.db) as transaction_conn:
+                return _execute(transaction_conn)
         except ConflictError:
             raise
         except CharactersRAGDBError:
@@ -1098,10 +1100,10 @@ class NoteStore:
             )
             return "deleted"
 
-        if conn is None:
-            with self._ctx.transaction() as transaction_conn:
-                return _execute(transaction_conn)
-        return _execute(conn)
+        if conn is not None:
+            require_keyword_publication(self._ctx.db, conn)
+        with keyword_publication(self._ctx.db) as transaction_conn:
+            return _execute(transaction_conn)
 
     # ------------------------------------------------------------------
     # Note retrieval
@@ -2604,7 +2606,7 @@ class NoteStore:
         if self._ctx.backend_type == BackendType.POSTGRESQL:
             query += " AND client_id = ?"
             params.append(self._ctx.client_id)
-        return self._ctx.execute_query(query, tuple(params)).fetchone() is not None
+        return self._ctx.execute_query(query, tuple(params), read_only=True).fetchone() is not None
 
     def list_deleted_notes(
         self,
@@ -2923,23 +2925,8 @@ class NoteStore:
     ) -> bool | None:
         if not update_data:
             raise InputError("No data provided for note update.")  # noqa: TRY003
-
-        current_note = self.get_note_by_id(note_id, include_deleted=True)
-        if current_note is None and self._ctx.backend_type == BackendType.POSTGRESQL:
-            raise ConflictError("Note not found", entity="notes", entity_id=note_id)  # noqa: TRY003
-        current_content = current_note.get("content", "") if current_note else ""
-        next_content = update_data.get("content", current_content)
-        projection = parse_wikilinks(str(next_content or ""), source_note_id=note_id)
-        title_changed = (
-            current_note is not None
-            and "title" in update_data
-            and isinstance(update_data["title"], str)
-            and update_data["title"].strip() != current_note.get("title")
-        )
-        content_changed = current_note is not None and (
-            ("content" in update_data and update_data["content"] != current_note.get("content"))
-            or title_changed
-        )
+        if conn is not None:
+            require_keyword_publication(self._ctx.db, conn)
 
         owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id)
         now = self._ctx.utc_now_iso()
@@ -2961,10 +2948,7 @@ class NoteStore:
             elif key not in ['id', 'created_at', 'last_modified', 'version', 'client_id', 'deleted']:
                 logger.warning("note_update_field_skipped")
 
-        if not fields_to_update_sql:
-            logger.info("note_update_empty")
-            return True
-
+        has_update = bool(fields_to_update_sql)
         next_version_val = expected_version + 1
         fields_to_update_sql.extend(["last_modified = ?", "version = ?", "client_id = ?"])
 
@@ -2978,6 +2962,26 @@ class NoteStore:
 
         try:
             def _execute(transaction_conn: sqlite3.Connection | BackendConnectionWrapper) -> bool:
+                current_note = self.get_note_by_id(note_id, include_deleted=True)
+                if current_note is None and self._ctx.backend_type == BackendType.POSTGRESQL:
+                    raise ConflictError("Note not found", entity="notes", entity_id=note_id)  # noqa: TRY003, TRY301
+                if not has_update:
+                    logger.info(f"No updatable fields provided for note ID {note_id}.")
+                    return True
+
+                current_content = current_note.get("content", "") if current_note else ""
+                next_content = update_data.get("content", current_content)
+                projection = parse_wikilinks(str(next_content or ""), source_note_id=note_id)
+                title_changed = (
+                    current_note is not None
+                    and "title" in update_data
+                    and isinstance(update_data["title"], str)
+                    and update_data["title"].strip() != current_note.get("title")
+                )
+                content_changed = current_note is not None and (
+                    ("content" in update_data and update_data["content"] != current_note.get("content"))
+                    or title_changed
+                )
                 for field, table in (("message_id", "messages"), ("conversation_id", "conversations")):
                     if field in update_data:
                         self._ctx.require_owner_row(transaction_conn, table, self._ctx.normalize_nullable_text(update_data[field]), self._ctx.client_id)
@@ -3037,10 +3041,9 @@ class NoteStore:
                 logger.info("note_updated")
                 return True
 
-            if conn is None:
-                with self._ctx.transaction() as transaction_conn:
-                    return _execute(transaction_conn)
-            return _execute(conn)
+            # Invalidation and semantic indexing can read scope authority after the note write.
+            with keyword_publication(self._ctx.db) as transaction_conn:
+                return _execute(transaction_conn)
         # No specific UNIQUE constraint on notes.title or notes.content in the schema, so sqlite3.IntegrityError less likely for these fields.
         except ConflictError:
             raise
@@ -3071,6 +3074,8 @@ class NoteStore:
         clients at the same version both succeed (#3157). Returns the new version and raises
         ``ConflictError`` when the note is no longer at ``expected_version``.
         """
+        if conn is not None:
+            require_keyword_publication(self._ctx.db, conn)
         owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id)
         next_version = expected_version + 1
         query = (
@@ -3105,9 +3110,7 @@ class NoteStore:
             )
             return next_version
 
-        if conn is not None:
-            return _execute(conn)
-        with self._ctx.transaction() as transaction_conn:
+        with keyword_publication(self._ctx.db) as transaction_conn:
             return _execute(transaction_conn)
 
     def advance_note_version(
@@ -3307,7 +3310,7 @@ class NoteStore:
         params = (now, next_version_val, self._ctx.client_id, note_id, expected_version) + owner_params
 
         try:
-            with self._ctx.transaction() as conn:
+            with keyword_publication(self._ctx.db) as conn:
                 try:
                     current_db_version = self._ctx.current_db_version(conn, "notes", "id", note_id, owner_client_id=self._ctx.client_id)
                 except ConflictError:
@@ -3384,7 +3387,7 @@ class NoteStore:
         owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id)
         now = self._ctx.utc_now_iso()
         try:
-            with self._ctx.transaction() as conn:
+            with keyword_publication(self._ctx.db) as conn:
                 lock_clause = " FOR UPDATE" if self._ctx.backend_type == BackendType.POSTGRESQL else ""
                 row = conn.execute(f"SELECT id, version, deleted, title, content FROM notes WHERE id = ?{owner_clause}{lock_clause}", (note_id,) + owner_params).fetchone()  # nosec B608 - fixed owner/lock SQL fragments; values stay bound.
                 if not row:
@@ -3818,7 +3821,7 @@ class NoteStore:
         params = (now, next_version_val, self._ctx.client_id, note_id, expected_version) + owner_params
 
         try:
-            with self._ctx.transaction() as conn:
+            with keyword_publication(self._ctx.db) as conn:
                 # First check if record exists at all
                 check_cursor = conn.execute(f"SELECT deleted, version, title, content FROM notes WHERE id = ?{owner_clause}", (note_id,) + owner_params)  # nosec B608 - fixed owner SQL fragments; values stay bound.
                 record_status = check_cursor.fetchone()

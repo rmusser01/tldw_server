@@ -7,6 +7,7 @@ import json
 import threading
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Any
 
@@ -94,6 +95,21 @@ class _BrokenChatSessionDb:
 
     def update_conversation(self, *args: Any, **kwargs: Any) -> None:
         raise self.exc
+
+    def transaction(self):
+        return nullcontext(None)
+
+    def _keyword_publication(self) -> nullcontext[_BrokenChatSessionDb]:
+        """Admit the update so the injected failure occurs at the write."""
+        return nullcontext(self)
+
+    @property
+    def conversation_resume_store(self) -> _BrokenChatSessionDb:
+        """Expose the same resume state through the store interface."""
+        return self
+
+    def get_roleplay_resume_state(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        return {"conversation": _conversation(deleted=self.deleted)}
 
     def get_messages_for_conversation(self, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
         return []
