@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import React from "react"
-import { cleanup, fireEvent, render, screen } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react"
+import * as clipboard from "@/utils/write-clipboard-text"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import {
   captureSelectionAnchor,
@@ -49,6 +50,45 @@ describe("Horizon 2.3: Canvas Revision Workspace & Revision-Anchored Annotations
 
   afterEach(() => {
     cleanup()
+    vi.restoreAllMocks()
+  })
+
+  it("previews Markdown revisions while editing and copying the original source", async () => {
+    const source = [
+      "# Results", "", "Use `total`.", "", "| Result | Status |", "| --- | --- |",
+      "| Count | Ready |", "", "![Chart](https://example.test/chart.png)"
+    ].join("\n")
+    const write = vi.spyOn(clipboard, "writeClipboardText").mockResolvedValue(undefined)
+    useArtifactsStore.getState().openArtifact({
+      id: "report", title: "Report", kind: "markdown", content: source
+    })
+    const { container } = render(<ArtifactsPanel />)
+    expect(await screen.findByRole("heading", { level: 2, name: "Results" }, { timeout: 5000 })).toBeVisible()
+    expect(screen.getByText("total").tagName).toBe("CODE")
+    expect(screen.getByRole("table")).toHaveAttribute("data-stackable")
+    expect(container.querySelector("img")).toBeNull()
+    expect(container.querySelector('[id^="artifact-origin-"]')).toBeNull()
+    const copy = within(screen.getByRole("group", { name: "Artifact actions" })).getByRole("button", { name: "Copy" })
+    await act(async () => { fireEvent.click(copy) })
+    expect(write).toHaveBeenCalledWith(source)
+    fireEvent.click(screen.getByTestId("canvas-edit-source-trigger"))
+    const editor = screen.getByRole("textbox", { name: "Source" })
+    expect(editor).toHaveValue(source)
+    fireEvent.change(editor, { target: { value: "# Updated" } })
+    fireEvent.click(screen.getByTestId("canvas-save-revision-button"))
+    expect(await screen.findByRole("heading", { level: 2, name: "Updated" })).toBeVisible()
+    expect(screen.queryByRole("table")).toBeNull()
+    await act(async () => { fireEvent.click(copy) })
+    expect(write).toHaveBeenLastCalledWith("# Updated")
+  })
+
+  it("keeps Markdown examples in code artifacts literal", () => {
+    useArtifactsStore.getState().openArtifact({
+      id: "example", title: "Code", kind: "code", language: "markdown", content: "# Example"
+    })
+    render(<ArtifactsPanel />)
+    expect(screen.getByRole("code")).toHaveTextContent("# Example")
+    expect(screen.queryByRole("heading", { name: "Example" })).toBeNull()
   })
 
   it("re-anchors selection annotations as attached, reattached, or needs_review across text revisions (R06)", () => {
@@ -102,10 +142,7 @@ describe("Horizon 2.3: Canvas Revision Workspace & Revision-Anchored Annotations
       expectedParentRevisionId: rev1Id,
       origin: "user_edit"
     })
-    expect(staleAttempt.ok).toBe(false)
-    if (!staleAttempt.ok) {
-      expect(staleAttempt.reason).toBe("stale_parent")
-    }
+    expect(staleAttempt).toMatchObject({ ok: false, reason: "stale_parent" })
 
     // Pin on v1 -> creating v3 keeps active pinned on v1 while incrementing unreadCount
     useArtifactsStore.getState().selectRevision("doc-1", rev1Id)
@@ -135,7 +172,7 @@ describe("Horizon 2.3: Canvas Revision Workspace & Revision-Anchored Annotations
     store.openArtifact({
       id: "doc-panel-1",
       title: "Draft Notes",
-      content: "Initial markdown content",
+      content: "**Initial markdown content**",
       language: "markdown",
       kind: "markdown"
     })
@@ -155,6 +192,7 @@ describe("Horizon 2.3: Canvas Revision Workspace & Revision-Anchored Annotations
     expect(screen.getByTestId("canvas-preview-status-banner")).toHaveTextContent(
       /Preview failed/i
     )
+    expect(screen.getByText("**Initial markdown content**").tagName).toBe("PRE")
   })
 
   it("creates and displays revision-anchored review annotations in ReviewAnnotationDrawer", () => {

@@ -22,6 +22,7 @@ import { useTableReflow } from "@/components/Common/useTableReflow"
 import { useArtifactsStore, type ArtifactTableData } from "@/store/artifacts"
 import { useStoreMessageOption } from "@/store/option"
 import { MermaidDiagramBlock } from "@/components/Common/MermaidDiagramBlock"
+import { MarkdownPreview } from "@/components/Common/MarkdownPreview"
 import { HighlightedCode } from "@/components/Common/HighlightedCode"
 import type { DataTable, DataTableColumn, DataTableSource } from "@/types/data-tables"
 import { queueDataTablesPrefill } from "@/utils/data-tables-prefill"
@@ -572,6 +573,7 @@ export const ArtifactsPanel = () => {
             ) : null}
             <textarea
               data-testid="canvas-edit-textarea"
+              aria-label={t("sourceLabel", "Source")}
               rows={14}
               value={draftContent}
               onChange={(event) => setDraftContent(event.target.value)}
@@ -622,6 +624,14 @@ export const ArtifactsPanel = () => {
           />
         ) : active.kind === "table" && active.table ? (
           <ArtifactTable data={active.table} />
+        ) : active.kind === "markdown" && activeRevision?.previewStatus !== "failed" ? (
+          <MarkdownPreview
+            key={active.revisionId ?? active.id}
+            content={active.content}
+            variant="document"
+            headingOffset={1}
+            allowExternalImages={false}
+          />
         ) : (
           <pre className="whitespace-pre-wrap rounded-xl bg-surface2/80 px-4 py-3 text-xs text-text">
             {active.content}
