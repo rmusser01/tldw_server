@@ -357,14 +357,14 @@ export function NotificationLifecycleProvider({
         return
       }
       let lastNotificationId = cursor
-      let awaitingOpeningHeartbeat = true
-      let opens = 0
+      let hadStreamAttempt = false
+      let awaitingOpeningHeartbeat = false
       const unsubscribe = subscribeNotificationsStream({
         after: cursor,
         onOpen: () => {
           if (!isCurrent()) return
-          opens += 1
-          awaitingOpeningHeartbeat = true
+          awaitingOpeningHeartbeat = hadStreamAttempt || !countFollowsCursor || !unreadCurrentRef.current
+          hadStreamAttempt = true
           streamOpenRef.current = true
           updateCurrent(generation, (current) => ({
             ...current,
@@ -381,6 +381,7 @@ export function NotificationLifecycleProvider({
         },
         onError: (error) => {
           if (!isCurrent()) return
+          hadStreamAttempt = true
           streamOpenRef.current = false
           const outcome = applyFailure(error, generation)
           // WP-41: a degraded stream falls back to the poll cadence again.
@@ -389,13 +390,10 @@ export function NotificationLifecycleProvider({
         onEvent: (event) => {
           if (!isCurrent()) return
           if (isHeartbeat(event)) {
-            // Count and cursor are separate bootstrap reads. Confirm at the
-            // server's opening frame, and ignore its periodic data keepalives.
-            // The first connection needs no confirmation when the count was
-            // read after the cursor: this stream replays every later row (#4270).
+            // The initial count already follows the replay cursor. Confirm
+            // after a reconnect or a failed count, not on routine keepalives.
             if (event.event === "heartbeat" && awaitingOpeningHeartbeat) {
               awaitingOpeningHeartbeat = false
-              if (opens === 1 && countFollowsCursor) return
               void refreshUnread()
             }
             return
@@ -434,9 +432,8 @@ export function NotificationLifecycleProvider({
       if (pollInFlight) return
       pollInFlight = true
       try {
-        // Take the cursor before the count (#4270): see countFollowsCursor.
-        let nextCursor: number | null = null
-        if (!cursorCurrentRef.current) {
+        let nextCursor: number | undefined
+        if (isCurrent() && !cursorCurrentRef.current) {
           try {
             const latest = await listNotifications({
               limit: 1,
@@ -455,8 +452,14 @@ export function NotificationLifecycleProvider({
             if (applyFailure(error, generation) === "terminal") return
           }
         }
-        await readUnread()
-        if (nextCursor !== null && isCurrent()) openStream(nextCursor)
+        if (!isCurrent()) return
+        // A count started before the cursor could miss notifications that
+        // won't be replayed. Invalidate any such in-flight manual refresh.
+        if (nextCursor !== undefined) await refreshUnread()
+        else await readUnread()
+        if (isCurrent() && nextCursor !== undefined) {
+          openStream(nextCursor)
+        }
       } finally {
         pollInFlight = false
       }
