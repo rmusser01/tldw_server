@@ -169,6 +169,7 @@ async def _chat(db, character_id, _exemplar_id):
         assistant_context=None,
         character_db_id_for_context=character_id,
         native_history_selection=None,
+        selected_durable=False,
         chat_db=db,
         user_id="7",
         final_system_message="",

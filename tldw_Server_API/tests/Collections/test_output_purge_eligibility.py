@@ -1,6 +1,7 @@
 """Real owner-scoped eligibility and resource lifetime for public output purges."""
 
 import asyncio
+from configparser import ConfigParser
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -258,7 +259,7 @@ def test_watchlists_read_time_purge_observes_the_same_offsets_and_policy(owner_d
 @pytest.mark.asyncio
 async def test_owned_sqlite_handles_are_balanced_on_empty_failed_and_cancelled_sweeps(monkeypatch, tmp_path, request):
     monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", "sqlite")
-    monkeypatch.setattr(collections, "load_comprehensive_config", lambda: None)
+    monkeypatch.setattr(collections, "load_comprehensive_config", ConfigParser)
     monkeypatch.setattr(DatabasePaths, "get_media_db_path", lambda uid: tmp_path / f"{uid}.db")
     acquire = CollectionsDatabase.for_user
     release = collections.release_managed_backend
@@ -291,14 +292,20 @@ async def test_owned_sqlite_handles_are_balanced_on_empty_failed_and_cancelled_s
     monkeypatch.setenv("OUTPUTS_PURGE_ENABLED", "true")
     monkeypatch.setattr(scheduler, "_enumerate_user_ids", lambda: [41, 42, 43])
 
+    # Bound the run independently of successful acquisitions so a failed open cannot spin.
+    sleeps = 0
+
     async def stop_after_two_sweeps(_interval):
-        if len(acquired) == 6:
+        nonlocal sleeps
+        sleeps += 1
+        if sleeps == 3:  # Initial delay, then one delay after each sweep.
             raise asyncio.CancelledError
 
     monkeypatch.setattr(scheduler.asyncio, "sleep", stop_after_two_sweeps)
     task = await scheduler.start_outputs_purge_scheduler()
     with pytest.raises(asyncio.CancelledError):
         await task
+    assert len(acquired) == 6
     pending[44] = asyncio.CancelledError()
     with pytest.raises(asyncio.CancelledError):
         await scheduler._purge_for_user(44, False, 30)
