@@ -48,7 +48,17 @@ _VALID_ACTIONS = frozenset({"allow", "warn", "require_approval", "deny"})
 
 
 class _GapStoreProtocol(Protocol):
-    async def upsert_open_gap(self, **kwargs: Any) -> Any: ...
+    async def upsert_open_gap(
+        self,
+        *,
+        question: str,
+        category: str,
+        org_id: int | None,
+        team_id: int | None,
+        persona_id: str | None,
+        workspace_id: str | None,
+        resolution_mode: str | None,
+    ) -> Any: ...
 
 
 @dataclass(frozen=True)
