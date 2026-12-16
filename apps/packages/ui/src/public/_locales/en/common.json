@@ -767,6 +767,27 @@
   "requestError_reopenChatForSave": {
     "message": "Reopen this chat and try again."
   },
+  "requestError_fileLimit": {
+    "message": "Choose up to 16 files totaling 32 MiB or less."
+  },
+  "requestError_invalidFile": {
+    "message": "Check each file’s name, type and size. Images must be nonempty and 5 MiB or less."
+  },
+  "requestError_fileMismatch": {
+    "message": "The download did not match the saved file. Reopen the chat and try again."
+  },
+  "requestError_originalsUnsupported": {
+    "message": "This server does not support saving original files in Chat."
+  },
+  "requestError_originalsPrepareFailed": {
+    "message": "Could not prepare the original files."
+  },
+  "requestError_originalsUnconfirmed": {
+    "message": "Could not confirm the files were saved."
+  },
+  "requestError_originalDownloadFailed": {
+    "message": "Could not download the original file."
+  },
   "requestError_reviewChatSave": {
     "message": "Check your chat history before trying again."
   },
