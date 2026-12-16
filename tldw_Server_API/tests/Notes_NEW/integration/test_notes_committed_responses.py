@@ -213,3 +213,29 @@ def test_monitor_does_not_evaluate_a_later_writers_text(
     assert response.status_code == 200, response.text  # nosec B101
     assert notes_db.get_note_by_id(note_id)["content"] == "Other writer"  # nosec B101
     assert not observed  # nosec B101
+
+
+@pytest.mark.parametrize("method", ["PUT", "PATCH"])
+def test_failed_title_notification_does_not_skip_saved_content(
+    notes_client: TestClient,
+    monitored: MonitorCapture,
+    monkeypatch: pytest.MonkeyPatch,
+    method: str,
+) -> None:
+    """A scheduling error for one changed field must not suppress the other."""
+    note_id, observed, _ = monitored
+    monitor = notes.get_topic_monitoring_service()
+    schedule = monitor.schedule_evaluate_and_alert
+
+    def fail_title(**kwargs: str) -> None:
+        if kwargs["text"] == "After":
+            raise RuntimeError("title scheduling failed")
+        schedule(**kwargs)
+
+    monkeypatch.setattr(monitor, "schedule_evaluate_and_alert", fail_title)
+    response = notes_client.request(
+        method, ROOT + note_id, json={"title": "After", "content": "Revised"}, headers={"expected-version": "1"}
+    )
+    assert response.status_code == 200, response.text  # nosec B101
+    saved = [(title, body, call["text"]) for title, body, call in observed]
+    assert saved == [("After", "Revised", "Revised")]  # nosec B101

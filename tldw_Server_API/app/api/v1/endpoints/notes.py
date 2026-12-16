@@ -7576,7 +7576,12 @@ def _schedule_note_update_monitors(
     try:
         monitor = get_topic_monitoring_service()
         owner = str(db.client_id) if db.client_id else None
-        for text in texts:
+    except _NOTES_NONCRITICAL_EXCEPTIONS as exc:
+        logger.warning("notes_update_monitor_failed {}", type(exc).__name__)
+        return
+
+    for text in texts:
+        try:
             monitor.schedule_evaluate_and_alert(
                 user_id=owner,
                 text=text,
@@ -7585,8 +7590,8 @@ def _schedule_note_update_monitors(
                 scope_id=owner,
                 source_id=str(note_id),
             )
-    except _NOTES_NONCRITICAL_EXCEPTIONS as exc:
-        logger.warning("notes_update_monitor_failed {}", type(exc).__name__)
+        except _NOTES_NONCRITICAL_EXCEPTIONS as exc:
+            logger.warning("notes_update_schedule_failed {}", type(exc).__name__)
 
 
 @router.put(
