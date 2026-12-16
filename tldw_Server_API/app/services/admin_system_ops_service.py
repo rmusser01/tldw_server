@@ -2444,6 +2444,48 @@ def create_invitation(
     return invitation
 
 
+def registration_invitation_role(
+    *,
+    token: str,
+    email: str,
+    accept_as: str | None = None,
+    user_uuid: str | None = None,
+) -> str | None:
+    """Resolve the role and recheck the exact grant under the store lock at acceptance."""
+    if not token:
+        return None
+    with _locked_store(write=accept_as is not None, strict=True) as store:
+        for invitation in store.get("invitations", []):
+            if invitation.get("token") != token:
+                continue
+            expires = _parse_iso(invitation.get("expires_at"))
+            role = invitation.get("role")
+            if (
+                invitation.get("status") != "pending"
+                or invitation.get("email") != email.lower()
+                or expires.tzinfo is None
+                or expires <= datetime.now(timezone.utc)
+                or role not in _INVITATION_ROLES
+            ):
+                return None
+            if accept_as is not None:
+                if role != accept_as or not user_uuid:
+                    return None
+                invitation.update(status="accepted", accepted_at=_now_iso(), accepted_user_uuid=user_uuid)
+            return role
+    return None
+
+
+def release_registration_invitation(*, user_uuid: str) -> None:
+    """Undo only the acceptance belonging to a rolled-back registration."""
+    with _locked_store(write=True) as store:
+        for invitation in store.get("invitations", []):
+            if invitation.get("status") == "accepted" and invitation.get("accepted_user_uuid") == user_uuid:
+                invitation.update(status="pending", accepted_at=None)
+                del invitation["accepted_user_uuid"]
+                return
+
+
 def get_invitation_by_token(*, token: str) -> dict[str, Any] | None:
     """Look up an invitation by its token."""
     with _locked_store() as store:
