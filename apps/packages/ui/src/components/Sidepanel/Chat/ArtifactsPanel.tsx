@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { Tooltip, message as staticMessage } from "antd"
 import { useAnnouncingMessage } from "@/hooks/useAntdMessage"
 import { useCopyFeedback } from "@/components/Common/useCopyFeedback"
@@ -18,7 +18,8 @@ import {
 import { useTranslation } from "react-i18next"
 import { useStorage } from "@plasmohq/storage/hook"
 import { browser } from "wxt/browser"
-import { useArtifactsStore } from "@/store/artifacts"
+import { useTableReflow } from "@/components/Common/useTableReflow"
+import { useArtifactsStore, type ArtifactTableData } from "@/store/artifacts"
 import { useStoreMessageOption } from "@/store/option"
 import { MermaidDiagramBlock } from "@/components/Common/MermaidDiagramBlock"
 import { HighlightedCode } from "@/components/Common/HighlightedCode"
@@ -124,6 +125,47 @@ const buildDataTableFromArtifact = (
     updated_at: timestamp,
     row_count: rows.length
   }
+}
+
+function ArtifactTable({ data }: { data: ArtifactTableData }) {
+  const ref = useRef<HTMLTableElement>(null)
+  const regionName = useTableReflow(ref, data)
+  return (
+    <div
+      role="region"
+      aria-label={regionName}
+      tabIndex={0}
+      className="markdown-table-scroll-region overflow-auto rounded-xl border border-border bg-surface2/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus">
+      <table ref={ref} role="table" className="markdown-table w-full border-collapse text-xs text-text">
+        {data.headers.length > 0 && (
+          <thead className="bg-surface2">
+            <tr>
+              {data.headers.map((header, index) => (
+                <th
+                  key={`${header}-${index}`}
+                  className="whitespace-nowrap border-b border-border px-3 py-2 text-left text-caption font-semibold uppercase tracking-wide text-text-subtle">
+                  {header}
+                </th>
+              ))}
+            </tr>
+          </thead>
+        )}
+        <tbody>
+          {data.rows.map((row, rowIndex) => (
+            <tr key={`row-${rowIndex}`} className="odd:bg-surface/60">
+              {row.map((cell, cellIndex) => (
+                <td
+                  key={`cell-${rowIndex}-${cellIndex}`}
+                  className="border-b border-border px-3 py-2 text-xs text-text">
+                  {cell || "-"}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
 }
 
 export const ArtifactsPanel = () => {
@@ -579,36 +621,7 @@ export const ArtifactsPanel = () => {
             lineNumberPadding="pr-3"
           />
         ) : active.kind === "table" && active.table ? (
-          <div className="overflow-auto rounded-xl border border-border bg-surface2/60">
-            <table className="w-full border-collapse text-xs text-text">
-              {active.table.headers.length > 0 && (
-                <thead className="bg-surface2">
-                  <tr>
-                    {active.table.headers.map((header, index) => (
-                      <th
-                        key={`${header}-${index}`}
-                        className="whitespace-nowrap border-b border-border px-3 py-2 text-left text-caption font-semibold uppercase tracking-wide text-text-subtle">
-                        {header || "-"}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-              )}
-              <tbody>
-                {active.table.rows.map((row, rowIndex) => (
-                  <tr key={`row-${rowIndex}`} className="odd:bg-surface/60">
-                    {row.map((cell, cellIndex) => (
-                      <td
-                        key={`cell-${rowIndex}-${cellIndex}`}
-                        className="whitespace-nowrap border-b border-border px-3 py-2 text-xs text-text">
-                        {cell || "-"}
-                      </td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <ArtifactTable data={active.table} />
         ) : (
           <pre className="whitespace-pre-wrap rounded-xl bg-surface2/80 px-4 py-3 text-xs text-text">
             {active.content}

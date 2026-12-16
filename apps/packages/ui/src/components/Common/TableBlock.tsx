@@ -14,6 +14,7 @@ import { IconButton } from "./IconButton"
 import { useArtifactsStore, type ArtifactTableData } from "@/store/artifacts"
 import { useUiModeStore } from "@/store/ui-mode"
 import { useChatDeveloperTools } from "@/hooks/useChatDeveloperTools"
+import { useTableReflow } from "./useTableReflow"
 import { useHorizontalOverflow } from "./useHorizontalOverflow"
 
 const TABLE_CLASS = "markdown-table my-0 table-auto text-sm w-full border-collapse [&_thead]:bg-surface2 [&_th]:px-6 [&_th]:py-4 [&_th]:text-left [&_th]:font-semibold [&_th]:text-text [&_th]:text-xs [&_th]:uppercase [&_th]:tracking-wider [&_th]:whitespace-nowrap [&_th]:border-b [&_th]:border-border [&_td]:px-6 [&_td]:py-4 [&_td]:text-text-muted [&_td]:text-sm [&_td]:text-left [&_td]:whitespace-normal [&_td]:border-b [&_td]:border-border [&_tr:last-child_td]:border-b-0"
@@ -26,86 +27,6 @@ type TableProps = { enableArtifactAction?: boolean } & (
 interface TableData {
   headers: string[]
   rows: string[][]
-}
-
-/** Header cells named in a table region's label; more are left out. */
-const LABEL_COLUMN_LIMIT = 4
-
-/** The table's first column headers, joined for its region label. */
-function columnSummary(table: HTMLTableElement | null): string {
-  if (!table) return ""
-  const headers = Array.from(table.querySelectorAll("thead th"))
-    .map((cell) => cell.textContent?.trim() || cell.getAttribute("aria-label")?.trim())
-    .filter(Boolean)
-  const shown = headers.slice(0, LABEL_COLUMN_LIMIT).join(", ")
-  return headers.length > LABEL_COLUMN_LIMIT ? `${shown}, …` : shown
-}
-
-/** The table's caption when it has one, otherwise its columns. */
-function tableRegionName(table: HTMLTableElement | null): string {
-  const caption = table?.querySelector("caption")?.textContent?.replace(/\s+/g, " ").trim()
-  return caption || columnSummary(table)
-}
-
-function syncStackedTable(table: HTMLTableElement, columnName: (number: number) => string) {
-  const head = table.tHead
-  const headerRow = head?.rows[0]
-  const headers = Array.from(headerRow?.cells ?? [])
-  const groups = Array.from(table.tBodies)
-  const rows = groups.flatMap((group) => Array.from(group.rows))
-  const labels = headers.map((cell) =>
-    cell.textContent?.replace(/\s+/g, " ").trim() || cell.getAttribute("aria-label")?.trim()
-  )
-  const isUnmerged = (cell: HTMLTableCellElement) => cell.colSpan === 1 && cell.rowSpan === 1
-
-  // Only ordinary text headings can become labels. Rich or interactive headers
-  // keep their original display and scope in the scroll layout.
-  const canStack = head?.rows.length === 1 &&
-    headerRow !== undefined &&
-    !table.tFoot &&
-    !head.querySelector("th :not(code, del, em, mark, strong), [tabindex], [contenteditable]") &&
-    headers.length > 0 &&
-    headers.every((cell) =>
-      cell.localName === "th" && isUnmerged(cell) && (!cell.scope || cell.scope === "col")) &&
-    headers.every((cell, index) => labels[index] || !cell.hasAttribute("aria-labelledby")) &&
-    rows.length > 0 &&
-    rows.every((row) => row.cells.length === headers.length &&
-      Array.from(row.cells).every((cell) => cell.localName === "td" && isUnmerged(cell)))
-
-  table.toggleAttribute("data-stackable", canStack)
-  if (!canStack) {
-    table.querySelectorAll("td[data-column-label]").forEach(cell => cell.removeAttribute("data-column-label"))
-    return
-  }
-
-  // Explicit roles retain the native structure when the narrow CSS changes display.
-  head.setAttribute("role", "rowgroup")
-  headerRow.setAttribute("role", "row")
-  const generated = new Map<HTMLTableCellElement, string>()
-  headers.forEach((cell, index) => {
-    if (!labels[index]) {
-      // Name blank columns without inserting text into CSV or artifact exports.
-      const label = columnName(index + 1)
-      labels[index] = label
-      cell.setAttribute("aria-label", label)
-      generated.set(cell, label)
-    }
-    cell.setAttribute("role", "columnheader")
-    cell.scope ||= "col"
-  })
-  groups.forEach((group) => group.setAttribute("role", "rowgroup"))
-  rows.forEach((row) => {
-    row.setAttribute("role", "row")
-    Array.from(row.cells).forEach((cell, column) => {
-      cell.setAttribute("role", "cell")
-      cell.dataset.columnLabel = labels[column]
-    })
-  })
-  return () => {
-    generated.forEach((label, cell) => {
-      if (cell.getAttribute("aria-label") === label) cell.removeAttribute("aria-label")
-    })
-  }
 }
 
 export const TableBlock: FC<TableProps> = ({ children, sourceTable, enableArtifactAction = true }) => {
@@ -132,21 +53,8 @@ export const TableBlock: FC<TableProps> = ({ children, sourceTable, enableArtifa
     }
   }, [sourceTable])
   const scrollRegionRef = useRef<HTMLDivElement>(null)
-  useLayoutEffect(() => {
-    if (ref.current) {
-      return syncStackedTable(ref.current, number =>
-        t("table.unnamedColumn", { defaultValue: "Column {{number}}", number })
-      )
-    }
-  }, [content, t])
+  const regionName = useTableReflow(ref, content)
   const { hasMoreRight } = useHorizontalOverflow(scrollRegionRef)
-  // Several tables in one answer need distinct region names (AX-10, XS-14),
-  // so the label uses the caption, or else the columns once they render.
-  const [tableLabel, setTableLabel] = useState("")
-  useEffect(() => {
-    const next = tableRegionName(ref.current)
-    setTableLabel((current) => (current === next ? current : next))
-  })
   const { openArtifact, isPinned } = useArtifactsStore()
   const uiMode = useUiModeStore((state) => state.mode)
   const [developerToolsEnabled] = useChatDeveloperTools()
@@ -388,14 +296,7 @@ export const TableBlock: FC<TableProps> = ({ children, sourceTable, enableArtifa
             ref={scrollRegionRef}
             data-testid="table-scroll-region"
             role="region"
-            aria-label={
-              tableLabel
-                ? t("table.labelWithColumns", {
-                    defaultValue: "Table: {{columns}}",
-                    columns: tableLabel
-                  })
-                : t("table.label", "Table")
-            }
+            aria-label={regionName}
             tabIndex={0}
             className="markdown-table-scroll-region overflow-x-auto rounded-b-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus">
             <div ref={containerRef} className="prose dark:prose-invert max-w-none">

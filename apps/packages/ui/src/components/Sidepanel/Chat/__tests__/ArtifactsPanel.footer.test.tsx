@@ -11,7 +11,9 @@ import { useArtifactsStore, type ArtifactItem } from "@/store/artifacts"
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (_key: string, fallback?: string) => fallback || _key
+    t: (key: string, fallback?: string | { defaultValue: string; [name: string]: unknown }) =>
+      typeof fallback === "string" ? fallback :
+        fallback?.defaultValue.replace(/\{\{(\w+)\}\}/g, (_, name) => String(fallback[name])) ?? key
   })
 }))
 
@@ -152,6 +154,46 @@ describe("ArtifactsPanel footer at side-panel widths (XS-18)", () => {
     const code = screen.getByRole("code")
     expect(code).toHaveTextContent(codeArtifact.content)
     expect(within(code).getByText("1")).toHaveAttribute("aria-hidden", "true")
+  })
+
+  it("keeps column labels and source CSV in sync when a table revision changes", async () => {
+    const store = useArtifactsStore.getState()
+    store.openArtifact(tableArtifact)
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal("navigator", { clipboard: { writeText } })
+    render(<ArtifactsPanel />)
+    const table = screen.getByRole("table")
+    expect(table).toHaveAttribute("data-stackable")
+    expect(table).toHaveClass("markdown-table")
+    expect(screen.getByRole("columnheader", { name: "Pros" })).toHaveAttribute("scope", "col")
+    expect(screen.getByRole("cell", { name: "Fast" })).toHaveAttribute("data-column-label", "Pros")
+    const csv = "Name,,Cost\nA,Fast,10"
+    act(() => {
+      store.createRevision(tableArtifact.id, {
+        content: csv,
+        table: { headers: ["Name", "", "Cost"], rows: [["A", "Fast", "10"]] }
+      })
+    })
+    const region = screen.getByRole("region", { name: "Table: Name, Column 2, Cost" })
+    expect(region).toHaveClass("markdown-table-scroll-region")
+    expect(within(region).getByRole("columnheader", { name: "Column 2" })).toBeEmptyDOMElement()
+    expect(within(region).getByRole("cell", { name: "Fast" })).toHaveAttribute("data-column-label", "Column 2")
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Copy" })) })
+    expect(writeText).toHaveBeenCalledWith(csv)
+  })
+
+  it("preserves keyboard scrolling without incorrect labels for uneven rows", () => {
+    useArtifactsStore.getState().openArtifact({
+      ...tableArtifact,
+      table: { headers: ["Name", "Value"], rows: [["A"], ["B", "10"]] }
+    })
+    render(<ArtifactsPanel />)
+    const region = screen.getByRole("region", { name: "Table: Name, Value" })
+    expect(region).toHaveAttribute("tabindex", "0")
+    region.focus()
+    expect(region).toHaveFocus()
+    expect(within(region).getByRole("table")).not.toHaveAttribute("data-stackable")
+    expect(within(region).getByRole("cell", { name: "10" })).not.toHaveAttribute("data-column-label")
   })
 
   it("lets the table actions wrap onto more lines instead of overflowing", () => {
