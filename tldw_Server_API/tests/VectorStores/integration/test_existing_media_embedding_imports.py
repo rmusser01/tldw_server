@@ -677,3 +677,82 @@ def test_media_store_publishes_actual_width_for_duplication(generated_media, cop
     assert rows(manager, duplicate.json()["destination_id"]) == expected
     for store in (saved, listed):
         assert cached == store["dimensions"] == store["metadata"]["embedding_dimension"] == 2
+
+
+@pytest.mark.parametrize("phase", ["create", "read", "write", "progress", "complete"])
+def test_generated_import_drains_pending_work_on_cancellation(generated_media, monkeypatch, phase):
+    """A late worker must never overwrite the failed batch or lose a retained slice."""
+    from threading import Event
+
+    from tldw_Server_API.app.core.RAG.rag_service.vector_stores.chromadb_adapter import ChromaDBAdapter
+
+    client, manager, dest, _, payload = generated_media
+    refresh = phase in {"read", "progress", "write"}
+    if refresh:
+        payload["update_existing_store_id"] = dest
+    db = client.app.dependency_overrides[routes.get_media_db_for_user]()
+    user = User(id=1, username="owner", is_active=True)
+    started, resume = Event(), Event()
+    batches = routes._media_chunk_batches
+    ledger = routes._vector_store_batches_db
+    upsert = ChromaDBAdapter.upsert_vectors
+    create, update = ledger.create_batch, ledger.update_batch
+
+    def pause() -> None:
+        started.set()
+        if not resume.wait(5):
+            pytest.fail("cancelled import never released its worker")
+
+    def read_page(*args, **kwargs):
+        pause()
+        yield from batches(*args, **kwargs)
+
+    def write_ledger(*args, **fields):
+        if phase == "create":
+            pause()
+            return create(*args, **fields)
+        if (phase == "progress" and "status" not in fields) or (
+            phase == "complete" and fields.get("status") == "completed"
+        ):
+            pause()
+        return update(*args, **fields)
+
+    async def write_vectors(*args, **kwargs):
+        await upsert(*args, **kwargs)
+        # An executor-backed provider may commit before returning its acknowledgement.
+        await asyncio.to_thread(pause)
+
+    async def cancel_import() -> None:
+        task = asyncio.create_task(routes.create_store_from_media(routes.CreateFromMediaRequest(**payload), user, db))
+        try:
+            if not await asyncio.to_thread(started.wait, 5):
+                pytest.fail("import did not reach the expected worker")
+            task.cancel()
+            await asyncio.sleep(0)
+            task.cancel()
+            done, _ = await asyncio.wait({task}, timeout=0.15)
+        finally:
+            resume.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert not done  # nosec B101 - pytest assertion
+
+    with monkeypatch.context() as patch:
+        if phase == "read":
+            patch.setattr(routes, "_media_chunk_batches", read_page)
+        elif phase == "write":
+            patch.setattr(ChromaDBAdapter, "upsert_vectors", write_vectors)
+        else:
+            patch.setattr(ledger, "create_batch" if phase == "create" else "update_batch", write_ledger)
+        asyncio.run(cancel_import())
+
+    (batch,) = ledger.list_batches("1")
+    acknowledged = {"create": 0, "read": 0, "write": 64, "progress": 64, "complete": 65}[phase]
+    assert (batch["status"], batch["upserted"]) == ("failed", acknowledged)  # nosec B101 - pytest assertion
+    assert batch["meta"]["applied"] == (acknowledged if refresh else 0)  # nosec B101 - pytest assertion
+    if refresh:
+        assert len(rows(manager, dest)) == acknowledged  # nosec B101 - pytest assertion
+    else:
+        assert batch["store_id"] not in {row["id"] for row in client.get(PREFIX).json()["data"]}  # nosec B101 - pytest assertion
+    retry = client.post(f"{PREFIX}/create_from_media", json=payload)
+    assert retry.status_code == 200 and retry.json()["upserted"] == 65, retry.text  # nosec B101 - pytest assertion
