@@ -15,6 +15,7 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
+from tldw_Server_API.app.core.DB_Management.jobs_exception_policy import _PG_ERRORS
 from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
 from tldw_Server_API.app.core.Workflows.adapters._common import artifacts_base_dir, sanitize_path_component
 from tldw_Server_API.app.core.Workflows.adapters.media.ingest import workflow_ingest_root
@@ -24,6 +25,7 @@ _PAGE_SIZE = 100
 
 _GC_NONCRITICAL_EXCEPTIONS = (
     BackendDatabaseError,
+    *_PG_ERRORS,
     AttributeError,
     OSError,
     RuntimeError,
