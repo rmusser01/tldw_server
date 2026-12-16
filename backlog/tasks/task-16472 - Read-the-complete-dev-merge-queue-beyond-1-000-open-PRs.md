@@ -1,0 +1,46 @@
+---
+id: TASK-16472
+title: Read the complete dev merge queue beyond 1,000 open PRs
+status: In Progress
+labels:
+- ci
+- merge-queue
+- backend-audit
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+The TASK-15721 burn-down left 1,024 open PRs targeting dev. The queue stopped before selecting a candidate at page 40 on run 49783252658. Keep the small pages and bounded failure behavior introduced with TASK-15791, giving the current queue sufficient headroom.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [x] #1 Read through page 41 with more than 1,000 PRs, including an armed candidate on the last page.
+- [x] #2 Retain bounded failure without decisions or writes when a page is unreadable or the list still exceeds the limit.
+- [x] #3 Preserve page size, retries, REST limits and queue eligibility. Verify the complete queue test suite and document the operational limit.
+<!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+ADR required: no. Docs/ADR/063-in-repo-merge-queue.md and Docs/ADR/111-merge-queue-batching.md continue to govern admission and landing. Only the GraphQL read budget changes. Plan in /private/tmp/tldw-batch94.s6zFfNVS/queue/IMPLEMENTATION_PLAN_queue_pages.md.
+The 1,024 and 2,000 PR cases reproduced the partial-list failure. Both now find the only armed candidate. The 2,001 PR test stops without writes. Read-only validation using read_prs with only LINE_QUERY enabled returned 1024 distinct live dev PRs in 41 pages, ending with hasNextPage false. No queue action was executed.
+Ran python -m pytest -q tldw_Server_API/tests/CI/test_merge_queue*.py. All 789 runnable tests passed. One license dispatch test requires Bash 4 or newer and this host has Bash 3. No new Ruff or Bandit findings apart from test assertions. Updated Docs/Development/CI_REQUIRED_GATES.md. The running workflow reads dev, so an owner must resolve the current queue blockage before the queue can use this change.
+<!-- SECTION:IMPLEMENTATION_NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Raise the bounded GraphQL list budget to 80 pages of 25 open PRs, preserving the complete-list check, retries, REST bounds and candidate ordering. Pending review.
+<!-- SECTION:FINAL_SUMMARY:END -->
+
+## Definition of Done
+<!-- DOD:BEGIN -->
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
+<!-- DOD:END -->
