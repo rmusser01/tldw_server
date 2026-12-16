@@ -7,7 +7,7 @@ const otherPlaygroundSections = new Set(["acp", "modelPlayground", "studio", "wo
 const chatAndNotesSections = {
   playground: null,
   common: [
-    "chatSidebar", "chatWithCharacter", "chatWithCurrentPage", "startChat",
+    "compactRows", "chatSidebar", "chatWithCharacter", "chatWithCurrentPage", "startChat",
     "temporaryChatDiscardConfirmation", "serverChats", "serverChatLoadError",
     "editMessage", "deleteMessage", "regenerateMessage", "continueMessage", "requestError"
   ],

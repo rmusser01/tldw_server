@@ -117,3 +117,9 @@ describe("useFeatureFlag rollout controls", () => {
     expect(result.current[0]).toBe(true)
   })
 })
+
+it("keeps the workspace list density trial off by default", () => {
+  useStorageMock.mockImplementation((_key: string, fallback: unknown) => [fallback, vi.fn()])
+  const { result } = renderHook(() => useFeatureFlag(FEATURE_FLAGS.WORKSPACE_LIST_DENSITY))
+  expect(result.current[0]).toBe(false)
+})

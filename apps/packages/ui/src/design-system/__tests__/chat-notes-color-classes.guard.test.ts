@@ -38,7 +38,7 @@ const filesUnder = (root: string) =>
 const commonPrefixes = [
   "Chat", "CharacterSelect", "AssistantSelect", "ModelSelect", "McpToolSelector", "Markdown",
   "CodeBlock", "TableBlock", "PromptSelect", "PromptSearch", "PageHelpModal", "HighlightedCode",
-  "ManagedMarkdownImage", "MyChatIdentityMenu", "CodeCopyButton"
+  "ManagedMarkdownImage", "MyChatIdentityMenu", "CodeCopyButton", "WorkspaceListDensity"
 ]
 
 const knowledgeFiles = filesUnder("packages/ui/src/components/Knowledge")

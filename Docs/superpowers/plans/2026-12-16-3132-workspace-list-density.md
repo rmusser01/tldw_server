@@ -1,0 +1,24 @@
+# Shared list density trial for Notes and Chat
+
+TASK-16550 · #3132 S6 · [UX review](../../Design/2026-10-02-notes-chat-ux-review.md#83-strategic-bets-larger-redesigns)
+
+**ADR required: no.** [ADR-151](../../ADR/151-webui-chat-workbench-consolidation-and-offline-shell.md) keeps the WebUI Chat workbench and retires Casual/Pro. This trial only changes spacing inside the existing lists. Both pages keep their current address handling and skip links.
+
+- [x] Check the current list surfaces and reproduce missing controls in tests.
+- [x] Add a default-off control shared by Notes and saved Chat history. Keep all previews, tags, state labels, target sizes and existing keyboard behavior.
+- [x] Check the two layouts, including keyboard and narrow screens. Leave rollout pending usability sessions.
+
+## Run the trial
+
+Use a disposable WebUI browser profile with saved chats and notes. In that site's developer console, run `localStorage.setItem("ff_workspaceListDensity", "true")` and reload. The WebUI storage adapter reads this flag as a JSON boolean. Remove it with `localStorage.removeItem("ff_workspaceListDensity")` and reload after the session.
+
+Open the Notes results or saved Chat history and activate **Compact rows**. Its checkmark indicates the pressed state. Each list starts at normal spacing when mounted. Toggling removes four pixels of padding from each vertical edge. The two lists keep separate choices for the duration of the trial.
+
+## Usability session
+
+1. Ask a participant to find a particular note and a saved chat with similar titles. Check whether they can find and reverse the density control without prompting.
+2. Repeat with search matches, a pinned chat and a tagged note. Check whether the participant can distinguish the rows, open the intended item and keep their place when switching density.
+3. Try the same tasks with keyboard navigation and a screen reader, and on a narrow touch display. Check focus, announced pressed state, accidental activations, clipping, and the readability of excerpts in light and dark themes.
+4. Record whether participants expect the preference to persist across lists or visits. Record task outcomes without saving personal titles or content.
+
+The prototype stays off pending usability results. The automated checks cover layout and interactions. Participant results and decisions about persistence and rollout remain open.

@@ -52,6 +52,7 @@ const mocks = vi.hoisted(() => ({
   setPinnedChatIds: vi.fn(),
   pins: [] as string[],
   realRow: false,
+  densityTrial: false,
   connected: true,
   ownerCurrent: true,
   verificationState: "ready" as "ready" | "pending" | "error",
@@ -102,7 +103,9 @@ vi.mock("antd", () => ({
 }))
 
 vi.mock("@plasmohq/storage/hook", () => ({
-  useStorage: () => [mocks.pins, mocks.setPinnedChatIds]
+  useStorage: (key: string) => key === "ff_workspaceListDensity"
+    ? [mocks.densityTrial, vi.fn()]
+    : [mocks.pins, mocks.setPinnedChatIds]
 }))
 
 vi.mock("wxt/browser", () => ({
@@ -255,6 +258,7 @@ import { ServerChatList } from "../ServerChatList"
 import { usePlaygroundSessionStore } from "@/store/playground-session"
 beforeEach(() => {
   mocks.realRow = false
+  mocks.densityTrial = false
   mocks.connected = true
   mocks.ownerCurrent = true
   mocks.verificationState = "ready"
@@ -329,6 +333,26 @@ describe("Server chat history list (CS-08, CS-10)", () => {
 
   afterEach(() => {
     vi.useRealTimers()
+  })
+
+  it("changes saved chat row spacing without replacing the selected chat", () => {
+    mocks.realRow = true
+    storeState.value.serverChatId = "chat-1"
+    showHistory([createChat({ id: "chat-1", title: "Research plan" })])
+    const view = render(<ServerChatList searchQuery="" />)
+    expect(screen.queryByRole("button", { name: "Compact rows" })).toBeNull()
+    mocks.densityTrial = true
+    view.rerender(<ServerChatList searchQuery="" />)
+    const toggle = screen.getByRole("button", { name: "Compact rows" })
+    const row = screen.getByText("Research plan").closest(".group")
+    expect(row).toHaveClass("py-2")
+    toggle.focus()
+    fireEvent.click(toggle)
+    expect(toggle).toHaveFocus()
+    expect(toggle).toHaveAttribute("aria-pressed", "true")
+    expect(row).toHaveClass("py-1", "bg-surface")
+    fireEvent.click(toggle)
+    expect(row).toHaveClass("py-2")
   })
 
   it("groups chats under Today, This week and Older (CS-08)", () => {

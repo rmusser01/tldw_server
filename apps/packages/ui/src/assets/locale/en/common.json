@@ -751,6 +751,7 @@
     "restoreItemsFailed_one": "Could not restore {{count}} item.",
     "restoreItemsFailed_other": "Could not restore {{count}} items."
   },
+  "compactRows": "Compact rows",
   "chatSidebar": {
     "chatFoldersUpdated": "Chat folders updated.",
     "title": "Chats",

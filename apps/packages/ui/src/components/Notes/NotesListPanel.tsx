@@ -1,3 +1,4 @@
+import { useWorkspaceListDensity } from "@/components/Common/WorkspaceListDensity"
 import { stripKnowledgeNoteProvenance } from '@/utils/knowledge-note-provenance'
 import { toPlainPreview } from '@/utils/plain-text-preview'
 import { formatRelativeTime } from '@/utils/dateFormatters'
@@ -204,6 +205,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
   const { t, i18n } = useTranslation(['option', 'settings', 'common'])
   // Dates read in the app's language, not the browser's (NL-04).
   const appLanguage = i18n?.language
+  const density = useWorkspaceListDensity()
   const isTrashView = listMode === 'trash'
   const hasNotes = Array.isArray(notes) && notes.length > 0
   // A refresh of the same list keeps its rows on screen so the scroll position
@@ -464,6 +466,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
             </div>
           )}
         </div>
+        {density.toggle}
         {exportProgress && (
           <div className="mt-2 flex flex-wrap items-center gap-2 text-caption text-text-muted">
             <div
@@ -663,7 +666,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                 return (
                   <div
                     key={itemIdText}
-                    className={`w-full py-2 text-left transition-colors ${
+                    className={`w-full ${density.compact ? 'py-1' : 'py-2'} text-left transition-colors ${
                       isTrashView
                         ? isBulkSelected ? 'bg-surface2/70 px-4' : 'px-4'
                         : isSelectedNote

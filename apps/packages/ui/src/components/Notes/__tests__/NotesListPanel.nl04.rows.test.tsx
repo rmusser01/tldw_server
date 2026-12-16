@@ -7,6 +7,13 @@ import type { NoteListItem } from "../types"
 
 // NL-04 (#3101): list rows read as plain text and stay dense.
 
+const trial = vi.hoisted(() => ({ enabled: false }))
+vi.mock("@plasmohq/storage/hook", () => ({
+  useStorage: (key: string, fallback: unknown) => [
+    key === "ff_workspaceListDensity" ? trial.enabled : fallback, vi.fn()
+  ]
+}))
+
 const APP_LANGUAGE = "de-DE"
 
 vi.mock("react-i18next", () => ({
@@ -187,4 +194,28 @@ describe("NotesListPanel NL-04 rows", () => {
     renderList([baseNote({ conversation_id: "conv-7" })])
     expect(screen.queryByTestId("notes-from-chat-n1")).not.toBeInTheDocument()
   })
+})
+
+it("offers compact note rows only in the workspace trial and retains the active row", () => {
+  const note = baseNote({ content: "**Keep this preview**" })
+  const normal = renderList([note])
+  expect(screen.queryByRole("button", { name: "Compact rows" })).toBeNull()
+  normal.unmount()
+  trial.enabled = true
+  try {
+    renderList([note], { selectedId: note.id })
+    const row = screen.getByText("Keep this preview").closest<HTMLElement>('[role="listitem"]')!
+    const toggle = screen.getByRole("button", { name: "Compact rows" })
+    expect(row).toHaveClass("py-2")
+    toggle.focus()
+    fireEvent.click(toggle)
+    expect(toggle).toHaveFocus()
+    expect(toggle).toHaveAttribute("aria-pressed", "true")
+    expect(row).toHaveClass("py-1", "bg-primary/10")
+    expect(within(row).getByText("Keep this preview")).toBeVisible()
+    fireEvent.click(toggle)
+    expect(row).toHaveClass("py-2")
+  } finally {
+    trial.enabled = false
+  }
 })

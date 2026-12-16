@@ -44,6 +44,7 @@ const STATE_ICON_BY_VALUE: Record<ConversationState, React.ReactElement> = {
 }
 
 type ServerChatRowCommonProps = {
+  compact?: boolean
   chat: ServerChatHistoryItem
   isTrashView: boolean
   isArchivedView?: boolean
@@ -395,7 +396,8 @@ export const ServerChatRow = React.memo((props: ServerChatRowAllProps) => {
   return (
     <div
       className={cn(
-        "group relative flex min-w-0 items-center gap-2 rounded-md px-2 py-2",
+        "group relative flex min-w-0 items-center gap-2 rounded-md px-2",
+        props.compact ? "py-1" : "py-2",
         isActive
           ? "bg-surface text-text"
           : "text-text hover:bg-surface",

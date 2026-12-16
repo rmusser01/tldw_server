@@ -1,3 +1,4 @@
+import { useWorkspaceListDensity } from "@/components/Common/WorkspaceListDensity"
 import React from "react"
 import { useTranslation } from "react-i18next"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
@@ -134,6 +135,7 @@ export function ServerChatList({
     "playground",
     "dataTables"
   ])
+  const density = useWorkspaceListDensity()
   const announce = useAnnounce()
   const message = useAnnouncingMessage(staticMessage)
   const { isConnected } = useConnectionState((s) => ({ isConnected: s.isConnected }))
@@ -1599,6 +1601,7 @@ export function ServerChatList({
           }
         ]}
       />
+      {density.toggle}
     </div>
   )
   const recoveryActions = (
@@ -1637,6 +1640,7 @@ export function ServerChatList({
     <ServerChatRow
       key={chat.id}
       chat={chat}
+      compact={density.compact}
       showReference={pagedChats.some(
         (other) => other.id !== chat.id && other.title === chat.title
       )}
