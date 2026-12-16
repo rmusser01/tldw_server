@@ -663,14 +663,14 @@ def test_workspace_chat_metadata_does_not_lock_child_before_parent(deletion_db, 
     parent_claimed, finish_delete, update_attempting = (
         threading.Event(), threading.Event(), threading.Event()
     )
-    get_messages = db.get_messages_for_conversation
+    read_page = db.workspace_store._workspace_message_deletion_page
     # Publication serializes these writers before the workspace row lock.
     publication = db._keyword_publication
 
     def pause_before_children(*args, **kwargs):
         parent_claimed.set()
         assert finish_delete.wait(10)
-        return get_messages(*args, **kwargs)
+        return read_page(*args, **kwargs)
 
     def observe_publication():
         update_attempting.set()
@@ -688,7 +688,7 @@ def test_workspace_chat_metadata_does_not_lock_child_before_parent(deletion_db, 
         finally:
             db.close_connection()
 
-    monkeypatch.setattr(db, "get_messages_for_conversation", pause_before_children)
+    monkeypatch.setattr(db.workspace_store, "_workspace_message_deletion_page", pause_before_children)
     monkeypatch.setattr(db, "_keyword_publication", observe_publication)
     with ThreadPoolExecutor(max_workers=2) as executor:
         deleting = executor.submit(delete)
@@ -1227,14 +1227,14 @@ def test_message_send_claims_workspace_before_reply_and_conversation(deletion_db
     db = deletion_db
     conversation_id, message_ids, *_ = _seed_deletion_graph(db)
     parent_claimed, finish_delete, attempting = threading.Event(), threading.Event(), threading.Event()
-    get_messages = db.get_messages_for_conversation
+    read_page = db.workspace_store._workspace_message_deletion_page
     # Publication serializes these writers before the workspace row lock.
     publication = db._keyword_publication
 
     def pause_before_children(*args, **kwargs):
         parent_claimed.set()
         assert finish_delete.wait(10)
-        return get_messages(*args, **kwargs)
+        return read_page(*args, **kwargs)
 
     def observe_publication():
         attempting.set()
@@ -1252,7 +1252,7 @@ def test_message_send_claims_workspace_before_reply_and_conversation(deletion_db
         finally:
             db.close_connection()
 
-    monkeypatch.setattr(db, "get_messages_for_conversation", pause_before_children)
+    monkeypatch.setattr(db.workspace_store, "_workspace_message_deletion_page", pause_before_children)
     monkeypatch.setattr(db, "_keyword_publication", observe_publication)
     with ThreadPoolExecutor(max_workers=2) as executor:
         deleting = executor.submit(delete)
@@ -1608,13 +1608,13 @@ def test_message_edit_claims_parent_before_child_locks(deletion_db, monkeypatch,
     db = deletion_db
     _, message_ids, *_ = _seed_deletion_graph(db)
     parent_claimed, finish_delete, attempting = threading.Event(), threading.Event(), threading.Event()
-    get_messages = db.get_messages_for_conversation
+    read_page = db.workspace_store._workspace_message_deletion_page
     lock_parent = db._lock_workspace_for_content_write
 
     def pause_before_children(*args, **kwargs):
         parent_claimed.set()
         assert finish_delete.wait(10)
-        return get_messages(*args, **kwargs)
+        return read_page(*args, **kwargs)
 
     def observe_parent(conn, workspace_id):
         attempting.set()
@@ -1632,7 +1632,7 @@ def test_message_edit_claims_parent_before_child_locks(deletion_db, monkeypatch,
         finally:
             db.close_connection()
 
-    monkeypatch.setattr(db, "get_messages_for_conversation", pause_before_children)
+    monkeypatch.setattr(db.workspace_store, "_workspace_message_deletion_page", pause_before_children)
     monkeypatch.setattr(db, "_lock_workspace_for_content_write", observe_parent)
     with ThreadPoolExecutor(max_workers=2) as executor:
         deleting = executor.submit(delete)
@@ -1918,13 +1918,13 @@ def test_workspace_chat_settings_do_not_lock_child_before_parent(deletion_db, mo
     parent_claimed, finish_delete, settings_attempting = (
         threading.Event(), threading.Event(), threading.Event()
     )
-    get_messages = db.get_messages_for_conversation
+    read_page = db.workspace_store._workspace_message_deletion_page
     lock_parent = db._lock_workspace_for_content_write
 
     def pause_before_children(*args, **kwargs):
         parent_claimed.set()
         assert finish_delete.wait(10)
-        return get_messages(*args, **kwargs)
+        return read_page(*args, **kwargs)
 
     def observe_parent_admission(conn, workspace_id):
         settings_attempting.set()
@@ -1942,7 +1942,7 @@ def test_workspace_chat_settings_do_not_lock_child_before_parent(deletion_db, mo
         finally:
             db.close_connection()
 
-    monkeypatch.setattr(db, "get_messages_for_conversation", pause_before_children)
+    monkeypatch.setattr(db.workspace_store, "_workspace_message_deletion_page", pause_before_children)
     monkeypatch.setattr(db, "_lock_workspace_for_content_write", observe_parent_admission)
     with ThreadPoolExecutor(max_workers=2) as executor:
         deleting = executor.submit(delete)
@@ -2182,9 +2182,12 @@ def test_workspace_deletion_rolls_back_entire_graph(deletion_db, monkeypatch, fa
     db = deletion_db
     _seed_deletion_graph(db)
     before = _deletion_snapshot(db)
-    if failure_stage in {"message", "conversation"}:
-        target = db if failure_stage == "message" else db.conversation_store
-        name = "soft_delete_message" if failure_stage == "message" else "_soft_delete_conversation"
+    if failure_stage != "quiz":
+        target, name = {
+            "message": (db, "soft_delete_message"),
+            "conversation": (db.conversation_store, "_soft_delete_conversation"),
+            "deck": (db.workspace_store, "_detach_workspace_decks"),
+        }[failure_stage]
         original = getattr(target, name)
 
         def fail_after_write(*args, **kwargs):
@@ -2200,8 +2203,7 @@ def test_workspace_deletion_rolls_back_entire_graph(deletion_db, monkeypatch, fa
             with cascade(*args, **kwargs) as conn:
                 def execute(query, params=()):
                     result = conn.execute(query, params)
-                    table = "quizzes" if failure_stage == "quiz" else "decks"
-                    if query.startswith(f"UPDATE {table} "):
+                    if query.startswith("UPDATE quizzes "):
                         raise error_type("injected cascade failure")
                     return result
 
