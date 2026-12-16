@@ -6882,6 +6882,16 @@ async def _complete_roleplay_resume(
                 },
             )
         await limiter.check_chat_completion_rate(current_user.id)
+        if (session_id := contract.get("rpg_session_id")) is not None:
+            from tldw_Server_API.app.core.DB_Management.RPG_DB import RPGRepository
+            from tldw_Server_API.app.core.RPG.errors import RPGNotFoundError, RPGValidationError
+
+            try:
+                await run_in_threadpool(
+                    RPGRepository(db).require_linked_chat, int(current_user.id), session_id, chat_id
+                )
+            except (RPGNotFoundError, RPGValidationError) as exc:
+                raise HTTPException(status_code=404, detail="Conversation or linked session not found.") from exc
         result = await _execute_character_provider_call(
             partial(
                 _chat_service.perform_chat_api_call,

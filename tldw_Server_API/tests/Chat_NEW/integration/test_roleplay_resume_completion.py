@@ -1056,3 +1056,97 @@ def test_rpg_linked_turn_uses_current_state_and_proposes_changes(resume_api, mon
                             json={"expected_version": version, "linked_chat_id": None})
     assert unlinked.json()["linked_chat_id"] is None
     assert client.post(propose, headers=review_keys, json=proposal).status_code == 404
+
+
+@pytest.mark.parametrize("boundary", ["dispatch", "proposal"])
+def test_rpg_unlink_while_preparing_turn(resume_api, monkeypatch, boundary) -> None:
+    """An unlink during setup must take effect before a new disclosure or proposal."""
+    from tldw_Server_API.app.core.Character_Chat.character_rate_limiter import CharacterRateLimiter
+    from tldw_Server_API.app.core.DB_Management.RPG_DB import RPGRepository
+    from tldw_Server_API.app.core.RPG.service import RPGService
+
+    client, db, cid, headers = resume_api
+    service = RPGService(repo=RPGRepository.initialized(db), owner_user_id=1)
+    campaign = service.create_campaign("Tide", None, "fate", "campaign")
+    session = service.create_session(campaign.id, "Port", "fate", "session")
+    service.update_session(session.id, expected_version=session.version, change_chat=True,
+                           linked_chat_id=cid, idempotency_key="link")
+    body = generation_request(client, db, cid, headers)
+    contract = body["tldw_roleplay_resume_v1"]
+    contract["rpg_session_id"] = session.id
+    calls = []
+
+    def unlink():
+        version = service.repo.get_session(1, session.id).version
+        service.update_session(session.id, expected_version=version, change_chat=True, idempotency_key="unlink")
+
+    def provider(**kwargs):
+        calls.append(True)
+        return {"choices": [{"message": {"role": "assistant", "content": "The boat arrives."}}]}
+
+    async def before_dispatch(*args, **kwargs):
+        unlink()
+
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", provider)
+    if boundary == "dispatch":
+        monkeypatch.setattr(CharacterRateLimiter, "check_chat_completion_rate", before_dispatch)
+    response = client.post(f"/api/v1/chats/{cid}/complete-v2", headers=headers, json=body)
+    if boundary == "dispatch":
+        assert response.status_code == 404, response.text
+        assert not calls
+        return
+    assert response.status_code == 200, response.text
+    original = RPGRepository.create_proposal
+
+    def before_proposal(repo, *args, **kwargs):
+        unlink()
+        return original(repo, *args, **kwargs)
+
+    monkeypatch.setattr(RPGRepository, "create_proposal", before_proposal)
+    result = client.post(
+        f"/api/v1/rpg/sessions/{session.id}/chat/proposals",
+        headers={**headers, "Idempotency-Key": "review"},
+        json={"chat_id": cid, "assistant_message_id": contract["assistant_message_id"],
+              "expected_last_event_sequence": 0,
+              "events": [{"event_type": "note.added", "event_payload": {"note_id": "boat"}}]},
+    )
+    assert result.status_code == 404, result.text
+    assert not service.list_proposals(session.id)[0]
+
+
+@pytest.mark.parametrize("mode", ["ordinary", "unrelated", "deleted"])
+def test_rpg_link_is_turn_specific(resume_api, monkeypatch, mode) -> None:
+    """An ordinary turn never includes the world and other sessions cannot opt in."""
+    from tldw_Server_API.app.core.DB_Management.RPG_DB import RPGRepository
+    from tldw_Server_API.app.core.RPG.service import RPGService
+
+    client, db, cid, headers = resume_api
+    service = RPGService(repo=RPGRepository.initialized(db), owner_user_id=1)
+    campaign = service.create_campaign("Sea", None, "fate", "campaign")
+    session = service.create_session(campaign.id, "Port", "fate", "session")
+    service.update_session(session.id, expected_version=session.version, change_chat=True,
+                           linked_chat_id=cid, idempotency_key="link")
+    service.record_events(session.id, [
+        {"event_type": "scene.updated", "event_payload": {"scene_id": "port", "summary": "Hidden Harbor"}},
+    ], "user", 0, "scene")
+    body = generation_request(client, db, cid, headers)
+    calls = []
+
+    def provider(**kwargs):
+        calls.append(kwargs["messages_payload"])
+        return {"choices": [{"message": {"role": "assistant", "content": "Hello."}}]}
+
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", provider)
+    if mode == "unrelated":
+        second = service.create_session(campaign.id, "Island", "fate", "another")
+        body["tldw_roleplay_resume_v1"]["rpg_session_id"] = second.id
+    if mode == "deleted":
+        db.soft_delete_conversation(cid, db.get_conversation_by_id(cid)["version"])
+        body["tldw_roleplay_resume_v1"]["rpg_session_id"] = session.id
+    response = client.post(f"/api/v1/chats/{cid}/complete-v2", headers=headers, json=body)
+    if mode == "ordinary":
+        assert response.status_code == 200, response.text
+        assert len(calls) == 1 and "Hidden Harbor" not in str(calls)
+    else:
+        assert response.status_code == 404, response.text
+        assert not calls

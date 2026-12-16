@@ -639,11 +639,14 @@ class RPGRepository:
         model_metadata: dict[str, Any],
         idempotency_key: str,
         request_payload_hash: str,
+        chat_reply: tuple[str, str] | None = None,
     ) -> RPGProposalRecord:
         self._validate_source_type(source_type)
         operation_scope = f"session:{session_id}:proposals"
         now = self._now()
         with self.db.transaction() as conn:
+            if chat_reply is not None:
+                self._require_chat_reply(conn, owner_user_id, session_id, *chat_reply)
             replay = self._find_idempotency_record(
                 conn,
                 owner_user_id=owner_user_id,
@@ -893,23 +896,33 @@ class RPGRepository:
         if not state["resume_eligible"]:
             raise RPGValidationError("rpg_chat_not_resumable")
 
-    def require_chat_reply(self, owner_user_id: int, session_id: int, chat_id: str, message_id: str) -> None:
-        """Check the active link and the saved completion receipt before proposing events."""
+    def require_linked_chat(self, owner_user_id: int, session_id: int, chat_id: str) -> None:
+        """Recheck the owner and active link at the point of disclosure."""
         with self.db.transaction() as conn:
-            session = self._get_session_with_conn(conn, owner_user_id, session_id)
-            if session.linked_chat_id != chat_id:
-                raise RPGNotFoundError("rpg_chat_not_found")
-            self._require_roleplay_chat(conn, owner_user_id, chat_id)
-            row = conn.execute(
-                """SELECT history_admission_json FROM messages
-                   WHERE id = ? AND conversation_id = ? AND client_id = ?
-                     AND sender = 'assistant' AND deleted = FALSE AND version = 1""",
-                (message_id, chat_id, str(owner_user_id)),
-            ).fetchone()
-            authority = self._from_json(row[0], {}) if row else {}
-            completion = authority.get("roleplay_completion_v1") or {}
-            if completion.get("request", {}).get("rpg_session_id") != session_id:
-                raise RPGNotFoundError("rpg_reply_not_found")
+            self._require_linked_chat(conn, owner_user_id, session_id, chat_id)
+
+    def _require_linked_chat(self, conn: Any, owner_user_id: int, session_id: int, chat_id: str) -> None:
+        session = self._get_session_with_conn(conn, owner_user_id, session_id)
+        if session.linked_chat_id != chat_id:
+            raise RPGNotFoundError("rpg_chat_not_found")
+        self._require_roleplay_chat(conn, owner_user_id, chat_id)
+
+    def _require_chat_reply(
+        self, conn: Any, owner_user_id: int, session_id: int, chat_id: str, message_id: str,
+    ) -> None:
+        """Validate the saved completion within the proposal transaction, including retries."""
+        self._require_linked_chat(conn, owner_user_id, session_id, chat_id)
+        row = conn.execute(
+            """SELECT history_admission_json FROM messages
+               WHERE id = ? AND conversation_id = ? AND client_id = ?
+                 AND sender = 'assistant' AND deleted = FALSE AND version = 1""",
+            (message_id, chat_id, str(owner_user_id)),
+        ).fetchone()
+        authority = self._from_json(self._row_value(row, "history_admission_json"), {}) if row else {}
+        completion = authority.get("roleplay_completion_v1") if isinstance(authority, dict) else None
+        request = completion.get("request") if isinstance(completion, dict) else None
+        if not isinstance(request, dict) or request.get("rpg_session_id") != session_id:
+            raise RPGNotFoundError("rpg_reply_not_found")
 
     def update_session(
         self,

@@ -302,7 +302,6 @@ class RPGService:
         session = self.repo.get_session(owner_user_id=self.owner_user_id, session_id=session_id)
         source_actor_id = self._source_actor_id(source_type)
         if chat_reply is not None:
-            self.repo.require_chat_reply(self.owner_user_id, session_id, *chat_reply)
             source_actor_id = f"reply:{chat_reply[1]}"
         normalized = [
             validate_event_envelope(
@@ -338,6 +337,7 @@ class RPGService:
                 source_type=source_type,
                 source_actor_id=source_actor_id,
                 model_metadata={},
+                chat_reply=chat_reply,
                 idempotency_key=idempotency_key,
                 request_payload_hash=request_hash,
             )
