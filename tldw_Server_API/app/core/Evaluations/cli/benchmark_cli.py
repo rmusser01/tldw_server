@@ -167,8 +167,6 @@ def _checkpoint_metadata(
 
 def _resume_results(path: str, benchmark: str, samples: list[dict[str, Any]]) -> dict[int, dict[str, Any]]:
     """Validate the entire checkpoint before dispatching work or replacing output."""
-    from math import isfinite
-
     try:
         saved = json.loads(Path(path).read_text(encoding="utf-8"))
         if not isinstance(saved, dict) or saved.get("benchmark") != benchmark:
@@ -177,22 +175,23 @@ def _resume_results(path: str, benchmark: str, samples: list[dict[str, Any]]) ->
         if not isinstance(rows, list) or saved.get("num_samples") != len(rows):
             raise ValueError("invalid checkpoint results or count")
         by_hash = {sample["sample_sha256"]: index for index, sample in enumerate(samples)}
-        completed = {}
+        validated = {}
         for row in rows:
             if not isinstance(row, dict) or "run_sha256" not in row:
                 raise ValueError("legacy result lacks verifiable sample and run information")
             index = by_hash.get(row.get("sample_sha256"))
-            if index is None or index in completed:
+            if index is None or index in validated:
                 raise ValueError("unknown or duplicate checkpoint sample")
             expected = samples[index]
             actual = {key: row.get(key) for key in expected}
             if _fingerprint(actual) != _fingerprint(expected):
                 raise ValueError("sample, configuration, model or dataset changed")
             score = row["score"]
-            if score is not None and (type(score) not in (float, int) or not isfinite(score)):
+            if score is not None and (type(score) not in (float, int) or not 0 <= score <= 1):
                 raise ValueError("invalid checkpoint score")
-            completed[index] = row
-        return completed
+            validated[index] = row
+        # Unscored attempts still participate in identity and duplicate checks.
+        return {index: row for index, row in validated.items() if row["score"] is not None}
     except (OSError, ValueError, KeyError, TypeError, OverflowError) as exc:
         raise click.ClickException(
             f"Cannot use --resume-from {path}: {exc}. Check the run settings or start fresh with a new --output file."

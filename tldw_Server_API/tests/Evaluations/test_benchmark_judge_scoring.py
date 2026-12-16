@@ -192,6 +192,19 @@ def test_unit_scale_rejects_malformed_judge_replies():
     assert [parse_benchmark_reply(reply, scale_max=1)[0] for reply in replies] == [0.0, 0.5, 1.0] + [None] * 5
 
 
+def test_enhanced_run_uses_registered_simpleqa_grades(monkeypatch, enhanced_run):
+    rows = [{"question": "Capital of Spain?", "answer": "Madrid"}] * 2
+    monkeypatch.setattr(evals_cli_enhanced, "load_benchmark_dataset", lambda *_a, **_kw: rows)
+    grades = iter(["GRADE: correct", "GRADE: incorrect"])
+
+    def reply(*args, **kwargs):
+        return "Madrid" if kwargs["llm_surface"] == "evaluations" else next(grades)
+
+    monkeypatch.setattr(evaluation_manager, "analyze", reply)
+    _, report = enhanced_run("simpleqa")
+    assert [row["score"] for row in report["results"]] == [1.0, 0.0]
+
+
 def test_enhanced_run_uses_registered_rubric_and_persists_only_valid_scores(monkeypatch, enhanced_run):
     replies = iter(["1", "Rating: 5.5/10", "10", "-0.2", "1/100", "no private score", "11", "90%", "fail"])
     rows = [{"question": "Why?", "nonsensical_element": "Impossible premise"}] * 9

@@ -24,6 +24,7 @@ def run(monkeypatch, tmp_path):
         path=path,
         calls=[],
         fail_at=None,
+        scores={},
     )
 
     class Evaluator:
@@ -43,7 +44,7 @@ def run(monkeypatch, tmp_path):
 
         async def evaluate_custom_metric(self, *, input_data, **kwargs):
             state.calls.append(input_data["question"])
-            return {"metric_name": "metric", "score": 0.5}
+            return {"metric_name": "metric", "score": state.scores.get(input_data.get("id"), 0.5)}
 
     registry = SimpleNamespace(get=lambda name: config, create_evaluator=lambda name: Evaluator())
     monkeypatch.setattr(cli, "get_registry", lambda: registry)
@@ -89,6 +90,47 @@ def test_resume_after_ten_rows_invokes_only_unfinished_samples(run, reorder):
     assert finished["num_samples"] == len(run.rows)
     assert [row["id"] for row in finished["results"]] == [r["id"] for r in run.rows]
     assert "never-save-this" not in run.path.read_text()
+
+
+def test_resume_retries_only_unscored_rows_and_retains_zero(run):
+    run.scores = {"q0": 0.0, "q1": None, "q12": None}
+    assert run.invoke().exit_code == 0
+    assert json.loads(run.path.read_text())["summary"]["unscored"] == 2
+    run.calls.clear()
+    run.scores.clear()
+    run.rows.reverse()
+    result = run.invoke(resume=True)
+    assert result.exit_code == 0, result.output
+    assert run.calls == ["question 12", "question 1"]
+    saved = json.loads(run.path.read_text())
+    assert saved["results"][-1]["score"] == 0.0
+    assert saved["summary"] == {"total": 13, "unscored": 0, "average_score": 6 / 13}
+
+
+@pytest.mark.parametrize("score", [-0.1, 1.1, True])
+def test_resume_rejects_invalid_normalized_score(run, score):
+    assert run.invoke().exit_code == 0
+    run.calls.clear()
+    saved = json.loads(run.path.read_text())
+    saved["results"][0]["score"] = score
+    run.path.write_text(json.dumps(saved))
+    result = run.invoke(resume=True)
+    assert result.exit_code != 0
+    assert "invalid checkpoint score" in result.output
+    assert not run.calls
+
+
+def test_resume_rejects_duplicate_even_if_first_attempt_was_unscored(run):
+    assert run.invoke().exit_code == 0
+    run.calls.clear()
+    saved = json.loads(run.path.read_text())
+    saved["results"][1] = saved["results"][0].copy()
+    saved["results"][0]["score"] = None
+    run.path.write_text(json.dumps(saved))
+    result = run.invoke(resume=True)
+    assert result.exit_code != 0
+    assert "duplicate checkpoint sample" in result.output
+    assert not run.calls
 
 
 def test_preserves_typed_ids_question_ids_and_anonymous_positions(run):

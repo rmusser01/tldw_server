@@ -111,6 +111,8 @@ tldw-evals benchmark validate mmlu_pro --samples 5
 
 ### Resuming a benchmark
 
+Resuming retries samples with a null score, including failed provider calls and unparseable judge replies. It keeps all valid scores from 0 to 1, including zero.
+
 Use the same benchmark, provider, evaluator settings and selected samples. The CLI records the source `id` or `question_id` with each result, plus fingerprints of the sample and run. Identified samples can change order. Numeric and text IDs are distinct. Rows without an ID use their original position only when the selected data and contents still match. Each successful write replaces the previous file atomically.
 
 The CLI rejects mismatched or unreadable progress before evaluating any samples. Older nonempty files lack enough information to verify a match, even when the benchmark name agrees. Keep those results and start a new run without `--resume-from`, using a different `--output` file. A matching empty checkpoint can safely start from the beginning. Specialized benchmark recipes do not support resuming.

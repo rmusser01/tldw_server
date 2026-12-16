@@ -324,6 +324,7 @@ def _score_benchmark_sample(
                 evaluation_prompt=metric["evaluation_prompt"],
                 input_data=fields,
                 scoring_criteria=metric["scoring_criteria"],
+                **({"require_grade": True} if metric.get("require_grade") else {}),
                 api_name=api_name,
                 api_key=api_key,
                 model=model,
