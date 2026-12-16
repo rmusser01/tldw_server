@@ -214,3 +214,60 @@ async def test_styles_reuse_refresh_and_release(adapter_cls, tmp_path, monkeypat
     finally:
         await adapter.close()
     assert all(ref() is None for ref in references)
+
+
+@pytest.mark.asyncio
+async def test_eviction_releases_cached_styles_and_failed_reload_drops_stale_entry(
+    adapter_cls, tmp_path, monkeypatch
+):
+    mod = helper(adapter_cls)
+    style_path = tmp_path / "one.json"
+    write_style(style_path, 1)
+    references: list[weakref.ReferenceType] = []
+
+    class Engine:
+        sample_rate = 24000
+
+        def __call__(self, *args):
+            style = args[-3]
+            references.append(weakref.ref(style.ttl))
+            return np.ones((1, 240)), np.array([0.01])
+
+    monkeypatch.setattr(
+        vendors,
+        adapter_cls.PROVIDER_KEY,
+        SimpleNamespace(load_text_to_speech=lambda *_: Engine(), load_voice_style=mod.load_voice_style),
+    )
+    adapter = adapter_cls(
+        {
+            "model_path": str(tmp_path),
+            "extra_params": {
+                "voice_styles_dir": str(tmp_path),
+                "voice_files": {"one": style_path.name},
+                "default_voice": "one",
+            },
+        }
+    )
+
+    try:
+        await adapter.generate(TTSRequest(text="hello", voice="one", format=AudioFormat.WAV))
+        assert adapter._load_voice_style is not None
+        assert style_path in adapter._load_voice_style._styles
+
+        # Failed reload must evict the stale cache entry immediately (no ABA stale reuse).
+        style_path.write_text('{"style_ttl": {}}')
+        with pytest.raises(TTSModelLoadError):
+            await adapter.generate(TTSRequest(text="hello", voice="one", format=AudioFormat.WAV))
+        assert style_path not in adapter._load_voice_style._styles
+
+        # Reload valid style, then simulate TTSResourceManager eviction callback.
+        write_style(style_path, 2)
+        await adapter.generate(TTSRequest(text="hello", voice="one", format=AudioFormat.WAV))
+        assert style_path in adapter._load_voice_style._styles
+
+        await adapter._release_evicted_model()
+        assert adapter._engine is None
+        assert adapter._load_voice_style is None
+    finally:
+        await adapter.close()
+    assert all(ref() is None for ref in references)

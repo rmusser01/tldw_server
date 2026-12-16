@@ -132,6 +132,11 @@ class VoiceStyleCache:
         self._lock = Lock()
         self._styles: dict[Path, tuple[tuple[int, ...], Style]] = {}
 
+    def clear(self) -> None:
+        """Release all cached voice-style tensors."""
+        with self._lock:
+            self._styles.clear()
+
     def __call__(self, path: Path) -> Style:
         """Run in a worker thread so file access and concurrent first loads stay off the loop."""
         with self._lock:
@@ -139,6 +144,9 @@ class VoiceStyleCache:
             cached = self._styles.get(path)
             if cached and cached[0] == version:
                 return cached[1]
+            # Drop stale tensors immediately on version mismatch so a failed reload cannot
+            # leave behind an old entry that collides on same-tick in-place writes.
+            self._styles.pop(path, None)
             style = self._loader([str(path)], False)
             if version != _version(path):
                 raise ValueError("Supertonic voice style changed while loading")
