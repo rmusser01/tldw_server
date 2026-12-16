@@ -184,6 +184,62 @@ describe("NotesDockPanel stage 1 accessibility", () => {
     expect(screen.queryByRole("option", { name: /Launch plan/ })).not.toBeInTheDocument()
   })
 
+  it("keeps modified and IME keys out of link selection and dismisses only the suggestions", async () => {
+    mockBgRequest.mockImplementation(async ({ path }) =>
+      String(path).includes("title_only=true")
+        ? { items: [{ id: 77, title: "Launch plan" }, { id: 78, title: "Launch checklist" }] }
+        : { items: [], pagination: { total_items: 0, total_pages: 1 } }
+    )
+    render(<NotesDockPanel />)
+    const body = screen.getByRole("textbox", { name: "Note content" })
+    body.focus()
+    fireEvent.change(body, { target: { value: "See [[Lau" } })
+    const plan = await screen.findByRole("option", { name: /Launch plan/ })
+    for (const flags of [{ isComposing: true }, { keyCode: 229 }, { shiftKey: true }, { ctrlKey: true }]) {
+      for (const key of ["Enter", "Tab", "ArrowDown"]) {
+        expect(fireEvent.keyDown(body, { key, ...flags })).toBe(true)
+      }
+      expect(body).toHaveAttribute("aria-activedescendant", plan.id)
+      expect(body).toHaveValue("See [[Lau")
+    }
+    for (const flags of [{ isComposing: true }, { keyCode: 229 }]) {
+      fireEvent.keyDown(body, { key: "Escape", ...flags })
+      expect(body).toHaveFocus()
+      expect(plan).toBeInTheDocument()
+      expect(screen.queryByRole("dialog", { name: "Unsaved notes" })).not.toBeInTheDocument()
+    }
+
+    fireEvent.keyDown(body, { key: "Escape" })
+    expect(body).toHaveFocus()
+    expect(body).not.toHaveAttribute("aria-controls")
+    expect(plan).not.toBeInTheDocument()
+    fireEvent.change(body, { target: { value: "See [[Laun" } })
+    const checklist = await screen.findByRole("option", { name: /Launch checklist/ })
+    fireEvent.keyDown(body, { key: "ArrowUp" })
+    expect(body).toHaveAttribute("aria-activedescendant", checklist.id)
+    fireEvent.keyDown(body, { key: "Tab" })
+    expect(body).toHaveValue("See [[Launch checklist]]")
+  })
+
+  it("keeps the chosen note highlighted when the archive refreshes in another order", async () => {
+    const plan = { id: 77, title: "Launch plan" }
+    const tasks = { id: 78, title: "Launch checklist" }
+    mockBgRequest.mockResolvedValue({ items: [plan, tasks] })
+    render(<NotesDockPanel />)
+    const body = screen.getByRole("textbox", { name: "Note content" })
+    body.focus()
+    fireEvent.change(body, { target: { value: "See [[" } })
+    const option = await screen.findByRole("option", { name: /Launch checklist/ })
+    fireEvent.keyDown(body, { key: "ArrowDown" })
+    expect(body).toHaveAttribute("aria-activedescendant", option.id)
+    mockBgRequest.mockResolvedValue({ items: [tasks, plan] })
+    fireEvent.click(screen.getByRole("button", { name: "Refresh notes" }))
+    await waitFor(() => expect(screen.getAllByRole("option")[0]).toHaveTextContent("Launch checklist"))
+    expect(body).toHaveAttribute("aria-activedescendant", screen.getAllByRole("option")[0].id)
+    fireEvent.keyDown(body, { key: "Enter" })
+    expect(body).toHaveValue("See [[Launch checklist]]")
+  })
+
   it("asks about unsaved dock notes before opening the Notes page (R2-XS-01)", async () => {
     render(<NotesDockPanel />)
 

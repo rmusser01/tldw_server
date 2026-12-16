@@ -41,7 +41,7 @@ import TaskActivityNotice from "@/components/Notes/TaskActivityNotice"
 import { NotesConflictDiffModal } from "@/components/Notes/NotesConflictDiffModal"
 import { WikilinkSuggestionList } from "@/components/Notes/WikilinkSuggestionList"
 import { getActiveWikilinkQuery, insertWikilinkAtCursor, type WikilinkCandidate } from "@/components/Notes/wikilinks"
-import { useComposerCombobox } from "@/hooks/useComposerCombobox"
+import { handleSuggestionKey, isComposerComposing, useComposerCombobox, useSuggestionSelection } from "@/hooks/useComposerCombobox"
 import { fetchNoteDetailSummary, searchNotesByTitle } from "@/services/notes-workspace"
 import { toggleChecklistItemMarker } from "@/components/Notes/task-markdown"
 import {
@@ -935,17 +935,16 @@ export const NotesDockPanel: React.FC = () => {
   // [[ suggestions, as on /notes, searched under the note's own account (R2-XS-02).
   const contentTextareaRef = useRef<HTMLTextAreaElement | null>(null)
   const [editorCursor, setEditorCursor] = useState<number | null>(null)
-  const [linkIndex, setLinkIndex] = useState(0)
   const [dismissedLinkKey, setDismissedLinkKey] = useState<string | null>(null)
   const [linkMatches, setLinkMatches] = useState<WikilinkCandidate[]>([])
   const typedLink = activeNote && editorCursor != null && !editorDisabled
     ? getActiveWikilinkQuery(activeNote.content, editorCursor)
     : null
-  const linkKey = typedLink ? `${typedLink.start}:${typedLink.query}` : null
+  const linkKey = typedLink ? `${activeNote?.localId}:${typedLink.start}:${typedLink.query}` : null
   const activeLink = linkKey !== dismissedLinkKey ? typedLink : null
   const linkQuery = activeLink?.query.trim() ?? ""
   const linkScope = activeNote?.requestScope
-  useEffect(() => setLinkIndex(0), [linkKey])
+  if (dismissedLinkKey !== null && dismissedLinkKey !== linkKey) setDismissedLinkKey(null)
   useEffect(() => {
     if (!linkQuery) { setLinkMatches([]); return }
     let cancelled = false
@@ -972,6 +971,9 @@ export const NotesDockPanel: React.FC = () => {
     const key = candidate.title.toLowerCase()
     linkTitleCounts.set(key, (linkTitleCounts.get(key) || 0) + 1)
   }
+  const [linkIndex, setLinkIndex] = useSuggestionSelection(
+    linkSuggestions, activeLink ? linkKey : null, { loading: !linkQuery && loadingList }
+  )
   const linkCombobox = useComposerCombobox({
     open: linkSuggestions.length > 0,
     count: linkSuggestions.length,
@@ -990,20 +992,17 @@ export const NotesDockPanel: React.FC = () => {
     })
   }
   const handleContentKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    const count = linkSuggestions.length
-    if (count === 0 || event.nativeEvent.isComposing) return
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      event.preventDefault()
-      setLinkIndex((index) => (index + (event.key === "ArrowDown" ? 1 : count - 1)) % count)
-    } else if (event.key === "Enter" || event.key === "Tab") {
-      event.preventDefault()
-      applyDockLink(linkSuggestions[Math.min(linkIndex, count - 1)])
-    } else if (event.key === "Escape") {
-      // Close the suggestions, not the dock.
-      event.preventDefault()
-      event.stopPropagation()
-      setDismissedLinkKey(linkKey)
-    }
+    if (!linkSuggestions.length || event.defaultPrevented || isComposerComposing(event)) return
+    handleSuggestionKey(event, {
+      items: linkSuggestions,
+      activeIndex: linkIndex,
+      setActiveIndex: setLinkIndex,
+      select: applyDockLink,
+      dismiss: () => {
+        event.stopPropagation()
+        setDismissedLinkKey(linkKey)
+      }
+    })
   }
   const trackContentCursor = (event: React.SyntheticEvent<HTMLTextAreaElement>) =>
     setEditorCursor(event.currentTarget.selectionStart)
@@ -1139,7 +1138,7 @@ export const NotesDockPanel: React.FC = () => {
       role="dialog"
       aria-label={t("option:notesDock.title", "Quick note")}
       onKeyDown={(event) => {
-        if (event.key === "Escape" && !unsavedModalOpen) {
+        if (event.key === "Escape" && !unsavedModalOpen && !event.defaultPrevented && !isComposerComposing(event)) {
           event.stopPropagation()
           handleRequestClose()
         }
