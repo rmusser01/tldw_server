@@ -2945,17 +2945,17 @@ async def moderate_input_messages(
             from tldw_Server_API.app.core.Moderation.supervised_policy import (
                 dispatch_guardian_notification,
             )
-            _first_text = None
-            if request_data and request_data.messages:
-                for _m in request_data.messages:
-                    if getattr(_m, "role", None) == "user":
-                        _mt = getattr(_m, "content", None)
-                        if isinstance(_mt, str) and _mt.strip():
-                            _first_text = _mt
-                            break
-            if _first_text:
+            # Only a trailing user turn can introduce a new alert. Tool results,
+            # assistant continuations and image-only turns must not replay history.
+            current = request_data.messages[-1] if request_data and request_data.messages else None
+            current_text = (
+                extract_text_from_content(getattr(current, "content", None))
+                if getattr(current, "role", None) == "user"
+                else ""
+            )
+            if current_text.strip():
                 _sup_result = await supervised_policy_engine.check_text_async(
-                    _first_text,
+                    current_text,
                     dependent_user_id,
                     phase="input",
                     chat_type=chat_type,

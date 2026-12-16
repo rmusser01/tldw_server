@@ -9,13 +9,14 @@ from __future__ import annotations
 import asyncio
 import re
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import HTTPException
 
 import tldw_Server_API.app.core.Monitoring.topic_monitoring_service as _topic_monitoring_service
 import tldw_Server_API.app.core.Usage.usage_tracker as _usage_tracker
+from tldw_Server_API.app.core.Chat.chat_request_schemas import ChatCompletionUserMessageParam
 from tldw_Server_API.app.core.Chat.chat_service import (
     execute_non_stream_call,
     moderate_input_messages,
@@ -28,6 +29,7 @@ from tldw_Server_API.app.core.Moderation.moderation_service import (
 )
 from tldw_Server_API.app.core.Moderation.supervised_policy import (
     GuardianModerationProxy,
+    SupervisedCheckResult,
     SupervisedPolicyEngine,
 )
 from tldw_Server_API.app.core.Monitoring.self_monitoring_service import (
@@ -782,6 +784,92 @@ class TestChatTypePassthrough:
 
 
 class TestGuardianNotificationInPipeline:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("multipart", [False, True])
+    async def test_later_user_match_notifies_once(self, db, engine, multipart: bool) -> None:
+        """The alert and the block both come from the newly submitted user turn."""
+        rel = _setup_active_relationship(db)
+        db.create_policy(
+            relationship_id=rel.id, pattern="current phrase", action="block",
+            severity="critical", notify_guardian=True,
+        )
+        content = "current phrase" if not multipart else [
+            {"type": "text", "text": "first part"},
+            {"type": "text", "text": "current phrase"},
+            {"type": "text", "text": "current phrase"},
+        ]
+        request_data = _make_request_data("earlier harmless text")
+        request_data.messages.extend([
+            SimpleNamespace(role="assistant", content="prior response"),
+            ChatCompletionUserMessageParam(role="user", content=content),
+        ])
+        with patch(
+            "tldw_Server_API.app.core.Monitoring.notification_service.get_notification_service"
+        ) as notifications, pytest.raises(HTTPException) as error:
+            await moderate_input_messages(
+                request_data, _make_request("child1"), _make_moderation_service(), None,
+                _make_metrics(), _StubAuditService(), SimpleNamespace(), "child1",
+                supervised_policy_engine=engine, dependent_user_id="child1",
+            )
+        assert error.value.status_code == 400
+        send = notifications.return_value.notify_or_batch
+        send.assert_called_once()
+        payload = send.call_args.args[0]
+        assert payload["dependent_user_id"] == "child1"
+        assert "context_snippet" not in payload
+        assert "rule_name" not in payload
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("role", "content", "expected"),
+        [
+            ("user", "new turn", "new turn"),
+            ("user", "   ", None),
+            ("user", [SimpleNamespace(type="image_url", image_url="image")], None),
+            ("assistant", "continuation", None),
+            ("tool", "result", None),
+        ],
+    )
+    async def test_history_is_not_a_notification_source(self, role, content, expected) -> None:
+        """Do not search earlier turns when the tail contributes no user text."""
+        request_data = _make_request_data("old match")
+        request_data.messages.extend([SimpleNamespace(role="assistant", content="...")] * 1_000)
+        request_data.messages.append(SimpleNamespace(role=role, content=content))
+        engine = MagicMock()
+        engine.build_moderation_policy_overlay.return_value = ModerationPolicy(enabled=False)
+        engine.check_text_async = AsyncMock(return_value=SupervisedCheckResult())
+        await moderate_input_messages(
+            request_data, _make_request("child1"), _make_moderation_service(), None,
+            _make_metrics(), _StubAuditService(), SimpleNamespace(), "child1",
+            supervised_policy_engine=engine, dependent_user_id="child1", chat_type="roleplay",
+        )
+        if expected is None:
+            engine.check_text_async.assert_not_awaited()
+        else:
+            engine.check_text_async.assert_awaited_once_with(
+                expected, "child1", phase="input", chat_type="roleplay"
+            )
+
+    @pytest.mark.asyncio
+    async def test_history_match_still_blocks_without_repeating_alert(self, db, engine) -> None:
+        rel = _setup_active_relationship(db)
+        db.create_policy(
+            relationship_id=rel.id, pattern="old match", action="block",
+            severity="critical", notify_guardian=True,
+        )
+        request_data = _make_request_data("old match")
+        request_data.messages.append(ChatCompletionUserMessageParam(role="user", content="new turn"))
+        with patch(
+            "tldw_Server_API.app.core.Moderation.supervised_policy.dispatch_guardian_notification"
+        ) as send, pytest.raises(HTTPException) as error:
+            await moderate_input_messages(
+                request_data, _make_request("child1"), _make_moderation_service(), None,
+                _make_metrics(), _StubAuditService(), SimpleNamespace(), "child1",
+                supervised_policy_engine=engine, dependent_user_id="child1",
+            )
+        assert error.value.status_code == 400
+        send.assert_not_called()
+
     @pytest.mark.asyncio
     async def test_notification_dispatched_on_match(self, db, engine):
         """When supervised policy matches with notify_guardian=True, dispatch is called."""
