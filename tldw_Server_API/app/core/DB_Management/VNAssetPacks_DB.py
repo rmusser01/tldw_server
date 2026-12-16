@@ -2619,6 +2619,9 @@ class VNAssetPacksRepository:
                 JOIN vn_asset_packs AS pack ON pack.id = item.pack_id
                 WHERE item.id IN ({placeholders})
                   AND pack.owner_user_id = ? AND pack.deleted = 0 AND (? IS NULL OR pack.id = ?)
+                  AND NOT (
+                      item.source = 'uploaded' AND item.review_status = 'hidden' AND item.generated_file_id IS NULL
+                  )
                   AND NOT EXISTS (
                       SELECT 1 FROM vn_asset_generation_recipes
                       WHERE item_id = item.id AND outcome_status != 'completed'

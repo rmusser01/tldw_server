@@ -317,3 +317,32 @@ def test_mixed_bulk_approval_enqueues_only_missing_depth_for_approved_parent(db:
     assert batch is not None
     assert json.loads(batch["options_json"])["slot_ids"] == [depth["id"]]
     assert json.loads(batch["recipe_json"])["slots"][0]["parent_item_id"] == parent["id"]
+
+
+def test_bulk_review_rejects_pending_upload_reservation_as_not_found(db: CharactersRAGDB) -> None:
+    """Unpublished upload placeholders must never be exposed or mutated by bulk review."""
+    service, pack_id, ids = _items(db, 1)
+    slot = service.repo.list_slots(pack_id)[0]
+    with db.transaction() as conn:
+        cur = conn.execute(
+            """INSERT INTO vn_asset_items(pack_id, slot_id, source, review_status, generated_file_id)
+               VALUES (?, ?, 'uploaded', 'hidden', NULL)""",
+            (pack_id, slot["id"]),
+        )
+        pending_upload_id = int(cur.lastrowid)
+
+    for status in ("draft", "rejected", "approved"):
+        with pytest.raises(ValueError, match="item_not_found"):
+            service.bulk_review_items_for_pack(
+                pack_id,
+                VNAssetBulkReviewRequest(item_ids=[ids[0], pending_upload_id], review_status=status),
+            )
+    with pytest.raises(ValueError, match="item_not_found"):
+        service.repo.review_references([pending_upload_id], owner_user_id=42, pack_id=pack_id)
+
+    row = db.execute_query(
+        "SELECT review_status, generated_file_id FROM vn_asset_items WHERE id = ?",
+        (pending_upload_id,),
+    ).fetchone()
+    assert row["review_status"] == "hidden"
+    assert row["generated_file_id"] is None
