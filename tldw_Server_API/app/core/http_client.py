@@ -906,13 +906,20 @@ class AsyncResponseLike(Protocol):
     def aiter_bytes(self, chunk_size: int = 65536) -> AsyncIterator[bytes]: ...
 
 
+_RESPONSE_CONSUMER_RETRYABLE_EXCEPTIONS: tuple[type[BaseException], ...] = (
+    *_AIOHTTP_REQUEST_EXCEPTIONS,
+    TimeoutError,
+    ConnectionError,
+)
+
+
 async def _consume_successful_response(response: AsyncResponseLike, consumer: ResponseConsumer) -> None:
     """Run the consumer inside the response context, before the transport releases it."""
     if not 200 <= response.status_code < 300:
         return
     try:
         await consumer(response)
-    except (*_AIOHTTP_REQUEST_EXCEPTIONS, TimeoutError, ConnectionError):
+    except _RESPONSE_CONSUMER_RETRYABLE_EXCEPTIONS:
         # Transport errors (including aiohttp total-timeout TimeoutError) must remain retryable.
         raise
     except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS as exc:
