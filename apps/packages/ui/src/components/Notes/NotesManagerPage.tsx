@@ -161,7 +161,7 @@ import { revealNotesListAndFocusSearch } from "@/components/Notes/hooks/useNotes
 import { focusActiveNotesListRow } from "@/components/Notes/notes-list-keyboard"
 import { buildNotesTimelineSections } from "@/components/Notes/notes-timeline"
 import { isNotesServerUnavailableError } from "@/components/Notes/notes-list-error"
-import { buildMovedToTrashMessage, findNoteTitleForConfirm } from "@/components/Notes/notes-trash"
+import { buildEmptyTrashConfirmation, buildMovedToTrashMessage, buildPurgeNoteConfirmation, findNoteTitleForConfirm } from "@/components/Notes/notes-trash"
 import { InlineUndoBanner, useInlineUndo } from "@/components/Common/InlineUndo"
 import NotesTrashGuidance from "@/components/Notes/NotesTrashGuidance"
 import { useLatchedFlag } from "./hooks/useLatchedFlag"
@@ -1627,16 +1627,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
       return
     }
     const ok = await confirmDanger({
-      title: t('option:notesSearch.purgeNoteConfirmTitle', {
-        defaultValue: 'Delete note permanently?'
-      }),
-      content: t('option:notesSearch.purgeNoteConfirmBody', {
-        defaultValue:
-          "This permanently deletes the note. Synced devices remove their copies too. This can't be undone."
-      }),
-      okText: t('option:notesSearch.deletePermanentlyAction', {
-        defaultValue: 'Delete permanently'
-      }),
+      ...buildPurgeNoteConfirmation(t, findNoteTitleForConfirm(target, { rows: list.data })),
       cancelText: t('common:cancel', { defaultValue: 'Cancel' }),
     })
     if (!ok) return
@@ -1667,25 +1658,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
   const emptyTrash = async () => {
     if (bulkRun.isRunning) { notifyBulkRunBusy(); return }
     const ok = await confirmDanger({
-      title: t('option:notesSearch.emptyTrashConfirmTitle', {
-        defaultValue: 'Empty Trash permanently?'
-      }),
-      // A Trash search narrows the list, not what Empty Trash deletes, so give a count only without one.
-      content: list.trashQuery
-        ? t('option:notesSearch.emptyTrashConfirmBody', {
-            defaultValue:
-              "Every note in Trash is permanently deleted. Synced devices remove their copies too. This can't be undone."
-          })
-        : t('option:notesSearch.emptyTrashConfirmBodyCount', {
-            defaultValue:
-              "All {{count}} notes in Trash are permanently deleted. Synced devices remove their copies too. This can't be undone.",
-            defaultValue_one:
-              "The note in Trash is permanently deleted. Synced devices remove their copies too. This can't be undone.",
-            count: list.total
-          }),
-      okText: t('option:notesSearch.emptyTrashAction', {
-        defaultValue: 'Empty Trash'
-      }),
+      ...buildEmptyTrashConfirmation(t, list.total, Boolean(list.trashQuery)),
       cancelText: t('common:cancel', { defaultValue: 'Cancel' }),
     })
     if (!ok) return

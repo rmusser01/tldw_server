@@ -285,7 +285,10 @@ describe("NotesManagerPage NL-15 Trash polish", { timeout: 60_000 }, () => {
 
     await waitFor(() => expect(mockConfirmDanger).toHaveBeenCalled())
     const { content } = mockConfirmDanger.mock.calls[0][0] as { content: string }
+    expect(mockConfirmDanger.mock.calls[0][0].title).toBe('Delete “Old draft” permanently?')
     expect(content).toContain("Synced devices remove their copies too.")
+    expect(content).toContain("This can't be undone.")
+    expect(mockBgRequest.mock.calls.some(([request]) => request.path?.endsWith("/purge"))).toBe(false)
     expect(content).not.toMatch(/cloud backup|retention policy/)
   })
 
@@ -303,7 +306,41 @@ describe("NotesManagerPage NL-15 Trash polish", { timeout: 60_000 }, () => {
     fireEvent.click(emptyTrash)
     await waitFor(() => expect(mockConfirmDanger).toHaveBeenCalled())
     const { content } = mockConfirmDanger.mock.calls[0][0] as { content: string }
-    expect(content).toContain("All 1 notes in Trash are permanently deleted.")
+    expect(content).toContain("The note in Trash is permanently deleted.")
+    expect(content).toContain("This can't be undone.")
+    expect(mockBgRequest.mock.calls.some(([request]) => request.path?.endsWith("/trash/empty"))).toBe(false)
+  })
+
+  it("uses a generic question for an untitled note", async () => {
+    mockConfirmDanger.mockResolvedValue(false)
+    const fallback = mockBgRequest.getMockImplementation()!
+    mockBgRequest.mockImplementation(async request => request.path.startsWith("/api/v1/notes/trash?")
+      ? { items: [{ ...trashedNote, title: "  " }], total: 1 } : fallback(request))
+    renderPage()
+    fireEvent.click(await screen.findByTestId("notes-mode-trash"))
+    fireEvent.click(await screen.findByTestId("notes-trash-purge-n-trash"))
+    expect(mockConfirmDanger.mock.calls[0][0].title).toBe("Delete note permanently?")
+  })
+
+  it("counts all pages and warns that Empty Trash also deletes notes hidden by search", async () => {
+    mockConfirmDanger.mockResolvedValue(false)
+    const fallback = mockBgRequest.getMockImplementation()!
+    mockBgRequest.mockImplementation(async request => request.path.startsWith("/api/v1/notes/trash?")
+      ? { items: [trashedNote], total: request.path.includes("query=draft") ? 1 : 54 } : fallback(request))
+    renderPage()
+    fireEvent.click(await screen.findByTestId("notes-mode-trash"))
+    fireEvent.click(await screen.findByTestId("notes-trash-empty-button"))
+    expect(mockConfirmDanger.mock.calls[0][0].content).toContain("All 54 notes in Trash are permanently deleted.")
+    const search = screen.getByTestId("notes-trash-search")
+    fireEvent.change(search, { target: { value: "draft" } })
+    fireEvent.keyDown(search, { key: "Enter", code: "Enter", keyCode: 13 })
+    await waitFor(() => expect(screen.getByTestId("notes-trash-empty-button")).toHaveTextContent(/^Empty Trash$/))
+    fireEvent.click(screen.getByTestId("notes-trash-empty-button"))
+    const { content } = mockConfirmDanger.mock.calls[1][0]
+    expect(content).toContain("including notes hidden by this search")
+    expect(content).toContain("Synced devices remove their copies too.")
+    expect(content).toContain("This can't be undone.")
+    expect(mockBgRequest.mock.calls.some(([request]) => request.path?.endsWith("/trash/empty"))).toBe(false)
   })
 
   it("goes back to the notes from the Trash guidance", async () => {
