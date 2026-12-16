@@ -1,3 +1,4 @@
+import { MarkdownPreview } from "@/components/Common/MarkdownPreview"
 import React from "react"
 import { Modal } from "antd"
 import { X } from "lucide-react"
@@ -489,16 +490,14 @@ const KnowledgePanelBase: React.FC<KnowledgePanelProps> = ({
           width={600}
         >
           {previewItem && (
-            <div className="space-y-4">
+            <div className="space-y-4 [overflow-wrap:anywhere]">
               {previewItem.source && (
                 <p className="text-xs text-text-muted">
                   {t("sidepanel:rag.source", "Source")}: {previewItem.source}
                 </p>
               )}
-              <p className="text-sm text-text whitespace-pre-wrap">
-                {previewItem.snippet}
-              </p>
-              <div className="flex gap-2 pt-2 border-t border-border">
+              <MarkdownPreview content={previewItem.snippet} variant="document" headingOffset={2} allowExternalImages={false} />
+              <div className="flex flex-wrap gap-2 pt-2 border-t border-border">
                 <button
                   onClick={() => {
                     void (async () => {

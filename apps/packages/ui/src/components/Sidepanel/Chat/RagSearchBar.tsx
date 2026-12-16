@@ -1,3 +1,5 @@
+import { MarkdownPreview } from "@/components/Common/MarkdownPreview"
+import { toSearchResultPreview } from "@/utils/plain-text-preview"
 import { MenuButton } from "@/components/a11y/MenuButton"
 import React from "react"
 import type { InputRef } from "antd"
@@ -872,7 +874,7 @@ export const RagSearchBar: React.FC<Props> = ({
   ].filter(Boolean) as any[]
 
   const renderResultItem = (item: any) => {
-    const snippet = getResultText(item).slice(0, 240)
+    const snippet = toSearchResultPreview(getResultText(item), 240)
     const title = getResultTitle(item)
     const scoreLabel = formatScore(getResultScore(item))
     const typeLabel = getResultType(item)
@@ -881,6 +883,7 @@ export const RagSearchBar: React.FC<Props> = ({
     return (
       <List.Item
         className={search.draftSettings.highlight_results ? "bg-surface2/40" : undefined}
+        styles={{ actions: { display: "flex", flexWrap: "wrap", rowGap: 8 } }}
         actions={[
           <button key="insert" type="button" onClick={() => resultsDisplay.handleInsert(item)} className="text-primary hover:text-primaryStrong">{t("sidepanel:rag.actions.insert", "Insert")}</button>,
           <button key="ask" type="button" onClick={() => resultsDisplay.handleAsk(item)} className="text-primary hover:text-primaryStrong">{t("sidepanel:rag.actions.ask", "Ask")}</button>,
@@ -899,14 +902,14 @@ export const RagSearchBar: React.FC<Props> = ({
         <List.Item.Meta
           title={
             <div className="flex items-center gap-2">
-              <span className="text-sm font-medium text-text">{title || t("sidepanel:rag.untitled", "Untitled")}</span>
+              <span className="min-w-0 text-sm font-medium text-text [overflow-wrap:anywhere]">{title || t("sidepanel:rag.untitled", "Untitled")}</span>
               {scoreLabel && <span className="text-caption text-text-muted">{scoreLabel}</span>}
             </div>
           }
           description={
             <div className="space-y-1">
               {metaText && <div className="text-caption text-text-muted">{metaText}</div>}
-              <div className="text-xs text-text-muted line-clamp-3">
+              <div className="text-caption text-text-muted line-clamp-3 [overflow-wrap:anywhere]">
                 {search.draftSettings.highlight_query_terms ? highlightText(snippet, search.resolvedQuery) : snippet}
               </div>
             </div>
@@ -1236,12 +1239,12 @@ export const RagSearchBar: React.FC<Props> = ({
                     {search.batchResults.map((group) => (
                       <div key={group.query}>
                         <div className="mb-2 text-xs font-semibold text-text">{group.query}</div>
-                        <List size="small" dataSource={group.results} renderItem={renderResultItem} />
+                        <List itemLayout="vertical" size="small" dataSource={group.results} renderItem={renderResultItem} />
                       </div>
                     ))}
                   </div>
                 ) : (
-                  <List size="small" dataSource={search.results} renderItem={renderResultItem} />
+                  <List itemLayout="vertical" size="small" dataSource={search.results} renderItem={renderResultItem} />
                 )}
               </>
             )}
@@ -1373,10 +1376,10 @@ export const RagSearchBar: React.FC<Props> = ({
         title={resultsDisplay.previewItem?.title || t("sidepanel:rag.preview", "Preview")}
       >
         {resultsDisplay.previewItem && (
-          <div className="space-y-3">
+          <div className="space-y-3 [overflow-wrap:anywhere]">
             <div className="text-xs text-text-muted">{resultsDisplay.previewItem.source || resultsDisplay.previewItem.url}</div>
-            <div className="text-sm text-text whitespace-pre-wrap">{resultsDisplay.previewItem.snippet}</div>
-            <div className="flex items-center gap-2">
+            <MarkdownPreview content={resultsDisplay.previewItem.snippet} variant="document" headingOffset={2} allowExternalImages={false} />
+            <div className="flex flex-wrap items-center gap-2">
               <Button size="small" onClick={() => { void (async () => { const resolvedPinned = await withFullMediaTextIfAvailable(resultsDisplay.previewItem!); onInsert(formatRagResult(resolvedPinned, "markdown")) })() }}>{t("sidepanel:rag.actions.insert", "Insert")}</Button>
               <Button size="small" onClick={() => resultsDisplay.handleAsk({ content: resultsDisplay.previewItem!.snippet, metadata: { url: resultsDisplay.previewItem!.url, source: resultsDisplay.previewItem!.source, title: resultsDisplay.previewItem!.title } })}>{t("sidepanel:rag.actions.ask", "Ask")}</Button>
               <MenuButton

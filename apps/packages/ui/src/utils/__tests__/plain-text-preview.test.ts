@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { markdownLineToPlainText, toChatMatchPreview, toPlainPreview } from "../plain-text-preview"
+import { markdownLineToPlainText, toChatMatchPreview, toPlainPreview, toSearchResultPreview } from "../plain-text-preview"
 
 // NL-04 (#3101): list previews show one line of plain text, not raw Markdown.
 
@@ -186,4 +186,23 @@ describe("toChatMatchPreview", () => {
   it.each([null, "   ", "***", "```"])("omits the empty excerpt %j", (excerpt) => {
     expect(toChatMatchPreview(excerpt)).toBe("")
   })
+})
+
+describe("multiline search result previews", () => {
+  it("keeps later matches and literal code while removing structure", () => {
+    const source = [
+      "# Heading", "", "- [x] **Orbital** mechanics", "```ts", "a ** b", "```", "Last"
+    ].join("\n")
+    expect(toPlainPreview(source)).toBe("Heading")
+    expect(toSearchResultPreview(source, 300)).toBe("Heading Orbital mechanics a ** b Last")
+  })
+
+  it("clips the combined result on a character boundary", () => {
+    expect(toPlainPreview("A\n**🌍** more", { maxLength: 3, multiline: true })).toBe("A 🌍…")
+    expect(toPlainPreview("A\n**🌍**", { maxLength: 3, multiline: true })).toBe("A 🌍")
+  })
+})
+
+it("never cuts a surrogate pair at the multiline scan boundary", () => {
+  expect(toPlainPreview(" ".repeat(11) + "🌍more", { maxLength: 3, multiline: true })).toBe("🌍…")
 })

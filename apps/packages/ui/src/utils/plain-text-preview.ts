@@ -131,19 +131,26 @@ type PlainPreviewOptions = {
   /** A line whose text matches this one is skipped (a note body that repeats its title). */
   skipLine?: string | null
   maxLength?: number
+  /** Join successive lines for search results where the match can follow a heading. */
+  multiline?: boolean
   /** Keep link destinations and literal tags that the server can match. */
   preserveSearchText?: boolean
 }
 
 /**
- * The first meaningful line of `markdown` as plain text, cut to `maxLength`
+ * By default, the first meaningful line of `markdown` as plain text, cut to `maxLength`
  * characters with "…". Returns "" when nothing but markup (or the skipped line) is left.
  */
 export const toPlainPreview = (markdown: string, options: PlainPreviewOptions = {}): string => {
   const maxLength = options.maxLength ?? DEFAULT_MAX_LENGTH
-  const scanLimit = Math.max(1, maxLength) * SCAN_FACTOR
+  const input = String(markdown || '')
+  const limit = Math.max(1, maxLength) * SCAN_FACTOR
+  // Include the low surrogate when the bounded search window ends inside a pair.
+  const scanLimit = (input.codePointAt(limit - 1) ?? 0) > 0xffff ? limit + 1 : limit
   const skip = options.skipLine ? comparable(options.skipLine) : ''
-  const lines = String(markdown || '').split(/\r?\n/)
+  const sourceText = options.multiline ? input.slice(0, scanLimit) : input
+  const lines = sourceText.split(/\r?\n/)
+  const parts: string[] = []
   let openFence: string | undefined
   for (let index = bodyStart(lines); index < lines.length; index += 1) {
     const source = lines[index]
@@ -166,19 +173,21 @@ export const toPlainPreview = (markdown: string, options: PlainPreviewOptions = 
       if (!line.endsWith(fence)) continue
       literal = line.slice(fence.length, -fence.length).trim()
     }
-    if (literal !== undefined) {
-      const text = literal.slice(0, scanLimit).trimEnd()
-      if (!text || (skip && comparable(text) === skip)) continue
-      return clip(text, maxLength, literal.length > scanLimit)
-    }
-    if (!line || isMarkupOnlyLine(line)) continue
-    const text = markdownLineToPlainText(line.slice(0, scanLimit), options.preserveSearchText)
+    if (literal === undefined && (!line || isMarkupOnlyLine(line))) continue
+    const text = literal !== undefined
+      ? literal.slice(0, scanLimit).trimEnd()
+      : markdownLineToPlainText(line.slice(0, scanLimit), options.preserveSearchText)
     if (!text) continue
-    if (skip && text.toLowerCase() === skip) continue
-    return clip(text, maxLength, line.length > scanLimit)
+    if (skip && (literal !== undefined ? comparable(text) : text.toLowerCase()) === skip) continue
+    if (!options.multiline) return clip(text, maxLength, (literal ?? line).length > scanLimit)
+    parts.push(text)
   }
-  return ''
+  return parts.length ? clip(parts.join(' '), maxLength, input.length > scanLimit) : ''
 }
+
+/** Search result cards can match terms after a title, in code or in a link target. */
+export const toSearchResultPreview = (source: string, maxLength: number): string =>
+  toPlainPreview(source, { maxLength, multiline: true, preserveSearchText: true })
 
 /** Format the server-selected chat excerpt while keeping its match window. */
 export const toChatMatchPreview = (snippet: string | null | undefined): string => {

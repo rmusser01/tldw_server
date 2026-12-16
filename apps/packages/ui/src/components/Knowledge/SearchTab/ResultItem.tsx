@@ -1,3 +1,4 @@
+import { toSearchResultPreview } from "@/utils/plain-text-preview"
 import React from "react"
 import { Button, Tooltip } from "antd"
 import { Eye, MessageSquare, Pin, Plus } from "lucide-react"
@@ -68,17 +69,17 @@ export const ResultItem: React.FC<ResultItemProps> = React.memo(
     const score = formatScore(getResultScore(result))
 
     // Truncate snippet for display
-    const snippet = text.slice(0, 300) + (text.length > 300 ? "..." : "")
+    const snippet = toSearchResultPreview(text, 300)
 
     return (
       <div className="rounded-lg border border-border bg-surface p-3 transition-colors hover:border-accent/50">
         {/* Header: Title + Score */}
-        <div className="flex items-start justify-between gap-2 mb-1">
+        <div className="flex flex-wrap items-start justify-between gap-2 mb-1 [overflow-wrap:anywhere]">
           <h4 className="text-sm font-medium text-text line-clamp-1 flex-1">
             {title || t("sidepanel:rag.untitledResult", "Untitled")}
           </h4>
           {score && (
-            <span className="text-xs text-text-muted whitespace-nowrap">
+            <span className="text-caption text-text-muted">
               {score}
             </span>
           )}
@@ -86,7 +87,7 @@ export const ResultItem: React.FC<ResultItemProps> = React.memo(
 
         {/* Metadata: Type + Date */}
         {(type || date) && (
-          <div className="flex items-center gap-2 text-xs text-text-muted mb-2">
+          <div className="flex flex-wrap items-center gap-2 text-caption text-text-muted mb-2 [overflow-wrap:anywhere]">
             {type && <span>{type}</span>}
             {type && date && <span>•</span>}
             {date && <span>{date}</span>}
@@ -94,7 +95,7 @@ export const ResultItem: React.FC<ResultItemProps> = React.memo(
         )}
 
         {/* Snippet */}
-        <p className="text-xs text-text-muted line-clamp-3 mb-3">
+        <p className="text-caption text-text-muted [overflow-wrap:anywhere] line-clamp-3 mb-3">
           {highlightTerms
             ? highlightText(snippet, query ?? "", {
                 highlightClassName: "bg-warn/20 text-text rounded px-0.5"
@@ -103,7 +104,7 @@ export const ResultItem: React.FC<ResultItemProps> = React.memo(
         </p>
 
         {/* Actions */}
-        <div className="flex items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1">
           <Tooltip title={t("sidepanel:rag.actions.insert", "Insert")}>
             <Button
               type="text"

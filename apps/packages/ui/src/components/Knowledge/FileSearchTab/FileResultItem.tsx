@@ -1,3 +1,4 @@
+import { toSearchResultPreview } from "@/utils/plain-text-preview"
 import React from "react"
 import { Button, Tooltip } from "antd"
 import { Check, Eye, ExternalLink, Paperclip, Pin } from "lucide-react"
@@ -62,7 +63,7 @@ export const FileResultItem: React.FC<FileResultItemProps> = React.memo(
     const date = formatDate(getResultDate(result))
     const score = formatScore(getResultScore(result))
 
-    const snippet = text.slice(0, 300) + (text.length > 300 ? "..." : "")
+    const snippet = toSearchResultPreview(text, 300)
 
     return (
       <div
@@ -73,20 +74,20 @@ export const FileResultItem: React.FC<FileResultItemProps> = React.memo(
         }`}
       >
         {/* Header */}
-        <div className="flex items-start justify-between gap-2 mb-1">
+        <div className="flex flex-wrap items-start justify-between gap-2 mb-1 [overflow-wrap:anywhere]">
           <div className="flex items-center gap-2 flex-1 min-w-0">
             <h4 className="text-sm font-medium text-text line-clamp-1 flex-1">
               {title || t("sidepanel:rag.untitledResult", "Untitled")}
             </h4>
             {isAttached && (
-              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-medium text-accent bg-accent/10 rounded-full flex-shrink-0">
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-caption font-medium text-accent bg-accent/10 rounded-full flex-shrink-0">
                 <Check className="h-3 w-3" />
                 {t("sidepanel:fileSearch.attached", "Attached")}
               </span>
             )}
           </div>
           {score && (
-            <span className="text-xs text-text-muted whitespace-nowrap">
+            <span className="text-caption text-text-muted">
               {score}
             </span>
           )}
@@ -94,7 +95,7 @@ export const FileResultItem: React.FC<FileResultItemProps> = React.memo(
 
         {/* Metadata */}
         {(type || date) && (
-          <div className="flex items-center gap-2 text-xs text-text-muted mb-2">
+          <div className="flex flex-wrap items-center gap-2 text-caption text-text-muted mb-2 [overflow-wrap:anywhere]">
             {type && <span className="capitalize">{type}</span>}
             {type && date && <span>&middot;</span>}
             {date && <span>{date}</span>}
@@ -102,14 +103,14 @@ export const FileResultItem: React.FC<FileResultItemProps> = React.memo(
         )}
 
         {/* Snippet */}
-        <p className="text-xs text-text-muted line-clamp-3 mb-3">
+        <p className="text-caption text-text-muted [overflow-wrap:anywhere] line-clamp-3 mb-3">
           {highlightText(snippet, query ?? "", {
             highlightClassName: "bg-warn/20 text-text rounded px-0.5"
           })}
         </p>
 
         {/* Actions */}
-        <div className="flex items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1">
           <Tooltip
             title={
               isAttached

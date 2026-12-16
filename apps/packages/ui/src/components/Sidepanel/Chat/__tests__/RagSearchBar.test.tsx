@@ -98,6 +98,21 @@ describe("RagSearchBar input ownership", () => {
     expect(focus).not.toHaveBeenCalled()
   })
 
+  it("formats multiline matches without changing pinned content", async () => {
+    vi.unstubAllGlobals()
+    const content = "# Example\n\n**Orbital** mechanics"
+    ragSearch.mockResolvedValueOnce({ results: [{ content, metadata: { title: "Space" } }] })
+    render(<RagSearchBar {...props} open autoFocus={false} />)
+    const input = screen.getByRole("textbox", { name: "Search query" })
+    fireEvent.change(input, { target: { value: "orbital" } })
+    fireEvent.keyDown(input, { key: "Enter", code: "Enter", charCode: 13 })
+    const pin = await screen.findByRole("button", { name: "Pin" })
+    const match = screen.getByText("Orbital", { selector: "mark" })
+    expect(match.parentElement).toHaveTextContent(/^Example Orbital mechanics$/)
+    fireEvent.click(pin)
+    expect(optionState.setRagPinnedResults).toHaveBeenCalledWith([expect.objectContaining({ snippet: content })])
+  })
+
   it.each(["result", "preview"])("supports keyboard copying from the %s", async (surface) => {
     vi.unstubAllGlobals()
     const user = userEvent.setup()

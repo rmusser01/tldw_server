@@ -1,3 +1,4 @@
+import { toPlainPreview } from "@/utils/plain-text-preview"
 import React from "react"
 import { Trash2, X, Pin, FileText, Video, MessageSquare, User } from "lucide-react"
 import { useTranslation } from "react-i18next"
@@ -81,11 +82,11 @@ export const PinnedResults: React.FC<PinnedResultsProps> = ({
                         {result.title}
                       </span>
                     )}
-                    <span className="text-[11px] text-text-muted line-clamp-2">
-                      {result.snippet}
+                    <span className="text-caption text-text-muted line-clamp-2 [overflow-wrap:anywhere]">
+                      {toPlainPreview(result.snippet, { maxLength: 240, multiline: true })}
                     </span>
                     {result.source && (
-                      <span className="text-[10px] text-text-muted/70 truncate block mt-0.5">
+                      <span className="text-caption text-text-muted truncate block mt-0.5">
                         {result.type && `${result.type} • `}
                         {t("sidepanel:rag.pinnedFromSearch", "Saved from search")}
                       </span>

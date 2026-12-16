@@ -197,6 +197,7 @@ describe("KnowledgePanel QA chunk preview", () => {
   }
 
   beforeAll(async () => {
+    await import("@/components/Common/Markdown")
     ;({ KnowledgePanel } = await import("../KnowledgePanel"))
   })
 
@@ -280,6 +281,27 @@ describe("KnowledgePanel QA chunk preview", () => {
     })
 
     mockWithFullMediaTextIfAvailable.mockImplementation(async (pinned: unknown) => pinned)
+  })
+
+  it("shows plain matches in the list, renders the document and inserts original Markdown", async () => {
+    const content = "# Orbit\n\n- [x] **document** with `code`"
+    const state = mockUseQASearch()
+    mockUseQASearch.mockReturnValue({
+      ...state,
+      response: { ...state.response, documents: [{ ...qaDocument, content }] }
+    })
+    const onInsert = vi.fn()
+    render(<KnowledgePanel open showToggle={false} onInsert={onInsert} onAsk={vi.fn()} />)
+    const preview = screen.getByRole("button", { name: "Preview" })
+    expect(preview.parentElement).toHaveClass("flex-wrap")
+    const match = screen.getByText("document", { selector: "mark" })
+    expect(match.closest("p")).toHaveTextContent(/^Orbit document with code$/)
+    fireEvent.click(preview)
+    const dialog = within(await screen.findByRole("dialog"))
+    expect(await dialog.findByRole("heading", { name: "Orbit", level: 3 })).toBeVisible()
+    expect(dialog.getByText("code").tagName).toBe("CODE")
+    fireEvent.click(dialog.getByRole("button", { name: "Insert" }))
+    await waitFor(() => expect(onInsert).toHaveBeenCalledWith(expect.stringContaining(content)))
   })
 
   it("opens shared preview modal from QA chunk preview action", async () => {
