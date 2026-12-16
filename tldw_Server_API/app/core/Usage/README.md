@@ -49,7 +49,9 @@ The admin system overview counts tokens on the current UTC calendar day.
 `GET /api/v1/admin/usage/cost-attribution` uses a rolling UTC window and
 sums the prices recorded in `llm_usage_log.total_cost_usd`, including
 recorded estimates. A group with any missing price returns `null` for
-`estimated_cost_usd`. A recorded zero stays zero.
+`estimated_cost_usd`. A recorded zero stays zero. Both reports interpret SQLite
+ledger timestamps with explicit ISO offsets in UTC, including rows whose
+local calendar date differs from the UTC date.
 
 The billed organization comes from `billing_org_id`. For non-MCP calls
 without that field, the recorded API key can identify an organization.

@@ -21,7 +21,13 @@ async def tokens_today(db: Any, *, postgres: bool) -> dict[str, Any]:
               AND ts < date_trunc('day', CURRENT_TIMESTAMP AT TIME ZONE 'UTC') + INTERVAL '1 day'
             """)
     else:
-        cursor = await db.execute(select + " WHERE ts >= date('now') AND ts < date('now', '+1 day')")
+        # Bound the index scan by local dates, allowing one day either side
+        # for ISO offsets. Compare the actual instants inside that range.
+        cursor = await db.execute(select + """
+            WHERE ts >= date('now', '-1 day') AND ts < date('now', '+2 days')
+              AND julianday(ts) >= julianday('now', 'start of day')
+              AND julianday(ts) < julianday('now', 'start of day', '+1 day')
+            """)
         row = await cursor.fetchone()
     return as_dict(row, ("prompt", "completion", "total"))
 
@@ -46,8 +52,11 @@ async def cost_attribution(
                     AND ts <= (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')"""
         args = [int(range_days)]
     else:
-        window = "ts >= datetime('now', ?) AND ts <= CURRENT_TIMESTAMP"
-        args = [f"-{int(range_days)} days"]
+        # SQLite text order differs from UTC order for ISO offsets and T separators.
+        modifier = f"-{int(range_days)} days"
+        window = """ts >= date('now', ?, '-1 day') AND ts < date('now', '+2 days')
+                    AND julianday(ts) BETWEEN julianday('now', ?) AND julianday('now')"""
+        args = [modifier, modifier]
 
     scope = ""
     if org_ids is not None:

@@ -4,10 +4,8 @@ import pytest
 from fastapi import HTTPException
 
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
-from tldw_Server_API.app.services import admin_scope_service
-from tldw_Server_API.app.services import admin_usage_service
+from tldw_Server_API.app.services import admin_scope_service, admin_usage_service
 from tldw_Server_API.app.services.admin_usage_service import get_cost_attribution
-
 
 pytestmark = pytest.mark.unit
 
@@ -125,7 +123,7 @@ async def test_get_cost_attribution_sqlite_restricts_results_to_admin_org_scope(
     assert len(db.execute_calls) == 1
     query, params = db.execute_calls[0]
     assert "org_id IN (?)" in query
-    assert params == ("-7 days", 42)
+    assert params == ("-7 days", "-7 days", 42)
 
 
 @pytest.mark.asyncio

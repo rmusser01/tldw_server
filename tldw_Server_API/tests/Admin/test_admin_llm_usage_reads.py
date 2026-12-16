@@ -320,3 +320,49 @@ async def test_cost_attribution_pg_dialect_scopes_billed_usage(monkeypatch: pyte
     assert "billing_org_id" in sql
     assert "org_members" not in sql
     assert params == (7, [10])
+
+
+@pytest.mark.asyncio
+async def test_tokens_today_uses_utc_for_iso_offsets(tmp_path, monkeypatch, fresh_services) -> None:
+    """The ledger can contain offsets on either side of a UTC day boundary."""
+    pool = await _make_authnz_pool(tmp_path, monkeypatch)
+    with sqlite3.connect(Path(pool.db_path)) as conn:
+        _seed_users(conn, range(1, 2))
+        yesterday, today, tomorrow = conn.execute(
+            "SELECT date('now', '-1 day'), date('now'), date('now', '+1 day')"
+        ).fetchone()
+        conn.executemany(
+            _INSERT_USAGE,
+            [
+                (f"{yesterday}T22:00:00-02:00", 1, 2, 1, 3),
+                (f"{tomorrow}T01:00:00+02:00", 1, 4, 2, 6),
+                (f"{today}T01:00:00+02:00", 1, 8, 4, 12),
+                (f"{today}T22:00:00-02:00", 1, 16, 8, 24),
+            ],
+        )
+    async with pool.acquire() as db:
+        stats = await get_system_stats(db)
+    assert stats.tokens_today.model_dump() == {"prompt": 6, "completion": 3, "total": 9}
+
+
+@pytest.mark.asyncio
+async def test_cost_window_uses_utc_for_iso_offsets(tmp_path, monkeypatch, fresh_services) -> None:
+    """ISO midnight belongs in the rolling window and a stale offset row does not."""
+    pool = await _make_authnz_pool(tmp_path, monkeypatch)
+    with sqlite3.connect(Path(pool.db_path)) as conn:
+        _seed_users(conn, range(1, 2))
+        start, today = conn.execute("SELECT date('now', '-7 days'), date('now')").fetchone()
+        conn.executemany(
+            "INSERT INTO llm_usage_log (ts, user_id, total_tokens, total_cost_usd) VALUES (?, 1, ?, ?)",
+            [(f"{start}T01:00:00+02:00", 99, 5.0), (f"{today}T00:00:00Z", 3, 0.25)],
+        )
+
+    async def all_orgs(_principal: AuthPrincipal) -> None:
+        return None
+
+    monkeypatch.setattr(admin_scope_service, "get_admin_org_ids", all_orgs)
+    async with pool.acquire() as db:
+        result = await get_cost_attribution(principal=_admin_principal(), db=db, group_by="user", range_days=7)
+    (item,) = result["items"]
+    assert item["total_tokens"] == 3
+    assert item["estimated_cost_usd"] == 0.25
