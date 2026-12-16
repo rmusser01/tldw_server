@@ -123,21 +123,21 @@ Self-monitoring rules add awareness features beyond blocking:
 
 ### Dedup Logic
 
-Controlled by `notification_frequency`:
-- `every_message` — always fires
-- `once_per_conversation` — one alert per rule per conversation_id
-- `once_per_session` — one alert per rule per session_id
-- `once_per_day` — one alert per rule per 24h window
+Each notification frequency applies to one user's rule.
 
-Implemented via `has_recent_alert()` in GuardianDB.
+- `every_message` records each eligible match.
+- `once_per_conversation` records the first eligible match in each identified conversation.
+- `once_per_session` records the first eligible match in each identified session.
+- `once_per_day` records the first eligible match in a rolling 24-hour window.
+
+A repeated match within that interval produces no additional alert or notification. A block or redaction still applies on every eligible message. A notify-only repeat passes through. Redaction replaces only the original text matched by rules whose effective action is `redact`. A block takes precedence.
 
 ### Escalation System
 
-Two independent thresholds per rule:
-1. **Session threshold** — if alerts in current session exceed N, escalate action
-2. **Window threshold** — if alerts in rolling N-day window exceed M, escalate action
+Only a newly recorded alert advances the counters. Guardian decides the action and records the alert in one transaction. Repeated matches evaluate the current action using the existing counts.
 
-Escalated action replaces base action (e.g., `notify` -> `redact` -> `block`).
+1. The session threshold applies when the count reaches the configured number. A change to a new identified session starts its count at one on the first recorded alert.
+2. The rolling-window threshold uses that user's stored alerts for the rule in the configured number of days, including the current admitted alert. If both thresholds apply, the window action takes precedence.
 
 ### Crisis Resources
 

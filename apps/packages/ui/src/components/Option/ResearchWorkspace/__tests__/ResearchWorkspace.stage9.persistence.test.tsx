@@ -39,7 +39,7 @@ const {
 
   return {
     mockGetMediaDetails: vi.fn(),
-    useWorkspaceStoreMock: vi.fn(),
+    useWorkspaceStoreMock: Object.assign(vi.fn(), { subscribe: vi.fn(() => () => {}) }),
     workspaceStorage: storage,
     workspaceStorageItems: storageItems
   }

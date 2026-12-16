@@ -510,7 +510,8 @@ Instructions:
                 "question": question,
                 "choices": choices_text,
                 "correct_answer": str(correct_answer),
-                "response": BenchmarkInput.MODEL_RESPONSE
+                "response": BenchmarkInput.MODEL_RESPONSE,
+                **({"require_reasoning": True} if self.require_reasoning else {}),
             },
             "scoring_criteria": {
                 "accuracy": "Correct answer selection",
