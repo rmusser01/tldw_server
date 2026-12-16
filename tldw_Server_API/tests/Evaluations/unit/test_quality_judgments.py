@@ -213,13 +213,13 @@ async def test_unavailable_batch_items_have_no_model_score(monkeypatch, admissio
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("overall", [True, False, -0.1, 1.1, float("nan"), float("inf"), "0.7", None])
-async def test_invalid_aggregate_is_unavailable_even_with_a_measured_metric(tmp_path, overall):
+async def test_invalid_aggregate_is_unavailable_even_with_a_measured_metric(tmp_path, overall, monkeypatch):
     """A supplied but invalid total must never decide the sample outcome."""
     runner = EvaluationRunner(db_path=str(tmp_path / "runner.db"))
     result = {"metrics": {"clarity": 0.8}, "overall_quality": overall}
     if overall is None:
         result["status"] = "unavailable"
-    runner._quality_evaluator = SimpleNamespace(evaluate=AsyncMock(return_value=result))
+    monkeypatch.setattr(runner, "_quality_evaluator", SimpleNamespace(evaluate=AsyncMock(return_value=result)))
 
     row = await runner._eval_response_quality({"input": _item()}, {"metrics": []}, {}, "sample")
 
@@ -229,11 +229,11 @@ async def test_invalid_aggregate_is_unavailable_even_with_a_measured_metric(tmp_
 
 
 @pytest.mark.asyncio
-async def test_missing_aggregate_uses_only_valid_standard_metrics(tmp_path):
+async def test_missing_aggregate_uses_only_valid_standard_metrics(tmp_path, monkeypatch):
     """Legacy results without a total can use zero, but not flags or custom scores."""
     runner = EvaluationRunner(db_path=str(tmp_path / "runner.db"))
     result = {"metrics": {"clarity": 0, "accuracy": True, "custom_extra": 1, "relevance": 1.5}}
-    runner._quality_evaluator = SimpleNamespace(evaluate=AsyncMock(return_value=result))
+    monkeypatch.setattr(runner, "_quality_evaluator", SimpleNamespace(evaluate=AsyncMock(return_value=result)))
 
     row = await runner._eval_response_quality({"input": _item()}, {"metrics": []}, {}, "sample")
 
