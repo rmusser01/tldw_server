@@ -48,6 +48,7 @@ from tldw_Server_API.app.core.File_Artifacts.metrics import register_file_artifa
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.worker_utils import jobs_manager_from_env
 from tldw_Server_API.app.core.Metrics import get_metrics_registry
+from tldw_Server_API.app.core.Storage import generated_file_helpers
 from tldw_Server_API.app.core.Storage.generated_file_helpers import (
     save_and_register_file_export,
     save_and_register_image,
@@ -323,7 +324,7 @@ class FileArtifactsService:
 
     async def reopen_admin_retry(self, intent: FileExportIntent, lease_id: str) -> bool:
         """A newly acquired, operator-requeued Job can reopen its own unconsumed export."""
-        service = await get_storage_service()
+        service = await generated_file_helpers.get_storage_service()
         async with service.file_export_transaction(self._user_id_int):
             return await asyncio.to_thread(
                 FileExportHandoffs(self._cdb).sync_job_state, intent, partial(self._export_job, intent), lease_id=lease_id,
