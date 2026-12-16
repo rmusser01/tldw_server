@@ -194,6 +194,7 @@ class PipelineState:
         "llm_client",
         "low_confidence",
         "metrics",
+        "numeric_strip_candidates",
         "query_expansion_corpus",
         "rerank_config",
         "rerank_debug_limit",
@@ -214,6 +215,8 @@ class PipelineState:
 
     # Keep the slots unset until their owning stage runs.
     if TYPE_CHECKING:
+        # Retry candidates stay separate from the selected context until an answer is accepted.
+        numeric_strip_candidates: list[up.Document]
         adaptive_time_budget_sec: float | None
         date_range: dict[str, str] | None
         enable_cache: bool

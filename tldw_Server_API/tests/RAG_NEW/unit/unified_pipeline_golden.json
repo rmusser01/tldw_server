@@ -4106,6 +4106,10 @@
           "reranking_model": null,
           "rerank_min_relevance_prob": null,
           "rerank_sentinel_margin": null,
+          "enable_knowledge_strips": false,
+          "strip_size_tokens": 100,
+          "strip_min_relevance": 0.3,
+          "max_strips": 20,
           "enable_citations": false,
           "citation_style": "apa",
           "include_page_numbers": false,
@@ -4136,6 +4140,7 @@
           "highlight_query_terms": false,
           "track_cost": false,
           "debug_mode": false,
+          "include_retrieval_diagnostics": true,
           "include_rerank_debug_documents": null
         }
       },
