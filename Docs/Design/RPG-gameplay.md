@@ -23,3 +23,13 @@ ADR check — ADR required: yes. Docs/ADR/334-rpg-roleplay-link.md defines expli
 The /rpg WebUI route uses the existing authenticated layout. A player can start with a campaign and a rules system, create a session or continue from an explicit checkpoint, and use the journal, dice and rule references while playing. The session metadata selects the exact snapshot to display. The workspace discards local drafts and query state on an account change. An unconfirmed write retains its key for retry. An unconfirmed character turn retains the original message IDs and append receipt until dismissed or the player leaves the session. The linked character chat owns the transcript.
 
 The sheet editor stores a complete sheet in an actor event. Current and maximum resource values travel with the actor. Checks refer to a stable actor ID and a named field in the current snapshot. The server computes its bonus, records the source and retains the usual optimistic and idempotency checks. Generic actors without sheets remain valid.
+
+## AI GM
+
+Opting into the GM mode uses the existing roleplay model, admission, history and response receipts. Lookup retrieves citations and any available excerpts before a turn. A model can request one check before presenting the outcome. A player must explicitly roll. A recorded result goes into a second saved turn, while unconfirmed writes retain the original request IDs. The browser parses a small set of structured suggestions. Unrecognized or mixed commands fail closed. A proposed event batch references the saved reply and observed event sequence. The session owner can dismiss the draft, queue it for review, or reject it in the journal. The transcript can contain rejected suggestions, so committed state takes precedence.
+
+## Encounters
+
+Use the session event log for encounter transitions. One encounter may be active. Its state has a stable encounter ID, ordered actor IDs, the current actor, the round, unavailable actors and timed conditions. Require an existing actor for each participant and at least one available actor while the encounter runs. Availability is explicit. Reaching zero in an arbitrary game resource cannot imply removal from play across every rules system. Conditions expire on round boundaries. Spending a resource changes the sheet in the same event. Continue the active encounter with the party. Retry checks precede state-dependent reduction, so a repeated start or spend returns the original receipt without spending resources again.
+
+ADR check — the existing ADR-333 immutable baseline, ADR-334 chat binding and ADR-325 frontend checks cover these changes. No new database or provider policy is introduced.

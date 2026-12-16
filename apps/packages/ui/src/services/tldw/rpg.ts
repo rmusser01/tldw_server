@@ -183,6 +183,19 @@ export const rpg = {
       body: { query, mode: "lookup" },
       abortSignal
     }),
+  propose: (
+    key: string,
+    session: RpgSession,
+    chatId: string,
+    messageId: string,
+    events: RpgEvent[]
+  ) =>
+    write(`/api/v1/rpg/sessions/${session.id}/chat/proposals`, key, {
+      chat_id: chatId,
+      assistant_message_id: messageId,
+      expected_last_event_sequence: session.last_event_sequence,
+      events
+    }),
   proposals: (id: number, offset: number, signal: AbortSignal) =>
     read<RpgPage<RpgProposal>>(
       `/api/v1/rpg/sessions/${id}/proposals?status=pending&limit=20&offset=${offset}`,

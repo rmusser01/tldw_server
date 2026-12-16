@@ -236,3 +236,9 @@ In **Character sheets**, create a character or edit an actor, then save the full
 Use whole numbers. Current resources must fall between zero and the maximum. Up to 20 pools, 50 named skills and 50 abilities are supported. Keep each name under 81 characters. A new sheet replaces the previous sheet for that actor. Ordinary actor updates can omit the sheet. Check the event cursor before editing. Resource spending and advancement are explicit edits and appear in session history.
 
 For a check send `actor_id` and `attribute` together with the label, expected sequence and target. For example, use `{"actor_id":"pilot","attribute":"Sail","check_label":"Cross the sound","ladder_target":2,"expected_last_event_sequence":1}` on the session's checks route. The server derives the modifier from the saved attribute and rejects dice or bonus overrides. D&D uses the ability score modifier. Pathfinder and Fate use the stored rating directly. Proficiency, feats and passive effects remain manual.
+
+## AI GM turns
+
+Choose the GM option in a linked character chat. This shares your action, committed game context, and relevant rule references with the saved character’s configured model. The instructions and any selected evidence are part of the saved conversation. Built-in rules can be citations only. A model that cannot return the requested JSON may produce a reply you can read but cannot apply.
+
+A GM may request one check. **Roll check** records it and requests narration using the result. Use **Queue for review** for suggested changes, then inspect and apply or reject them under **Pending changes**. Dismissing a suggestion or rejecting a proposal leaves the recorded dice and chat transcript in place. A retry after a dropped response reuses the original operation while this session stays open.

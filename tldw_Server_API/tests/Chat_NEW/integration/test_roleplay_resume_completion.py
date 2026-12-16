@@ -1150,3 +1150,67 @@ def test_rpg_link_is_turn_specific(resume_api, monkeypatch, mode) -> None:
     else:
         assert response.status_code == 404, response.text
         assert not calls
+
+
+def test_rpg_gm_turn_check_then_decline(resume_api, monkeypatch) -> None:
+    """Two native turns share one real dice receipt. Rejection leaves only the roll."""
+    import json
+
+    from tldw_Server_API.app.core.DB_Management.RPG_DB import RPGRepository
+    from tldw_Server_API.app.core.RPG.service import RPGService
+
+    client, db, cid, headers = resume_api
+    service = RPGService(repo=RPGRepository.initialized(db), owner_user_id=1)
+    campaign = service.create_campaign("Sea", None, "fate", "new")
+    session = service.create_session(campaign.id, "Estuary", "fate", "open")
+    service.update_session(session.id, expected_version=session.version, linked_chat_id=cid,
+                           change_chat=True, idempotency_key="link")
+    base = f"/api/v1/rpg/sessions/{session.id}"
+    calls = []
+    check = {"check_label": "Sail", "skill_bonus": 1, "ladder_target": 1}
+    event = {"event_type": "scene.updated", "event_payload": {"scene_id": "coast", "summary": "Coast"}}
+
+    def provider(**kwargs):
+        calls.append(str(kwargs["messages_payload"]))
+        result = ({"narration": "Shall we cross?", "check": check} if len(calls) == 1
+                  else {"narration": "The wind picks up.", "events": [event]})
+        return {"choices": [{"message": {"role": "assistant", "content": json.dumps(result)}}]}
+
+    def turn(index, action):
+        incoming = dict(input_request(db, cid), message_id=f"action-{index}", content=action)
+        accepted = post_input(client, cid, headers, incoming)
+        assert accepted.status_code == 201, accepted.text
+        request = {"tldw_roleplay_resume_v1": {
+            "version": 1, "input_message_id": incoming["message_id"], "input_message_version": 1,
+            "assistant_message_id": f"reply-{index}", "expected": accepted.json()["fence"],
+            "rpg_session_id": session.id,
+        }}
+        path = f"/api/v1/chats/{cid}/complete-v2"
+        reply = client.post(path, headers=headers, json=request)
+        assert reply.status_code == 200, reply.text
+        assert client.post(path, headers=headers, json=request).json() == reply.json()
+        return json.loads(reply.json()["assistant_content"])
+
+    def post(path, key, payload):
+        result = client.post(base + path, headers={**headers, "Idempotency-Key": key}, json=payload)
+        assert result.status_code == 200, result.text
+        return result.json()
+
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", provider)
+    rules = post("/rules/lookup", "evidence", {"query": "skills"})
+    citation = rules["results"][0]["citation"]["source_title"]
+    reply = turn(1, f"Cross the bay. Rules source: {citation}")
+    command = dict(reply["check"], expected_last_event_sequence=0)
+    result = post("/checks", "check", command)
+    assert post("/checks", "check", command) == result
+    narration = turn(2, json.dumps(result))
+    assert len(calls) == 2 and citation in calls[0] and result["roll_id"] in calls[1]
+    pending = post("/chat/proposals", "suggest", {
+        "chat_id": cid, "assistant_message_id": "reply-2",
+        "expected_last_event_sequence": 1, "events": narration["events"],
+    })
+    proposal_id = pending["proposal"]["id"]
+    post(f"/proposals/{proposal_id}/reject", "decline", {})
+    final = service.get_snapshot(session.id)
+    assert final.last_event_sequence == 1
+    assert len(final.snapshot.rolls) == 1 and not final.snapshot.scene

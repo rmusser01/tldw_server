@@ -53,7 +53,7 @@ ADR check — ADR required: yes. Docs/ADR/334-rpg-roleplay-link.md defines expli
 ### Sheets through encounters (TASK-16466 to TASK-16468)
 
 - [x] Test a versioned sheet inside actor.upserted across all bundled systems, including resource limits, check modifiers, replay and continuation. Expose validated editing and checks in the workspace.
-- [ ] Test a guided GM turn with a mock character, a check, rules evidence, invalid output and declined changes. Keep game changes on the pending proposal path.
+- [x] Test a guided GM turn with a mock character, a check, rules evidence, invalid output and declined changes. Keep game changes on the pending proposal path.
 - [ ] Test explicit initiative, rounds, expired conditions and resources in the reducer. Verify the journal and resumed sessions use the same order.
 
 ### Campaign extensions (TASK-16469 to TASK-16472)
