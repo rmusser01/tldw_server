@@ -42,6 +42,7 @@ import {
   getChatReturnedResearchBannerState,
 } from "./research-run-status"
 import type { Character } from "@/types/character"
+import { formatServerRequestErrorToast } from "@/utils/server-error-message"
 import { useAntdNotification } from "@/hooks/useAntdNotification"
 import {
   deriveAttachedResearchContext,
@@ -509,19 +510,18 @@ export const PlaygroundChat = ({
         )
       } catch (error) {
         if (!canAttach()) return
-        const detail =
-          error instanceof Error && error.message.trim()
-            ? error.message
-            : t(
-                "playground:research.attachFailedDetail",
-                "Could not load the research bundle. Try again."
-              )
         notification.error({
           message: t(
             "playground:research.attachFailed",
             "Couldn't attach research context"
           ),
-          description: detail
+          description: formatServerRequestErrorToast(
+            error,
+            t("common:requestError.researchResultsLoadFailed", {
+              defaultValue: "Could not load the research results."
+            }),
+            t
+          )
         })
       } finally {
         attachingResearchRunIdsRef.current.delete(runId)
