@@ -4,16 +4,19 @@ from __future__ import annotations
 import asyncio
 import builtins
 import inspect
+import secrets
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
 from pydantic import Field
 
+from tldw_Server_API.app.api.v1.API_Deps import auth_deps
 from tldw_Server_API.app.api.v1.endpoints import sharing as sharing_endpoints
 from tldw_Server_API.app.api.v1.endpoints.sharing import router
+from tldw_Server_API.app.core.AuthNZ import settings as auth_settings
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Sharing.shared_workspace_access_service import (
@@ -21,6 +24,15 @@ from tldw_Server_API.app.core.Sharing.shared_workspace_access_service import (
 )
 
 pytestmark = pytest.mark.integration
+
+
+def _set_auth_mode(monkeypatch, mode):
+    settings = auth_settings.Settings(
+        _env_file=None, AUTH_MODE=mode, JWT_SECRET_KEY=secrets.token_urlsafe(48),
+    )
+    assert settings.AUTH_MODE == mode
+    monkeypatch.setattr(auth_settings, "get_settings", lambda: settings)
+    monkeypatch.setattr(auth_deps, "get_settings", lambda: settings)
 
 
 async def _resolve_factory(value):
@@ -101,7 +113,6 @@ def clone_client(test_app, mock_repo, monkeypatch, tmp_path):
 async def test_verify_workspace_ownership_multi_user_failure_log_is_sanitized(monkeypatch):
     from tldw_Server_API.app.api.v1.API_Deps import ChaCha_Notes_DB_Deps as chacha_deps
     from tldw_Server_API.app.api.v1.endpoints import sharing
-    from tldw_Server_API.app.core.AuthNZ import settings as auth_settings
 
     async def _fail_get_chacha_db_for_user_id(user_id: int):
         assert user_id == 1
@@ -109,7 +120,7 @@ async def test_verify_workspace_ownership_multi_user_failure_log_is_sanitized(mo
 
     fake_logger = MagicMock()
     monkeypatch.setattr(chacha_deps, "get_chacha_db_for_user_id", _fail_get_chacha_db_for_user_id)
-    monkeypatch.setattr(auth_settings, "get_settings", lambda: SimpleNamespace(auth_mode="multi_user"))
+    _set_auth_mode(monkeypatch, "multi_user")
     monkeypatch.setattr(sharing, "logger", fake_logger)
 
     with pytest.raises(HTTPException) as exc_info:
@@ -124,7 +135,6 @@ async def test_verify_workspace_ownership_multi_user_failure_log_is_sanitized(mo
 async def test_verify_workspace_ownership_single_user_skip_log_is_sanitized(monkeypatch):
     from tldw_Server_API.app.api.v1.API_Deps import ChaCha_Notes_DB_Deps as chacha_deps
     from tldw_Server_API.app.api.v1.endpoints import sharing
-    from tldw_Server_API.app.core.AuthNZ import settings as auth_settings
 
     async def _fail_get_chacha_db_for_user_id(user_id: int):
         assert user_id == 1
@@ -132,7 +142,7 @@ async def test_verify_workspace_ownership_single_user_skip_log_is_sanitized(monk
 
     fake_logger = MagicMock()
     monkeypatch.setattr(chacha_deps, "get_chacha_db_for_user_id", _fail_get_chacha_db_for_user_id)
-    monkeypatch.setattr(auth_settings, "get_settings", lambda: SimpleNamespace(auth_mode="single_user"))
+    _set_auth_mode(monkeypatch, "single_user")
     monkeypatch.setattr(sharing, "logger", fake_logger)
 
     await sharing._verify_workspace_ownership("private-ws", SimpleNamespace(id=1))
@@ -1129,6 +1139,61 @@ class TestPublicEndpoints:
         token_row = asyncio.run(mock_repo.get_token(token_id))
         assert token_row is not None
         assert token_row["use_count"] == 0
+
+
+@pytest.mark.parametrize(("mode", "role", "expected"), [
+    ("multi_user", None, 401),
+    ("multi_user", "user", 403),
+    ("multi_user", "admin", 200),
+    ("single_user", "single_user", 200),
+])
+def test_mounted_admin_routes(fake_pool, monkeypatch, mode, role, expected):
+    _set_auth_mode(monkeypatch, mode)
+
+    test_app = FastAPI()
+    test_app.include_router(router, prefix="/api/v1")
+    if role is not None:
+        user = (
+            auth_deps.get_single_user_instance()
+            if role == "single_user"
+            else User(id=2, username="tester", roles=[role])
+        )
+        test_app.dependency_overrides[auth_deps.get_request_user] = lambda: user
+    test_app.dependency_overrides[auth_deps.get_db_pool] = lambda: fake_pool
+    repo = AsyncMock()
+    repo.list_all_shares.return_value = []
+    repo.count_all_shares.return_value = 1
+    audit = AsyncMock()
+    audit.query.return_value = []
+    audit.count.return_value = 0
+    get_repo = MagicMock(return_value=repo)
+    get_audit = MagicMock(return_value=audit)
+    monkeypatch.setattr(sharing_endpoints, "_get_repo", get_repo)
+    monkeypatch.setattr(sharing_endpoints, "_get_audit_service", get_audit)
+
+    with TestClient(test_app) as client:
+        base = "/api/v1/sharing/admin"
+        shares = client.get(f"{base}/shares?limit=5&offset=3&include_revoked=true")
+        config = client.patch(f"{base}/config", json={"config": {"default_access_level": "view_chat"}})
+        events = client.get(f"{base}/audit?owner_user_id=2&limit=5&offset=2")
+        assert shares.status_code == config.status_code == events.status_code == expected
+        if expected != 200:
+            get_repo.assert_not_called()
+            get_audit.assert_not_called()
+            if role == "user":
+                repo.list_shares_for_workspace.return_value = []
+                assert client.get("/api/v1/sharing/workspaces/ws-1/shares").status_code == 200
+                repo.list_shares_for_workspace.assert_awaited_once_with("ws-1", 2, include_revoked=False)
+            return
+
+    for response, offset, total in ((shares, 3, 1), (events, 2, 0)):
+        payload = response.json()
+        assert (payload["limit"], payload["offset"], payload["total"]) == (5, offset, total)
+    repo.list_all_shares.assert_awaited_once_with(limit=5, offset=3, include_revoked=True)
+    repo.set_config.assert_awaited_once_with(
+        "default_access_level", "view_chat", scope_type="global", scope_id=None, updated_by=user.id,
+    )
+    audit.query.assert_awaited_once_with(owner_user_id=2, resource_type=None, resource_id=None, limit=5, offset=2)
 
 
 class TestAdmin:
