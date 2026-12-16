@@ -4,23 +4,26 @@ import React from 'react'
 const CONTENT_BELOW_TOLERANCE_PX = 4
 
 /**
- * Reports whether a scroll container has content hidden below its visible
- * area. Used to show a "more below" cue instead of clipping controls silently.
+ * Reports whether a scroll container overflows at all, and whether content is
+ * still hidden below its visible area. Used to show a "more below" cue instead
+ * of clipping controls silently.
  *
  * Re-checks on scroll, window resize, size changes and DOM changes inside the
  * container (sections expanding or collapsing).
  */
 export const useHasContentBelow = (
   ref: React.RefObject<HTMLElement | null>
-): boolean => {
-  const [hasContentBelow, setHasContentBelow] = React.useState(false)
+): { overflows: boolean; moreBelow: boolean } => {
+  const [overflows, setOverflows] = React.useState(false)
+  const [moreBelow, setMoreBelow] = React.useState(false)
 
   React.useLayoutEffect(() => {
     const node = ref.current
     if (!node) return
     const update = () => {
-      const hidden = node.scrollHeight - node.clientHeight - node.scrollTop
-      setHasContentBelow(hidden > CONTENT_BELOW_TOLERANCE_PX)
+      const overflow = node.scrollHeight - node.clientHeight
+      setOverflows(overflow > CONTENT_BELOW_TOLERANCE_PX)
+      setMoreBelow(overflow - node.scrollTop > CONTENT_BELOW_TOLERANCE_PX)
     }
     update()
     node.addEventListener('scroll', update, { passive: true })
@@ -44,5 +47,5 @@ export const useHasContentBelow = (
     }
   }, [ref])
 
-  return hasContentBelow
+  return { overflows, moreBelow }
 }

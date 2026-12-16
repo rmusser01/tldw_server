@@ -64,11 +64,6 @@
     "params": 4,
     "reason": null
   },
-  "tldw_Server_API.app.api.v1.endpoints.character_messages:get_chat_messages": {
-    "lines": 373,
-    "params": 15,
-    "reason": null
-  },
   "tldw_Server_API.app.api.v1.endpoints.chat_documents:generate_document": {
     "lines": 466,
     "params": 5,
@@ -250,7 +245,7 @@
     "reason": null
   },
   "tldw_Server_API.app.core.Chat.history_context:build_context_and_messages": {
-    "lines": 805,
+    "lines": 724,
     "params": 8,
     "reason": "moved from tldw_Server_API.app.core.Chat.chat_service:build_context_and_messages (TASK-13950.25 PR J)"
   },
@@ -544,6 +539,11 @@
     "params": 18,
     "reason": null
   },
+  "tldw_Server_API.app.core.Jobs.manager:JobManager._complete_job": {
+    "lines": 625,
+    "params": 10,
+    "reason": "Moved from JobManager.complete_job (#4539). TASK-15721.1252 forwards the live lease guard alongside the audio stage successor so both completion paths enforce their transaction checks."
+  },
   "tldw_Server_API.app.core.Jobs.manager:JobManager.admit_job": {
     "lines": 464,
     "params": 20,
@@ -551,11 +551,6 @@
   },
   "tldw_Server_API.app.core.Jobs.manager:JobManager.apply_ttl_policies": {
     "lines": 360,
-    "params": 8,
-    "reason": null
-  },
-  "tldw_Server_API.app.core.Jobs.manager:JobManager.complete_job": {
-    "lines": 607,
     "params": 8,
     "reason": null
   },
@@ -869,10 +864,10 @@
     "params": 3,
     "reason": null
   },
-  "tldw_Server_API.app.services.connectors_worker:_process_import_job": {
-    "lines": 1444,
-    "params": 7,
-    "reason": null
+  "tldw_Server_API.app.services.connectors_worker:_import_connector_source": {
+    "lines": 1179,
+    "params": 8,
+    "reason": "Moved from tldw_Server_API.app.services.connectors_worker:_process_import_job (TASK-15721.1260). The new argument is the owned resource scope for cancellation and failure cleanup."
   },
   "tldw_Server_API.app.services.core_jobs_worker:run_chatbooks_core_jobs_worker": {
     "lines": 447,

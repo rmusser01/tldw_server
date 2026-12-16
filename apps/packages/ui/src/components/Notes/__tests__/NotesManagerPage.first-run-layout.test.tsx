@@ -34,8 +34,9 @@ vi.mock("@/components/Notes/hooks/useNotesGraphAuthorityScope", async (importOri
   const actual = await importOriginal<typeof import("@/components/Notes/hooks/useNotesGraphAuthorityScope")>()
   return {
     ...actual,
+    // null while the account is still being verified
     useNotesGraphAuthorityScope: () =>
-      actual.createNotesGraphAuthorityScope(notesConnectionConfig.serverUrl, 1)
+      listState.ownerPending ? null : actual.createNotesGraphAuthorityScope(notesConnectionConfig.serverUrl, 1)
   }
 })
 
@@ -46,7 +47,7 @@ const { mockBgRequest, mockNavigate, mockConfirmDanger, mockGetSetting, mockClea
     mockConfirmDanger: vi.fn(),
     mockGetSetting: vi.fn(),
     mockClearSetting: vi.fn(),
-    listState: { items: [] as Array<Record<string, unknown>> }
+    listState: { items: [] as Array<Record<string, unknown>>, ownerPending: false }
   }))
 
 vi.mock("react-i18next", () => ({
@@ -193,6 +194,19 @@ describe("NotesManagerPage first-run layout", { timeout: 60_000 }, () => {
       if (!queryClient) continue
       await queryClient.cancelQueries()
       queryClient.clear()
+    }
+  })
+
+  it("shows the list loading, not an empty library, while the account is verified (R2-ORG-06)", async () => {
+    listState.ownerPending = true
+    try {
+      renderPage()
+      const listRegion = screen.getByTestId("notes-list-region")
+
+      expect(await within(listRegion).findByTestId("notes-list-loading")).toBeInTheDocument()
+      expect(within(listRegion).queryByText("No notes yet")).not.toBeInTheDocument()
+    } finally {
+      listState.ownerPending = false
     }
   })
 

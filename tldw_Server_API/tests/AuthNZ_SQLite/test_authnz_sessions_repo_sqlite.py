@@ -360,3 +360,65 @@ async def test_authnz_sessions_repo_bulk_revocation_sqlite(tmp_path, monkeypatch
         assert bool(is_revoked)
         assert revoked_by == int(user_id)
         assert revoke_reason == "bulk-logout"
+
+
+@pytest.mark.asyncio
+async def test_session_activity_and_token_hash_updates_persist_on_sqlite(tmp_path, monkeypatch, fresh_services):
+    """update_last_activity and normalize_session_token_hash must be committed on SQLite."""
+    from pathlib import Path
+
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+    from tldw_Server_API.app.core.AuthNZ.migrations import ensure_authnz_tables
+    from tldw_Server_API.app.core.AuthNZ.repos.sessions_repo import AuthnzSessionsRepo
+    from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
+    from tldw_Server_API.app.core.DB_Management.Users_DB import UsersDB
+
+    db_path = tmp_path / "sessions_repo_persist.db"
+    monkeypatch.setenv("AUTH_MODE", "multi_user")
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_path}")
+
+    reset_settings()
+
+    pool = await get_db_pool()
+    ensure_authnz_tables(Path(str(db_path)))
+
+    users_db = UsersDB(pool)
+    await users_db.initialize()
+    created_user = await users_db.create_user(
+        username="carol",
+        email="carol@example.com",
+        password_hash="x",
+        role="user",
+        is_active=True,
+        is_superuser=False,
+        storage_quota_mb=5120,
+        uuid_value=uuid.uuid4(),
+    )
+    user_id = int(created_user["id"])
+
+    repo = AuthnzSessionsRepo(pool)
+
+    now = datetime.now(timezone.utc)
+    session_id = await repo.create_session_record(
+        user_id=user_id,
+        token_hash="hash-access",
+        refresh_token_hash="hash-refresh",
+        encrypted_token="enc-access",
+        encrypted_refresh="enc-refresh",
+        expires_at=now + timedelta(hours=1),
+        refresh_expires_at=now + timedelta(days=7),
+        ip_address="127.0.0.1",
+        user_agent="pytest",
+        device_id="device-3",
+        access_jti="access-jti",
+        refresh_jti="refresh-jti",
+    )
+
+    await pool.execute("UPDATE sessions SET last_activity = '2000-01-01 00:00:00' WHERE id = ?", session_id)
+    await repo.update_last_activity(session_id)
+    await repo.normalize_session_token_hash(session_id=session_id, new_token_hash="hash-access-normalized")
+    row = await pool.fetchone("SELECT last_activity, token_hash FROM sessions WHERE id = ?", session_id)
+
+    touched = datetime.fromisoformat(str(row["last_activity"])).replace(tzinfo=timezone.utc)
+    assert touched > datetime.now(timezone.utc) - timedelta(minutes=5)
+    assert row["token_hash"] == "hash-access-normalized"

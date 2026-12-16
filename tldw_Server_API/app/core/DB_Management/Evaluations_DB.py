@@ -29,6 +29,7 @@ from tldw_Server_API.app.core.DB_Management.embeddings_abtest_schemas import (
     ABTestDefinitionConflict,
     EmbeddingsABTestConfig,
 )
+from tldw_Server_API.app.core.DB_Management.evaluation_creation import CREATE_RECEIPTS_DDL, RECEIPT_RLS_DDL
 from tldw_Server_API.app.core.Evaluations.evaluation_recipe_schemas import (
     EMBEDDING_APPLY_AUDIT_KEY,
     ConfidenceSummary,
@@ -390,18 +391,8 @@ class EvaluationsDatabase:
         return backend.backend_type if backend else BackendType.SQLITE
 
     def _resolve_backend(self) -> tuple[Optional[DatabaseBackend], bool]:
-        try:
-            cfg = load_comprehensive_config()
-        except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
-            return None, False
-
-        try:
-            backend = get_content_backend(cfg)
-        except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
-            return None, False
-        if backend is None:
-            return None, False
-        return backend, backend.backend_type == BackendType.POSTGRESQL
+        backend = get_content_backend(load_comprehensive_config())
+        return backend, backend is not None and backend.backend_type == BackendType.POSTGRESQL
 
     def _backend_target_key(self, backend: Optional[DatabaseBackend]) -> str | None:
         return backend_target_key(backend)
@@ -656,6 +647,8 @@ class EvaluationsDatabase:
                 )
                 """
             )
+
+            cursor.execute(CREATE_RECEIPTS_DDL)
 
             # Embeddings A/B test tables
             cursor.execute("""
@@ -1140,6 +1133,9 @@ class EvaluationsDatabase:
         """Create or upgrade evaluation-owned tables in the caller's transaction."""
         schema = (
             EvaluationsDatabase._POSTGRES_SCHEMA_DDL
+            + CREATE_RECEIPTS_DDL
+            + ";\n"
+            + RECEIPT_RLS_DDL
             + SCORE_RUNS_DDL
             + ";\n"
             + "\n".join(build_owned_ephemeral_collections_rls_sql())
@@ -1214,24 +1210,32 @@ class EvaluationsDatabase:
 
         with self.get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute("""
-                INSERT INTO evaluations (id, name, description, eval_type, eval_spec,
-                                       dataset_id, created_by, metadata)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """, (
-                eval_id,
-                name,
-                description,
-                eval_type,
-                json.dumps(eval_spec),
-                dataset_id,
-                created_by,
-                json.dumps(metadata) if metadata else None
-            ))
+            self.insert_evaluation(cursor, eval_id, name, description, eval_type, eval_spec, dataset_id, created_by, metadata)
             conn.commit()
 
         logger.info(f"Created evaluation: {eval_id}")
         return eval_id
+
+    @staticmethod
+    def insert_evaluation(
+        cursor: Any, eval_id: str, name: str, description: str | None, eval_type: str,
+        eval_spec: dict[str, Any], dataset_id: str | None, created_by: str | None, metadata: dict[str, Any] | None,
+    ) -> None:
+        """Insert on the caller's Evaluations transaction."""
+        cursor.execute("""
+            INSERT INTO evaluations (id, name, description, eval_type, eval_spec,
+                                   dataset_id, created_by, metadata)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            eval_id,
+            name,
+            description,
+            eval_type,
+            json.dumps(eval_spec),
+            dataset_id,
+            created_by,
+            json.dumps(metadata) if metadata else None
+        ))
 
     def get_evaluation(self, eval_id: str, *, created_by: Optional[str] = None) -> Optional[dict[str, Any]]:
         """Get evaluation by ID"""
@@ -1684,7 +1688,10 @@ class EvaluationsDatabase:
                 """,
                 (test_id, candidate["arm_id"], candidate["collection_name"], collection_hash, owner or ""),
             ).fetchone()
-            if not donor or not collection_exists(donor["collection_name"]):
+            # Older builds could persist a model's default width despite requesting a different one.
+            if not donor or (dimensions is not None and dimensions != donor["dimensions"]):
+                return None
+            if not collection_exists(donor["collection_name"]):
                 return None
             if donor["arm_id"] == arm_id:
                 conn.execute(
@@ -2524,21 +2531,29 @@ class EvaluationsDatabase:
 
         with self.get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute("""
-                INSERT INTO evaluation_runs (id, eval_id, status, target_model, config, webhook_url)
-                VALUES (?, ?, ?, ?, ?, ?)
-            """, (
-                run_id,
-                eval_id,
-                "pending",
-                target_model,
-                json.dumps(config) if config else None,
-                webhook_url
-            ))
+            self.insert_run(cursor, run_id, eval_id, target_model, config, webhook_url)
             conn.commit()
 
         logger.info(f"Created run: {run_id} for evaluation: {eval_id}")
         return run_id
+
+    @staticmethod
+    def insert_run(
+        cursor: Any, run_id: str, eval_id: str, target_model: str | None, config: dict[str, Any] | None,
+        webhook_url: str | None,
+    ) -> None:
+        """Insert on the caller's Evaluations transaction."""
+        cursor.execute("""
+            INSERT INTO evaluation_runs (id, eval_id, status, target_model, config, webhook_url)
+            VALUES (?, ?, ?, ?, ?, ?)
+        """, (
+            run_id,
+            eval_id,
+            "pending",
+            target_model,
+            json.dumps(config) if config else None,
+            webhook_url
+        ))
 
     def get_run(self, run_id: str, *, created_by: Optional[str] = None) -> Optional[dict[str, Any]]:
         """Get run by ID"""
@@ -2739,9 +2754,10 @@ class EvaluationsDatabase:
         description: Optional[str],
         created_by: Optional[str],
         metadata: Optional[dict[str, Any]],
+        dataset_id: str | None = None,
     ) -> tuple[str, int]:
         """Insert on the caller's transaction and return the ID and persisted creation version."""
-        dataset_id = f"dataset_{uuid.uuid4().hex[:12]}"
+        dataset_id = dataset_id or f"dataset_{uuid.uuid4().hex[:12]}"
         cursor.execute("""
             INSERT INTO datasets (id, name, description, samples, sample_count, created_by, metadata)
             VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING created_at

@@ -49,3 +49,32 @@ def test_postgres_note_link_status(pg_database_config: DatabaseConfig) -> None:
     finally:
         db.close_all_connections()
         other.close_all_connections()
+
+
+def test_postgres_most_linked_note_id(pg_database_config: DatabaseConfig) -> None:
+    """The graph's default focus (R2-LNK-04) counts only this owner's live links."""
+    backend = DatabaseBackendFactory.create_backend(pg_database_config)
+    db = CharactersRAGDB(db_path=":memory:", client_id="940011", backend=backend)
+    other = CharactersRAGDB(db_path=":memory:", client_id="940012", backend=backend)
+    try:
+        assert db.note_graph_projection_store.most_linked_note_id() is None
+        hub = db.add_note("Hub", "plain")
+        db.add_note("Points at hub", f"[[id:{hub}]]")
+        partner = db.add_note("Partner", "two")
+        db.create_manual_note_edge(
+            user_id="940011",
+            from_note_id=hub,
+            to_note_id=partner,
+            directed=False,
+            weight=1.0,
+            created_by="940011",
+        )
+        foreign_hub = other.add_note("Foreign hub", "x")
+        for index in range(3):
+            other.add_note(f"Foreign {index}", f"[[id:{foreign_hub}]]")
+
+        assert db.note_graph_projection_store.most_linked_note_id() == hub
+        assert other.note_graph_projection_store.most_linked_note_id() == foreign_hub
+    finally:
+        db.close_all_connections()
+        other.close_all_connections()

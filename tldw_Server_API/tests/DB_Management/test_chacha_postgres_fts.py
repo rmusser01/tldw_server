@@ -148,7 +148,7 @@ def test_list_flashcards_postgres_translates_fts(monkeypatch: pytest.MonkeyPatch
     assert result == []
     sql, params = db.execute_query.call_args[0]
     assert "flashcards_fts_tsv @@ to_tsquery('english', ?)" in sql
-    assert "alchemy" in params
+    assert "('alchemy':*)" in params  # plain text: the last word is a prefix
 
 
 @pytest.mark.unit

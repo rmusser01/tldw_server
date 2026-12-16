@@ -3,11 +3,7 @@ import { useQuery } from "@tanstack/react-query"
 import { fetchTldwVoices, type TldwVoice } from "@/services/tldw/audio-voices"
 import { tldwClient } from "@/services/tldw"
 import { useDocumentOperation } from "./useDocumentOperation"
-import {
-  DEFAULT_TLDW_TTS_VOICE,
-  getTldwTTSModel,
-  getTldwTTSVoice
-} from "@/services/tts"
+import { DEFAULT_TLDW_TTS_VOICE, getTldwTTSSelection } from "@/services/tts"
 
 /**
  * TTS Voice information
@@ -82,15 +78,6 @@ const detachAudioListeners = (audio: HTMLAudioElement | null): void => {
   audio.ontimeupdate = null
 }
 
-const readStoredVoicePreference = (): string => {
-  if (typeof window === "undefined") return ""
-  try {
-    return localStorage.getItem("tts-voice") || ""
-  } catch {
-    return ""
-  }
-}
-
 /**
  * Hook for text-to-speech playback using the TTS API.
  *
@@ -103,7 +90,16 @@ const readStoredVoicePreference = (): string => {
  */
 export function useDocumentTTS(): UseDocumentTTSReturn {
   const operation = useDocumentOperation()
-  const [voice, setVoiceState] = useState(() => readStoredVoicePreference())
+  const scope = operation ? JSON.stringify([operation.authorityKey, operation.authorityRevision]) : null
+  const [voiceChoice, setVoiceChoice] = useState<{ scope: string; voice: string } | null>(null)
+  const explicitVoice = voiceChoice?.scope === scope ? voiceChoice?.voice : undefined
+  const { data: selection } = useQuery({
+    queryKey: ["fetchTTSSettings", "document", scope],
+    queryFn: () => getTldwTTSSelection("legacy"),
+    enabled: !!scope,
+    placeholderData: undefined
+  })
+  const voice = explicitVoice || selection?.voice || DEFAULT_VOICE
 
   const [speed, setSpeedState] = useState(() => {
     if (typeof window === "undefined") return DEFAULT_SPEED
@@ -153,7 +149,9 @@ export function useDocumentTTS(): UseDocumentTTSReturn {
 
   // Fetch available voices
   const { data: voicesData, isLoading: voicesLoading } = useQuery({
-    queryKey: ["tts-voices"],
+    queryKey: ["tts-voices", scope],
+    enabled: !!scope,
+    placeholderData: undefined,
     queryFn: async (): Promise<TTSVoice[]> => {
       try {
         const tldwVoices = await fetchTldwVoices()
@@ -193,43 +191,6 @@ export function useDocumentTTS(): UseDocumentTTSReturn {
     }
   }, [releasePlayback])
 
-  useEffect(() => {
-    let cancelled = false
-
-    const loadConfiguredVoice = async () => {
-      if (typeof window === "undefined") return
-
-      try {
-        const storedVoiceBefore = readStoredVoicePreference()
-        if (storedVoiceBefore) {
-          setVoiceState(storedVoiceBefore)
-          return
-        }
-
-        const configuredVoice = await getTldwTTSVoice()
-        if (cancelled) return
-
-        const storedVoiceAfter = readStoredVoicePreference()
-        if (storedVoiceAfter) {
-          setVoiceState(storedVoiceAfter)
-          return
-        }
-
-        if (configuredVoice) {
-          setVoiceState(configuredVoice)
-        }
-      } catch {
-        // Ignore storage/config lookup errors and keep the local fallback.
-      }
-    }
-
-    void loadConfiguredVoice()
-
-    return () => {
-      cancelled = true
-    }
-  }, [])
-
   // Speak text
   const speak = useCallback(async (text: string) => {
     if (!operation?.isCurrent()) return
@@ -252,11 +213,9 @@ export function useDocumentTTS(): UseDocumentTTSReturn {
     }))
 
     try {
-      const model = await getTldwTTSModel()
-      const fallbackVoice = await getTldwTTSVoice()
+      const { model, voice: configuredVoice } = await getTldwTTSSelection("legacy")
       if (signal.aborted || !operation.isCurrent()) return
-      const resolvedVoice =
-        readStoredVoicePreference() || voice || fallbackVoice || DEFAULT_VOICE
+      const resolvedVoice = explicitVoice || configuredVoice || DEFAULT_VOICE
 
       const audioBuffer = await tldwClient.synthesizeSpeech(text, {
         model,
@@ -350,7 +309,7 @@ export function useDocumentTTS(): UseDocumentTTSReturn {
         lastSpokenText: prev.lastSpokenText
       }))
     }
-  }, [operation, voice, speed, volume, releasePlayback])
+  }, [operation, explicitVoice, speed, volume, releasePlayback])
 
   // Pause playback
   const pause = useCallback(() => {
@@ -381,15 +340,10 @@ export function useDocumentTTS(): UseDocumentTTSReturn {
     }))
   }, [releasePlayback])
 
-  // Set voice with persistence
+  // A document override belongs to this mounted account, not the shared browser.
   const handleSetVoice = useCallback((voiceId: string) => {
-    setVoiceState(voiceId)
-    try {
-      localStorage.setItem("tts-voice", voiceId)
-    } catch (e) {
-      // Ignore storage errors
-    }
-  }, [])
+    if (scope && operation?.isCurrent()) setVoiceChoice({ scope, voice: voiceId })
+  }, [operation, scope])
 
   // Set volume with persistence
   const setVolume = useCallback((newVolume: number) => {

@@ -13,11 +13,13 @@ from weakref import WeakKeyDictionary
 
 from fastapi import HTTPException, status
 from loguru import logger
+from pydantic import ValidationError
 
 import tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_embeddings as _persona_exemplar_embeddings
 import tldw_Server_API.app.core.Chat.chat_service as _chat_service
 import tldw_Server_API.app.core.Skills.context_integration as _context_integration
 import tldw_Server_API.app.core.testing as _testing
+from tldw_Server_API.app.core.Character_Chat.emote_directives import append_character_emote_prompt_instruction
 from tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_selector import (
     PersonaExemplarSelectorConfig,
     select_character_exemplars,
@@ -35,7 +37,8 @@ from tldw_Server_API.app.core.Chat.completion_persona import (
     _PERSONA_EXEMPLAR_DEFAULT_BUDGET,
     _resolve_effective_persona_budget_tokens,
 )
-from tldw_Server_API.app.core.Chat.conversation_scope import _verify_conversation_ownership
+from tldw_Server_API.app.core.Chat.conversation_scope import _resolve_conversation_scope, _verify_conversation_ownership
+from tldw_Server_API.app.core.Chat.generation_metadata import sanitize_generation_metadata
 from tldw_Server_API.app.core.Chat.history_selection import HistorySelectionError
 from tldw_Server_API.app.core.Chat.persistence_service import (
     _process_content_for_db_sync,
@@ -43,6 +46,7 @@ from tldw_Server_API.app.core.Chat.persistence_service import (
     assistant_generation_extra,
     save_workspace_chat_model_selection,
 )
+from tldw_Server_API.app.core.Chat.sync_outbox_arming import arm_completion_save
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
@@ -354,6 +358,7 @@ async def _resolve_chat_credentials(state: ChatCompletionCall, deps: Any) -> Non
     _autoswitch_enabled = deps.ALLOW_AUTOSWITCH_TO_OPENAI or state._test_mode_flag
     if (
         _autoswitch_enabled
+        and state.media_analysis_id is None
         and state.provider == "local-llm"
         and getattr(state.request_data, "api_provider", None) in (None, "")
     ):
@@ -483,18 +488,90 @@ async def _resolve_chat_credentials(state: ChatCompletionCall, deps: Any) -> Non
         if any(str(state.provider_api_key).lower().startswith(p) for p in invalid_patterns):
             raise _provider_credential_http_exception_for_code("provider_authentication_failed")
 
-    if state.native_history_selection is None:
-        await asyncio.to_thread(
-            save_workspace_chat_model_selection,
-            chat_db=state.chat_db,
-            conversation_id=state.final_conversation_id,
-            owner_client_id=state.user_id,
-            provider=state.target_api_provider,
-            model=state.model,
-            save_to_db=state.request_data.save_to_db,
-            explicit_provider_requested=state.explicit_provider_requested,
-            explicit_model_requested=state.explicit_model_requested,
+    if state.native_history_selection is None and state.request_data.tldw_turn is None:
+        await _persist_explicit_chat_model_selection(state)
+
+
+async def _persist_explicit_chat_model_selection(state: ChatCompletionCall) -> None:
+    await asyncio.to_thread(
+        save_workspace_chat_model_selection,
+        chat_db=state.chat_db,
+        conversation_id=state.final_conversation_id,
+        owner_client_id=state.user_id,
+        provider=state.target_api_provider,
+        model=state.model,
+        save_to_db=state.request_data.save_to_db,
+        explicit_provider_requested=state.explicit_provider_requested,
+        explicit_model_requested=state.explicit_model_requested,
+    )
+
+
+async def _settle_selected_durable_result(
+    db: Any, cid: str, payload: dict[str, Any], *, reference: dict[str, Any],
+    owner_client_id: str, owner_key: str, scope: dict[str, Any],
+    result_metadata: dict[str, Any], runtime: dict[str, Any],
+) -> str:
+    """Commit the normalized text intent and expose only its live verified receipt."""
+    from tldw_Server_API.app.core.Chat.history_selection_schemas import HistoryResultV1
+
+    if (payload.get("role") != "assistant" or not isinstance(payload.get("content"), str)
+            or any(payload.get(key) is not None for key in ("tool_calls", "function_call", "images"))):
+        raise HTTPException(409, detail={"code": "unsupported_history_result_projection"})
+    prepared = {"id": str(uuid.uuid4()), "sender": "assistant", "content": payload["content"],
+        "images": [], "tool_calls": None, "extra_metadata": {
+            **sanitize_generation_metadata(payload.get("generation_metadata")),
+            "sender_role": "assistant", "history_result_v1": result_metadata},
+        "parent_message_id": reference["input_message_id"]}
+    try:
+        mid: str = await asyncio.to_thread(
+            lambda: db.message_store.settle_history_admission(
+                cid, reference, prepared, owner_client_id=owner_client_id, owner_key=owner_key,
+            ),
         )
+        rows, _ = await asyncio.to_thread(
+            lambda: db.message_store.read_history_recovery_messages(
+                cid, owner_client_id=owner_client_id, owner_key=owner_key, scope=scope, message_id=mid,
+            ),
+        )
+        proof = rows[0].get("tldw_history_recovery_v1") if len(rows) == 1 else None
+        if not isinstance(proof, dict) or proof.get("status") != "result_verified" or proof.get("scope") != scope:
+            raise HistorySelectionError("unverified_history_result")
+        result = HistoryResultV1.model_validate(proof["result"]).model_dump(mode="json", exclude_none=True)
+        if (result["result_message_id"] != mid or result["admission"] != reference
+                or any(result[key] != result_metadata[key] for key in ("version", "request_context_digest", "sources"))):
+            raise HistorySelectionError("unverified_history_result")
+    except (HistorySelectionError, ValidationError, KeyError) as exc:
+        raise HTTPException(409, detail={"code": "unverified_history_result"}) from exc
+    runtime["tldw_history_result_v1"] = result
+    return mid
+
+
+async def _arm_sync_outbox(state: ChatCompletionCall, active_message_sync_service: Callable[[Any, Any], Any]) -> None:
+    """Decide, before the first write, whether this request's saves go into the Sync v2 outbox (#3182).
+
+    See ``sync_outbox_arming``. The context build starts from the requested persistence and may still turn it off
+    (no compatible assistant); then nothing is saved, so nothing is enqueued.
+    """
+    try:
+        scope = state.conversation_scope
+    except UnboundLocalError:
+        # No conversation_id: the save creates a global chat.
+        scope = _resolve_conversation_scope("global", None)
+    requested = state.request_data.save_to_db
+    user_id = getattr(state.current_user, "id", None) if state.current_user else None
+    await arm_completion_save(
+        owner_id=str(user_id) if user_id is not None else None,
+        persists=bool(requested) if requested is not None else bool(completion_settings.DEFAULT_SAVE_TO_DB),
+        scope_type=scope.scope_type,
+        media_analysis=state.media_analysis_id is not None,
+        versioned=state.native_history_selection is not None,
+        lookup_active_profile=lambda: active_message_sync_service(state.current_user, scope),
+        tenant_id=getattr(state.chat_db, "client_id", None),
+        # A workspace chat the save forks into a new global chat is published as a global save (#3182).
+        lookup_global_profile=lambda: active_message_sync_service(
+            state.current_user, _resolve_conversation_scope("global", None)
+        ),
+    )
 
 
 async def _build_chat_history_context(
@@ -509,7 +586,7 @@ async def _build_chat_history_context(
         "resolved_target_provider": state.target_api_provider,
         "resolved_target_model": state.model,
     }
-    if state.native_history_selection is not None:
+    if state.native_history_selection is not None or state.selected_durable:
         from tldw_Server_API.app.core.Chat.persistence_service import (
             native_history_owner_key,
             prepare_native_history_message,
@@ -523,7 +600,13 @@ async def _build_chat_history_context(
         if active_message_sync_service(state.current_user, history_scope) is not None:
             raise HTTPException(409, detail={"code": "sync_owner_unsupported", "status": "unsupported_history_capability"})
         history_owner = native_history_owner_key(state.request, state.current_user.id)
-        if state.native_history_selection.owner_key != history_owner:
+        history_binding = state.native_history_selection
+        if state.selected_durable:
+            durable_history = state.request_data.tldw_turn.history_v1
+            history_binding = (
+                durable_history.selection if durable_history.kind == "selection" else durable_history.admission
+            )
+        if history_binding.owner_key != history_owner:
             raise HTTPException(409, detail={"code": "owner_conversation_mismatch"})
         from tldw_Server_API.app.core.Chat.history_context import require_history_skill_absence
         if state.user_base_dir is None:
@@ -535,10 +618,20 @@ async def _build_chat_history_context(
                 registry_may_be_visible=registry_may_be_visible)
         except HistorySelectionError as exc:
             raise HTTPException(409, detail={"status": "unsupported_history_capability", "code": exc.code}) from exc
-        state.continuation_runtime.update(history_owner_key=history_owner, history_owner_client_id=str(state.current_user.id),
-            history_inputs=[await prepare_native_history_message(message.model_dump(exclude_none=True), state.final_conversation_id,
-                _process_content_for_db_sync) for message in state.request_data.messages if message.role != "system"])
+        state.continuation_runtime.update(
+            history_owner_key=history_owner,
+            history_owner_client_id=str(state.current_user.id),
+            history_scope=history_scope.model_dump(),
+        )
+        if not state.selected_durable:
+            state.continuation_runtime["history_inputs"] = [
+                await prepare_native_history_message(
+                    message.model_dump(exclude_none=True), state.final_conversation_id, _process_content_for_db_sync
+                )
+                for message in state.request_data.messages if message.role != "system"
+            ]
 
+    await _arm_sync_outbox(state, active_message_sync_service)
     (
         state.character_card_for_context,
         state.character_db_id_for_context,
@@ -556,11 +649,24 @@ async def _build_chat_history_context(
         save_message_fn=_save_message_turn_to_db,
         runtime_state=state.continuation_runtime,
     )
+    if state.request_data.tldw_turn is not None and not state.selected_durable:
+        await _persist_explicit_chat_model_selection(state)
     state.completion_save_message = _save_message_turn_to_db
     state.history_admission = state.continuation_runtime.get("tldw_history_admission_v1")
     state.existing_input_selection = state.continuation_runtime.get("tldw_history_server_existing_input_v1")
     if state.request_data.tldw_history_server_existing_input_v1 is not None and state.existing_input_selection is None:
         raise HTTPException(409, detail={"code": "unsupported_history_existing_input"})
+    state.assistant_context = (
+        state.continuation_runtime.get("assistant_context")
+        if isinstance(state.continuation_runtime.get("assistant_context"), dict)
+        else None
+    )
+    # A neutral chat also gets a fallback card. Only an admitted character owns emotes.
+    native_character = (
+        state.native_history_selection is not None
+        and (state.assistant_context or {}).get("assistant_kind") == "character"
+        and state.character_card_for_context is not None
+    )
     if state.history_admission is not None or state.existing_input_selection is not None:
         from tldw_Server_API.app.core.Chat.persistence_service import prepare_native_history_message
         reference = ({key: state.history_admission[key] for key in ("version", "owner_key", "conversation_id",
@@ -570,13 +676,27 @@ async def _build_chat_history_context(
         async def _completion_save_message_with_continuation(db, cid, payload, use_transaction=False):
             if payload.get("role") == "system":
                 return None
-            if continue_prefix is not None and payload.get("role") == "assistant":
-                # Continue saves the original reply plus its continuation as one sibling reply.
-                from tldw_Server_API.app.core.Chat.history_continuation import merge_continued_reply
-                payload = merge_continued_reply(payload, continue_prefix)
+            if state.selected_durable:
+                if reference is None:
+                    raise HTTPException(409, detail={"code": "unverified_history_result"})
+                result_metadata = state.request_data.tldw_turn.result_v1.model_dump(mode="json", exclude_none=True)
+                result_metadata["request_context_digest"] = state.selected_request_digest
+                return await _settle_selected_durable_result(
+                    db,
+                    cid,
+                    payload,
+                    reference=reference,
+                    owner_client_id=str(state.current_user.id),
+                    owner_key=history_owner,
+                    scope=state.continuation_runtime["history_scope"],
+                    result_metadata=result_metadata,
+                    runtime=state.continuation_runtime,
+                )
             prepared = await prepare_native_history_message(
                 payload, cid, _process_content_for_db_sync,
                 max_assistant_text_length=completion_settings.MAX_TEXT_LENGTH,
+                character_emotes=native_character,
+                continue_prefix=continue_prefix,
             )
             prepared["extra_metadata"].update(assistant_generation_extra(payload))
             prepared["id"] = str(uuid.uuid4())
@@ -591,11 +711,8 @@ async def _build_chat_history_context(
             except HistorySelectionError as exc:
                 raise HTTPException(409, detail={"code": exc.code}) from exc
         state.completion_save_message = _completion_save_message_with_continuation
-        if state.history_admission is not None:
-            await asyncio.to_thread(save_workspace_chat_model_selection, chat_db=state.chat_db,
-                conversation_id=state.final_conversation_id, owner_client_id=state.user_id, provider=state.target_api_provider,
-                model=state.model, save_to_db=state.request_data.save_to_db, explicit_provider_requested=state.explicit_provider_requested,
-                explicit_model_requested=state.explicit_model_requested)
+        if state.history_admission is not None and not state.selected_durable:
+            await _persist_explicit_chat_model_selection(state)
     state.continuation_meta = (
         state.continuation_runtime.get("tldw_continuation")
         if isinstance(state.continuation_runtime.get("tldw_continuation"), dict)
@@ -604,11 +721,6 @@ async def _build_chat_history_context(
     state.assistant_parent_message_id = (
         str(state.continuation_runtime.get("assistant_parent_message_id"))
         if state.continuation_runtime.get("assistant_parent_message_id")
-        else None
-    )
-    state.assistant_context = (
-        state.continuation_runtime.get("assistant_context")
-        if isinstance(state.continuation_runtime.get("assistant_context"), dict)
         else None
     )
     try:
@@ -626,6 +738,10 @@ async def _build_chat_history_context(
         character_card=state.character_card_for_context or {},
         llm_payload_messages=llm_payload_messages,
     )
+    if native_character:
+        state.final_system_message = append_character_emote_prompt_instruction(
+            state.final_system_message or "", state.character_card_for_context,
+        )
 
 
 async def _apply_chat_persona_guidance(state: ChatCompletionCall) -> None:
@@ -686,7 +802,8 @@ async def _apply_chat_persona_guidance(state: ChatCompletionCall) -> None:
         is_persona_backed_chat or state.character_db_id_for_context is not None
     )
 
-    if persona_strategy != "off" and is_persona_backed_chat:
+    uses_versioned_history = state.native_history_selection is not None or state.selected_durable
+    if persona_strategy != "off" and is_persona_backed_chat and not state.selected_durable:
         persona_exemplars = await asyncio.to_thread(
             state.chat_db.list_persona_exemplars,
             user_id=str(state.user_id),
@@ -744,7 +861,7 @@ async def _apply_chat_persona_guidance(state: ChatCompletionCall) -> None:
                 }
                 for item in runtime_guidance["rejected_exemplars"]
             ]
-    elif persona_strategy != "off" and state.character_db_id_for_context is not None and state.native_history_selection is None:
+    elif persona_strategy != "off" and state.character_db_id_for_context is not None and not uses_versioned_history:
         user_turn_text = _extract_latest_user_turn_text(getattr(state.request_data, "messages", []))
         if user_turn_text:
             budget_override = getattr(state.request_data, "persona_exemplar_budget_tokens", None)
@@ -829,7 +946,7 @@ async def _apply_chat_persona_guidance(state: ChatCompletionCall) -> None:
         if state.persona_budget_adjustment_reason:
             state.persona_debug_meta["budget_adjustment_reason"] = state.persona_budget_adjustment_reason
 
-    if state.native_history_selection is None and state.user_base_dir is not None and state.current_user and getattr(state.current_user, "id", None) is not None:
+    if not uses_versioned_history and state.user_base_dir is not None and state.current_user and getattr(state.current_user, "id", None) is not None:
         state.final_system_message = await _context_integration.build_system_message_with_skills_async(
             state.final_system_message,
             state.current_user.id,
@@ -838,7 +955,7 @@ async def _apply_chat_persona_guidance(state: ChatCompletionCall) -> None:
         )
 
     state.system_message_id: str | None = None
-    if state.should_persist and state.final_conversation_id:
+    if state.should_persist and state.final_conversation_id and state.request_data.tldw_turn is None:
         state.system_message_id = await _persist_system_message_if_needed(
             db=state.chat_db,
             conversation_id=state.final_conversation_id,

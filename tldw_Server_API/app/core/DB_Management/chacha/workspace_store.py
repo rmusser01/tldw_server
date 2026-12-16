@@ -25,6 +25,7 @@ from tldw_Server_API.app.core.DB_Management.backends.base import (
     UniqueConstraintError,
 )
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
+from tldw_Server_API.app.core.DB_Management.chacha import research_quick_notes
 from tldw_Server_API.app.core.DB_Management.chacha.workspace_migration_records import (
     parse_workspace_migration_json,
     serialize_workspace_migration_json,
@@ -52,6 +53,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     WorkspaceSourceSavedViewNotFoundError,
 )
 from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
+from tldw_Server_API.app.core.DB_Management.notes_deletion_home import require_existing_product_owner
 from tldw_Server_API.app.core.Flashcards.source_review import build_source_review_launch_metadata
 from tldw_Server_API.app.core.Utils.keyword_identity import normalize_keyword_identity
 from tldw_Server_API.app.core.Workspaces.file_inventory_models import (
@@ -81,6 +83,16 @@ _WORKSPACE_ACTIVITY_MAX_METADATA_BYTES = 16 * 1024
 _WORKSPACE_CLONE_OPERATION_KIND = "shared_workspace_clone"
 
 _WORKSPACE_CLONE_RECONCILIATION_MAX = 100
+
+# Both native creation paths retain durable evidence independent of the chat's last writer.
+_PROTECTED_WORKSPACE_CHAT = """
+    ((client_id = ? AND (required_projection_version IS NOT NULL OR native_bundle_json IS NOT NULL
+        OR native_creation_operation_kind IS NOT NULL OR native_creation_operation_id IS NOT NULL))
+     OR EXISTS (SELECT 1 FROM workspace_chat_startup_receipts r
+                 WHERE r.conversation_id = conversations.id AND r.owner_user_id = ?)
+     OR EXISTS (SELECT 1 FROM native_chat_operations o
+                 WHERE o.child_conversation_id = conversations.id AND o.client_id = ? AND o.state = 'committed'))
+"""
 
 _WORKSPACE_TOOL_REVISION = re.compile(r"[0-9a-f]{32}")
 
@@ -828,16 +840,19 @@ class WorkspaceStore:
         *,
         description: str | None = None,
         metadata_json: str | None = None,
+        archived: bool | None = None,
         study_materials_policy: str = "general",
         workspace_profile: str | None = None,
         initial_assistant_opt_out: bool = False,
+        create_only: bool = False,
     ) -> dict[str, Any]:
         """Create a workspace or update the existing row in place.
 
         If the workspace already exists (and is not deleted), the provided
         mutable fields are applied to the existing row using optimistic locking.
         Internal import callers may opt out on creation when the source cannot
-        represent a Persona choice; this never changes an existing row's choice.
+        represent a Persona choice. With create_only, an existing identity is a
+        conflict even when another writer reserves it during this transaction.
 
         Returns:
             A dict representing the workspace row.
@@ -857,11 +872,15 @@ class WorkspaceStore:
         )
         existing = self.get_workspace(workspace_id)
         if existing is not None:
+            if create_only:
+                raise ConflictError("Workspace identity is already in use.", entity="workspaces", entity_id=workspace_id)
             updates: dict[str, Any] = {}
             if existing.get("name") != name:
                 updates["name"] = name
             if description is not None and existing.get("description") != description:
                 updates["description"] = description
+            if archived is not None and bool(existing.get("archived")) != archived:
+                updates["archived"] = archived
             if metadata_json is not None and existing.get("metadata_json") != metadata_json:
                 updates["metadata_json"] = metadata_json
             if existing.get("study_materials_policy") != normalized_policy:
@@ -880,8 +899,8 @@ class WorkspaceStore:
         query = (
             "INSERT INTO workspaces "
             "(id, name, description, metadata_json, study_materials_policy, workspace_profile, "
-            "created_at, last_modified, deleted, client_id, version, assistant_defaults_explicit_none) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 1, ?)"
+            "created_at, last_modified, deleted, client_id, version, assistant_defaults_explicit_none, archived) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 1, ?, ?)"
         )
         params = (
             workspace_id,
@@ -894,6 +913,7 @@ class WorkspaceStore:
             now,
             client_id,
             initial_assistant_opt_out,
+            bool(archived),
         )
         try:
             with self._ctx.transaction() as conn:
@@ -908,6 +928,8 @@ class WorkspaceStore:
             # Race condition: another thread inserted between our check and insert.
             existing = self.get_workspace(workspace_id)
             if existing is not None:
+                if create_only:
+                    raise ConflictError("Workspace identity is already in use.", entity="workspaces", entity_id=workspace_id) from exc
                 return existing
             if self._get_workspace_internal(workspace_id, include_deleted=True) is not None:
                 raise ConflictError(  # noqa: TRY003
@@ -1088,6 +1110,7 @@ class WorkspaceStore:
             WorkspaceCloneSnapshot,
         )
 
+        require_existing_product_owner(self._ctx.db)
         if not isinstance(workspace_id, str) or not workspace_id.strip():
             raise CloneSnapshotUnavailable(cleanup_state="complete")
 
@@ -1177,9 +1200,8 @@ class WorkspaceStore:
                 (workspace_id,),
             )
             note_rows = read_rows(
-                "SELECT * FROM workspace_notes WHERE workspace_id = ? AND deleted = ? "
-                "ORDER BY last_modified DESC",
-                (workspace_id, active_value),
+                research_quick_notes.project_sql(self._ctx) + " AND w.deleted = ? ORDER BY last_modified DESC",
+                (self._ctx.owner_user_id, workspace_id, active_value),
             )
             artifact_rows = read_rows(
                 "SELECT * FROM workspace_artifacts WHERE workspace_id = ? ORDER BY created_at DESC",
@@ -1360,7 +1382,7 @@ class WorkspaceStore:
     def _finish_native_workspace_delete(
         self, conn: Any, workspace_id: str, *, expected_version: int | None, hard: bool, now: str | None = None
     ) -> None:
-        """Stop a final transition if a protected scoped chat escaped the cascade."""
+        """Require a fenced workspace and reject any remaining chat covered by this transition."""
         workspace = self._lock_native_workspace_delete(conn, workspace_id)
         if workspace is None or not workspace["native_chat_admission_closed"]:
             raise self._workspace_delete_incomplete(workspace_id)
@@ -1368,19 +1390,12 @@ class WorkspaceStore:
             raise self._workspace_delete_incomplete(workspace_id)
         if not hard and workspace["deleted"]:
             raise self._workspace_delete_incomplete(workspace_id)
-        deleted_clause = "" if hard else " AND deleted = ?"
-        params: tuple[Any, ...] = (workspace_id,)
-        if not hard:
-            params += (False,)
+        residual_filter = _PROTECTED_WORKSPACE_CHAT if hard else "deleted = FALSE"
+        params = (workspace_id, *self._workspace_protection_owners()) if hard else (workspace_id,)
         residual = conn.execute(
-            "SELECT id FROM conversations WHERE workspace_id = ? "  # nosec B608 - only a fixed deleted predicate is appended.
-            "AND scope_type = 'workspace'" + deleted_clause + " "
-            "AND ((client_id = ? AND (required_projection_version IS NOT NULL OR native_bundle_json IS NOT NULL "
-            "OR native_creation_operation_kind IS NOT NULL OR native_creation_operation_id IS NOT NULL)) "
-            "OR EXISTS (SELECT 1 FROM workspace_chat_startup_receipts r "
-            "WHERE r.conversation_id = conversations.id AND r.owner_user_id = ?)) "
-            "LIMIT 1",
-            (*params, self._ctx.client_id, self._ctx.owner_user_id),
+            "SELECT id FROM conversations WHERE workspace_id = ? AND scope_type = 'workspace' "  # nosec B608
+            f"AND {residual_filter} LIMIT 1",
+            params,
         ).fetchone()
         if residual is not None:
             raise self._workspace_delete_incomplete(workspace_id)
@@ -1420,60 +1435,153 @@ class WorkspaceStore:
         except Exception as exc:
             raise self._workspace_delete_incomplete(workspace_id) from exc
 
+    def _workspace_message_deletion_page(self, workspace_id: str, conversation_id: str) -> list[Any]:
+        """Read a bounded page of optimistic delete keys without loading message or image bodies."""
+        with self._ctx.transaction() as conn:
+            rows: list[Any] = conn.execute(
+                """
+                SELECT m.id, m.version
+                  FROM messages m JOIN conversations c ON c.id = m.conversation_id
+                 WHERE c.workspace_id = ? AND c.scope_type = 'workspace' AND c.deleted = FALSE
+                   AND m.conversation_id = ? AND m.deleted = FALSE
+                 ORDER BY m.timestamp, m.last_modified, m.id
+                 LIMIT 100
+                """,
+                (workspace_id, conversation_id),
+            ).fetchall()
+            return rows
+
+    def _workspace_protection_owners(self) -> tuple[str, str, str]:
+        """Bind the native markers, startup receipts and fork operations to their respective owners."""
+        return self._ctx.client_id, self._ctx.owner_user_id, self._ctx.client_id
+
+    def _workspace_sync_id_column(self) -> str | None:
+        """Identify the PostgreSQL legacy log key. SQLite emits the changes via triggers."""
+        if self._ctx.backend_type != BackendType.POSTGRESQL:
+            return None
+        with self._ctx.transaction() as conn:
+            columns = conn.execute(
+                "SELECT attname FROM pg_attribute WHERE attrelid = 'sync_log'::regclass "
+                "AND attnum > 0 AND NOT attisdropped AND attname IN ('entity_id', 'entity_uuid')"
+            ).fetchall()
+        return "entity_id" if any(row["attname"] == "entity_id" for row in columns) else "entity_uuid"
+
+    @staticmethod
+    def _log_workspace_chat_tombstone(
+        conn: Any, column: str | None, table: Literal["messages", "conversations"], row_id: str, version: int,
+    ) -> None:
+        """Record a committed PostgreSQL child transition exactly once, including on an idempotent retry."""
+        if column is None:
+            return
+        conn.execute(
+            f"""
+            INSERT INTO sync_log (entity, {column}, operation, timestamp, client_id, version, payload)
+            SELECT ?, t.id, 'delete', t.last_modified, t.client_id, t.version,
+                   json_build_object('id', t.id, 'deleted', t.deleted, 'last_modified', t.last_modified,
+                                     'version', t.version, 'client_id', t.client_id)::text
+              FROM {table} t WHERE t.id = ? AND t.deleted = TRUE AND t.version = ?
+               AND NOT EXISTS (SELECT 1 FROM sync_log l WHERE l.entity = ? AND l.{column} = t.id
+                               AND l.version = t.version AND l.operation = 'delete')
+            """,  # nosec B608 - both identifier choices are internal fixed values.
+            (table, row_id, version, table),
+        )
+
+    def _detach_workspace_decks(
+        self, conn: Any, workspace_id: str, now: str, sync_id_column: str | None,
+    ) -> None:
+        """Detach live decks and publish the new versions in the same transaction."""
+        update = (
+            "UPDATE decks SET workspace_id = NULL, last_modified = ?, version = version + 1, client_id = ? "
+            "WHERE workspace_id = ? AND deleted = FALSE"
+        )
+        params = (now, self._ctx.client_id, workspace_id)
+        if sync_id_column is None:
+            conn.execute(update, params)
+            return
+        detached = conn.execute(update + " RETURNING id", params).fetchall()
+        if detached:
+            # Match the SQLite scheduler-aware deck update payload, plus the cleared scope.
+            conn.execute(
+                f"""
+                INSERT INTO sync_log (entity, {sync_id_column}, operation, timestamp, client_id, version, payload)
+                SELECT 'decks', d.id::text, 'update', d.last_modified, d.client_id, d.version, row_to_json(d)::text
+                  FROM (SELECT id, name, description, parent_deck_id, visibility, review_prompt_side,
+                               scheduler_type, scheduler_settings_json, created_at, last_modified, deleted,
+                               client_id, version, workspace_id FROM decks WHERE id = ANY(?)) d
+                 WHERE NOT EXISTS (SELECT 1 FROM sync_log l WHERE l.entity = 'decks'
+                                   AND l.{sync_id_column} = d.id::text AND l.version = d.version AND l.operation = 'update')
+                """,  # nosec B608 - sync_log key is a fixed schema choice.
+                ([row["id"] for row in detached],),
+            )
+
+    def _soft_delete_workspace_chat(
+        self, workspace_id: str, conversation: Any, sync_id_column: str | None, *, staged: bool,
+    ) -> None:
+        """Join an ordinary cascade or commit each protected mutation at its own boundary."""
+        conversation_id = conversation["id"]
+        while batch := self._workspace_message_deletion_page(workspace_id, conversation_id):
+            for message in batch:
+                with self._ctx.transaction() as conn:
+                    self._ctx.db.soft_delete_message(message["id"], message["version"], conn=conn)
+                    # The message mutation holds its actual conversation lock. A startup-receipt
+                    # chat can move between the page read and this mutation.
+                    if staged and conn.execute(
+                        "SELECT 1 FROM messages m JOIN conversations c ON c.id=m.conversation_id "
+                        "WHERE m.id=? AND m.deleted=TRUE AND c.id=? AND c.workspace_id=? "
+                        "AND c.scope_type='workspace' AND c.deleted=FALSE",
+                        (message["id"], conversation_id, workspace_id),
+                    ).fetchone() is None:
+                        raise self._workspace_delete_incomplete(workspace_id)
+                    self._log_workspace_chat_tombstone(
+                        conn, sync_id_column, "messages", message["id"], message["version"] + 1,
+                    )
+        with self._ctx.transaction() as conn:
+            self._ctx.db.soft_delete_conversation(conversation_id, conversation["version"])
+            # Only the staged path releases the chat lock after reading its last page.
+            if staged and conn.execute(
+                "SELECT 1 FROM conversations c WHERE c.id=? AND c.workspace_id=? AND c.scope_type='workspace' "
+                "AND c.deleted=TRUE AND NOT EXISTS "
+                "(SELECT 1 FROM messages m WHERE m.conversation_id=c.id AND m.deleted=FALSE)",
+                (conversation_id, workspace_id),
+            ).fetchone() is None:
+                raise self._workspace_delete_incomplete(workspace_id)
+            self._log_workspace_chat_tombstone(
+                conn, sync_id_column, "conversations", conversation_id, conversation["version"] + 1,
+            )
+
     def _cascade_and_finish_soft_workspace_delete(self, workspace_id: str, expected_version: int) -> bool:
-        """Run the existing per-chat cascade after durable admission closure."""
-        # read_only: settle this read's own PostgreSQL transaction, so a failed
-        # cascade does not leave the connection INTRANS and have the retry
-        # rejected by _require_outermost_workspace_delete.
-        conversations = self._ctx.execute_query(
-            "SELECT id, version FROM conversations WHERE workspace_id = ? AND scope_type = ? AND deleted = 0",
-            (workspace_id, "workspace"),
-            read_only=True,
+        """Drain protected chats before locking the parent for the ordinary atomic cascade."""
+        scoped = (
+            "SELECT id, version FROM conversations WHERE workspace_id = ? "
+            "AND scope_type = 'workspace' AND deleted = FALSE "
+        )
+        params = (workspace_id, *self._workspace_protection_owners())
+        protected = self._ctx.execute_query(
+            scoped + "AND " + _PROTECTED_WORKSPACE_CHAT + " ORDER BY id", params, read_only=True,
         ).fetchall()
-        for conversation in conversations:
-            conversation_id = conversation["id"] if isinstance(conversation, dict) else conversation[0]
-            conversation_version = conversation["version"] if isinstance(conversation, dict) else conversation[1]
-            failed_message_ids: set[str] = set()
-            while True:
-                # Settle this page's reads before invoking independently owned deletes.
-                with self._ctx.transaction():
-                    batch = self._ctx.db.get_messages_for_conversation(conversation_id, limit=100, offset=0)
-                batch = [m for m in batch if m.get("id") not in failed_message_ids]
-                if not batch:
-                    break
-                deleted_this_batch = 0
-                for message in batch:
-                    message_id = message.get("id")
-                    if not message_id:
-                        continue
-                    try:
-                        self._ctx.db.soft_delete_message(message_id, message.get("version", 1))
-                        deleted_this_batch += 1
-                    except _CHACHA_NONCRITICAL_EXCEPTIONS:
-                        logger.warning(
-                            "Failed to soft-delete message {} during workspace delete {}.",
-                            message_id,
-                            workspace_id,
-                        )
-                        failed_message_ids.add(str(message_id))
-                if deleted_this_batch == 0:
-                    break
-            self._ctx.db.soft_delete_conversation(conversation_id, int(conversation_version))
+        sync_id_column = self._workspace_sync_id_column()
+        for conversation in protected:
+            self._soft_delete_workspace_chat(workspace_id, conversation, sync_id_column, staged=True)
 
         now = self._ctx.utc_now_iso()
         with self._ctx.transaction() as conn:
+            workspace = self._lock_native_workspace_delete(conn, workspace_id)
+            if (workspace is None or workspace["deleted"] or not workspace["native_chat_admission_closed"]
+                    or workspace["version"] != expected_version):
+                raise self._workspace_delete_incomplete(workspace_id)
+            lock = " FOR UPDATE OF conversations" if self._ctx.backend_type == BackendType.POSTGRESQL else ""
+            ordinary = conn.execute(
+                scoped + "AND NOT " + _PROTECTED_WORKSPACE_CHAT + " ORDER BY id" + lock, params,
+            ).fetchall()
+            for conversation in ordinary:
+                self._soft_delete_workspace_chat(workspace_id, conversation, sync_id_column, staged=False)
             conn.execute(
                 "UPDATE quizzes "
                 "SET workspace_id = NULL, last_modified = ?, version = version + 1, client_id = ? "
                 "WHERE workspace_id = ? AND deleted = 0",
                 (now, self._ctx.client_id, workspace_id),
             )
-            conn.execute(
-                "UPDATE decks "
-                "SET workspace_id = NULL, last_modified = ?, version = version + 1, client_id = ? "
-                "WHERE workspace_id = ? AND deleted = 0",
-                (now, self._ctx.client_id, workspace_id),
-            )
+            self._detach_workspace_decks(conn, workspace_id, now, sync_id_column)
             self._finish_native_workspace_delete(
                 conn, workspace_id, expected_version=expected_version, hard=False, now=now
             )
@@ -3968,6 +4076,11 @@ class WorkspaceStore:
             "reviewed_by_user_id": actor if state == "reviewed" else None,
         }
 
+    def _lock_source_workspace(self, conn: Any, workspace_id: str) -> None:
+        """Serialize source-set edits with the conditional Research exchange."""
+        if self._ctx.backend_type == BackendType.POSTGRESQL:
+            conn.execute("SELECT id FROM workspaces WHERE id=? FOR UPDATE", (workspace_id,)).fetchone()
+
     def add_workspace_source(self, workspace_id: str, data: dict[str, Any]) -> dict[str, Any]:
         """Add a source to a workspace."""
         source_id = data.get("id")
@@ -3982,7 +4095,8 @@ class WorkspaceStore:
             "INSERT INTO workspace_sources "
             "(id, workspace_id, media_id, title, source_type, url, position, selected, added_at, "
             "review_state, review_state_updated_at, reviewed_at, reviewed_by_user_id, version) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, COALESCE(?, (SELECT NOT source_selection_explicit FROM workspaces WHERE id=?)), "
+            "?, ?, ?, ?, ?, 1) "
             "ON CONFLICT(workspace_id, id) DO NOTHING"
         )
         params = (
@@ -3993,7 +4107,8 @@ class WorkspaceStore:
             data.get("source_type", ""),
             data.get("url"),
             data.get("position", 0),
-            bool(data.get("selected", True)),
+            bool(data["selected"]) if data.get("selected") is not None else None,
+            workspace_id,
             now,
             review_transition["review_state"],
             review_transition["review_state_updated_at"],
@@ -4001,6 +4116,7 @@ class WorkspaceStore:
             review_transition["reviewed_by_user_id"],
         )
         with self._ctx.transaction() as conn:
+            self._lock_source_workspace(conn, workspace_id)
             try:
                 conn.execute(query, params)
             except sqlite3.IntegrityError as exc:
@@ -4038,7 +4154,7 @@ class WorkspaceStore:
     def list_workspace_sources(self, workspace_id: str) -> list[dict[str, Any]]:
         """List all sources for a workspace ordered by position."""
         cursor = self._ctx.execute_query(
-            "SELECT * FROM workspace_sources WHERE workspace_id = ? ORDER BY position, added_at",
+            "SELECT * FROM workspace_sources WHERE workspace_id = ? ORDER BY position, added_at, id",
             (workspace_id,),
         )
         return [dict(row) for row in cursor.fetchall()]
@@ -4308,6 +4424,7 @@ class WorkspaceStore:
         query = f"UPDATE workspace_sources SET {', '.join(set_clauses)} WHERE workspace_id = ? AND id = ? AND version = ?"  # nosec B608
         params.extend([workspace_id, source_id, expected_version])
         with self._ctx.transaction() as conn:
+            self._lock_source_workspace(conn, workspace_id)
             cursor = conn.execute(query, tuple(params))
             if cursor.rowcount == 0:
                 raise ConflictError(  # noqa: TRY003
@@ -4315,6 +4432,8 @@ class WorkspaceStore:
                     entity="workspace_sources",
                     entity_id=source_id,
                 )
+            if "selected" in updates:
+                self.set_source_selection_mode(conn, workspace_id, explicit=True)
         return self._get_workspace_source(workspace_id, source_id)  # type: ignore[return-value]
 
     def update_workspace_source_review_states(
@@ -4386,27 +4505,74 @@ class WorkspaceStore:
     def delete_workspace_source(self, workspace_id: str, source_id: str) -> None:
         """Hard-delete a workspace source."""
         with self._ctx.transaction() as conn:
+            self._lock_source_workspace(conn, workspace_id)
             conn.execute(
                 "DELETE FROM workspace_sources WHERE workspace_id = ? AND id = ?",
                 (workspace_id, source_id),
             )
 
-    def update_workspace_source_selection(self, workspace_id: str, *, selected_ids: list[str]) -> None:
+    def update_workspace_source_selection(
+        self, workspace_id: str, *, selected_ids: list[str] | None, expected_revision: str | None = None
+    ) -> None:
         """Batch-update selection: mark listed ids as selected, all others as unselected.
 
         Bumps the version of every affected row so clients holding stale versions
         will see a conflict on their next individual update.
         """
         with self._ctx.transaction() as conn:
+            self._lock_source_workspace(conn, workspace_id)
+            if expected_revision is not None:
+                self._assert_source_revision(conn, workspace_id, expected_revision)
             conn.execute(
                 "UPDATE workspace_sources SET selected = ?, version = version + 1 WHERE workspace_id = ?",
-                (False, workspace_id),
+                (selected_ids is None, workspace_id),
             )
             if selected_ids:
                 placeholders = ", ".join("?" for _ in selected_ids)
                 conn.execute(
                     f"UPDATE workspace_sources SET selected = ?, version = version + 1 WHERE workspace_id = ? AND id IN ({placeholders})",  # nosec B608
                     (True, workspace_id, *selected_ids),
+                )
+            self.set_source_selection_mode(conn, workspace_id, explicit=selected_ids is not None)
+
+    @staticmethod
+    def set_source_selection_mode(conn: Any, workspace_id: str, *, explicit: bool) -> None:
+        """Persist authored selection even on a workspace with no sources."""
+        conn.execute(
+            """UPDATE workspaces SET source_selection_explicit=?,source_revision=?
+               WHERE id=? AND source_selection_explicit<>?""",
+            (explicit, str(uuid.uuid4()), workspace_id, explicit),
+        )
+
+    @staticmethod
+    def _assert_source_revision(conn: Any, workspace_id: str, expected: str) -> None:
+        row = conn.execute(
+            "SELECT source_revision FROM workspaces WHERE id=? AND deleted=?", (workspace_id, False)
+        ).fetchone()
+        if not row or row["source_revision"] != expected:
+            raise ConflictError("Workspace sources changed. Reopen the workspace.", entity="workspace_sources", entity_id=workspace_id)
+
+    def apply_source_layout(
+        self, workspace_id: str, expected_revision: str, ordered_ids: list[str], remove_ids: list[str]
+    ) -> None:
+        """Reorder retained associations and unlink explicitly removed rows in one native revision."""
+        with self._ctx.transaction() as conn:
+            self._lock_source_workspace(conn, workspace_id)
+            self._assert_source_revision(conn, workspace_id, expected_revision)
+            rows = conn.execute("SELECT id FROM workspace_sources WHERE workspace_id=?", (workspace_id,)).fetchall()
+            all_ids = {row["id"] for row in rows}
+            keep, remove = set(ordered_ids), set(remove_ids)
+            if (
+                len(keep) != len(ordered_ids) or len(remove) != len(remove_ids)
+                or keep & remove or keep | remove != all_ids
+            ):
+                raise ConflictError("Workspace sources changed. Reopen the workspace.", entity="workspace_sources", entity_id=workspace_id)
+            for source_id in remove_ids:
+                conn.execute("DELETE FROM workspace_sources WHERE workspace_id=? AND id=?", (workspace_id, source_id))
+            for position, source_id in enumerate(ordered_ids):
+                conn.execute(
+                    "UPDATE workspace_sources SET position=?, version=version+1 WHERE workspace_id=? AND id=? AND position<>?",
+                    (position, workspace_id, source_id, position),
                 )
 
     def reorder_workspace_sources(self, workspace_id: str, ordered_ids: list[str]) -> None:
@@ -4415,6 +4581,7 @@ class WorkspaceStore:
         Bumps the version of every reordered row for conflict detection.
         """
         with self._ctx.transaction() as conn:
+            self._lock_source_workspace(conn, workspace_id)
             for idx, source_id in enumerate(ordered_ids):
                 conn.execute(
                     "UPDATE workspace_sources SET position = ?, version = version + 1 WHERE workspace_id = ? AND id = ?",
@@ -5953,8 +6120,11 @@ class WorkspaceStore:
         updates: dict[str, Any],
         *,
         expected_version: int,
+        record_studio_history: bool = True,
     ) -> dict[str, Any]:
-        """Update a workspace artifact with optimistic locking."""
+        """Update a workspace artifact with optimistic locking. Sync installs the selected history separately."""
+        from .. import research_studio_history
+
         existing = self._get_workspace_artifact(workspace_id, artifact_id)
         if existing is None:
             raise ConflictError(  # noqa: TRY003
@@ -6025,6 +6195,9 @@ class WorkspaceStore:
         query = f"UPDATE workspace_artifacts SET {', '.join(set_clauses)} WHERE workspace_id = ? AND id = ? AND version = ?"  # nosec B608
         params.extend([workspace_id, artifact_id, expected_version])
         with self._ctx.transaction() as conn:
+            prior = None
+            if record_studio_history:
+                prior = research_studio_history.before_edit(self._ctx.db, conn, existing, updates)
             cursor = conn.execute(query, tuple(params))
             if cursor.rowcount == 0:
                 raise ConflictError(  # noqa: TRY003
@@ -6032,6 +6205,8 @@ class WorkspaceStore:
                     entity="workspace_artifacts",
                     entity_id=artifact_id,
                 )
+            if prior is not None:
+                research_studio_history.retain_before_edit(self._ctx.db, conn, prior, updates)
             self._insert_workspace_artifact_version(
                 conn,
                 workspace_id=workspace_id,
@@ -6101,6 +6276,16 @@ class WorkspaceStore:
             note = dict(row)
         return note
 
+    def link_canonical_quick_note(self, workspace_id: str, note_id: str, *, owner_id: str, tags: list[str] | None = None) -> dict | None:
+        """Return the workspace row for an explicit canonical attachment."""
+        require_existing_product_owner(self._ctx.db)
+        return research_quick_notes.link(self, workspace_id, note_id, owner_id, tags)
+
+    def search_research_quick_notes(self, workspace_id: str, tag: str, query: str, limit: int, offset: int = 0) -> list[dict]:
+        """Read the canonical Notes available to the Research editor."""
+        require_existing_product_owner(self._ctx.db)
+        return research_quick_notes.search(self._ctx, workspace_id, tag, query, limit, offset)
+
     def _get_workspace_note(
         self,
         workspace_id: str,
@@ -6108,13 +6293,13 @@ class WorkspaceStore:
         *,
         include_deleted: bool = False,
     ) -> dict[str, Any] | None:
-        deleted_clause = "" if include_deleted else " AND deleted = 0"
+        require_existing_product_owner(self._ctx.db)
+        deleted_clause = "" if include_deleted else " AND NOT w.deleted"
         cursor = self._ctx.execute_query(
-            f"SELECT * FROM workspace_notes WHERE workspace_id = ? AND id = ?{deleted_clause}",  # nosec B608
-            (workspace_id, note_id),
+            research_quick_notes.project_sql(self._ctx) + " AND w.id=?" + deleted_clause,
+            (self._ctx.owner_user_id, workspace_id, note_id),
         )
-        row = cursor.fetchone()
-        return dict(row) if row else None
+        return research_quick_notes.projection(cursor.fetchone())
 
     def get_workspace_note(
         self,
@@ -6128,11 +6313,12 @@ class WorkspaceStore:
 
     def list_workspace_notes(self, workspace_id: str) -> list[dict[str, Any]]:
         """List all non-deleted notes for a workspace."""
+        require_existing_product_owner(self._ctx.db)
         cursor = self._ctx.execute_query(
-            "SELECT * FROM workspace_notes WHERE workspace_id = ? AND deleted = 0 ORDER BY last_modified DESC",
-            (workspace_id,),
+            research_quick_notes.project_sql(self._ctx) + " AND NOT w.deleted ORDER BY last_modified DESC",
+            (self._ctx.owner_user_id, workspace_id),
         )
-        return [dict(row) for row in cursor.fetchall()]
+        return [research_quick_notes.projection(row) for row in cursor.fetchall()]
 
     def update_workspace_note(
         self,
@@ -6143,14 +6329,16 @@ class WorkspaceStore:
         expected_version: int,
     ) -> dict[str, Any]:
         """Update a workspace note with optimistic locking."""
-        existing = self._get_workspace_note(workspace_id, note_id)
+        existing = self._get_workspace_note(workspace_id, note_id, include_deleted=True)
         if existing is None:
             raise ConflictError(  # noqa: TRY003
                 f"Workspace note '{note_id}' not found.",
                 entity="workspace_notes",
                 entity_id=str(note_id),
             )
-        if existing["version"] != expected_version:
+        if existing.get("canonical_note_id"):
+            return research_quick_notes.update(self, workspace_id, existing, updates, expected_version)
+        if existing["deleted"] or existing["version"] != expected_version:
             raise ConflictError(  # noqa: TRY003
                 f"Note '{note_id}' version mismatch (db={existing['version']}, expected={expected_version}).",
                 entity="workspace_notes",
@@ -6165,9 +6353,11 @@ class WorkspaceStore:
                 params.append(updates[col])
         query = (
             f"UPDATE workspace_notes SET {', '.join(set_clauses)} "  # nosec B608 - column names are fixed above
-            "WHERE workspace_id = ? AND id = ? AND version = ? AND deleted = 0 RETURNING *"
+            "WHERE workspace_id = ? AND id = ? AND version = ? AND deleted = 0 "
+            "AND NOT EXISTS (SELECT 1 FROM research_quick_note_links l WHERE l.native_note=workspace_notes.id "
+            "AND l.workspace_id=workspace_notes.workspace_id AND l.owner_id=?) RETURNING *"
         )
-        params.extend([workspace_id, note_id, expected_version])
+        params.extend([workspace_id, note_id, expected_version, self._ctx.owner_user_id])
         with self._ctx.transaction() as conn:
             updated = conn.execute(query, tuple(params)).fetchone()
             if updated is None:
@@ -6178,10 +6368,26 @@ class WorkspaceStore:
                 )
             return dict(updated)
 
-    def delete_workspace_note(self, workspace_id: str, note_id: int) -> None:
+    def delete_workspace_note(self, workspace_id: str, note_id: int, *, expected_version: int | None = None) -> None:
         """Soft-delete a workspace note."""
         now = self._ctx.utc_now_iso()
         with self._ctx.transaction() as conn:
+            if expected_version is not None:
+                lock = " FOR UPDATE" if self._ctx.backend_type == BackendType.POSTGRESQL else ""
+                native = conn.execute(
+                    "SELECT version,deleted FROM workspace_notes WHERE workspace_id=? AND id=?" + lock,  # nosec B608 - fixed lock suffix
+                    (workspace_id, note_id),
+                ).fetchone()
+                link = conn.execute(
+                    "SELECT note_id FROM research_quick_note_links WHERE owner_id=? AND workspace_id=? AND native_note=?",
+                    (self._ctx.owner_user_id, workspace_id, note_id),
+                ).fetchone()
+                revision = native["version"] if native and not native["deleted"] else None
+                if link and revision is not None:
+                    target = conn.execute("SELECT version FROM notes WHERE id=? AND NOT deleted" + lock, (link["note_id"],)).fetchone()  # nosec B608 - fixed lock suffix
+                    revision = revision + target["version"] - 1 if target is not None else None
+                if revision != expected_version:
+                    raise ConflictError("Quick Note version mismatch", entity="workspace_notes", entity_id=str(note_id))
             conn.execute(
                 "UPDATE workspace_notes SET deleted = 1, last_modified = ?, version = version + 1 "
                 "WHERE workspace_id = ? AND id = ? AND deleted = 0",

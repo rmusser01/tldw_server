@@ -1,5 +1,6 @@
 """Run the registered ACP handler through leased native Scheduler queues."""
 
+import asyncio
 from unittest.mock import AsyncMock
 
 import pytest
@@ -114,6 +115,56 @@ async def test_registered_acp_disposition(queue_config, monkeypatch, worker_clas
         if scenario == "internal":
             runner.create_session.assert_awaited_once()
     finally:
+        await backend.disconnect()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["failure", "cancellation"])
+async def test_scheduler_releases_last_slot_after_interrupted_launch(queue_config, monkeypatch, outcome):
+    """Workers sharing the ACP file must serialize admission regardless of queue backend."""
+    monkeypatch.setenv("ACP_MAX_CONCURRENT_SESSIONS_PER_USER", "1")
+    monkeypatch.setattr(blocked_owners, "owner_blocked_async", AsyncMock(return_value=False))
+    started, finish = asyncio.Event(), asyncio.Event()
+
+    async def launch(*args, **kwargs):
+        if not started.is_set():
+            started.set()
+            await finish.wait()
+            raise ConnectionError("launch failed")
+        return "replacement"
+
+    runner = AsyncMock()
+    runner.create_session.side_effect = launch
+    runner.prompt.return_value = {"content": "done"}
+    monkeypatch.setattr(runner_client, "get_runner_client", AsyncMock(return_value=runner))
+    backend = create_backend(queue_config)
+
+    async def process(worker_id):
+        task = Task(handler="acp_run", queue_name="acp", payload={"user_id": 7, "prompt": "run"}, max_retries=0)
+        await backend.enqueue(task)
+        worker = Worker(worker_id, backend, get_registry(), queue_config, queue_name="acp")
+        claimed = await backend.dequeue_atomic("acp", worker_id)
+        assert claimed is not None and claimed.id == task.id
+        return await worker._process_task(claimed)
+
+    await backend.connect()
+    first = asyncio.create_task(process("first"))
+    try:
+        await asyncio.wait_for(started.wait(), 5)
+        assert await process("second") is False
+        runner.create_session.assert_awaited_once()
+        if outcome == "failure":
+            finish.set()
+            assert await first is False
+        else:
+            first.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await first
+        assert await process("replacement") is True
+        runner.close_session.assert_awaited_once_with("replacement")
+    finally:
+        first.cancel()
+        await asyncio.gather(first, return_exceptions=True)
         await backend.disconnect()
 
 

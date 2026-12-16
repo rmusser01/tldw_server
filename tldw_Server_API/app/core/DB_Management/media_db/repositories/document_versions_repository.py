@@ -23,6 +23,21 @@ from tldw_Server_API.app.core.DB_Management.media_db.runtime.safe_metadata_write
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import MediaDbLike
 from tldw_Server_API.app.core.Ingestion_Media_Processing.logging_safety import exception_type_for_log
 
+# Equal range bounds keep media_id in the index order on both backends.
+# PostgreSQL can drop that order key for a plain equality and read the
+# global version_number index instead. Wrap the deleted comparison so
+# SQLite can use the media/version key before ANALYZE.
+LATEST_SOURCE_METADATA = """
+(
+    SELECT dv.safe_metadata
+    FROM DocumentVersions dv
+    WHERE dv.media_id BETWEEN m.id AND m.id
+      AND COALESCE(dv.deleted = 0, FALSE)
+    ORDER BY dv.media_id DESC, dv.version_number DESC, dv.id DESC
+    LIMIT 1
+) AS safe_metadata
+"""
+
 
 class DocumentVersionsRepository:
     """Repository for document version persistence and lookup."""

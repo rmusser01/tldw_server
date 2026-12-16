@@ -46,8 +46,11 @@ def test_one_slot_survives_process_contention_and_upgrade(tmp_path, source_versi
     path = str(tmp_path / "acp.db")
     with closing(ACPSessionsDB(path)) as db:
         db.register_session("existing", 13)
+        db.update_token_usage("existing", 2, 3)
     with closing(sqlite3.connect(path)) as conn:
-        conn.execute("DROP TABLE IF EXISTS session_reservations")
+        conn.execute("DROP TABLE session_reservations")
+        if source_version < 19:
+            conn.execute("DROP TABLE session_daily_usage")
         conn.execute(f"PRAGMA user_version={source_version}")
         conn.commit()
     with ProcessPoolExecutor(max_workers=3, mp_context=get_context("spawn")) as pool:
@@ -57,6 +60,7 @@ def test_one_slot_survives_process_contention_and_upgrade(tmp_path, source_versi
     with closing(ACPSessionsDB(path)) as db:
         assert db.list_sessions(user_id=13)[1] == 2
         assert db.get_session("existing")["status"] == "active"
+        assert db.get_session("existing")["total_tokens"] == 5
 
 
 def test_owner_fencing_rollback_and_expired_lease(tmp_path):

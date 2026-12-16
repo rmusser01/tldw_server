@@ -121,7 +121,9 @@ describe("ChatHeader notification lifecycle", () => {
     expect(trigger).toHaveAttribute("aria-haspopup", "dialog")
     expect(trigger).toHaveAttribute("aria-expanded", "false")
     expect(trigger).toHaveAttribute("aria-controls", "chat-header-notification-status")
-    expect(screen.getByText("3")).toHaveAttribute("aria-hidden", "true")
+    const badge = within(trigger).getByText("3")
+    expect(badge).toHaveAttribute("aria-hidden", "true")
+    expect(badge).toHaveClass("bg-primary", "text-primary-foreground")
   })
 
   it("passes count interpolation through the i18next options object", () => {

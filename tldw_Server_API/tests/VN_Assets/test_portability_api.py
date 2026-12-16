@@ -1044,7 +1044,7 @@ def test_cleanup_interrupted_import_preserves_original_pack_and_removes_expired_
             if record is None:
                 kwargs["remove_bytes"]()
                 return None
-            kwargs["require_owned_file"](record)
+            await kwargs["require_owned_file"](record)
             self.record = None
             raise OSError("cleanup stopped after unregistering")
 
