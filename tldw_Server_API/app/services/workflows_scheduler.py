@@ -22,7 +22,7 @@ import threading
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 from functools import partial
-from typing import TYPE_CHECKING, Any, TypeGuard, TypedDict
+from typing import TYPE_CHECKING, Any, TypedDict, TypeGuard
 from uuid import uuid4
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler

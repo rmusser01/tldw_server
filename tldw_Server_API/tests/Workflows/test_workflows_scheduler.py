@@ -384,13 +384,13 @@ async def test_persisted_schedule_dispatch_has_one_owner_and_can_fail_over(monke
             await backend.disconnect()
 
 
-def test_failed_schedule_delete_preserves_live_trigger(monkeypatch, tmp_path):
+def test_failed_schedule_delete_preserves_live_trigger(monkeypatch, tmp_path, saved_schedule_target):
     from types import SimpleNamespace
 
     monkeypatch.setenv("WORKFLOWS_SCHEDULER_SQLITE_PATH", str(tmp_path / "scheduler.db"))
     scheduler = workflows_scheduler_mod._WFRecurringScheduler()
     schedule_id = scheduler.create(
-        tenant_id="default", user_id="1", workflow_id=None, name="Monitor",
+        tenant_id="default", user_id="1", workflow_id=saved_schedule_target(), name="Monitor",
         cron="*/15 * * * *", timezone="UTC", inputs={}, run_mode="async",
         validation_mode="block", enabled=True,
     )
