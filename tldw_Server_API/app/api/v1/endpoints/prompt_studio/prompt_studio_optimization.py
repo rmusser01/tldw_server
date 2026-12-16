@@ -96,6 +96,7 @@ from tldw_Server_API.app.core.Prompt_Management.prompt_studio.bootstrap_holdout 
 )
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.job_types import JobType
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.program_evaluator import ProgramEvaluator
+from tldw_Server_API.app.core.Prompt_Management.prompt_studio.types_common import MetricType
 from tldw_Server_API.app.core.testing import is_truthy
 
 _OPTIMIZATION_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
@@ -600,8 +601,17 @@ def _submission_config(config: dict[str, Any]) -> dict[str, Any]:
     params = cfg.get("strategy_params", {})
     if not isinstance(params, dict):
         raise HTTPException(400, "strategy_params must be an object")
-    if "early_stop_no_improve" in params and strategy != "mcts":
-        raise HTTPException(400, "early_stop_no_improve is specific to MCTS")
+    for name in ("early_stop_no_improve", "token_budget"):
+        if name in params:
+            if strategy != "mcts":
+                raise HTTPException(400, f"{name} is specific to MCTS")
+            if isinstance(params[name], (bool, float)):
+                raise HTTPException(400, f"{name} must be an integer")
+    if strategy in {"mipro", "mcts"}:
+        try:
+            MetricType(cfg.get("target_metric", "accuracy"))
+        except ValueError as exc:
+            raise HTTPException(400, f"Unsupported target_metric for {strategy}") from exc
     if {"early_stopping", "early_stopping_patience", "target_value", "patience"}.intersection(params):
         raise HTTPException(400, "Set stopping controls at the optimization configuration level")
 

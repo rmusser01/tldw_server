@@ -452,7 +452,7 @@ Keep `TLDW_PS_ABLATION_ENABLED` off (default) while deploying the server and eve
 
 ### Optimization controls
 
-All optimization submissions require write access to the live prompt's project and test cases from that project. If you send a project ID that does not match the prompt, the server returns HTTP 404. The base POST and both comparison routes may omit the project ID. Comparisons accept two to four distinct supported strategies and check the entire list before dispatch. The same `optimize` rate limit applies to all submission routes.
+All optimization submissions require write access to the live prompt's project and test cases from that project. If you send a project ID that does not match the prompt, the server returns HTTP 404. The base POST and both comparison routes may omit the project ID. Comparisons accept two to four distinct supported strategies and check the entire list before dispatch. A bootstrap comparison with incomplete training provenance returns HTTP 422 before any strategy starts. The same `optimize` rate limit applies to all submission routes.
 
 For `POST /api/v1/prompt-studio/optimizations/create`, put controls in `optimization_config`. For the compatibility POST at `/api/v1/prompt-studio/optimizations`, use `config`. The comparison routes `/compare` and `/compare-strategies` accept model settings only and use each strategy's default stopping behavior.
 
@@ -464,6 +464,8 @@ For `POST /api/v1/prompt-studio/optimizations/create`, put controls in `optimiza
 | Bootstrap | The held-out evaluation determines completion. Omit early stopping, patience and score targets. |
 
 No strategy supports a per-run USD cap. Sending `budget_limit`, including zero, returns a 4xx response before dispatch. MCTS's separate `strategy_params.token_budget` limits tokens. Account quotas continue to apply independently.
+
+Set the MCTS token budget only in `strategy_params.token_budget` (1 to 1,000,000 tokens). A budget or stopping control on the outer request, in `bootstrap_config`, or in the model settings returns a 4xx response. Use a JSON boolean for `early_stopping`, a positive integer for patience, and a number for `target_value`. MIPRO and MCTS validate `target_metric` before creating a job. Supported metrics are `accuracy`, `f1_score`, `precision`, `recall`, `exact_match`, and `similarity`.
 
 ### Create Optimization Job
 ```bash
