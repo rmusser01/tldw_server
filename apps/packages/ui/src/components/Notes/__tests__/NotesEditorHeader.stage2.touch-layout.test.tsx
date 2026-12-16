@@ -141,7 +141,10 @@ describe("NotesEditorHeader stage 2 touch layout", () => {
     expect(onExport).not.toHaveBeenCalled()
   })
 
-  it.each(["Copy", "From Template"])("keeps %s submenu dispatch after click-open", async (label) => {
+  it.each([
+    ["Copy", "click"], ["From Template", "click"],
+    ["Copy", "Space"], ["From Template", "Space"]
+  ])("dispatches the %s submenu action with %s after click-open", async (label, gesture) => {
     responsiveState.isMobile = false
     const onCopy = vi.fn()
     const onApplyTemplate = vi.fn()
@@ -156,7 +159,13 @@ describe("NotesEditorHeader stage 2 touch layout", () => {
     await finishMenuAnimation(itemLabel.closest(".ant-dropdown-menu-submenu-popup")!)
     const item = screen.getByRole("menuitem", { name: label === "Copy" ? "Content only" : "Template one" })
     expect(item).toBeVisible()
-    fireEvent.click(item)
+    if (gesture === "Space") {
+      item.focus()
+      expect(fireEvent.keyDown(item, { key: " " })).toBe(false)
+      expect(screen.getByTestId("notes-overflow-menu-button")).toHaveFocus()
+    } else {
+      fireEvent.click(item)
+    }
     if (label === "Copy") {
       expect(onCopy).toHaveBeenCalledExactlyOnceWith("content")
       expect(onApplyTemplate).not.toHaveBeenCalled()

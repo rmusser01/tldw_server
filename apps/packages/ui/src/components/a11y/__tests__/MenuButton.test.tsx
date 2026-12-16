@@ -2,8 +2,9 @@ import React from "react"
 import { ConfigProvider } from "antd"
 import { createEvent, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import { MenuButton } from "../MenuButton"
+import { menuCheckboxItem } from "../menu-checkbox-item"
 
 const menu = {
   items: [
@@ -25,6 +26,61 @@ const renderMenu = (disabled = false) => (
 )
 
 describe("MenuButton", () => {
+  it.each([false, true])("selects once on Space and respects a focus transfer (moves: %s)", async moves => {
+    const user = userEvent.setup()
+    const select = vi.fn(() => {
+      if (moves) screen.getByRole("textbox").focus()
+    })
+    render(<>
+      <MenuButton menu={{ ...menu, onClick: select }}>
+        {props => <button {...props} type="button">Actions</button>}
+      </MenuButton>
+      <input aria-label="Rename" />
+    </>)
+    const trigger = screen.getByRole("button", { name: "Actions" })
+    await user.click(trigger)
+    const item = await screen.findByRole("menuitem", { name: "Available" })
+    await waitFor(() => expect(item).toHaveFocus())
+    await user.keyboard(" ")
+    expect(select).toHaveBeenCalledOnce()
+    expect(select).toHaveBeenCalledWith(expect.objectContaining({ key: "available" }))
+    expect(trigger).toHaveAttribute("aria-expanded", "false")
+    expect(moves ? screen.getByRole("textbox") : trigger).toHaveFocus()
+  })
+
+  it("only handles plain, uncanceled Space on focused menu rows", async () => {
+    const change = vi.fn()
+    const select = vi.fn()
+    const items = [
+      menuCheckboxItem("setting", "Setting", false, change),
+      { key: "field", label: <input aria-label="Filter" /> },
+      { key: "custom", label: "Custom", onKeyDown: (e: React.KeyboardEvent) => e.preventDefault() }
+    ]
+    render(
+      <MenuButton menu={{ items, onClick: select }}>
+        {props => <button {...props} type="button">Actions</button>}
+      </MenuButton>
+    )
+    fireEvent.click(screen.getByRole("button"))
+    const row = await screen.findByRole("menuitemcheckbox")
+    await waitFor(() => expect(row).toHaveFocus())
+    for (const modifier of ["altKey", "ctrlKey", "metaKey", "shiftKey", "isComposing"]) {
+      expect(fireEvent.keyDown(row, { key: " ", [modifier]: true })).toBe(true)
+    }
+    expect(fireEvent.keyDown(row, { key: " ", repeat: true })).toBe(false)
+    const input = screen.getByRole("textbox")
+    input.focus()
+    expect(fireEvent.keyDown(input, { key: " " })).toBe(true)
+    const custom = screen.getByRole("menuitem", { name: "Custom" })
+    custom.focus()
+    fireEvent.keyDown(custom, { key: " " })
+    expect(select).not.toHaveBeenCalled()
+    row.focus()
+    expect(fireEvent.keyDown(row, { key: " " })).toBe(false)
+    expect(change).toHaveBeenCalledExactlyOnceWith(true)
+    expect(select).toHaveBeenCalledOnce()
+  })
+
   it("keeps keyboard focus in the nearest dialog even with a client portal", async () => {
     const user = userEvent.setup()
     render(

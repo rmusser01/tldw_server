@@ -4,6 +4,22 @@ import { ChevronRight } from "lucide-react"
 import { useMenuTriggerKeys } from "./useMenuTriggerKeys"
 import { dismissMenuOnKeyDown } from "@/utils/menu-keyboard"
 
+const enabledItem = ':is([role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]):not(:disabled):not([aria-disabled="true"])'
+
+// Ant handles Enter. Route Space on action rows through the same selection path.
+function activateOnSpace(event: React.KeyboardEvent) {
+  if (
+    event.key !== " " || event.defaultPrevented || event.nativeEvent.isComposing ||
+    event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
+  ) return
+  const item = event.target
+  if (!(item instanceof HTMLElement) || item !== item.ownerDocument.activeElement ||
+    !item.matches(enabledItem) || item.hasAttribute("aria-haspopup")) return
+  event.preventDefault()
+  event.stopPropagation()
+  if (!event.repeat) item.click()
+}
+
 type MenuTriggerProps = {
   onKeyDown: React.KeyboardEventHandler<HTMLElement>
   ref: React.RefCallback<HTMLElement>
@@ -50,11 +66,7 @@ export function MenuButton({
     if (disabled) setLocalOpen(false)
   }, [disabled])
 
-  const onKeyDown = useMenuTriggerKeys(
-    isOpen,
-    menuId,
-    ':is([role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]):not(:disabled):not([aria-disabled="true"])'
-  )
+  const onKeyDown = useMenuTriggerKeys(isOpen, menuId, enabledItem)
 
   const changeOpen = (next: boolean) => {
     if (open === undefined) setLocalOpen(next)
@@ -95,6 +107,7 @@ export function MenuButton({
         },
         onKeyDown: (event) => {
           menu.onKeyDown?.(event)
+          activateOnSpace(event)
           dismissMenuOnKeyDown(event, () => {
             focusTrigger()
             changeOpen(false)
