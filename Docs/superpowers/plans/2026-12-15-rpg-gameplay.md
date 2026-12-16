@@ -4,9 +4,9 @@
 **Architecture** — Extend the existing RPGService, per-owner RPGRepository, FastAPI and MCP tools. Keep native chat in charge of conversation history.
 **Tech stack** — Python 3.12, pytest, SQLite, FastAPI, React, Vitest and Playwright.
 **Spec** — [RPG gameplay](../../Design/RPG-gameplay.md).
-**ADR check** — ADR required: yes. [ADR-333](../../ADR/333-rpg-session-continuation.md) defines the baseline required for deterministic replay. ADR-069 governs API generation.
+**ADR check** — ADR required: yes. [ADR-336](../../ADR/336-rpg-session-continuation.md) defines the baseline required for deterministic replay. ADR-069 governs API generation.
 
-## Stage 1 — Campaign continuity (TASK-16461)
+## Stage 1 — Campaign continuity (TASK-16476)
 
 Status: Complete
 
@@ -15,7 +15,7 @@ Status: Complete
 - [x] In `core/DB_Management/RPG_DB.py`, resolve the source after replay detection. Validate ownership, campaign, adapter and version, persist the projected state at version zero, and replay subsequent events over that baseline. Use `GET /sessions/{id}/snapshot?version=0` to check provenance.
 - [x] Verify 201, 404, 409, 422 and same-key retry behavior in `tests/RPG/test_rpg_api.py`. Run the RPG tests and Bandit. Regenerate the API contract before committing.
 
-## Stage 2 — Chat integration (TASK-16462)
+## Stage 2 — Chat integration (TASK-16477)
 
 Status: Complete
 
@@ -42,7 +42,7 @@ Status: Complete
 
 Follow the remaining task dependencies, one tested increment per feature. Start with the workspace, then character sheets, GM turns and encounters. Continue through summaries, custom systems, multiplayer and tabletop. Each has its own acceptance tests in Backlog. Design the shared ownership boundary before implementing multiplayer. Verify the browser flow, model receipts and per-account server permissions. The Chromium workflow runs with a mocked API. Separate FastAPI tests exercise the server with mocked model output and multiple test principals. A single end-to-end deployment with two live accounts remains unverified.
 
-ADR check — ADR required: yes. [ADR-334](../../ADR/334-rpg-roleplay-link.md) defines explicit consent and receipt ownership for linked turns. [ADR-335](../../ADR/335-rpg-explicit-party-projection.md) defines membership and the shared view.
+ADR check — ADR required: yes. [ADR-337](../../ADR/337-rpg-roleplay-link.md) defines explicit consent and receipt ownership for linked turns. [ADR-338](../../ADR/338-rpg-explicit-party-projection.md) defines membership and the shared view.
 
 ### Workspace (TASK-16465)
 
@@ -66,3 +66,13 @@ ADR check — ADR required: yes. [ADR-334](../../ADR/334-rpg-roleplay-link.md) d
 ### Workspace verification
 
 Chromium exercised keyboard entry at a 390-pixel viewport, saved a note and a character token, and verified their positions after reload. The component suites cover each workspace tool. Server tests cover separate player stores, conflicting actions through independent database connections, hidden tokens, replay and revocation. The linked chat tests use a mock model.
+
+## Integration with dev and live play
+
+ADR required: no. The integration preserves the proposed RPG decisions and the accepted decisions on dev. ADR-059 and ADR-084 govern task editing and uniqueness. ADR-069 governs the API contract.
+
+| Stage | Goal and verification | Status |
+| --- | --- | --- |
+| TASK-16473 | Merge the fetched dev revision into the local RPG branch and check both parents. | In progress |
+| TASK-16474 | Keep upstream decisions intact, repair RPG references and check the task IDs and API contract. | In progress |
+| TASK-16475 | Exercise a GM and player on a running multi-user server, including reconnection, movement and revocation. | Pending |

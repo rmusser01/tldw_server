@@ -1,7 +1,7 @@
 ---
 id: TASK-16474
 title: RPG integration 2 - Resolve dev conflicts and validate shared contracts
-status: To Do
+status: In Progress
 labels:
 - rpg
 - integration
@@ -25,6 +25,7 @@ Resolve file conflicts and overlapping task and ADR identifiers without replacin
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR required: no. Preserve the existing decisions and use ADR-059, ADR-069 and ADR-084 for task and API consistency.
+The index has a merge conflict. Preserve accepted decisions 333 and 334. RPG proposals will use free identifiers. TASK-16461 overlaps dev and two further task IDs overlap open PRs. Renumber the three local RPG items with backlog-py, then update references.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

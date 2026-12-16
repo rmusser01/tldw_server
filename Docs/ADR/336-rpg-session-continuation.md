@@ -1,10 +1,10 @@
-# ADR-333: RPG session continuation
+# ADR-336: RPG session continuation
 
 **Status:** Proposed
 **Date:** 2026-12-15
 **Backfilled from:** not backfilled
 **Decision owner:** RPG maintainers (proposed for review)
-**Related task:** TASK-16461
+**Related task:** TASK-16476
 **Related spec/plan:** [Gameplay](../Design/RPG-gameplay.md) and [implementation plan](../superpowers/plans/2026-12-15-rpg-gameplay.md)
 
 ## Decision

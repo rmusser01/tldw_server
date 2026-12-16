@@ -209,9 +209,11 @@ The proposed persona robustness recipe contract covers admission, trace identity
 | [ADR-324](324-dev-pr-backend-static-ratchets.md) | Proposed | Amend ADR-106 dev PR backend sanity checks to enforce blocking diff-gated `ruff`/`mypy` ratchets and the bare-Python pure-AST lint suite shared with `run_local_ci.py`. |
 | [ADR-325](325-frontend-hooks-monolith-and-strict-ts-ratchets.md) | Proposed | Promote React hooks and `no-explicit-any` to ratcheted ESLint errors, enforce tight auto-shrink ceilings on `frozenUiFiles`, and require `strict: true` TypeScript on newly added frontend source files. |
 | [ADR-332](332-prompt-studio-four-variant-scoring.md) | Proposed | Compare two saved versions with identical training examples in one Studio job and recommend only from complete four-way evidence. |
-| [ADR-333](333-rpg-session-continuation.md) | Proposed | Continue an owned RPG session from an immutable, independent version-zero baseline. |
-| [ADR-334](334-rpg-roleplay-link.md) | Proposed | Require explicit session context on linked roleplay turns. |
-| [ADR-335](335-rpg-explicit-party-projection.md) | Proposed | Keep shared RPG play separate from private GM history with explicit session grants. |
+| [ADR-333](333-visual-state-tool.md) | Accepted | Negotiate scoped, ephemeral provider expressions for opted-in native character streams. |
+| [ADR-334](334-persona-shell-links.md) | Accepted | Require explicit authenticated, per-view links for Persona shell reactions to character chats. |
+| [ADR-336](336-rpg-session-continuation.md) | Proposed | Continue an owned RPG session from an immutable, independent version-zero baseline. |
+| [ADR-337](337-rpg-roleplay-link.md) | Proposed | Require explicit session context on linked roleplay turns. |
+| [ADR-338](338-rpg-explicit-party-projection.md) | Proposed | Keep shared RPG play separate from private GM history with explicit session grants. |
 
 The original backfill inventory is [the 2026-06-03 decision inventory](inventory/2026-06-03-decision-inventory.md). See the [2026-09-25 reconciliation](inventory/2026-09-25-decision-inventory-reconciliation.md) for current dispositions of its unresolved rows.
 

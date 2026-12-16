@@ -6,7 +6,7 @@ labels:
 - rpg
 - P2
 dependencies:
-- TASK-16470
+- TASK-16478
 references:
 - Docs/superpowers/plans/2026-12-15-rpg-gameplay.md
 - Docs/Design/RPG-gameplay.md
@@ -29,8 +29,8 @@ Share campaigns with distinct player and GM permissions while keeping GM informa
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 RPG gameplay roadmap step 11 of 12. Dependencies track the requested delivery order.
-ADR assessment: New ADR required. Docs/ADR/335-rpg-explicit-party-projection.md will document GM-owned storage, session grants, explicit shared state and player permissions. Plan: Docs/superpowers/plans/2026-12-15-rpg-gameplay.md. Design: Docs/Design/RPG-gameplay.md.
-ADR required and proposed in Docs/ADR/335-rpg-explicit-party-projection.md. Verification: Three domain tests including a two-connection race, a three-principal authenticated route test with isolated stores and mocked account lookup, and 89 UI tests passed. Strict diagnostics clean across 23 files. Bandit, Ruff and lint clean. No real invitations sent.
+ADR assessment: New ADR required. Docs/ADR/338-rpg-explicit-party-projection.md will document GM-owned storage, session grants, explicit shared state and player permissions. Plan: Docs/superpowers/plans/2026-12-15-rpg-gameplay.md. Design: Docs/Design/RPG-gameplay.md.
+ADR required and proposed in Docs/ADR/338-rpg-explicit-party-projection.md. Verification: Three domain tests including a two-connection race, a three-principal authenticated route test with isolated stores and mocked account lookup, and 89 UI tests passed. Strict diagnostics clean across 23 files. Bandit, Ruff and lint clean. No real invitations sent.
 Follow-up with TASK-16472. Active GM sessions refresh automatically. Guests see public actors and speakers by name. A denied write rechecks access while allowing read-only accounts to stay at the table. Verified with the six party and tabletop tests plus the shared view and workspace component suites.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 

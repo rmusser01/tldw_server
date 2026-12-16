@@ -1,4 +1,4 @@
-# ADR-335 — Separate shared play from the GM's private RPG session
+# ADR-338 — Separate shared play from the GM's private RPG session
 
 **Status:** Proposed
 **Date:** 2026-12-15

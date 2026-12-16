@@ -1,7 +1,7 @@
 ---
 id: TASK-16475
 title: RPG integration 3 - Run live multiplayer with two accounts
-status: To Do
+status: In Progress
 labels:
 - rpg
 - uat
@@ -25,6 +25,7 @@ Exercise the integrated RPG with a GM and player against an isolated live server
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR required: no. Verify the existing RPG shared view decision with live test accounts and record any gaps.
+Live profile on loopback using the integrated FastAPI and Next.js sources and isolated development SQLite storage. Use two disposable non-admin accounts, explicit RPG permissions and a GM-only campaign management grant.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
