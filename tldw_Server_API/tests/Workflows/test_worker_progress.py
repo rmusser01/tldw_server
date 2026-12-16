@@ -5,6 +5,7 @@ import threading
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import psycopg
 import pytest
 
 from tldw_Server_API.app.services import workflows_artifact_gc_service as gc
@@ -118,7 +119,7 @@ async def test_cancelling_sweep_releases_postgres_connection_without_next_vacuum
         loop.call_soon_threadsafe(entered.set)
         resume.wait(3)
 
-    conn = SimpleNamespace(cursor=lambda: SimpleNamespace(execute=execute), autocommit=False)
+    conn = SimpleNamespace(cursor=lambda: SimpleNamespace(execute=execute), autocommit=False, commit=Mock())
     backend = SimpleNamespace(
         connect=lambda: conn, escape_identifier=str, disconnect=lambda _: loop.call_soon_threadsafe(released.set)
     )
@@ -136,5 +137,54 @@ async def test_cancelling_sweep_releases_postgres_connection_without_next_vacuum
         resume.set()
     await asyncio.wait_for(released.wait(), 3)
     assert queries == ["VACUUM ANALYZE workflows"]
+    conn.commit.assert_called_once_with()
     assert conn.autocommit is False
     db.close.assert_not_called()
+
+
+def test_postgres_vacuum_after_session_setup(pg_database_config, tmp_path, monkeypatch):
+    """The real PostgreSQL backend runs session setup before returning a connection."""
+    from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+
+    backend = DatabaseBackendFactory.create_backend(pg_database_config)
+    db = maintenance.create_workflows_database(db_path=tmp_path / "unused.db", backend=backend)
+    disconnect = Mock(wraps=backend.disconnect)
+    monkeypatch.setattr(backend, "disconnect", disconnect)
+    try:
+        maintenance._vacuum_postgres_workflow_tables(db, lambda: False)
+        disconnect.assert_called_once()
+        assert disconnect.call_args.args[0].closed  # nosec B101 - test the dedicated connection lifetime
+    finally:
+        backend.get_pool().close_all()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("worker", ["vacuum", "gc"])
+async def test_postgres_driver_error_waits_for_next_sweep(monkeypatch, worker):
+    """A temporary driver failure must neither kill the worker nor prompt a busy retry."""
+    stop = asyncio.Event()
+    pauses = []
+    error = psycopg.OperationalError("connection interrupted")
+    backend = SimpleNamespace(connect=Mock(side_effect=error))
+    db = SimpleNamespace(backend=backend, backend_type=maintenance.BackendType.POSTGRESQL)
+    monkeypatch.setattr(maintenance, "get_content_backend_instance", lambda: backend)
+    monkeypatch.setattr(maintenance, "create_workflows_database", lambda backend: db)
+    monkeypatch.setenv("WORKFLOWS_POSTGRES_VACUUM", "true")
+    monkeypatch.setenv("WORKFLOWS_DB_MAINTENANCE_INTERVAL_SEC", "17")
+    monkeypatch.setenv("WORKFLOWS_ARTIFACT_GC_INTERVAL_SEC", "17")
+    db.list_artifacts_older_than = Mock(side_effect=error)
+
+    async def pause(waiter, timeout):
+        waiter.close()
+        pauses.append(timeout)
+        if len(pauses) == 2:
+            stop.set()
+
+    monkeypatch.setattr(asyncio, "wait_for", pause)
+    if worker == "vacuum":
+        await maintenance.run_workflows_db_maintenance(stop)
+        assert backend.connect.call_count == 2  # nosec B101 - test one attempt per sweep
+    else:
+        await gc.run_workflows_artifact_gc_worker(stop)
+        assert db.list_artifacts_older_than.call_count == 2  # nosec B101 - test one attempt per sweep
+    assert pauses == [17, 17]  # nosec B101 - test configured backoff

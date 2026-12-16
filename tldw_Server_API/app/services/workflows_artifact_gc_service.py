@@ -12,6 +12,7 @@ from sqlite3 import Error as SQLiteError
 from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
+from tldw_Server_API.app.core.DB_Management.jobs_exception_policy import _PG_ERRORS
 from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
 from tldw_Server_API.app.services import workflows_db_maintenance as maintenance
 
@@ -19,6 +20,7 @@ _PAGE_SIZE = 100
 
 _GC_NONCRITICAL_EXCEPTIONS = (
     BackendDatabaseError,
+    *_PG_ERRORS,
     AttributeError,
     OSError,
     RuntimeError,

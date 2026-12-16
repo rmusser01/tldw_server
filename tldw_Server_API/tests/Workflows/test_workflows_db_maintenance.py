@@ -21,6 +21,9 @@ async def test_postgres_maintenance_vacuums_only_workflow_tables_without_transac
         autocommit = False
         closed = False
 
+        def commit(self) -> None:
+            """Complete the simulated session setup."""
+
         def cursor(self) -> _Cursor:
             return _Cursor()
 

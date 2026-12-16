@@ -19,12 +19,14 @@ from tldw_Server_API.app.core.DB_Management.DB_Manager import (
     create_workflows_database,
     get_content_backend_instance,
 )
+from tldw_Server_API.app.core.DB_Management.jobs_exception_policy import _PG_ERRORS
 from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
 from tldw_Server_API.app.core.testing import is_truthy
 
 _WORKFLOWS_DB_MAINTENANCE_NONCRITICAL_EXCEPTIONS = (
     AttributeError,
     BackendDatabaseError,
+    *_PG_ERRORS,
     ConnectionError,
     OSError,
     RuntimeError,
@@ -89,19 +91,26 @@ def _vacuum_postgres_workflow_tables(db: WorkflowsDatabase, stopping: Callable[[
     if backend is None:
         return
     conn = backend.connect()
-    old_autocommit = getattr(conn, "autocommit", False)
     try:
-        with contextlib.suppress(_WORKFLOWS_DB_MAINTENANCE_NONCRITICAL_EXCEPTIONS):
+        if stopping():
+            return
+        # connect() applies session settings in a transaction on this dedicated
+        # connection. VACUUM needs those settings committed before autocommit.
+        old_autocommit = conn.autocommit
+        if not old_autocommit:
+            conn.commit()
             conn.autocommit = True
-        cursor = conn.cursor()
-        ident = backend.escape_identifier
-        for table_name in _POSTGRES_WORKFLOW_VACUUM_TABLES:
-            if stopping():
-                return
-            cursor.execute(f"VACUUM ANALYZE {ident(table_name)}")
+        try:
+            cursor = conn.cursor()
+            ident = backend.escape_identifier
+            for table_name in _POSTGRES_WORKFLOW_VACUUM_TABLES:
+                if stopping():
+                    return
+                cursor.execute(f"VACUUM ANALYZE {ident(table_name)}")
+        finally:
+            if not old_autocommit:
+                conn.autocommit = False
     finally:
-        with contextlib.suppress(_WORKFLOWS_DB_MAINTENANCE_NONCRITICAL_EXCEPTIONS):
-            conn.autocommit = old_autocommit
         backend.disconnect(conn)
 
 
