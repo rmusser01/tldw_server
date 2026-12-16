@@ -121,13 +121,15 @@ class RunDispatch:
             }
 
     def renew(self, run_id: str, token: str) -> bool:
+        # A remote cancellation stops execution. Keep the lease while delivering
+        # terminal callbacks, including a cancellation event already reserved.
         now = time.time()
         with self.transaction() as conn:
             return bool(
                 conn.execute(
                     """UPDATE evaluation_run_dispatch SET available_at = ?
                    WHERE run_id = ? AND token = ? AND available_at > ?
-                     AND EXISTS (SELECT 1 FROM evaluation_runs WHERE id = ? AND status IN ('pending', 'running'))""",
+                     AND (notified OR EXISTS (SELECT 1 FROM evaluation_runs WHERE id = ? AND status <> 'cancelled'))""",
                     (now + LEASE_SECONDS, run_id, token, now, run_id),
                 ).rowcount
             )

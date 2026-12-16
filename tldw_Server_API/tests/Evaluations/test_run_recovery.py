@@ -215,3 +215,99 @@ async def test_scanner_allows_original_handoff_with_request_only_key(reopen):
     assert await reopen().recover_pending_runs() == 0
     assert await dispatch_run(service, run["id"], request_config=config)
     assert service.db.get_run(run["id"])["status"] == "completed"
+
+
+@pytest.mark.parametrize("event", [WebhookEvent.EVALUATION_COMPLETED, WebhookEvent.EVALUATION_CANCELLED])
+async def test_terminal_delivery_survives_lease_renewal(reopen, monkeypatch, event):
+    from tldw_Server_API.app.core.Evaluations import run_recovery
+
+    service = reopen()
+    with patch.object(asyncio, "create_task", side_effect=lambda coro: coro.close()):
+        run = await accept(service)
+    if event == WebhookEvent.EVALUATION_CANCELLED:
+        service.db.update_run_status(run["id"], "cancelled")
+    monkeypatch.setattr(run_recovery, "LEASE_SECONDS", 0.03)
+    monkeypatch.setattr(service.runner, "_send_webhook", AsyncMock())
+    delivered = []
+    heartbeat = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    renew = run_recovery.RunDispatch.renew
+
+    def observe_renewal(repo, run_id, token):
+        renewed = renew(repo, run_id, token)
+        loop.call_soon_threadsafe(heartbeat.set)
+        return renewed
+
+    async def deliver(**kwargs):
+        if kwargs["event"] == event:
+            for _ in range(2):
+                heartbeat.clear()
+                await heartbeat.wait()
+            delivered.append(kwargs["evaluation_id"])
+
+    monkeypatch.setattr(run_recovery.RunDispatch, "renew", observe_renewal)
+    monkeypatch.setattr(service.webhook_manager, "send_webhook", deliver)
+    async with asyncio.timeout(5):
+        await service.recover_pending_runs()
+    assert delivered == [run["id"]]  # nosec B101 - pytest verifies one terminal delivery.
+    assert await reopen().recover_pending_runs() == 0  # nosec B101 - pytest verifies no duplicate delivery.
+
+
+async def test_remote_cancel_still_interrupts_active_runner(reopen, monkeypatch):
+    from tldw_Server_API.app.core.Evaluations import run_recovery
+
+    service = reopen()
+    monkeypatch.setattr(run_recovery, "LEASE_SECONDS", 0.03)
+    started = asyncio.Event()
+
+    async def evaluate(**kwargs):
+        started.set()
+        await asyncio.Future()
+
+    monkeypatch.setattr(service.runner, "_eval_exact_match", evaluate)
+    run = await accept(service)
+    task = service.runner.running_tasks[run["id"]]
+    async with asyncio.timeout(5):
+        await started.wait()
+        assert reopen().db.update_run_status(run["id"], "cancelled")  # nosec B101 - pytest verifies remote cancellation persisted.
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.shield(task)
+    assert task.cancelled()  # nosec B101 - pytest verifies active execution interrupted.
+    assert await reopen().recover_pending_runs() == 1  # nosec B101 - pytest verifies cancellation event recovered.
+    assert service.db.get_run(run["id"])["status"] == "cancelled"  # nosec B101 - pytest verifies terminal state preserved.
+
+
+async def test_postgres_worker_ignores_cached_sqlite_service(reopen, monkeypatch, request, pg_database_config):
+    from tldw_Server_API.app.core.DB_Management import DB_Manager, content_backend
+    from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+    from tldw_Server_API.app.core.Evaluations import run_recovery
+
+    sqlite_service = reopen()
+    monkeypatch.setattr(services, "_service_instance", sqlite_service)
+    with patch.object(asyncio, "create_task", side_effect=lambda coro: coro.close()):
+        old_run = await accept(sqlite_service)
+    monkeypatch.setattr(sqlite_service.runner, "_send_webhook", AsyncMock())
+    backend = DatabaseBackendFactory.create_backend(pg_database_config)
+    request.addfinalizer(backend.get_pool().close_all)
+    monkeypatch.setattr(content_backend, "get_content_backend", lambda config: backend)
+    monkeypatch.setattr(DB_Manager, "_ensure_content_backend_loaded", lambda: backend)
+    postgres_service = reopen()
+    evaluation = postgres_service.db.create_evaluation("resume", "exact_match", {}, created_by="17")
+    with patch.object(asyncio, "create_task", side_effect=lambda coro: coro.close()):
+        run = await postgres_service.create_run(
+            evaluation, "test", dataset_override={"samples": SAMPLES}, created_by="17"
+        )
+    stop = asyncio.Event()
+    recover = run_recovery.recover_pending_runs
+
+    async def one_scan(service, stop_event):
+        try:
+            return await recover(service, stop_event)
+        finally:
+            stop.set()
+
+    monkeypatch.setattr(run_recovery, "recover_pending_runs", one_scan)
+    async with asyncio.timeout(8):
+        await run_recovery.run_recovery_worker(stop)
+    assert sqlite_service.db.get_run(old_run["id"])["status"] == "pending"  # nosec B101 - pytest verifies inactive store untouched.
+    assert postgres_service.db.get_run(run["id"])["status"] == "completed"  # nosec B101 - pytest verifies active store drained.

@@ -206,29 +206,36 @@ async def run_recovery_worker(stop_event: asyncio.Event) -> None:
     from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
     from tldw_Server_API.app.core.DB_Management.content_backend import get_content_backend
 
-    from .unified_evaluation_service import UnifiedEvaluationService, get_unified_evaluation_service
+    from .unified_evaluation_service import UnifiedEvaluationService
 
     while not stop_event.is_set():
         try:
             backend = await asyncio.to_thread(lambda: get_content_backend(load_comprehensive_config()))
             if backend and backend.backend_type == BackendType.POSTGRESQL:
-                service = await asyncio.to_thread(get_unified_evaluation_service)
-                await recover_pending_runs(service, stop_event)
+                paths: list[str | None] = [None]
             else:
-                for path in await asyncio.to_thread(lambda: list(pending_sqlite_files())):
-                    if stop_event.is_set():
-                        break
+                paths = await asyncio.to_thread(lambda: [str(path) for path in pending_sqlite_files()])
+            for path in paths:
+                if stop_event.is_set():
+                    break
+                try:
+                    # A cached service may still point at a store from before a config reload.
+                    if path is None:
+                        service = await asyncio.to_thread(UnifiedEvaluationService)
+                    else:
+                        service = await asyncio.to_thread(UnifiedEvaluationService, path)
                     try:
-                        service = await asyncio.to_thread(UnifiedEvaluationService, str(path))
-                        try:
-                            await service.initialize()
-                            await recover_pending_runs(service, stop_event)
-                        finally:
-                            await service.shutdown()
-                            if service.webhook_manager:
-                                service.webhook_manager.db_adapter.close()
-                    except Exception:  # noqa: BLE001 - an unavailable user store cannot block other users
-                        logger.warning("Could not resume one evaluation store")
+                        if service.db.backend is not backend or service.runner.db.backend is not backend:
+                            logger.warning("Evaluations backend changed during recovery scan")
+                            break
+                        await service.initialize()
+                        await recover_pending_runs(service, stop_event)
+                    finally:
+                        await service.shutdown()
+                        if service.webhook_manager:
+                            service.webhook_manager.db_adapter.close()
+                except Exception:  # noqa: BLE001 - an unavailable user store cannot block other users
+                    logger.warning("Could not resume one evaluation store")
         except Exception:  # noqa: BLE001 - retry an unavailable content store on the next pass
             logger.warning("Could not scan evaluation runs for recovery")
         with suppress(asyncio.TimeoutError):
