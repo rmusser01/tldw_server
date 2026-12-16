@@ -120,13 +120,16 @@ def test_verified_benchmark_is_not_advertised_without_the_shipped_archive(monkey
 
 
 def test_remote_csv_keeps_embedded_line_breaks_and_closes_the_response(monkeypatch):
+    from contextlib import closing
+    from unittest.mock import Mock
+
     from tldw_Server_API.app.core.Evaluations import benchmark_loaders
 
-    closed = []
-    response = SimpleNamespace(text='problem,answer\r\nExample,"One\r\nTwo"\r\n', close=lambda: closed.append(True))
-    monkeypatch.setattr(benchmark_loaders, "fetch", lambda **_kwargs: response)
+    response = Mock(is_redirect=False, headers={})
+    response.iter_bytes.return_value = iter([b'problem,answer\r\nExample,"One\r', b'\nTwo"\r\n'])
+    monkeypatch.setattr(benchmark_loaders, "stream_response", lambda **kwargs: closing(response))
     assert DatasetLoader.load_csv("https://benchmark.invalid/example.csv") == [{"problem": "Example", "answer": "One\r\nTwo"}]
-    assert closed == [True]
+    response.close.assert_called_once_with()
 
 
 def test_custom_benchmark_loads_its_registered_format_and_source(monkeypatch, tmp_path):
@@ -174,7 +177,7 @@ def test_local_and_zipped_csv_preserve_embedded_line_breaks(tmp_path):
 
     expected = [{"problem": "Example", "answer": "One\r\nTwo"}]
     assert DatasetLoader.load_csv(str(local)) == expected
-    assert BenchmarkDatasetLoader.load_simpleqa(str(archived)) == expected
+    assert BenchmarkDatasetLoader.load_simpleqa(str(archived)) == [{**expected[0], "question": "Example"}]
 
 
 def test_gpqa_diamond_loads_its_config_and_shapes_the_choices(monkeypatch):

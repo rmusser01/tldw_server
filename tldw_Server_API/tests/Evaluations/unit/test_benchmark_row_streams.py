@@ -273,6 +273,27 @@ async def test_cancelled_run_stops_reading_and_retains_worker_until_exit(endpoin
     assert consumed == [0] and closed.is_set()
 
 
+def test_qa_recipe_uses_declared_format_for_alternate_source(tmp_path):
+    """A registry can refer to CSV exports whose filenames have another suffix."""
+    registry = benchmark_registry.BenchmarkRegistry()
+    registry.register(
+        benchmark_registry.BenchmarkConfig.from_dict(
+            {
+                "name": "other_qa",
+                "description": "test",
+                "evaluation_type": "qa_evaluation",
+                "dataset_source": str(tmp_path / "original.csv"),
+                "dataset_format": "csv",
+                "sampling": {"max_questions": 1},
+            }
+        )
+    )
+    export = tmp_path / "alternate.data"
+    export.write_text("question;answer\nfirst;one\nsecond;two\n", encoding="utf-8")
+    rows = loaders.load_benchmark_dataset("other_qa", source=str(export), registry=registry, delimiter=";", limit=1)
+    assert rows == [{"question": "first", "answer": "one"}]
+
+
 def test_ordered_qa_recipe_stops_after_filtered_prefix(registry, tmp_path, monkeypatch):
     from tldw_Server_API.app.core.Evaluations import qa_recipe_runner
 

@@ -25,7 +25,7 @@ from tldw_Server_API.app.core.http_client import DEFAULT_MAX_REDIRECTS, stream_r
 from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import BoundedDaemonPool, await_bounded_daemon_with_timeout
 
 if TYPE_CHECKING:
-    from tldw_Server_API.app.core.Evaluations.benchmark_registry import BenchmarkConfig
+    from tldw_Server_API.app.core.Evaluations.benchmark_registry import BenchmarkConfig, BenchmarkRegistry
 
 _LOADER_POOL = BoundedDaemonPool(4)
 _MAX_JSON_BYTES = 64 * 1024 * 1024
@@ -380,21 +380,24 @@ def iter_benchmark_dataset(
     source: str | None = None,
     *,
     config: BenchmarkConfig | None = None,
+    registry: BenchmarkRegistry | None = None,
     filter_categories: Sequence[str] | None = None,
     delimiter: str = ",",
     subset: str = "diamond",
     stop: threading.Event | None = None,
 ) -> Generator[dict[str, Any], None, None]:
     """Resolve the registered source once and filter normalized records in input order."""
+    from tldw_Server_API.app.core.Evaluations.benchmark_recipes import QARecipe, SimpleQARecipe
     from tldw_Server_API.app.core.Evaluations.benchmark_registry import get_registry
 
     if config is None:
-        config = get_registry().get("gpqa_diamond" if benchmark_name == "gpqa" else benchmark_name)
+        active_registry = registry if registry is not None else get_registry()
+        config = active_registry.get("gpqa_diamond" if benchmark_name == "gpqa" else benchmark_name)
     if not source:
         if not config:
             return
         source = config.dataset_source
-    if config and source == config.dataset_source:
+    if config and (source == config.dataset_source or isinstance(config.recipe, (QARecipe, SimpleQARecipe))):
         data_format = config.dataset_format
     else:
         data_format = Path(urlsplit(source).path).suffix[1:].lower()
