@@ -51,6 +51,7 @@ from tldw_Server_API.app.core.External_Sources.policy import (
     get_default_policy_from_env,
 )
 from tldw_Server_API.app.core.config import settings
+from tldw_Server_API.app.core.exceptions import ConnectorServiceError
 from tldw_Server_API.app.core.http_client import RetryPolicy as _RetryPolicy
 from tldw_Server_API.app.core.Logging.log_context import ensure_request_id, ensure_traceparent, get_ps_logger
 from tldw_Server_API.app.core.testing import env_flag_enabled
@@ -628,14 +629,17 @@ async def oauth_callback(
     if not ok:
         raise HTTPException(status_code=403, detail=why or "Account not permitted by org policy")
 
-    acct = await _connectors_service.create_account(
-        db,
-        user_id=user_id,
-        provider=provider,
-        display_name=str(tokens.get("display_name") or tokens.get("workspace_name") or f"{provider.title()} Account"),
-        email=acct_email or tokens.get("email"),
-        tokens=tokens,
-    )
+    try:
+        acct = await _connectors_service.create_account(
+            db,
+            user_id=user_id,
+            provider=provider,
+            display_name=str(tokens.get("display_name") or tokens.get("workspace_name") or f"{provider.title()} Account"),
+            email=acct_email or tokens.get("email"),
+            tokens=tokens,
+        )
+    except ConnectorServiceError:
+        raise HTTPException(status_code=503, detail="Connector credential storage unavailable") from None
     return ConnectorAccount(
         id=int(acct.get("id")),
         provider=provider, display_name=str(acct.get("display_name")),
@@ -679,7 +683,10 @@ async def browse_provider_sources(
 ) -> ConnectorBrowseResponse:
     provider = _ensure_connector_provider_enabled(provider)
     user_id = _get_user_id(principal)
-    tokens = await _connectors_service.get_account_tokens(db, user_id, account_id)
+    try:
+        tokens = await _connectors_service.get_account_tokens(db, user_id, account_id)
+    except ConnectorServiceError:
+        raise HTTPException(status_code=503, detail="Connector credentials unavailable") from None
     acct = await _connectors_service.get_account_for_user(db, user_id, account_id) or {}
     if not tokens:
         raise HTTPException(status_code=404, detail="Account not found")
