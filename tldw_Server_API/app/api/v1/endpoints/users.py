@@ -104,6 +104,7 @@ from tldw_Server_API.app.services.storage_quota_service import (
     quota_view,
     with_resolved_storage_quota,
 )
+import tldw_Server_API.app.services.auth_service as _auth_service
 
 _USERS_AUDIT_EXCEPTIONS = (
     AttributeError,
@@ -272,6 +273,7 @@ async def _resolve_user_context(
     principal: AuthPrincipal,
     *,
     allow_missing: bool = False,
+    write_conn: Any = None,
 ) -> dict[str, Any]:
     user_id = _principal_user_id(principal)
     fallback: dict[str, Any] = {
@@ -286,12 +288,17 @@ async def _resolve_user_context(
         "created_at": datetime.utcnow(),
         "last_login": None,
     }
-    repo = await _users_repo.AuthnzUsersRepo.from_pool()
-    user = await repo.get_user_by_id(user_id)
+    if write_conn is not None:
+        user = await _auth_service.fetch_profile_write_user(write_conn, user_id)
+    else:
+        repo = await _users_repo.AuthnzUsersRepo.from_pool()
+        user = await repo.get_user_by_id(user_id)
     if not user:
         if allow_missing:
             return fallback
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+    if write_conn is not None:
+        return user
     user_dict = dict(user)
     user_dict.pop("password_hash", None)
     return await with_resolved_storage_quota({**fallback, **user_dict})
@@ -301,6 +308,7 @@ async def _require_principal_active_verified(
     principal: AuthPrincipal,
     *,
     allow_missing_single_user: bool = True,
+    write_conn: Any = None,
 ) -> dict[str, Any]:
     """
     Resolve user context from principal and enforce active/verified account state.
@@ -309,7 +317,7 @@ async def _require_principal_active_verified(
     have a persisted users table row; allow fallback context only for that case.
     """
     allow_missing = bool(allow_missing_single_user and _principal_model.is_single_user_principal(principal))
-    user_context = await _resolve_user_context(principal, allow_missing=allow_missing)
+    user_context = await _resolve_user_context(principal, allow_missing=allow_missing, write_conn=write_conn)
     _require_active_verified_user(user_context)
     return user_context
 
@@ -553,7 +561,7 @@ async def update_current_user_profile(
             errors=[UserProfileErrorDetail(key="updates", message="missing")],
         )
 
-    user_context = await _resolve_user_context(principal)
+    user_context = await _resolve_user_context(principal, write_conn=db)
     _require_active_verified_user(user_context)
     user_id = int(user_context["id"])
     db_pool = await _database.get_db_pool()
@@ -771,26 +779,11 @@ async def change_password(
         HTTPException: 401 if current password is incorrect, 400 if new password is weak
     """
     try:
-        user_context = await _require_principal_active_verified(principal)
+        user_context = await _require_principal_active_verified(principal, write_conn=db)
         user_id = int(user_context["id"])
         await account_lock.assert_identity_write_allowed(db, user_id, is_postgres=await _database.is_postgres_backend())
-        # Prefer the request-scoped DB transaction for compatibility with legacy
-        # tests that override get_db_transaction.
         password_hash = await _fetch_password_hash_for_user(db, user_id)
-        user_row: dict[str, Any] = {}
-        try:
-            users_repo = await _users_repo.AuthnzUsersRepo.from_pool()
-            fetched_row = await users_repo.get_user_by_id(user_id)
-            if isinstance(fetched_row, dict):
-                user_row = dict(fetched_row)
-                if not password_hash and user_row.get("password_hash"):
-                    password_hash = str(user_row.get("password_hash"))
-        except _USERS_ENDPOINT_EXCEPTIONS:
-            logger.debug("User repo lookup skipped for password change")
-
-        username = str(
-            user_row.get("username") or user_context.get("username") or principal.username or f"user-{user_id}"
-        )
+        username = str(user_context.get("username") or principal.username or f"user-{user_id}")
 
         if not password_hash:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")

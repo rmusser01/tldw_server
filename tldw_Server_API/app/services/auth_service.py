@@ -219,6 +219,16 @@ async def update_user_last_login(db, user_id: int, now: datetime | None = None) 
         raise
 
 
+async def fetch_profile_write_user(db: Any, user_id: int) -> dict[str, Any] | None:
+    """Read only self-write identity and eligibility on the caller's transaction."""
+    row = await _fetchrow(
+        db,
+        "SELECT id, username, email, is_active, is_verified FROM users WHERE id = $1",
+        user_id,
+    )
+    return dict(row) if row is not None else None
+
+
 async def fetch_active_user_by_id(db, user_id: int) -> dict[str, Any] | None:
     """Fetch an active user by id, normalized to dict, or None if not found."""
     try:

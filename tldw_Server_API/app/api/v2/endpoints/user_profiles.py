@@ -58,7 +58,7 @@ async def update_current_user_profile_v2(
     db: Any = Depends(get_db_transaction),
     command_service: ProfileCommandService = Depends(get_profile_command_service),
 ) -> UserProfileV2UpdateResponse | JSONResponse:
-    user_context = await _require_principal_active_verified(principal)
+    user_context = await _require_principal_active_verified(principal, write_conn=db)
     user_id = int(user_context["id"])
 
     command = ProfileUpdateCommand(
