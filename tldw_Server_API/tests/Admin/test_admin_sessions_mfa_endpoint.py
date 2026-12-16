@@ -24,9 +24,10 @@ class _LoggerStub:
 
 
 @pytest.mark.asyncio
-async def test_bulk_mfa_rejects_invalid_ids() -> None:
+@pytest.mark.parametrize("ids", ["1,abc,2", "²", " "])
+async def test_bulk_mfa_rejects_invalid_ids(ids: str) -> None:
     with pytest.raises(HTTPException) as exc_info:
-        await admin_sessions_mfa.admin_get_bulk_mfa_status(ids="1,abc,2", principal=object())
+        await admin_sessions_mfa.admin_get_bulk_mfa_status(ids=ids, principal=AuthPrincipal(kind="user", user_id=1))
 
     assert exc_info.value.status_code == 400
     assert exc_info.value.detail == "Invalid user IDs"
@@ -34,25 +35,37 @@ async def test_bulk_mfa_rejects_invalid_ids() -> None:
 
 @pytest.mark.asyncio
 async def test_bulk_mfa_returns_failed_ids_separately(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _fake_bulk(_principal: object, user_ids: list[int]) -> dict[int, bool]:
+        assert user_ids == [1, 2, 3]
+        return {1: True, 3: False}
+
+    monkeypatch.setattr(admin_sessions_mfa_service, "get_bulk_mfa_status", _fake_bulk)
+    result = await admin_sessions_mfa.admin_get_bulk_mfa_status(ids="1,2,01,3,2", principal=AuthPrincipal(kind="user", user_id=1))
+    assert result.mfa_status == {"1": True, "3": False}
+    assert result.failed_user_ids == [2]
+
+
+@pytest.mark.asyncio
+async def test_bulk_mfa_sanitizes_read_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     logger_stub = _LoggerStub()
 
-    async def _fake_get_user_mfa_status(_principal: object, user_id: int) -> dict[str, bool]:
-        if user_id == 1:
-            return {"enabled": True}
+    async def _unavailable(_principal: object, user_ids: list[int]) -> dict[int, bool]:
         raise RuntimeError("mfa lookup failed at /private/mfa.db")
 
     monkeypatch.setattr(admin_sessions_mfa, "logger", logger_stub)
-    monkeypatch.setattr(
-        admin_sessions_mfa.admin_sessions_mfa_service,
-        "get_user_mfa_status",
-        _fake_get_user_mfa_status,
-    )
+    monkeypatch.setattr(admin_sessions_mfa_service, "get_bulk_mfa_status", _unavailable)
+    result = await admin_sessions_mfa.admin_get_bulk_mfa_status(ids="2,1,2", principal=AuthPrincipal(kind="user", user_id=1))
+    assert result.mfa_status == {}
+    assert result.failed_user_ids == [2, 1]
+    assert logger_stub.warning_records == [("bulk MFA status: batch lookup failed", (), {})]
 
-    result = await admin_sessions_mfa.admin_get_bulk_mfa_status(ids="1,2", principal=object())
 
-    assert result.mfa_status == {"1": True}
-    assert result.failed_user_ids == [2]
-    assert logger_stub.warning_records == [("bulk MFA status: failed for user", (), {})]
+@pytest.mark.asyncio
+async def test_bulk_mfa_limits_inputs_before_deduplication() -> None:
+    with pytest.raises(HTTPException) as exc_info:
+        await admin_sessions_mfa.admin_get_bulk_mfa_status(ids="1," * 201, principal=AuthPrincipal(kind="user", user_id=1))
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.detail == "Too many user IDs"
 
 
 @pytest.mark.parametrize(
