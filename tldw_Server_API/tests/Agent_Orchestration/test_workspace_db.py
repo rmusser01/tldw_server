@@ -652,3 +652,74 @@ class TestProjectWorkspaceBinding:
         project = db.create_project(name="P1", workspace_id=ws.id)
         d = project.to_dict()
         assert d["workspace_id"] == ws.id
+
+
+def test_workspace_writes_strip_private_remote_fields(db):
+    """Non-discovery callers cannot retain userinfo through creation or refresh."""
+    raw = "https://reader:fixture-only@host.test/project.git"
+    workspace = db.create_workspace(name="Fixture", root_path="/fixture", git_remote_url=raw)
+    assert workspace.git_remote_url == "https://host.test/project.git"
+    conn = db._get_conn()
+    assert conn.execute("SELECT git_remote_url FROM acp_workspaces").fetchone()[0] == workspace.git_remote_url
+    updated = db.update_workspace_health(workspace.id, "healthy", git_remote_url=raw + "?q=fixture-only")
+    assert updated.git_remote_url == "https://host.test/project.git"
+    assert conn.execute("SELECT git_remote_url FROM acp_workspaces").fetchone()[0] == updated.git_remote_url
+
+
+def test_workspace_remote_upgrade_is_atomic_and_preserves_other_fields(tmp_path):
+    """A failed v5 rewrite must roll back both the rows and schema version."""
+    import sqlite3
+
+    db = OrchestrationDB(user_id=1, db_dir=tmp_path)
+    first = db.create_workspace(name="First", root_path="/first", git_current_branch="topic")
+    db.create_workspace(name="Second", root_path="/second")
+    conn = db._get_conn()
+    raw = "https://reader:fixture-only@host.test/repo.git"
+    conn.execute("UPDATE acp_workspaces SET git_remote_url = ?", (raw,))
+    conn.execute("PRAGMA user_version=5")
+    conn.execute(
+        "CREATE TRIGGER reject_change BEFORE UPDATE OF git_remote_url ON acp_workspaces "
+        "WHEN old.name = 'Second' BEGIN SELECT RAISE(ABORT, 'fixture failure'); END"
+    )
+    conn.commit()
+    db.close()
+
+    reopened = OrchestrationDB(user_id=1, db_dir=tmp_path)
+    try:
+        with pytest.raises(sqlite3.IntegrityError, match="fixture failure"):
+            reopened.list_workspaces()
+        conn = reopened._get_conn()
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert [r[0] for r in conn.execute("SELECT git_remote_url FROM acp_workspaces")] == [raw, raw]
+        conn.execute("DROP TRIGGER reject_change")
+        conn.commit()
+        rows = reopened.list_workspaces()
+        assert len(rows) == 2
+        assert {ws.git_remote_url for ws in rows} == {"https://host.test/repo.git"}
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == _SCHEMA_VERSION
+        assert [r[0] for r in conn.execute("SELECT git_remote_url FROM acp_workspaces")] == [
+            "https://host.test/repo.git",
+            "https://host.test/repo.git",
+        ]
+        migrated = reopened.get_workspace(first.id)
+        assert migrated.git_current_branch == "topic"
+        assert migrated.updated_at == first.updated_at
+    finally:
+        reopened.close()
+
+
+@pytest.mark.parametrize(
+    "remote, expected",
+    [
+        ("https://fixture-only@host.test/project.git", "https://host.test/project.git"),
+        (b"unreadable-origin", None),
+    ],
+)
+def test_workspace_read_handles_a_legacy_writer_after_upgrade(db, remote, expected):
+    """An already-connected older worker can still write a stale value."""
+    ws = db.create_workspace(name="Fixture", root_path="/fixture")
+    conn = db._get_conn()
+    conn.execute("UPDATE acp_workspaces SET git_remote_url = ?", (remote,))
+    conn.commit()
+    assert db.get_workspace(ws.id).git_remote_url == expected
+    assert db.list_workspaces()[0].to_dict()["git_remote_url"] == expected

@@ -2424,3 +2424,33 @@ async def test_cancelled_dispatch_never_completes_task(monkeypatch, tmp_path):
         assert db.list_runs(task.id)[0].status.value == "failed"  # nosec B101  # Pytest no false completion.
     finally:
         db.close()
+
+
+async def test_mounted_workspace_remote_metadata(mounted_orchestration, tmp_path, monkeypatch):
+    """Discovery, both health paths and subsequent reads agree on the public remote."""
+    from tldw_Server_API.app.services import workspace_discovery_service
+
+    db, client = mounted_orchestration
+    root = tmp_path / "project"
+    (root / ".git").mkdir(parents=True)
+    workspace = db.create_workspace(name="Fixture", root_path=str(root))
+
+    async def run_git(cwd, *args):
+        if args == ("remote", "get-url", "origin"):
+            return "https://fixture-only@host.test/project.git?param=fixture-only"
+        return None
+
+    monkeypatch.setattr(workspace_discovery_service, "_run_git_command", run_git)
+    monkeypatch.setenv("ACP_WORKSPACE_ALLOWED_BASE_PATHS", str(tmp_path))
+    base = "/agent-orchestration/workspaces"
+    for response in (
+        await client.post(f"{base}/discover", json={"base_path": str(tmp_path), "patterns": [".git"]}),
+        await client.get(f"{base}/{workspace.id}/health"),
+        await client.post(f"{base}/health/refresh-all"),
+        await client.get(f"{base}/{workspace.id}"),
+    ):
+        assert response.status_code == 200
+        assert "fixture-only" not in response.text
+        payload = response.json()
+        item = payload[0] if isinstance(payload, list) else payload
+        assert item["git_remote_url"] == "https://host.test/project.git"

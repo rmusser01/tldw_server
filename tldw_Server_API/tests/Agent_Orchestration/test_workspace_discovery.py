@@ -1,13 +1,9 @@
 """Tests for workspace discovery service."""
 from __future__ import annotations
 
-import asyncio
-import os
-
 import pytest
 
 from tldw_Server_API.app.services.workspace_discovery_service import (
-    DiscoveredWorkspace,
     WorkspaceDiscoveryService,
     _extract_git_metadata,
 )
@@ -168,3 +164,34 @@ async def test_extract_git_metadata_non_repo(tmp_path):
     meta = await _extract_git_metadata(str(tmp_path))
     assert meta["git_remote_url"] is None
     assert meta["git_current_branch"] is None
+
+
+@pytest.mark.parametrize(
+    ("origin", "expected"),
+    [
+        ("https://reader:fixture-only@host.test/org/repo.git", "https://host.test/org/repo.git"),
+        ("https://fixture-only@host.test:9443/org/repo.git?ref=fixture-only#x", "https://host.test:9443/org/repo.git"),
+        ("https://a%40b:fixture-only@[::1]:8443/a.git", "https://[::1]:8443/a.git"),
+        ("https://host.test/org/repo.git", "https://host.test/org/repo.git"),
+        ("https://reader:fixture-only@[broken/path", None),
+        ("ssh://git@host.test:2222/org/repo.git", "ssh://git@host.test:2222/org/repo.git"),
+        ("ssh://git:fixture-only@host.test/a.git", "ssh://host.test/a.git"),
+        ("git@host.test:org/repo.git", "git@host.test:org/repo.git"),
+        ("file:///mirror/a.git", "file:///mirror/a.git"),
+        ("../user@host/a.git", "../user@host/a.git"),
+        ("/local/mirror/a.git", "/local/mirror/a.git"),
+        (None, None),
+    ],
+)
+async def test_discovery_returns_only_public_remote_identity(svc, tmp_path, monkeypatch, origin, expected):
+    """Exercise the public workspace object with fixture Git command output."""
+    from tldw_Server_API.app.services import workspace_discovery_service
+
+    async def run_git(cwd, *args):
+        return origin if args == ("remote", "get-url", "origin") else None
+
+    monkeypatch.setattr(workspace_discovery_service, "_run_git_command", run_git)
+    (tmp_path / "project" / ".git").mkdir(parents=True)
+    [candidate] = await svc.discover(str(tmp_path))
+    assert candidate.git_remote_url == expected
+    assert candidate.to_dict()["git_remote_url"] == expected
