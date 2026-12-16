@@ -8,7 +8,7 @@ from unittest.mock import patch
 import pytest
 
 from tldw_Server_API.app.core.DB_Management.Orchestration_DB import OrchestrationDB
-from tldw_Server_API.app.services.mcp_hub_workspace_root_resolver import (
+from tldw_Server_API.app.core.Sandbox.workspace_root_resolver import (
     McpHubWorkspaceRootResolver,
 )
 
