@@ -172,3 +172,34 @@ async def test_acp_disappearing_after_update_never_registers_a_stale_timer(owner
     response = await owners.client.put(f"{ACP}/{sid}", json={"name": "Changed"})
     assert response.status_code == 500
     assert response.json()["detail"] == "Schedule disappeared after update"
+
+
+@pytest.mark.parametrize("owners", ["private", "shared"], indirect=True)
+async def test_managed_schedule_edits_use_owner_store_and_preserve_watchlist_controls(owners) -> None:
+    """Renames reuse the authorized row, while Watchlists retains control of timing."""
+    sid = owners.svc.create(
+        tenant_id="default",
+        user_id="33",
+        workflow_id=None,
+        managed_watchlist_job_id=9,
+        name="Morning",
+        cron="0 9 * * *",
+        timezone="UTC",
+        inputs={"watchlist_job_id": 9},
+        run_mode="async",
+        validation_mode="block",
+        enabled=False,
+    )
+    path = f"{WORKFLOW}/{sid}"
+    owners.reads.clear()
+    denied = await owners.client.patch(path, json={"cron": "0 10 * * *"})
+    assert denied.status_code == 409
+    assert [store for store, _ in owners.reads] == [owners.db]
+    owners.reads.clear()
+    renamed = await owners.client.patch(path, json={"name": "Breakfast"})
+    assert renamed.json() == {"ok": True}
+    assert [store for store, _ in owners.reads] == [owners.db, owners.db]
+    assert not owners.svc.delete(sid, user_id=33, managed_watchlist_job_id=10)
+    saved = owners.db.get_schedule(sid)
+    assert (saved.name, saved.cron, saved.managed_watchlist_job_id) == ("Breakfast", "0 9 * * *", 9)
+    assert owners.svc.delete(sid, user_id=33, managed_watchlist_job_id=9)
