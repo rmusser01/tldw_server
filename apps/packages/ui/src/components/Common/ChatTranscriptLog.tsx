@@ -21,7 +21,7 @@ const navigateTurns = (event: React.KeyboardEvent<HTMLDivElement>) => {
   const log = event.currentTarget
   const origin = event.target
   if (!(origin instanceof HTMLElement)) return
-  if (origin !== log && (origin.parentElement !== log || origin.getAttribute("role") !== "article")) return
+  if (origin !== log && (origin.parentElement !== log || !origin.matches('article, [role="article"]'))) return
 
   event.preventDefault()
   event.stopPropagation()

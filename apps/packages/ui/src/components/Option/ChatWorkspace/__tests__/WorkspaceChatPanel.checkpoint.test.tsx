@@ -242,6 +242,9 @@ it("keeps retained recovery controls in the transcript scroller outside the comp
   render(<WorkspaceChatPanel {...props} />)
   const scroller = screen.getByRole("button", { name: "Reprepare input" }).closest(".overflow-y-auto")
   expect(scroller).toHaveClass("min-h-0", "flex-1")
+  const log = screen.getByRole("log", { name: "Workspace chat" })
+  expect(scroller).toContainElement(log)
+  expect(log).not.toContainElement(screen.getByRole("button", { name: "Reprepare input" }))
   expect(scroller).not.toContainElement(screen.getByRole("textbox", { name: "Chat workspace message" }))
 })
 

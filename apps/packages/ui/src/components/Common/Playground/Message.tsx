@@ -1064,7 +1064,7 @@ const PlaygroundMessageImpl = (props: Props) => {
   const hasMessageKeyboardShortcuts =
     (canSwipePrev || canSwipeNext) ||
     Boolean(props.onNewBranch) ||
-    Boolean(props.isBot && props.onRegenerate)
+    Boolean(props.isBot && props.onRegenerate && !props.hideEditAndRegenerate)
   const handleMessageShortcut = React.useCallback(
     (event: React.KeyboardEvent<HTMLElement>) => {
       const action = resolvePlaygroundMessageShortcutAction(event.nativeEvent)
@@ -1092,7 +1092,7 @@ const PlaygroundMessageImpl = (props: Props) => {
         return
       }
       if (action === "regenerate") {
-        if (!props.isBot || !props.onRegenerate || props.regenerateDisabledReason) return
+        if (!props.isBot || !props.onRegenerate || props.hideEditAndRegenerate || props.regenerateDisabledReason) return
         event.preventDefault()
         props.onRegenerate()
         articleRef.current?.focus()
@@ -1104,6 +1104,7 @@ const PlaygroundMessageImpl = (props: Props) => {
       props.isBot,
       props.onNewBranch,
       props.onRegenerate,
+      props.hideEditAndRegenerate,
       props.regenerateDisabledReason,
       props.onSwipeNext,
       props.onSwipePrev
@@ -2336,10 +2337,12 @@ const PlaygroundMessageImpl = (props: Props) => {
     total: props.totalMessages
   }) as string
   const useTranscriptHeadings =
-    props.dynamicUISurface === "web-chat" || props.dynamicUISurface === "extension-sidepanel"
+    props.dynamicUISurface === "web-chat" || props.dynamicUISurface === "extension-sidepanel" ||
+    props.dynamicUISurface === "workspace"
   const messageAuthor = props.isBot
     ? formatChatMessageAuthorName(resolvedModelName || props.name)
     : userDisplayName.trim() || t("common:you", "You")
+  const TurnHeading = props.headingOffset ? "h3" : "h2"
   let transcriptHeading: string | undefined
   if (useTranscriptHeadings) {
     const speaker = isSystemMessage
@@ -2549,7 +2552,7 @@ const PlaygroundMessageImpl = (props: Props) => {
             ? "rounded-lg ring-1 ring-primary/35 ring-offset-1 ring-offset-bg"
             : ""
       }`}>
-      {transcriptHeading && <h2 className="sr-only">{transcriptHeading}</h2>}
+      {transcriptHeading && <TurnHeading className="sr-only">{transcriptHeading}</TurnHeading>}
       <SavedChatFiles chatId={props.serverChatId} messageId={props.serverMessageId} supplied={props.savedChatFiles} scope={props.scope}/>
       {/* "Generating..." indicator while streaming on the latest assistant message */}
       {isActiveResponse && !props.message && (

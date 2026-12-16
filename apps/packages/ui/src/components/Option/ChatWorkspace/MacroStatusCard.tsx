@@ -22,6 +22,7 @@ export interface MacroStatusCardProps {
   onCancel?: (runId: string) => void
   onOpenDetail?: (runId: string) => void
   className?: string
+  turnPosition?: string
 }
 
 const CANCELLABLE_STATUSES = new Set(["pending", "queued", "running", "processing"])
@@ -37,11 +38,14 @@ export const MacroStatusCard = ({
   runDetail,
   onCancel,
   onOpenDetail,
+  turnPosition,
   className
 }: MacroStatusCardProps) => {
+  const positionId = React.useId()
   const run = runDetail?.run
   const command = metadata.command || metadata.name || run?.macro_command || run?.macro_name || "macro"
   const status = run?.status || metadata.status
+  const label = `/${command} macro run ${status}`
   const outputProfile = run?.output_profile || metadata.output_profile || "default"
   const branches = runDetail?.branches ?? []
   const branchCount =
@@ -61,8 +65,16 @@ export const MacroStatusCard = ({
       ]
         .filter(Boolean)
         .join(" ")}
-      aria-label={`/${command} macro run ${status}`}
+      aria-label={label}
+      aria-describedby={turnPosition ? positionId : undefined}
+      tabIndex={turnPosition ? -1 : undefined}
     >
+      {turnPosition && (
+        <>
+          <h3 className="sr-only">{label}</h3>
+          <span id={positionId} className="sr-only">{turnPosition}</span>
+        </>
+      )}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">

@@ -1,4 +1,6 @@
 import React from "react"
+import { useTranslation } from "react-i18next"
+import { ChatTranscriptLog } from "@/components/Common/ChatTranscriptLog"
 import { X } from "lucide-react"
 
 import { PlaygroundMessage, type MessageRecoveryAction } from "@/components/Common/Playground/Message"
@@ -206,6 +208,8 @@ export const WorkspaceChatPanel = ({
   effectiveAssistantDefault,
   onRuntimeStateChange
 }: WorkspaceChatPanelProps) => {
+  const { t } = useTranslation("playground")
+  const transcriptLabel = workspaceName ? `${workspaceName} chat` : "Workspace chat"
   const composerRef = React.useRef<HTMLTextAreaElement>(null)
   const retryModelRef = React.useRef<HTMLSelectElement>(null)
   const retryModelId = React.useId()
@@ -782,80 +786,89 @@ export const WorkspaceChatPanel = ({
     >
       <div className="shrink-0 border-b border-border px-4 py-3">
         <h2 className="text-sm font-semibold">
-          {workspaceName ? `${workspaceName} chat` : "Workspace chat"}
+          {transcriptLabel}
         </h2>
       </div>
 
-      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-3">
+      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-3 [&>*]:shrink-0">
         {checkpoint.controller ? (
           <HistorySelectionReview selection={checkpoint.controller} onReprepareRecovery={reprepareRecovery} />
         ) : null}
-        {Array.isArray(messages) && messages.length > 0 ? (
-          messages.map((message: WorkspacePanelMessage, index: number) => {
-            const rawMacroMetadata = getChatMacroMetadata(message?.metadataExtra)
-            const macroMetadata = rawMacroMetadata
-              ? {
-                  ...rawMacroMetadata,
-                  status:
-                    macroStatusOverrides[rawMacroMetadata.run_id] ||
-                    rawMacroMetadata.status
-                }
-              : null
-            if (macroMetadata && !isChatMacroStatusComplete(macroMetadata.status)) {
+        <ChatTranscriptLog
+          label={transcriptLabel}
+          messages={messages}
+          isStreaming={Boolean(streaming)}
+          className="flex flex-col gap-3 [&>*:focus-visible]:ring-2 [&>*:focus-visible]:ring-focus">
+          {Array.isArray(messages) && messages.length > 0 ? (
+            messages.map((message: WorkspacePanelMessage, index: number) => {
+              const rawMacroMetadata = getChatMacroMetadata(message?.metadataExtra)
+              const macroMetadata = rawMacroMetadata
+                ? {
+                    ...rawMacroMetadata,
+                    status:
+                      macroStatusOverrides[rawMacroMetadata.run_id] ||
+                      rawMacroMetadata.status
+                  }
+                : null
+              if (macroMetadata && !isChatMacroStatusComplete(macroMetadata.status)) {
+                return (
+                  <MacroStatusCard
+                    key={macroMetadata.run_id}
+                    metadata={macroMetadata}
+                    turnPosition={t("aria.chatTurnPosition", "Chat item {{current}} of {{total}}", {
+                      current: index + 1, total: messages.length
+                    })}
+                    onCancel={handleCancelMacroRun}
+                    onOpenDetail={handleOpenMacroRunDetail}
+                  />
+                )
+              }
+
+              const role = getMessageRole(message)
+              const messageText = getMessageText(message)
+              const messageId =
+                message?.id != null ? String(message.id) : `workspace-message-${index}`
+
               return (
-                <MacroStatusCard
-                  key={macroMetadata.run_id}
-                  metadata={macroMetadata}
-                  onCancel={handleCancelMacroRun}
-                  onOpenDetail={handleOpenMacroRunDetail}
+                <PlaygroundMessage
+                  key={messageId}
+                  conversationInstanceId={conversationInstanceId}
+                  messageId={messageId}
+                  message={messageText}
+                  sources={message?.sources}
+                  images={message?.images}
+                  documents={message?.documents}
+                  toolCalls={message?.toolCalls}
+                  toolResults={message?.toolResults}
+                  currentMessageIndex={index}
+                  totalMessages={messages.length}
+                  isBot={role !== "user"}
+                  name={message?.name ?? (role === "user" ? "You" : "Assistant")}
+                  role={role}
+                  isProcessing={false}
+                  isStreaming={Boolean(streaming && index === messages.length - 1)}
+                  createdAt={message?.createdAt}
+                  metadataExtra={message?.metadataExtra}
+                  generationInfo={message?.generationInfo}
+                  scope={scope}
+                  recoveryActions={message.id === failedTurn?.assistantMessageId ? recoveryActions : []}
+                  dynamicUISurface="workspace"
+                  headingOffset={1}
+                  hideEditAndRegenerate
+                  hideContinue
+                  hideSourceActions
+                  onRegenerate={noop}
+                  onEditFormSubmit={noop}
+                  onContinue={noop}
                 />
               )
-            }
-
-            const role = getMessageRole(message)
-            const messageText = getMessageText(message)
-            const messageId =
-              message?.id != null ? String(message.id) : `workspace-message-${index}`
-
-            return (
-              <PlaygroundMessage
-                key={messageId}
-                conversationInstanceId={conversationInstanceId}
-                messageId={messageId}
-                message={messageText}
-                sources={message?.sources}
-                images={message?.images}
-                documents={message?.documents}
-                toolCalls={message?.toolCalls}
-                toolResults={message?.toolResults}
-                currentMessageIndex={index}
-                totalMessages={messages.length}
-                isBot={role !== "user"}
-                name={message?.name ?? (role === "user" ? "You" : "Assistant")}
-                role={role}
-                isProcessing={false}
-                isStreaming={Boolean(streaming && index === messages.length - 1)}
-                createdAt={message?.createdAt}
-                metadataExtra={message?.metadataExtra}
-                generationInfo={message?.generationInfo}
-                scope={scope}
-                recoveryActions={message.id === failedTurn?.assistantMessageId ? recoveryActions : []}
-                dynamicUISurface="workspace"
-                headingOffset={1}
-                hideEditAndRegenerate
-                hideContinue
-                hideSourceActions
-                onRegenerate={noop}
-                onEditFormSubmit={noop}
-                onContinue={noop}
-              />
-            )
-          })
-        ) : (
-          <p className="rounded-md border border-dashed border-border bg-surface px-3 py-2 text-sm text-text-muted">
-            Start a workspace chat from the composer below.
-          </p>
-        )}
+            })
+          ) : (
+            <p className="rounded-md border border-dashed border-border bg-surface px-3 py-2 text-sm text-text-muted">
+              Start a workspace chat from the composer below.
+            </p>
+          )}
+        </ChatTranscriptLog>
       </div>
 
       <div className="flex max-h-[75%] min-h-0 flex-col gap-3 overflow-y-auto border-t border-border bg-surface2/40 px-4 py-3">

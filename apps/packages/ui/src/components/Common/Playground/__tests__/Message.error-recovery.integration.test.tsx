@@ -1603,7 +1603,7 @@ describe("PlaygroundMessage recorded response presentation", () => {
     })).toHaveFocus()
   })
 
-  it.each(["web-chat", "extension-sidepanel"] as const)(
+  it.each(["web-chat", "extension-sidepanel", "workspace"] as const)(
     "names the focused reply with its role, position and recorded model on %s",
     (dynamicUISurface) => {
       render(
