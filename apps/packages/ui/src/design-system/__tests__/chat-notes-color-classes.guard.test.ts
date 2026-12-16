@@ -294,6 +294,22 @@ it("checks arbitrary rem type utilities while preserving relative and token-base
   ])
 })
 
+it("checks inline rem sizes without flagging relative, themed or overridden styles", () => {
+  const source = [
+    'const label = { fontSize: ".6875rem" }',
+    'const unused = { fontSize: "2rem" }',
+    'const view = <>',
+    '<span style={label} />',
+    '<span style={{ fontSize: small ? " 0.9rem " : "1em" }} />',
+    '<span style={{ ...unused, fontSize: "var(--font-size-body, 1rem)" }} />',
+    '</>'
+  ].join("\n")
+  expect(collectCandidates(source).scaleViolations).toEqual([
+    "packages/ui/src/fixture.tsx:1 .6875rem",
+    "packages/ui/src/fixture.tsx:5 0.9rem"
+  ])
+})
+
 it("checks explicit compact heights against the same scale as spacing utilities", () => {
   const source = [
     'const action = "min-h-[26px]"',

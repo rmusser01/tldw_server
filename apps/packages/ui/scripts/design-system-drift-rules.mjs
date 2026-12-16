@@ -262,7 +262,7 @@ export function analyzeDriftSource({ path, source, authority, onUtility }) {
     if (property.startsWith("--")) colorsIn(value, offset, owner, utility, false)
     else if (colorProperty.test(property)) colorsIn(value, offset, owner, utility)
     else if (radiusProperty.test(property)) radius(value, offset, owner, utility)
-    else if (property === "font-size" && (utility
+    else if (property === "font-size" && (utility || ast
       ? arbitraryFontSize.test(value.trim())
       : /^(?:\d*\.)?\d+px$/i.test(value.trim()))) {
       const start = utility ? 0 : value.length - value.trimStart().length
