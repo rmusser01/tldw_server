@@ -103,6 +103,8 @@ export type Message = {
   // Character turn metadata (multi-character + mood scaffolding)
   speakerCharacterId?: number | null
   speakerCharacterName?: string
+  // Native draft only. Null suppresses text inference until the saved row replaces it.
+  liveVisualState?: string | null
   moodLabel?: string
   moodConfidence?: number | null
   moodTopic?: string | null
@@ -265,7 +267,8 @@ export type State = {
     state: "idle" | "loading" | "loaded" | "failed"
   ) => void
   serverChatLoadError: string | null
-  setServerChatLoadError: (error: string | null) => void
+  serverChatLoadRecovery: string | null
+  setServerChatLoadError: (error: string | null, recovery?: string | null) => void
   serverChatState: ConversationState | null
   setServerChatState: (state: ConversationState | null) => void
   serverChatVersion: number | null
